@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 import { effectiveTheme } from "../theme";
 import { useTheme } from "../viewer/useTheme";
@@ -10,8 +17,18 @@ import { type ExampleDef, exampleLabel } from "./inspirationData";
 // and input values private, including when copied into a member's Library.
 export function useExamplePreview() {
   const [example, setExample] = useState<ExampleDef | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
   const track = useOnboardingEvents();
-  function select(next: ExampleDef | null) {
+  useLayoutEffect(() => {
+    if (!example) {
+      opener.current?.focus({ preventScroll: true });
+      opener.current = null;
+    }
+  }, [example]);
+  function select(next: ExampleDef | null, trigger?: HTMLButtonElement) {
+    // Clicks don't always focus buttons in WebKit. Only a card sets the
+    // opener, so switching examples inside the dialog keeps the same target.
+    if (trigger) opener.current = trigger;
     if (next && next.id !== example?.id)
       track?.({
         event: "onboarding_demo_interacted",
@@ -22,7 +39,13 @@ export function useExamplePreview() {
   return [example, select] as const;
 }
 
-function PreviewContent({ example }: { example: ExampleDef }) {
+function PreviewContent({
+  example,
+  onClose,
+}: {
+  example: ExampleDef;
+  onClose: () => void;
+}) {
   const frame = useRef<HTMLIFrameElement>(null);
   const theme = useTheme();
   // srcdoc inherits the dashboard's script-src. Keep the opaque sandbox and
@@ -41,6 +64,20 @@ function PreviewContent({ example }: { example: ExampleDef }) {
     );
   }, [theme]);
   useEffect(syncTheme, [syncTheme]);
+  useEffect(() => {
+    // The sandbox has an opaque origin. Only the live preview may dismiss it.
+    const handleMessage = ({ source, data }: MessageEvent) => {
+      if (
+        source &&
+        source === frame.current?.contentWindow &&
+        data?.oa === 1 &&
+        data.type === "example-escape"
+      )
+        onClose();
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [onClose]);
   return (
     <iframe
       ref={frame}
@@ -75,7 +112,11 @@ export function PreviewModal({
   onClose: () => void;
 }) {
   const overlayRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
 
+  useLayoutEffect(() => {
+    closeRef.current?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -96,7 +137,10 @@ export function PreviewModal({
         if (e.target === overlayRef.current) onClose();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") onClose();
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+        }
       }}
     >
       <div className="preview-sheet">
@@ -133,6 +177,7 @@ export function PreviewModal({
             )}
           </button>
           <button
+            ref={closeRef}
             type="button"
             className="btn sm icon-only"
             aria-label="Close preview"
@@ -171,7 +216,7 @@ export function PreviewModal({
         </div>
 
         <div className="preview-body">
-          <PreviewContent example={example} />
+          <PreviewContent example={example} onClose={onClose} />
         </div>
       </div>
     </div>

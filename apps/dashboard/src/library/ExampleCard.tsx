@@ -80,7 +80,7 @@ export function ExampleCard({
 }: {
   example: ExampleDef;
   copied: boolean;
-  onPreview: () => void;
+  onPreview: (example: ExampleDef, trigger: HTMLButtonElement) => void;
   onCopy: () => void;
 }) {
   return (
@@ -89,7 +89,7 @@ export function ExampleCard({
         type="button"
         className="ex-thumb"
         aria-label={`Preview ${example.title}`}
-        onClick={onPreview}
+        onClick={(event) => onPreview(example, event.currentTarget)}
       >
         <ExampleThumb example={example} />
       </button>
@@ -100,7 +100,11 @@ export function ExampleCard({
         <h3 className="ex-title">{example.title}</h3>
         <p className="ex-desc">{example.desc}</p>
         <div className="ex-actions">
-          <button type="button" className="btn xs" onClick={onPreview}>
+          <button
+            type="button"
+            className="btn xs"
+            onClick={(event) => onPreview(example, event.currentTarget)}
+          >
             <svg
               width="12"
               height="12"
