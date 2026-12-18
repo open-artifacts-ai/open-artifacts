@@ -381,6 +381,34 @@ describe("Library header v2 flag ON (#4163)", () => {
     expect(within(pop).getByRole("button", { name: "Team" })).toBeVisible();
   });
 
+  it("keeps keyboard focus on the selected scope through route changes", async () => {
+    withHeaderV2();
+    server.use(
+      http.get(`*${R.meTeammates}`, () =>
+        HttpResponse.json({
+          members: [{ id: "u-2", name: "Bob Builder", initials: "BB" }],
+        }),
+      ),
+    );
+    mount("/");
+    await screen.findByRole("tab", { name: "Team" });
+    const active = () => screen.getByRole("tab", { selected: true });
+    expect(active()).not.toHaveFocus();
+    act(() => active().focus());
+    for (const [key, name] of [
+      ["End", "Team"],
+      ["Home", "All"],
+      ["ArrowRight", "Mine"],
+      ["ArrowLeft", "All"],
+    ]) {
+      fireEvent.keyDown(active(), { key });
+      await waitFor(() => {
+        expect(active()).toHaveAccessibleName(name);
+        expect(active()).toHaveFocus();
+      });
+    }
+  });
+
   it("syncs Filter popover selections to URL & active pills inside popover (#4391 zero-row)", async () => {
     withHeaderV2();
     const router = mount("/");

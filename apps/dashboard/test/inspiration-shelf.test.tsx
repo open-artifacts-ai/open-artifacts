@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import {
   DEFAULT_RUNTIME_FLAGS,
   type Me,
@@ -375,18 +376,62 @@ describe("InspirationShelf (#4424)", () => {
       expect(screen.queryByTestId("preview-modal")).toBeNull();
     });
 
-    it("Escape closes the preview modal", async () => {
+    it("Escape in the header returns to the Preview button", async () => {
       serveEmpty(flagOn());
       mount("/");
       await screen.findByTestId("inspiration-shelf");
 
-      fireEvent.click(screen.getAllByRole("button", { name: "Preview" })[0]);
-      await screen.findByTestId("preview-modal");
+      const trigger = screen.getAllByRole("button", { name: "Preview" })[0];
+      fireEvent.click(trigger);
+      const close = screen.getByRole("button", { name: "Close preview" });
+      expect(close).toHaveFocus();
+      fireEvent.keyDown(close, { key: "Escape" });
+      expect(screen.queryByTestId("preview-modal")).toBeNull();
+      expect(trigger).toHaveFocus();
+    });
 
-      fireEvent.keyDown(document, { key: "Escape" });
-      await waitFor(() =>
-        expect(screen.queryByTestId("preview-modal")).toBeNull(),
+    it("only accepts Escape from the preview frame and keeps the original opener across examples", async () => {
+      serveEmpty(flagOn());
+      mount("/");
+      await screen.findByTestId("inspiration-shelf");
+      fireEvent(document, new CustomEvent("oa-open-browse-examples"));
+      const gallery = await screen.findByTestId("browse-examples-gallery");
+      const trigger = within(gallery).getByRole("button", {
+        name: /Preview Q3 Launch/,
+      });
+      fireEvent.click(trigger);
+      const preview = screen.getByTestId("preview-modal");
+      fireEvent.click(within(preview).getByRole("tab", { name: /Quarterly/ }));
+      const source = preview.querySelector("iframe")?.contentWindow;
+      if (!source) throw new Error("Missing preview frame");
+      const dismissal = { oa: 1, type: "example-escape" };
+      const message = (source: Window | null, data: unknown) =>
+        fireEvent(
+          window,
+          new MessageEvent("message", { source, data, origin: "null" }),
+        );
+      message(window, dismissal);
+      message(null, dismissal);
+      message(source, { ...dismissal, oa: 2 });
+      message(source, { oa: 1, type: "theme" });
+      expect(preview).toBeInTheDocument();
+
+      message(source, dismissal);
+      expect(preview).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      expect(gallery).toBeInTheDocument();
+      fireEvent.keyDown(trigger, { key: "Escape" });
+      expect(gallery).not.toBeInTheDocument();
+    });
+
+    it("still closes on document Escape when focus is outside the preview", async () => {
+      serveEmpty(flagOn());
+      mount("/");
+      fireEvent.click(
+        await screen.findByRole("button", { name: /Preview Q3 Launch/ }),
       );
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("preview-modal")).toBeNull();
     });
   });
 
@@ -686,6 +731,42 @@ describe("InspirationShelf (#4424)", () => {
         expect(posted.some((c) => c.path === "/api/v1/artifacts")).toBe(true),
       );
     });
+  });
+});
+
+describe("example keyboard events (#5108)", () => {
+  it.each([
+    ["checklist", 'input[type="checkbox"]'],
+    ["slides", "#next"],
+    ["calc", 'input[type="range"]'],
+    ["calc", "summary"],
+  ])("forwards Escape from %s %s only in previews", (kind, selector) => {
+    const example = EXAMPLES_BY_ROLE.eng.find((ex) => ex.thumb === kind);
+    if (!example) throw new Error("Missing interactive example");
+    const files = examplePublishInput(example).files;
+    const preview = buildExampleHtml(example, "/assets/sample.js", "light");
+    const saved = String(files?.["index.html"]);
+    for (const html of [preview, saved]) {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const postMessage = vi.fn();
+      // Run the shared script against each document with a separate parent.
+      runInNewContext(String(files?.["example.js"]), {
+        document: doc,
+        window: {
+          addEventListener: doc.addEventListener.bind(doc),
+          parent: { postMessage },
+        },
+      });
+      const control = doc.querySelector(selector);
+      if (!control) throw new Error("Missing control");
+      for (const key of ["ArrowRight", "Escape"])
+        control.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        );
+      expect(postMessage.mock.calls).toEqual(
+        html === preview ? [[{ oa: 1, type: "example-escape" }, "*"]] : [],
+      );
+    }
   });
 });
 

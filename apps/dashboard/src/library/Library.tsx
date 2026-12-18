@@ -236,8 +236,24 @@ export function Library({ scope }: { scope: Scope }) {
   // in the URL would narrow the list with nothing on screen saying so.
   const agent = agentVia ? undefined : s.agent;
   const view: LibraryView = resolveLibraryView(s.view);
-  const go = (to: string, search: object) =>
-    void navigate({ to, search } as never);
+  const go = (to: string, search: object) => navigate({ to, search } as never);
+  const changeScope = async (id: string) => {
+    // Radix moves focus before activating a tab. Each scope is a separate
+    // route, so the button it focused is replaced when navigation commits.
+    const hadFocus = document.activeElement?.matches('[role="tab"]');
+    await go(PATH[id as Scope], {
+      ...(space ? { space: space.id } : {}),
+      ...(headerV2 && s.view ? { view: s.view } : {}),
+      ...(headerV2 && s.sort ? { sort: s.sort } : {}),
+    });
+    if (hadFocus && document.activeElement === document.body) {
+      document
+        .querySelector<HTMLButtonElement>(
+          `[data-library-scope="${id}"] [role="tab"][aria-selected="true"]`,
+        )
+        ?.focus({ preventScroll: true });
+    }
+  };
   const set = (patch: Record<string, unknown>) =>
     void navigate({
       to: PATH[scope],
@@ -1014,13 +1030,8 @@ export function Library({ scope }: { scope: Scope }) {
           when the tabs appear (a remount detaches every card mid-use). */}
       <Tabs
         value={scope}
-        onValueChange={(id) =>
-          go(PATH[id as Scope], {
-            ...(space ? { space: space.id } : {}),
-            ...(headerV2 && s.view ? { view: s.view } : {}),
-            ...(headerV2 && s.sort ? { sort: s.sort } : {}),
-          })
-        }
+        data-library-scope={scope}
+        onValueChange={changeScope}
         className="gap-[var(--oa-space-4)]"
       >
         {headerV2 ? (

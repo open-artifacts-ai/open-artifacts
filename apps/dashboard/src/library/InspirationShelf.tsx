@@ -155,7 +155,7 @@ export function InspirationShelf({
               key={ex.id}
               example={ex}
               copied={!!copiedIds[ex.title]}
-              onPreview={() => setPreviewEx(ex)}
+              onPreview={setPreviewEx}
               onCopy={() => void copyToLibrary(ex)}
             />
           ))}
