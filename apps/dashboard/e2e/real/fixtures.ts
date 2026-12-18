@@ -184,6 +184,8 @@ export function devConfig(): Record<string, unknown> {
       "artifacts.slug_urls=true",
       // #4790: exercise Inbox and viewer permalinks against real comment IDs.
       "comments.permalinks=true",
+      // #4994: exercise the same rollout for members and signed-out readers.
+      "comments.reaction_cards=true",
       // #4730: real stream and link Asks in the bell and both Inbox layouts.
       "asks.system=true",
       "artifacts.streams=true",
@@ -204,7 +206,9 @@ export function devConfig(): Record<string, unknown> {
       .filter(Boolean)
       .join(","),
     ...(process.env.OA_E2E_FEATURES ? { AUTH_PROVIDERS: "email" } : {}),
-    // Keep the template's PLAN=free: HOSTED alone must select Workers Paid
+    // Live Docs needs a paid self-host. Leave other installs on the template.
+    ...(!hosted && process.env.OA_E2E_PLAN === "paid" && { PLAN: "paid" }),
+    // Keep the template's PLAN=free on hosted: HOSTED alone must select Workers Paid
     // on both /healthz and /me, even with a stale provisioned plan (#4829).
     ...(hosted && {
       HOSTED: "1",

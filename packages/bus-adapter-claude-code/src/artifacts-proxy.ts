@@ -44,6 +44,7 @@ import {
 } from "./antigravity.ts";
 import { codexCall, codexHello, TURN_META } from "./codex.ts";
 import {
+  CODEX_LINK_MS,
   LINK_MS,
   type McpEndpointPath,
   mcpEndpointUrl,
@@ -1127,10 +1128,14 @@ export class ArtifactsMcpProxy {
     if (!this.deps.connect) return {};
     let resolvedKind: string | undefined;
     const seen: LinkSeen = {};
+    const budget =
+      meta && typeof meta === "object" && Object.hasOwn(meta, TURN_META)
+        ? CODEX_LINK_MS
+        : LINK_MS;
     const result = await within<
       Pick<DaemonClient, "close">,
       LinkOutcome | undefined
-    >(this.deps.linkMs ?? LINK_MS, (st) =>
+    >(this.deps.linkMs ?? budget, (st) =>
       this.openLink(
         meta,
         st,

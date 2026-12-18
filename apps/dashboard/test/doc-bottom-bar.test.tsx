@@ -319,6 +319,39 @@ describe("Floating bottom bar flag gate & roles", () => {
 });
 
 describe("Comment-backed Ask Agent composer", () => {
+  it.each([
+    "Open-artifacts stargazers artifacts",
+    "Open-artifacts stargazers artifact community research specialist",
+  ])(
+    "keeps the full accessible agent name in the block header for @%s",
+    async (name) => {
+      vi.spyOn(apiClient, "get").mockImplementation(async (url) =>
+        url.includes("/agents")
+          ? ([{ ...LIVE_AGENTS[0], name }] as never)
+          : ({ id: "doc-4142", pageAgent: null } as never),
+      );
+      const { container } = renderDoc({
+        suggestingEnabled: true,
+        initialText:
+          "Every frontier lab wants to keep track of these projects.",
+      });
+      fireEvent.keyDown(window, { key: "j", ctrlKey: true });
+
+      const target = await screen.findByRole("button", {
+        name: `Target agent: ${name}`,
+      });
+      expect(target.querySelector(".oa-ask-target-name")?.textContent).toBe(
+        `@${name}`,
+      );
+      expect(container.querySelector("[data-ask-anchor]")).toHaveTextContent(
+        /^Block: "Every frontier lab.*…"$/,
+      );
+      expect(container.querySelector("[data-ask-q1]")).toHaveTextContent(
+        "Suggests edits",
+      );
+    },
+  );
+
   it("opens on Cmd/Ctrl+J, closes on Escape, and submits anchored comment with @agent mention & Q1 suggesting framing", async () => {
     vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
       if (url.includes("/agents")) return LIVE_AGENTS as never;

@@ -34,9 +34,13 @@ export type NoticeKind =
 /**
  * One notice for one address in one member's bus: the shape the server
  * hands to delivery (#1292) for the hub and the local client to adopt.
- * Nothing in it is authored by a person or an agent.
+ * The server can quote the recipient's verified user's words in `text`.
+ * Artifact proposals carry explicitly untrusted JSON. Neither grants approval.
  */
 export type BusNotice = {
+  /** Internal only. Revalidate delayed Ask copies against the current
+   * flag and, for passive followers, current scope on the user's bus. */
+  askRoute?: "follow" | "notify" | "fallback" | "retracted";
   /** A roster-verified role target survives changes of holder. */
   toRoleId?: string;
   /** Random id, for receipts and logs. */

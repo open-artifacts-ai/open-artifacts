@@ -283,7 +283,8 @@
   scrollbar-width: none;
   min-width: 0;
   width: auto;
-  flex: 1 1 0%;
+  /* Size the strip as one unit before deciding if the controls fit. */
+  flex: 1 1 max-content;
 }
 
 .libv2-scope-tabs::-webkit-scrollbar {
@@ -344,6 +345,7 @@
    with the bottom divider while keeping 12px breathing room below the right
    controls (#4391, #4449). */
 .libv2-toolbar-row:has(.libv2-scope-tabs) {
+  flex-wrap: wrap;
   padding-bottom: 0;
   align-items: stretch;
 }
@@ -353,6 +355,8 @@
 }
 
 .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-toolbar-right {
+  max-width: 100%;
+  flex-wrap: wrap;
   padding-bottom: 12px;
   align-self: center;
 }
@@ -477,6 +481,12 @@
 .libv2-sheet-host {
   animation: none !important;
   opacity: 1 !important;
+}
+
+/* Radix blocks outside actions while Filter is open. Keep Undo below the
+   sheet and its backdrop (z-50) until the sheet closes. */
+body:has(.libv2-sheet-host) [data-sonner-toaster] {
+  z-index: 49;
 }
 
 .libv2-popover {

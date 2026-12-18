@@ -1,5 +1,6 @@
 import {
   AGENT_ACTIONS_FLAG,
+  AgentProfileSourceSchema,
   ANON_ID_HEADER,
   DataNameSchema,
   DataQuerySchema,
@@ -14,6 +15,7 @@ import {
   newId,
   PRESENCE_COOKIE,
   PRESENCE_ID_RE,
+  type RateKey,
   RUNTIME_PARAMS,
   type RuntimeMethod,
   StorageKeyNameSchema,
@@ -34,6 +36,7 @@ import {
   interactiveSession,
   planOfMember,
   planRefusal,
+  requireAccess,
 } from "../auth/authz.js";
 import {
   can,
@@ -51,10 +54,8 @@ import { refuseViewOnly } from "../billing/plan.js";
 import {
   DOC_FLAG_USER_HEADER,
   DOC_MAX_BYTES,
-  DOC_NAMED_HEADER,
   DOC_ROLE_HEADER,
   DOC_VERSION_HEADER,
-  DOC_VIEWER_HEADER,
   type DocRole,
 } from "../docs/room.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
@@ -62,7 +63,7 @@ import { cappedJson, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
-import { readDocState } from "../page-reads/index.js";
+import { agentProfile, readDocState } from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { publicName } from "../services/agent-display.js";
 import { hidesAgents } from "../services/artifacts.js";
@@ -97,6 +98,7 @@ const QUERY = `${COL}/query`;
 const DOC = `${COL}/:doc`;
 const SUBSCRIBE = `${ART}/data-subscribe`;
 const EVENTS = `${ART}/events`;
+const PROFILE = `${ART}/agent-profile`;
 const DOC_SOCKET = `${ART}/doc`;
 const DOC_STATE = `${ART}/doc/state`;
 const COUNT = `${ART}/data-count/:col`;
@@ -335,7 +337,11 @@ async function gate(
   if (!key)
     throw new ApiError("rate_limited", "Anonymous access is unavailable");
   if (kind === "subscribe") {
-    await anonLimit(c, `sub:ip:${key}`, "subscriptions");
+    await anonLimit(
+      c,
+      `sub:ip:${key}` satisfies RateKey<"subscribe">,
+      "subscriptions",
+    );
     return { artifactId, actor: `ip:${key}`, anon: null, authzAt };
   }
   if (kind === "anonId") {
@@ -349,7 +355,11 @@ async function gate(
       false,
     );
     if (held) return { artifactId, actor: "", anon: held, authzAt };
-    await anonLimit(c, `anonid:ip:${key}`, "requests");
+    await anonLimit(
+      c,
+      `anonid:ip:${key}` satisfies RateKey<"anonId">,
+      "requests",
+    );
     return { artifactId, actor: "", anon: await anonId(), authzAt };
   }
   // Two limits, and a write must pass both (#687). The normal budget is per
@@ -360,7 +370,12 @@ async function gate(
   // artifact. Unbound (an install whose wrangler config predates it), RL_ANON's
   // 30/min stands in, as before.
   const rlWrites = c.env.RL_ANON_WRITES ?? c.env.RL_ANON;
-  await anonLimit(c, `ip:${key}`, "writes", rlWrites);
+  await anonLimit(
+    c,
+    `ip:${key}` satisfies RateKey<"dataWrite">,
+    "writes",
+    rlWrites,
+  );
   const anon = await anonId();
   return { artifactId, actor: `ip:${key}|${anon.short}`, anon, authzAt };
 }
@@ -581,6 +596,28 @@ export function mountRuntime(app: AppType): void {
     });
   });
 
+  // The route policy checks viewer_presence and page access first. Only the
+  // signed-in dashboard may follow a reference to a server-verified agent.
+  app.get(PROFILE, async (c) => {
+    const who = requestCaller(c);
+    if (!interactiveSession(c) || isEmbedRequest(c.req.raw) || hidesAgents(who))
+      throw new ApiError("not_found", "Not found");
+    const { detail, ...ref } = c.req.query();
+    const source = AgentProfileSourceSchema.safeParse(ref);
+    if (!source.success)
+      throw new ApiError("bad_request", "Expected an agent reference");
+    c.header("Cache-Control", "private, no-store");
+    return c.json(
+      await agentProfile(
+        c.env,
+        who,
+        c.req.param("id"),
+        source.data,
+        detail === "1",
+      ),
+    );
+  });
+
   // WebSocket feed of ArtifactEvent frames (live versions), served by the
   // artifact's DO. Read access only: no capability, works for every artifact.
   app.get(EVENTS, async (c) => {
@@ -611,7 +648,11 @@ export function mountRuntime(app: AppType): void {
       const key = anonIpKey(c.req.header("cf-connecting-ip") ?? "");
       if (!key)
         throw new ApiError("rate_limited", "Anonymous access is unavailable");
-      await anonLimit(c, `ev:ip:${key}`, "connections");
+      await anonLimit(
+        c,
+        `ev:ip:${key}` satisfies RateKey<"events">,
+        "connections",
+      );
       actor = `ip:${key}`;
     }
     const canReadComments =
@@ -622,6 +663,7 @@ export function mountRuntime(app: AppType): void {
     // Build the internal identity only after access and socket gates. Embed
     // mode is anonymous but must never contribute to or receive the roster.
     const presence: Record<string, string> = {};
+    let newPresenceId: string | undefined;
     const flags = !isEmbedRequest(c.req.raw)
       ? await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
           allowStale: !capsOf(r.artifact.capabilities).agent,
@@ -638,22 +680,24 @@ export function mountRuntime(app: AppType): void {
     )
       presence[EVENTS_AGENT_HEADER] = "1";
     if (flags?.[VIEWER_PRESENCE_FLAG]) {
-      const pid = getCookie(c, PRESENCE_COOKIE);
-      const identity =
-        who.kind === "user"
-          ? actor
-          : pid && PRESENCE_ID_RE.test(pid)
-            ? `p:${pid}`
-            : `s:${newId()}`;
+      let identity = actor;
+      if (who.kind !== "user") {
+        const pid = getCookie(c, PRESENCE_COOKIE);
+        if (pid && PRESENCE_ID_RE.test(pid)) identity = `p:${pid}`;
+        else {
+          newPresenceId = newId();
+          identity = `p:${newPresenceId}`;
+        }
+      }
       presence[VIEWER_PRESENCE_HEADER] = viewerPresenceHeader({
         key: await viewerPresenceKey(c.env, artifactId, identity),
         kind: who.kind === "user" ? "person" : "anon",
         name: who.kind === "user" ? publicName(who.user) : null,
-        guest: who.kind === "user" && isGuestRole(who.user.role),
+        guest: hidesAgents(who),
       });
       if (c.req.query("ping") === "1") presence[EVENTS_PING_HEADER] = "1";
     }
-    return runtimeStub(c.env, artifactId).fetch(
+    const upgrade = await runtimeStub(c.env, artifactId).fetch(
       "https://runtime.invalid/events",
       {
         headers: {
@@ -667,6 +711,20 @@ export function mountRuntime(app: AppType): void {
         },
       },
     );
+    // Keep an anonymous browser's seat across tabs and reloads. The cookie
+    // stays on the app origin, is session-only and grants no access.
+    if (!newPresenceId || !upgrade.webSocket) return upgrade;
+    const headers = new Headers(upgrade.headers);
+    const secure = appOrigin(c.env).startsWith("https:") ? "; Secure" : "";
+    headers.append(
+      "Set-Cookie",
+      `${PRESENCE_COOKIE}=${newPresenceId}; Path=/api/v1/artifacts/; HttpOnly; SameSite=Strict${secure}`,
+    );
+    return new Response(null, {
+      status: 101,
+      headers,
+      webSocket: upgrade.webSocket,
+    });
   });
 
   // The collaborative doc's room socket (#1100), served by the DocRoom DO.
@@ -701,7 +759,8 @@ export function mountRuntime(app: AppType): void {
         "bad_request",
         'This artifact is not a doc. Use GET /api/v1/artifacts/:id/events for live versions, or create a doc with format "doc".',
       );
-    if (!docsAvailable(c.env)) throw docsUnavailable();
+    if (!docsAvailable(c.env))
+      throw docCreationOpen(c.env) ? docsNeedPaid() : docsUnavailable();
     const rooms = c.env.DOC_ROOM;
     if (!rooms)
       throw new HTTPException(503, { message: "doc rooms unavailable" });
@@ -711,7 +770,11 @@ export function mountRuntime(app: AppType): void {
       const key = anonIpKey(c.req.header("cf-connecting-ip") ?? "");
       if (!key)
         throw new ApiError("rate_limited", "Anonymous access is unavailable");
-      await anonLimit(c, `doc:ip:${key}`, "connections");
+      await anonLimit(
+        c,
+        `doc:ip:${key}` satisfies RateKey<"doc">,
+        "connections",
+      );
       actor = `ip:${key}`;
     }
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
@@ -739,34 +802,18 @@ export function mountRuntime(app: AppType): void {
     }
     return rooms
       .get(rooms.idFromName(artifactId))
-      .fetch(
-        `https://runtime.invalid/doc${c.req.query("acks") === "1" ? "?acks=1" : ""}`,
-        {
-          headers: {
-            Upgrade: "websocket",
-            [ACTOR_HEADER]: actor,
-            [AUTHZ_AT_HEADER]: String(authzAt),
-            [DOC_ROLE_HEADER]: role,
-            [DOC_NAMED_HEADER]:
-              !hidesAgents(who) &&
-              who.kind === "user" &&
-              namedEvents(
-                who.user,
-                r.level,
-                r.artifact.visibility as Visibility,
-              )
-                ? "1"
-                : "0",
-            ...(who.kind === "user"
-              ? { [DOC_VIEWER_HEADER]: who.user.id }
-              : {}),
-            [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
-            ...(role === "suggest" && who.kind === "user"
-              ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
-              : {}),
-          },
+      .fetch("https://runtime.invalid/doc", {
+        headers: {
+          Upgrade: "websocket",
+          [ACTOR_HEADER]: actor,
+          [AUTHZ_AT_HEADER]: String(authzAt),
+          [DOC_ROLE_HEADER]: role,
+          [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+          ...(role === "suggest" && who.kind === "user"
+            ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
+            : {}),
         },
-      );
+      });
   });
 
   // The doc's live Yjs state over REST (#4270), served by the DocRoom DO: for

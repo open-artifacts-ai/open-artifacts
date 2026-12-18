@@ -512,6 +512,27 @@ export const artifacts = sqliteTable(
   ],
 );
 
+// #2018: references only. The profile read joins each page's current grants.
+export const agentCommentActivity = sqliteTable(
+  "agent_comment_activity",
+  {
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    commentId: text("comment_id").notNull(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    identityId: text("identity_id").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artifactId, t.commentId] }),
+    index("agent_comment_recent").on(t.ownerId, t.identityId, t.createdAt),
+  ],
+);
+
 export const versions = sqliteTable(
   "versions",
   {
@@ -562,6 +583,13 @@ export const versions = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.version] }),
+    index("agent_version_recent")
+      .on(
+        t.createdBy,
+        sql`json_extract(${t.agentIdentity}, '$.identityId')`,
+        t.createdAt,
+      )
+      .where(sql`json_valid(${t.agentIdentity})`),
     check("versions_manifest_json_check", sql`json_valid(${t.manifest})`),
     check("versions_format_check", inList("format", PHYSICAL_FORMATS)),
   ],
@@ -1147,25 +1175,33 @@ export const passkeySettings = sqliteTable("passkey_settings", {
   updatedAt: integer("updated_at").notNull(),
 });
 
-export const tokens = sqliteTable("tokens", {
-  id: text("id").primaryKey(),
-  userId: text("user_id")
-    .notNull()
-    .references(() => users.id),
-  label: text("label").notNull(),
-  tokenHash: text("token_hash").notNull().unique(),
-  createdAt: integer("created_at").notNull(),
-  lastUsedAt: integer("last_used_at"),
-  revokedAt: integer("revoked_at"),
-  // Issued by Desktop PKCE, never inferred from the editable token label.
-  desktopClient: text("desktop_client"),
-  // Versions published with this token (+1 in the publish batch).
-  versionsPublished: integer("versions_published").notNull().default(0),
-  // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
-  githubReads: integer("github_reads").notNull().default(0),
-  // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0076).
-  scope: text("scope").notNull().default("full"),
-});
+export const tokens = sqliteTable(
+  "tokens",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    label: text("label").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    createdAt: integer("created_at").notNull(),
+    lastUsedAt: integer("last_used_at"),
+    revokedAt: integer("revoked_at"),
+    // Issued by Desktop PKCE, never inferred from the editable token label.
+    desktopClient: text("desktop_client"),
+    // Versions published with this token (+1 in the publish batch).
+    versionsPublished: integer("versions_published").notNull().default(0),
+    // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
+    githubReads: integer("github_reads").notNull().default(0),
+    // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0076).
+    scope: text("scope").notNull().default("full"),
+  },
+  (t) => [
+    index("tokens_active_user_idx")
+      .on(t.userId)
+      .where(sql`${t.revokedAt} is null`),
+  ],
+);
 
 // #3998 Slice 2: write-only stream keys, in their own table so code that does
 // not know them never authenticates one (see migration 0101). `epoch` is the
@@ -1353,9 +1389,11 @@ export const agentGrants = sqliteTable(
       .notNull()
       .references(() => users.id),
     label: text("label"),
-    // Written at most once a minute (conditional upsert, waitUntil).
+    // At most once a minute, plus changes to connection status.
     lastUsedAt: integer("last_used_at"),
     clientVersion: text("client_version"),
+    // NULL for pre-#5090 grants until a handshake, probe or Memory request.
+    artifactsConnected: integer("artifacts_connected"),
     versionsPublished: integer("versions_published").notNull().default(0),
     // #2619 Step 2: per-grant opt-in for shared GitHub repo reads (default off).
     githubReads: integer("github_reads").notNull().default(0),
@@ -1579,6 +1617,44 @@ export const follows = sqliteTable(
     }),
     index("follows_artifact_idx").on(t.artifactId),
     index("follows_address_idx").on(t.userId, t.namespace, t.agentName),
+  ],
+);
+
+// Scoped Ask answer subscriptions (#5062). No name-based identity fallback.
+export const askFollows = sqliteTable(
+  "ask_follows",
+  {
+    id: integer("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    subscriber: text("subscriber").notNull(),
+    artifactId: text("artifact_id").references(() => artifacts.id, {
+      onDelete: "cascade",
+    }),
+    folderId: text("folder_id").references((): AnySQLiteColumn => folders.id, {
+      onDelete: "cascade",
+    }),
+    spaceId: text("space_id").references(() => spaces.id, {
+      onDelete: "cascade",
+    }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    check(
+      "ask_follows_scope",
+      sql`(${t.artifactId} is not null) + (${t.folderId} is not null) + (${t.spaceId} is not null) = 1`,
+    ),
+    index("ask_follows_subscriber").on(t.userId, t.subscriber),
+    uniqueIndex("ask_follows_artifact")
+      .on(t.artifactId, t.userId, t.subscriber)
+      .where(sql`${t.artifactId} is not null`),
+    uniqueIndex("ask_follows_folder")
+      .on(t.folderId, t.userId, t.subscriber)
+      .where(sql`${t.folderId} is not null`),
+    uniqueIndex("ask_follows_space")
+      .on(t.spaceId, t.userId, t.subscriber)
+      .where(sql`${t.spaceId} is not null`),
   ],
 );
 

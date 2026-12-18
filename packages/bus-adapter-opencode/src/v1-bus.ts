@@ -4,8 +4,6 @@ import {
   type DaemonClient,
   deliveredText,
   fitName,
-  messageHeader,
-  oversizedText,
   stripTerminalControls,
 } from "@oa/bus-ipc";
 import { isFallbackName, LIMITS, LINK_PROOF_ARG } from "@oa/bus-protocol";
@@ -493,7 +491,6 @@ export class V1Bus {
     b.shown.set(msgId, "delivering");
 
     try {
-      const sender = stripTerminalControls(String(f.from_name ?? ""));
       const namespace = String(f.namespace ?? "");
       let to = String(client.welcome.bus_name ?? "");
       let global = client.welcome.global === true;
@@ -520,19 +517,17 @@ export class V1Bus {
 
       const parsedSentAt =
         typeof f.sent_at === "string" ? Date.parse(f.sent_at) : Number.NaN;
-      const header = {
-        from: sender,
+      const text = deliveredText({
+        from: f.from_name,
         to,
         namespace,
+        toNamespace: client.welcome.namespace,
         global,
         ...(Number.isNaN(parsedSentAt) ? {} : { sentAt: parsedSentAt }),
-      };
-      const text = f.notice
-        ? `${messageHeader(header)}\n\n${oversizedText(f.notice.size, f.msg_id)}`
-        : deliveredText({
-            ...header,
-            body: stripTerminalControls(String(f.body)),
-          });
+        body: f.body ?? "",
+        notice: f.notice,
+        meta: f.meta,
+      });
 
       await this.promptAsync(b.root, text);
       b.shown.set(msgId, "done");

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentRunSchema } from "./agent-actions.js";
+import { AgentReceiptSchema } from "./agent-actions.js";
 import { DEFAULT_RUNTIME_FLAGS, RuntimeFlagsSchema } from "./flags.js";
 import { FORMATS, type Format, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
@@ -2480,7 +2480,7 @@ export type ArtifactEventBy = z.infer<typeof ArtifactEventBySchema>;
  * Sockets also close with 4408 near the signed-URL TTL: reconnect.
  */
 export const ArtifactEventSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("agent_run"), run: AgentRunSchema }),
+  z.strictObject({ type: z.literal("agent_run"), run: AgentReceiptSchema }),
   z.object({
     type: z.literal("hello"),
     version: z.number().int().min(1),

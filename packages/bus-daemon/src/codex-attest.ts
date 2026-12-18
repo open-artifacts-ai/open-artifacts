@@ -35,6 +35,11 @@ import { parse as parseToml } from "smol-toml";
 import type { CodexControlThread } from "./codex-control.ts";
 import { sameDarwinProcesses } from "./darwin-procs.ts";
 import { lstartEpoch } from "./presence/opencode.ts";
+import {
+  batchProbe,
+  type WindowsProbes,
+  windowsProbes,
+} from "./process-inspection.ts";
 import { lockHoldersWindows } from "./win-locks.ts";
 
 export { CODEX_REFUSALS, CODEX_TOOL_NAMESPACE } from "@oa/bus-ipc";
@@ -145,7 +150,16 @@ export type Hold = { pid: number; file: string };
 /** The parent, unabridged start time (ps lstart or CIM UTC) and executable. */
 export type Proc = { ppid: number; start: string; comm: string };
 
+/** Evidence for one decision. A failed read must never fall back to a
+ * synchronous probe or a previous decision's evidence. */
+export type CodexInspection = {
+  procs: NonNullable<CodexAttestDeps["procs"]>;
+  holding: typeof holdingFiles;
+  holdersOf: NonNullable<CodexAttestDeps["holdersOf"]>;
+};
+
 export type CodexAttestDeps = {
+  windows?: WindowsProbes;
   /** Codex's home; default `${CODEX_HOME:-~/.codex}` as the daemon sees it. */
   home?: string;
   /** One `ps -o pid=,ppid=,lstart=,comm=` for all of `pids`; a gone pid is absent. */
@@ -183,12 +197,22 @@ export type CodexAttest =
       pid: number;
       /** #1856: the call was a proxied Open Artifacts call: only link_proof may follow. */
       linkOnly?: true;
+      /** Reuse this hello's process and lock evidence to check a prior writer. */
+      inspection?: CodexInspection;
     }
   | { ok: false; reason: string };
 
 export type CodexAttestor = {
+  /** Read the process and writer evidence for one Windows sweep or discovery. */
+  inspectWindows?: (
+    threads: readonly string[],
+    pids?: number[],
+  ) => Promise<CodexInspection>;
   /** May await process inspection and one retry for an absent call. */
-  attest: (hello: Hello) => CodexAttest | Promise<CodexAttest>;
+  attest: (
+    hello: Hello,
+    priorPid?: number,
+  ) => CodexAttest | Promise<CodexAttest>;
   /** `attest` without the retry: an absent call is refused at once. */
   attestNow: (hello: Hello) => CodexAttest;
   /**
@@ -203,7 +227,7 @@ export type CodexAttestor = {
   sweep: (
     live: { thread: string; pid: number; live?: boolean }[],
     relock: boolean,
-    inspect?: CodexAttestDeps["procs"],
+    inspect?: CodexAttestDeps["procs"] | CodexInspection,
     onCwd?: (thread: string, cwd: string) => void,
   ) => Set<string>;
   /**
@@ -214,6 +238,7 @@ export type CodexAttestor = {
    */
   holders: (
     threads: string[],
+    io?: CodexInspection,
   ) => Map<string, { pid: number; start: string }> | undefined;
   /** The start time pinned for a codex process, if it is pinned (#1748). */
   startOf: (pid: number) => string | undefined;
@@ -224,7 +249,10 @@ export type CodexAttestor = {
    * daemon's own earlier attestation; nothing in CODEX_HOME is believed more
    * than at the first hello. A thread that fails leaves nothing behind.
    */
-  restore: (r: { thread: string; pid: number; start: string }) => CodexRestore;
+  restore: (
+    r: { thread: string; pid: number; start: string },
+    io?: CodexInspection,
+  ) => CodexRestore;
   /**
    * #3108: a call the server saw at /mcp (an entry Codex signs in itself, so
    * the call carries no proof) is open in `o.pid`'s thread. Returns the
@@ -237,13 +265,17 @@ export type CodexAttestor = {
   remote: (
     check: unknown,
     o: { pid: number; namespaces: readonly string[]; cwd?: string },
+    io?: CodexInspection,
   ) => Promise<{ ns: string } | false>;
   /**
    * #3027: threads whose writer lock is currently held by a live `codex`
    * process (no rollout required; skips on-disk subagent/spawned rollouts).
    * Undefined when lock or process inspection fails.
    */
-  heldLocks: (threads: readonly string[]) => Set<string> | undefined;
+  heldLocks: (
+    threads: readonly string[],
+    io?: CodexInspection,
+  ) => Set<string> | undefined;
   /**
    * #3393: discovers live user Codex threads holding writer locks in
    * `$CODEX_HOME/thread-writer-locks/` that are not in `known` (or only those
@@ -255,6 +287,7 @@ export type CodexAttestor = {
     known: ReadonlySet<string>,
     only?: readonly string[],
     control?: ReadonlyMap<string, CodexControlThread>,
+    io?: CodexInspection,
   ) => DiscoveredCodex[] | undefined;
 };
 
@@ -410,10 +443,11 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return ((seconds ?? Number.POSITIVE_INFINITY) + 1) * 1000;
   };
   const procs = deps.procs ?? psRows;
+  const win =
+    windows && !deps.procs ? (deps.windows ?? windowsProbes()) : undefined;
   const readHello =
-    deps.helloProcs ??
-    (deps.procs || process.platform === "win32" ? undefined : psRowsAsync);
-  const helloRows = readHello && batchHelloRows(readHello);
+    deps.helloProcs ?? (deps.procs || windows ? undefined : psRowsAsync);
+  const helloRows = readHello && batchProbe(readHello, true);
   // Cache verified pairs together. A new child must prove its actual parent.
   const verified = new Map<number, { parent: Proc; child: Proc; at: number }>();
   const holding: typeof holdingFiles =
@@ -471,7 +505,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     pid: number,
     start: string,
   ) => meta?.originator === "T3 Code" && deps.underT3Code?.(pid, start);
-  const no = (reason: string): CodexAttest => ({ ok: false, reason });
+  const no = (reason: string) => ({ ok: false as const, reason });
 
   /** P is gone or is another process now: nothing it proved stands. */
   const forget = (p: number) => {
@@ -486,23 +520,72 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     for (const [t, s] of scans) if (s.pid === p) scans.delete(t);
   };
 
-  const check = (
-    hello: Hello,
-    retry: boolean,
-    inspect = procs,
-  ): CodexAttest | Promise<CodexAttest> => {
-    const cx = hello.codex;
-    if (!cx || cx.thread_id !== hello.agent_ref)
-      return no("codex hello does not name its thread");
+  // The synchronous decision code can only see evidence collected for
+  // this operation. A new owner pinned during an OS read cannot be evicted
+  // by a stale observation.
+  const observedProcesses = (
+    pids: number[],
+    rows: Rows,
+    before: ReadonlyMap<number, string>,
+  ): CodexInspection["procs"] => {
+    const observed = new Set(pids);
+    const current = (id: number) =>
+      observed.has(id) &&
+      (before.get(id) === pinned.get(id) ||
+        (pinned.has(id) && rows?.get(id)?.start === pinned.get(id)));
+    return (ids) => (ids.every(current) ? rows : undefined);
+  };
+
+  const inspection = (
+    procs: CodexInspection["procs"],
+    files: string[],
+    writers: Map<string, number[]> | undefined,
+  ): CodexInspection => {
+    const checked = new Set(files);
+    const holdersOf = (paths: string[]) =>
+      paths.every((f) => checked.has(f)) ? writers : undefined;
+    return {
+      procs,
+      holdersOf,
+      holding: (pairs) => {
+        const held = holdersOf(pairs.map((p) => p.file));
+        return (
+          held &&
+          pairs.map(({ file, pid }) => held.get(file)?.includes(pid) ?? false)
+        );
+      },
+    };
+  };
+
+  const inspectWindows = async (
+    reader: WindowsProbes,
+    threads: readonly string[],
+    pids: number[] = [],
+  ) => {
     const home = deps.home ?? codexHome();
-    const thread = cx.thread_id;
-    const p = cx.ppid;
+    const files = threads
+      .filter((t) => CodexThreadIdSchema.safeParse(t).success)
+      .map((t) => lockOf(home, t))
+      .filter(plainFile);
+    const before = new Map(pinned);
+    const writers = await reader.writers(files);
+    const ids = [
+      ...new Set([...pids, ...Array.from(writers?.values() ?? []).flat()]),
+    ];
+    const snapshot = observedProcesses(
+      ids,
+      await reader.processes(ids),
+      before,
+    );
+    return inspection(snapshot, files, writers);
+  };
+
+  const parentOf = (rows: Rows, child: number, p: number) => {
     // 1. Parent: the claimed ppid is the adapter's real parent, and it is codex.
-    const rows = inspect([hello.pid, p]);
     // ps timed out or failed: unknown, never "not Codex" and never admitted.
     if (!rows) return no(CODEX_REFUSALS.procUnknown);
     const proc = rows.get(p);
-    if (!proc || rows.get(hello.pid)?.ppid !== p || !isCodex(proc))
+    if (!proc || rows.get(child)?.ppid !== p || !isCodex(proc))
       return no(CODEX_REFUSALS.notCodex);
     const was = pinned.get(p);
     if (was !== undefined && was !== proc.start) {
@@ -510,6 +593,23 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       forget(p);
       return no(CODEX_REFUSALS.restarted);
     }
+    return proc;
+  };
+
+  const check = (
+    hello: Hello,
+    retry: boolean,
+    inspect = procs,
+    holds = holding,
+  ): CodexAttest | Promise<CodexAttest> => {
+    const cx = hello.codex;
+    if (!cx || cx.thread_id !== hello.agent_ref)
+      return no("codex hello does not name its thread");
+    const home = deps.home ?? codexHome();
+    const thread = cx.thread_id;
+    const p = cx.ppid;
+    const proc = parentOf(inspect([hello.pid, p]), hello.pid, p);
+    if ("ok" in proc) return proc;
     const key = `${p}\0${proc.start}\0${thread}`;
     const row = threadRow(home, thread);
     let proof = proofs.get(key);
@@ -539,7 +639,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         return no(CODEX_REFUSALS.lockMissing);
       }
       const continuing = darwin && proof && !lapsed.has(key) ? [lock] : [];
-      const held = holding([{ pid: p, file: lock }], continuing)?.[0];
+      const held = holds([{ pid: p, file: lock }], continuing)?.[0];
       if (held === undefined) return no(CODEX_REFUSALS.lockUnknown);
       if (!held) {
         if (proof) lapsed.add(key);
@@ -649,15 +749,12 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     });
   };
 
-  const sweep: CodexAttestor["sweep"] = (
-    live,
-    relock,
-    inspect = procs,
-    onCwd,
-  ) => {
+  const sweep: CodexAttestor["sweep"] = (live, relock, inspect, onCwd) => {
+    const io = typeof inspect === "object" ? inspect : undefined;
+    const read = typeof inspect === "function" ? inspect : (io?.procs ?? procs);
     const home = deps.home ?? codexHome();
     const rows = live.length
-      ? inspect([...new Set(live.map((l) => l.pid))])
+      ? read([...new Set(live.map((l) => l.pid))])
       : new Map<number, Proc>();
     const still = new Set<string>();
     // ps could not run: nothing is learned, so live stays live.
@@ -694,7 +791,9 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
           .filter((r) => r.was && !lapsed.has(r.key))
           .map((r) => r.hold.file)
       : [];
-    const held = pairs.length ? holding(pairs, continuing) : [];
+    const held = pairs.length
+      ? (io?.holding ?? holding)(pairs, continuing)
+      : [];
     if (!held) return alive;
     recheck.forEach(({ thread, key }, i) => {
       if (held[i]) {
@@ -721,9 +820,9 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return still;
   };
 
-  const restore: CodexAttestor["restore"] = ({ thread, pid, start }) => {
+  const restore: CodexAttestor["restore"] = ({ thread, pid, start }, io) => {
     const home = deps.home ?? codexHome();
-    const rows = procs([pid]);
+    const rows = (io?.procs ?? procs)([pid]);
     if (!rows) return { unknown: true };
     const proc = rows.get(pid);
     if (!proc || !isCodex(proc) || proc.start !== start)
@@ -749,7 +848,12 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     pinned.set(pid, start);
     proofs.set(`${pid}\0${start}\0${thread}`, { cwd, rollout });
     // An inconclusive sweep preserves live sessions. A restore isn't live yet.
-    if (sweep([{ thread, pid, live: false }], true).has(thread)) return { cwd };
+    if (
+      sweep([{ thread, pid, live: false }], true, io ?? (() => rows)).has(
+        thread,
+      )
+    )
+      return { cwd };
     // Failed: drop this thread's proof; the pin goes unless another thread uses it.
     proofs.delete(`${pid}\0${start}\0${thread}`);
     lapsed.delete(`${pid}\0${start}\0${thread}`);
@@ -772,16 +876,20 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     );
   };
 
-  const holders: CodexAttestor["holders"] = (threads) => {
+  const holders: CodexAttestor["holders"] = (threads, io) => {
     const home = deps.home ?? codexHome();
     const files = threads.filter((t) => plainFile(lockOf(home, t)));
     if (!files.length) return new Map();
-    const held = lockHolders(files.map((t) => lockOf(home, t)));
+    const held = (io?.holdersOf ?? lockHolders)(
+      files.map((t) => lockOf(home, t)),
+    );
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const t of files)
       for (const p of held.get(lockOf(home, t)) ?? []) pids.add(p);
-    const rows = pids.size ? procs([...pids]) : new Map<number, Proc>();
+    const rows = pids.size
+      ? (io?.procs ?? procs)([...pids])
+      : new Map<number, Proc>();
     if (!rows) return undefined;
     const out = new Map<string, { pid: number; start: string }>();
     for (const t of files) {
@@ -805,18 +913,22 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
   /** Per `${thread}\0${item}`: links given, at most REMOTE_PER_ITEM. */
   const perItem = new Map<string, number>();
 
-  const remote: CodexAttestor["remote"] = async (frame, o) => {
+  const remote: CodexAttestor["remote"] = async (frame, o, io) => {
     const f = parseRemote(frame);
     if (!f || o.namespaces.length === 0) return false;
     const home = deps.home ?? codexHome();
-    const rows = procs([o.pid]);
+    if (!io && win) io = await inspectWindows(win, [f.thread], [o.pid]);
+    const rows = (io?.procs ?? procs)([o.pid]);
     const proc = rows?.get(o.pid);
     if (!proc || !isCodex(proc)) return false;
     // A reused pid or another start than the one this daemon pinned.
     const was = pinned.get(o.pid);
     if (was !== undefined && was !== proc.start) return false;
     const lock = lockOf(home, f.thread);
-    if (!plainFile(lock) || !holding([{ pid: o.pid, file: lock }])?.[0])
+    if (
+      !plainFile(lock) ||
+      !(io?.holding ?? holding)([{ pid: o.pid, file: lock }])?.[0]
+    )
       return false;
     if (!isUserThread(home, f.thread)) return false;
     const row = threadRow(home, f.thread);
@@ -887,7 +999,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return r ? admit(r) : false;
   };
 
-  const discover: CodexAttestor["discover"] = (known, only, control) => {
+  const discover: CodexAttestor["discover"] = (known, only, control, io) => {
     const home = deps.home ?? codexHome();
     const locksDir = join(home, "thread-writer-locks");
     let candidates: string[];
@@ -959,7 +1071,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     }
     if (ready.length === 0) return [];
     const files = ready.map((r) => lockOf(home, r.thread));
-    const held = lockHolders(
+    const held = (io?.holdersOf ?? lockHolders)(
       files,
       only !== undefined && files.length <= 32 ? undefined : locksDir,
     );
@@ -967,7 +1079,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const pids = new Set<number>();
     for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
     if (pids.size === 0) return [];
-    const rows = procs([...pids]);
+    const rows = (io?.procs ?? procs)([...pids]);
     if (!rows) return undefined;
     const out: DiscoveredCodex[] = [];
     for (const { thread: t, rollout, cwd } of ready) {
@@ -1002,7 +1114,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return out;
   };
 
-  const heldLocks: CodexAttestor["heldLocks"] = (threads) => {
+  const heldLocks: CodexAttestor["heldLocks"] = (threads, io) => {
     const home = deps.home ?? codexHome();
     const locksDir = join(home, "thread-writer-locks");
     const ready: string[] = [];
@@ -1015,12 +1127,15 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     }
     if (ready.length === 0) return new Set();
     const files = ready.map((t) => lockOf(home, t));
-    const held = lockHolders(files, files.length <= 32 ? undefined : locksDir);
+    const held = (io?.holdersOf ?? lockHolders)(
+      files,
+      files.length <= 32 ? undefined : locksDir,
+    );
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
     if (pids.size === 0) return new Set();
-    const rows = procs([...pids]);
+    const rows = (io?.procs ?? procs)([...pids]);
     if (!rows) return undefined;
     const out = new Set<string>();
     for (const t of ready) {
@@ -1055,12 +1170,12 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
   const attestWithRows = async (
     hello: Hello,
     p: number,
-    read: ReturnType<typeof batchHelloRows>,
+    read: NonNullable<CodexAttestDeps["helloProcs"]>,
   ) => {
     const pid = hello.pid;
 
     if (!darwin) {
-      const rows = await read(pid, p);
+      const rows = await read([pid, p]);
       return check(hello, true, () => rows);
     }
     const hit = verified.get(pid);
@@ -1090,7 +1205,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       }
     }
     verified.delete(pid);
-    const rows = await read(pid, p);
+    const rows = await read([pid, p]);
     const at = performance.now();
     const result = await check(hello, true, () => rows);
     const child = rows?.get(pid);
@@ -1103,13 +1218,56 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return result;
   };
 
+  const attestWindows = async (
+    reader: WindowsProbes,
+    hello: Hello,
+    cx: NonNullable<Hello["codex"]>,
+    priorPid?: number,
+  ) => {
+    const thread = cx.thread_id;
+    if (
+      !CodexThreadIdSchema.safeParse(thread).success ||
+      used.get(thread)?.has(cx.call_id)
+    )
+      return no(CODEX_REFUSALS.callNotFound);
+    if (cx.thread_source && SPAWNED_SOURCES.has(cx.thread_source))
+      return no(CODEX_REFUSALS.subagent);
+    const ids = [hello.pid, cx.ppid];
+    if (priorPid !== undefined) ids.push(priorPid);
+    // Refuse bad identities before starting a lock probe. check() verifies
+    // pins and replay state again after the await, against the same rows.
+    const before = new Map(pinned);
+    const snapshot = observedProcesses(
+      ids,
+      await reader.processes(ids),
+      before,
+    );
+    const parent = parentOf(snapshot([hello.pid, cx.ppid]), hello.pid, cx.ppid);
+    if ("ok" in parent) return parent;
+    const file = lockOf(deps.home ?? codexHome(), thread);
+    const files = plainFile(file) ? [file] : [];
+    const io = inspection(snapshot, files, await reader.writers(files));
+    const result = await check(hello, true, io.procs, io.holding);
+    return result.ok && priorPid !== undefined
+      ? { ...result, inspection: io }
+      : result;
+  };
+
   return {
+    ...(win
+      ? {
+          inspectWindows: (threads: readonly string[], pids?: number[]) =>
+            inspectWindows(win, threads, pids),
+        }
+      : {}),
     remote,
     holders,
     heldLocks,
     discover,
-    attest: (hello) => {
+    attest: (hello, priorPid) => {
       const cx = hello.codex;
+      if (win && cx && cx.thread_id === hello.agent_ref)
+        return attestWindows(win, hello, cx, priorPid);
       if (!helloRows || !cx || cx.thread_id !== hello.agent_ref)
         return check(hello, true);
       return attestWithRows(hello, cx.ppid, helloRows);
@@ -1572,40 +1730,6 @@ const exitedOne = (e: unknown): boolean => {
 
 type Rows = Map<number, Proc> | undefined;
 
-/**
- * Combine cold hellos received in the same poll cycle. At most one ps runs
- * at a time and the next batch collects while it runs.
- */
-function batchHelloRows(read: (pids: number[]) => Promise<Rows>) {
-  let pending = new Set<number>();
-  let waiters: ((rows: Rows) => void)[] = [];
-  let running = false;
-  const flush = async () => {
-    const ids = [...pending];
-    const batch = waiters;
-    pending = new Set();
-    waiters = [];
-    let rows: Rows;
-    try {
-      rows = await read(ids);
-    } catch {
-      // Unknown process identity refuses the whole batch. Never reuse old rows.
-    }
-    for (const resolve of batch) resolve(rows);
-    if (waiters.length) setImmediate(flush);
-    else running = false;
-  };
-  return (pid: number, parent: number) =>
-    new Promise<Rows>((resolve) => {
-      pending.add(pid).add(parent);
-      waiters.push(resolve);
-      if (!running) {
-        running = true;
-        setImmediate(flush);
-      }
-    });
-}
-
 const psArgs = (pids: number[]) => [
   "-o",
   "pid=,ppid=,lstart=,comm=",
@@ -1973,7 +2097,7 @@ function isArtifactsProxyEntry(entry: Record<string, unknown>): boolean {
     args.push(a);
   }
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === "mcp-artifacts") return true;
+    if (args[i] === "mcp-artifacts" || args[i] === "mcp-memory") return true;
     if (args[i] === "mcp" && args[i + 1] === "open-artifacts") return true;
   }
   return false;
@@ -1982,8 +2106,8 @@ function isArtifactsProxyEntry(entry: Record<string, unknown>): boolean {
 /**
  * #3995: extracts the Codex tool namespaces (`mcp__<entry>`) for every enabled
  * `[mcp_servers.<name>]` entry in `$CODEX_HOME/config.toml` that invokes
- * `oa-bus mcp-artifacts` (or `oa-bus mcp open-artifacts`). When `expectedBusHome`
- * is provided, only entries whose `env.OA_BUS_HOME` (or default `busHome()`)
+ * `oa-bus mcp-artifacts`, `oa-bus mcp open-artifacts` or `oa-bus mcp-memory`.
+ * When `expectedBusHome` is provided, only entries whose `env.OA_BUS_HOME` (or default `busHome()`)
  * matches `expectedBusHome` are returned.
  */
 export function parseCodexArtifactsProxyNamespaces(

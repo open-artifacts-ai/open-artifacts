@@ -18,6 +18,16 @@ describe("the brief rules (#3043)", () => {
     for (const r of rules) expect(r.startsWith("- ")).toBe(true);
   });
 
+  it("scopes optional reads and checks live decisions before handoff (#5062, #5063)", () => {
+    expect(BRIEF_RULES).toContain(
+      "If needed, use list_comments only with the named threadId. Check it and list_user_decisions live before reporting open or waiting.",
+    );
+    expect(BRIEF_RULES).toContain("follow (ask_answered) or ask.notify");
+    expect(BRIEF_RULES).toContain(
+      "Only answer.yes on your own Ask is approval.",
+    );
+  });
+
   it("fits the budget a harness will show, so no rule is cut", () => {
     expect(BRIEF_RULES_MAX_BYTES).toBe(1_800);
     expect(briefRulesBytes()).toBeLessThan(BRIEF_RULES_MAX_BYTES);

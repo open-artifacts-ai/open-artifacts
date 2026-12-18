@@ -37,6 +37,8 @@ import {
   type Member,
   MOBILE_NATIVE_TRIAGE_FLAG,
   R,
+  RATE_PREFIX,
+  type RatePrefix,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
@@ -116,7 +118,7 @@ import {
   MACHINE_ID_HEADER,
   MACHINE_LABEL_HEADER,
 } from "./hub.js";
-import { BUS_WRITE_KEY, overLimit } from "./rate-limit.js";
+import { overLimit } from "./rate-limit.js";
 import {
   BUS_SEND_PATH,
   putSendKey,
@@ -132,25 +134,25 @@ import { busUpdatesPaused } from "./updates.js";
 // instance"). Every /bus route answers 404 while the bus is off (BUS_HUB
 // unbound, or HOSTED=1 until #1299). /api/v1/bus/* are the dashboard's.
 
-/** RL_ANON keys (30 per key per minute). */
+/** Legacy readers scan these literals. The hosted contract generator keeps them in sync. */
 export const RL_KEYS = {
   /** POST /bus/device, per client IP (IPv6 per /64). */
-  device: "bus-dev:ip:",
+  device: "bus-dev:ip:" satisfies RatePrefix<"busDevice">,
   /** POST /bus/device/token, per client IP. */
-  tokenIp: "bus-tok:ip:",
+  tokenIp: "bus-tok:ip:" satisfies RatePrefix<"busTokenIp">,
   /** POST /bus/device/token, per device code (its hash). */
-  tokenCode: "bus-tok:dc:",
+  tokenCode: "bus-tok:dc:" satisfies RatePrefix<"busTokenCode">,
   /** POST /bus/approve step=decide, per signed-in member. */
-  approve: "bus-approve:u:",
+  approve: "bus-approve:u:" satisfies RatePrefix<"busApprove">,
   /** POST /bus/approve step=code (typing a code), per member and per IP. */
-  code: "bus-code:u:",
-  codeIp: "bus-code:ip:",
+  code: "bus-code:u:" satisfies RatePrefix<"busCode">,
+  codeIp: "bus-code:ip:" satisfies RatePrefix<"busCodeIp">,
   /** PUT and DELETE of roles and links (#1358), per signed-in member. */
-  write: BUS_WRITE_KEY,
+  write: RATE_PREFIX.busWrite,
   /** GET /bus/connect, per client IP (IPv6 per /64), before the token lookup (#2359). */
-  connect: "bus-conn:ip:",
+  connect: "bus-conn:ip:" satisfies RatePrefix<"busConnect">,
   /** #3808: before looking up any digest. D1 also caps each key across IPs. */
-  send: "bus-send:ip:",
+  send: "bus-send:ip:" satisfies RatePrefix<"busSend">,
 } as const;
 
 /** Outstanding (unexpired) device codes per install; a new code past it is 429. */

@@ -82,7 +82,9 @@ export function MentionMirror({
   field,
   text,
   agents,
+  presence,
 }: {
+  presence?: boolean;
   field: RefObject<HTMLTextAreaElement | null>;
   text: string;
   agents: readonly (ArtifactAgent & { invited?: boolean; me?: boolean })[];
@@ -147,6 +149,7 @@ export function MentionMirror({
       ref={box}
       aria-hidden="true"
       data-oa-mirror=""
+      data-presence-mentions={presence || undefined}
       className="pointer-events-none absolute top-0 left-0 z-0 box-border h-full overflow-hidden border-transparent border-solid text-foreground"
     >
       <div ref={inner} data-oa-mirror-inner="">

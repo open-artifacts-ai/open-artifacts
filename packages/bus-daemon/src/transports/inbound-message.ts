@@ -1,26 +1,30 @@
-import {
-  messageHeader,
-  neutralizeBody,
-  stripTerminalControls,
-} from "@oa/bus-ipc";
+import { deliveredText } from "@oa/bus-ipc";
 import type { AgentRecord } from "../agents.ts";
 import type { Mail } from "../deliver.ts";
 
-/** Preserve bus-generated fetch notices and neutralize ordinary peer text. */
+type Recipient = Pick<AgentRecord, "busName" | "global"> & {
+  namespace?: string;
+};
+
+/** The native and prompt transports bind their retry IDs outside the text. */
 export function inboundMessageText(
-  agent: Pick<AgentRecord, "busName" | "global">,
+  agent: Recipient,
   mail: Mail,
   now?: number,
+  envelope: "id" | "native" | "prompt" = "id",
 ): string {
-  const header = `${messageHeader({
+  return deliveredText({
     from: mail.from_name,
     to: agent.busName,
     namespace: mail.namespace,
+    toNamespace: agent.namespace,
     global: agent.global,
-    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
-    ...(now !== undefined ? { now } : {}),
-  })} (msg_id ${mail.msg_id})`;
-  return mail.notice
-    ? `${header}\n\n${mail.body}`
-    : `${header}\n\n${neutralizeBody(stripTerminalControls(mail.body))}`;
+    sentAt: mail.sentAt,
+    now,
+    body: mail.body,
+    meta: mail.meta,
+    notice: mail.notice,
+    msgId: envelope === "id" ? mail.msg_id : undefined,
+    native: envelope === "native",
+  });
 }

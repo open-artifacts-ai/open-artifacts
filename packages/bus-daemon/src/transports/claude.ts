@@ -19,11 +19,11 @@ import {
   MAX_SOCKET_PATH,
   readPipeSecret,
 } from "@oa/bus-adapter-claude-code";
-import { formatAgeStamp } from "@oa/bus-ipc";
 import { isId, LIMITS, newMsgId } from "@oa/bus-protocol";
 import type { AgentRecord } from "../agents.ts";
 import type { DeliverOutcome, Mail } from "../deliver.ts";
 import { HeldStore } from "./held.ts";
+import { inboundMessageText } from "./inbound-message.ts";
 
 type Detail = "denied" | "refused" | "expired" | "dropped";
 type Status = "held" | "delivered" | Detail;
@@ -405,17 +405,13 @@ export class ClaudeTransport {
     sink.claudeFrom = `uds:${target.socketPath}`;
     this.#expecting.set(mail.msg_id, sink.key);
     try {
-      const age =
-        mail.sentAt !== undefined
-          ? formatAgeStamp(mail.sentAt, this.opts.now?.())
-          : undefined;
       await inject({
         socketPath: target.socketPath,
         peerToken: target.peerToken,
         fromSocket: sink.path,
         fromName: mail.from_name,
         msgId: mail.msg_id,
-        text: age ? `${age}\n${mail.body}` : mail.body,
+        text: inboundMessageText(agent, mail, this.opts.now?.(), "native"),
         timeoutMs: this.opts.injectTimeoutMs,
       });
     } catch (e) {

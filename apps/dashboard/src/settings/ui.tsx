@@ -104,18 +104,27 @@ export function SettingsCard({
   );
 }
 
-export const copyText = (text: string, ok: string, onCopied?: () => void) => {
-  const failed = () =>
+export const copyText = async (
+  text: string,
+  ok: string,
+  onCopied?: () => void,
+  feedback?: { id: string; current: () => boolean },
+) => {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    if (feedback && !feedback.current()) return;
     toast({
+      id: feedback?.id,
       title: "Couldn't copy",
       description: "Select it and copy it yourself.",
       tone: "danger",
     });
-  if (!navigator.clipboard) return failed();
-  navigator.clipboard.writeText(text).then(() => {
-    toast({ title: ok, tone: "success" });
-    onCopied?.();
-  }, failed);
+    return;
+  }
+  if (!feedback || feedback.current())
+    toast({ id: feedback?.id, title: ok, tone: "success" });
+  onCopied?.();
 };
 
 /** Code with its Copy button beside it (never over it); no outer padding, so

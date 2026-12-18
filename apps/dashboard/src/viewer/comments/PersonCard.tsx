@@ -1,6 +1,9 @@
 import type { CommentAuthor } from "@oa/shared";
 import { CheckCheck, Clock } from "lucide-react";
+import { createContext, useContext } from "react";
 import { AppMark, tidyToken } from "../../bus/AgentApp";
+import { ProfileContent, type ProfileRef } from "../presence/Profile";
+import { useProfilePopover } from "../presence/useProfilePopover";
 import { TXT } from "../ui";
 import { AuthorFace } from "./AuthorFace";
 import { useDetail } from "./detail";
@@ -20,20 +23,18 @@ export type PersonCardDelivery = {
 };
 
 /** The handlers and open state handed to the trigger. */
-export type PersonCardTriggerProps = Omit<
-  ReturnType<typeof useDetail>["props"],
-  "onMouseLeave" | "onBlur"
->;
+export type PersonCardTriggerProps = React.HTMLAttributes<HTMLElement>;
 
-/** One card for a person or agent, opened from a name, face or mention (#3939). */
-export function PersonCard({
-  trigger,
-  a,
-  role,
-  machine,
-  live,
-  delivery,
-}: {
+export const CommentProfile = createContext<{
+  artifactId: string;
+  thread: string;
+  comment: string;
+  audience: string;
+  restricted: boolean;
+} | null>(null);
+
+type Props = {
+  mention?: string;
   /** The element that opens the card; it gets the open state and the handlers. */
   trigger: (open: boolean, props: PersonCardTriggerProps) => React.ReactNode;
   a: CommentAuthor & { machine?: string };
@@ -44,7 +45,61 @@ export function PersonCard({
   /** An agent's live state; a green dot and "Live" prefix the app line. */
   live?: boolean;
   delivery?: PersonCardDelivery;
-}) {
+};
+
+/** One card for a person or agent, opened from a name, face or mention. */
+export function PersonCard(props: Props) {
+  const context = useContext(CommentProfile);
+  if (!context) return <LegacyPersonCard {...props} />;
+  const { thread, comment, restricted, ...scope } = context;
+  return (
+    <ProfileCard
+      {...props}
+      restricted={restricted}
+      reference={{
+        ...scope,
+        source: {
+          thread,
+          comment,
+          ...(props.mention && { mention: props.mention }),
+        },
+      }}
+    />
+  );
+}
+
+function ProfileCard({
+  a,
+  trigger,
+  reference,
+  restricted,
+  delivery,
+}: Props & { reference: ProfileRef; restricted: boolean }) {
+  const popup = useProfilePopover<boolean>();
+  return (
+    <>
+      {trigger(!!popup.open, popup.trigger(true, true))}
+      {popup.render(
+        restricted && a.kind === "agent" ? "Agent" : a.name,
+        <ProfileContent
+          person={a}
+          reference={reference}
+          restricted={restricted}
+          delivery={delivery}
+        />,
+      )}
+    </>
+  );
+}
+
+function LegacyPersonCard({
+  trigger,
+  a,
+  role,
+  machine,
+  live,
+  delivery,
+}: Props) {
   // Keep the card open across the 6px gap and while the pointer is over it.
   const {
     open,

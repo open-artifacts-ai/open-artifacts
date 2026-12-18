@@ -21,7 +21,6 @@ import {
   desktopProxyEntry,
   installBusLauncher,
 } from "./bus-launcher.ts";
-import { safeDiagnostic } from "./bus-supervisor.ts";
 import {
   adapterFiles,
   bundledProxy,
@@ -46,8 +45,10 @@ import {
   type ProbeFailure,
   type ServiceChecks,
 } from "./connector-self-test.ts";
+import { logDesktop, safeDiagnostic } from "./desktop-logs.ts";
 import { type createDesktopMemory, memoryAccess } from "./desktop-memory.ts";
 import type { DesktopRuntime } from "./desktop-runtime.ts";
+import { connectorFailure } from "./onboarding-events.ts";
 import type { WorkspaceBus } from "./workspace-bus.ts";
 
 interface EngineOptions {
@@ -78,6 +79,9 @@ const failure = (
   error,
   manualSnippet: "",
 });
+
+const openCodeChanged =
+  "OpenCode changed during setup. Retry to check its version.";
 
 function setupDiagnostic(error: unknown): string {
   if (error instanceof Error && !("code" in error))
@@ -168,6 +172,7 @@ export function createConnectorEngine(deps: EngineOptions) {
     };
     const adapter = {
       ...profile,
+      platform,
       origin,
       assets: join(resources, "assets"),
       ...adapterFiles(env, active),
@@ -184,7 +189,24 @@ export function createConnectorEngine(deps: EngineOptions) {
     };
   }
 
-  async function connect(
+  async function connect(id: ConnectorId, action?: ConnectorAction) {
+    const result = await setup(id, action).catch((error) => {
+      logDesktop(busHome, "connector error other");
+      throw error;
+    });
+    // Review, cancellation and superseded attempts are not setup errors.
+    if (
+      !result.ok &&
+      !["confirm", "cancel", "shown", "changed"].includes(result.error)
+    )
+      logDesktop(
+        busHome,
+        `connector error ${connectorFailure(result) ?? "other"}`,
+      );
+    return result;
+  }
+
+  async function setup(
     id: ConnectorId,
     action?: ConnectorAction,
   ): Promise<ConnectConnectorResult> {
@@ -272,6 +294,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         stage = "other";
         const oc = await ctx.openCode.probe();
         if (!active()) return failure(id, "changed");
+        if (ctx.openCode.changed()) return fail(openCodeChanged);
         if (oc.kind === "absent" || oc.kind === "unknown")
           return fail(
             "Could not verify the OpenCode version for live comments. Check that opencode --version works and retry.",
@@ -357,9 +380,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         id === "claude-desktop" && (await claudeDesktopRunning({ platform }));
       if (!active()) return failure(id, "changed");
       if (id === "opencode" && ctx.openCode.changed())
-        return fail(
-          "OpenCode changed during setup. Retry to check its version.",
-        );
+        return fail(openCodeChanged);
       stage = "config_write";
       const entry = setupEntry(id, options, attempt);
       const launch: Launch = {
@@ -530,9 +551,10 @@ export function createConnectorEngine(deps: EngineOptions) {
             adapter,
             !!item.exact && !item.sharedAdapter && !item.workspaceHost,
           );
-      }
+      } else logDesktop(busHome, "connector error disconnect");
       return result;
     } catch {
+      logDesktop(busHome, "connector error disconnect");
       return failure(
         id,
         "Check this app’s hook and skill files to finish disconnecting.",

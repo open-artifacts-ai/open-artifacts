@@ -97,7 +97,6 @@ function InteractiveArtifactItem({
   artifact,
   showSpace,
   controls,
-  pinFolder,
   pinRank,
   controlsSlot,
   meId,
@@ -118,7 +117,6 @@ function InteractiveArtifactItem({
   artifact: ArtifactSummary;
   showSpace: boolean;
   controls: ReactNode;
-  pinFolder?: string;
   pinRank?: number;
   controlsSlot: "pins" | "icon";
   meId?: string;
@@ -143,7 +141,6 @@ function InteractiveArtifactItem({
     artifact,
     showSpace,
     controls,
-    pinFolder,
     meId,
     selecting,
     selected,
@@ -449,7 +446,6 @@ export function LibraryItems({
           selected && can.delete && selected.has(a.id),
         );
         const pin = !selected && pins?.action(a);
-        const pinFolder = pins?.globalView ? pins.location(a).name : undefined;
         const pinRank = compact ? index + 1 : undefined;
         const menu = selected ? (
           <input
@@ -589,7 +585,6 @@ export function LibraryItems({
               showSpace={showSpace}
               controls={controls}
               controlsSlot={controlsSlot}
-              pinFolder={pinFolder}
               pinRank={pinRank}
               meId={meId}
               selecting={controlled ? Boolean(selected) : undefined}
@@ -697,7 +692,6 @@ export function LibraryItems({
           artifact: a,
           showSpace,
           controls,
-          pinFolder,
           meId,
           ...(controlled
             ? {
@@ -732,11 +726,11 @@ export function LibraryItems({
 
   // Both sections use the same selection range, drag state and bulk actions.
   const n = pins?.pinnedCount ?? 0;
-  const full = !pins?.globalView && n >= MAX_PINS_PER_FOLDER;
+  const full = n >= MAX_PINS_PER_FOLDER;
   const itemsList =
     pins && n ? (
       <div className="min-w-0">
-        <PinHeading count={pins.count} global={pins.globalView} full={full} />
+        <PinHeading count={pins.count} full={full} />
         {renderItems(
           items.slice(0, n),
           true,

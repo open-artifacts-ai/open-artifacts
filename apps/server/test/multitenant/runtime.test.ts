@@ -42,6 +42,7 @@ import {
 import {
   meaningIds,
   recallAccess,
+  withQueryVector,
 } from "../../src/services/user-word-recall.js";
 import { b64u } from "../../src/services/web-push.js";
 import { versionFiles } from "../../src/site/hub-data.js";
@@ -570,7 +571,11 @@ it("forces vector filters and scopes direct ID reads, queries and deletes", asyn
   ).toEqual([1]);
   const recall = await recallAccess(b);
   if (recall.mode !== "hybrid") throw new Error("missing recall");
-  expect(await meaningIds(recall, "u", { text: "q" })).toEqual(["same"]);
+  expect(
+    await withQueryVector(recall, "memory_search", "q", (queryVector) =>
+      meaningIds(recall, "u", { queryVector }),
+    ),
+  ).toEqual(["same"]);
   await ia.deleteByIds(["same"]);
   expect(await ia.getByIds(["same"])).toEqual([]);
   expect(await ib.getByIds(["same"])).toMatchObject([

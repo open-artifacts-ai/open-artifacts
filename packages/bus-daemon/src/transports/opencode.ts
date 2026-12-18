@@ -1,11 +1,7 @@
 import { execFile } from "node:child_process";
-import {
-  deliveredText,
-  messageHeader,
-  stripTerminalControls,
-} from "@oa/bus-ipc";
 import type { AgentRecord } from "../agents.ts";
 import type { DeliverOutcome, Mail } from "../deliver.ts";
+import { inboundMessageText } from "./inbound-message.ts";
 
 /**
  * Runs a command to completion. `code` is null when the process did not exit
@@ -105,21 +101,10 @@ export class OpenCodeTransport {
   }
 
   async deliver(agent: AgentRecord, mail: Mail): Promise<DeliverOutcome> {
-    const header = {
-      from: mail.from_name,
-      to: agent.busName,
-      namespace: mail.namespace,
-      global: agent.global,
-      ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
-      ...(this.opts.now ? { now: this.opts.now() } : {}),
-    };
     return this.#prompt(
       agent,
       promptId(mail.msg_id, agent.ref),
-      // the bus's own oversized notice is not peer text: it is never escaped.
-      mail.notice
-        ? `${messageHeader(header)}\n\n${mail.body}`
-        : deliveredText({ ...header, body: stripTerminalControls(mail.body) }),
+      inboundMessageText(agent, mail, this.opts.now?.(), "prompt"),
     );
   }
 

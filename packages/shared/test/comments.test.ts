@@ -9,6 +9,7 @@ import {
   vi,
 } from "vitest";
 import {
+  AnswerBodySchema,
   ApiErrorSchema,
   ArtifactAgentSchema,
   ArtifactEventSchema,
@@ -432,6 +433,41 @@ describe("asks and mentions (#1535)", () => {
       "/api/v1/artifacts/a/comments/t/comments/c/answer",
     );
     expect(R.artifactAgents("a")).toBe("/api/v1/artifacts/a/agents");
+  });
+
+  it("accepts only bounded, opaque notify keys, never caller-asserted identities or permissions", () => {
+    const agent = { key: `agent:${"b".repeat(32)}` };
+    const role = { key: `role:123456789ABCDEFG:${"a".repeat(32)}` };
+    const valid = (notify: unknown) =>
+      AskInputSchema.safeParse({ ...ask("me"), notify }).success;
+    expect(valid([agent, role])).toBe(true);
+    for (const v of [
+      [],
+      [{}],
+      [{ key: "me" }],
+      [{ key: "Manager" }],
+      [{ ...role, yes: true }],
+      [{ ...agent, name: "Manager" }],
+      [{ key: "role:123" }],
+      Array(11).fill(agent),
+    ])
+      expect(valid(v)).toBe(false);
+  });
+
+  it("strips legacy recipient echoes and approval claims from an answer", () => {
+    const role = {
+      key: `role:123456789ABCDEFG:${"a".repeat(32)}`,
+      name: "Manager",
+    };
+    expect(
+      AnswerBodySchema.parse({
+        optionId: "yes",
+        displayedNotify: [role],
+        disclosed: true,
+        yes: true,
+        workChoice: true,
+      }),
+    ).toEqual({ optionId: "yes" });
   });
 
   it("bounds on asks, options and keys; recommended must be an option", () => {

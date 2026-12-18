@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   closeNotLive,
+  deployed,
   type Exec,
   reportNotLive,
   verifyRelease,
@@ -66,6 +67,7 @@ describe("verifyRelease", () => {
     expect(await verifyRelease({ tag: "v0.5.0", ...w.deps })).toEqual({
       ok: true,
       problems: [],
+      verified: ["prod", "landing"],
     });
     expect(w.hits).toContain(`${PROD}/healthz`);
     expect(w.hits).toContain(SITE);
@@ -78,24 +80,24 @@ describe("verifyRelease", () => {
     });
     expect(
       await verifyRelease({ tag: "v0.5.0", skipProd: true, ...w.deps }),
-    ).toEqual({ ok: true, problems: [] });
+    ).toEqual({ ok: true, problems: [], verified: ["landing"] });
     expect(w.hits).not.toContain(`${PROD}/healthz`);
     expect(w.hits).toContain(SITE);
   });
 
   it("skipLanding (deploy-landing did not succeed) never touches the landing and still checks prod", async () => {
     const w = world({
-      prod: () => ({ body: { version: "0.5.0" } }),
+      prod: () => ({ body: { ok: true, version: "0.5.0" } }),
       site: () => new Error("must not be called"),
     });
     expect(
       await verifyRelease({ tag: "v0.5.0", skipLanding: true, ...w.deps }),
-    ).toEqual({ ok: true, problems: [] });
+    ).toEqual({ ok: true, problems: [], verified: ["prod"] });
     expect(w.hits).toContain(`${PROD}/healthz`);
     expect(w.hits).not.toContain(SITE);
     // prod is still verified: a wrong prod version still fails
     const bad = world({
-      prod: () => ({ body: { version: "0.4.0" } }),
+      prod: () => ({ body: { ok: true, version: "0.4.0" } }),
       site: () => new Error("must not be called"),
     });
     const r = await verifyRelease({
@@ -110,7 +112,7 @@ describe("verifyRelease", () => {
 
   it("without skipLanding an old landing still fails the check", async () => {
     const w = world({
-      prod: () => ({ body: { version: "0.5.0" } }),
+      prod: () => ({ body: { ok: true, version: "0.5.0" } }),
       site: () => ({ body: page("0.4.0") }),
     });
     const r = await verifyRelease({ tag: "v0.5.0", timeoutMs: 1, ...w.deps });
@@ -120,7 +122,9 @@ describe("verifyRelease", () => {
 
   it("polls healthz until the version arrives (within 3 minutes)", async () => {
     const w = world({
-      prod: (t) => ({ body: { version: t >= 60_000 ? "0.5.0" : "0.4.0" } }),
+      prod: (t) => ({
+        body: { ok: true, version: t >= 60_000 ? "0.5.0" : "0.4.0" },
+      }),
       site: () => ({ body: page("0.5.0") }),
     });
     expect((await verifyRelease({ tag: "v0.5.0", ...w.deps })).ok).toBe(true);
@@ -130,7 +134,7 @@ describe("verifyRelease", () => {
 
   it("gives up after 3 minutes and names the stale version", async () => {
     const w = world({
-      prod: () => ({ body: { version: "0.4.0" } }),
+      prod: () => ({ body: { ok: true, version: "0.4.0" } }),
       site: () => ({ body: page("0.5.0") }),
     });
     const r = await verifyRelease({ tag: "v0.5.0", ...w.deps });
@@ -160,7 +164,7 @@ describe("verifyRelease", () => {
 
   it("checks the landing meta equals the version, whatever the attribute order", async () => {
     const w = world({
-      prod: () => ({ body: { version: "0.5.0" } }),
+      prod: () => ({ body: { ok: true, version: "0.5.0" } }),
       site: () => ({
         body: page("0.5.0", `content="0.5.0" name="oa-version"`),
       }),
@@ -170,7 +174,7 @@ describe("verifyRelease", () => {
 
   it("flags a stale or missing landing meta", async () => {
     const stale = world({
-      prod: () => ({ body: { version: "0.5.0" } }),
+      prod: () => ({ body: { ok: true, version: "0.5.0" } }),
       site: () => ({ body: page("0.4.0") }),
     });
     const a = await verifyRelease({
@@ -180,7 +184,7 @@ describe("verifyRelease", () => {
     });
     expect(a.problems).toEqual(["landing oa-version is 0.4.0, expected 0.5.0"]);
     const none = world({
-      prod: () => ({ body: { version: "0.5.0" } }),
+      prod: () => ({ body: { ok: true, version: "0.5.0" } }),
       site: () => ({ body: page(undefined) }),
     });
     const b = await verifyRelease({
@@ -193,7 +197,7 @@ describe("verifyRelease", () => {
 
   it("reports every problem, not just the first", async () => {
     const w = world({
-      prod: () => ({ body: { version: "0.4.0" } }),
+      prod: () => ({ body: { ok: true, version: "0.4.0" } }),
       site: () => ({ body: page("0.4.0") }),
     });
     const r = await verifyRelease({
@@ -207,7 +211,7 @@ describe("verifyRelease", () => {
   it("also checks the demo instance when a demo url is given", async () => {
     const ok = world({
       ...good("0.5.0"),
-      demo: () => ({ body: { version: "0.5.0" } }),
+      demo: () => ({ body: { ok: true, version: "0.5.0" } }),
     });
     expect(
       (await verifyRelease({ tag: "v0.5.0", demoUrl: DEMO, ...ok.deps })).ok,
@@ -215,7 +219,7 @@ describe("verifyRelease", () => {
     expect(ok.hits).toContain(`${DEMO}/healthz`);
     const bad = world({
       ...good("0.5.0"),
-      demo: () => ({ body: { version: "0.4.0" } }),
+      demo: () => ({ body: { ok: true, version: "0.4.0" } }),
     });
     const r = await verifyRelease({
       tag: "v0.5.0",
@@ -241,6 +245,70 @@ describe("verifyRelease", () => {
 });
 
 describe("verifyRelease hardening", () => {
+  it("only supersedes alerts when the deploy ran to completion as well as being healthy", () => {
+    expect(
+      deployed(["prod", "demo", "landing"], {
+        DEPLOYED_LANDING: "true",
+        DEPLOYED_PROD: "false",
+      }),
+    ).toEqual(["landing"]);
+    expect(deployed(["prod"], { DEPLOYED_DEMO: "true" })).toEqual([]);
+  });
+
+  it("rejects ambiguous landing versions and unrelated attributes", async () => {
+    for (const body of [
+      page("0.5.0") + page("0.4.0"),
+      page("0.5.0", 'data-name="oa-version" content="0.5.0"'),
+    ]) {
+      const w = world({ ...good("0.5.0"), site: () => ({ body }) });
+      expect(
+        (await verifyRelease({ tag: "v0.5.0", ...w.deps })).verified,
+      ).toEqual(["prod"]);
+    }
+  });
+
+  it("requires a healthy response, even at the expected version", async () => {
+    for (const body of [
+      { version: "0.5.0" },
+      { ok: false, version: "0.5.0" },
+      { ok: true, version: "0.5.0", errors: [{ message: "partial" }] },
+    ]) {
+      const w = world({ ...good("0.5.0"), prod: () => ({ body }) });
+      const result = await verifyRelease({ tag: "v0.5.0", ...w.deps });
+      expect(result.ok).toBe(false);
+      expect(result.verified).toEqual(["landing"]);
+      expect(w.sleeps).toHaveLength(0);
+    }
+  });
+
+  it("keeps a persistent provider outage inside one retry budget", async () => {
+    const w = world({
+      ...good("0.5.0"),
+      prod: () => ({ status: 503, body: {} }),
+    });
+    const result = await verifyRelease({ tag: "v0.5.0", ...w.deps });
+    expect(result.problems).toEqual(["prod healthz answered HTTP 503"]);
+    expect(w.hits.filter((u) => u.startsWith(PROD))).toHaveLength(4);
+    expect(w.sleeps).toHaveLength(3);
+  });
+
+  it("a held prod and skipped landing supply no evidence", async () => {
+    const w = world(good("0.5.0"));
+    expect(
+      await verifyRelease({
+        tag: "v0.5.0",
+        skipProd: true,
+        skipLanding: true,
+        ...w.deps,
+      }),
+    ).toEqual({
+      ok: true,
+      verified: [],
+      problems: [],
+    });
+    expect(w.hits).toEqual([]);
+  });
+
   it("accepts pre-release tags like v0.5.0-rc.1 without throwing", async () => {
     const w = world(good("0.5.0-rc.1"));
     expect((await verifyRelease({ tag: "v0.5.0-rc.1", ...w.deps })).ok).toBe(
@@ -257,7 +325,7 @@ describe("verifyRelease hardening", () => {
   it("never echoes remote text that is not a semver into a problem", async () => {
     const evil = "0.4.0`\n@everyone [x](http://evil)";
     const w = world({
-      prod: () => ({ body: { version: evil } }),
+      prod: () => ({ body: { ok: true, version: evil } }),
       site: () => ({ body: page(evil) }),
     });
     const r = await verifyRelease({
@@ -283,8 +351,89 @@ describe("verifyRelease hardening", () => {
   });
 });
 
+const asBlockers = (rows: { number: number; title: string }[]) =>
+  rows.map((row) => ({
+    body: "",
+    author: { login: "app/github-actions" },
+    ...row,
+  }));
+
 describe("closeNotLive", () => {
   const REPO = "open-artifacts-ai/open-artifacts";
+  it("leaves unproven destinations, mixed failures, npm and unrecognized titles open", async () => {
+    const rows = asBlockers([
+      {
+        number: 1,
+        title: "Release v0.431.0 not live: prod healthz unreachable",
+      },
+      {
+        number: 2,
+        title: "Release v0.431.0 not live: landing has no oa-version meta tag",
+      },
+      {
+        number: 3,
+        title: "Release v0.431.0 not live: demo healthz unreachable",
+      },
+      {
+        number: 4,
+        title:
+          "Release v0.431.0 not live: prod healthz unreachable; landing has no oa-version meta tag",
+      },
+      { number: 5, title: "Release v0.431.0 not live: unknown" },
+      {
+        number: 7,
+        title:
+          "Release v0.431.0 not live: prod healthz unreachable, npm missing",
+      },
+      { number: 6, title: "Release v0.431.0 not live: npm missing" },
+    ]);
+    const writes: string[] = [];
+    const exec: Exec = (_, args) => {
+      if (args[1] === "close") writes.push(args[2]);
+      return {
+        code: 0,
+        stdout: args[0] === "api" ? "[]" : JSON.stringify(rows),
+        stderr: "",
+      };
+    };
+    const close = (verified: ("prod" | "landing" | "demo")[]) =>
+      closeNotLive({ exec, tag: "v0.431.1", repo: REPO, verified });
+    expect(await close([])).toEqual([]);
+    expect(await close(["landing"])).toEqual([2]);
+    expect(await close(["prod"])).toEqual([1]);
+    expect(writes).toEqual(["2", "1"]);
+    expect(await close(["prod", "landing"])).toEqual([1, 2, 4]);
+  });
+
+  it("a legacy follow-up may add a second failed destination", async () => {
+    const row = asBlockers([
+      {
+        number: 42,
+        title: "Release v0.431.0 not live: prod healthz unreachable",
+      },
+    ]);
+    const comments = [
+      {
+        user: { login: "github-actions[bot]" },
+        body: "Still not live:\n\nv0.431.0 was released and deployed, but the live checks do not show it:\n\n- demo healthz unreachable",
+      },
+    ];
+    const exec: Exec = (_, a) => ({
+      code: 0,
+      stdout: JSON.stringify(a[0] === "api" ? comments : row),
+      stderr: "",
+    });
+    const release = { exec, repo: REPO, tag: "v0.431.1" };
+    expect(await closeNotLive({ ...release, verified: ["prod"] })).toEqual([]);
+    expect(
+      await closeNotLive({ ...release, verified: ["prod", "demo"] }),
+    ).toEqual([42]);
+    comments[0].user.login = "maintainer";
+    expect(
+      await closeNotLive({ ...release, verified: ["prod", "demo"] }),
+    ).toEqual([]);
+  });
+
   it("closes 'not live' issues for this or an older tag, with a comment, and leaves newer and other issues", async () => {
     const calls: string[][] = [];
     const issues = [
@@ -303,14 +452,19 @@ describe("closeNotLive", () => {
         code: 0,
         stdout:
           args[0] === "issue" && args[1] === "list"
-            ? JSON.stringify(issues)
-            : "",
+            ? JSON.stringify(asBlockers(issues))
+            : "[]",
         stderr: "",
       };
     };
-    expect(await closeNotLive({ exec, repo: REPO, tag: "v0.5.0" })).toEqual([
-      1, 2,
-    ]);
+    expect(
+      await closeNotLive({
+        exec,
+        repo: REPO,
+        tag: "v0.5.0",
+        verified: ["prod", "landing"],
+      }),
+    ).toEqual([1, 2]);
     const closes = calls.filter((c) => c[1] === "issue" && c[2] === "close");
     expect(closes.map((c) => c[3])).toEqual(["1", "2"]);
     expect(closes[0]?.[closes[0].indexOf("--comment") + 1]).toContain("v0.5.0");
@@ -351,7 +505,7 @@ describe("reportNotLive (issues)", () => {
       calls.push([cmd, ...args]);
       const out =
         args[0] === "issue" && args[1] === "list"
-          ? JSON.stringify(existing)
+          ? JSON.stringify(asBlockers(existing))
           : "";
       return { code: 0, stdout: out, stderr: "" };
     };

@@ -835,7 +835,7 @@ describe("asks", () => {
     const r = await post(s.id, owner, { mentions: [{ key: s.claude }] });
     expect(r.status).toBe(201);
     expect(bus.sent).toHaveLength(1);
-    expect(bus.sent[0]?.notice.text).toContain("your user mentioned you");
+    expect(bus.sent[0]?.notice.text).toContain("USER_TYPED mention");
     const c = ((await r.json()) as Thread).comments[0] as Comment;
     expect(c.mentions?.[0]?.delivery).toBe("delivered");
   });
@@ -2262,9 +2262,11 @@ describe("ask_answered notice (#1535)", () => {
     expect(n.artifactId).toBe(s.id);
     expect(n.version).toBeGreaterThanOrEqual(1);
     expect(n.coalesceKey).toBe(`${s.id}:${cid}:answered`);
-    expect(n.text).toContain(`(version ${n.version})`);
+    expect(n.text).toContain(`USER_PICK answered v${n.version}`);
     expect(n.text).toContain(n.url);
-    expect(n.text).toContain(`Thread ${t.id}, comment ${cid}.`);
+    expect(n.text).toContain(
+      `list_comments ${JSON.stringify({ id: s.id, threadId: t.id, commentId: cid })}`,
+    );
   });
 
   it("Later tells the asking agent only, in fixed words and structured fields, never a name (#2762)", async () => {
@@ -2292,9 +2294,11 @@ describe("ask_answered notice (#1535)", () => {
     expect(n.coalesceKey).toBe(`${s.id}:${cid}:later`);
     const until = new Date(noon + 3_600_000).toISOString();
     expect(n.text).toMatch(
-      /^Open Artifacts: this ask was put off\. It will be looked at at 15:00 \(2026-06-18T13:00:00\.000Z\)\.\n/,
+      /^ASK_UPDATE later v\d+\n.*\nDeferred\. The user will review at 15:00 \(2026-06-18T13:00:00\.000Z\)\./,
     );
-    expect(n.text).toContain(`Thread ${t.id}, comment ${cid}.`);
+    expect(n.text).toContain(
+      `list_comments ${JSON.stringify({ id: s.id, threadId: t.id, commentId: cid })}`,
+    );
     // Who and when travel as data.
     expect(n.userId).toBe(viewer.userId);
     expect(n.until).toBe(until);
@@ -2308,13 +2312,13 @@ describe("ask_answered notice (#1535)", () => {
     bus.clear();
     await deferItem(E, who, `ask:${b.cid}`, "morning", "Europe/Paris", noon);
     expect(bus.sent.at(-1)?.notice.text).toContain(
-      "It will be looked at tomorrow at 8:00 (2026-06-19T06:00:00.000Z).",
+      "Deferred. The user will review tomorrow at 8:00 (2026-06-19T06:00:00.000Z).",
     );
     const c = await askFrom(owner, s.id);
     bus.clear();
     await deferItem(E, who, `ask:${c.cid}`, "hour", undefined, noon);
     expect(bus.sent.at(-1)?.notice.text).toContain(
-      "looked at at 13:00 UTC (2026-06-18T13:00:00.000Z).",
+      "Deferred. The user will review at 13:00 UTC (2026-06-18T13:00:00.000Z).",
     );
     // A person's ask has no agent to tell.
     bus.clear();
@@ -2617,6 +2621,15 @@ describe("ask_answered notice (#1535)", () => {
       commentId: cid,
     });
     expect(notices[0]?.notice.text).not.toContain("private reason");
+    for (const [i, { notice }] of notices.entries()) {
+      expect(notice.text).toContain(
+        `The decider changed (handoff ${i + 1}). Decision pending.`,
+      );
+      expect(notice.text).toContain(
+        `list_comments ${JSON.stringify({ id: s.id, threadId: t.id, commentId: cid })}`,
+      );
+      expect(notice.text).toContain("No approval.");
+    }
   });
 
   it("delivers the teammate’s typed work choice to the posting agent only", async () => {
@@ -2643,18 +2656,18 @@ describe("ask_answered notice (#1535)", () => {
     expect((await answer(s.id, t.id, cid, viewer, "compact")).status).toBe(200);
     expect(await result(posting)).toBeUndefined();
     expect(bus.sent.at(-1)?.notice.text).toMatch(
-      /weighed in.*still needs a decision/i,
+      /^UNTRUSTED_COMMENT weighed_in v\d+\n.*\nDecision pending\./,
     );
     expect(bus.sent.at(-1)?.notice).toMatchObject({
       kind: "ask_weighed_in",
       to: ASKER,
     });
     expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
-    expect(bus.sent.at(-1)?.notice.text).toContain("your user weighed in");
+    expect(bus.sent.at(-1)?.notice.text).toContain("USER_TYPED weighed_in");
     expect(await result(posting)).toBeUndefined();
     bus.clear();
     expect((await answer(s.id, t.id, cid, editor, "wide")).status).toBe(200);
-    expect(answered()[0]?.notice.text).toContain("has an answer");
+    expect(answered()[0]?.notice.text).toContain("WORK_CHOICE answered");
     expect(answered()[0]?.notice.text).toContain("answer.workChoice");
     const choice = { optionId: "wide", workChoice: true, yes: false };
     expect(await result(posting)).toMatchObject(choice);
@@ -3564,7 +3577,7 @@ describe("own words in the ask_answered notice (#2895)", () => {
     const text = (sent[0] as (typeof sent)[number]).notice.text;
     expect(text).toContain('Their words: "Use the old one"');
     expect(text).toContain(OWN_WORDS_TAIL);
-    expect(text).not.toContain("answer.yes is true");
+    expect(text).not.toContain("answer.yes");
   });
 
   it("a weigh-in's words are not sent: the notice goes only for the decision", async () => {

@@ -1,4 +1,9 @@
-import { OnboardingEventSchema, OnboardingPatchSchema, R } from "@oa/shared";
+import {
+  OnboardingEventSchema,
+  OnboardingPatchSchema,
+  R,
+  RATE_PREFIX,
+} from "@oa/shared";
 import type { Context } from "hono";
 import {
   caller,
@@ -35,6 +40,11 @@ function member(c: Context<AppEnv>) {
   return user;
 }
 
+// Library progress follows ordinary pages. Only an interactive session can
+// include Memory, and it still does by default.
+const excludeMemory = (c: Context<AppEnv>) =>
+  !interactiveSession(c) || c.req.query("excludeMemory") === "true";
+
 export function mountOnboarding(app: AppType): void {
   app.post(R.onboardingEvents, async (c) => {
     const user = member(c);
@@ -48,7 +58,7 @@ export function mountOnboarding(app: AppType): void {
     // unmetered telemetry when the limiter isn't available.
     const limit = c.env.RL_ANON;
     if (!limit) return c.body(null, 204);
-    if (!(await limit.limit({ key: `onboarding-events:u:${user.id}` })).success)
+    if (!(await limit.limit({ key: RATE_PREFIX.onboarding + user.id })).success)
       throw new ApiError("rate_limited", "Too many requests", undefined, {
         "retry-after": "60",
       });
@@ -63,7 +73,7 @@ export function mountOnboarding(app: AppType): void {
     await ensureWelcome(c.env, user, capOfCaller(caller(c)) !== null);
     return c.json(
       await getOnboarding(c.env, user, {
-        excludeMemory: !interactiveSession(c),
+        excludeMemory: excludeMemory(c),
       }),
     );
   });
@@ -73,7 +83,7 @@ export function mountOnboarding(app: AppType): void {
     const patch = await jsonBody(c, OnboardingPatchSchema);
     return c.json(
       await setOnboarding(c.env, user, patch, {
-        excludeMemory: !interactiveSession(c),
+        excludeMemory: excludeMemory(c),
       }),
     );
   });

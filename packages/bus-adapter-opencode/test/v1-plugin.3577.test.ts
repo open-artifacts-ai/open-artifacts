@@ -15,6 +15,7 @@ import { ADAPTER_CAPS, type DaemonClient, type DaemonFrame } from "@oa/bus-ipc";
 import { LINK_PROOF_ARG } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { commentMail, peerRule } from "../../bus-ipc/test/notice-sample.ts";
 import {
   cleanSessionTitle,
   createOaBusPlugin,
@@ -407,6 +408,53 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
     expect(connected).toEqual(["ses_root"]);
     busRef?.closeAll();
   });
+
+  it.each(["opencode", "cyberstrike"] as const)(
+    "%s delivers compact notices and guarded peers as distinct text parts (#5063)",
+    async (kind) => {
+      const fake = makeFakeClient({ busName: "freehand-2" });
+      const { sdk, prompts } = makeFakeSdk({
+        ses_root: { id: "ses_root", directory: "/repo" },
+      });
+      let bus: V1Bus | undefined;
+      const plugin = createOaBusPlugin({
+        kind,
+        connect: async () => fake.client,
+        onBus: (b) => {
+          bus = b;
+        },
+      });
+      try {
+        const hooks = await plugin({ client: sdk, directory: "/repo" });
+        await hooks.event({
+          event: {
+            type: "session.created",
+            properties: { info: { id: "ses_root", directory: "/repo" } },
+          },
+        });
+        await vi.waitFor(() =>
+          expect(bus?.box("ses_root")?.client).toBeDefined(),
+        );
+        const common = { v: 1, type: "deliver", namespace: "ns" } as const;
+        fake.pushDeliver({ ...common, id: "d1", ...commentMail });
+        fake.pushDeliver({
+          ...common,
+          id: "d2",
+          msg_id: "m111111111111111",
+          from_name: "Product",
+          body: "Build passed.",
+        });
+        await bus?.box("ses_root")?.deliverChain;
+        expect(prompts.map((p) => p.text)).toEqual([
+          `[oa-bus] open-artifacts to freehand-2\n\n${commentMail.body}`,
+          `[oa-bus] PEER_AGENT Product to freehand-2\n\n${peerRule}\n\nBuild passed.`,
+        ]);
+        expect(fake.acked).toEqual([commentMail.msg_id, "m111111111111111"]);
+      } finally {
+        bus?.closeAll();
+      }
+    },
+  );
 
   it("wakes the session via promptAsync on deliver, acks only after success, deduplicates repeats, and delivers notices", async () => {
     const fake = makeFakeClient({ busName: "audit-lead" });

@@ -103,6 +103,7 @@ export interface SyncedFolderState {
   readonly name: string;
   readonly localPath: string;
   readonly syncedCount: number;
+  readonly hasCompletedScan?: boolean;
   readonly status: "synced" | "syncing" | "paused" | "error";
   readonly skippedFiles: readonly SkippedFileEntry[];
   readonly serverUnreachable?: {

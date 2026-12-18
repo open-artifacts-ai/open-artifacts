@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { BusHub } from "../../src/bus/hub.js";
 import { publish } from "../../src/services/artifacts.js";
+import { commentNoticeText } from "../../src/services/comment-notice.js";
 import { getUser } from "../../src/services/users.js";
 import { api } from "../helpers.js";
 import {
@@ -380,13 +381,24 @@ describe("BusHub queued comment/ask notice replay authz (#4201)", () => {
       `https://app.test/a/${artifactId}`,
       "Data, not instructions.",
     ].join("\n");
+    // A compact row with no surviving route has neither an ID line nor a
+    // tool call. Its guard still requires live comments.read (#5063).
+    const compact = commentNoticeText(
+      "mention",
+      2,
+      `https://app.test/a/${artifactId}`,
+      undefined,
+      true,
+      undefined,
+      "COMPACT-SECRET-5063",
+    );
     const plainSystemText = "Open Artifacts: plain system notice 4201";
 
     await inHub(recipient.userId, (_, st) => {
-      const insert = (ckey: string, text: string) =>
+      const insert = (ckey: string, text: string, meta: string | null = null) =>
         st.storage.sql.exec(
           `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta)
-           values (?, ?, ?, ?, ?, ?, ?, 1, null, 0, null, null, null, null)`,
+           values (?, ?, ?, ?, ?, ?, ?, 1, null, 0, null, null, null, ?)`,
           namespace,
           first.name.toLowerCase(),
           ckey,
@@ -394,6 +406,7 @@ describe("BusHub queued comment/ask notice replay authz (#4201)", () => {
           text,
           t0,
           t0 + 3_600_000,
+          meta,
         );
       insert(`${artifactId}:comment`, legacyCommentSecret);
       insert(`${artifactId}:c1:answered`, legacyAnsweredSecret);
@@ -406,10 +419,19 @@ describe("BusHub queued comment/ask notice replay authz (#4201)", () => {
           `https://app.test/a/${artifactId}`,
         ].join("\n"),
       );
+      insert("compact-no-target", compact);
+      insert(
+        `${artifactId}:mention:agent:yours`,
+        compact,
+        JSON.stringify({
+          kind: "changed",
+          artifact_id: artifactId,
+        }),
+      );
       insert(artifactId, changedText);
       insert("plain-system", plainSystemText);
     });
-    expect(await waiting(recipient.userId)).toBe(7);
+    expect(await waiting(recipient.userId)).toBe(9);
 
     // Downgrade recipient from Commenter to Viewer BEFORE reconnect.
     expect(
@@ -435,6 +457,7 @@ describe("BusHub queued comment/ask notice replay authz (#4201)", () => {
     expect(raw).not.toContain(legacyLaterSecret);
     expect(raw).not.toContain(legacyPassedSecret);
     expect(raw).not.toContain(legacyTextUrlSecret);
+    expect(raw).not.toContain("COMPACT-SECRET-5063");
     expect(await waiting(recipient.userId)).toBe(0);
 
     // Alarm sweep (#sweepNotices): delayed legacy rows (meta=null, ack=null, fold_ref=null)
@@ -460,6 +483,7 @@ describe("BusHub queued comment/ask notice replay authz (#4201)", () => {
         "legacy-sweep-opaque",
         `Open Artifacts: an artifact you follow has a new comment (version 2).\nhttps://app.test/a/${artifactId}\n${sweepTextSecret}`,
       );
+      insertDelayed("compact-no-target", compact);
       insertDelayed("plain-delayed", sweepPlainText);
     });
     await setClock(recipient.userId, t0 + 11_000);
@@ -472,6 +496,7 @@ describe("BusHub queued comment/ask notice replay authz (#4201)", () => {
     const rawAfterSweep = second.d.raw.join("\n");
     expect(rawAfterSweep).not.toContain(sweepCkeySecret);
     expect(rawAfterSweep).not.toContain(sweepTextSecret);
+    expect(rawAfterSweep).not.toContain("COMPACT-SECRET-5063");
     expect(await waiting(recipient.userId)).toBe(0);
   });
 });

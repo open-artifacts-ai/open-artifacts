@@ -1,5 +1,13 @@
 import { newMachineLabel, newMachineToken } from "@oa/bus-protocol";
-import { AUTH, DESKTOP_APP_FLAG, newId, newPat, R } from "@oa/shared";
+import {
+  AUTH,
+  DESKTOP_APP_FLAG,
+  newId,
+  newPat,
+  R,
+  type RateKey,
+  type RatePrefix,
+} from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { z } from "zod";
@@ -11,6 +19,7 @@ import {
   requireUser,
   suspendedMember,
 } from "../auth/authz.js";
+import { DESKTOP_TOKEN_SQL } from "../auth/desktop-token.js";
 import { orgCan } from "../auth/policy.js";
 import {
   isLinkOnlyProvider,
@@ -94,21 +103,6 @@ export type DesktopBusMachineError =
   | "plan_capped"
   | "machine_limit";
 
-// Predicate for a single tokens row aliased as t. Older sign-ins have no
-// desktop_client. The Desktop exchange either bound a machine or recorded a
-// credential-less PKCE token.create. A personal token's create has a session
-// credential, even when its creator picked the same label. Never trust t.label.
-const DESKTOP_TOKEN_SQL = `(t.desktop_client = 'desktop' or (
-  t.desktop_client is null and (
-    exists (select 1 from bus_machines b where b.desktop_token_id=t.id and b.user_id=t.user_id)
-    or exists (select 1 from audit_events a
-      where a.target_type='token' and a.target_id=t.id and a.action='token.create'
-        and a.actor_kind='user' and a.actor_id=t.user_id and a.actor_cred_kind is null
-        and json_valid(a.detail) and json_extract(a.detail,'$.scope')='full'
-        and json_extract(a.detail,'$.label')='Open Artifacts Desktop')
-  )
-))`;
-
 type DesktopClient = "desktop" | "ios";
 
 interface ClientCopy {
@@ -167,8 +161,9 @@ const ENROLL_MACHINE = `insert into bus_machines
     and exists (select 1 from users u where u.id = ?2 and u.status = 'active')
     and (select count(*) from bus_machines m
       where m.user_id = ?2 and m.revoked_at is null) < ?7`;
-const CONSENT_RL_PREFIX = "desktop:consent:u:";
-const TOKEN_RL_PREFIX = "desktop:token:ip:";
+
+const CONSENT_KEY = "desktop:consent:u:" satisfies RatePrefix<"desktopConsent">;
+const TOKEN_KEY = "desktop:token:ip:" satisfies RatePrefix<"desktopToken">;
 
 const enrollment = z
   .object({
@@ -267,7 +262,14 @@ async function enrollDesktopMachine(c: Context<AppEnv>) {
   }
 
   const rl = c.env.RL_ANON;
-  if (rl && !(await rl.limit({ key: `desktop:enroll:u:${user.id}` })).success)
+  if (
+    rl &&
+    !(
+      await rl.limit({
+        key: `desktop:enroll:u:${user.id}` satisfies RateKey<"desktopEnroll">,
+      })
+    ).success
+  )
     return tokenJson(429, { error: "temporarily_unavailable" });
 
   const previous = await desktopMachinesOfToken(c.env, user.id, tokenId);
@@ -557,10 +559,7 @@ export function mountDesktopAuth(app: AppType): void {
     }
 
     const rl = c.env.RL_ANON;
-    if (
-      rl &&
-      !(await rl.limit({ key: `${CONSENT_RL_PREFIX}${user.id}` })).success
-    ) {
+    if (rl && !(await rl.limit({ key: CONSENT_KEY + user.id })).success) {
       return messagePage(
         "Too many requests",
         `Wait a minute, then start signing in again from ${copy.app}.`,
@@ -772,7 +771,7 @@ export function mountDesktopAuth(app: AppType): void {
   app.post(DESKTOP_TOKEN_PATH, async (c: Context<AppEnv>) => {
     const rl = c.env.RL_ANON;
     const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
-    if (rl && !(await rl.limit({ key: `${TOKEN_RL_PREFIX}${ip}` })).success) {
+    if (rl && !(await rl.limit({ key: TOKEN_KEY + ip })).success) {
       return tokenJson(429, { error: "temporarily_unavailable" });
     }
 

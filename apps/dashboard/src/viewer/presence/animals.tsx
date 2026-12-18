@@ -51,7 +51,7 @@ export const LUCIDE_ANIMALS: Record<LucideAnimalId, LucideIcon> = {
 };
 
 /**
- * The 45 drawn animals, path data as delivered by Design (artifact
+ * The 42 drawn animals, path data as delivered by Design (artifact
  * mY5UdFZmpQrorDXo). Stroke only; the outer svg sets stroke and fill.
  */
 export const DRAWN: Record<Exclude<AnimalId, LucideAnimalId>, ReactNode> = {
@@ -406,21 +406,32 @@ export const DRAWN: Record<Exclude<AnimalId, LucideAnimalId>, ReactNode> = {
   ),
 };
 
+// These animals' ears need an extra unit on each side for the outer stroke.
+const WIDE_ANIMALS = new Set<AnimalId>(["bear", "elephant", "monkey", "koala"]);
+
 /** An animal as a 24px-grid line icon in currentColor. aria-hidden: the name is on the face. */
 export function AnimalIcon({
   id,
   className,
+  strokeWidth = 2,
 }: {
   id: AnimalId;
   className?: string;
+  strokeWidth?: number;
 }) {
-  const Lucide = (LUCIDE_ANIMALS as Partial<Record<AnimalId, LucideIcon>>)[id];
-  if (Lucide) {
-    return <Lucide aria-hidden="true" className={className} />;
-  }
   const drawn = (DRAWN as Partial<Record<AnimalId, ReactNode>>)[id];
-  // An id this build doesn't know (a newer server) still gets an icon.
-  if (!drawn) return <PawPrint aria-hidden="true" className={className} />;
+  if (!drawn) {
+    // An id this build doesn't know (a newer server) still gets an icon.
+    const Icon =
+      (LUCIDE_ANIMALS as Partial<Record<AnimalId, LucideIcon>>)[id] ?? PawPrint;
+    return (
+      <Icon
+        aria-hidden="true"
+        className={className}
+        strokeWidth={strokeWidth}
+      />
+    );
+  }
   return (
     <svg
       aria-hidden="true"
@@ -428,10 +439,10 @@ export function AnimalIcon({
       // The same default size as a lucide icon, so both kinds match.
       width={24}
       height={24}
-      viewBox="0 0 24 24"
+      viewBox={WIDE_ANIMALS.has(id) ? "-1 -1 26 26" : "0 0 24 24"}
       fill="none"
       stroke="currentColor"
-      strokeWidth={2}
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
     >

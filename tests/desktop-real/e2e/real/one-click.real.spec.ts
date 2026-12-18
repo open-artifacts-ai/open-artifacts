@@ -28,6 +28,7 @@ import {
   type ConnectorId,
   resolveConnectorConfigPath,
 } from "@oa/desktop-core";
+import { type CommentList, R } from "@oa/shared";
 import { expect, type Page, test } from "@playwright/test";
 import {
   PORT,
@@ -37,6 +38,7 @@ import { parseServers } from "../../../../apps/desktop/src/main/connector-config
 import { probeWorkspaceDaemon } from "../../../../apps/desktop/src/main/workspace-bus.ts";
 import type { ChromeDesktopApi } from "../../../../apps/desktop/src/preload/chrome-bridge.ts";
 import { type Desktop, launchDesktop, signIn, workspaceView } from "./app.ts";
+import { installCodex, startCodex } from "./codex-host.ts";
 import { startRealServer } from "./server.ts";
 import { approveMemory, openBrowserLeg, SAME_SITE, uniq } from "./session.ts";
 import { openComments } from "./surfaces.ts";
@@ -217,14 +219,19 @@ async function openSetup(desktop: Desktop) {
   ).toBeVisible();
 }
 
-test("fresh Codex setup verifies both MCP services on the first toggle", async () => {
+test("fresh Codex setup links its publisher, project Memory, thread reply and automatic Ask receipt", async () => {
   const target = resolveTarget();
   test.skip(target.kind !== "local");
   const leg = await openBrowserLeg(target);
   const desktop = await launchDesktop(target, { connectors: true });
   try {
-    const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
+    // macOS can return /tmp for the same profile that PATH and the daemon
+    // see under /private/tmp. Give the fixture the launcher's canonical home.
+    const home = realpathSync(
+      await desktop.app.evaluate(({ app }) => app.getPath("home")),
+    );
     mkdirSync(join(home, ".codex"));
+    const exe = installCodex(home);
     await signIn(desktop, target, leg);
     await openSetup(desktop);
     const opened = (await desktop.externalUrls()).length;
@@ -240,6 +247,141 @@ test("fresh Codex setup verifies both MCP services on the first toggle", async (
     });
     expect(await desktop.externalUrls()).toHaveLength(opened);
     if (process.env.OA_DESKTOP_PROOF) await snapshots(desktop, "codex");
+    const def = CONNECTOR_REGISTRY.find((app) => app.id === "codex");
+    if (!def) throw Error("Missing Codex definition.");
+    const root = join(home, ".oa-bus");
+    expect(realpathSync.native(json(join(root, "codex.json")).bin)).toBe(
+      realpathSync.native(exe),
+    );
+    const servers = parseServers(
+      def,
+      readFileSync(config(home, "codex"), "utf8"),
+    );
+    const host = startCodex(home, exe, servers);
+    try {
+      const session = await host.call("oa_bus", "self");
+      expect(session).toMatchObject({
+        name: "Birch",
+        kind: "codex",
+        live: true,
+        namespace: host.project,
+      });
+      const main = "open-artifacts";
+      const memory = "open-artifacts-memory";
+      const { id } = await host.call(main, "publish_artifact", {
+        title: `Codex proof ${uniq()}`,
+        format: "html",
+        content: "<!doctype html><h1>Review</h1>",
+        comments: true,
+      });
+      const page = await (await leg.request.get(R.artifact(id))).json();
+      expect(page).toMatchObject({
+        visibility: "private",
+        shareCount: 0,
+        lastAgent: { name: session.name },
+        pageAgent: {
+          name: session.name,
+          me: true,
+          linked: true,
+          product: "Codex",
+        },
+      });
+      const note = {
+        title: `Review ${uniq()}`,
+        summary: "Review rule",
+        body: `Look for ${uniq()} before signing off.`,
+      };
+      const saved = await host.call(memory, "save_memory", note);
+      expect(saved.scope).toBe(host.project);
+      const loaded = await host.call(memory, "load_memory");
+      expect(loaded.project).toMatchObject({
+        key: host.project,
+        items: [{ ...note, id: saved.id }],
+      });
+      expect(loaded.global.index).toEqual([]);
+      // Session metadata at the hub can otherwise hide a rejected local
+      // link. Both stdio proxies must pass the daemon's own checks.
+      expect(
+        readFileSync(join(root, "logs", "events.log"), "utf8"),
+      ).not.toContain("codex_refused");
+
+      const body = `@${session.name} Review ${uniq()}`;
+      const posted = await leg.request.post(R.comments(id), {
+        headers: SAME_SITE,
+        data: {
+          anchor: { kind: "note" },
+          body,
+          mentions: [{ key: page.pageAgent.key }],
+        },
+      });
+      expect(posted.ok(), await posted.text()).toBe(true);
+      const thread = await posted.json();
+      expect(await host.receive(body)).toContain(thread.id);
+      const reply = `Reviewed ${uniq()}`;
+      const answer = await host.call(main, "add_comment", {
+        id,
+        threadId: thread.id,
+        body: reply,
+      });
+      expect(answer.threadId).toBe(thread.id);
+      const read = await host.call(main, "list_comments", {
+        id,
+        threadId: thread.id,
+      });
+      expect(read.threads).toMatchObject([
+        {
+          id: thread.id,
+          comments: [
+            { body, typed: true },
+            { body: reply, author: { kind: "agent", name: session.name } },
+          ],
+        },
+      ]);
+
+      const choice = `Blue ${uniq()}`;
+      const card = await host.call(main, "add_comment", {
+        id,
+        body: "Which colour?",
+        ask: {
+          question: "Which colour?",
+          to: [{ key: leg.userId }],
+          options: [
+            { id: "blue", label: choice },
+            { id: "green", label: "Green" },
+          ],
+        },
+      });
+      const picked = await leg.request.post(
+        R.commentAnswer(id, card.threadId, card.commentId),
+        {
+          headers: SAME_SITE,
+          data: { optionId: "blue" },
+        },
+      );
+      expect(picked.ok(), await picked.text()).toBe(true);
+      // No MCP read after the pick. Delivery must happen without polling OA.
+      const notice = await host.receive(card.commentId);
+      expect(notice).toContain("USER_PICK answered");
+      expect(notice).toContain(card.threadId);
+      await expect
+        .poll(
+          async () => {
+            const list = (await (
+              await leg.request.get(R.comments(id))
+            ).json()) as CommentList;
+            return list.threads
+              .find((t) => t.id === card.threadId)
+              ?.comments.find((c) => c.id === card.commentId)?.ask;
+          },
+          { timeout: 30_000 },
+        )
+        .toMatchObject({
+          answer: { optionId: "blue", typed: true },
+          answerDelivery: { state: "delivered" },
+        });
+    } finally {
+      await host.close();
+    }
   } finally {
     await desktop.close();
     await leg.dispose();
@@ -680,7 +822,10 @@ test("Claude Desktop and Cursor both verify while the helper socket is unavailab
   try {
     const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
     const root = join(home, ".oa-bus");
-    mkdirSync(root, { mode: 0o700 });
+    // Startup diagnostics create the private bus home before sign-in.
+    expect(readFileSync(join(root, "logs", "desktop.log"), "utf8")).toContain(
+      "startup version=",
+    );
     const windows = process.platform === "win32";
     const obstruction = windows
       ? join(root, PIPE_SECRET_FILE)

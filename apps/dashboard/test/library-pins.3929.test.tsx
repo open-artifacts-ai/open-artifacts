@@ -69,12 +69,12 @@ function holdResponse() {
   return { pending, release };
 }
 
-function setup(enabled = true, hosted = false) {
+function setup({ pins = true, hosted = false, headerV2 = true } = {}) {
   server.use(
     ...createHandlers({
       hosted,
       seedFolders: true,
-      flags: { "library.pins": enabled },
+      flags: { "library.pins": pins, "library.header_v2": headerV2 },
     }),
   );
   server.use(
@@ -90,50 +90,76 @@ function setup(enabled = true, hosted = false) {
   );
 }
 
+function expectNoQuickFilters() {
+  expect(
+    screen.queryByRole("button", { name: /^(Pinned|Needs my answer)\b/ }),
+  ).toBeNull();
+}
+
 describe.each([false, true])("personal pins (#3929) · hosted=%s", (hosted) => {
-  it("off ignores pin metadata and the URL and sends no pin requests", async () => {
-    setup(false, hosted);
-    const reqs = calls();
-    mount("/?pinned=true");
-    await screen.findByRole("link", { name: a.title });
-    expect(order()).toEqual([a.id, b.id, c.id]);
-    expect(
-      screen.queryByRole("button", { name: /^(Pin to top|Pinned|Unpin)/ }),
-    ).toBeNull();
-    expect(
-      reqs.filter((r) => r.search.has("pinned") || r.path.endsWith("/pin")),
-    ).toEqual([]);
+  describe.each([false, true])("header v2=%s (#5110)", (headerV2) => {
+    it.each([
+      { path: "/?view=grid", pins: true },
+      { path: "/?view=grid", pins: false },
+      { path: `/f/${folder.id}?view=list`, pins: true },
+      { path: `/f/${folder.id}?view=list`, pins: false },
+    ])(
+      "keeps $path free of quick filters with pins=$pins",
+      async ({ path, pins }) => {
+        setup({ pins, hosted, headerV2 });
+        const reqs = calls();
+        const root = path.startsWith("/?");
+        // Old bookmarks must no longer hide ordinary artifacts or show other folders' pins.
+        mount(`${path}&pinned=true`);
+        await screen.findByRole("link", { name: a.title });
+        expectNoQuickFilters();
+        expect(!!document.querySelector("[data-library-toolbar-v2]")).toBe(
+          headerV2,
+        );
+        if (pins) {
+          await screen.findByText(root ? "2 / 10" : "1 / 10");
+          expect(order()).toEqual(root ? [c.id, b.id, a.id] : [filed.id, a.id]);
+          expect(pressed(root ? b : filed, true)).toBeEnabled();
+          expect(pressed(a, false)).toBeEnabled();
+          expect(
+            reqs
+              .filter((r) => r.search.has("pinned"))
+              .map((r) => r.search.get("folderId")),
+          ).toEqual([root ? PINNED_ROOT : folder.id]);
+        } else {
+          expect(order()).toEqual(root ? [a.id, b.id, c.id] : [a.id, filed.id]);
+          expect(
+            screen.queryByRole("button", { name: /^(Pin to top|Unpin)/ }),
+          ).toBeNull();
+          expect(
+            reqs.filter(
+              (r) => r.search.has("pinned") || r.path.endsWith("/pin"),
+            ),
+          ).toEqual([]);
+        }
+      },
+    );
   });
 
-  it.each(["grid", "list"])(
-    "lifts root pins once in %s, then shows global pins with their locations",
-    async (view) => {
-      setup(true, hosted);
-      const reqs = calls("GET");
-      mount(`/?view=${view}`);
-      await screen.findByText("2 / 10");
-      await waitFor(() => expect(order()).toEqual([c.id, b.id, a.id]));
-      expect(pressed(b, true)).toBeEnabled();
-      fireEvent.click(await screen.findByRole("button", { name: "Pinned 3" }));
-      await waitFor(() => expect(order()).toEqual([filed.id, c.id, b.id]));
-      expect(onPage(filed).getByText(folder.name)).toBeVisible();
-      expect(onPage(b).getByText("Library")).toBeVisible();
-      expect(screen.queryByText("2 / 10")).toBeNull();
-      expect(
-        reqs
-          .filter((r) => r.search.has("pinned"))
-          .map((r) => r.search.toString()),
-      ).toEqual(
-        expect.arrayContaining(["pinned=true", "pinned=true&folderId=root"]),
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Pinned 3" }));
-      await waitFor(() => expect(order()).toEqual([c.id, b.id, a.id]));
-    },
-  );
+  it("keeps root pins first when switching from Grid to List", async () => {
+    setup({ hosted });
+    mount("/?view=grid");
+    await screen.findByText("2 / 10");
+    fireEvent.click(screen.getByRole("button", { name: "List view" }));
+    await waitFor(() =>
+      expect(document.querySelectorAll(".lib-row")).toHaveLength(3),
+    );
+    expect(order()).toEqual([c.id, b.id, a.id]);
+    expectNoQuickFilters();
+  });
 
-  it("keeps a folder's pill local and puts the action first in its context menu", async () => {
-    setup(true, hosted);
-    const reqs = calls("GET");
+  it("puts Unpin first in the folder context menu and returns the last pin to the list", async () => {
+    setup({ hosted });
+    server.use(
+      http.delete(`*${R.artifactPin(filed.id)}`, () =>
+        HttpResponse.json({ id: filed.id, pinned: false, pinnedAt: null }),
+      ),
+    );
     mount(`/f/${folder.id}?view=list`);
     await screen.findByText("1 / 10");
     await waitFor(() => expect(order()).toEqual([filed.id, a.id]));
@@ -141,17 +167,15 @@ describe.each([false, true])("personal pins (#3929) · hosted=%s", (hosted) => {
       onPage(filed).getByRole("link", { name: filed.title }),
     );
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem")[0]).toHaveTextContent(
-      "Unpin from top",
-    );
-    fireEvent.keyDown(menu, { key: "Escape" });
-    fireEvent.click(screen.getByRole("button", { name: "Pinned 1" }));
-    await waitFor(() => expect(order()).toEqual([filed.id]));
-    expect(
-      reqs
-        .filter((r) => r.search.has("pinned"))
-        .every((r) => r.search.get("folderId") === folder.id),
-    ).toBe(true);
+    const unpin = within(menu).getByRole("menuitem", {
+      name: /Unpin from top/,
+    });
+    expect(within(menu).getAllByRole("menuitem")[0]).toBe(unpin);
+    fireEvent.click(unpin);
+    await waitFor(() => expect(pressed(filed, false)).toBeEnabled());
+    expect(order()).toEqual([a.id, filed.id]);
+    expect(screen.queryByRole("heading", { name: /^Pinned/ })).toBeNull();
+    expectNoQuickFilters();
   });
 });
 
@@ -225,35 +249,30 @@ it("rolls back a racing 409, refreshes the cap and leaves every pin removable", 
   expect(order()).toEqual([...full.map((r) => r.id), a.id]);
 });
 
-it("keeps the pin order and exact count across a repeated page boundary, then recovers from empty", async () => {
+it("deduplicates local pin pages and restores ordinary order after the last unpin", async () => {
   setup();
   server.use(
     read((q) => {
       if (!q.has("pinned")) return page([a, b, c], null);
-      if (q.has("folderId")) return page([c, b], null);
-      return q.has("cursor") ? page([c, b], null) : page([filed, c], "next");
+      return q.has("cursor") ? page([c, b], null) : page([c], "next");
     }),
     http.delete(`*${R.artifacts}/:id/pin`, ({ params }) =>
       HttpResponse.json({ id: params.id, pinned: false, pinnedAt: null }),
     ),
   );
-  mount("/?pinned=true&view=list");
+  mount("/?view=list");
   const more = await screen.findByRole("button", { name: "Load more pins" });
-  expect(order()).toEqual([filed.id, c.id]);
-  expect(screen.getByRole("button", { name: "Pinned" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await waitFor(() => expect(order()).toEqual([c.id, a.id, b.id]));
+  expect(screen.queryByText("2 / 10")).toBeNull();
   fireEvent.click(more);
-  await screen.findByRole("button", { name: "Pinned 3" });
-  expect(order()).toEqual([filed.id, c.id, b.id]);
-  for (const item of [filed, c, b]) {
+  await screen.findByText("2 / 10");
+  expect(order()).toEqual([c.id, b.id, a.id]);
+  for (const item of [c, b]) {
     fireEvent.click(pressed(item, true));
-    await waitFor(() => expect(order()).not.toContain(item.id));
+    await waitFor(() => expect(pressed(item, false)).toBeEnabled());
   }
-  await screen.findByRole("heading", { name: "No pinned artifacts yet" });
-  fireEvent.click(screen.getByRole("button", { name: "Show all artifacts" }));
-  await waitFor(() => expect(order()).toEqual([a.id, b.id, c.id]));
+  expect(screen.queryByRole("heading", { name: /^Pinned/ })).toBeNull();
+  expect(order()).toEqual([a.id, b.id, c.id]);
 });
 
 it("keeps Search ranking, URL and snippets when pinning a result", async () => {
@@ -283,46 +302,59 @@ it("keeps Search ranking, URL and snippets when pinning a result", async () => {
   expect(screen.queryByText("Most recently pinned first")).toBeNull();
 });
 
-it("restores the original filters after the exclusive Pinned view and shares Needs my answer state with Filter", async () => {
+it("keeps each folder's pin limit in cross-folder results without lifting pins", async () => {
+  setup();
+  const full = Array.from({ length: 10 }, (_, i) => ({
+    ...make(i + 2, true),
+    folder,
+  }));
+  const other: ArtifactSummary = {
+    ...make(12),
+    folder: { id: "FldQ1Launch00001", name: "Q1", parentId: null },
+  };
+  server.use(
+    read((q) => {
+      if (!q.has("pinned")) return page([{ ...a, folder }, other, filed], null);
+      return page(q.has("folderId") ? [] : full, null);
+    }),
+  );
+  mount("/mine?format=html&view=list");
+  await screen.findByRole("link", { name: a.title });
+  await waitFor(() =>
+    expect(
+      onPage(a).getByRole("button", {
+        name: "Folder pin limit reached (10/10)",
+      }),
+    ).toBeDisabled(),
+  );
+  expect(pressed(other, false)).toBeEnabled();
+  expect(pressed(filed, true)).toBeEnabled();
+  expect(order()).toEqual([a.id, other.id, filed.id]);
+  expectNoQuickFilters();
+});
+
+it("offers Needs my answer only in Filter and preserves the other Library filters", async () => {
   setup();
   const router = mount("/mine?format=html&view=list");
-  const pill = await screen.findByRole("button", { name: "Pinned 3" });
   await waitFor(() => expect(order()).toEqual([a.id, b.id, c.id]));
   expect(pressed(b, true)).toBeEnabled();
   expect(screen.queryByText("Most recently pinned first")).toBeNull();
-  const main = document.getElementById("oa-main");
-  if (!main) throw new Error("Missing scroll container");
-  main.scrollTop = 317;
-  fireEvent.click(pill);
+  expectNoQuickFilters();
+  fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
+  const pop = await screen.findByLabelText("Filter Library");
+  const toggle = within(pop).getByRole("button", { name: /^Needs my answer/ });
+  fireEvent.click(toggle);
   await waitFor(() =>
-    expect(router.state.location.href).toBe("/?pinned=true&view=list"),
+    expect(router.state.location.search).toEqual({
+      asks: "for_me",
+      format: "html",
+      view: "list",
+    }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Grid view" }));
-  await waitFor(() =>
-    expect(router.state.location.href).toBe("/?pinned=true&view=grid"),
-  );
-  main.scrollTop = 0;
-  fireEvent.click(screen.getByRole("button", { name: "Pinned 3" }));
-  await waitFor(() =>
-    expect(router.state.location.href).toBe("/mine?format=html&view=list"),
-  );
-  await waitFor(() =>
-    expect(document.getElementById("oa-main")?.scrollTop).toBe(317),
-  );
-  fireEvent.click(screen.getByRole("button", { name: /^Needs my answer/ }));
-  await waitFor(() =>
-    expect(router.state.location.search).toMatchObject({ asks: "for_me" }),
-  );
-  const filter = document.querySelector<HTMLElement>(
-    "[data-library-filter-trigger]",
-  );
-  if (!filter) throw new Error("Missing Filter");
-  fireEvent.click(filter);
-  await waitFor(() =>
-    expect(
-      document.querySelector("[data-needs-answer-toggle]"),
-    ).toHaveAttribute("aria-pressed", "true"),
-  );
+  expect(toggle).toHaveAttribute("aria-pressed", "true");
+  fireEvent.keyDown(pop, { key: "Escape" });
+  await waitFor(() => expect(pop).not.toBeInTheDocument());
+  expectNoQuickFilters();
 });
 
 it("applies a full root only to known root pages, including when a move leaves more pins to load", async () => {
@@ -341,7 +373,7 @@ it("applies a full root only to known root pages, including when a move leaves m
     ).toBeDisabled(),
   );
   expect(screen.queryByText("Most recently pinned first")).toBeNull();
-  expect(screen.getByRole("button", { name: "Pinned" })).toBeVisible();
+  expectNoQuickFilters();
   // An individual grant can omit the folder ref. A full root must never
   // prevent the viewer from pinning an item in an undisclosed folder.
   const { result } = renderHook(

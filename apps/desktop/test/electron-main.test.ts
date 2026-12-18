@@ -1,7 +1,16 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { logBus } from "../src/main/desktop-logs.ts";
 import {
   bootElectronDesktop,
   type ElectronCookieSetDetails,
@@ -509,6 +518,100 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     },
   );
 
+  it.each([
+    ["darwin", "macos", true],
+    ["win32", "windows", true],
+    ["linux", "linux", false],
+  ] as const)(
+    "opens the private folder receiving both logs on %s",
+    async (platform, os, packaged) => {
+      const mock = makeMockElectron();
+      const { app, shell } = mock.electron;
+      app.getVersion = () => "1.2.3";
+      app.isPackaged = packaged;
+      const busHome = join(app.getPath("home"), ".oa-bus");
+      const logs = join(busHome, "logs");
+      const openPath = vi.fn(async (_dir: string) => "");
+      shell.openPath = openPath;
+      const booted = await bootWithLogin(mock, platform, async () => ({}));
+      const sender = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/", isMainFrame: true },
+      };
+      const show = () =>
+        mock.ipcHandlers.get("app:settings")?.(sender, { action: "logs" });
+      try {
+        expect(readdirSync(logs)).toEqual(["desktop.log"]);
+        expect(readFileSync(join(logs, "desktop.log"), "utf8")).toContain(
+          `startup version=1.2.3 os=${os} arch=${process.arch} mode=${packaged ? "packaged" : "development"}`,
+        );
+        await mock.ipcHandlers.get("auth:start-sign-in")?.(sender, {
+          instanceOrigin: "https://team.example",
+        });
+        logBus(busHome, "helper diagnostic\n");
+        await show();
+        expect(openPath).toHaveBeenCalledExactlyOnceWith(logs);
+        expect(readdirSync(logs).sort()).toEqual([
+          "desktop-bus.log",
+          "desktop.log",
+        ]);
+        expect(readFileSync(join(logs, "desktop.log"), "utf8")).not.toMatch(
+          /team\.example|test_code/,
+        );
+
+        // Re-check the folder on every click, including after replacement.
+        rmSync(logs, { recursive: true });
+        await show();
+        expect(readFileSync(join(logs, "desktop.log"), "utf8")).toContain(
+          "logs requested",
+        );
+        rmSync(logs, { recursive: true });
+        symlinkSync(app.getPath("userData"), logs, "junction");
+        await expect(show()).rejects.toThrow(
+          "Unable to complete desktop settings action",
+        );
+        expect(openPath).toHaveBeenCalledTimes(2);
+      } finally {
+        booted?.runtime.stop();
+      }
+    },
+  );
+
+  it("never logs raw startup metadata or failed update responses", async () => {
+    const mock = makeMockElectron();
+    mock.electron.app.getVersion = () => "1.2.3\nCookie: private-session";
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(
+        new Error(
+          "private-file-contents ?code=secret Authorization: Bearer private-token",
+        ),
+      );
+    const booted = await bootElectronDesktop(mock.electron);
+    try {
+      const sender = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/", isMainFrame: true },
+      };
+      await expect(
+        mock.ipcHandlers.get("app:check-updates")?.(sender, {}),
+      ).resolves.toEqual({ status: "unavailable" });
+      const path = join(
+        mock.electron.app.getPath("home"),
+        ".oa-bus",
+        "logs",
+        "desktop.log",
+      );
+      const text = readFileSync(path, "utf8");
+      expect(text).toContain("startup version=unknown");
+      expect(text).toContain("update unavailable");
+      expect(text).not.toMatch(/private|cookie|secret|authorization/i);
+    } finally {
+      request.mockRestore();
+      booted?.runtime.stop();
+    }
+  });
+
   it("accepts a tray preference already applied on disk", async () => {
     const mock = makeMockElectron();
     mock.electron.Tray = class MockTray {
@@ -600,6 +703,21 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           expect(
             await invoke("connectors:connect", { connectorId: "cursor" }),
           ).toMatchObject({ ok: false });
+        const diagnostics = readFileSync(
+          join(
+            mock.electron.app.getPath("home"),
+            ".oa-bus",
+            "logs",
+            "desktop.log",
+          ),
+          "utf8",
+        );
+        expect(diagnostics.match(/connector error bus_register/g)).toHaveLength(
+          2,
+        );
+        expect(diagnostics).not.toMatch(
+          /sensitive path|team\.example|test_code/,
+        );
         expect(gates).toHaveLength(1);
         if (!enabled || !hosted) {
           expect(sent).toHaveLength(0);
@@ -914,6 +1032,75 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       booted?.runtime.stop();
     }
   });
+  it.each(["darwin", "win32", "linux"] as const)(
+    "routes only plain numbered tab shortcuts from chrome and workspace on %s",
+    async (platform) => {
+      const { electron, webContentsListeners } = makeMockElectron();
+      const workspace: Array<(...args: unknown[]) => void> = [];
+      const View = electron.WebContentsView;
+      electron.WebContentsView = class extends View {
+        constructor(opts: ConstructorParameters<typeof View>[0]) {
+          super(opts);
+          this.webContents.on = (name, fn) => {
+            if (name === "before-input-event") workspace.push(fn);
+          };
+        }
+      };
+      const booted = await bootElectronDesktop(electron, { platform });
+      if (!booted) throw Error("Desktop did not boot");
+      const { runtime } = booted;
+      try {
+        runtime.tabManager.openTab("https://open-artifacts.app/a/page");
+        const command = vi.spyOn(runtime, "command").mockResolvedValue();
+        const mac = platform === "darwin";
+        const chrome = webContentsListeners.get("before-input-event") ?? [];
+        for (const handlers of [chrome, workspace]) {
+          const press = (key: string, extra = {}) => {
+            command.mockClear();
+            const event = { preventDefault: vi.fn() };
+            const input = {
+              type: "keyDown",
+              key,
+              code: `Digit${key}`,
+              meta: mac,
+              control: !mac,
+              ...extra,
+            };
+            for (const handle of handlers) handle(event, input);
+            return event.preventDefault;
+          };
+          for (const n of "123456789") {
+            expect(press(n)).toHaveBeenCalledOnce();
+            expect(command).toHaveBeenCalledExactlyOnceWith(`tab-${n}`);
+            for (const extra of [{ alt: true }, { shift: true }]) {
+              expect(press(n, extra)).not.toHaveBeenCalled();
+              expect(command).not.toHaveBeenCalled();
+            }
+          }
+          // A number-row key can produce a symbol on a non-US layout.
+          expect(press("1", { key: "&" })).toHaveBeenCalledOnce();
+          expect(command).toHaveBeenCalledExactlyOnceWith("tab-1");
+          for (const extra of [
+            { meta: false, control: false },
+            { meta: !mac, control: mac },
+            { meta: true, control: true },
+            { isComposing: true },
+            { type: "keyUp" },
+          ]) {
+            expect(press("2", extra)).not.toHaveBeenCalled();
+            expect(command).not.toHaveBeenCalled();
+          }
+          expect(press("0")).not.toHaveBeenCalled();
+          expect(command).not.toHaveBeenCalled();
+          expect(press("2", { isAutoRepeat: true })).toHaveBeenCalledOnce();
+          expect(command).not.toHaveBeenCalled();
+        }
+      } finally {
+        runtime.stop();
+      }
+    },
+  );
+
   it.each([
     ["darwin", "meta", "metaKey"],
     ["win32", "control", "ctrlKey"],

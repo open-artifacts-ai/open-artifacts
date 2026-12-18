@@ -108,6 +108,7 @@ export function TopNavV2({
   onPrint,
   versionsOpen,
   onVersions,
+  presence,
   live,
   newer = false,
   gone = false,
@@ -162,6 +163,7 @@ export function TopNavV2({
   versionsOpen: boolean;
   onVersions: () => void;
   live?: ReactNode;
+  presence?: ReactNode;
   newer?: boolean;
   gone?: boolean;
 }) {
@@ -833,6 +835,7 @@ export function TopNavV2({
         <div className="flex shrink-0 items-center gap-[5px]">
           {!phone && live}
           {handoff && !phone && <OpenInApp title={artifact.title} />}
+          {!phone && presence}
           {!phone && authed && <ForYouBell className="bell-pill" />}
           {viewer && <UserAvatar {...viewer} />}
         </div>
@@ -904,6 +907,7 @@ export function TopNavV2({
         {phone && handoff && !editingTitle && (
           <OpenInApp title={artifact.title} />
         )}
+        {phone && !editingTitle && presence}
         {phone && authed && <ForYouBell className="bell-pill" />}
       </div>
       {phone && !editingTitle && docSync}

@@ -23,6 +23,7 @@ import { z } from "zod";
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
+ * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `bus.send_only`: single-recipient CI alert credentials (#3808).
@@ -193,6 +194,7 @@ export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.ask_cards_v2",
   "comments.permalinks",
+  "comments.reaction_cards",
   "agents.consolidated_view",
   "auth.readonly_tokens",
   "bus.send_only",
@@ -236,6 +238,7 @@ export const RUNTIME_FLAGS = [
   FOLDER_PROJECT_LINKS_FLAG,
   BULK_MCP_MOVE_FLAG,
   "asks.undo_send",
+  "asks.decision_subscriptions",
   THEME_PICKER_FLAG,
   SETTINGS_DIRECTORY_FLAG,
 ] as const;
@@ -276,6 +279,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "folders.enabled": true,
   "comments.ask_cards_v2": true,
   "comments.permalinks": false,
+  "comments.reaction_cards": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   "bus.send_only": false,
@@ -319,6 +323,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [FOLDER_PROJECT_LINKS_FLAG]: false,
   [BULK_MCP_MOVE_FLAG]: false,
   "asks.undo_send": false,
+  "asks.decision_subscriptions": false,
   [THEME_PICKER_FLAG]: false,
   [SETTINGS_DIRECTORY_FLAG]: false,
 };
@@ -338,6 +343,7 @@ export const RuntimeFlagsSchema = z.object({
   "folders.enabled": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "comments.permalinks": z.boolean().default(false),
+  "comments.reaction_cards": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   "bus.send_only": z.boolean().default(false),
@@ -381,6 +387,7 @@ export const RuntimeFlagsSchema = z.object({
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
   "asks.undo_send": z.boolean().default(false),
+  "asks.decision_subscriptions": z.boolean().default(false),
   [THEME_PICKER_FLAG]: z.boolean().default(false),
   [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
 });
@@ -489,6 +496,7 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   "comments.ask_cards_v2": { tier: "internal" },
   "comments.permalinks": { tier: "internal" },
+  "comments.reaction_cards": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
   "bus.send_only": { tier: "internal" },
@@ -579,6 +587,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
   "asks.undo_send": { tier: "internal" },
+  "asks.decision_subscriptions": { tier: "internal" },
   [THEME_PICKER_FLAG]: { tier: "internal" },
   [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
 };

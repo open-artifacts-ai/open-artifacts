@@ -1,11 +1,18 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import {
+  type Member,
+  newId,
+  OnboardingSchema,
+  R,
+  setupSteps,
+} from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import {
   memoryCredentialGuardSql,
   oauthTokenIdOf,
 } from "../src/mcp/memory-auth.js";
 import { sha256Hex } from "../src/util/crypto.js";
+import { daemon, hello, upgrade, waitFor } from "./bus/helpers.js";
 import { login } from "./helpers.js";
 import {
   APP,
@@ -15,13 +22,17 @@ import {
   E,
   MCP_URL,
   MEMORY_URL,
+  oauthToken,
   pkce,
   tokenRequest,
   tool,
 } from "./mcp-helpers.js";
 
-const flags = (memory: boolean) =>
-  E({ FLAG_OVERRIDES: `desktop.app=1,memory.enabled=${memory ? 1 : 0}` });
+const flags = (memory: boolean, overrides = {}) =>
+  E({
+    ...overrides,
+    FLAG_OVERRIDES: `desktop.app=1,memory.enabled=${memory ? 1 : 0}`,
+  });
 const loopback = "http://127.0.0.1:5321/auth/callback";
 const tokenUrl = `${APP}/auth/desktop/token`;
 const row = "Read and change your private Memory";
@@ -33,10 +44,10 @@ async function signIn({
   request = true,
   redeem = true,
   enabled = [true, true, true],
+  overrides = {},
 } = {}) {
-  const { cookie, userId } = await login(
-    `desk-${newId().toLowerCase()}@example.com`,
-  );
+  const email = `desk-${newId().toLowerCase()}@example.com`;
+  const { cookie, userId } = await login(email);
   const { verifier, challenge } = await pkce();
   const url = `${APP}/auth/desktop/authorize`;
   const q = new URLSearchParams({
@@ -50,7 +61,7 @@ async function signIn({
   });
   const page = await callWorker(
     new Request(`${url}?${q}`, { headers: { cookie } }),
-    flags(!!enabled[0]),
+    flags(!!enabled[0], overrides),
   );
   expect(page.status).toBe(200);
   const html = await page.text();
@@ -66,7 +77,7 @@ async function signIn({
         decision: "approve",
       }).toString(),
     }),
-    flags(!!enabled[1]),
+    flags(!!enabled[1], overrides),
   );
   expect(approval.status).toBe(302);
   const callback = new URL(approval.headers.get("location") ?? "");
@@ -84,7 +95,7 @@ async function signIn({
         ...(redeem ? { memory: "1" } : {}),
       }).toString(),
     }),
-    flags(!!enabled[2]),
+    flags(!!enabled[2], overrides),
   );
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toContain("no-store");
@@ -97,6 +108,8 @@ async function signIn({
     };
   return {
     userId,
+    cookie,
+    email,
     verifier,
     html,
     token_id,
@@ -106,7 +119,7 @@ async function signIn({
   };
 }
 
-async function capability(pat: string, on: boolean) {
+async function connections(pat: string, e: unknown, body = {}) {
   const r = await callWorker(
     new Request(APP + R.desktopConnections, {
       method: "POST",
@@ -114,15 +127,23 @@ async function capability(pat: string, on: boolean) {
         authorization: `Bearer ${pat}`,
         "content-type": "application/json",
       },
-      body: "{}",
+      body: JSON.stringify(body),
     }),
-    flags(on),
+    e,
   );
   expect(r.status).toBe(200);
-  return ((await r.json()) as { memory?: unknown }).memory;
+  return r.json<{ memory?: unknown; connections: unknown[] }>();
 }
 
-function toolsList(url: string, bearer: string) {
+async function onboarding(cookie: string, e: unknown) {
+  const r = await callWorker(
+    new Request(APP + R.onboarding, { headers: { cookie } }),
+    e,
+  );
+  return OnboardingSchema.parse(await r.json());
+}
+
+function toolsList(url: string, bearer: string, e: unknown = flags(true)) {
   return callWorker(
     new Request(url, {
       method: "POST",
@@ -133,7 +154,7 @@ function toolsList(url: string, bearer: string) {
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     }),
-    flags(true),
+    e,
   );
 }
 
@@ -185,11 +206,13 @@ describe("Desktop Memory consent (#4889)", () => {
     expect(s.html).toContain(
       "AI apps you connect can read, save and delete global and project notes.",
     );
-    expect(await capability(s.session_token, true)).toEqual({
+    expect((await connections(s.session_token, flags(true))).memory).toEqual({
       userId: s.userId,
       profile: await sha256Hex(s.token_id),
     });
-    expect(await capability(s.session_token, false)).toBeNull();
+    expect(
+      (await connections(s.session_token, flags(false))).memory,
+    ).toBeNull();
     if (!s.memory_oauth || !s.bus_machine)
       throw new Error("Missing grant or enrolled machine");
     expect(Object.keys(s.memory_oauth).sort()).toEqual(["client_id", "code"]);
@@ -236,6 +259,10 @@ describe("Desktop Memory consent (#4889)", () => {
     } finally {
       await close(client);
     }
+    // A regular client's successful Memory tools also leave Artifacts unconnected.
+    expect((await onboarding(s.cookie, flags(true))).agentConnected).toBe(
+      false,
+    );
     // A revocation racing a write must also fail the statement's SQL predicate.
     const guard = memoryCredentialGuardSql(env, s.userId, {
       kind: "oauth_grant",
@@ -261,3 +288,122 @@ describe("Desktop Memory consent (#4889)", () => {
     expect(await denied.json()).toMatchObject({ error: "invalid_grant" });
   });
 });
+
+async function probe(token: string, url: string, e: unknown) {
+  const client = await connect(token, {
+    env: e,
+    url,
+    clientInfo: { name: "open-artifacts-desktop-probe", version: "1" },
+  });
+  try {
+    expect((await client.listTools()).tools.length).toBeGreaterThan(0);
+  } finally {
+    await close(client);
+  }
+}
+
+describe.each([false, true])(
+  "Desktop onboarding (#5090, hosted=%s)",
+  (hosted) => {
+    it.each([
+      { memory: false, bus: false },
+      { memory: false, bus: true },
+      { memory: true, bus: false },
+      { memory: true, bus: true },
+    ])(
+      "waits for the first Artifacts client (Memory=$memory, bus=$bus)",
+      async ({ memory, bus }) => {
+        const overrides = {
+          ...(hosted && {
+            HOSTED: "1",
+            OAUTH_STORE: "d1",
+            OAUTH_KV: undefined,
+          }),
+          FEATURES: bus ? "bus" : "",
+          ...(!bus && { BUS_HUB: undefined }),
+        };
+        const e = flags(memory, overrides);
+        const s = await signIn({
+          enabled: [memory, memory, memory],
+          overrides,
+        });
+        const owner = await login(
+          `owner-${newId().toLowerCase()}@example.com`,
+          "owner",
+        );
+        const progress = async (connected: boolean) => {
+          const state = await onboarding(s.cookie, e);
+          expect(state.agentConnected).toBe(connected);
+          const counts = { done: connected ? 1 : 0, total: bus ? 6 : 4 };
+          expect(setupSteps(state)).toMatchObject(counts);
+          const response = await callWorker(
+            new Request(APP + R.members, { headers: { cookie: owner.cookie } }),
+            e,
+          );
+          const members = await response.json<Member[]>();
+          expect(members.find((m) => m.id === s.userId)?.setup).toMatchObject(
+            counts,
+          );
+        };
+        const setup = (body = {}) => connections(s.session_token, e, body);
+        expect(!!s.bus_machine).toBe(bus);
+        if (s.bus_machine) {
+          const d = await daemon(
+            s.bus_machine.machine_token,
+            {},
+            (token, headers) => upgrade(token, headers, e),
+          );
+          d.send(hello());
+          await waitFor(d, "hello_ok");
+        }
+        expect(await setup()).toMatchObject({ connections: [] });
+        await progress(false);
+        const start = { client: "codex", attempt: crypto.randomUUID() };
+        await setup({ start });
+        const url = `${MCP_URL}?oa_setup=${start.attempt}`;
+        if (s.bus_machine) await probe(s.bus_machine.machine_token, url, e);
+        expect(!!s.memory_oauth).toBe(memory);
+        if (s.memory_oauth) {
+          const exchange = await tokenRequest(
+            {
+              ...s.memory_oauth,
+              grant_type: "authorization_code",
+              redirect_uri: tokenUrl,
+              resource: MEMORY_URL,
+              code_verifier: s.verifier,
+            },
+            e,
+          );
+          expect(exchange.status).toBe(200);
+          const { access_token } = await exchange.json<{
+            access_token: string;
+          }>();
+          await probe(access_token, MEMORY_URL, e);
+        }
+        expect(await setup()).toMatchObject({
+          connections: [{ state: "added" }],
+        });
+        await progress(false);
+        await progress(false); // dashboard reload
+        const token =
+          s.bus_machine?.machine_token ??
+          (await oauthToken(s.email, "Codex", s, e)).accessToken;
+        // A stateless tools/list request works without an MCP handshake.
+        const list = await toolsList(MCP_URL, token, e);
+        expect(list.status).toBe(200);
+        await list.text();
+        await progress(false);
+        const client = await connect(token, {
+          env: e,
+          url,
+          clientInfo: { name: "codex", version: "1" },
+        });
+        await close(client);
+        expect(await setup()).toMatchObject({
+          connections: [{ state: "verified" }],
+        });
+        await progress(true);
+      },
+    );
+  },
+);

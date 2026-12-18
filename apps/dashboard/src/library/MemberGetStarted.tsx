@@ -30,6 +30,7 @@ import {
   FIRST_CHAT_PROMPT,
 } from "../settings/VisualOnboarding";
 import { Step, Waiting } from "./steps";
+import { useFirstPageRefresh } from "./useFirstPageRefresh";
 
 /** The design's words for a member's steps. */
 export const MEMBER_STEPS = {
@@ -246,6 +247,7 @@ export function MemberGetStarted() {
   const all = sum.stalled === undefined;
   // Nothing shows until the server has said the card is still open.
   const live = member && onboarding.isSuccess && !s.hidden && !s.completed;
+  useFirstPageRefresh(live, s.published);
 
   // Remember whether this person has a card, for the next load's slot.
   const gone = s.hidden || s.completed || all;

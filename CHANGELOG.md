@@ -1,5 +1,131 @@
 # Changelog
 
+## [0.535.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.5...v0.535.0) (2026-12-18)
+
+
+### Features
+
+* **desktop:** switch tabs with Cmd/Ctrl+1 through 9 ([#5125](https://github.com/open-artifacts-ai/open-artifacts/issues/5125)) ([794129b](https://github.com/open-artifacts-ai/open-artifacts/commit/794129b18db467aa5e2597526b21366e4be8020b))
+
+
+### Bug Fixes
+
+* **docs:** keep long Ask Agent names beside the edit badge ([#5129](https://github.com/open-artifacts-ai/open-artifacts/issues/5129)) ([9103ca9](https://github.com/open-artifacts-ai/open-artifacts/commit/9103ca9dfecf2f2e5b19641284142dffb717e147))
+* **memory:** give MCP semantic recall four seconds and report stage timings ([#5134](https://github.com/open-artifacts-ai/open-artifacts/issues/5134)) ([1cbefe2](https://github.com/open-artifacts-ai/open-artifacts/commit/1cbefe2ccb8a602ee1ecd56250910a98987a1a97))
+
+## [0.534.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.4...v0.534.5) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** open the private folder with Desktop and helper diagnostics ([#5123](https://github.com/open-artifacts-ai/open-artifacts/issues/5123)) ([31b59fe](https://github.com/open-artifacts-ai/open-artifacts/commit/31b59fef7d1df548cb416dd83fb292b5b809cc9d))
+
+## [0.534.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.3...v0.534.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** show Syncing until the first folder scan completes ([#5111](https://github.com/open-artifacts-ai/open-artifacts/issues/5111)) ([3a5a6a5](https://github.com/open-artifacts-ai/open-artifacts/commit/3a5a6a568978f56eea3f49c9f38c0e74f95fc1b1))
+
+## [0.534.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.2...v0.534.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **library:** remove Pinned and Needs my answer toolbar pills ([#5113](https://github.com/open-artifacts-ai/open-artifacts/issues/5113)) ([4e00da3](https://github.com/open-artifacts-ai/open-artifacts/commit/4e00da334bd0011ae80c8f54f6fc8854f2f1778a))
+
+## [0.534.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.1...v0.534.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **dashboard:** close example previews on Escape and keep Library tabs visible and focused ([#5112](https://github.com/open-artifacts-ai/open-artifacts/issues/5112)) ([2e02874](https://github.com/open-artifacts-ai/open-artifacts/commit/2e0287451ffa5ee7c6b21d56460384ca306dfdba))
+
+## [0.534.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.0...v0.534.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** keep the Windows bus responsive during Codex and OpenCode verification ([#5096](https://github.com/open-artifacts-ai/open-artifacts/issues/5096)) ([3daee50](https://github.com/open-artifacts-ai/open-artifacts/commit/3daee50513a4c66f8770e79f6ae5814d1af2acc2))
+
+## [0.534.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.4...v0.534.0) (2026-12-18)
+
+
+### Features
+
+* **viewer:** review agent actions and follow live runs ([#5034](https://github.com/open-artifacts-ai/open-artifacts/issues/5034)) ([#5098](https://github.com/open-artifacts-ai/open-artifacts/issues/5098)) ([3702d27](https://github.com/open-artifacts-ai/open-artifacts/commit/3702d270e0ac318cb302e73282e4b7140501b6d9))
+
+## [0.533.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.3...v0.533.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **onboarding:** refresh the first Library page and correct copy and handle feedback ([#5095](https://github.com/open-artifacts-ai/open-artifacts/issues/5095)) ([87f253c](https://github.com/open-artifacts-ai/open-artifacts/commit/87f253c5dbdbc00815ad360dfbeab22197daeb46))
+
+## [0.533.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.2...v0.533.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **e2e:** check the invited member’s first page by onboarding flag in T19 ([#5093](https://github.com/open-artifacts-ai/open-artifacts/issues/5093)) ([cf472e4](https://github.com/open-artifacts-ai/open-artifacts/commit/cf472e47b7d1044a57ecac214a87c37f07e27b96))
+* **onboarding:** wait for an Artifacts client before crediting Desktop setup ([#5094](https://github.com/open-artifacts-ai/open-artifacts/issues/5094)) ([31f04be](https://github.com/open-artifacts-ai/open-artifacts/commit/31f04bed49612e719eca066689ee79782b39236d))
+
+## [0.533.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.1...v0.533.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **asks:** keep action approval with the Ask author ([#5087](https://github.com/open-artifacts-ai/open-artifacts/issues/5087)) ([c619f0a](https://github.com/open-artifacts-ai/open-artifacts/commit/c619f0ac916316834481fa6f76aaefd849ed39ba))
+
+## [0.533.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.0...v0.533.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **asks:** bound folder trash reads with active decision subscriptions ([#5077](https://github.com/open-artifacts-ai/open-artifacts/issues/5077)) ([95ca58e](https://github.com/open-artifacts-ai/open-artifacts/commit/95ca58ec66a02c89ec7c2a0f4519fce6068ef97b))
+
+## [0.533.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.532.1...v0.533.0) (2026-12-18)
+
+
+### Features
+
+* **comments:** show who reacted on hover, focus and hold ([#5067](https://github.com/open-artifacts-ai/open-artifacts/issues/5067)) ([6668146](https://github.com/open-artifacts-ai/open-artifacts/commit/6668146ef3824f7bd211f8370697b9a26ccc2577))
+* **viewer:** show live viewers and verified agent profiles ([#5073](https://github.com/open-artifacts-ai/open-artifacts/issues/5073)) ([6c276d9](https://github.com/open-artifacts-ai/open-artifacts/commit/6c276d9cb97bd24bd047d21576ac583057215d6f))
+
+
+### Bug Fixes
+
+* **bus:** compact comment notices and unify peer warnings ([#5070](https://github.com/open-artifacts-ai/open-artifacts/issues/5070)) ([ce2fb8b](https://github.com/open-artifacts-ai/open-artifacts/commit/ce2fb8bdb7ee94b48d2d293cdce7cb0611311081))
+
+## [0.532.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.532.0...v0.532.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* bound and verify T19 test-user cleanup per request ([#5074](https://github.com/open-artifacts-ai/open-artifacts/issues/5074)) ([d91dcd2](https://github.com/open-artifacts-ai/open-artifacts/commit/d91dcd2f50b5acfd81c47c7326bf58e9a38f6cee))
+* **release:** verify bus publication and reconcile alerts by destination ([#5075](https://github.com/open-artifacts-ai/open-artifacts/issues/5075)) ([bdec021](https://github.com/open-artifacts-ai/open-artifacts/commit/bdec02101ca18b1bfc8cb7412c1134e410292385))
+
+## [0.532.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.531.0...v0.532.0) (2026-12-18)
+
+
+### Features
+
+* **asks:** route decisions to scoped bus followers and named roles ([#5072](https://github.com/open-artifacts-ai/open-artifacts/issues/5072)) ([07b39ad](https://github.com/open-artifacts-ai/open-artifacts/commit/07b39ad92cb6ae6996adc7ef35ad06f3e98508af))
+
+## [0.531.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.530.0...v0.531.0) (2026-12-18)
+
+
+### Features
+
+* **memory:** guide web users through Private Memory setup ([#5069](https://github.com/open-artifacts-ai/open-artifacts/issues/5069)) ([0ee127b](https://github.com/open-artifacts-ai/open-artifacts/commit/0ee127b6ff92982951f6fb7fec6cb5f2709dc9e1))
+
+
+### Bug Fixes
+
+* check hosted contract changes in CI and scope staging fixture jobs ([#5065](https://github.com/open-artifacts-ai/open-artifacts/issues/5065)) ([464703b](https://github.com/open-artifacts-ai/open-artifacts/commit/464703b1527901c7310c82b5bf837b879a64ab06))
+* **dashboard:** enlarge agent animals across badge sizes ([#5066](https://github.com/open-artifacts-ai/open-artifacts/issues/5066)) ([26c80e7](https://github.com/open-artifacts-ai/open-artifacts/commit/26c80e71949fe367e4d5e2a567727a8cb902debb))
+* **inbox:** mark unread updates with a blue edge and tint ([#5068](https://github.com/open-artifacts-ai/open-artifacts/issues/5068)) ([a3067f0](https://github.com/open-artifacts-ai/open-artifacts/commit/a3067f016b4c4ba40661969f18bb672fb91bf0be))
+
 ## [0.530.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.1...v0.530.0) (2026-12-18)
 
 

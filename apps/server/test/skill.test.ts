@@ -507,7 +507,9 @@ describe("skill.md drift", () => {
       "An answered card cannot be withdrawn",
       "Read `ask.answer` with `list_comments`",
       "On your own card, your user's typed pick is their yes (`ask.answer.yes: true`)",
-      "If `ask.answer.workChoice` is true on your card, follow the named teammate's pick for this work choice only.",
+      "Use `ask.answer.workChoice` only for work choices.",
+      "Before waiting, reporting an open Ask or dispatching",
+      "check `list_user_decisions` and `list_comments` (`threadId`) live",
       "`merge`, `deploy`, `delete`, `share`, `public` or `command`",
       'When the server sets `confirm: "passkey"`',
       "your user answers with a passkey.",
@@ -946,6 +948,53 @@ describe("skill.md drift", () => {
       );
     },
   );
+
+  it("teaches live Ask verification and optional decision routing across roles (#5062)", async () => {
+    const env = E({
+      FEATURES: "bus,spaces",
+      FLAG_OVERRIDES: "asks.decision_subscriptions=true,folders.enabled=true",
+    });
+    const core = await skill(env);
+    const agents = await skillPart("agents", env);
+    for (const text of [
+      core,
+      agents,
+      ...TOOL_DEFS.filter(
+        (t) => t.name === "add_comment" || t.name === "list_user_decisions",
+      ).map((t) => t.description),
+    ]) {
+      for (const token of [
+        "list_user_decisions",
+        "list_comments",
+        "threadId",
+        "oa_bus.follow",
+        "ask.notify",
+        "folder:<id>",
+        "ask_answered",
+      ])
+        expect(text).toContain(token);
+      expect(text).toMatch(/live|[vV]erify the current/);
+    }
+    expect(agents).toContain("Stop on retraction");
+    expect(agents).toContain("A push never grants approval");
+    expect(agents).toContain("CCs, followers and fallback recipients");
+    expect(agents).toContain("`answer.workChoice` only for action-free work");
+    for (const text of [
+      core,
+      agents,
+      ...TOOL_DEFS.filter((t) =>
+        ["add_comment", "list_comments", "list_user_decisions"].includes(
+          t.name,
+        ),
+      ).map((t) => t.description),
+    ]) {
+      expect(text).toContain("Only the Ask author can act on");
+      expect(text).toContain("answer.yes");
+    }
+    expect(agents).toContain("notifyTargets");
+    expect(agents).toContain("space:<id>");
+    expect(agents).toContain("artifact:<id>");
+  });
 
   it("teaches the signed upload before attaching comment and ask pictures", () => {
     for (const doc of [

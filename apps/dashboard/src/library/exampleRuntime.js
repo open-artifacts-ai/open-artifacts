@@ -5,6 +5,12 @@
   // their own browser's preference.
   const root = document.documentElement;
   if (root.hasAttribute("data-theme")) {
+    // Key events do not bubble out of the sandbox. Send no control values.
+    window.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      window.parent.postMessage({ oa: 1, type: "example-escape" }, "*");
+    });
     window.addEventListener("message", ({ source, data }) => {
       if (source !== window.parent || data?.oa !== 1 || data.type !== "theme")
         return;

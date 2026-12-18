@@ -3,6 +3,7 @@ import {
   HELD_SNOOZE_REASON_MAX,
   HeldSnoozeInputSchema,
   R,
+  type RateKey,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
@@ -177,7 +178,12 @@ export function mountDirectory(app: AppType): void {
       throw notFound();
     planned(c);
     const rl = c.env.RL_DIRECTORY;
-    if (rl && !(await rl.limit({ key: `dir:${user.id}` })).success)
+    if (
+      rl &&
+      !(
+        await rl.limit({ key: `dir:${user.id}` satisfies RateKey<"directory"> })
+      ).success
+    )
       throw new ApiError(
         "rate_limited",
         "Too many group lookups; wait a minute",

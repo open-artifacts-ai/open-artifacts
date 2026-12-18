@@ -49,6 +49,7 @@ export const SHAPE = {
   xshare_policy: 5_000,
   xshare_seen: 50_000,
   follows: 50_000,
+  ask_follows: 10_000,
   share_notice_agents: 5_000,
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
   reserved_artifacts: 1_000,
@@ -64,6 +65,7 @@ export const SHAPE = {
   agent_listens: 300,
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
+  agent_comment_activity: 4_000,
   inbox_agent_threads: 4_000, // #4935: threads with only agent authors
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
   folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
@@ -869,6 +871,23 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  agent_comment_activity: {
+    rows: (c) => c.count("agent_comment_activity"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      return a && u
+        ? {
+            artifact_id: a.id,
+            thread_id: c.id("th"),
+            comment_id: c.id("cm"),
+            owner_id: u.id,
+            identity_id: c.id("ag"),
+            created_at: Date.now() - i,
+          }
+        : null;
+    },
+  },
   inbox_agent_threads: {
     rows: (c) => c.count("inbox_agent_threads"),
     row(i, c) {
@@ -953,6 +972,23 @@ export const RULES: Record<string, Rule> = {
         updated_at: at,
         deleted_at: c.rand() < 0.05 ? at : null,
         deleted_via: null,
+      };
+    },
+  },
+  // #5062. Seed one scope per subscriber, including personal spaces.
+  ask_follows: {
+    rows: (c) => c.count("ask_follows"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      return {
+        user_id: u.id,
+        subscriber: `role:${c.id("r")}`,
+        artifact_id: i % 3 === 0 ? a.id : null,
+        folder_id: i % 3 === 1 ? `fld-${i % c.count("folders")}` : null,
+        space_id: i % 3 === 2 ? u.id : null,
+        created_at: c.time(),
       };
     },
   },

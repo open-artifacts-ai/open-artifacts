@@ -71,6 +71,12 @@ describe("agent actions (#5034)", () => {
       { answer: { yes: true } },
       { tier: "artifact_confirmed" },
       { agentKey: "spoof" },
+      {
+        selectedAgent: {
+          key: "agent:spoof",
+          startedAt: new Date(0).toISOString(),
+        },
+      },
       { action: "bad\nname" },
       { clientKey: " " },
       { expect: "trigger" },
@@ -99,6 +105,18 @@ describe("agent actions (#5034)", () => {
     const status = { available: true, state: "ready", agentName: "Codex" };
     const frame = { oa: 1, type: "event", event: "agent.run", run };
     expect(parseShellMessage(frame)).toEqual(frame);
+    const withThread = { ...run, threadId: "123456789ABCDEFG" };
+    expect(
+      ArtifactEventSchema.safeParse({ type: "agent_run", run: withThread })
+        .success,
+    ).toBe(true);
+    expect(parseShellMessage({ ...frame, run: withThread })).toBeNull();
+    expect(
+      ArtifactEventSchema.safeParse({
+        type: "agent_run",
+        run: { ...run, threadId: "../other" },
+      }).success,
+    ).toBe(false);
     expect(
       ArtifactEventSchema.safeParse({ type: "agent_run", run }).success,
     ).toBe(true);

@@ -82,14 +82,9 @@ import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
 import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
 import { NewDesign } from "./NewDesign";
-import {
-  DocsGate,
-  NewDocButton,
-  useCanCreate,
-  useDocsCreationAllowed,
-  useGate,
-} from "./NewDoc";
-import { MorePins, PinFilters, PinStatus } from "./Pins";
+import { DocsGate, NewDocButton, useDocsCreationAllowed, useCanCreate, useGate } from "./NewDoc";
+import { MorePins, PinReadError } from "./Pins";
+import { usePromptCopy } from "./PromptCard";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { useLibraryPins } from "./useLibraryPins";
@@ -216,6 +211,7 @@ export function Library({ scope }: { scope: Scope }) {
   const inspirationEnabled = useFlag("onboarding.inspiration_v1");
   useWelcomeRedirect(scope === "all" && !inspirationEnabled);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const promptClipboard = usePromptCopy();
 
   useEffect(() => {
     if (!inspirationEnabled) return;
@@ -240,17 +236,28 @@ export function Library({ scope }: { scope: Scope }) {
   // in the URL would narrow the list with nothing on screen saying so.
   const agent = agentVia ? undefined : s.agent;
   const view: LibraryView = resolveLibraryView(s.view);
-  const go = (to: string, search: object) =>
-    void navigate({ to, search } as never);
+  const go = (to: string, search: object) => navigate({ to, search } as never);
+  const changeScope = async (id: string) => {
+    // Radix moves focus before activating a tab. Each scope is a separate
+    // route, so the button it focused is replaced when navigation commits.
+    const hadFocus = document.activeElement?.matches('[role="tab"]');
+    await go(PATH[id as Scope], {
+      ...(space ? { space: space.id } : {}),
+      ...(headerV2 && s.view ? { view: s.view } : {}),
+      ...(headerV2 && s.sort ? { sort: s.sort } : {}),
+    });
+    if (hadFocus && document.activeElement === document.body) {
+      document
+        .querySelector<HTMLButtonElement>(
+          `[data-library-scope="${id}"] [role="tab"][aria-selected="true"]`,
+        )
+        ?.focus({ preventScroll: true });
+    }
+  };
   const set = (patch: Record<string, unknown>) =>
     void navigate({
       to: PATH[scope],
-      replace: pins.toolbar?.active && !!patch.view,
-      search: (prev: Record<string, unknown>) => ({
-        ...prev,
-        ...(pins.toolbar?.active && !patch.view ? { pinned: undefined } : {}),
-        ...patch,
-      }),
+      search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
     } as never);
 
   const foldersEnabled = useFlag("folders.enabled");
@@ -315,7 +322,6 @@ export function Library({ scope }: { scope: Scope }) {
     lift: !space && scope === "all" && !filtered,
     unfiled,
     rows,
-    view,
   });
   const items = pins.items;
   // Remember agents seen so far so others stay selectable while one is filtered.
@@ -424,17 +430,13 @@ export function Library({ scope }: { scope: Scope }) {
   // agents fail canConnect), so the space prompt's Copy is off. The prompt
   // stays readable in the empty text.
   const frozen = useFrozen();
-  const sentinel = useSentinel({
-    ...q,
-    hasNextPage: !pins.only && q.hasNextPage,
-  });
+  const sentinel = useSentinel(q);
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const libraryFilePickerRef = useRef<HTMLInputElement>(null);
   const selectionResetKey = JSON.stringify([
     scope,
-    pins.only,
     spaceId,
     s.format,
     agent,
@@ -472,7 +474,6 @@ export function Library({ scope }: { scope: Scope }) {
       : canCreate && canPublishHere);
   const showTopFolders =
     foldersEnabled &&
-    !pins.only &&
     !guest &&
     !filtered &&
     !showRevoked &&
@@ -483,15 +484,13 @@ export function Library({ scope }: { scope: Scope }) {
         (f) => f.kind !== "sealed",
       )
     : [];
-  const libraryRoot =
-    !pins.only && !filtered && !space && scope === "all" && !showRevoked;
+  const libraryRoot = !filtered && !space && scope === "all" && !showRevoked;
   const inspirationRoot = inspirationEnabled && libraryRoot && canSetUpAgent;
   const onboarding = useOnboarding(inspirationRoot);
   const checkingInspiration =
     inspirationRoot &&
     (onboarding.isPending || (showTopFolders && topFoldersQ.isPending));
   const canShowEmpty =
-    !pins.only &&
     !pins.loading &&
     q.isSuccess &&
     !incoming.enabled &&
@@ -555,16 +554,10 @@ export function Library({ scope }: { scope: Scope }) {
     ) : undefined;
 
   // Docs (#1100): absent from /me while the doc switch is off.
-  const docsCreationAllowed = useDocsCreationAllowed();
-  const docs =
-    me.status === "authed" &&
-    (docsCreationAllowed || me.me.instance.docs === "needs_paid")
-      ? me.me.instance.docs
-      : undefined;
+  const docs = me.status === "authed" ? me.me.instance.docs : undefined;
   const gate = useGate();
   const showDocsGate =
     docs === "needs_paid" &&
-    !pins.only &&
     canCreate &&
     !filtered &&
     scope === "all" &&
@@ -584,6 +577,7 @@ export function Library({ scope }: { scope: Scope }) {
       {showInspiration && (
         <InspirationShelf
           agentConnected={onboarding.data?.agentConnected === true}
+          clipboard={promptClipboard}
           onUploadFiles={() => libraryFilePickerRef.current?.click()}
         />
       )}
@@ -630,9 +624,8 @@ export function Library({ scope }: { scope: Scope }) {
           }}
         />
       )}
-      {!headerV2 && pins.toolbar && <PinFilters pins={pins.toolbar} />}
-      <PinStatus pins={pins} />
-      {!pins.only && incoming.enabled && meId && (
+      <PinReadError {...pins.status} />
+      {incoming.enabled && meId && (
         <Shared
           key={meId}
           uid={meId}
@@ -641,8 +634,7 @@ export function Library({ scope }: { scope: Scope }) {
           localEmpty={q.isSuccess && items.length === 0}
         />
       )}
-      {!pins.only &&
-        q.isError &&
+      {q.isError &&
         !showRevoked &&
         (headerV2 ? (
           <LibraryErrorV2 onRetry={() => void q.refetch()} />
@@ -662,7 +654,7 @@ export function Library({ scope }: { scope: Scope }) {
             </Button>
           </div>
         ))}
-      {(pins.loading || (!pins.only && q.isPending && !q.isError)) && (
+      {(pins.loading || (q.isPending && !q.isError)) && (
         <div
           className={view === "grid" ? GRID : LIST}
           role="status"
@@ -1022,18 +1014,12 @@ export function Library({ scope }: { scope: Scope }) {
           when the tabs appear (a remount detaches every card mid-use). */}
       <Tabs
         value={scope}
-        onValueChange={(id) =>
-          go(PATH[id as Scope], {
-            ...(space ? { space: space.id } : {}),
-            ...(headerV2 && s.view ? { view: s.view } : {}),
-            ...(headerV2 && s.sort ? { sort: s.sort } : {}),
-          })
-        }
+        data-library-scope={scope}
+        onValueChange={changeScope}
         className="gap-[var(--oa-space-4)]"
       >
         {headerV2 ? (
           <LibraryToolbarV2
-            pins={pins.toolbar}
             leftElement={
               sharedRoot ? (
                 <span
@@ -1121,7 +1107,10 @@ export function Library({ scope }: { scope: Scope }) {
         />
       )}
       {inspirationEnabled && galleryOpen && (
-        <BrowseExamplesGallery onClose={() => setGalleryOpen(false)} />
+        <BrowseExamplesGallery
+          clipboard={promptClipboard}
+          onClose={() => setGalleryOpen(false)}
+        />
       )}
     </section>
   );

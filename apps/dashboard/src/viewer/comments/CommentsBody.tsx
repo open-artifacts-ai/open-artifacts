@@ -4,6 +4,7 @@ import {
   COMMENT_BODY_MAX,
   COMMENT_GUEST_NAME_MAX,
   type CommentAuthor,
+  type CommentReactionEmoji,
   type Comment as CommentT,
   type CommentThread,
   MENTIONS_MAX,
@@ -15,6 +16,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Check, FileText, Mail } from "lucide-react";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -104,7 +106,7 @@ import { pinChanged, pinNumberOf } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { usePageAgentChip } from "./notifyChip";
 import { type NotifyRecipient, WhoIsNotified } from "./notifyMenu";
-import { PersonCard } from "./PersonCard";
+import { CommentProfile, PersonCard } from "./PersonCard";
 import {
   isPersonKey,
   isRoleKey,
@@ -132,6 +134,7 @@ import {
 import { CommentPictures } from "./pictures/view";
 import { PICTURE_WORDS } from "./pictures/words";
 import { besideWidth, placeBeside } from "./pinPlacement";
+import { useReactionError } from "./ReactionCard";
 import { useRoving } from "./roving";
 import {
   pairSuggestionThreads,
@@ -812,7 +815,20 @@ function CommentComposer({
     api.artifactId,
     mentionable && wantAgents && api.canMention && api.canComment,
   );
-  const agents = agentsQ.data;
+  const presence = api.presence;
+  const omitAgents = !api.canMention || api.outsider || guest || capped;
+  const visibleAgents = useCallback(
+    (list: typeof agentsQ.data) => {
+      if (!presence) return list;
+      if (omitAgents) return [];
+      return list?.filter((a) => (a.linked && a.animal) || a.vacant);
+    },
+    [presence, omitAgents],
+  );
+  const agents = useMemo(
+    () => visibleAgents(agentsQ.data),
+    [agentsQ.data, visibleAgents],
+  );
   const agentsNotFound =
     agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404;
   // #1711: in the short pin sheet the sheet's own outlet takes the row, so it
@@ -1011,12 +1027,19 @@ function CommentComposer({
         .filter((p) => !!p.id)
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
-      // #3933: Roles first (live / away / vacant), then sessions without a role.
-      ...agentMatches.filter((a) => isRoleKey(a.key)),
-      ...agentMatches.filter((a) => !isRoleKey(a.key)),
+      // v2 groups all verified agents by availability. The legacy menu
+      // keeps separate Roles and Sessions sections (#3933).
+      ...agentMatches.sort((a, b) =>
+        presence
+          ? Number(!!a.vacant) - Number(!!b.vacant) ||
+            Number(b.online) - Number(a.online)
+          : Number(isRoleKey(b.key)) - Number(isRoleKey(a.key)),
+      ),
     ];
     // #3999: float top-3 recently mentioned people/agents into a leading Recent section.
-    const ranked = rankMentionsWithRecency(baseList, recentKeys);
+    const ranked = presence
+      ? { items: baseList, recentCount: 0 }
+      : rankMentionsWithRecency(baseList, recentKeys);
     if (ranked.items.length > 0) return ranked;
     // #3855: while agents are still loading for a typed query, keep the menu
     // open in its loading state instead of flashing "No one called …".
@@ -1231,7 +1254,9 @@ function CommentComposer({
         if (!agentsNotFound) {
           setWaitingSubmit(true);
           if (!wantAgents) setWantAgents(true);
-          list = (await agentsQ.refetch({ cancelRefetch: false })).data;
+          list = visibleAgents(
+            (await agentsQ.refetch({ cancelRefetch: false })).data,
+          );
         }
         if (!mounted.current || cancelEpoch.current !== epoch) return;
         if (!list) {
@@ -1550,7 +1575,12 @@ function CommentComposer({
           }}
         />
         {pool.length > 0 && (
-          <MentionMirror field={ref} text={text} agents={pool} />
+          <MentionMirror
+            field={ref}
+            text={text}
+            agents={pool}
+            presence={presence}
+          />
         )}
         {dragging && (
           <div
@@ -1577,6 +1607,7 @@ function CommentComposer({
         <MentionMenu
           id={menuId}
           matches={matches}
+          presence={presence}
           all={pickerAgents}
           recentCount={recentCount}
           active={activeIdx}
@@ -1857,11 +1888,23 @@ function Who({
     <div className="flex min-w-0 items-start gap-2">
       <PersonCard
         a={a}
-        trigger={(_open, props) => (
-          <span {...props} className="inline-block">
-            <AuthorFace a={a} />
-          </span>
-        )}
+        trigger={(_open, props) =>
+          props["aria-haspopup"] ? (
+            <button
+              type="button"
+              aria-label={a.name}
+              aria-expanded={_open}
+              {...props}
+              className="inline-block cursor-pointer"
+            >
+              <AuthorFace a={a} />
+            </button>
+          ) : (
+            <span {...props} className="inline-block">
+              <AuthorFace a={a} />
+            </span>
+          )
+        }
       />
       <div className="flex min-w-0 flex-col self-center">
         <p
@@ -1919,11 +1962,32 @@ function formatCommentNotice(notice: string, c: CommentT): string {
   return `You've asked ${name}'s agents 10 times this hour. Try again in a few minutes, or mention ${name}.`;
 }
 
-function CommentRow({
+function CommentRow(props: Parameters<typeof CommentRowContent>[0]) {
+  const { api, thread, c } = props;
+  const content = <CommentRowContent {...props} />;
+  if (!api.presence) return content;
+  return (
+    <CommentProfile.Provider
+      value={{
+        artifactId: api.artifactId,
+        thread: thread.id,
+        comment: c.id,
+        audience: api.viewerId ?? "",
+        restricted: api.guest || api.outsider || api.capped,
+      }}
+    >
+      {content}
+    </CommentProfile.Provider>
+  );
+}
+
+function CommentRowContent({
   api,
   thread,
   c,
   root,
+  toggleReaction,
+  reactionError,
   allProblems,
   replyHere,
 }: {
@@ -1931,6 +1995,8 @@ function CommentRow({
   thread: CommentThread;
   c: CommentT;
   root: boolean;
+  toggleReaction: ReturnType<typeof useToggleReaction>["mutate"];
+  reactionError?: React.ReactNode;
   /** The thread's new delivery problems per comment, computed once in ThreadCard. */
   allProblems: ReturnType<typeof newProblems>;
   /** #3042: open this thread's reply box (the card focuses it, not its own top). */
@@ -1941,7 +2007,8 @@ function CommentRow({
   const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
-  const toggleReaction = useToggleReaction(api.artifactId, api.guest);
+  const react = (emoji: CommentReactionEmoji) =>
+    toggleReaction({ thread: thread.id, comment: c.id, emoji });
   const del = useDeleteComment(api.artifactId, api.guest);
   const [requestedMode, setMode] = useState<"view" | "edit" | "delete">("view");
   // Keep can't undo a submitted deletion. Hide the prompt through the list
@@ -1960,8 +2027,15 @@ function CommentRow({
     api.canComment &&
     !isSending(c.id);
   const [overlap, setOverlap] = useState(false);
-  const checkOverlap = Boolean(c.people?.length || c.mentions?.length);
-  const reactionsInMenu = canReact && checkOverlap && overlap;
+  const checkOverlap = Boolean(
+    c.people?.length ||
+      c.mentions?.length ||
+      (api.reactionCards && c.reactions?.length),
+  );
+  // An inline refusal occupies the floating bar's spot at the bottom of
+  // the row. Keep the whole message readable, including “Try again”.
+  const reactionsInMenu =
+    canReact && (reactionError != null || (checkOverlap && overlap));
   const hasActions = link || c.can.edit || c.can.delete;
   // #2229: marks sit on people's comments, for members (#2004: not guests, nor the capped); an agent's own reply has none.
   const marks = !api.guest && !api.capped && c.author.kind !== "agent";
@@ -1981,8 +2055,9 @@ function CommentRow({
   const askHead = !!c.ask && mode !== "edit";
   return (
     <li
-      // Pending text remains readable; aria-busy/data-sending carry its state.
-      className={`group/comment relative flex flex-col gap-1${
+      className={`group/comment relative flex flex-col gap-1 transition-opacity${
+        isSending(c.id) ? " opacity-60" : ""
+      }${
         mentionsMe
           ? " -mx-2 rounded-md bg-[var(--oa-highlight)] px-2 py-1.5 shadow-[inset_3px_0_0_var(--oa-highlight-bar)]"
           : ""
@@ -2067,13 +2142,7 @@ function CommentRow({
               reactionsInMenu ? (menu.open ? "actions" : "hidden") : "floating"
             }
             onOverlap={checkOverlap ? setOverlap : undefined}
-            onToggle={(emoji) =>
-              toggleReaction.mutate({
-                thread: thread.id,
-                comment: c.id,
-                emoji,
-              })
-            }
+            onToggle={react}
           />
         )}
         {mode === "delete" && (
@@ -2193,14 +2262,11 @@ function CommentRow({
         <ReactionPills
           reactions={c.reactions}
           canReact={canReact}
-          onToggle={(emoji) =>
-            toggleReaction.mutate({
-              thread: thread.id,
-              comment: c.id,
-              emoji,
-            })
-          }
+          cards={api.reactionCards}
+          viewerId={api.viewerId}
+          onToggle={react}
         />
+        {reactionError}
         <Delivery
           c={c}
           guest={api.guest}
@@ -2313,6 +2379,10 @@ function ThreadCard({
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
+  const reaction = useToggleReaction(api.artifactId, api.guest);
+  const reactionError = useReactionError(
+    api.reactionCards ? reaction.failed : undefined,
+  );
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
   // and the scroll, so the card does not jump to its top and steal the focus.
@@ -2591,6 +2661,8 @@ function ThreadCard({
               api={api}
               thread={t}
               c={first}
+              toggleReaction={reaction.mutate}
+              reactionError={reactionError(first.id)}
               allProblems={allProblems}
               root
               replyHere={replyHere}
@@ -2621,6 +2693,8 @@ function ThreadCard({
                   api={api}
                   thread={t}
                   c={c}
+                  toggleReaction={reaction.mutate}
+                  reactionError={reactionError(c.id)}
                   allProblems={allProblems}
                   root={false}
                   replyHere={replyHere}
@@ -2629,6 +2703,7 @@ function ThreadCard({
             </ul>
           )}
         </div>
+        {reactionError()}
         {statusErr != null && (
           <p role="alert" className={`${TXT} text-destructive`}>
             {statusErr}

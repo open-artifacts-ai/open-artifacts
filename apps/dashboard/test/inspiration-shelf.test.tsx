@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import {
   DEFAULT_RUNTIME_FLAGS,
   type Me,
@@ -7,6 +8,7 @@ import {
   SlidesManifestSchema,
 } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
+import { toast } from "@oa/ui/shadcn";
 import {
   act,
   fireEvent,
@@ -15,8 +17,8 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
-import { qk } from "../src/api/queries";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BUS_POLL_MS, qk } from "../src/api/queries";
 import {
   buildExampleHtml,
   examplePublishInput,
@@ -24,6 +26,7 @@ import {
 import {
   EXAMPLES_BY_ROLE,
   exampleLabel,
+  MIGRATION_PROMPT,
   PROMPTS_BY_ROLE,
   QUEST_STORAGE_KEY,
   ROLES,
@@ -31,6 +34,7 @@ import {
 import { duplicateSlideInDeck } from "../src/viewer/slides/slideDeckHtml";
 import {
   calls,
+  findVisibleToast,
   installHarness,
   lastClient,
   mount,
@@ -46,9 +50,18 @@ const flagOn = (extra?: Partial<Me["flags"]>): Me["flags"] => ({
   ...extra,
 });
 
-const serveEmpty = (flags: Me["flags"] = DEFAULT_RUNTIME_FLAGS) => {
+const serveEmpty = (
+  flags: Me["flags"] = DEFAULT_RUNTIME_FLAGS,
+  hosted = false,
+) => {
   server.use(
-    http.get("*/api/v1/me", () => HttpResponse.json({ ...fixtures.me, flags })),
+    http.get("*/api/v1/me", () =>
+      HttpResponse.json({
+        ...fixtures.me,
+        flags,
+        instance: { ...fixtures.me.instance, hosted },
+      }),
+    ),
     http.get("*/api/v1/artifacts", () => page([], null)),
     http.get("*/api/v1/folders", () => page([], null)),
   );
@@ -162,27 +175,155 @@ describe("InspirationShelf (#4424)", () => {
     });
   });
 
-  describe("copy prompt", () => {
-    it("clicking Copy prompt calls clipboard and toggles button text", async () => {
-      const writeText = vi.fn(() => Promise.resolve());
+  describe.each([false, true])("copy prompt (hosted=%s)", (hosted) => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const setClipboard = (value: unknown) =>
       Object.defineProperty(navigator, "clipboard", {
-        value: { writeText },
+        value,
         configurable: true,
       });
-
-      serveEmpty(flagOn());
-      mount("/");
-      await screen.findByTestId("inspiration-shelf");
-
-      const copyButtons = screen.getAllByRole("button", {
-        name: "Copy prompt",
-      });
-      fireEvent.click(copyButtons[0]);
-
-      const firstPromptText = PROMPTS_BY_ROLE.all[0].text;
-      expect(writeText).toHaveBeenCalledWith(firstPromptText);
-      expect(screen.getByText("Copied!")).toBeInTheDocument();
+    afterEach(() => {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
     });
+
+    const openGallery = async () => {
+      fireEvent(document, new CustomEvent("oa-open-browse-examples"));
+      return within(await screen.findByTestId("browse-examples-gallery"));
+    };
+
+    it("keeps a shelf success when a closed gallery's earlier write fails", async () => {
+      let refuse!: () => void;
+      const pending = new Promise<void>((_, reject) => {
+        refuse = () => reject(new Error("denied"));
+      });
+      setClipboard({
+        writeText: vi
+          .fn()
+          .mockReturnValueOnce(pending)
+          .mockResolvedValueOnce(undefined),
+      });
+      serveEmpty(flagOn(), hosted);
+      mount("/");
+      const shelf = within(await screen.findByTestId("inspiration-shelf"));
+      const gallery = await openGallery();
+      fireEvent.click(
+        gallery.getAllByRole("button", { name: "Copy prompt" })[0],
+      );
+      fireEvent.click(gallery.getByRole("button", { name: "Close" }));
+      const migration = shelf.getByRole("button", {
+        name: "Copy migration prompt",
+      });
+      fireEvent.click(migration);
+      await findVisibleToast("Migration prompt copied");
+      await act(async () => refuse());
+      expect(migration).toHaveTextContent("Copied!");
+      // Sonner schedules its DOM update. Check the current notification
+      // synchronously after the older promise settles.
+      expect(toast.getToasts()).toContainEqual(
+        expect.objectContaining({ title: "Migration prompt copied" }),
+      );
+    });
+
+    it("clears a shelf success when the same prompt is refused in Browse examples", async () => {
+      const writeText = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("denied"));
+      setClipboard({ writeText });
+      serveEmpty(flagOn(), hosted);
+      mount("/");
+      const shelf = within(await screen.findByTestId("inspiration-shelf"));
+      const original = shelf.getAllByRole("button", { name: "Copy prompt" })[0];
+      fireEvent.click(original);
+      await findVisibleToast("Prompt copied to clipboard");
+      expect(original).toHaveTextContent("Copied!");
+      const gallery = await openGallery();
+      const same = within(gallery.getAllByTestId("prompt-card")[0]).getByRole(
+        "button",
+        { name: "Copy prompt" },
+      );
+      fireEvent.click(same);
+      await findVisibleToast("Couldn't copy");
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("browse-examples-gallery")).toBeNull();
+      expect(writeText.mock.calls).toEqual([
+        [PROMPTS_BY_ROLE.all[0].text],
+        [PROMPTS_BY_ROLE.all[0].text],
+      ]);
+      expect(original).toHaveTextContent("Copy prompt");
+      expect(original).toBeEnabled();
+      expect(shelf.queryByText("Copied!")).toBeNull();
+    });
+
+    it("ignores an older write resolving after a newer refusal on another card", async () => {
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      setClipboard({
+        writeText: vi
+          .fn()
+          .mockReturnValueOnce(pending)
+          .mockRejectedValueOnce(new Error("denied")),
+      });
+      serveEmpty(flagOn(), hosted);
+      mount("/");
+      const shelf = within(await screen.findByTestId("inspiration-shelf"));
+      fireEvent.click(shelf.getAllByRole("button", { name: "Copy prompt" })[0]);
+      fireEvent.click(
+        shelf.getByRole("button", { name: "Copy migration prompt" }),
+      );
+      await findVisibleToast("Couldn't copy");
+      await act(async () => finish());
+      expect(shelf.queryByText("Copied!")).toBeNull();
+      expect(screen.queryByText("Prompt copied to clipboard")).toBeNull();
+    });
+
+    it.each([
+      ["Copy prompt", PROMPTS_BY_ROLE.all[0].text],
+      ["Copy migration prompt", MIGRATION_PROMPT],
+    ])(
+      "%s reports only successful writes and recovers after failure",
+      async (label, text) => {
+        serveEmpty(flagOn(), hosted);
+        mount("/");
+        const shelf = await screen.findByTestId("inspiration-shelf");
+        const button = within(shelf).getAllByRole("button", { name: label })[0];
+        let finish!: () => void;
+        const writeText = vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              finish = resolve;
+            }),
+        );
+        setClipboard({ writeText });
+        fireEvent.click(button);
+        expect(writeText).toHaveBeenCalledWith(text);
+        expect(button).toHaveTextContent(label);
+        await act(async () => finish());
+        expect(button).toHaveTextContent("Copied!");
+
+        writeText.mockRejectedValueOnce(new Error("denied"));
+        fireEvent.click(button);
+        expect(button).toHaveTextContent(label);
+        await findVisibleToast("Couldn't copy");
+        expect(button).toBeEnabled();
+        expect(screen.queryByText("Copied!")).toBeNull();
+        writeText.mockResolvedValueOnce(undefined);
+        fireEvent.click(button);
+        await waitFor(() => expect(button).toHaveTextContent("Copied!"));
+        await waitFor(() =>
+          expect(screen.queryByText("Couldn't copy")).toBeNull(),
+        );
+
+        setClipboard(undefined);
+        fireEvent.click(button);
+        await findVisibleToast("Couldn't copy");
+        expect(button).toHaveTextContent(label);
+        expect(button).toBeEnabled();
+      },
+    );
   });
 
   describe("quest dismiss", () => {
@@ -235,18 +376,62 @@ describe("InspirationShelf (#4424)", () => {
       expect(screen.queryByTestId("preview-modal")).toBeNull();
     });
 
-    it("Escape closes the preview modal", async () => {
+    it("Escape in the header returns to the Preview button", async () => {
       serveEmpty(flagOn());
       mount("/");
       await screen.findByTestId("inspiration-shelf");
 
-      fireEvent.click(screen.getAllByRole("button", { name: "Preview" })[0]);
-      await screen.findByTestId("preview-modal");
+      const trigger = screen.getAllByRole("button", { name: "Preview" })[0];
+      fireEvent.click(trigger);
+      const close = screen.getByRole("button", { name: "Close preview" });
+      expect(close).toHaveFocus();
+      fireEvent.keyDown(close, { key: "Escape" });
+      expect(screen.queryByTestId("preview-modal")).toBeNull();
+      expect(trigger).toHaveFocus();
+    });
 
-      fireEvent.keyDown(document, { key: "Escape" });
-      await waitFor(() =>
-        expect(screen.queryByTestId("preview-modal")).toBeNull(),
+    it("only accepts Escape from the preview frame and keeps the original opener across examples", async () => {
+      serveEmpty(flagOn());
+      mount("/");
+      await screen.findByTestId("inspiration-shelf");
+      fireEvent(document, new CustomEvent("oa-open-browse-examples"));
+      const gallery = await screen.findByTestId("browse-examples-gallery");
+      const trigger = within(gallery).getByRole("button", {
+        name: /Preview Q3 Launch/,
+      });
+      fireEvent.click(trigger);
+      const preview = screen.getByTestId("preview-modal");
+      fireEvent.click(within(preview).getByRole("tab", { name: /Quarterly/ }));
+      const source = preview.querySelector("iframe")?.contentWindow;
+      if (!source) throw new Error("Missing preview frame");
+      const dismissal = { oa: 1, type: "example-escape" };
+      const message = (source: Window | null, data: unknown) =>
+        fireEvent(
+          window,
+          new MessageEvent("message", { source, data, origin: "null" }),
+        );
+      message(window, dismissal);
+      message(null, dismissal);
+      message(source, { ...dismissal, oa: 2 });
+      message(source, { oa: 1, type: "theme" });
+      expect(preview).toBeInTheDocument();
+
+      message(source, dismissal);
+      expect(preview).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      expect(gallery).toBeInTheDocument();
+      fireEvent.keyDown(trigger, { key: "Escape" });
+      expect(gallery).not.toBeInTheDocument();
+    });
+
+    it("still closes on document Escape when focus is outside the preview", async () => {
+      serveEmpty(flagOn());
+      mount("/");
+      fireEvent.click(
+        await screen.findByRole("button", { name: /Preview Q3 Launch/ }),
       );
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("preview-modal")).toBeNull();
     });
   });
 
@@ -339,6 +524,75 @@ describe("InspirationShelf (#4424)", () => {
       expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
     });
   });
+
+  it.each([
+    { role: "owner", hosted: false },
+    { role: "owner", hosted: true },
+    { role: "member", hosted: false },
+    { role: "member", hosted: true },
+  ])(
+    "refreshes pages and folders once when the $role checklist sees the first ordinary page (hosted=$hosted)",
+    async ({ role, hosted }) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        const first = fixtures.artifacts[0];
+        let published = false;
+        serveEmpty(flagOn());
+        server.use(
+          http.get(`*${R.me}`, () =>
+            HttpResponse.json({
+              ...fixtures.me,
+              user: { ...fixtures.me.user, role },
+              instance: { ...fixtures.me.instance, hosted },
+              flags: flagOn(),
+            }),
+          ),
+          http.get(`*${R.artifacts}`, () =>
+            page(published ? [first] : [], null),
+          ),
+          http.get(`*${R.onboarding}`, ({ request }) => {
+            const library =
+              new URL(request.url).searchParams.get("excludeMemory") === "true";
+            return HttpResponse.json({
+              dismissed: false,
+              completed: false,
+              agentConnected: true,
+              firstArtifact: library
+                ? published
+                  ? first
+                  : null
+                : { id: "memory", title: "My notes" },
+            });
+          }),
+        );
+        mount("/");
+        const checklist = await screen.findByRole("region", {
+          name: "Get started",
+        });
+        await screen.findByTestId("inspiration-shelf");
+        expect(checklist).not.toHaveTextContent("Published:");
+        const gets = calls("GET");
+        const reads = (path: string) =>
+          gets.filter((c) => c.path === path).length;
+        const poll = () => act(() => vi.advanceTimersByTimeAsync(BUS_POLL_MS));
+        await poll();
+        expect(reads(R.onboarding)).toBe(1);
+        expect(reads(R.artifacts)).toBe(0);
+        expect(reads(R.folders)).toBe(0);
+        published = true;
+        await poll();
+        await screen.findByRole("link", { name: first.title });
+        expect(checklist).toHaveTextContent(`Published: ${first.title}`);
+        expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
+        await poll();
+        expect(reads(R.onboarding)).toBe(3);
+        expect(reads(R.artifacts)).toBe(1);
+        expect(reads(R.folders)).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["owner", "member"] as const)(
     "keeps both connection steps in sync for a %s, including a change in another tab",
@@ -477,6 +731,42 @@ describe("InspirationShelf (#4424)", () => {
         expect(posted.some((c) => c.path === "/api/v1/artifacts")).toBe(true),
       );
     });
+  });
+});
+
+describe("example keyboard events (#5108)", () => {
+  it.each([
+    ["checklist", 'input[type="checkbox"]'],
+    ["slides", "#next"],
+    ["calc", 'input[type="range"]'],
+    ["calc", "summary"],
+  ])("forwards Escape from %s %s only in previews", (kind, selector) => {
+    const example = EXAMPLES_BY_ROLE.eng.find((ex) => ex.thumb === kind);
+    if (!example) throw new Error("Missing interactive example");
+    const files = examplePublishInput(example).files;
+    const preview = buildExampleHtml(example, "/assets/sample.js", "light");
+    const saved = String(files?.["index.html"]);
+    for (const html of [preview, saved]) {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const postMessage = vi.fn();
+      // Run the shared script against each document with a separate parent.
+      runInNewContext(String(files?.["example.js"]), {
+        document: doc,
+        window: {
+          addEventListener: doc.addEventListener.bind(doc),
+          parent: { postMessage },
+        },
+      });
+      const control = doc.querySelector(selector);
+      if (!control) throw new Error("Missing control");
+      for (const key of ["ArrowRight", "Escape"])
+        control.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        );
+      expect(postMessage.mock.calls).toEqual(
+        html === preview ? [[{ oa: 1, type: "example-escape" }, "*"]] : [],
+      );
+    }
   });
 });
 

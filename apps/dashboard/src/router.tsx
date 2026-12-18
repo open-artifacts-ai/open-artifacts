@@ -69,6 +69,7 @@ import { Usage } from "./settings/Usage";
 import { Trash } from "./trash/Trash";
 import { Diff } from "./viewer/Diff";
 import { PresenterConsole } from "./viewer/PresenterConsole";
+import { AgentProfilePage } from "./viewer/presence/AgentProfilePage";
 import { Shell } from "./viewer/Shell";
 import { SlugRoute } from "./viewer/SlugRoute";
 
@@ -696,6 +697,7 @@ const routeTree = root.addChildren([
   trash,
   agents,
   sessions,
+  route("/agents/profile/$artifactId", AgentProfilePage),
   agentsSubTab("/agents/namespaces", "projects", "projects"),
   agentsSubTab("/agents/roles", "roles", "roles"),
   agentsSubTab("/agents/projects", "projects", "projects"),

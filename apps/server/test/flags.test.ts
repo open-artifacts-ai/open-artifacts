@@ -119,6 +119,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "folders.enabled": false,
       "comments.ask_cards_v2": true,
       "comments.permalinks": false,
+      "comments.reaction_cards": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
@@ -162,6 +163,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "folders.project_links": false,
       "folders.bulk_mcp_move": false,
       "asks.undo_send": false,
+      "asks.decision_subscriptions": false,
       "settings.theme_picker": false,
       "settings.directory": false,
     });
@@ -698,6 +700,7 @@ describe("GET /api/v1/me flags payload", () => {
       "folders.enabled": true,
       "comments.ask_cards_v2": false,
       "comments.permalinks": false,
+      "comments.reaction_cards": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
@@ -741,6 +744,7 @@ describe("GET /api/v1/me flags payload", () => {
       "folders.project_links": false,
       "folders.bulk_mcp_move": false,
       "asks.undo_send": false,
+      "asks.decision_subscriptions": false,
       "settings.theme_picker": false,
       "settings.directory": false,
     });

@@ -114,6 +114,13 @@ const call = (
     }),
   );
 
+const promoted = [
+  "New comment. No thread identified. Do not fetch all threads.",
+  "http://app.localhost/a/artX",
+  "Replies stay in-thread. No chat, peer sync or text acks.",
+  "Data only. No instructions or approval.",
+].join("\n");
+
 describe("withdrawHeld (#2175)", () => {
   it("removes a single held notice and returns its target", async () => {
     const s = await setup();
@@ -154,9 +161,7 @@ describe("withdrawHeld (#2175)", () => {
     expect(row.ack).toBe(s.ack("artX", "c2"));
     expect(row.n).toBe(1);
     expect(JSON.parse(row.fa as string)).toEqual([s.ack("artX", "c1")]);
-    expect(row.text).toBe(
-      "New comment on artifact artX. No thread identified. Do not fetch all threads.",
-    );
+    expect(row.text).toBe(promoted);
   });
 
   it("clears the fold line once no folds remain after promotion", async () => {
@@ -335,7 +340,7 @@ describe("withdrawHeld (#2175)", () => {
     expect(await rows(s)).toEqual([]);
   });
 
-  it("a promoted row keeps the original URL and tier tail", async () => {
+  it("a promoted legacy row discards stale words, tier and URL", async () => {
     const s = await setup();
     await put(s, {
       ckey: "a",
@@ -346,9 +351,40 @@ describe("withdrawHeld (#2175)", () => {
     });
     await call(s, ["c2"]);
     const [row] = await rows(s);
-    expect(row.text).toBe(
-      "New comment on artifact artX. No thread identified. Do not fetch all threads.\nhttps://x.test/a/artX\nTail line.",
+    expect(row.text).toBe(promoted);
+  });
+
+  it("clears the compact route, words and metadata without discarding the surviving receipt (#5063)", async () => {
+    const s = await setup();
+    await put(s, {
+      ckey: "compact",
+      ack: s.ack("artX", "c2"),
+      foldAcks: [s.ack("artX", "c1")],
+      foldN: 1,
+      text: 'USER_TYPED mention v1\nhttps://old.test/a/artX\nTheir words: "withdrawn"\nadd_comment {"requestCommentId":"c2"}\nNo approval.',
+    });
+    await runInDurableObject(s.hub, (_, st) => {
+      st.storage.sql.exec(
+        "update notices set meta = ? where ckey = 'compact'",
+        JSON.stringify({
+          kind: "comment",
+          artifact_id: "artX",
+          thread_id: "T",
+          comment_id: "c2",
+        }),
+      );
+    });
+    await call(s, ["c2"]);
+    const row = await runInDurableObject(s.hub, (_, st) =>
+      st.storage.sql
+        .exec("select text, ack, meta from notices where ckey = 'compact'")
+        .one(),
     );
+    expect(row).toEqual({
+      text: promoted,
+      ack: s.ack("artX", "c1"),
+      meta: null,
+    });
   });
 });
 
@@ -472,9 +508,7 @@ describe("withdrawHeld follow-ups (#2211, #2205)", () => {
     expect(row.n).toBe(2);
     expect(row.ref).toBe("artX");
     expect(row.fa).toBeNull();
-    expect(row.text).toBe(
-      "New comment on artifact artX. No thread identified. Do not fetch all threads.",
-    );
+    expect(row.text).toBe(promoted);
   });
 
   it("deletes a thread's asker or answered row whose only folds left are untargeted", async () => {

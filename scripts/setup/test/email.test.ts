@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { run } from "../src/index.ts";
 import { DASH_SENDING, records } from "../src/steps/email.ts";
 import { renderConfig } from "../src/steps/resources.ts";
-import { ROOT, STATE } from "./fakes.ts";
+import { envelope, ROOT, STATE } from "./fakes.ts";
 import { BASE, HOSTS, onboarded, world } from "./world.ts";
 
 const CONFIG = join(ROOT, "apps/server/wrangler.jsonc");
@@ -179,13 +179,71 @@ describe("team/solo and the email step", () => {
     expect(w.state()).toMatchObject({ team: true, email: true });
   });
 
-  it("healthcheck fails when the deployed Worker lacks the EMAIL binding", async () => {
+  it("#4406: retries only the post-deploy settings read while EMAIL propagates", async () => {
+    const w = world({ dns: onboarded(D) });
+    const original = w.deps.fetch;
+    let reads = 0;
+    w.deps.fetch = async (input, init) => {
+      if (w.deployed() && String(input).endsWith("/settings")) {
+        expect(init?.method).toBe("GET");
+        reads++;
+        if (reads === 1) return envelope(null, 502);
+        if (reads === 2)
+          throw new TypeError("fetch failed", {
+            cause: { code: "ECONNRESET" },
+          });
+        if (reads === 3)
+          return envelope({
+            bindings: [{ type: "secret_text", name: "SESSION_SECRET" }],
+          });
+      }
+      return original(input, init);
+    };
+    expect(
+      await run([...TEAM, "--auth-providers", "access"], w.deps, ROOT),
+    ).toBe(0);
+    expect(reads).toBe(4);
+    expect(w.ops.filter((op) => op === "deploy")).toHaveLength(1);
+    expect(line(w.lines, "healthcheck").message).toContain(
+      "EMAIL binding deployed",
+    );
+  });
+
+  it("#4406: fails when the deployed Worker still lacks the EMAIL binding", async () => {
     const w = world({ dns: onboarded(D), dropSendEmail: true });
-    expect(await run(TEAM, w.deps, ROOT)).toBe(1);
+    expect(
+      await run([...TEAM, "--auth-providers", "access"], w.deps, ROOT),
+    ).toBe(1);
     const l = parse(w.lines).find((j) => j.step === "healthcheck");
     expect(l).toMatchObject({ step: "healthcheck", status: "error" });
     expect(l.message).toContain("EMAIL");
+    expect(w.ops.filter((op) => op === "deploy")).toHaveLength(1);
   });
+
+  it.each([403, 422, 200])(
+    "refuses a permission, validation or partial settings response (%i)",
+    async (status) => {
+      const w = world({ dns: onboarded(D) });
+      const original = w.deps.fetch;
+      let reads = 0;
+      w.deps.fetch = async (input, init) => {
+        if (w.deployed() && String(input).endsWith("/settings")) {
+          reads++;
+          return envelope(
+            { bindings: [{ name: "EMAIL", type: "send_email" }] },
+            status,
+            [{ message: "denied" }],
+          );
+        }
+        return original(input, init);
+      };
+      expect(
+        await run([...TEAM, "--auth-providers", "access"], w.deps, ROOT),
+      ).toBe(1);
+      expect(reads).toBe(1);
+      expect(line(w.lines, "healthcheck").status).toBe("error");
+    },
+  );
 
   describe("prod switch to team (preflight runs before the deploy that adds EMAIL)", () => {
     const PD = "mail.prod.example.com";

@@ -3,10 +3,8 @@ import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import {
-  messageHeader,
-  neutralizeBody,
-  oversizedText,
   splitWindowsCommandLine,
+  splitWinPath,
   stripTerminalControls,
   systemTool,
   winProcessArgsAsync,
@@ -18,6 +16,7 @@ import { type QueueRead, readQueue } from "../codex-queue-store.ts";
 import { NOTICE_WATCH_MS, type TakenWatch } from "../codex-taken.ts";
 import type { DeliverOutcome, Mail } from "../deliver.ts";
 import { steerCodex } from "./codex-steer.ts";
+import { inboundMessageText } from "./inbound-message.ts";
 
 /**
  * How long `codex queue` may run; it writes one sqlite row, but under heavy
@@ -91,6 +90,7 @@ export type CodexBin = {
  * Undefined when there is none.
  */
 export function resolveCodexBin(o: {
+  platform?: NodeJS.Platform;
   configFile?: string;
   path?: string;
   app?: string | null;
@@ -107,9 +107,12 @@ export function resolveCodexBin(o: {
       )
         return { path: raw.bin, from: "config" };
     } catch {}
-  for (const dir of (o.path ?? "").split(delimiter)) {
+  const windows = (o.platform ?? process.platform) === "win32";
+  const path = o.path ?? "";
+  for (const dir of windows ? splitWinPath(path) : path.split(delimiter)) {
     if (!isAbsolute(dir)) continue;
-    const p = join(dir, "codex");
+    // Filesystem probes do not expand PATHEXT. Queue runs without a shell.
+    const p = join(dir, windows ? "codex.exe" : "codex");
     if (executable(p)) return { path: p, from: "path" };
   }
   const app = o.app === null ? undefined : codexAppBin(o.app ?? CODEX_APP);
@@ -306,20 +309,19 @@ export function codexText(
   mail: Mail,
   now?: number,
 ): string {
-  const header = `${messageHeader({
-    from: mail.from_name,
-    to: agent.busName,
-    namespace: mail.namespace,
-    global: agent.global,
-    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
-    ...(now !== undefined ? { now } : {}),
-  })} (msg_id ${mail.msg_id})`;
-  // the bus's own oversized notice is not peer text: it is never escaped.
-  const text = mail.notice
-    ? `${header}\n\n${mail.body}`
-    : `${header}\n\n${neutralizeBody(stripTerminalControls(mail.body))}`;
+  const text = inboundMessageText(agent, mail, now);
   if (Buffer.byteLength(text) <= CODEX_TEXT_CAP) return text;
-  return `${header}\n\n${oversizedText(mail.notice?.size ?? Buffer.byteLength(mail.body), mail.msg_id)}`;
+  return inboundMessageText(
+    agent,
+    {
+      ...mail,
+      notice: {
+        size: mail.notice?.size ?? Buffer.byteLength(mail.body),
+        msg_id: mail.msg_id,
+      },
+    },
+    now,
+  );
 }
 
 export type CodexTransportOptions = {

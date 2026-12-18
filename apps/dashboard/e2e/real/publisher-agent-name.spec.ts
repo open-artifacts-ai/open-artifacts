@@ -4,108 +4,12 @@
 // raw OAuth client string like "Claude Code (open-artifacts-mit-ai)" — appears
 // in TitleBar / PublisherLine, desktop card, Versions panel, and Library, while
 // guests and signed-out visitors still see the person only.
-import { createHash, randomBytes } from "node:crypto";
 import { approveMachine, spendDeviceCodes } from "./bus-confirm";
 import { APP, expect, loginAs, test, uniq } from "./fixtures";
-import { takeFrame } from "./frame-wait";
+import { LINK_PROOF_HEADER, openLinkedAgent } from "./linked-agent";
 import { mcpWithToken, oauthSession } from "./mcp-client";
 
-const LINK_PROOF_HEADER = "X-OA-Agent-Proof-Token";
 const RAW_OAUTH_CLIENT = "Claude Code (open-artifacts-mit-ai)";
-
-type Frame = Record<string, unknown>;
-
-async function openLinkedAgent(
-  machineToken: string,
-  namespace: string,
-  proposedName: string,
-): Promise<{
-  name: string;
-  proof: string;
-  rename: (nextName: string) => Promise<string>;
-  close: () => void;
-}> {
-  const ws = new (
-    WebSocket as unknown as new (
-      url: string,
-      init: { headers: Record<string, string> },
-    ) => WebSocket
-  )(`${APP.replace("http", "ws")}/bus/connect`, {
-    headers: { authorization: `Bearer ${machineToken}` },
-  });
-  const frames: Frame[] = [];
-  const waiters: ((f: Frame) => void)[] = [];
-  ws.addEventListener("message", (ev) => {
-    const text = String(ev.data);
-    if (!text.startsWith("{")) return;
-    const f = JSON.parse(text) as Frame;
-    const w = waiters.shift();
-    if (w) w(f);
-    else frames.push(f);
-  });
-  const next = (type: string) =>
-    takeFrame(frames, waiters, (f) => f.type === type, `a ${type} frame`);
-  await new Promise<void>((resolve, reject) => {
-    ws.addEventListener("open", () => resolve());
-    ws.addEventListener("error", () => reject(new Error("socket error")));
-  });
-  ws.send(
-    JSON.stringify({
-      v: 1,
-      id: "h",
-      type: "hello",
-      machine_label: "E2E laptop",
-      client_version: "0.0.0",
-      caps: ["link", "roles", "rename"],
-    }),
-  );
-  await next("hello_ok");
-  ws.send(
-    JSON.stringify({
-      v: 1,
-      id: "u1",
-      type: "agent_up",
-      agent_ref: "r1",
-      kind: "claude-code",
-      proposed_name: proposedName,
-      namespace,
-      global: false,
-    }),
-  );
-  const ok = await next("agent_ok");
-  const proof = `${"p".repeat(11)}${randomBytes(16).toString("hex")}`;
-  const hash = createHash("sha256").update(proof).digest("hex");
-  ws.send(
-    JSON.stringify({
-      v: 1,
-      id: "b1",
-      type: "link_bind",
-      agent_ref: "r1",
-      hash,
-    }),
-  );
-  await next("link_bound");
-  let renSeq = 0;
-  return {
-    name: String(ok.bus_name),
-    proof,
-    rename: async (nextName: string) => {
-      ws.send(
-        JSON.stringify({
-          v: 1,
-          id: `ren-${++renSeq}`,
-          type: "rename",
-          agent_ref: "r1",
-          proposed_name: nextName,
-          name_chosen: true,
-        }),
-      );
-      const renamed = await next("renamed");
-      return String(renamed.bus_name);
-    },
-    close: () => ws.close(),
-  };
-}
 
 test.afterEach(async () => {
   await spendDeviceCodes();
@@ -174,6 +78,10 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
     await ownerPage.goto(`/a/${artifactId}`);
     const bar = ownerPage.locator("[data-publisher]");
     await expect(bar).toContainText(shownName);
+    // At 1280px the publisher can reach stage 2 (name only). Check the
+    // full accessible label there, then the visible wording with room.
+    await expect(bar.locator("button")).toHaveAccessibleName(/your agent/);
+    await ownerPage.setViewportSize({ width: 1600, height: 900 });
     await expect(bar).toContainText("your agent");
     await expect(bar).not.toContainText(RAW_OAUTH_CLIENT);
     await expect(bar).not.toContainText(initialName);
@@ -228,6 +136,8 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
       await matePage.goto(`/a/${artifactId}`);
       const mateBar = matePage.locator("[data-publisher]");
       await expect(mateBar).toContainText(shownName);
+      await expect(mateBar.locator("button")).toHaveAccessibleName(/'s agent/);
+      await matePage.setViewportSize({ width: 1600, height: 900 });
       await expect(mateBar).toContainText("'s agent");
       await expect(mateBar).not.toContainText(RAW_OAUTH_CLIENT);
 

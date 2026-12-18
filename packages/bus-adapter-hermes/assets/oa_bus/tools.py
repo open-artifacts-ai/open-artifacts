@@ -89,31 +89,35 @@ TOOLS = [
     },
     {
         "name": "oabus_follow",
-        "description": "Follow an artifact, GitHub PR, or repo releases (id or link) for notices.",
+        "description": "Follow a page, GitHub PR/releases or Ask answers (named roles and linked sessions only).",
         "parameters": {
             "type": "object",
             "properties": {
                 "artifact": {"type": "string"},
-                "target": {"type": "string"},
+                "target": {"type": "string", "description": "Page id or link, GitHub URL, or folder:<id>, space:<id>, artifact:<id> for Ask answers."},
+                "events": {"type": "array", "items": {"type": "string", "enum": ["ask_answered"]}, "minItems": 1, "maxItems": 1,
+                           "description": 'Use ["ask_answered"] for decisions only. A push is never approval. Check list_comments live.'},
             },
             "additionalProperties": False,
         },
     },
     {
         "name": "oabus_unfollow",
-        "description": "Stop following an artifact, GitHub PR, or repo releases (id or link).",
+        "description": "Unfollow an artifact, GitHub PR/releases or Ask answers. Use the same target and events.",
         "parameters": {
             "type": "object",
             "properties": {
                 "artifact": {"type": "string"},
-                "target": {"type": "string"},
+                "target": {"type": "string", "description": "Page id or link, GitHub URL, or folder:<id>, space:<id>, artifact:<id> for Ask answers."},
+                "events": {"type": "array", "items": {"type": "string", "enum": ["ask_answered"]}, "minItems": 1, "maxItems": 1,
+                           "description": 'Use ["ask_answered"] for decisions only. A push is never approval. Check list_comments live.'},
             },
             "additionalProperties": False,
         },
     },
     {
         "name": "oabus_following",
-        "description": "List the artifacts and GitHub PRs or repos you follow.",
+        "description": "List page, GitHub and Ask answer follows.",
         "parameters": _NONE,
     },
 ]
@@ -221,9 +225,18 @@ def _follow(name, args, link):
     artifact = raw.strip() if isinstance(raw, str) else ""
     if name != "following" and not artifact:
         raise ToolError("oa-bus: artifact is required (an id, artifact link, or GitHub PR/repo link)")
-    r = link.request({"type": name} if name == "following" else {"type": name, "artifact": artifact})
+    frame = {"type": name}
+    if name != "following":
+        if "events" in args:
+            if args["events"] != ["ask_answered"]:
+                raise ToolError('Use events: ["ask_answered"] for decisions only.')
+            frame["events"] = args["events"]
+            if not artifact.startswith(("artifact:", "folder:", "space:")):
+                artifact = "artifact:" + artifact
+        frame["artifact"] = artifact
+    r = link.request(frame)
     if r["type"] == "followed":
-        return copy.follow_text(str(r["url"]))
+        return copy.follow_text(str(r["url"]), r.get("artifact_id"))
     if r["type"] == "unfollowed":
         return copy.unfollow_text(r["removed"] is True, artifact)
     if r["type"] == "follows":

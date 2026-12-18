@@ -115,10 +115,12 @@ export const V1_TOOL_ARGS: Record<string, Record<string, z.ZodType>> = {
   follow: {
     artifact: z.string().optional(),
     target: z.string().optional(),
+    events: z.array(z.literal("ask_answered")).length(1).optional(),
   },
   unfollow: {
     artifact: z.string().optional(),
     target: z.string().optional(),
+    events: z.array(z.literal("ask_answered")).length(1).optional(),
   },
   following: {},
   propose_reach: {

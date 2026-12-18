@@ -283,6 +283,48 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
     ],
   };
 
+  it("waits for a completed scan with no files or skips before showing drop instructions", () => {
+    const empty = { ...baseFolder, syncedCount: 0, skippedFiles: [] };
+    const { rerender } = render(
+      <SyncedFolderPanel os="win" folder={{ ...empty, status: "syncing" }} />,
+    );
+    expect(screen.getByText("Syncing")).toBeVisible();
+    expect(screen.getByRole("button", { name: "New Doc here" })).toBeVisible();
+    expect(screen.queryByText("This synced folder is empty")).toBeNull();
+    expect(screen.queryByText(/to publish and keep it synced/)).toBeNull();
+
+    rerender(<SyncedFolderPanel os="win" folder={empty} />);
+    expect(screen.getByText("Synced")).toBeVisible();
+    expect(screen.getByText("This synced folder is empty")).toBeVisible();
+    expect(screen.getByText(/to publish and keep it synced/)).toBeVisible();
+
+    rerender(
+      <SyncedFolderPanel os="win" folder={{ ...baseFolder, syncedCount: 0 }} />,
+    );
+    expect(screen.getByText("3 files skipped")).toBeVisible();
+    expect(screen.queryByText("This synced folder is empty")).toBeNull();
+  });
+
+  it("only calls a paused folder empty if a scan already confirmed it", () => {
+    const paused: SyncedFolderState = {
+      ...baseFolder,
+      syncedCount: 0,
+      skippedFiles: [],
+      status: "paused",
+      hasCompletedScan: false,
+    };
+    const { rerender } = render(<SyncedFolderPanel os="win" folder={paused} />);
+    expect(screen.getByText("Sync paused")).toBeVisible();
+    expect(screen.queryByText("This synced folder is empty")).toBeNull();
+    rerender(
+      <SyncedFolderPanel
+        os="win"
+        folder={{ ...paused, hasCompletedScan: true }}
+      />,
+    );
+    expect(screen.getByText("This synced folder is empty")).toBeVisible();
+  });
+
   it("keeps the complete long name and path in the empty panel and Stop syncing dialog", () => {
     const name = "Finance".repeat(25);
     const localPath = `C:UsersLeoDocuments\${name}`;
@@ -371,11 +413,15 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
           folder={{
             ...baseFolder,
             status: "error",
+            syncedCount: 0,
+            skippedFiles: [],
             errorMessage: "Folder unavailable on this computer",
           }}
         />,
       );
       expect(screen.getByText(/Could not read/)).toBeVisible();
+      expect(screen.queryByText("This synced folder is empty")).toBeNull();
+      expect(screen.queryByText("New Doc here")).toBeNull();
       expect(
         screen.queryByText(/your other|Could not reach server/),
       ).toBeNull();

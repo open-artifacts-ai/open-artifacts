@@ -87,6 +87,14 @@ A builder's PR for UI names the design of record for what it changes and lists e
 - Database migrations are additive. To remove or rename a column or table,
   first ship a release that no longer reads or writes it, then drop it in a
   later release.
+- **Verify Asks live.** Before reporting an Ask open, waiting or dispatching,
+  check `list_user_decisions` on its home page and `list_comments` with
+  `threadId`. Memory, status pages and pushes can be stale. When enabled,
+  coordinate via `oa_bus.follow({target:"folder:<id>", events:["ask_answered"]})`
+  (also `space:<id>` or `artifact:<id>`) or `ask.notify: [{key}]` for a single
+  Ask. Stop on retraction. Use `workChoice` for action-free dispatch only.
+  Only the Ask author can act on a live `answer.yes` for the exact action.
+  CCs, subscribers and fallback recipients get updates without approval.
 - **Quote the decision.** Before building or calling work done, read the
   user's decisions on the plan page (answered asks, typed comments) and quote
   the one the work meets.

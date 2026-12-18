@@ -8,15 +8,18 @@ export const AGENT_ACTION_COOLDOWN_MS = 3_000;
 export const AGENT_ACTION_DATA_BYTES = 16 * 1024;
 
 const invisible = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cs}]/gu;
+/** Safe while typing: do not eat the spaces between words or move the caret. */
+export const cleanAgentDraft = (s: string) =>
+  s
+    .replace(invisible, "")
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .replace(/[^\P{Cc}\n\t]/gu, "");
 const text = (limit: number, singleLine = false) =>
   z
     .string()
     .max(limit)
     .transform((s) => {
-      const cleaned = s
-        .replace(invisible, "")
-        .replace(/\r\n?|[\u2028\u2029]/g, "\n")
-        .replace(/[^\P{Cc}\n\t]/gu, "");
+      const cleaned = cleanAgentDraft(s);
       return (
         singleLine
           ? cleaned.replace(/\s+/gu, " ")
@@ -83,6 +86,14 @@ export type AgentActionRequest = z.infer<typeof AgentActionRequestSchema>;
 export const AgentActionPostSchema = AgentActionRequestSchema.extend({
   expectedVersion: z.number().int().positive().optional(),
   agentKey: z.string().min(1).max(128).optional(),
+  /** One request to another live agent of the owner, never a permanent relink.
+   * Bind the choice to the session the owner saw, even if a name is reused. */
+  selectedAgent: z
+    .strictObject({
+      key: z.string().min(1).max(128),
+      startedAt: z.iso.datetime(),
+    })
+    .optional(),
 });
 export type AgentActionPost = z.infer<typeof AgentActionPostSchema>;
 
@@ -124,7 +135,12 @@ export const AgentRunSchema = z.strictObject({
 });
 export type AgentRun = z.infer<typeof AgentRunSchema>;
 export const AgentRunsSchema = z.array(AgentRunSchema).max(AGENT_RUN_LIMIT);
+/** Only the host can follow a reply. Never include thread ids in bridge v16. */
+export const AgentReceiptSchema = AgentRunSchema.extend({
+  threadId: z.string().refine(isId).optional(),
+});
+export type AgentReceipt = z.infer<typeof AgentReceiptSchema>;
 export const AgentActionsSchema = z.strictObject({
   status: AgentStatusSchema,
-  runs: AgentRunsSchema,
+  runs: z.array(AgentReceiptSchema).max(AGENT_RUN_LIMIT),
 });

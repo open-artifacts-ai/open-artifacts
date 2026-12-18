@@ -33,7 +33,11 @@ import {
   returnName,
   unsafeClaudeSocket,
 } from "../src/transports/claude.ts";
-import { lockHoldersWindows, probeWindowsLocks } from "../src/win-locks.ts";
+import {
+  lockHoldersWindows,
+  lockHoldersWindowsAsync,
+  probeWindowsLocks,
+} from "../src/win-locks.ts";
 import { hello } from "./helpers.ts";
 
 const tmpDirs: string[] = [];
@@ -164,9 +168,11 @@ describe("Windows writer ownership (#5049)", () => {
           ]),
         ).toEqual([true, false, false, false]);
         expect(holdingFiles([{ pid, file: denied }])).toBeUndefined();
+        expect(await lockHoldersWindowsAsync([denied])).toBeUndefined();
         const extra = openSync(file, "r");
         try {
           // One real writer plus an unrelated opener cannot be attributed safely.
+          expect(await lockHoldersWindowsAsync([file])).toEqual(new Map());
           expect(
             holdingFiles([
               { pid, file },

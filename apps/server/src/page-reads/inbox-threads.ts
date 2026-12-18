@@ -1,6 +1,8 @@
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import type { StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
+import { SCRUBBED_VIA } from "../services/agent-display.js";
 
 // #4935. A comment need not generate any Inbox item (in particular the
 // owner's own reply). Only the page runtime can tell whether every author
@@ -75,6 +77,63 @@ export function inboxThreadStatements(
       ).bind(artifactId, JSON.stringify(agentOnly)),
     );
   return statements;
+}
+
+/** #2018: even a silent reply belongs in recent work. The DO supplies the
+ * author, never the client. Only ids and timestamps leave the comment store. */
+export function agentCommentStatements(
+  db: D1Database,
+  artifactId: string,
+  changes: {
+    commentId: string;
+    threadId: string;
+    comment: StoredComment | null;
+  }[],
+): D1PreparedStatement[] {
+  const remove: string[] = [];
+  const rows = changes.flatMap(({ commentId, threadId, comment }) => {
+    const author = comment?.author;
+    const agent = author?.agent;
+    if (
+      !comment ||
+      comment.deleted ||
+      author?.kind !== "user" ||
+      author.origin === "copy" ||
+      !agent?.identity ||
+      agent.via === SCRUBBED_VIA
+    ) {
+      remove.push(commentId);
+      return [];
+    }
+    return [
+      {
+        commentId,
+        threadId,
+        owner: author.ref,
+        identity: agent.identity.identityId,
+        at: Date.parse(comment.createdAt),
+      },
+    ];
+  });
+  const result: D1PreparedStatement[] = [];
+  if (remove.length)
+    result.push(
+      stmt(
+        db,
+        `delete from agent_comment_activity where artifact_id = ? and comment_id in (select value from json_each(?))`,
+      ).bind(artifactId, JSON.stringify(remove)),
+    );
+  if (rows.length)
+    result.push(
+      stmt(
+        db,
+        `insert or replace into agent_comment_activity (artifact_id, thread_id, comment_id, owner_id, identity_id, created_at)
+     select ?1, value->>'threadId', value->>'commentId', u.id, value->>'identity', value->>'at'
+     from json_each(?2) join users u on u.id=value->>'owner' and u.erased_at is null
+     where exists (select 1 from artifacts where id = ?1)`,
+      ).bind(artifactId, JSON.stringify(rows)),
+    );
+  return result;
 }
 
 /** Upgrade only. The partial index empties as the page DOs process each batch. */

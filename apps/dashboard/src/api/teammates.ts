@@ -41,11 +41,10 @@ export const useMarkListensAsked = () => {
   return useMutation({
     mutationFn: () =>
       api.send("POST", R.meOnboardingListensAsked, undefined, OnboardingSchema),
+    // This response includes Memory. Keep the Library's filtered progress.
     onSuccess: (o) =>
-      o
-        ? qc.setQueryData(qk.onboarding, o)
-        : qc.setQueryData<Onboarding | undefined>(qk.onboarding, (cur) =>
-            cur ? { ...cur, listensAsked: true } : cur,
-          ),
+      qc.setQueryData<Onboarding>(qk.onboarding, (cur) =>
+        cur ? { ...cur, listensAsked: o?.listensAsked ?? true } : cur,
+      ),
   });
 };

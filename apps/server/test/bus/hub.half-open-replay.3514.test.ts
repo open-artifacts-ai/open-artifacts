@@ -375,7 +375,7 @@ describe("half-open socket notice replay (#3514)", () => {
     const second = await connectAgent(mach.token, namespace, ref, first.name);
     const replayed = await waitFor(second.d, "deliver");
     expect(replayed.body).toContain("second comment.");
-    expect(replayed.body).toContain("1 more comment on artifact");
+    expect(replayed.body).toContain("Plus 1 earlier comment on this page");
 
     const settles = trackSettles();
     second.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: replayed.msg_id });
@@ -477,7 +477,7 @@ describe("half-open socket notice replay (#3514)", () => {
     // Newest comment supplies the body; older one is folded into the count.
     expect(replayed.body).toContain("second comment.");
     expect(replayed.body).not.toContain("first comment.");
-    expect(replayed.body).toContain("1 more comment on artifact");
+    expect(replayed.body).toContain("Plus 1 earlier comment on this page");
 
     // Both targets remain queued until the replayed notice is acknowledged.
     expect(await targetState(art, "c1")).toBe("queued");
@@ -580,7 +580,7 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const replayed = await waitFor(second, "deliver");
     expect(replayed.body).toContain("for holder 2.");
-    expect(replayed.body).not.toContain("1 more comment");
+    expect(replayed.body).not.toContain("1 earlier comment");
 
     // Holder 1's target settled gone on identity mismatch; acking holder 2's
     // notice must deliver c2 without ever marking c1 delivered.

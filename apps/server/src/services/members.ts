@@ -60,6 +60,7 @@ import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   checkNothingLeft,
   drainRecallDeletes,
+  ERASE_ASK_FOLLOWS_SQL,
   ERASE_USER_WORDS_SQL,
   notSealedSql,
   purgeSealed as purgeSealedImpl,
@@ -1250,6 +1251,7 @@ const ERASE_WIPES = [
   // cascade).
   `delete from follows where user_id = ?1`,
   `delete from github_follows where user_id = ?1`,
+  ERASE_ASK_FOLLOWS_SQL,
   `delete from github_repo_access where user_id = ?1`,
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.

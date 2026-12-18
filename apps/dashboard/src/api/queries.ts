@@ -34,6 +34,7 @@ import {
   type GithubRepoView,
   GithubRepoViewSchema,
   HandleAvailabilitySchema,
+  isMemoryResource,
   type ListQueryInput,
   ListQuerySchema,
   type Me,
@@ -273,12 +274,17 @@ export const useStreams = (enabled: boolean) =>
     queryFn: ({ signal }) => api.get(R.streams, StreamListSchema, signal),
     refetchInterval: 15_000,
   });
+// Reads and saves populate the same Library checklist cache. Neither should
+// credit a private Memory note as the user's first published page.
+const libraryOnboarding = withQuery(R.onboarding, { excludeMemory: true });
+
 /** The first-run checklist's server state (GET R.onboarding), the caller's own (#2632: every member; a guest gets 403). */
 export const useOnboarding = (enabled = true) =>
   useQuery({
     enabled,
     queryKey: qk.onboarding,
-    queryFn: ({ signal }) => api.get(R.onboarding, OnboardingSchema, signal),
+    queryFn: ({ signal }) =>
+      api.get(libraryOnboarding, OnboardingSchema, signal),
   });
 /**
  * PUT R.onboarding: turn on `dismissed` or `completed` (`dismissed: false` shows a hidden checklist again); the cache shows the answer.
@@ -289,7 +295,7 @@ export const useSetOnboarding = (member?: { userId: string }) => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: OnboardingPatch) =>
-      api.send("PUT", R.onboarding, patch, OnboardingSchema),
+      api.send("PUT", libraryOnboarding, patch, OnboardingSchema),
     onMutate: (patch) => {
       if (member) keepLocal(member.userId, patch);
       const before = qc.getQueryData<Onboarding>(qk.onboarding);
@@ -305,12 +311,22 @@ export const useSetOnboarding = (member?: { userId: string }) => {
     onSuccess: (r) => qc.setQueryData(qk.onboarding, r),
   });
 };
-export const useOAuthClients = (enabled = true) =>
+export const useOAuthClients = (
+  enabled = true,
+  { watchForMemory = false } = {},
+) =>
   useQuery({
     enabled,
     queryKey: qk.oauthClients,
     queryFn: ({ signal }) =>
       api.get(R.oauthClients, z.array(OAuthClientSchema), signal),
+    // The agent may finish OAuth in another window while setup is still open.
+    refetchInterval: (q) =>
+      watchForMemory &&
+      q.state.status === "success" &&
+      !q.state.data?.some((grant) => isMemoryResource(grant.resource))
+        ? BUS_POLL_MS
+        : false,
   });
 export const useRevokeToken = () =>
   useInvalidating(
@@ -1107,8 +1123,13 @@ export const useUpdateMe = () => {
         error.status === 409
       ) {
         const check = HandleAvailabilitySchema.safeParse(error.details);
-        if (check.success)
-          qc.setQueryData(["handle-availability", patch.handle], check.data);
+        const queryKey = ["handle-availability", patch.handle];
+        // A slower, pre-save availability check cannot override the 409.
+        void qc.cancelQueries({ queryKey, exact: true });
+        qc.setQueryData(queryKey, {
+          available: false,
+          suggestion: check.success ? check.data.suggestion : null,
+        });
       }
     },
   });

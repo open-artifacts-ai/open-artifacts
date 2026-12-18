@@ -589,6 +589,26 @@ describe("First setup: one question", () => {
     expect(posts.some((p) => p.path === R.agentListens)).toBe(false);
   });
 
+  it("keeps a Memory note out of Library progress when the setup answer returns session progress", async () => {
+    mountHosted("/", true, member, [
+      http.post(`*${R.meOnboardingListensAsked}`, () =>
+        HttpResponse.json({
+          dismissed: false,
+          completed: false,
+          listensAsked: true,
+          firstArtifact: { id: "memory", title: "My private note" },
+        }),
+      ),
+      ...base(),
+    ]);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Skip for now" }),
+    );
+    await waitFor(() => expect(card()).toBeNull());
+    const checklist = screen.getByRole("region", { name: "Get started" });
+    expect(checklist).not.toHaveTextContent("Published:");
+  });
+
   it("No turns the switch off and marks it asked", async () => {
     const puts = calls("PUT");
     const posts = calls("POST");

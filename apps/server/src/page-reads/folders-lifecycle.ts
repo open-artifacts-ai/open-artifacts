@@ -625,8 +625,8 @@ export async function renameFolder(
 // ------------------------------------------------------------------ trash
 
 /**
- * Trashes a folder with everything live inside it: ONE D1 batch of six
- * statements whatever its size (outbox, search rows, follows, pages, folders,
+ * Trashes a folder with everything live inside it in one fixed-size D1
+ * batch (outbox, search rows, both kinds of follows, pages, folders,
  * audit), all keyed on folder_paths, none taking a list of ids. Every row
  * stamped gets the one `deleted_at` T and `deleted_via` = this folder. What
  * was already in the trash keeps its own stamps. The outbox statement comes
@@ -647,6 +647,8 @@ export async function trashFolder(
   const live = q`exists (select 1 from folders g where g.id = ${id} and g.space_id = ${S}
     and g.deleted_at is null and g.kind = 'normal' and ${right})`;
   const pages = subtreePages(id, S);
+  // page-read-ok: fragment this batch's exact page stamps, scoped to the authorized space and root
+  const stamped = q`a.deleted_via = ${id} and a.deleted_at = ${T} and a.space_id = ${S}`;
   // page-read-ok: writer the folder trash batch: marks the folder tree trashed after the right check inside the batch; no words are read
   const stmts = [
     // Capture first: every live page below, as artifact entries.
@@ -656,18 +658,45 @@ export async function trashFolder(
         select lower(hex(randomblob(16))), 'artifact', a.id, 'folder_trash', ${T}
         ${pages} and ${live}`,
     ),
+    // The outbox just counted the live pages. Audit an authorized empty
+    // folder too, without counting every page a second time.
+    audit(env, "folder.trash", { type: "folder", id }, userActor(user.id), {
+      spaceId: S,
+      detailSql: { sql: "json_object('pages', changes())", args: [] },
+      when: { sql: live.sql, args: live.params },
+    }),
     prep(
       env,
       q`delete from artifact_search where rowid in (select a.rowid ${pages} and ${live})`,
     ),
     prep(
       env,
-      q`delete from follows where artifact_id in (select a.id ${pages} and ${live})`,
-    ),
-    prep(
-      env,
       q`update artifacts set deleted_at = ${T}, deleted_via = ${id}, purge_attempts = 0, purge_after = null
         where id in (select a.id ${pages} and ${live})`,
+    ),
+    // The pages are stamped but the root is still live. Use the root's
+    // deleted_via index instead of walking every folder for each cleanup.
+    prep(
+      env,
+      q`delete from follows where artifact_id in (
+        select a.id from artifacts a indexed by artifacts_deleted_via
+        where ${stamped} and ${live}
+      )`,
+    ),
+    // Probe the two partial indexes from this subtree. Only matching
+    // subscription ids go into the delete, even on a busy installation.
+    prep(
+      env,
+      q`delete from ask_follows where ${live} and id in (
+        select sub.id from artifacts a indexed by artifacts_deleted_via
+        cross join ask_follows sub on sub.artifact_id = a.id
+        where ${stamped}
+        union all
+        select sub.id from folder_paths p
+        cross join ask_follows sub on sub.folder_id = p.folder_id
+        cross join folders f on f.id = p.folder_id
+        where p.ancestor_id = ${id} and f.space_id = ${S} and f.deleted_at is null
+      )`,
     ),
     // The folders: F and every live folder below it. Live ones only: a
     // folder trashed earlier keeps its own deleted_at and deleted_via.
@@ -677,14 +706,6 @@ export async function trashFolder(
         where id in (select folder_id from folder_paths where ancestor_id = ${id})
           and space_id = ${S} and deleted_at is null and ${right}`,
     ),
-    audit(env, "folder.trash", { type: "folder", id }, userActor(user.id), {
-      spaceId: S,
-      detailSql: {
-        sql: "json_object('pages', (select count(*) from artifacts where deleted_via = ? and deleted_at = ?))",
-        args: [id, T],
-      },
-      when: { sql: "changes() > 0", args: [] },
-    }),
     // The guests whose last grant went with the folders just trashed: lapsed
     // here, in the batch, for every address at once (set-based, no cap), so a
     // restore before any cleanup cannot find an old session or token alive.
@@ -693,7 +714,7 @@ export async function trashFolder(
     ),
   ];
   const out = await withRevokeDrain(env, ctx, () => env.DB.batch(stmts));
-  if (!out[4]?.meta.changes) {
+  if (!out[6]?.meta.changes) {
     const now2 = await readFolder(env, id);
     if (!now2 || now2.deletedAt !== null) throw notFound();
     throw conflict();

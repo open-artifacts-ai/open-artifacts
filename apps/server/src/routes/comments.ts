@@ -16,6 +16,7 @@ import {
   OWN_WORDS_MAX,
   PassAskBodySchema,
   PlaceAskBodySchema,
+  type RateKey,
   ReplyBodySchema,
   TakeBackBodySchema,
   ToggleReactionBodySchema,
@@ -559,13 +560,11 @@ export function mountComments(app: AppType): void {
     if (answeredSince === undefined && mentionedSince === undefined) {
       const list = await listComments(c.env, proof, q.data.status, v);
       // Signed-out readers never get /me. Keep the same rollout and read ACL.
-      if (
-        !c.var.user &&
-        (await runtimeFlags(c.env, flagUserOf(cw), execCtx(c)))[
-          "comments.permalinks"
-        ]
-      )
-        return c.json({ ...list, permalinks: true });
+      if (!c.var.user) {
+        const flags = await runtimeFlags(c.env, flagUserOf(cw), execCtx(c));
+        if (flags["comments.permalinks"]) list.permalinks = true;
+        if (flags["comments.reaction_cards"]) list.reactionCards = true;
+      }
       return c.json(list);
     }
     return c.json(
@@ -597,14 +596,19 @@ export function mountComments(app: AppType): void {
     // #2536: bound fan-out reads per viewer (up to ASK_SLOT_HOMES_MAX DO reads).
     if (
       c.env.RL_ANON &&
-      !(await c.env.RL_ANON.limit({ key: `ask-slots:${c.var.user.id}` }))
-        .success
+      !(
+        await c.env.RL_ANON.limit({
+          key: `ask-slots:${c.var.user.id}` satisfies RateKey<"askSlots">,
+        })
+      ).success
     )
       throw new ApiError(
         "rate_limited",
         "Too many requests. Wait a moment and try again.",
       );
-    const cacheable = !live && canReadAgentNames(who);
+    // The cache is keyed by member. An agent's answer.yes also depends on
+    // which agent posted the Ask, so token reads must bypass it both ways.
+    const cacheable = !live && interactiveSession(c) && canReadAgentNames(who);
     // #4201: never let browsers reuse authenticated ask-slot responses across a role downgrade.
     c.header("Cache-Control", "private, no-store");
     // #3504: keep 5 s per-viewer server caching for normal reads (#2536), while

@@ -393,6 +393,7 @@ function parseFolders(raw: unknown): SyncedFolderState[] {
       name: obj.name,
       localPath: obj.localPath,
       syncedCount,
+      hasCompletedScan: obj.hasCompletedScan === true,
       status,
       skippedFiles: parseSkippedFiles(obj.skippedFiles),
       artifacts: parseArtifacts(obj.artifacts),
@@ -548,6 +549,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [duplicateId, setDuplicateId] = useState<string>();
   const [selectedFolderId, setSelectedFolderId] = useState<string>();
   const [folders, setFolders] = useState<SyncedFolderState[]>([]);
+  const folderRefresh = useRef(0);
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
   });
@@ -575,6 +577,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const refreshState = useCallback(
     async (targetAfterSignIn: DesktopChromeScreen = "workspace") => {
       if (!bridge) return;
+      const request = ++folderRefresh.current;
       try {
         const auth = parseAuthStatus(await bridge.auth.status());
 
@@ -646,7 +649,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           );
         }
         acceptDetection(connectorsRaw);
-        setFolders(parseFolders(foldersRaw));
+        // A slow connector scan can hold an older folder list past a newer one.
+        if (request === folderRefresh.current)
+          setFolders(parseFolders(foldersRaw));
 
         setBusState(appStatus.busState);
         if (appStatus.busState === "running") setConnectorOutcomes(clearPaused);
@@ -684,10 +689,18 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           const picked = response as {
             duplicate?: boolean;
             folderId?: string;
-            folder?: { id?: string };
+            folder?: unknown;
           };
-          const id = picked.duplicate ? picked.folderId : picked.folder?.id;
+          const [added] = parseFolders([picked.folder]);
+          const id = picked.duplicate ? picked.folderId : added?.id;
           if (typeof id === "string") {
+            // Open with the picker result unless a newer snapshot arrived first.
+            if (added)
+              setFolders((current) =>
+                current.some((folder) => folder.id === id)
+                  ? current
+                  : [...current, added],
+              );
             setSelectedFolderId(id);
             setDuplicateId(picked.duplicate ? id : undefined);
             setScreen((current) =>
@@ -1144,7 +1157,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     !quitGuardDirtyTabs.length &&
     (command === "find" || command === "commands");
   useDialogFocusTrap(commandDialog, dialogOpen, closeCommand);
-  const mod = os === "mac" ? "⌘" : "Ctrl+";
+  // Linux shares the Mac window styling, but uses Control for shortcuts.
+  const mod = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl+";
   const portal = useSettingsPortal(
     bridge?.app.settings,
     screen === "settings" || screen === "connectors",
@@ -1585,6 +1599,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                 <>
                   {Object.entries({
                     T: "New Tab",
+                    "1-9": "Switch Tab",
                     N: "New Doc",
                     K: "Quick Open",
                     F: "Find in Page",

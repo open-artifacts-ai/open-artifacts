@@ -745,6 +745,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .toArray().length
       )
         sql.exec("alter table comments add column deleted_at text");
+      if (
+        !sql
+          .exec(
+            "select 1 from pragma_table_info('viewer_presence_agent') where name = 'verified'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table viewer_presence_agent add column verified text");
       // #2590: docs.outsider, for DOs created before it.
       if (
         !sql
@@ -929,6 +937,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .toArray().length
       )
         sql.exec("alter table comment_asks add column irreversible integer");
+      if (
+        !sql
+          .exec(
+            "select 1 from pragma_table_info('comment_asks') where name='notify'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column notify text");
       // #1218: comment_answer_locks.option_id, for DOs created before it.
       if (
         !sql
@@ -2012,6 +2028,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
     );
   }
 
+  viewerAgentProfile(key: string) {
+    return this.viewers.profile(key);
+  }
+
   /** A succeeded data operation must never fail because presence did. */
   private touchWith(touch?: AgentTouch) {
     if (!touch) return;
@@ -3011,9 +3031,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return started;
   }
 
-  agentRunList(actor: string) {
+  agentRunFeed(actor: string, owner: string) {
     this.agentRuns.expire(this.now());
-    return this.agentRuns.list(actor);
+    return this.agentRuns.feed(actor, owner);
+  }
+
+  agentRunList(actor: string, working?: { identityId: string; since: number }) {
+    const runs = this.agentRuns;
+    runs.expire(this.now());
+    if (working) runs.working(actor, working.identityId, working.since);
+    return runs.list(actor);
   }
 
   pendingAgentRun(runId: string, owner: string) {
@@ -3827,6 +3854,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return {
         comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
         decision,
+        recipients: decision ? ask.answer?.recipients : undefined,
       };
     });
     this.broadcastComments();
@@ -4034,8 +4062,26 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     threadId: string;
     key: string;
+    recipients?: string[];
   }): boolean {
     this.ensureSchema();
+    // #5062. Snapshot the secondary destinations with this exact decision.
+    // These are private routing data, never an author's delivery receipt.
+    if (a.recipients) {
+      return (
+        this.sql
+          .exec(
+            `update comment_asks set answer = json_set(answer, '$.recipients', json(?))
+         where comment_id = ? and thread_id = ? and 'answer@' || json_extract(answer, '$.at') = ?
+         returning comment_id`,
+            JSON.stringify(a.recipients),
+            a.commentId,
+            a.threadId,
+            a.key,
+          )
+          .toArray().length === 1
+      );
+    }
     const current = this.ctx.storage.transactionSync(() =>
       recordAnswerNotice(this.sql, a.commentId, a.threadId, a.key),
     );
@@ -4783,6 +4829,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 type RpcMethods =
   | "beginAgentRun"
   | "agentRunList"
+  | "agentRunFeed"
   | "pendingAgentRun"
   | "settleAgentRun"
   | "cancelAgentRun"
@@ -4806,6 +4853,7 @@ type RpcMethods =
   | "closeActor"
   | "closeAllSockets"
   | "touchViewerAgent"
+  | "viewerAgentProfile"
   | "scheduleIndex"
   | "pendingIndex"
   | "storageDelete"

@@ -28,7 +28,19 @@ export {
 } from "./sealed.js";
 
 export {
+  ASK_FOLLOW_COUNT,
+  decisionFollowers,
+  decisionSubscriptionsEnabled,
+  ERASE_ASK_FOLLOWS_SQL,
+  followDecisions,
+  listDecisionFollows,
+  pruneDecisionFollows,
+  trashDecisionFollows,
+  unfollowDecisions,
+} from "./decision-follows.js";
+export {
   agentAction,
+  agentProfile,
   canReplayAgentAction,
   pagePublisher,
   settleQueuedAgentAction,
@@ -163,6 +175,7 @@ export {
   setInboxUpdateState,
 } from "./inbox-search.js";
 export {
+  agentCommentStatements,
   backfillInboxThreads,
   inboxThreadStatements,
   VISIBLE_INBOX_THREAD_SQL,
@@ -206,6 +219,7 @@ export {
   transferPersonalGate,
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
+export { personalPagesForTestPurge } from "./test-purge.js";
 export {
   apnsApprovalOption,
   askExistsInStore,
@@ -217,6 +231,8 @@ export {
   readMobileReceipt,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
+  currentDecisionAudience,
+  recordDecisionRecipients,
   retractAskPick,
   setCommentReactionInStore,
   setThreadStatus,

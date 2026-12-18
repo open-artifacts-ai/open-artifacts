@@ -16,6 +16,7 @@ import {
   type OAuthClient,
   OAuthClientPatchSchema,
   R,
+  type RatePrefix,
   RedirectKindSchema,
   type RuntimeFlags,
   resourceEndpointPath,
@@ -137,11 +138,11 @@ export type GrantProps = {
 
 const MAX_CLIENT_NAME = 64;
 /** Client registrations per IP (IPv6: per /64) per window of RL_ANON. */
-const REGISTER_KEY = "reg:ip:";
+const REGISTER_KEY = "reg:ip:" satisfies RatePrefix<"oauthRegister">;
 /** Token requests (grants and revocations) per IP (IPv6: per /64) per RL_ANON window. */
-const TOKEN_IP_KEY = "tok:ip:";
+const TOKEN_IP_KEY = "tok:ip:" satisfies RatePrefix<"oauthTokenIp">;
 /** Consent page renders (beginConsent: a KV write) per user per RL_ANON window. */
-const CONSENT_KEY = "consent:u:";
+const CONSENT_KEY = "consent:u:" satisfies RatePrefix<"oauthConsent">;
 const MAX_TOKEN_BODY = 16 * 1024;
 const MAX_FORM_BYTES = 8 * 1024;
 const GRANT_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -169,8 +170,8 @@ const grantIdOf = (token: string | undefined): string | null => {
 /**
  * Bearer OAuth access tokens at /mcp and /memory/mcp: the grant's user,
  * attributed to the registered client name and the MCP clientInfo.version.
- * Each request records the grant's use in waitUntil (touchGrant: at most one
- * write a minute). Both endpoints run the same checks.
+ * Each request records the grant's use in waitUntil. Both endpoints run the
+ * same checks, but only the Artifacts endpoint can earn the connection step.
  */
 const apiHandlerFor = (endpoint: McpEndpoint) => ({
   fetch(req: Request, env: Env, ctx: ExecutionContext) {
@@ -339,18 +340,30 @@ async function apiFetch(
       });
     }
     if (grantId) {
-      const version = clientVersionOf(
-        server?.server.getClientVersion()?.version,
-      );
+      // The SDK sets clientInfo on successful legacy initialization. Modern
+      // requests carry it on ordinary tool calls too, so require discovery
+      // (the SDK validates MCP-Method against the request body).
+      const client = server?.server.getClientVersion();
+      const version = clientVersionOf(client?.version);
+      const handshake =
+        res.status === 200 &&
+        ((link.initializeVersion !== undefined && !!client?.name) ||
+          (link.perRequest === true &&
+            req.headers.get("MCP-Method") === "server/discover"));
+      const connected =
+        endpoint === MEMORY_MCP_PATH ||
+        client?.name === "open-artifacts-desktop-probe"
+          ? false
+          : handshake || null;
       ctx.waitUntil(
-        touchGrant(env, grantId, user.id, version).catch((e) =>
-          logError("grant_touch_failed", e),
+        touchGrant(env, grantId, user.id, version, startedAt, connected).catch(
+          (e) => logError("grant_touch_failed", e),
         ),
       );
       if (res.ok && req.method === "POST")
         noteMcpConnection(env, user.id, endpoint, oauthCred, ctx, {
           flags,
-          clientInfoName: server?.server.getClientVersion()?.name,
+          clientInfoName: client?.name,
           linkKind: link.linkKind,
           agent,
           userAgent: req.headers.get("user-agent") ?? undefined,

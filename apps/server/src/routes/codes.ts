@@ -7,6 +7,7 @@ import {
   CodeVerifySchema,
   type Member,
   newId,
+  type RateKey,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
@@ -411,7 +412,9 @@ async function authLimit(c: Context<AppEnv>, installKey: string, ip: string) {
       "Code login is unavailable on this install",
     );
   }
-  return (await rl.limit({ key: `${installKey}:${ip}` })).success;
+  return (
+    await rl.limit({ key: `${installKey}:${ip}` satisfies RateKey<"code"> })
+  ).success;
 }
 
 /** Creates the user a verified code admits, when there's no row yet. */

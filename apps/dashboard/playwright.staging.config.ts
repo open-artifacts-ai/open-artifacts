@@ -37,7 +37,7 @@ export default defineConfig({
       testMatch: "rl-a/guard.setup.ts",
       teardown: "rl-a purge",
     },
-    // After every rl-a case (#2680): erases this run's people and old runs'.
+    // After the rl-a cases (#2680), erase only this run's people.
     { name: "rl-a purge", testMatch: "rl-a/purge.teardown.ts" },
     {
       name: "rl-a",

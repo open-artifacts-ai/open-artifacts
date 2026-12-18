@@ -11,6 +11,7 @@ import {
   SyncStatusSchema,
   TEST_HOOKS,
   TEST_HOOKS_ALLOWED,
+  TEST_RUN_HEADER,
   TestSessionResultSchema,
 } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1405,6 +1406,12 @@ describe("testHold's held-list confirm (#1078)", () => {
 
 describe("people-purge (#2680)", () => {
   const run = () => `t19-${Math.random().toString(36).slice(2, 8)}-`;
+  const purge = (prefix: string, body: unknown, e = on()) =>
+    call(e, TEST_HOOKS.peoplePurge, {
+      body,
+      key: KEY,
+      headers: { [TEST_RUN_HEADER]: prefix.slice(0, -1) },
+    });
   const userState = (id: string) =>
     env.DB.prepare(
       "select status, erased_at as erasedAt from users where id = ?",
@@ -1446,13 +1453,16 @@ describe("people-purge (#2680)", () => {
     const before = await freshSince();
     const newer = await seedUser(`${p}new@${TD}`, "member");
 
-    const r = await hook(on(), TEST_HOOKS.peoplePurge, {
-      prefix: p,
-      before,
-      limit: 25,
-    });
-    expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ erased: 5, failed: 0, left: 0 });
+    // Older clients can still request 25, but each batch stops at two.
+    for (const [erased, left] of [
+      [2, 3],
+      [2, 1],
+      [1, 0],
+    ]) {
+      const r = await purge(p, { prefix: p, before, limit: 25 });
+      expect(r.status).toBe(200);
+      expect(await r.json()).toMatchObject({ erased, failed: 0, left });
+    }
     for (const id of [admin, member, removed, guest, suspended])
       expect((await userState(id))?.erasedAt).not.toBeNull();
     expect(await artCount(member)).toBe(0);
@@ -1466,12 +1476,17 @@ describe("people-purge (#2680)", () => {
     await freshSince();
     const b = await seedUser(`${p}b@${TD}`, "member");
     const before = await freshSince();
-    const r = await hook(on(), TEST_HOOKS.peoplePurge, {
+    const r = await purge(p, {
       prefix: p,
       before,
       limit: 1,
     });
-    expect(await r.json()).toEqual({ erased: 1, failed: 0, left: 1 });
+    expect(await r.json()).toEqual({
+      erased: 1,
+      failed: 0,
+      left: 1,
+      cursor: { artifacts: 0, removed: false },
+    });
     expect((await userState(a))?.erasedAt).not.toBeNull();
     expect((await userState(b))?.erasedAt).toBeNull();
   });
@@ -1481,12 +1496,21 @@ describe("people-purge (#2680)", () => {
     const owner = `${p}owner@${TD}`;
     const id = await seedUser(owner, "member");
     const before = await freshSince();
-    const r = await hook(on({ OWNER_EMAIL: owner }), TEST_HOOKS.peoplePurge, {
-      prefix: p,
-      before,
-      limit: 5,
+    const r = await purge(
+      p,
+      {
+        prefix: p,
+        before,
+        limit: 5,
+      },
+      on({ OWNER_EMAIL: owner }),
+    );
+    expect(await r.json()).toEqual({
+      erased: 0,
+      failed: 0,
+      left: 0,
+      cursor: null,
     });
-    expect(await r.json()).toEqual({ erased: 0, failed: 0, left: 0 });
     expect((await userState(id))?.erasedAt).toBeNull();
     for (const body of [
       { prefix: "t20-", before, limit: 5 },
@@ -1495,7 +1519,7 @@ describe("people-purge (#2680)", () => {
       { prefix: p, before, limit: 26 },
       { prefix: p, before },
     ]) {
-      const bad = await hook(on(), TEST_HOOKS.peoplePurge, body);
+      const bad = await purge(p, body);
       expect(bad.status).toBe(404);
       expect(await bad.json()).toMatchObject({
         error: { details: { reason: "bad_input" } },

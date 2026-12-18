@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -108,6 +109,8 @@ function fixture(version = "1.19.6") {
     return {};
   });
   const attempts = new Map<string, object>();
+  const ensureMemory = vi.fn();
+  const registered = vi.fn();
   let session = new AbortController();
   let workspace = origin;
   const events = new EventEmitter();
@@ -121,11 +124,12 @@ function fixture(version = "1.19.6") {
       stop: vi.fn(),
       getStatus: vi.fn(),
     },
-    ensureMemory: vi.fn(),
+    ensureMemory,
     origin: () => workspace,
     runtime: () => ({
       connectorSession: () => session.signal,
       connectionQuery: async (target, start) => {
+        registered(target, start);
         if (start) attempts.set(target, { ...start, state: "added" });
         return {
           origin: target,
@@ -142,9 +146,12 @@ function fixture(version = "1.19.6") {
   const row = () => engine.list().find((row) => row.id === "opencode");
   return {
     ...paths,
+    binary,
     busHome,
     v1Asset,
     ensureEnrollment,
+    ensureMemory,
+    registered,
     engine,
     setVersion,
     switchTo(target: string) {
@@ -293,6 +300,57 @@ it("does not keep a successful check after an incompatible version is installed"
     status: "settings_added",
     error: expect.stringContaining("0.8.0"),
   });
+});
+
+it("rejects a first-run ctime change before enrollment, registration or Memory (#5091)", async () => {
+  const f = fixture();
+  // Change only file attributes during --version, leaving the bytes and mtime alone.
+  write(
+    f.binary,
+    read(f.binary) +
+      (windows
+        ? '"%SystemRoot%\\System32\\attrib.exe" -A "%~f0"\r\n'
+        : '/bin/chmod 700 "$0"\n'),
+  );
+  const before = statSync(f.binary);
+  expect(await f.connect()).toMatchObject({
+    ok: false,
+    failureStage: "other",
+    error: expect.stringContaining("OpenCode changed"),
+  });
+  const after = statSync(f.binary);
+  expect(after.ctimeMs).not.toBe(before.ctimeMs);
+  expect(after).toMatchObject({
+    ino: before.ino,
+    size: before.size,
+    mtimeMs: before.mtimeMs,
+  });
+  expect(f.ensureEnrollment).not.toHaveBeenCalled();
+  expect(f.registered).not.toHaveBeenCalled();
+  expect(f.ensureMemory).not.toHaveBeenCalled();
+  expect(existsSync(f.file)).toBe(false);
+  expect(existsSync(f.opencodeV1Plugin)).toBe(false);
+  f.setVersion("1.19.6");
+  expect(await f.connect()).toMatchObject({ ok: true });
+  expect(f.ensureEnrollment).toHaveBeenCalledTimes(1);
+  expect(f.registered).toHaveBeenCalledTimes(1);
+  expect(f.ensureMemory).toHaveBeenCalledTimes(1);
+});
+
+it("still checks the executable after installing the plugin (#5091)", async () => {
+  const f = fixture();
+  const skill = vi.mocked(fetch).getMockImplementation();
+  if (!skill) throw new Error("Missing skill fixture");
+  vi.mocked(fetch).mockImplementationOnce((...args) => {
+    f.setVersion("2.0.0");
+    return skill(...args);
+  });
+  expect(await f.connect()).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("Could not verify OpenCode"),
+  });
+  expect(read(f.opencodeV1Plugin)).toBe(plugin);
+  expect(f.row()?.localVerified).toBe(false);
 });
 
 it("stops if an upgrade replaces the probed binary during enrollment", async () => {

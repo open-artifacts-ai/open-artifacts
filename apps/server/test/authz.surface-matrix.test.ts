@@ -32,6 +32,7 @@ import {
   DOC_SWITCH,
   docToolOff,
 } from "../src/services/doc-switch.js";
+import { follow, unfollow } from "../src/services/follows.js";
 import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import {
   ARTIFACTS,
@@ -118,6 +119,47 @@ beforeAll(async () => {
 // the vitest worker closes its RPC channel.
 afterAll(async () => {
   await drainPendingWaitUntil();
+});
+
+describe("decision subscriptions (#5062)", () => {
+  // The hub supplies the authenticated member and immutable subscriber.
+  // This same matrix is run against both installation modes.
+  const agent = { namespace: "test.local/decisions", name: "Coordinator" };
+  const subscriber = `agent:${"c".repeat(64)}`;
+  it.each(CALLERS)("requires member and comments.read for %s", async (who) => {
+    const uid = w.users[who] ?? "missing-principal";
+    const env = {
+      ...E,
+      FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},asks.decision_subscriptions=true`,
+    };
+    for (const art of ARTIFACTS) {
+      const ref = `artifact:${w.ids[art]}`;
+      const result = follow(env, uid, agent, ref, { subscriber });
+      if (TRAITS[who].mcp && expected(who, art, "comments.read") === "allow") {
+        await expect(result, art).resolves.toMatchObject({ artifactId: ref });
+        await expect(
+          unfollow(env, uid, agent, ref, { subscriber }),
+        ).resolves.toMatchObject({ removed: true });
+      } else {
+        await expect(result, art).rejects.toMatchObject({ code: "not_found" });
+      }
+    }
+  });
+  it("fails closed with the feature off, even for the page owner", async () => {
+    const uid = w.users.personalOwner as string;
+    await expect(
+      follow(
+        { ...E, FLAG_OVERRIDES: "asks.decision_subscriptions=false" },
+        uid,
+        agent,
+        w.ids.personalPrivate,
+        {
+          subscriber,
+          events: ["ask_answered"],
+        },
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
 });
 /**
  * One Worker call's bound under suite load: the base config's testTimeout

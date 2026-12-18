@@ -31,7 +31,7 @@ import { AppMark, tidyToken } from "../bus/AgentApp";
 import { shortDate } from "../bus/format";
 import { personName } from "../layout/person";
 import { relativeTime } from "../library/time";
-import { AuthorFace } from "./comments/AuthorFace";
+import { AgentTile, AuthorFace, PartyFace } from "./comments/AuthorFace";
 import { ACCESS } from "./panels/Share";
 import {
   cardLines,
@@ -277,8 +277,11 @@ function AgentIdentity({
   const host = machine?.trim();
   return (
     <div className="flex min-w-0 flex-1 items-start gap-[9px]">
-      <span className="relative grid size-7 shrink-0 place-items-center [&>[data-avatar]]:size-7 [&>[data-avatar]]:rounded-lg [&_svg]:size-[17px]">
-        <AgentFace agent={agent} small={false} />
+      <span className="relative shrink-0 [&>[data-avatar]]:rounded-lg">
+        <AgentTile
+          size={28}
+          animal={agent.linked && agent.animal ? agent.animal : null}
+        />
         {online && (
           <span
             aria-hidden="true"
@@ -318,33 +321,6 @@ function AgentIdentity({
         <div className={SUB}>{detail}</div>
       </div>
     </div>
-  );
-}
-
-function AgentFace({
-  agent,
-  small = true,
-}: {
-  agent: {
-    name: string;
-    linked?: boolean;
-    product?: string;
-    appKind?: string;
-    animal?: { id: string; color: number };
-  };
-  small?: boolean;
-}) {
-  return (
-    <AuthorFace
-      small={small}
-      a={{
-        kind: "agent",
-        name: agent.name,
-        linked: agent.linked ?? false,
-        animal: agent.animal,
-        me: false,
-      }}
-    />
   );
 }
 
@@ -452,7 +428,7 @@ function RelinkPopoverContent({
                     : "hover:bg-muted/50"
                 }`}
               >
-                <AgentFace agent={a} />
+                <PartyFace p={a} robot />
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="flex items-center gap-1.5 text-[12.5px] font-semibold text-foreground">
                     {a.name}

@@ -2696,6 +2696,34 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   color: var(--oa-success-fg);
 }
 
+/* Only Docs has an edit-mode badge beside the agent. Use the actual
+   column width, which can narrow when the side panel opens (#5117). */
+.oa-doc .oa-ask-composer {
+  max-width: 720px;
+  container: doc-ask / inline-size;
+  overflow-wrap: anywhere;
+}
+.oa-doc .oa-ask-target {
+  min-width: 0;
+  /* Leave room for the badge and gap when the anchor wraps above them. */
+  max-width: min(340px, 100% - 10em);
+}
+.oa-doc .oa-ask-pill {
+  /* Ellipsize the anchor text itself when the header shrinks. */
+  display: block;
+}
+/* Room for the widest target, badge, gaps and a short block preview.
+   Shorten the preview first when the document column narrows. */
+@container doc-ask (min-width: 520px) {
+  .oa-ask-top {
+    flex-wrap: nowrap;
+  }
+  .oa-ask-target,
+  .oa-ask-q1 {
+    flex: none;
+  }
+}
+
 .oa-float-pill {
   pointer-events: auto;
   display: inline-flex;

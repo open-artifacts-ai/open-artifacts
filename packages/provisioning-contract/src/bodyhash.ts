@@ -5,7 +5,8 @@ import type { RouteId } from "./routes.js";
  * cleanup and fleet upgrade): `system:<kind>`. Never a RouteId, so it never
  * hashes like one.
  */
-export type SystemRouteKey = `system:${"purge" | "cleanup" | "upgrade"}`;
+export type SystemRouteKey =
+  `system:${"purge" | "cleanup" | "upgrade" | "staging-fixtures"}`;
 
 /** JSON with keys sorted at every depth (3.1 body_hash). */
 export function canonicalJson(v: unknown): string {

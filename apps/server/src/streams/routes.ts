@@ -1,6 +1,7 @@
 import {
   isId,
   R,
+  type RateKey,
   STREAM_ACTION_RE,
   STREAM_LIST_MAX,
   STREAM_MAX_ALLOWLIST_ACTIONS,
@@ -158,7 +159,7 @@ export function mountStreams(app: AppType): void {
       if (!key) {
         throw new ApiError("rate_limited", "Anonymous access is unavailable");
       }
-      await anonStreamLimit(c, `stream:ip:${key}`);
+      await anonStreamLimit(c, `stream:ip:${key}` satisfies RateKey<"stream">);
       actor = `ip:${key}`;
     }
     return stub.fetch(

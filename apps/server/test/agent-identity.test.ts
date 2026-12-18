@@ -6,6 +6,7 @@ import {
   newId,
   type OAuthClient,
   OAuthClientSchema,
+  OnboardingSchema,
   R,
   type Token,
   TokenSchema,
@@ -23,7 +24,14 @@ import {
 } from "../src/services/agent-usage.js";
 import { removeMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { api, errOf, login } from "./helpers.js";
-import { APP, callWorker, connect, nextIp, tool } from "./mcp-helpers.js";
+import {
+  APP,
+  callWorker,
+  close,
+  connect,
+  nextIp,
+  tool,
+} from "./mcp-helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -268,6 +276,39 @@ describe("approval facts on the grant", () => {
 
 describe("grant usage", () => {
   beforeEach(() => resetTouchMemo());
+
+  it.each([false, true])(
+    "counts a direct Artifacts handshake even in the probe's minute (#5090, modern=%s)",
+    async (modern) => {
+      const { member, accessToken, card } = await grant(
+        `connect-${modern}-${tag}@x.com`,
+      );
+      const connected = async () =>
+        OnboardingSchema.parse(
+          await (await api(app, R.onboarding, member.cookie)).json(),
+        ).agentConnected;
+      const named = await api(app, R.oauthClient(card.grantId), member.cookie, {
+        method: "PATCH",
+        body: { label: "Codex" },
+      });
+      expect(named.status).toBe(200);
+      expect(await connected()).toBe(false);
+      const probe = await connect(accessToken, {
+        modern,
+        clientInfo: { name: "open-artifacts-desktop-probe", version: "1" },
+      });
+      await close(probe);
+      expect((await usageRow(card.grantId))?.at).toBeGreaterThan(0);
+      expect(await connected()).toBe(false);
+      const client = await connect(accessToken, {
+        modern,
+        clientInfo: { name: "OpenCode", version: "2" },
+      });
+      await close(client);
+      expect(await connected()).toBe(true);
+      expect((await usageRow(card.grantId))?.v).toBe("2");
+    },
+  );
 
   it("MCP requests record last use and clientInfo.version", async () => {
     const { member, accessToken, card } = await grant(`card-use-${tag}@x.com`);

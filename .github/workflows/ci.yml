@@ -51,6 +51,9 @@ jobs:
       - run: node --experimental-strip-types --no-warnings scripts/ci/workspace-reads.ts check
       - run: node --experimental-strip-types --no-warnings scripts/ci/workspace-imports.ts cycles
   typecheck:
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -60,6 +63,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
+      # Required even when the remaining work takes the release-only fast
+      # path. Compare the synthetic squash with the tested PR and its base.
+      - name: Verify the release on the merge-group commit
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: node --experimental-strip-types scripts/ci/release-commit-changed.ts --merge-group
       # Fast path for release-please PRs: decided inside each job (a skipped or
       # missing job would count as passing a required check). The script comes from
       # the BASE commit, never from the code under test, and any error or any
@@ -357,7 +369,7 @@ jobs:
           pnpm --filter @oa/bus-adapter-mcp-json test
           pnpm --filter @oa/bus-adapter-claude-code exec vitest run test/socket-path.win32.2792.test.ts
           pnpm --filter @oa/bus-daemon exec vitest run test/opencode-v1.3577.test.ts -t "v1 plugin gets a live name"
-          pnpm --filter @oa/bus-daemon exec vitest run test/own-file.win32.4260.test.ts test/windows-process.2792.test.ts
+          pnpm --filter @oa/bus-daemon exec vitest run test/own-file.win32.4260.test.ts test/windows-process.2792.test.ts test/windows-snapshots.5091.test.ts
           pnpm --filter @open-artifacts/bus exec vitest run test/which.4260.test.ts test/logs-win32.4260.test.ts test/windows-service.2792.test.ts test/windows-process.2792.test.ts
       - name: Run Hermes Windows named-pipe Python tests
         if: ${{ steps.changed.outputs.run == 'true' }}
@@ -645,6 +657,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check-migrations-additive
+      # This job gates the required test check, including merge groups.
+      - name: Hosted contract matches the server and explains every change
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: pnpm check-hosted-contract
   no-test-hooks:
     runs-on: ubuntu-latest
     steps:

@@ -5,6 +5,7 @@ import {
   ACTIONS_APP_ID,
   arm,
   blocker,
+  canEdit,
   type Exec,
   planStep,
   RELEASE_BRANCH,
@@ -17,6 +18,8 @@ const NOW = Date.parse("2026-10-21T15:00:00Z");
 const hoursAgo = (h: number) => new Date(NOW - h * 3600_000).toISOString();
 const SHA = "a".repeat(40);
 const NEW_SHA = "b".repeat(40);
+const MAIN = "c".repeat(40);
+const noWait = () => {};
 
 type Ctx = {
   __typename: string;
@@ -65,6 +68,12 @@ type Fixture = {
   tags?: string[];
   /** The PR head a fresh read returns (default: the planning read's). */
   headNow?: string;
+  mainNow?: string;
+  mainOid?: string;
+  parent?: string;
+  changes?: { sha: string; message: string }[];
+  queuedNow?: boolean;
+  after?: { queued: boolean; head?: string; state?: string; position?: number };
   /** main's manifest and package.json (default: 0.5.0; null: unreadable). */
   main?: { manifest?: string | null; pkg?: string | null };
   /** The check runs on the head (default: the five required, green). */
@@ -108,6 +117,7 @@ const allGreen = () => REQUIRED_CHECKS.map((n) => check(n));
 function fake(f: Fixture) {
   const calls: string[][] = [];
   const oid = f.pr?.oid ?? SHA;
+  const main = f.mainOid ?? MAIN;
   const exec: Exec = (cmd, args) => {
     calls.push([cmd, ...args]);
     const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
@@ -131,6 +141,39 @@ function fake(f: Fixture) {
         }),
       );
     if (args[0] === "api" && args[1] === "graphql") {
+      if (args.some((a) => a.startsWith("number="))) {
+        const after = calls.some((c) => c[4]?.startsWith("query=mutation"));
+        const queued = after
+          ? (f.after?.queued ?? !!f.enqueue?.position)
+          : (f.queuedNow ?? false);
+        return ok(
+          JSON.stringify({
+            data: {
+              repository: {
+                ref: { target: { oid: f.mainNow ?? main } },
+                pullRequest: {
+                  id: f.pr?.id ?? "PR_node301",
+                  headRefName: RELEASE_BRANCH,
+                  baseRefName: "main",
+                  isDraft: false,
+                  isCrossRepository: false,
+                  title: f.pr?.title ?? "chore(main): release 0.6.0",
+                  state: after ? (f.after?.state ?? "OPEN") : "OPEN",
+                  headRefOid: after
+                    ? (f.after?.head ?? oid)
+                    : (f.headNow ?? oid),
+                  isInMergeQueue: queued,
+                  mergeQueueEntry: queued
+                    ? {
+                        position: f.after?.position ?? f.enqueue?.position ?? 1,
+                      }
+                    : null,
+                },
+              },
+            },
+          }),
+        );
+      }
       const pr = f.pr
         ? [
             {
@@ -142,11 +185,14 @@ function fake(f: Fixture) {
               isDraft: f.pr.draft ?? false,
               isCrossRepository: f.pr.fork ?? false,
               isInMergeQueue: f.pr.queued ?? false,
+              headRefOid: oid,
+              mergeQueueEntry: f.pr.queued ? { position: 1 } : null,
               commits: {
                 nodes: [
                   {
                     commit: {
                       oid,
+                      parents: { nodes: [{ oid: f.parent ?? main }] },
                       statusCheckRollup: {
                         state: f.pr.state ?? "SUCCESS",
                         contexts: {
@@ -179,7 +225,11 @@ function fake(f: Fixture) {
       return ok(
         JSON.stringify({
           data: {
-            repository: { pullRequests: { nodes: pr }, mergeQueue: queue },
+            repository: {
+              ref: { target: { oid: main } },
+              pullRequests: { nodes: pr },
+              mergeQueue: queue,
+            },
           },
         }),
       );
@@ -227,23 +277,29 @@ function fake(f: Fixture) {
         ),
         f.checksFailPage,
       );
+    if (args[0] === "api" && path.includes("/compare/"))
+      return ok(
+        JSON.stringify({
+          status: "ahead",
+          total_commits: f.changes?.length,
+          commits: f.changes,
+        }),
+      );
     const file = /\/contents\/([^?]+)\?ref=(.+)$/.exec(path);
     if (args[0] === "api" && file) {
       const [, name, ref] = file;
       const v = f.versions ?? { main: "0.5.0", head: "0.6.0" };
       const missing = { code: 1, stdout: "", stderr: "HTTP 502" };
-      if (ref === "main" && name === "package.json" && f.main?.pkg === null)
+      if (ref === main && name === "package.json" && f.main?.pkg === null)
         return missing;
-      if (ref === "main" && name === "package.json" && f.main?.pkg)
+      if (ref === main && name === "package.json" && f.main?.pkg)
         return ok(JSON.stringify({ version: f.main.pkg }));
-      if (ref === "main" && name === ".release-please-manifest.json")
+      if (ref === main && name === ".release-please-manifest.json")
         return f.main?.manifest === null
           ? missing
           : ok(JSON.stringify({ ".": f.main?.manifest ?? v.main }));
       if (name === "package.json")
-        return ok(
-          JSON.stringify({ version: ref === "main" ? v.main : v.head }),
-        );
+        return ok(JSON.stringify({ version: ref === main ? v.main : v.head }));
       if (name === ".release-please-manifest.json")
         return ok(f.files?.manifest ?? JSON.stringify({ ".": "0.6.0" }));
       if (name === "CHANGELOG.md")
@@ -259,8 +315,6 @@ function fake(f: Fixture) {
           .map((t) => `refs/tags/${t}\n`)
           .join(""),
       );
-    if (args[0] === "api" && /\/pulls\/\d+$/.test(path))
-      return ok(`${f.headNow ?? oid}\n`);
     if (args[0] === "issue" && args[1] === "list")
       return ok(JSON.stringify(f.issues ?? []));
     if (args[0] === "api" && String(args[1]).endsWith("/releases/latest"))
@@ -279,7 +333,7 @@ const logs = () => {
 };
 
 const go = (g: ReturnType<typeof fake>, l = logs()) =>
-  arm({ exec: g.exec, repo: REPO, log: l.log });
+  arm({ exec: g.exec, repo: REPO, log: l.log, wait: noWait });
 
 /** The enqueuePullRequest calls, as their -f fields. */
 const enqueues = (g: ReturnType<typeof fake>) =>
@@ -362,7 +416,7 @@ describe("arm: the release PR jumps the queue as soon as its CI goes green", () 
       `head moved to ${NEW_SHA} after CI tested ${SHA}`,
     );
     const reads = g.calls.map((c) => c.join(" "));
-    const fresh = reads.findIndex((c) => c.includes(`repos/${REPO}/pulls/301`));
+    const fresh = reads.findIndex((c) => c.includes("number=301"));
     const planned = reads.findIndex((c) => c.includes("query=query"));
     expect(fresh).toBeGreaterThan(planned);
   });
@@ -553,7 +607,11 @@ describe("arm: CI is looked up by head SHA on every event (the Prover's #3249 re
     await expect(go(g)).rejects.toThrow(/HTTP 403/);
     expect(enqueues(g)).toEqual([]);
     await expect(
-      planStep({ exec: fake({ ...f3249, rules: null }).exec, repo: REPO }),
+      planStep({
+        exec: fake({ ...f3249, rules: null }).exec,
+        repo: REPO,
+        wait: noWait,
+      }),
     ).rejects.toThrow(/HTTP 403/);
     // Classic branch protection needs admin: never read.
     const ok = fake(f3249);
@@ -745,11 +803,8 @@ describe("arm: only a consistent, increasing release version is queued", () => {
       tags: ["v0.253.0"],
     };
     for (const [main, want] of [
-      [{ pkg: null }, "no version readable from main's package.json"],
-      [
-        { manifest: null },
-        "no version readable from main's .release-please-manifest.json",
-      ],
+      [{ pkg: null }, "HTTP 502"],
+      [{ manifest: null }, "HTTP 502"],
       [
         { pkg: "0.253.2" },
         "version 0.253.1 is not above main's package.json (0.253.2)",
@@ -844,35 +899,130 @@ describe("arm: only a consistent, increasing release version is queued", () => {
   });
 });
 
-describe("arm: only position 1 is success", () => {
-  it("the Prover's control: position 3 with jump: true fails, naming the position", async () => {
+describe("arm: reconcile the enqueue exactly once", () => {
+  it.each([
+    [2, true],
+    [3, false],
+  ] as const)(
+    "confirms position %i (jump %s) and warns",
+    async (position, jump) => {
+      const g = fake({
+        pr: {},
+        queue: codePrs(2),
+        enqueue: { position, jump },
+      });
+      const l = logs();
+      expect(await go(g, l)).toEqual({ action: "enqueued", pr: 301 });
+      expect(l.out.join("\n")).toContain("::warning::");
+      expect(l.out.join("\n")).toContain(`queued at position ${position}`);
+      expect(enqueues(g)).toHaveLength(1);
+      expect(g.calls.at(-1)).toContain("number=301");
+    },
+  );
+
+  it("does not claim success for position 2 on an unconfirmed head", async () => {
     const g = fake({
       pr: {},
-      queue: codePrs(2),
-      enqueue: { position: 3, jump: true },
+      enqueue: { position: 2, jump: true },
+      after: { queued: false },
     });
-    const l = logs();
-    await expect(go(g, l)).rejects.toThrow(
-      "release PR #301 was queued at position 3 (jump: true), not at the front",
-    );
-    expect(l.out.join("\n")).not.toContain("at the front of the merge queue");
+    await expect(go(g)).rejects.toThrow(/membership unconfirmed/);
+    expect(enqueues(g)).toHaveLength(1);
   });
 
-  it("any position but 1 fails, jumped or not", async () => {
-    for (const enqueue of [
-      { position: 2, jump: true },
-      { position: 3, jump: false },
-      { position: 0, jump: true },
-    ]) {
-      const g = fake({ pr: {}, enqueue });
-      await expect(go(g), JSON.stringify(enqueue)).rejects.toThrow(
-        `queued at position ${enqueue.position}`,
-      );
-    }
+  it("50095336298: retries the GraphQL read on #4989 without retrying the write", async () => {
+    const g = fake({
+      pr: { number: 4989, oid: "ba360eb48f93715b90bac8fc5f9b3c579592cb66" },
+    });
+    const waits: number[] = [];
+    let first = true;
+    const exec: Exec = (cmd, args) => {
+      if (first && args[1] === "graphql") {
+        first = false;
+        return {
+          code: 1,
+          stderr: "gh: Something went wrong while executing your query",
+          stdout: "",
+        };
+      }
+      return g.exec(cmd, args);
+    };
     expect(
-      (await go(fake({ pr: {}, enqueue: { position: 1, jump: false } })))
-        .action,
-    ).toBe("enqueued");
+      await arm({
+        exec,
+        repo: REPO,
+        log: logs().log,
+        wait: (ms) => waits.push(ms),
+      }),
+    ).toEqual({ action: "enqueued", pr: 4989 });
+    expect(waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([1000]);
+    expect(enqueues(g)).toHaveLength(1);
+  });
+
+  it.each(["504", "bad JSON", "no entry"])(
+    "reads membership and head immediately after %s, never replays the mutation",
+    async (failure) => {
+      const g = fake({
+        pr: { number: 4989 },
+        enqueue: null,
+        after: { queued: true, position: 2 },
+      });
+      const writeExec: Exec = (cmd, args) => {
+        const result = g.exec(cmd, args);
+        if (failure === "no entry") return result;
+        return {
+          code: failure === "504" ? 1 : 0,
+          stdout: "<html>",
+          stderr: "HTTP 504",
+        };
+      };
+      const l = logs();
+      expect(
+        await arm({
+          exec: g.exec,
+          writeExec,
+          repo: REPO,
+          log: l.log,
+          wait: noWait,
+        }),
+      ).toEqual({ action: "enqueued", pr: 4989 });
+      expect(enqueues(g)).toHaveLength(1);
+      expect(g.calls.at(-2)?.join(" ")).toContain("enqueuePullRequest");
+      const last = g.calls.at(-1)?.join(" ");
+      expect(last).toContain("number=4989");
+      expect(last).toContain("headRefOid");
+      expect(last).toContain("isInMergeQueue");
+      expect(l.out.join("\n")).toContain("position 2");
+    },
+  );
+
+  it("never counts a new queued head as the tested one after a lost response", async () => {
+    const g = fake({
+      pr: {},
+      enqueue: null,
+      after: { queued: true, head: NEW_SHA },
+    });
+    await expect(go(g)).rejects.toThrow(/head moved/);
+    expect(enqueues(g)).toHaveLength(1);
+  });
+
+  it("only retries the read when the 504 is followed by a read outage", async () => {
+    const g = fake({ pr: {} });
+    const waits: number[] = [];
+    let written = false;
+    const exec: Exec = (cmd, args) => {
+      const result = g.exec(cmd, args);
+      if (args[3]?.startsWith("query=mutation")) written = true;
+      return written ? { code: 1, stdout: "", stderr: "HTTP 504" } : result;
+    };
+    await expect(
+      arm({ exec, repo: REPO, log: logs().log, wait: (ms) => waits.push(ms) }),
+    ).rejects.toThrow(/could not read api graphql after 4 tries/);
+    expect(enqueues(g)).toHaveLength(1);
+    expect(waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([
+      1000, 2000, 4000,
+    ]);
+    for (const call of g.calls.slice(-4)) expect(call).toContain("number=301");
   });
 
   it("an enqueue that GitHub refuses, or that returns no entry, is an error, not a silent pass", async () => {
@@ -885,11 +1035,145 @@ describe("arm: only position 1 is success", () => {
             stderr: "Resource not accessible by integration",
           }
         : g.exec(cmd, args);
-    await expect(arm({ exec, repo: REPO, log: logs().log })).rejects.toThrow(
-      /not accessible/,
-    );
+    await expect(
+      arm({ exec, repo: REPO, log: logs().log, wait: noWait }),
+    ).rejects.toThrow(/not accessible/);
     const none = fake({ pr: {}, enqueue: null });
     await expect(go(none)).rejects.toThrow(/no queue entry/);
+  });
+});
+
+describe("off-queue regeneration", () => {
+  const parent = "e5ba2ab18bfbb37b7bbcdff6a65a6eb4d14332b0";
+  const mainOid = "5a58f984a015203baed749438a2853c59a38ba7d";
+  const stale: Fixture = {
+    pr: {
+      number: 4944,
+      title: "chore(main): release 0.517.1",
+      oid: "45dca9054479a353a6e37deb2f33fbf97c5d80ee",
+    },
+    parent,
+    mainOid,
+    changes: [
+      { sha: mainOid, message: "fix(mcp): guide unattended writers (#4929)" },
+    ],
+    versions: { main: "0.517.0", head: "0.517.1" },
+    tags: ["v0.517.0"],
+    files: {
+      manifest: '{".":"0.517.1"}',
+      changelog: "## [0.517.1](x)\n* serializer (#4937)",
+    },
+  };
+  const edit = (g: ReturnType<typeof fake>) =>
+    canEdit({ exec: g.exec, repo: REPO, wait: noWait });
+  it("#4944: defer during the queue, regenerate on exit, wait for the fresh head's own CI", async () => {
+    const queued = fake({ ...stale, pr: { ...stale.pr, queued: true } });
+    expect(edit(queued)).toBe(false);
+    expect(await go(queued)).toEqual({ action: "already", pr: 4944 });
+    expect(queued.calls.every((c) => c[2] === "graphql")).toBe(true);
+    const left = fake(stale);
+    expect(edit(left)).toBe(true);
+    expect((await planStep({ exec: left.exec, repo: REPO })).msg).toContain(
+      mainOid,
+    );
+    expect(await go(left)).toEqual({ action: "regenerate", pr: 4944 });
+    expect(left.calls.at(-1)).toContain("number=4944");
+    expect(enqueues(left)).toEqual([]);
+    const refreshed = {
+      ...stale,
+      pr: { ...stale.pr, oid: NEW_SHA },
+      parent: mainOid,
+      files: {
+        ...stale.files,
+        changelog: `${stale.files?.changelog}\n* writers (#4929)`,
+      },
+    };
+    const pending = fake({
+      ...refreshed,
+      checks: allGreen().map((c) => ({ ...c, head_sha: stale.pr?.oid })),
+    });
+    expect((await go(pending)).action).toBe("untested");
+    expect(enqueues(pending)).toEqual([]);
+    const green = fake(refreshed);
+    expect((await go(green)).action).toBe("enqueued");
+    expect(enqueues(green)[0].oid).toBe(NEW_SHA);
+  });
+  it("defer on a change to main, the head, or queue membership between checks", async () => {
+    for (const delta of [
+      { queuedNow: true },
+      { mainNow: NEW_SHA },
+      { headNow: NEW_SHA },
+    ]) {
+      for (const fixture of [stale, { pr: {} }]) {
+        const g = fake({ ...fixture, ...delta });
+        expect(["already", "untested"]).toContain((await go(g)).action);
+        expect(enqueues(g)).toEqual([]);
+      }
+    }
+  });
+  it("refuses a stale PR list that omits a queued release branch", async () => {
+    const queue = [{ headRefName: RELEASE_BRANCH, number: 4944 }];
+    expect(edit(fake({ queue }))).toBe(false);
+    expect(edit(fake({ ...stale, queuedNow: true }))).toBe(false);
+    expect(edit(fake({ ...stale, headNow: NEW_SHA }))).toBe(false);
+    const g = fake({ ...stale, queue });
+    expect(edit(g)).toBe(false);
+    expect((await go(g)).action).toBe("already");
+  });
+  it("a complete docs-only base advance can still queue, a partial range cannot", async () => {
+    const docs = fake({
+      ...stale,
+      changes: [{ sha: mainOid, message: "docs: explain (#4929)" }],
+    });
+    expect((await go(docs)).action).toBe("enqueued");
+    const incomplete = fake({ ...stale, changes: [] });
+    await expect(go(incomplete)).rejects.toThrow(/full release base range/);
+    expect(enqueues(incomplete)).toHaveLength(0);
+  });
+  it("does not interpret missing GraphQL state as no PR, or approve an edit", async () => {
+    for (const stdout of ["", "{}", '{"data":{"repository":null}}']) {
+      const exec: Exec = () => ({ code: 0, stdout, stderr: "" });
+      expect(() => canEdit({ exec, repo: REPO })).toThrow();
+      await expect(planStep({ exec, repo: REPO })).rejects.toThrow();
+    }
+  });
+  it("distinguishes an empty file from an exhausted read, and retries a transient one", async () => {
+    const empty = fake({ pr: {}, files: { manifest: "" } });
+    await expect(go(empty)).rejects.toThrow(
+      /no version readable from .release-please-manifest/,
+    );
+    expect(enqueues(empty)).toHaveLength(0);
+    for (const failures of [1, 4]) {
+      const g = fake({ pr: {} });
+      let attempts = 0;
+      const waits: number[] = [];
+      const exec: Exec = (cmd, args) => {
+        if (
+          args.some((a) => a.includes("/contents/CHANGELOG.md")) &&
+          attempts++ < failures
+        )
+          return { code: 1, stdout: "", stderr: "HTTP 502" };
+        return g.exec(cmd, args);
+      };
+      const run = arm({
+        exec,
+        repo: REPO,
+        log: logs().log,
+        wait: (ms) => waits.push(ms),
+      });
+      if (failures === 1) {
+        expect((await run).action).toBe("enqueued");
+        expect(waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([1000]);
+      } else {
+        await expect(run).rejects.toThrow(
+          /CHANGELOG.md.*after 4 tries: HTTP 502/,
+        );
+        expect(waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([
+          1000, 2000, 4000,
+        ]);
+        expect(enqueues(g)).toHaveLength(0);
+      }
+    }
   });
 });
 
@@ -945,9 +1229,9 @@ describe("arm: what it leaves alone", () => {
 
   it("the read is an error when graphql fails", async () => {
     const exec: Exec = () => ({ code: 1, stdout: "", stderr: "bad token" });
-    await expect(arm({ exec, repo: REPO, log: logs().log })).rejects.toThrow(
-      /bad token/,
-    );
+    await expect(
+      arm({ exec, repo: REPO, log: logs().log, wait: noWait }),
+    ).rejects.toThrow(/bad token/);
   });
 
   it("has no drain wait or cap left in the code", () => {
@@ -965,6 +1249,7 @@ describe("blocker", () => {
     const g = fake(f);
     const l = logs();
     return blocker({
+      wait: noWait,
       exec: g.exec,
       repo: REPO,
       now: () => NOW,
@@ -1257,6 +1542,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
 
       const bg = fake(f);
       const br = await blocker({
+        wait: noWait,
         exec: bg.exec,
         repo: REPO,
         now: () => NOW,
@@ -1302,6 +1588,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     const bg = fake(realFail);
     expect(
       await blocker({
+        wait: noWait,
         exec: bg.exec,
         repo: REPO,
         now: () => NOW,
@@ -1342,6 +1629,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     const bg2 = fake(newerCancelled);
     expect(
       await blocker({
+        wait: noWait,
         exec: bg2.exec,
         repo: REPO,
         now: () => NOW,
@@ -1391,6 +1679,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
       const bg = fake(f);
       expect(
         await blocker({
+          wait: noWait,
           exec: bg.exec,
           repo: REPO,
           now: () => NOW,
@@ -1425,6 +1714,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     const bg = fake(spoofedApp);
     expect(
       await blocker({
+        wait: noWait,
         exec: bg.exec,
         repo: REPO,
         now: () => NOW,
@@ -1490,6 +1780,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     const bg = fake(truncated);
     expect(
       await blocker({
+        wait: noWait,
         exec: bg.exec,
         repo: REPO,
         now: () => NOW,
@@ -1523,6 +1814,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
       const bg = fake(unexplained);
       expect(
         await blocker({
+          wait: noWait,
           exec: bg.exec,
           repo: REPO,
           now: () => NOW,
@@ -1577,6 +1869,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     const bg = fake(twoWorkflows);
     expect(
       await blocker({
+        wait: noWait,
         exec: bg.exec,
         repo: REPO,
         now: () => NOW,
@@ -1613,6 +1906,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
       const bwf = fake(missingWf);
       expect(
         await blocker({
+          wait: noWait,
           exec: bwf.exec,
           repo: REPO,
           now: () => NOW,
@@ -1630,6 +1924,7 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     const bg = fake(stale);
     expect(
       await blocker({
+        wait: noWait,
         exec: bg.exec,
         repo: REPO,
         now: () => NOW,
