@@ -7,6 +7,7 @@ import {
   OAuthClientHookInputSchema,
   type OAuthClientHookResult,
   OtpLatestInputSchema,
+  RATE_PREFIX,
   type Role,
   type SpaceRole,
   TEST_AUDIT_LIMIT,
@@ -693,7 +694,8 @@ export function mountTestHooks(app: AppType): void {
     // A wrong or absent key spends RL_ANON (30 a minute) as it always did, so
     // guessing stays capped. A right key spends RL_HOOKS (the suites' own,
     // much larger budget); without that binding it spends RL_ANON as before.
-    const key = `test:${authConfig(env).installKey}:${ip}`;
+    const installIp = `${authConfig(env).installKey}:${ip}`;
+    const key = RATE_PREFIX.testHook + installIp;
     const limiter = keyed ? (env.RL_HOOKS ?? anon) : anon;
     if (!(await limiter.limit({ key })).success) {
       log("limited");

@@ -47,6 +47,7 @@ import {
   parseGithubLogin,
   parseGithubRepoFullName,
   parseGithubTarget,
+  RATE_PREFIX,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { authConfig } from "../auth/config.js";
@@ -1031,7 +1032,9 @@ export async function handleGithubWebhook(
   // 4. Rate limit per installation.
   const rl = env.RL_GITHUB_WEBHOOK ?? env.RL_ANON_WRITES;
   if (rl) {
-    const key = `gh-wh:${authConfig(env).installKey}:inst:${installationId ?? "none"}`;
+    const key =
+      RATE_PREFIX.githubWebhook +
+      `${authConfig(env).installKey}:inst:${installationId ?? "none"}`;
     if (!(await rl.limit({ key })).success) {
       logInfo("github_webhook_rate_limited", { installationId });
       return { status: 429 };

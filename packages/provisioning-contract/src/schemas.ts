@@ -337,7 +337,20 @@ export const JobSchema = z.object({
   }),
   /** version, from, to, reason; never an email. */
   args: z.record(z.string(), z.unknown()),
-  error: z.object({ code: JobErrorCodeSchema, message: z.string() }).nullable(),
+  error: z
+    .object({
+      code: JobErrorCodeSchema,
+      message: z.string(),
+      /** Optional forward hop for do_step_required. Never recover one from message text. */
+      intermediateVersion: VersionSchema.optional(),
+    })
+    .refine(
+      (error) =>
+        error.intermediateVersion === undefined ||
+        error.code === "do_step_required",
+      "Only do_step_required can name an intermediate version",
+    )
+    .nullable(),
   /** redline_creds only, to the creating caller only, once. */
   sealed: z.string().nullable(),
   createdAt: z.number(),

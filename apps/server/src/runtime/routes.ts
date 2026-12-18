@@ -14,6 +14,7 @@ import {
   newId,
   PRESENCE_COOKIE,
   PRESENCE_ID_RE,
+  type RateKey,
   RUNTIME_PARAMS,
   type RuntimeMethod,
   StorageKeyNameSchema,
@@ -334,7 +335,11 @@ async function gate(
   if (!key)
     throw new ApiError("rate_limited", "Anonymous access is unavailable");
   if (kind === "subscribe") {
-    await anonLimit(c, `sub:ip:${key}`, "subscriptions");
+    await anonLimit(
+      c,
+      `sub:ip:${key}` satisfies RateKey<"subscribe">,
+      "subscriptions",
+    );
     return { artifactId, actor: `ip:${key}`, anon: null, authzAt };
   }
   if (kind === "anonId") {
@@ -348,7 +353,11 @@ async function gate(
       false,
     );
     if (held) return { artifactId, actor: "", anon: held, authzAt };
-    await anonLimit(c, `anonid:ip:${key}`, "requests");
+    await anonLimit(
+      c,
+      `anonid:ip:${key}` satisfies RateKey<"anonId">,
+      "requests",
+    );
     return { artifactId, actor: "", anon: await anonId(), authzAt };
   }
   // Two limits, and a write must pass both (#687). The normal budget is per
@@ -359,7 +368,12 @@ async function gate(
   // artifact. Unbound (an install whose wrangler config predates it), RL_ANON's
   // 30/min stands in, as before.
   const rlWrites = c.env.RL_ANON_WRITES ?? c.env.RL_ANON;
-  await anonLimit(c, `ip:${key}`, "writes", rlWrites);
+  await anonLimit(
+    c,
+    `ip:${key}` satisfies RateKey<"dataWrite">,
+    "writes",
+    rlWrites,
+  );
   const anon = await anonId();
   return { artifactId, actor: `ip:${key}|${anon.short}`, anon, authzAt };
 }
@@ -610,7 +624,11 @@ export function mountRuntime(app: AppType): void {
       const key = anonIpKey(c.req.header("cf-connecting-ip") ?? "");
       if (!key)
         throw new ApiError("rate_limited", "Anonymous access is unavailable");
-      await anonLimit(c, `ev:ip:${key}`, "connections");
+      await anonLimit(
+        c,
+        `ev:ip:${key}` satisfies RateKey<"events">,
+        "connections",
+      );
       actor = `ip:${key}`;
     }
     const canReadComments =
@@ -711,7 +729,11 @@ export function mountRuntime(app: AppType): void {
       const key = anonIpKey(c.req.header("cf-connecting-ip") ?? "");
       if (!key)
         throw new ApiError("rate_limited", "Anonymous access is unavailable");
-      await anonLimit(c, `doc:ip:${key}`, "connections");
+      await anonLimit(
+        c,
+        `doc:ip:${key}` satisfies RateKey<"doc">,
+        "connections",
+      );
       actor = `ip:${key}`;
     }
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")

@@ -1,3 +1,4 @@
+import type { RateKey } from "@oa/shared";
 import { z } from "zod";
 import { authConfig } from "../auth/config.js";
 import type { Env } from "../env.js";
@@ -92,7 +93,7 @@ export function mountOAuthCopy(app: AppType): void {
     const ip = c.req.header("cf-connecting-ip") ?? "";
     const limited = !(
       await rl.limit({
-        key: `oauth-copy:${authConfig(env).installKey}:${ip}`,
+        key: `oauth-copy:${authConfig(env).installKey}:${ip}` satisfies RateKey<"oauthCopy">,
       })
     ).success;
     if (limited) {

@@ -645,6 +645,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check-migrations-additive
+      # This job gates the required test check, including merge groups.
+      - name: Hosted contract matches the server and explains every change
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: pnpm check-hosted-contract
   no-test-hooks:
     runs-on: ubuntu-latest
     steps:

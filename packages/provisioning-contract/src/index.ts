@@ -23,5 +23,6 @@ export * from "./routes.js";
 export * from "./rpc.js";
 export * from "./schemas.js";
 export * from "./slugs.js";
+export * from "./staging-fixtures.js";
 export * from "./state.js";
 export * from "./system.js";

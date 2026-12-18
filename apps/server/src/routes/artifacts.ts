@@ -25,6 +25,7 @@ import {
   type PublishInput,
   PublishInputSchema,
   R,
+  type RateKey,
   RelinkAgentBodySchema,
   SLIDES_EDIT_LIMITS,
   SlidesEditInputSchema,
@@ -652,8 +653,8 @@ export function mountArtifacts(app: AppType): void {
     } else {
       const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
       const [byIp, byArt] = await Promise.all([
-        rl.limit({ key: `pdf:ip:${ip}` }),
-        rl.limit({ key: `pdf:art:${id}` }),
+        rl.limit({ key: `pdf:ip:${ip}` satisfies RateKey<"pdfIp"> }),
+        rl.limit({ key: `pdf:art:${id}` satisfies RateKey<"pdfArtifact"> }),
       ]);
       if (!byIp.success || !byArt.success)
         throw new ApiError(
