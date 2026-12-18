@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Viewer presence and bus hub tests cover flag-off denial, owner-only session and role lookups, and identity redaction. The hosted and self-hosted authorization matrices exercise the new route.",
+  "changes": ["add routes GET /api/v1/bus/agent-profile"]
+}
