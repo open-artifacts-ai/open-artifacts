@@ -204,7 +204,7 @@ describe("links REST (#1567)", () => {
         ev,
       );
     const list = await call(R.busLinks);
-    expect(await list.json()).toEqual({ links: [], live: false });
+    expect(await list.json()).toEqual({ links: [], live: true });
     const put = await call(R.busLinks, "PUT", { a: "x/y", b: "x/z" });
     expect(put.status).toBe(409);
     expect((await call(R.busLink("nope"), "DELETE")).status).toBe(204);

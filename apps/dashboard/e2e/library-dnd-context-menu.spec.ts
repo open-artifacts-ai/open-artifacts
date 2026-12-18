@@ -103,6 +103,25 @@ async function dispatchDragPhase(
   );
 }
 
+for (const [platform, shortcut] of [
+  ["macOS", "⌘Click"],
+  ["Windows", "Ctrl+Click"],
+] as const) {
+  test(`Open in new tab shows the ${platform} modifier`, async ({ page }) => {
+    await page.addInitScript((platform) => {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: { platform },
+      });
+    }, platform);
+    await page.goto(`/?${FLAGS_ON}&view=grid`);
+    const card = page.locator("article.lib-card").first();
+    await card.getByRole("button", { name: /Actions for/ }).click();
+    await expect(
+      page.getByRole("menuitem", { name: "Open in new tab" }),
+    ).toContainText(shortcut);
+  });
+}
+
 test.describe("Design of Record mock reference shots (#4194)", () => {
   test.skip(
     !SHOTS_DIR || !existsSync(MOCK_HTML),

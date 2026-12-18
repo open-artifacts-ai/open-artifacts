@@ -44,8 +44,10 @@ function writeQuest(s: QuestState) {
 }
 
 export function InspirationShelf({
+  agentConnected,
   onUploadFiles,
 }: {
+  agentConnected: boolean;
   onUploadFiles?: () => void;
 }) {
   const [role, setRole] = useState<RoleId>("all");
@@ -71,10 +73,10 @@ export function InspirationShelf({
     [role],
   );
 
-  const doneCount = [quest.connect, quest.create, quest.share].filter(
-    Boolean,
-  ).length;
-  const questVisible = !quest.dismissed && doneCount < 3;
+  // Connection is per member and can change in another tab. Never use the
+  // browser's saved connect bit for either progress or auto-dismissal.
+  const questVisible =
+    !quest.dismissed && !(agentConnected && quest.create && quest.share);
 
   const copyToLibrary = useCallback(
     async (ex: ExampleDef) => {
@@ -116,7 +118,7 @@ export function InspirationShelf({
       {/* First-Run Quest (DoR AQkeqV6bhh1EEmKU: top of empty Library shelf) */}
       {questVisible && (
         <FirstRunQuest
-          quest={quest}
+          quest={{ ...quest, connect: agentConnected }}
           onDismiss={() => setQuest({ ...quest, dismissed: true })}
           onCopyExample={() => {
             const first = examples[0];

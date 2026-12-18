@@ -2,8 +2,7 @@
 // the Library card for a member (not the owner, not a guest), with realistic
 // Claude Desktop </> chrome, plain-English web/mobile chat copy, and a copyable
 // first prompt in Step 2 so web/mobile chat users never stall at 1 of 4.
-
-import { type SetupStep, setupSteps } from "@oa/shared";
+import { type SetupStep, setupAskHint, setupSteps } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
@@ -49,7 +48,7 @@ export const MEMBER_STEPS = {
   mentionHint:
     "Open your first page, type @ in a comment and pick your agent. It replies in the thread.",
   ask: "Answer your agent's ask",
-  askHint: "Your first page has a question from your agent. Pick an option.",
+  askHint: setupAskHint(),
   connectorIntro:
     "Using Claude on the web / mobile or ChatGPT? Open Settings → Connectors, add Open Artifacts with this address:",
   connectorNote:

@@ -39,6 +39,7 @@ import { useFlag } from "../api/useFlag";
 import type { Hosted } from "../auth/permissions";
 import { useShortcutsEnabled } from "../layout/shortcuts";
 import { toast } from "../layout/toast";
+import { isMacPlatform } from "../palette/shortcut";
 import "./dndContextMenu.css";
 
 export type ContextMenuItemDef = {
@@ -408,7 +409,7 @@ export function buildArtifactMenuGroups(opts: {
       id: "open-new-tab",
       label: "Open in new tab",
       icon: <ExternalLink className="oa-ctx-item-ic" aria-hidden="true" />,
-      shortcut: "⌘Click",
+      shortcut: isMacPlatform() ? "⌘Click" : "Ctrl+Click",
       onSelect: onOpenNewTab,
     },
     ...(can.edit
@@ -1008,7 +1009,7 @@ function ContextMenuPopover({
                 {item.shortcut &&
                   (shortcutsEnabled ||
                     item.shortcut === "Enter" ||
-                    item.shortcut === "⌘Click") && (
+                    item.id === "open-new-tab") && (
                     <span className="oa-ctx-kbd" aria-hidden="true">
                       {item.shortcut}
                     </span>

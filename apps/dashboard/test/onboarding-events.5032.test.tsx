@@ -48,11 +48,16 @@ const hosted: Me = {
   },
 };
 
-function setup(path = "/", me = hosted, initial: object = { dismissed: true }) {
+function setup(
+  path = "/",
+  me = hosted,
+  initial: object = { dismissed: true },
+  items: typeof fixtures.artifacts = [],
+) {
   const events: unknown[] = [];
   server.use(
     http.get("*/api/v1/me", () => HttpResponse.json(me)),
-    http.get("*/api/v1/artifacts", () => page([], null)),
+    http.get("*/api/v1/artifacts", () => page(items, null)),
     http.get("*/api/v1/folders", () => page([], null)),
     http.get("*/api/v1/onboarding", () =>
       HttpResponse.json({ dismissed: false, completed: false, ...initial }),
@@ -247,6 +252,49 @@ describe("dashboard onboarding signals (#5032)", () => {
       ]),
     );
     expect(copy).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts Quick start beside a seeded Welcome and uses the server connection status", async () => {
+    const welcome = { ...fixtures.artifacts[0], title: "Renamed tour" };
+    const events = setup(
+      "/",
+      hosted,
+      { dismissed: true, welcomeId: welcome.id, agentConnected: true },
+      [welcome],
+    );
+    await screen.findByTestId("first-run-quest");
+    await screen.findByRole("link", { name: welcome.title });
+    await waitFor(() => expect(events).toHaveLength(2));
+    expect(events).toEqual(
+      expect.arrayContaining(
+        ["empty_library", "first_artifact"].map((stage) => ({
+          event: "onboarding_step_viewed",
+          stage,
+          surface: "web",
+        })),
+      ),
+    );
+  });
+
+  it("does not count an ordinary page titled Welcome as an empty Library", async () => {
+    const [seed, mine] = fixtures.artifacts;
+    const events = setup(
+      "/",
+      hosted,
+      { welcomeId: seed.id, welcomeOpened: true, agentConnected: false },
+      [{ ...mine, title: "Welcome" }],
+    );
+    await screen.findByRole("link", { name: "Welcome" });
+    await waitFor(() =>
+      expect(events).toContainEqual({
+        event: "onboarding_step_viewed",
+        stage: "connect_apps",
+        surface: "web",
+      }),
+    );
+    expect(events).not.toContainEqual(
+      expect.objectContaining({ stage: "empty_library" }),
+    );
   });
 
   it("only credits a saved example once publishing succeeds", async () => {
