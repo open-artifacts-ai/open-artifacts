@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.533.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.1...v0.533.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **asks:** keep action approval with the Ask author ([#5087](https://github.com/open-artifacts-ai/open-artifacts/issues/5087)) ([c619f0a](https://github.com/open-artifacts-ai/open-artifacts/commit/c619f0ac916316834481fa6f76aaefd849ed39ba))
+
 ## [0.533.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.0...v0.533.1) (2026-12-18)
 
 
