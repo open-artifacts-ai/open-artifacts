@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.526.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.526.0...v0.526.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **bus,skill:** add Refer (Name) vs Summon (@Name) rule ([#5002](https://github.com/open-artifacts-ai/open-artifacts/issues/5002)) ([f7a3c49](https://github.com/open-artifacts-ai/open-artifacts/commit/f7a3c49db1e5de7895fa2fb68606507a4f4c0dbd))
+* **runtime:** eliminate parse-time observer storm and WebKit memory spike on large HTML artifacts ([#5023](https://github.com/open-artifacts-ai/open-artifacts/issues/5023)) ([ddb4e78](https://github.com/open-artifacts-ai/open-artifacts/commit/ddb4e78c86e90b8ef18f33bc836d2d60c5350f25))
+
 ## [0.526.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.525.0...v0.526.0) (2026-12-18)
 
 
