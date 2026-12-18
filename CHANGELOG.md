@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.533.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.532.1...v0.533.0) (2026-12-18)
+
+
+### Features
+
+* **comments:** show who reacted on hover, focus and hold ([#5067](https://github.com/open-artifacts-ai/open-artifacts/issues/5067)) ([6668146](https://github.com/open-artifacts-ai/open-artifacts/commit/6668146ef3824f7bd211f8370697b9a26ccc2577))
+* **viewer:** show live viewers and verified agent profiles ([#5073](https://github.com/open-artifacts-ai/open-artifacts/issues/5073)) ([6c276d9](https://github.com/open-artifacts-ai/open-artifacts/commit/6c276d9cb97bd24bd047d21576ac583057215d6f))
+
+
+### Bug Fixes
+
+* **bus:** compact comment notices and unify peer warnings ([#5070](https://github.com/open-artifacts-ai/open-artifacts/issues/5070)) ([ce2fb8b](https://github.com/open-artifacts-ai/open-artifacts/commit/ce2fb8bdb7ee94b48d2d293cdce7cb0611311081))
+
 ## [0.532.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.532.0...v0.532.1) (2026-12-18)
 
 
