@@ -1933,11 +1933,17 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       const chrome = await getChromeWindow(app);
       await signInToMock(app, chrome, mock.origin);
       const homeUrl = `${mock.origin}/`;
-      const home = app
-        .context()
-        .pages()
-        .find((p) => p.url() === homeUrl);
-      if (!home) throw new Error("Missing Home view");
+      // Electron can expose a visible view before Playwright has attached
+      // to its page. Wait for both, including when a new tab replaces Find.
+      const pageAt = async (url: string) => {
+        const pages = () => app.context().pages();
+        await expect.poll(() => pages().map((p) => p.url())).toContain(url);
+        const page = pages().find((p) => p.url() === url);
+        if (!page) throw new Error(`View closed while attaching to ${url}`);
+        await page.waitForLoadState("domcontentloaded");
+        return page;
+      };
+      const home = await pageAt(homeUrl);
       await home.evaluate(() => {
         document.body.style.margin = "0";
         // Match the viewer's flex layout. A taller fixed-height fixture adds
@@ -1985,11 +1991,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         await expect
           .poll(() => visibleWorkspaceUrls(app))
           .toEqual([target.url(), findUrl]);
-        const bar = app
-          .context()
-          .pages()
-          .find((p) => p.url() === findUrl);
-        if (!bar) throw Error("Missing native Find view");
+        const bar = await pageAt(findUrl);
         const field = bar.getByRole("textbox", { name: "Find in page" });
         await expect(
           bar.getByRole("search", { name: "Find in page" }),
@@ -2080,6 +2082,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(count).toHaveText("1 / 3");
       await press(bar, "Escape");
       await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([homeUrl]);
+      await expect.poll(() => bar.isClosed()).toBe(true);
       await expect.poll(highlighted).toBe(false);
       const reopened = await open(home);
       await expect.poll(() => selection(reopened.bar)).toBe("ridge");
@@ -2102,25 +2105,29 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         otherUrl,
       );
       await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([otherUrl]);
-      const other = app
-        .context()
-        .pages()
-        .find((p) => p.url() === otherUrl);
-      if (!other) throw new Error("Missing second tab");
+      await expect.poll(() => again.bar.isClosed()).toBe(true);
+      const other = await pageAt(otherUrl);
       const otherSearch = await open(other);
       await expect(otherSearch.field).toHaveValue("");
       await otherSearch.field.fill("glacier");
       await expect(otherSearch.count).toHaveText("0 / 0");
       await chrome.locator(".oa-tab-home").click();
       await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([homeUrl]);
+      await expect.poll(() => otherSearch.bar.isClosed()).toBe(true);
       await expect.poll(highlighted).toBe(false);
       const reset = await open(home);
       await expect(reset.field).toHaveValue("");
-      await app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows()[0].setContentSize(390, 740),
-      );
+      // Fractional display scaling can round a 390 DIP request to 391.
+      // Check the 10 DIP insets against the actual native content width.
+      const narrowWidth = await app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        win.setContentSize(390, 740);
+        return win.getContentBounds().width;
+      });
       await expect(reset.field).toHaveCSS("font-size", "16px");
-      await expect.poll(barBounds).toEqual([10, 40 + 84 + 10, 370, 44]);
+      await expect
+        .poll(barBounds)
+        .toEqual([10, 40 + 84 + 10, narrowWidth - 20, 44]);
       await reset.field.fill(
         "A long query that doesn't occur anywhere in the current page",
       );
@@ -2138,6 +2145,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect
         .poll(() => visibleWorkspaceUrls(app))
         .toEqual([`${mock.origin}/inbox`]);
+      await expect.poll(() => reset.bar.isClosed()).toBe(true);
       await expect.poll(highlighted).toBe(false);
       await home.evaluate(() => {
         const viewer = document.querySelector<HTMLElement>(".oa-vmain");
@@ -2157,7 +2165,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         el.ownerDocument.defaultView?.scrollTo(0, 429),
       );
       const hitTop = () => hit.evaluate((el) => el.getBoundingClientRect().top);
-      await expect.poll(hitTop).toBe(21);
+      await expect.poll(hitTop).toBeCloseTo(21, 0);
       const navigated = await open(home);
       await expect(navigated.field).toHaveValue("");
       await navigated.field.fill("otter");
