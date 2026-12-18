@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.536.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.535.3...v0.536.0) (2026-12-18)
+
+
+### Features
+
+* **agents:** unify Agents tables and open verified profiles from every tab ([#5139](https://github.com/open-artifacts-ai/open-artifacts/issues/5139)) ([6140298](https://github.com/open-artifacts-ai/open-artifacts/commit/614029831492d595521648e284b88e480089ada7))
+
 ## [0.535.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.535.2...v0.535.3) (2026-12-18)
 
 
