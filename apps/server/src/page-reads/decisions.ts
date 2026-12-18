@@ -13,6 +13,7 @@ import { matchesAsker } from "../services/comment-provenance.js";
 import { queryKeywords } from "../services/user-word-keywords.js";
 import type { Word } from "../services/user-word-projection.js";
 import {
+  fallbackReason,
   fuseRanks,
   isAllowanceError,
   meaningIds,
@@ -23,6 +24,7 @@ import {
   RecallPaused,
   recallAccess,
   revisionSql,
+  withQueryVector,
 } from "../services/user-word-recall.js";
 import { pageDb } from "./db.js";
 import {
@@ -322,18 +324,24 @@ async function meaningHits(
   scope: Scope,
   i: ListUserDecisionsInput & { q: string },
 ): Promise<Candidate[]> {
-  const ids = await meaningIds(
+  const ids = await withQueryVector(
     recall,
-    scope.caller.kind === "user" ? scope.caller.user.id : "",
-    {
-      text: i.q,
-      minScore: RECALL_MIN_SCORE,
-      artifactId: i.artifactId,
-      agent: i.agent,
-      guest: scope.guest,
-      sinceMs: i.since ? new Date(i.since).getTime() : undefined,
-      beforeMs: i.before ? new Date(i.before).getTime() : undefined,
-    },
+    "list_user_decisions",
+    i.q,
+    (queryVector) =>
+      meaningIds(
+        recall,
+        scope.caller.kind === "user" ? scope.caller.user.id : "",
+        {
+          queryVector,
+          minScore: RECALL_MIN_SCORE,
+          artifactId: i.artifactId,
+          agent: i.agent,
+          guest: scope.guest,
+          sinceMs: i.since ? new Date(i.since).getTime() : undefined,
+          beforeMs: i.before ? new Date(i.before).getTime() : undefined,
+        },
+      ),
   );
   if (!ids.length) return [];
   const rows = await selectHits<Candidate>(env, scope, {
@@ -395,7 +403,9 @@ async function rankedHits(
       if (e instanceof RecallPaused)
         logInfo("user_words_recall_fallback", { reason: "paused" });
       else
-        logWarn("user_words_recall_fallback", e, { reason: fallbackReason(e) });
+        logWarn("user_words_recall_fallback", undefined, {
+          reason: fallbackReason(e),
+        });
     }
   } else {
     logInfo("user_words_recall_fallback", { reason: recall.reason });
@@ -428,13 +438,6 @@ async function rankedHits(
     nextCursor:
       offset + limit < hits.length ? rankedCursor(offset + limit) : null,
   };
-}
-
-function fallbackReason(e: unknown): string {
-  if (isAllowanceError(e)) return "allowance";
-  return e instanceof Error && e.message === "recall_timeout"
-    ? "timeout"
-    : "error";
 }
 
 export async function listUserDecisions(
