@@ -7,11 +7,10 @@ import { useOnboardingEvents } from "../api/onboardingEvents";
 
 import { toast } from "../layout/toast";
 import { copyText } from "../settings/ui";
-import { ExampleCard, ExampleThumb } from "./ExampleCard";
+import { ExampleCard } from "./ExampleCard";
+import { examplePublishInput } from "./exampleTemplate";
 import { FirstRunQuest } from "./FirstRunQuest";
 import {
-  buildExampleHtml,
-  EXAMPLES_BY_ROLE,
   type ExampleDef,
   INITIAL_QUEST_STATE,
   MIGRATION_PROMPT,
@@ -24,6 +23,7 @@ import {
 import "./inspirationShelf.css";
 import { PreviewModal, useExamplePreview } from "./PreviewModal";
 import { PromptCard } from "./PromptCard";
+import { useExamples } from "./useExamples";
 
 function readQuest(): QuestState {
   try {
@@ -64,10 +64,7 @@ export function InspirationShelf({
     writeQuest(next);
   }, []);
 
-  const examples = useMemo(
-    () => EXAMPLES_BY_ROLE[role] ?? EXAMPLES_BY_ROLE.all,
-    [role],
-  );
+  const examples = useExamples(role);
   const prompts = useMemo(
     () => PROMPTS_BY_ROLE[role] ?? PROMPTS_BY_ROLE.all,
     [role],
@@ -84,16 +81,12 @@ export function InspirationShelf({
         const made = await api.send(
           "POST",
           R.artifacts,
-          {
-            format: "html",
-            title: ex.title,
-            content: buildExampleHtml(ex),
-          },
+          examplePublishInput(ex),
           PublishResultSchema,
         );
         track?.({ event: "onboarding_example_saved" });
         qc.invalidateQueries({ queryKey: ["artifacts"] });
-        setCopiedIds((prev) => ({ ...prev, [ex.id]: true }));
+        setCopiedIds((prev) => ({ ...prev, [ex.title]: true }));
         if (!quest.create) {
           setQuest({ ...quest, create: true });
         }
@@ -159,10 +152,9 @@ export function InspirationShelf({
             <ExampleCard
               key={ex.id}
               example={ex}
-              copied={!!copiedIds[ex.id]}
+              copied={!!copiedIds[ex.title]}
               onPreview={() => setPreviewEx(ex)}
               onCopy={() => void copyToLibrary(ex)}
-              thumb={<ExampleThumb type={ex.thumb} />}
             />
           ))}
         </div>
@@ -312,7 +304,7 @@ export function InspirationShelf({
         <PreviewModal
           example={previewEx}
           examples={examples}
-          copied={!!copiedIds[previewEx.id]}
+          copied={!!copiedIds[previewEx.title]}
           onSelect={setPreviewEx}
           onCopy={() => void copyToLibrary(previewEx)}
           onClose={() => setPreviewEx(null)}
