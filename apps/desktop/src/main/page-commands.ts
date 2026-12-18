@@ -199,10 +199,6 @@ export async function pageCommand(
       }
       return;
     }
-    case "find":
-      if (query) wc.findInPage?.(query);
-      else wc.stopFindInPage?.("clearSelection");
-      return;
     case "reload":
       wc.reload?.();
       return;

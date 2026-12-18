@@ -14,6 +14,7 @@ files:
   - dist/main/workspace.js
   - dist/preload/tray.cjs
   - dist/preload/entry.cjs
+  - dist/preload/find.cjs
   - dist/renderer/**/*
 
 extraResources:

@@ -16,6 +16,11 @@ import { fileURLToPath } from "node:url";
 import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  hasPreloads,
+  preloadNames,
+  stagePreloads,
+} from "../scripts/desktop-preloads.mjs";
+import {
   ensureElectronBinary,
   loadElectronManifest,
   resolveTargetSpec,
@@ -66,6 +71,23 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     tempDirs.push(dir);
     return dir;
   }
+
+  it("ships Find alongside the chrome and tray preloads in both packages", () => {
+    const root = makeTempDir("oa-preloads-");
+    const app = join(root, "app");
+    const dir = join("dist", "preload");
+    mkdirSync(join(root, dir), { recursive: true });
+    mkdirSync(join(app, dir), { recursive: true });
+    for (const name of ["entry", "tray", "stale"])
+      writeFileSync(join(root, dir, `${name}.cjs`), name);
+    expect(hasPreloads(root)).toBe(false);
+    writeFileSync(join(root, dir, "find.cjs"), "find");
+    expect(hasPreloads(root)).toBe(true);
+    stagePreloads(root, app);
+    expect(readFileSync(join(app, dir, "find.cjs"), "utf8")).toBe("find");
+    expect(hasPreloads(app)).toBe(true);
+    expect(existsSync(join(app, dir, "stale.cjs"))).toBe(false);
+  });
 
   it("pins Electron v45.6.1 with valid SHA-256 checksums for darwin-arm64, darwin-x64, win32-x64, and linux-x64", () => {
     const manifest = loadElectronManifest();
@@ -367,6 +389,8 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     expect(winYml).toContain(`appId: ${MAC_BUNDLE_ID}`);
     expect(winYml).toContain(`- ${MAC_PROTOCOL_SCHEME}`);
     expect(winYml).toContain("target: nsis");
+    for (const name of preloadNames)
+      expect(winYml).toContain(`- dist/preload/${name}.cjs`);
     expect(winYml).toContain("icon: packaging/icons/icon.ico");
     expect(winYml).toContain("resources/runtime/oa-bus.mjs");
     expect(winYml).toContain("- node.exe");

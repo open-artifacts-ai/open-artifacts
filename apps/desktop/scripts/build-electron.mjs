@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
+import { preloadNames } from "./desktop-preloads.mjs";
 import { resolveDesktopVersion } from "./desktop-version.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -32,8 +33,8 @@ await build({
   },
 });
 
-// Only the app chrome and tray use Electron preloads.
-for (const name of ["entry", "tray"]) {
+// Only the trusted chrome surfaces use Electron preloads.
+for (const name of preloadNames) {
   await build({
     root: ROOT,
     configFile: false,

@@ -41,6 +41,7 @@ import {
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
 import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
+import { createFindBar } from "./find-bar.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import { type NativeFailure, notifyNative } from "./native-notification.ts";
@@ -276,6 +277,7 @@ export interface ElectronModuleLike {
       height: number;
     }): void;
     setVisible(visible: boolean): void;
+    setBackgroundColor?(color: string): void;
     webContents: {
       readonly mainFrame: {
         url: string;
@@ -297,7 +299,15 @@ export interface ElectronModuleLike {
       reload?(): void;
       setZoomLevel?(level: number): void;
       getZoomLevel?(): number;
-      findInPage?(query: string): void;
+      send?(channel: string, payload: unknown): void;
+      readonly focusedFrame?: {
+        url: string;
+        executeJavaScript(source: string): Promise<unknown>;
+      } | null;
+      findInPage?(
+        query: string,
+        options: { forward: boolean; findNext: boolean },
+      ): number;
       stopFindInPage?(action: string): void;
       insertCSS?(css: string, options: { cssOrigin: "user" }): Promise<string>;
       removeInsertedCSS?(key: string): Promise<void>;
@@ -984,6 +994,17 @@ export async function bootElectronDesktop(
   type ViewContents = InstanceType<
     ElectronModuleLike["WebContentsView"]
   >["webContents"];
+  const find = createFindBar(
+    electron,
+    mainWindow,
+    join(here, "../preload/find.cjs"),
+    (owner) => visibleContents === owner && !!runtimeRef?.isWorkspace(owner),
+    (event, input) => {
+      shortcut(event, input);
+      onHistoryKey(event, input);
+    },
+    testRendering,
+  );
   function shortcut(event: unknown, input: unknown, workspace?: ViewContents) {
     const key = input as {
       type: string;
@@ -996,13 +1017,17 @@ export async function bootElectronDesktop(
       isComposing: boolean;
       isAutoRepeat: boolean;
     };
-    if (
-      key.type !== "keyDown" ||
-      key.alt ||
-      !(platform === "darwin" ? key.meta : key.control)
-    )
-      return;
+    if (key.type !== "keyDown" || key.alt || key.isComposing) return;
+    const mod = platform === "darwin" ? key.meta : key.control;
     const name = key.key.toLowerCase();
+    if (
+      (name === "escape" && !key.meta && !key.control && find.dismiss()) ||
+      (mod && name === "g" && find.step(!key.shift))
+    ) {
+      (event as { preventDefault(): void }).preventDefault();
+      return;
+    }
+    if (!mod || (key.control && key.meta && name === "f")) return;
     let action = key.shift
       ? name === "m"
         ? "tray"
@@ -1022,7 +1047,7 @@ export async function bootElectronDesktop(
             f: "find",
           } as Record<string, string | undefined>
         )[name];
-    if (!key.shift && !key.isComposing && !(key.meta && key.control)) {
+    if (!key.shift && !(key.meta && key.control)) {
       // On layouts such as AZERTY the unshifted number row produces symbols.
       const digit = key.code?.startsWith("Digit") ? key.code.slice(5) : name;
       if (/^[1-9]$/.test(digit)) action = `tab-${digit}`;
@@ -1443,6 +1468,7 @@ export async function bootElectronDesktop(
       view.webContents.on("before-input-event", onHistoryKey);
       const wc = view.webContents;
       const valid = () => !!runtimeRef?.isWorkspace(wc);
+      find.watch(wc);
       const document = workspaceDocument(
         wc,
         source,
@@ -1452,6 +1478,7 @@ export async function bootElectronDesktop(
       let presenter: InstanceType<typeof BrowserWindow> | undefined;
       let presenterTarget = "";
       const invalidate = () => {
+        find.reset(wc);
         clearSlot(wc);
         document.reset();
         presenter?.destroy?.();
@@ -1459,6 +1486,7 @@ export async function bootElectronDesktop(
       };
       wc.on("did-navigate", invalidate);
       wc.on("did-navigate-in-page", (_, next, main) => {
+        if (main) find.reset(wc);
         if (main && presenter && !presenterUrl(String(next), presenterTarget))
           presenter.destroy?.();
       });
@@ -1590,8 +1618,12 @@ export async function bootElectronDesktop(
         invalidate,
         openPresenter,
         notifyWorkspace: document.notify,
-        command: (action, query) =>
-          pageCommand(wc, dialog, valid, action, query),
+        command: async (action, query) => {
+          if (action === "find") return find.open(wc);
+          await pageCommand(wc, dialog, valid, action, query);
+          if (action === "in" || action === "out" || action === "reset")
+            find.resize();
+        },
         // A non-destructive probe keeps other tabs alive if one Doc vetoes
         // close. Dispatch in the top document only, never in artifact frames.
         blocksClose: wc.executeJavaScript
@@ -1692,6 +1724,7 @@ export async function bootElectronDesktop(
         },
         setBounds: (bounds) => view.setBounds(bounds),
         setVisible: (visible) => {
+          if (!visible) find.reset(wc);
           view.setVisible(visible);
           if (visible) visibleContents = wc;
           else if (visibleContents === wc) visibleContents = undefined;
@@ -1972,7 +2005,10 @@ export async function bootElectronDesktop(
       if (direction === "right") runtime.navigateHistory("forward");
     });
 
-  mainWindow.on("resize", () => runtime.handleWindowResize());
+  mainWindow.on("resize", () => {
+    runtime.handleWindowResize();
+    find.resize();
+  });
   mainWindow.on("close", (e) => {
     if (quitting) return;
     (e as { preventDefault: () => void }).preventDefault();

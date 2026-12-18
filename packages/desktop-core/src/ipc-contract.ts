@@ -34,7 +34,6 @@ const WorkspaceAction = z.discriminatedUnion("action", [
     action: z.literal("open"),
     id: z.string().regex(/^[\w-]{1,128}$/),
   }),
-  z.strictObject({ action: z.literal("find"), query: z.string().max(200) }),
   z.strictObject({
     action: z.enum(["pick-files", "pick-folder", "choose"]),
     folder: z.string().regex(/^[\w-]{0,128}$/),

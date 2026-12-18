@@ -2079,6 +2079,270 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("#5115 Find floats over the live page, steps, clears and resets with its tab", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-find-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      const homeUrl = `${mock.origin}/`;
+      // Electron can expose a visible view before Playwright has attached
+      // to its page. Wait for both, including when a new tab replaces Find.
+      const pageAt = async (url: string) => {
+        let page: Page | undefined;
+        await expect
+          .poll(() => {
+            page = app
+              .context()
+              .pages()
+              .find((p) => p.url() === url);
+            return page?.url();
+          })
+          .toBe(url);
+        if (!page) throw new Error(`Missing view for ${url}`);
+        await page.waitForLoadState("domcontentloaded");
+        return page;
+      };
+      const home = await pageAt(homeUrl);
+      await home.evaluate(() => {
+        document.body.style.margin = "0";
+        // Match the viewer's flex layout. A taller fixed-height fixture adds
+        // a root scrollbar on short displays and moves the page's right edge.
+        document.body.innerHTML = `<div class="oa-viewer" style="height:100vh;display:flex;flex-direction:column">
+          <header style="height:84px">Viewer controls</header>
+          <div class="oa-vmain" style="flex:1;min-height:0;padding-top:90px">
+            <button type="button">Clickable page</button>
+            <p style="width:max-content">ridge one, ridge two, ridge three</p>
+          </div></div>`;
+        document.querySelector("button")?.addEventListener("click", () => {
+          document
+            .querySelector("button")
+            ?.setAttribute("aria-pressed", "true");
+        });
+      });
+      const findUrl = "app://desktop/#find";
+      const text = home.locator("p");
+      const plain = await text.screenshot();
+      const highlighted = async () => !(await text.screenshot()).equals(plain);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([homeUrl]);
+      const press = (target: Page, keyCode: string, shift = false) =>
+        app.evaluate(
+          ({ webContents }, { url, keyCode, shift }) => {
+            const contents = webContents
+              .getAllWebContents()
+              .find((w: { getURL(): string }) => w.getURL() === url);
+            if (!contents) throw new Error("Missing Desktop view");
+            contents.focus();
+            const mod = process.platform === "darwin" ? "meta" : "control";
+            for (const type of ["keyDown", "keyUp"]) {
+              if (contents.isDestroyed()) break;
+              contents.sendInputEvent({
+                type,
+                keyCode,
+                modifiers:
+                  keyCode === "Escape" ? [] : shift ? [mod, "shift"] : [mod],
+              });
+            }
+          },
+          { url: target.url(), keyCode, shift },
+        );
+      const open = async (target: Page) => {
+        await press(target, "F");
+        await expect
+          .poll(() => visibleWorkspaceUrls(app))
+          .toEqual([target.url(), findUrl]);
+        const bar = await pageAt(findUrl);
+        const field = bar.getByRole("textbox", { name: "Find in page" });
+        await expect(
+          bar.getByRole("search", { name: "Find in page" }),
+        ).toBeVisible();
+        await expect(field).toBeFocused();
+        await expect(chrome.locator(".oa-glass-scrim")).toHaveCount(0);
+        return { bar, field, count: bar.locator("output") };
+      };
+      const selection = (bar: Page) =>
+        bar
+          .locator("input")
+          .evaluate((el: HTMLInputElement) =>
+            el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0),
+          );
+      const { bar, field, count } = await open(home);
+      await expect(count).toBeEmpty();
+      await expect(
+        bar.getByRole("button", { name: "Next match" }),
+      ).toBeDisabled();
+      expect(
+        await bar.evaluate(() => [
+          typeof window.oaDesktop,
+          typeof window.oaTray,
+        ]),
+      ).toEqual(["undefined", "undefined"]);
+      // In offscreen mode every page reports the parent window's innerWidth.
+      // Measure the native view that actually controls hit testing and paint.
+      const barBounds = () =>
+        app.evaluate(({ BrowserWindow }) => {
+          const win = BrowserWindow.getAllWindows()[0];
+          const child = win.contentView.children.at(-1);
+          const box = child.getBounds();
+          return [
+            win.getContentBounds().width - box.x - box.width,
+            box.y,
+            box.width,
+            box.height,
+          ];
+        });
+      await expect.poll(barBounds).toEqual([12, 40 + 84 + 12, 378, 44]);
+      await field.pressSequentially("ridge");
+      await expect(count).toHaveText("1 / 3");
+      await expect.poll(highlighted).toBe(true);
+      await press(bar, "F");
+      await expect.poll(() => selection(bar)).toBe("ridge");
+      // The comments panel changes the article width without a window resize.
+      const panel = (width: number) =>
+        home.locator(".oa-vmain").evaluate((el, width) => {
+          el.style.width = `calc(100% - ${width}px)`;
+        }, width);
+      await panel(320);
+      await expect.poll(barBounds).toEqual([332, 40 + 84 + 12, 378, 44]);
+      await panel(0);
+      await expect.poll(barBounds).toEqual([12, 40 + 84 + 12, 378, 44]);
+      await expect.poll(() => selection(bar)).toBe("ridge");
+      await field.press("Enter");
+      await expect(count).toHaveText("2 / 3");
+      await field.press("Shift+Enter");
+      await expect(count).toHaveText("1 / 3");
+      await press(bar, "G", true);
+      await expect(count).toHaveText("3 / 3");
+      await press(bar, "G");
+      await expect(count).toHaveText("1 / 3");
+      await bar.getByRole("button", { name: "Next match" }).click();
+      await expect(count).toHaveText("2 / 3");
+      await bar.getByRole("button", { name: "Previous match" }).click();
+      await expect(count).toHaveText("1 / 3");
+      const button = home.getByRole("button", { name: "Clickable page" });
+      await button.click();
+      await expect(button).toHaveAttribute("aria-pressed", "true");
+      await press(home, "G");
+      await expect(count).toHaveText("2 / 3");
+      await press(home, "F");
+      await expect.poll(() => selection(bar)).toBe("ridge");
+      await expect(count).toHaveText("2 / 3");
+      await field.fill("glacier");
+      await expect(count).toHaveText("0 / 0");
+      await expect(
+        bar.getByRole("button", { name: "Previous match" }),
+      ).toBeDisabled();
+      await field.fill("ridge");
+      await expect(count).toHaveText("1 / 3");
+      await field.clear();
+      await expect.poll(highlighted).toBe(false);
+      await expect(count).toBeEmpty();
+      await expect(field).toBeVisible();
+      await field.fill("ridge");
+      await expect(count).toHaveText("1 / 3");
+      await press(bar, "Escape");
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([homeUrl]);
+      await expect.poll(() => bar.isClosed()).toBe(true);
+      await expect.poll(highlighted).toBe(false);
+      const reopened = await open(home);
+      await expect.poll(() => selection(reopened.bar)).toBe("ridge");
+      await expect(reopened.count).toHaveText("1 / 3");
+      await reopened.bar
+        .getByRole("button", { name: "Close Find" })
+        .click()
+        .catch((error) => {
+          // Close destroys this renderer before Playwright can ack the click.
+          if (!reopened.bar.isClosed()) throw error;
+        });
+      await expect.poll(() => reopened.bar.isClosed()).toBe(true);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([homeUrl]);
+      await expect.poll(highlighted).toBe(false);
+      const again = await open(home);
+      await expect(again.count).toHaveText("1 / 3");
+      const otherUrl = `${mock.origin}/a/other`;
+      await chrome.evaluate(
+        (url) => window.oaDesktop?.tabs.open(url),
+        otherUrl,
+      );
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([otherUrl]);
+      await expect.poll(() => again.bar.isClosed()).toBe(true);
+      const other = await pageAt(otherUrl);
+      const otherSearch = await open(other);
+      await expect(otherSearch.field).toHaveValue("");
+      await otherSearch.field.fill("glacier");
+      await expect(otherSearch.count).toHaveText("0 / 0");
+      await chrome.locator(".oa-tab-home").click();
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([homeUrl]);
+      await expect.poll(() => otherSearch.bar.isClosed()).toBe(true);
+      await expect.poll(highlighted).toBe(false);
+      const reset = await open(home);
+      await expect(reset.field).toHaveValue("");
+      // Fractional display scaling can round a 390 DIP request to 391.
+      // Check the 10 DIP insets against the actual native content width.
+      const narrowWidth = await app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        win.setContentSize(390, 740);
+        return win.getContentBounds().width;
+      });
+      await expect(reset.field).toHaveCSS("font-size", "16px");
+      await expect
+        .poll(barBounds)
+        .toEqual([10, 40 + 84 + 10, narrowWidth - 20, 44]);
+      await reset.field.fill(
+        "A long query that doesn't occur anywhere in the current page",
+      );
+      await expect(reset.count).toHaveText("0 / 0");
+      await expect
+        .poll(() =>
+          reset.field.evaluate(
+            (field) => field.scrollWidth - field.clientWidth - field.scrollLeft,
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+      await reset.field.fill("ridge");
+      await expect(reset.count).toHaveText("1 / 3");
+      await home.evaluate(() => history.pushState({}, "", "/inbox"));
+      await expect
+        .poll(() => visibleWorkspaceUrls(app))
+        .toEqual([`${mock.origin}/inbox`]);
+      await expect.poll(() => reset.bar.isClosed()).toBe(true);
+      await expect.poll(highlighted).toBe(false);
+      await home.evaluate(() => {
+        const viewer = document.querySelector<HTMLElement>(".oa-vmain");
+        if (!viewer) throw new Error("Missing viewer");
+        viewer.style.padding = "0";
+        const frame = document.createElement("iframe");
+        frame.className = "oa-vframe";
+        frame.dataset.painted = "";
+        frame.sandbox.add("allow-scripts");
+        frame.style.cssText = "width:100%;height:100%;border:0;display:block";
+        frame.srcdoc = `<!doctype html><body style="height:1400px">
+          <span style="position:absolute;top:450px;right:80px">otter</span>`;
+        viewer.replaceChildren(frame);
+      });
+      const hit = home.frameLocator(".oa-vframe").locator("span");
+      await hit.evaluate((el) =>
+        el.ownerDocument.defaultView?.scrollTo(0, 429),
+      );
+      const hitTop = () => hit.evaluate((el) => el.getBoundingClientRect().top);
+      await expect.poll(hitTop).toBeCloseTo(21, 0);
+      const navigated = await open(home);
+      await expect(navigated.field).toHaveValue("");
+      await navigated.field.fill("otter");
+      await expect(navigated.count).toHaveText("1 / 1");
+      await expect.poll(hitTop).toBeGreaterThanOrEqual(10 + 44);
+      await expect(navigated.field).toBeFocused();
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("#4659 Back and Forward follow the active tab and native menu", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-history-"));
