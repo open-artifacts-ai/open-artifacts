@@ -80,8 +80,9 @@ export async function launchDesktop(
       throw new Error("Run the connector walk on a disposable workspace.");
     delete env.OA_DESKTOP_SKIP_BUS;
     // The daemon may probe installed CLIs (for instance opencode --version).
-    // Only the staged launcher and OS tools belong in this isolated profile.
+    // Keep probes in the test profile, ahead of the staged launcher and OS tools.
     env.PATH = [
+      join(homeDir, ".opencode", "bin"),
       dirname(process.execPath),
       ...(process.platform === "win32"
         ? [join(env.SystemRoot ?? "C:\\Windows", "System32")]

@@ -22,6 +22,7 @@ import {
   refreshAdapters,
   uninstallAdapters,
 } from "../src/steps/adapters.ts";
+import { detectOpenCode } from "../src/steps/opencode.ts";
 import { installSkill, skillDir } from "../src/steps/skill.ts";
 import { fakeCtx, TOKEN } from "./fake.ts";
 
@@ -76,6 +77,56 @@ function makeDeps(
   };
   return { deps, execCalls };
 }
+
+describe("OpenCode selection shared by Desktop and install (#5029)", () => {
+  it.each([
+    ["1.19.6", "v1"],
+    ["opencode v2.0.0-beta.2", "v1"],
+    ["opencode v2.0.0", "v2"],
+    ["2.2.5", "v2"],
+    ["0.9.9", "unsupported"],
+    ["warning: node 22.0.0\n1.19.6", "unknown"],
+  ])("pins the detected binary and selects %s as %s", async (stdout, kind) => {
+    const bin = "C:\\Users\\Jo Doe\\AppData\\Roaming\\npm\\opencode.cmd";
+    const exec = vi.fn(async () => ({ code: 0, stdout, stderr: "" }));
+    expect(await detectOpenCode({ exec, findOnPath: () => bin })).toMatchObject(
+      { kind },
+    );
+    expect(exec.mock.calls).toEqual([[bin, ["--version"]]]);
+  });
+
+  it("does not launch a bare command when resolution fails, or trust a failed probe", async () => {
+    const exec = vi.fn(async () => ({ code: 1, stdout: "2.2.5", stderr: "" }));
+    expect(await detectOpenCode({ exec, findOnPath: () => undefined })).toEqual(
+      { kind: "absent" },
+    );
+    expect(exec).not.toHaveBeenCalled();
+    expect(
+      await detectOpenCode({ exec, findOnPath: () => "/opt/bin/opencode" }),
+    ).toEqual({ kind: "unknown" });
+  });
+
+  it("wires the pinned 1.19.6 plugin without invoking the v2 service", async () => {
+    const h = makeHome();
+    const { deps } = makeDeps(h, {
+      env: { OPENCODE_CONFIG_DIR: join(h, "User Config") },
+    });
+    const bin = join(h, "User Bin", "opencode");
+    deps.findOnPath = (name) => (name === "opencode" ? bin : undefined);
+    const exec = vi.fn(async () => ({
+      code: 0,
+      stdout: "",
+      stderr: "1.19.6\r\n",
+    }));
+    const out = await installAdapters({ ...deps, exec });
+    expect(out.opencodeV1).toBe(true);
+    expect(exec.mock.calls).toEqual([[bin, ["--version"]]]);
+    expect(existsSync(join(h, "User Config", "plugins", "oa-bus.js"))).toBe(
+      true,
+    );
+    expect(existsSync(paths(deps).opencodeCli)).toBe(false);
+  });
+});
 
 describe("OpenCode v1 & CyberStrike CLI install, upgrade, doctor & uninstall (#3577)", () => {
   it("detects OpenCode v1 (< 2.0.0) and installs the shared v1 plugin without touching v2 files", async () => {
