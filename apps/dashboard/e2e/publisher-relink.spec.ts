@@ -40,6 +40,12 @@ for (const theme of ["light", "dark"] as const) {
       await expect(sheet).toHaveAttribute("data-publisher-mode", "phone");
       await expect(sheet.getByText("Private", { exact: true })).toBeVisible();
       await expect(sheet).toContainText("Only you and invited people");
+      if (linked) {
+        // #5047: the publisher used to override the shared glyph with 17px.
+        const tile = sheet.locator('[data-animal="fox"]').first();
+        await expect(tile).toHaveCSS("width", "28px");
+        await expect(tile.locator("svg")).toHaveCSS("width", "26px");
+      }
       const anchor = await initials.boundingBox();
       if (!anchor) throw new Error("Missing mobile trigger");
       await expect
