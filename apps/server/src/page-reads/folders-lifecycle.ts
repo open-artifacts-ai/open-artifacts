@@ -625,7 +625,7 @@ export async function renameFolder(
 // ------------------------------------------------------------------ trash
 
 /**
- * Trashes a folder with everything live inside it: ONE D1 batch of six
+ * Trashes a folder with everything live inside it: ONE D1 batch of bounded
  * statements whatever its size (outbox, search rows, follows, pages, folders,
  * audit), all keyed on folder_paths, none taking a list of ids. Every row
  * stamped gets the one `deleted_at` T and `deleted_via` = this folder. What
@@ -664,6 +664,15 @@ export async function trashFolder(
       env,
       q`delete from follows where artifact_id in (select a.id ${pages} and ${live})`,
     ),
+    // Remove only follows of live scopes in the tree being trashed.
+    prep(
+      env,
+      q`delete from ask_follows where ${live} and (
+        artifact_id in (select a.id ${pages}) or folder_id in (
+          select f.id from folders f join folder_paths p on p.folder_id=f.id
+          where p.ancestor_id=${id} and f.space_id=${S} and f.deleted_at is null
+        ))`,
+    ),
     prep(
       env,
       q`update artifacts set deleted_at = ${T}, deleted_via = ${id}, purge_attempts = 0, purge_after = null
@@ -693,7 +702,7 @@ export async function trashFolder(
     ),
   ];
   const out = await withRevokeDrain(env, ctx, () => env.DB.batch(stmts));
-  if (!out[4]?.meta.changes) {
+  if (!out[5]?.meta.changes) {
     const now2 = await readFolder(env, id);
     if (!now2 || now2.deletedAt !== null) throw notFound();
     throw conflict();

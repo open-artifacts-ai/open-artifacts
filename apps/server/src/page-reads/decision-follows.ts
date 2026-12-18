@@ -23,6 +23,21 @@ export const ERASE_ASK_FOLLOWS_SQL =
 export const ASK_FOLLOW_COUNT =
   "(select count(*) from ask_follows where user_id = ?1)";
 
+/** In the same batch as the guarded trash write. A restore must not
+ * resubscribe a page. An unsuccessful write cannot drop its subscriptions. */
+export function trashDecisionFollows(
+  env: Env,
+  page: Pick<Access["artifact"], "id" | "ownerId" | "spaceId">,
+  deletedAt: number,
+) {
+  return stmt(
+    env.DB,
+    `delete from ask_follows where artifact_id = ?1
+    and exists (select 1 from artifacts where id = ?1 and deleted_at = ?2
+      and owner_id is ?3 and space_id is ?4)`,
+  ).bind(page.id, deletedAt, page.ownerId, page.spaceId);
+}
+
 const missing = () => new ApiError("not_found", "Not found");
 type Scope = "artifact" | "folder" | "space";
 type Target = { scope: Scope; id: string };

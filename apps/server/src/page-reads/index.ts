@@ -35,6 +35,7 @@ export {
   followDecisions,
   listDecisionFollows,
   pruneDecisionFollows,
+  trashDecisionFollows,
   unfollowDecisions,
 } from "./decision-follows.js";
 export {

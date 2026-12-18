@@ -22,7 +22,7 @@ import { createApp } from "../src/app.js";
 import { accessLevel, callerOf as memberCaller } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { ApiError, appOrigin } from "../src/http/errors.js";
-import { decisionFollowers } from "../src/page-reads/index.js";
+import { decisionFollowers, trashFolder } from "../src/page-reads/index.js";
 import {
   patch,
   publish,
@@ -279,9 +279,19 @@ describe("decision subscriptions (#5062)", () => {
         .map((row) => row.artifactId)
         .sort(),
     ).toEqual([`folder:${folder}`, `space:${u.userId}`]);
-    await env.DB.prepare("update folders set deleted_at=? where id=?")
-      .bind(Date.now(), folder)
-      .run();
+    const nested = await insertFolder({
+      spaceId: u.userId,
+      createdBy: u.userId,
+      parentId: folder,
+    });
+    const nestedPage = await create(
+      u,
+      { comments: "everyone", folderId: nested },
+      env,
+    );
+    await follow(env, u.userId, to, `folder:${nested}`, opts);
+    await follow(env, u.userId, to, nestedPage, opts);
+    expect(await trashFolder(env, u.member, folder)).toEqual({ pages: 1 });
     expect(
       (await following(env, u.userId, to, opts)).map((row) => row.artifactId),
     ).toEqual([`space:${u.userId}`]);

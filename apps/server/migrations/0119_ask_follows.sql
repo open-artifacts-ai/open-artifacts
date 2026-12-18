@@ -20,20 +20,3 @@ CREATE UNIQUE INDEX ask_follows_artifact ON ask_follows(artifact_id, user_id, su
 CREATE UNIQUE INDEX ask_follows_folder ON ask_follows(folder_id, user_id, subscriber) WHERE folder_id IS NOT NULL;
 --> statement-breakpoint
 CREATE UNIQUE INDEX ask_follows_space ON ask_follows(space_id, user_id, subscriber) WHERE space_id IS NOT NULL;
---> statement-breakpoint
--- Match ordinary follows on trash. A restore must not silently resubscribe
--- a coordinator. The partial indexes above also cover these cleanup paths.
-CREATE TRIGGER ask_follows_trash_page AFTER UPDATE OF deleted_at ON artifacts
-WHEN new.deleted_at IS NOT NULL AND old.deleted_at IS NULL BEGIN
-  DELETE FROM ask_follows WHERE artifact_id = new.id;
-END;
---> statement-breakpoint
-CREATE TRIGGER ask_follows_trash_folder AFTER UPDATE OF deleted_at ON folders
-WHEN new.deleted_at IS NOT NULL AND old.deleted_at IS NULL BEGIN
-  DELETE FROM ask_follows WHERE folder_id = new.id;
-END;
---> statement-breakpoint
-CREATE TRIGGER ask_follows_trash_space AFTER UPDATE OF deleted_at ON spaces
-WHEN new.deleted_at IS NOT NULL AND old.deleted_at IS NULL BEGIN
-  DELETE FROM ask_follows WHERE space_id = new.id;
-END;

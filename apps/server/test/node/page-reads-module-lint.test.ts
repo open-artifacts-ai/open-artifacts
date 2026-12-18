@@ -44,6 +44,7 @@ const API = [
   "followDecisions",
   "listDecisionFollows",
   "pruneDecisionFollows",
+  "trashDecisionFollows",
   "unfollowDecisions",
 
   "drainRecallDeletes",
