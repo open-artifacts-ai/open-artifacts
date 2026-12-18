@@ -1,3 +1,4 @@
+import { useChecklistEvents } from "../api/onboardingEvents";
 import type { QuestState } from "./inspirationData";
 
 function StepNum({
@@ -47,6 +48,15 @@ export function FirstRunQuest({
     Boolean,
   ).length;
   const allDone = doneCount === 3;
+  const track = useChecklistEvents(
+    !quest.connect
+      ? "agent"
+      : !quest.create
+        ? "artifact"
+        : !quest.share
+          ? "comment"
+          : undefined,
+  );
 
   return (
     <section
@@ -152,7 +162,15 @@ export function FirstRunQuest({
           </div>
 
           {/* Step 3: Share */}
-          <div className="quest-step">
+          <div
+            className="quest-step"
+            onClickCapture={
+              !quest.share && track
+                ? () =>
+                    track({ event: "onboarding_first_comment_nudge_clicked" })
+                : undefined
+            }
+          >
             <StepNum
               n={3}
               done={quest.share}

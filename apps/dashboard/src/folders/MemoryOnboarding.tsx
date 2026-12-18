@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Lock, Sparkles } from "lucide-react";
 import { useState } from "react";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { PAGE } from "../library/ui";
 import { MEMORY_MCP_ANCHOR } from "../settings/McpSetup";
@@ -13,6 +14,7 @@ import "./folderTree.css";
  */
 export function MemoryOnboarding() {
   useDocumentTitle("Memory");
+  const track = useOnboardingEvents();
   const [promptCopied, setPromptCopied] = useState(false);
   const [mcpCopied, setMcpCopied] = useState(false);
 
@@ -22,6 +24,7 @@ export function MemoryOnboarding() {
 
   const copyPrompt = () => {
     void navigator.clipboard.writeText(starterPrompt).then(() => {
+      track?.({ event: "onboarding_prompt_copied", source: "memory" });
       setPromptCopied(true);
       setTimeout(() => setPromptCopied(false), 2000);
     });

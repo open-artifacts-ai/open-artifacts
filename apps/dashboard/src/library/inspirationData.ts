@@ -33,6 +33,7 @@ export interface ExampleDef {
 }
 
 export interface PromptDef {
+  calculator?: boolean;
   title: string;
   text: string;
 }
@@ -259,6 +260,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Compare these 3 options side by side in Open Artifacts with a pros/cons table and a quick decision card so my team can vote.",
     },
     {
+      calculator: true,
       title: "Client-Ready Interactive Calculator",
       text: "Build a clean interactive pricing & ROI calculator in Open Artifacts that I can share with a client via a single link.",
     },
@@ -269,6 +271,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Turn these monthly KPIs into a crisp 6-slide investor update in Open Artifacts with a revenue trend chart and speaker notes.",
     },
     {
+      calculator: true,
       title: "Hiring Plan → Interactive Runway Model",
       text: "Build an interactive hiring and cash runway calculator in Open Artifacts with sliders for monthly burn and new ARR.",
     },
@@ -295,6 +298,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Turn this quarterly marketing spreadsheet into a 5-slide campaign readout in Open Artifacts with headline callouts.",
     },
     {
+      calculator: true,
       title: "Interactive Campaign ROI Calculator",
       text: "Build an interactive paid-channel ROI calculator in Open Artifacts where stakeholders can adjust spend and conversion rate.",
     },
@@ -313,6 +317,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Turn our Q1 priorities into a 6-slide roadmap review deck in Open Artifacts with clear tradeoffs and speaker notes.",
     },
     {
+      calculator: true,
       title: "Pricing Model → Interactive Estimator",
       text: "Build an interactive pricing tier estimator in Open Artifacts so leadership can test seat and usage assumptions live.",
     },
@@ -331,6 +336,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Turn these survey results into a 5-slide research readout in Open Artifacts with clear headline charts and quotes.",
     },
     {
+      calculator: true,
       title: "Market Sizing → Interactive Assumptions",
       text: "Create an interactive market sizing calculator in Open Artifacts where readers can adjust adoption rate and ACV.",
     },
@@ -349,6 +355,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Format this incident timeline into a 5-slide reliability review in Open Artifacts with root cause and follow-up owners.",
     },
     {
+      calculator: true,
       title: "Infra Usage → Cost Forecast Calculator",
       text: "Build an interactive cloud cost estimator in Open Artifacts with sliders for requests, storage GB, and growth rate.",
     },

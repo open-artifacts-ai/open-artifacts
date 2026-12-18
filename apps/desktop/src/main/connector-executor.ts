@@ -34,6 +34,7 @@ import {
   SymlinkRefusedError,
   writeConnectorConfigAtomic,
 } from "@oa/desktop-core";
+import type { ConnectorFailureStage } from "@oa/shared";
 import { desktopMemoryEntry } from "./bus-launcher.ts";
 import {
   editServer,
@@ -536,7 +537,11 @@ export interface ConnectConnectorOptions {
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
-export type ConnectConnectorResult =
+// The setup engine can identify a precise failed step, even for an optional
+// Memory connection. No free-form diagnostic is used to classify it.
+export type ConnectConnectorResult = {
+  failureStage?: ConnectorFailureStage;
+} & (
   | {
       ok: true;
       id: ConnectorId;
@@ -556,7 +561,8 @@ export type ConnectConnectorResult =
       configPath: string | null;
       error: string;
       manualSnippet: string;
-    };
+    }
+);
 
 function configFor(
   id: ConnectorId,

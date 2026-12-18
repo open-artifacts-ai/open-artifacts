@@ -48,6 +48,7 @@ import { z } from "zod";
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
+ * `analytics.onboarding`: hosted onboarding milestones and allowlisted setup steps (#5032).
  * `labs.early_access`: workspace self-enrollment in curated beta features
  * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
  * stored workspace opt-ins are ignored (fail closed).
@@ -124,6 +125,7 @@ export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 /** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
+export const ANALYTICS_ONBOARDING_FLAG = "analytics.onboarding" as const;
 /** Runtime flag key for workspace Early Access self-enrollment (#4308). */
 export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
 /** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*) and the app's feed (GET /api/v1/desktop/feed), #4270. */
@@ -204,6 +206,7 @@ export const RUNTIME_FLAGS = [
   MEMORY_FLAG,
   SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
+  ANALYTICS_ONBOARDING_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -283,6 +286,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MEMORY_FLAG]: false,
   [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
+  [ANALYTICS_ONBOARDING_FLAG]: false,
   [LABS_EARLY_ACCESS_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
@@ -341,6 +345,7 @@ export const RuntimeFlagsSchema = z.object({
   [MEMORY_FLAG]: z.boolean().default(false),
   [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
+  [ANALYTICS_ONBOARDING_FLAG]: z.boolean().default(false),
   [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
@@ -535,6 +540,7 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   [SEMANTIC_RECALL_FLAG]: { tier: "internal" },
   [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
+  [ANALYTICS_ONBOARDING_FLAG]: { tier: "internal" },
   [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
   [DESKTOP_APP_FLAG]: { tier: "internal" },
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },

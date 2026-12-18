@@ -19,6 +19,7 @@ import { Folder as FolderIcon, FolderPlus, FolderUsers } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import { useTopFolders } from "../api/folders";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 import {
   qk,
   useBusAgents,
@@ -475,6 +476,20 @@ export function Library({ scope }: { scope: Scope }) {
         (f) => f.kind !== "sealed",
       )
     : [];
+  const emptyLibrary =
+    !pins.only &&
+    !pins.loading &&
+    q.isSuccess &&
+    !incoming.enabled &&
+    items.length === 0 &&
+    topFolders.length === 0;
+  const emptyRoot =
+    emptyLibrary && !filtered && !space && scope === "all" && !showRevoked;
+  useOnboardingEvents(
+    emptyRoot && (!showTopFolders || topFoldersQ.isSuccess)
+      ? "empty_library"
+      : undefined,
+  );
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
   const [emptyTitle, emptyText] =
@@ -630,17 +645,8 @@ export function Library({ scope }: { scope: Scope }) {
           ))}
         </div>
       )}
-      {!pins.only &&
-        !pins.loading &&
-        q.isSuccess &&
-        !incoming.enabled &&
-        items.length === 0 &&
-        topFolders.length === 0 &&
-        (inspirationEnabled &&
-        !filtered &&
-        !space &&
-        scope === "all" &&
-        !showRevoked ? (
+      {emptyLibrary &&
+        (inspirationEnabled && emptyRoot ? (
           <InspirationShelf
             onUploadFiles={() => libraryFilePickerRef.current?.click()}
           />

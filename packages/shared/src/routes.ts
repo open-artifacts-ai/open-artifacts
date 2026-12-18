@@ -784,6 +784,8 @@ export const R = {
    * was done. Idempotent; neither can be undone through the API.
    */
   onboarding: "/api/v1/onboarding",
+  /** POST OnboardingEvent -> 204. Hosted member setup telemetry (#5032). */
+  onboardingEvents: "/api/v1/onboarding/events",
   /**
    * GET ?cursor&limit&actor&category&action&via&from&to&target -> AuditPage
    * (org owner or admin in an interactive browser session only; members,

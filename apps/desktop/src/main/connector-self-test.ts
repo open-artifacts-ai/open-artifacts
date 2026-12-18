@@ -9,7 +9,7 @@ export interface Launch {
   env: Record<string, string>;
 }
 
-type TestResult = { ok: true } | { ok: false; error: string };
+type TestResult = { ok: true } | { ok: false; error: string; timedOut?: true };
 
 /** Run one helper at a time. Even two cold Node launches can compete for
  * the same two-second handshake budget on Windows. Recheck the workspace
@@ -31,7 +31,14 @@ export function createConnectorVerifier(probe = testConnector) {
       let memoryFailed = false;
       if (memory) {
         try {
-          memoryFailed = !(await probe(memory, origin)).ok;
+          const result = await probe(memory, origin);
+          if (!result.ok && result.timedOut && current())
+            return {
+              ok: true as const,
+              memoryFailed: true,
+              memoryTimedOut: true as const,
+            };
+          memoryFailed = !result.ok;
         } catch {
           memoryFailed = true;
         }
@@ -91,6 +98,7 @@ export function testConnector(
       () =>
         fail(
           "The MCP helper took too long to respond. Check the connection and retry.",
+          true,
         ),
       Math.max(2000, Math.min(timeoutMs, 5000)),
     );
@@ -105,11 +113,11 @@ export function testConnector(
         child.kill("SIGKILL");
       resolve(result);
     }
-    function fail(message: string) {
+    function fail(message: string, timedOut?: true) {
       const detail = safeDiagnostic(stderr.trim() || message)
         .replace(/\s+/g, " ")
         .slice(0, 480);
-      finish({ ok: false, error: detail });
+      finish({ ok: false, error: detail, ...(timedOut ? { timedOut } : {}) });
     }
     const send = (data: object) =>
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...data })}\n`);

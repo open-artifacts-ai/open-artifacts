@@ -1,5 +1,22 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 import { buildExampleHtml, type ExampleDef } from "./inspirationData";
+
+// Only explicit preview selections. The sandboxed example keeps its contents
+// and input values private, including when copied into a member's Library.
+export function useExamplePreview() {
+  const [example, setExample] = useState<ExampleDef | null>(null);
+  const track = useOnboardingEvents();
+  function select(next: ExampleDef | null) {
+    if (next && next.id !== example?.id)
+      track?.({
+        event: "onboarding_demo_interacted",
+        demo: next.thumb === "calc" ? "calculator" : "example_preview",
+      });
+    setExample(next);
+  }
+  return [example, select] as const;
+}
 
 function PreviewContent({ example }: { example: ExampleDef }) {
   const srcDoc = useMemo(() => buildExampleHtml(example), [example]);

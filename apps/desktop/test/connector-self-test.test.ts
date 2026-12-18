@@ -89,6 +89,20 @@ describe("Desktop probe scheduling (#4889)", () => {
     expect(calls).toEqual(["failed", "edited"]);
   });
 
+  it("distinguishes local deadlines for the two services without reading diagnostics", async () => {
+    const verify = createConnectorVerifier(async ({ command }) =>
+      command === "slow"
+        ? { ok: false, timedOut: true, error: "private details" }
+        : { ok: true },
+    );
+    expect(
+      await verify(launch("slow"), launch("fast"), origin, active),
+    ).toMatchObject({ ok: false, timedOut: true });
+    expect(
+      await verify(launch("fast"), launch("slow"), origin, active),
+    ).toMatchObject({ ok: true, memoryFailed: true, memoryTimedOut: true });
+  });
+
   it("reports a Memory failure only for the current workspace", async () => {
     let current = true;
     const verify = createConnectorVerifier(async ({ command }) => {
@@ -290,6 +304,7 @@ describe("private launcher and stdio failure boundaries (#4847)", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(await promise).toMatchObject({
       ok: false,
+      timedOut: true,
       error: expect.stringMatching(/too long/),
     });
   });

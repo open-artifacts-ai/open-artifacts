@@ -5,6 +5,7 @@ import type {
   ConnectorId,
   ConnectorPathEnv,
 } from "@oa/desktop-core";
+import type { ConnectorFailureStage } from "@oa/shared";
 import {
   desktopBusServer,
   installDesktopAdapter,
@@ -223,6 +224,7 @@ export function createConnectorEngine(deps: EngineOptions) {
     busy.add(id);
     checks.set(id, { stamp: item.stamp, status: "checking" });
     deps.change();
+    let stage: ConnectorFailureStage = "bus_register";
     function fail(message: string) {
       if (active())
         checks.set(id, {
@@ -230,7 +232,7 @@ export function createConnectorEngine(deps: EngineOptions) {
           status: "settings_added",
           error: message,
         });
-      return failure(id, message);
+      return { ...failure(id, message), failureStage: stage };
     }
     try {
       if (!bus?.ensureEnrollment)
@@ -267,7 +269,7 @@ export function createConnectorEngine(deps: EngineOptions) {
       }
       if (!active()) return failure(id, "changed");
       const access = memoryAccess(registration, origin);
-      let memoryFailed = false;
+      let memoryFailure: ConnectorFailureStage | undefined;
       let memoryLaunch: Launch | undefined;
       let memoryEntry: Record<string, unknown> | null = null;
       if (access) {
@@ -294,9 +296,10 @@ export function createConnectorEngine(deps: EngineOptions) {
           };
         } catch {
           // Don't leak OAuth diagnostics or install a credential-less helper.
-          memoryFailed = true;
+          memoryFailure = "memory_error";
         }
       }
+      stage = "config_write";
       const reopen =
         id === "claude-desktop" && (await claudeDesktopRunning({ platform }));
       if (!active()) return failure(id, "changed");
@@ -324,6 +327,7 @@ export function createConnectorEngine(deps: EngineOptions) {
               ok: false,
               error: "The app settings changed. Retry setup.",
             };
+          stage = "bus_register";
           try {
             await installDesktopAdapter(id, adapter, saved.sharedAdapter);
           } catch (error) {
@@ -336,28 +340,40 @@ export function createConnectorEngine(deps: EngineOptions) {
                   : "Could not install this app’s hooks. Check its settings and retry.",
             };
           }
+          stage = "mcp_error";
           const result = await verify(
             launch,
             memoryLaunch,
             origin,
             () => active() && read()?.stamp === saved.stamp,
           );
-          if (result.ok && result.memoryFailed) memoryFailed = true;
+          if (!result.ok && "timedOut" in result && result.timedOut)
+            stage = "mcp_timeout";
+          if (result.ok && result.memoryFailed)
+            memoryFailure = result.memoryTimedOut
+              ? "memory_timeout"
+              : "memory_error";
           return result;
         },
       });
       if (!active()) return failure(id, "changed");
       if (!result.ok) {
         fail(result.error);
-        return { ...result, manualSnippet: "" };
+        return { ...result, manualSnippet: "", failureStage: stage };
       }
       const saved = read();
       if (!saved?.exact || saved.attempt !== attempt)
         return fail("The app settings changed. Retry setup.");
       const status = reopen ? "restart_needed" : "connected";
+      const memoryFailed = !!memoryFailure;
       checks.set(id, { stamp: saved.stamp, status, memoryFailed });
       receipts.reset();
-      return { ...result, status, memoryFailed };
+      return {
+        ...result,
+        status,
+        memoryFailed,
+        ...(memoryFailure ? { failureStage: memoryFailure } : {}),
+      };
     } catch (error) {
       return fail(setupDiagnostic(error));
     } finally {

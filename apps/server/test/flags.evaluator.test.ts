@@ -85,6 +85,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
+      "analytics.onboarding": false,
       "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,

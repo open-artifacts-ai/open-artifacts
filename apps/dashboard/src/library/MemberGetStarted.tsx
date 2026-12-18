@@ -2,6 +2,7 @@
 // the Library card for a member (not the owner, not a guest), with realistic
 // Claude Desktop </> chrome, plain-English web/mobile chat copy, and a copyable
 // first prompt in Step 2 so web/mobile chat users never stall at 1 of 4.
+
 import { type SetupStep, setupSteps } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
@@ -14,6 +15,7 @@ import {
   useOwnerName,
   withLocal,
 } from "../api/myOnboarding";
+import { useChecklistEvents } from "../api/onboardingEvents";
 import {
   BUS_POLL_MS,
   qk,
@@ -93,6 +95,7 @@ export function ConnectorBlock({ id, url }: { id?: string; url: string }) {
         value={FIRST_CHAT_PROMPT}
         fieldLabel="First chat prompt"
         buttonText="Copy prompt"
+        prompt
         buttonLabel="Copy first prompt"
       />
       <p className="vo-note-line">
@@ -148,6 +151,7 @@ function MemberConnectStep({
           value={setupLine}
           fieldLabel="Setup prompt"
           buttonText="Copy"
+          prompt
           buttonLabel="Copy setup prompt"
         />
       )}
@@ -270,6 +274,9 @@ export function MemberGetStarted() {
     return () => clearInterval(t);
   }, [live, all, s.bus, qc]);
 
+  const track = useChecklistEvents(
+    live && me?.instance.mcpUrl ? sum.stalled : undefined,
+  );
   // While R.onboarding loads, the card's slot is held (the results render at
   // once, below it), so the card never pushes them down when it arrives. A
   // failed fetch, a hidden or finished card: no slot.
@@ -353,6 +360,7 @@ export function MemberGetStarted() {
                 value={FIRST_CHAT_PROMPT}
                 fieldLabel="First chat prompt"
                 buttonText="Copy prompt"
+                prompt
                 buttonLabel="Copy first prompt"
               />
             </>
@@ -366,7 +374,15 @@ export function MemberGetStarted() {
             state={st("comment")}
             title={COMMENT_STEP.title}
           >
-            <p className="m-0">
+            <p
+              className="m-0"
+              onClickCapture={
+                track && !o?.firstComment
+                  ? () =>
+                      track({ event: "onboarding_first_comment_nudge_clicked" })
+                  : undefined
+              }
+            >
               {o?.firstComment
                 ? COMMENT_STEP.done(o.firstComment.title)
                 : COMMENT_STEP.line}

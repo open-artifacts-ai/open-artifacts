@@ -2909,6 +2909,17 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     refuse: invalid(),
     real: { req: () => ({ path: "", body: {} }), allow: ok(200) },
   },
+  "POST /api/v1/onboarding/events": {
+    // No analytics key in the matrix. A live probe never submits a valid step.
+    refuse: { ...invalid(), allow: either(ok(204), badRequest) },
+    real: {
+      req: () => ({
+        path: "",
+        body: { event: "onboarding_example_saved", surface: "web" },
+      }),
+      allow: ok(204),
+    },
+  },
   "POST /api/v1/spaces": {
     refuse: invalid(),
     real: {
@@ -3967,6 +3978,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PATCH /api/v1/settings/early-access", org("settings.manage")],
   ["GET /api/v1/onboarding", org("onboarding.own"), [200]],
   ["PUT /api/v1/onboarding", org("onboarding.own")],
+  ["POST /api/v1/onboarding/events", org("onboarding.own")],
   ["GET /api/v1/me/teammates", org("teammates.read"), [200]],
   ["POST /api/v1/me/onboarding/listens-asked", org("onboarding.own"), [200]],
   // #1499: the gate admits any signed-in caller; the folder services decide
