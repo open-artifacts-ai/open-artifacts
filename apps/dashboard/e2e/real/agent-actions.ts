@@ -212,7 +212,60 @@ test("calculator agent actions require trusted host Send and follow a real agent
   }
 });
 
-if (enabled)
+if (enabled) {
+  const layouts = [
+    { width: 1280, height: 900 },
+    { width: 390, height: 844 },
+  ].flatMap((viewport) =>
+    (["light", "dark"] as const).map((colorScheme) => ({
+      viewport,
+      colorScheme,
+    })),
+  );
+
+  test("Escape and Cancel return focus to the initiating control in the sandbox", async ({
+    page,
+    member,
+  }) => {
+    await page.request.get(freshSignInUrl(member.email, "/"), {
+      maxRedirects: 0,
+    });
+    const { id } = await publishViaApi(member.pat, {
+      title: "Keyboard calculator",
+      format: "html",
+      content: calculator,
+      capabilities: { agent: true },
+    });
+    const frame = artifactFrame(page);
+    const trigger = frame.getByRole("button", { name: "Add annual savings" });
+    const review = page.getByRole("dialog", { name: "Review request" });
+    const posts: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && r.url() === APP + R.agentActions(id))
+        posts.push(r.url());
+    });
+    for (const { viewport, colorScheme } of layouts) {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ colorScheme });
+      for (const dismissal of ["Escape", "Cancel"]) {
+        // Each document has a cooldown after a proposal is dismissed.
+        await page.goto(viewerPath(id));
+        await expect(frame.locator("output")).toHaveText("unlinked");
+        await expect(trigger).toBeEnabled();
+        await trigger.focus();
+        await expect(trigger).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(review).toBeVisible();
+        if (dismissal === "Escape") await page.keyboard.press("Escape");
+        else await review.getByRole("button", { name: "Cancel" }).click();
+        await expect(review).toHaveCount(0);
+        await expect(frame.locator("output")).toHaveText("capability_denied");
+        await expect(trigger).toBeFocused();
+        expect(posts).toEqual([]);
+      }
+    }
+  });
+
   test("the owner can switch once, retain edits on send failure and confirm cancellation", async ({
     page,
     member,
@@ -278,16 +331,40 @@ if (enabled)
       const picker = review.getByRole("combobox", { name: "Choose agent" });
       const original = await picker.inputValue();
       await picker.selectOption({ label: "@Design" });
-      await review.getByLabel("Prompt").fill("Yearly savings please");
       const send = review.getByRole("button", { name: "Send", exact: true });
       const url = APP + R.agentActions(id);
-      // Drop exactly one attempt before it reaches the Worker.
-      await page.route(url, (r) => r.abort(), { times: 1 });
-      await send.click();
-      await expect(review).toContainText("Your edits are here");
-      await expect(review.getByLabel("Prompt")).toHaveValue(
-        "Yearly savings please",
+      const field = review.getByLabel("Prompt");
+      const body = review.locator(".oa-action-content");
+      const edited =
+        "Yearly savings please\n" +
+        Array.from(
+          { length: 34 },
+          (_, i) =>
+            `${i + 1}. Include a row for ${(i + 1) * 5} people, showing hours saved and monthly and yearly value.`,
+        ).join("\n");
+      // Interrupt deliberate sends, leaving status reads live.
+      await page.route(url, (route) =>
+        route.request().method() === "POST" ? route.abort() : route.continue(),
       );
+      for (const { viewport, colorScheme } of layouts) {
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ colorScheme });
+        await field.fill("");
+        await field.fill(edited);
+        await body.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBe(0);
+        await send.click();
+        const feedback = review.getByRole("status");
+        await expect(feedback).toContainText("Your edits are here");
+        await expect(feedback).toBeInViewport({ ratio: 0.99 });
+        await expect(send).toBeInViewport({ ratio: 0.99 });
+        await expect(field).toHaveValue(edited);
+      }
+      await page.unroute(url);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.emulateMedia({ colorScheme: "light" });
       const sent = page.waitForResponse(
         (r) => r.request().method() === "POST" && r.url() === url,
       );
@@ -295,6 +372,7 @@ if (enabled)
       const res = await sent;
       expect(res.status(), await res.text()).toBe(201);
       expect(res.request().postDataJSON()).toMatchObject({
+        prompt: edited,
         agentKey: original,
         selectedAgent: {
           key: expect.any(String),
@@ -339,3 +417,4 @@ if (enabled)
       agent.close();
     }
   });
+}

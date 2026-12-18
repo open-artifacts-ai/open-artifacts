@@ -401,6 +401,28 @@ describe("actor-scoped run receipts", () => {
       .catch((e) => e.code);
     return { abort, callbacks, controller, result, setAgentRun, unmount };
   }
+  it("blocks review during Share but accepts it during the exit animation", async () => {
+    const posts = calls("POST");
+    const share = (state: string) => (
+      <div
+        role="dialog"
+        aria-label="Share artifact"
+        data-slot="popover-content"
+        data-state={state}
+      />
+    );
+    const popover = render(share("open"));
+    const { abort, callbacks, result } = openReview();
+    await expect(result).resolves.toBe("capability_denied");
+    popover.rerender(share("closed"));
+    const retry = callbacks
+      .onAgentRequest(proposal, abort.signal)
+      .catch((e) => e.code);
+    await screen.findByRole("dialog", { name: "Review request" });
+    act(() => abort.abort());
+    await expect(retry).resolves.toBe("capability_denied");
+    expect(posts).toHaveLength(0);
+  });
   it("keeps edits on a network failure but ends review when access is revoked", async () => {
     const { controller, callbacks, result } = openReview();
     const field = await screen.findByLabelText("Prompt");

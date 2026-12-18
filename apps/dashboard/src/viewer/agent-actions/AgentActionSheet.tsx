@@ -191,6 +191,7 @@ export function AgentActionSheet({
   onSent: (run: AgentReceipt, name: string) => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const feedback = useRef<HTMLElement>(null);
   const promptId = useId();
   const sending = useRef(false);
   const [pending, setPending] = useState(false);
@@ -255,6 +256,12 @@ export function AgentActionSheet({
     const el = field.current;
     if (el && el.value === prompt) resizePrompt(el);
   }, [prompt]);
+  // With a long prompt the feedback can start several screens below Send.
+  // Reveal it within the sheet without scrolling the viewer or moving focus.
+  useLayoutEffect(() => {
+    const body = feedback.current?.parentElement;
+    if (body && (error || notice)) body.scrollTop = body.scrollHeight;
+  }, [error, notice]);
 
   function clearFeedback() {
     setError(null);
@@ -463,7 +470,11 @@ export function AgentActionSheet({
           {showMeta && <pre>{JSON.stringify(meta, null, 2)}</pre>}
         </details>
       )}
-      <small role="status" className={error ? "error" : undefined}>
+      <small
+        ref={feedback}
+        role="status"
+        className={error ? "error" : undefined}
+      >
         {error ??
           (offline ? (
             (notice ??

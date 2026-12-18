@@ -222,8 +222,9 @@ export function AgentActionHost({
         latest.status.state === "unavailable" ||
         latest.runs.some((run) => !agentRunDone(run)) ||
         pending.current ||
+        // Share stays mounted while it animates out after opting in.
         document.querySelector(
-          'dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"]',
+          'dialog[open],[role="dialog"]:not([data-slot="popover-content"][data-state="closed"]),[role="alertdialog"],[role="menu"]',
         )
       )
         throw unavailable();
