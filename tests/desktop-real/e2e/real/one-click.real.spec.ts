@@ -217,6 +217,35 @@ async function openSetup(desktop: Desktop) {
   ).toBeVisible();
 }
 
+test("fresh Codex setup verifies both MCP services on the first toggle", async () => {
+  const target = resolveTarget();
+  test.skip(target.kind !== "local");
+  const leg = await openBrowserLeg(target);
+  const desktop = await launchDesktop(target, { connectors: true });
+  try {
+    const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
+    mkdirSync(join(home, ".codex"));
+    await signIn(desktop, target, leg);
+    await openSetup(desktop);
+    const opened = (await desktop.externalUrls()).length;
+    const row = desktop.chrome.locator('[data-setup-row="codex"]');
+    await row.getByRole("switch").click();
+    await expect(row.getByText("Connected", { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
+    expect(await controls(desktop).row("codex")).toMatchObject({
+      status: "connected",
+      localVerified: true,
+      services: { main: { ok: true }, memory: { ok: true } },
+    });
+    expect(await desktop.externalUrls()).toHaveLength(opened);
+    if (process.env.OA_DESKTOP_PROOF) await snapshots(desktop, "codex");
+  } finally {
+    await desktop.close();
+    await leg.dispose();
+  }
+});
+
 test("fresh HOME enrolls and publishes, then the publisher receives a typed comment", async () => {
   const target = resolveTarget();
   test.skip(target.kind !== "local");
@@ -734,7 +763,7 @@ test("Claude Desktop and Cursor both verify while the helper socket is unavailab
   }
 });
 
-test("a revoked Memory grant recovers on Retry with a single new consent for all apps", async () => {
+test("a revoked Memory grant recovers on Try again with a single new consent for all apps", async () => {
   const target = resolveTarget();
   test.skip(target.kind !== "local");
   const leg = await openBrowserLeg(target);
@@ -755,16 +784,17 @@ test("a revoked Memory grant recovers on Retry with a single new consent for all
     await openSetup(desktop);
     const page = desktop.chrome;
     await page.getByRole("switch", { name: "Toggle Cursor" }).click();
-    await expect(
-      page.getByText("App connected. Memory didn’t connect.", { exact: true }),
-    ).toBeVisible();
+    const row = page.locator('[data-setup-row="cursor"]');
+    await expect(row.getByRole("alert")).toHaveText("Memory didn’t connect.");
+    await expect(row.getByText("Connected", { exact: true })).toHaveCount(0);
     expect(existsSync(memoryCredentialPath(store, target.origin))).toBe(false);
     const prompts = async () =>
       (await desktop.externalUrls()).filter((u) =>
         u.startsWith(`${target.origin}/oauth/authorize?`),
       );
     expect(await prompts()).toHaveLength(0);
-    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    const retry = row.getByRole("button", { name: "Try again", exact: true });
+    await retry.click();
     await expect.poll(async () => (await prompts()).length).toBe(1);
     await approveMemory(leg, target, (await prompts())[0]);
     await expect(
@@ -772,18 +802,16 @@ test("a revoked Memory grant recovers on Retry with a single new consent for all
         .locator('[data-setup-row="cursor"]')
         .getByText("Connected", { exact: true }),
     ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Retry", exact: true }),
-    ).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
     expect(
       signedInMemory(home, target.origin).grant.access_token !==
         grant.access_token,
     ).toBe(true);
     await page.getByRole("switch", { name: "Toggle VS Code" }).click();
     await expect(page.getByText("2 of 2 connected")).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Retry", exact: true }),
-    ).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(
+      0,
+    );
     expect(await prompts()).toHaveLength(1);
   } finally {
     await desktop.close();
@@ -1071,18 +1099,24 @@ async function exerciseMemoryRetry(
   const toggle = row.getByRole("switch");
   await expect(toggle).toHaveCount(1);
   await toggle.click();
-  const error = row.getByText("App connected. Memory didn’t connect.", {
+  const error = row.getByText("Memory didn’t connect.", {
     exact: true,
   });
-  const retry = row.getByRole("button", { name: "Retry", exact: true });
+  const retry = row.getByRole("button", { name: "Try again", exact: true });
   await expect(error).toBeVisible();
   await expect(retry).toBeVisible();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByText("6 AI apps detected")).toBeVisible();
+  await expect(row.getByText("Connected", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("switch")).toHaveCount(6);
   expect(await controls(desktop).row("cursor")).toMatchObject({
-    status: "connected",
-    localVerified: true,
+    status: "settings_added",
+    localVerified: false,
     memoryFailed: true,
+    services: {
+      main: { ok: true },
+      memory: { ok: false, stage: "initialize", error: expect.any(String) },
+    },
   });
   const file = config(home, "cursor");
   const before = json(file).mcpServers;

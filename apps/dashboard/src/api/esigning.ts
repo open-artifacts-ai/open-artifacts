@@ -10,6 +10,7 @@ import { useContext } from "react";
 import { z } from "zod";
 import { api, requestInit } from "./client";
 import { DashboardMeSchema } from "./contract";
+import { apiFetch } from "./dashboardBuild";
 import { qk } from "./queries";
 import { useSingleFlight } from "./useSingleFlight";
 
@@ -255,7 +256,7 @@ async function esigningRequest<T>(
 ): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, requestInit(init));
+    res = await apiFetch(path, requestInit(init));
   } catch (e) {
     if (e instanceof Error && e.name === "AbortError") throw e;
     throw new EsigningApiError(

@@ -41,6 +41,7 @@ import {
   mergeTomlMcpConfig,
   parseServers,
 } from "./connector-config.ts";
+import type { ServiceChecks } from "./connector-self-test.ts";
 
 export {
   type MergeTomlMcpOptions,
@@ -487,6 +488,7 @@ export interface DetectedConnector {
   readonly configured?: boolean;
   readonly localVerified?: boolean;
   readonly memoryFailed?: boolean;
+  readonly services?: ServiceChecks;
   readonly proof?: { artifactId?: string; delivered: boolean };
   readonly backup?: boolean;
   readonly status:
@@ -521,6 +523,10 @@ export interface DetectConnectorsOptions {
   installedAppPaths?: ReadonlySet<string>;
 }
 
+type HandshakeResult = ({ ok: true } | { ok: false; error: string }) & {
+  services?: ServiceChecks;
+};
+
 export interface ConnectConnectorOptions {
   desktopEntry?: Record<string, unknown>;
   platform?: NodeJS.Platform;
@@ -538,7 +544,7 @@ export interface ConnectConnectorOptions {
   verifyHandshake?: (
     id: ConnectorId,
     configPath: string | null,
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => Promise<HandshakeResult>;
 }
 
 export type ConnectConnectorResult =
@@ -553,6 +559,7 @@ export type ConnectConnectorResult =
       configPath: string | null;
       changed: boolean;
       memoryFailed?: boolean;
+      services?: ServiceChecks;
     }
   | {
       ok: false;
@@ -561,6 +568,7 @@ export type ConnectConnectorResult =
       configPath: string | null;
       error: string;
       manualSnippet: string;
+      services?: ServiceChecks;
     };
 
 function configFor(
@@ -1146,10 +1154,12 @@ export async function connectConnector(
   }
 
   // Keep the entry on failure so a transient network failure can be retried.
-  const verified = await opts.verifyHandshake?.(id, configPath).catch(() => ({
-    ok: false as const,
-    error: "Could not start the MCP helper.",
-  }));
+  const verified = await opts.verifyHandshake?.(id, configPath).catch(
+    (): HandshakeResult => ({
+      ok: false,
+      error: "Could not start the MCP helper.",
+    }),
+  );
   if (verified && !verified.ok)
     return {
       ok: false,
@@ -1157,6 +1167,7 @@ export async function connectConnector(
       status: "failed",
       configPath,
       error: verified.error,
+      services: verified.services,
       manualSnippet: "",
     };
   return {
@@ -1169,6 +1180,7 @@ export async function connectConnector(
         : "settings_added",
     configPath,
     changed,
+    services: verified?.services,
   };
 }
 

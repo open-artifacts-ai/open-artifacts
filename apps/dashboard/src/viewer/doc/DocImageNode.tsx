@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { apiFetch } from "../../api/dashboardBuild";
 import { quoteLines } from "../comments/noteQuote";
 import {
   type SuggestingRuntimeState,
@@ -117,7 +118,7 @@ function runUpload(editor: Editor, uploadId: string): void {
   const form = new FormData();
   form.append("file", entry.file);
 
-  fetch(`/api/v1/artifacts/${entry.artifactId}/doc/images`, {
+  apiFetch(`/api/v1/artifacts/${entry.artifactId}/doc/images`, {
     method: "POST",
     headers: { "X-OA-Request": "1" },
     credentials: "same-origin",
@@ -365,7 +366,7 @@ async function suggestUploadImage(
   try {
     const form = new FormData();
     form.append("file", file);
-    const res = await fetch(`/api/v1/artifacts/${artifactId}/doc/images`, {
+    const res = await apiFetch(`/api/v1/artifacts/${artifactId}/doc/images`, {
       method: "POST",
       headers: { "X-OA-Request": "1" },
       credentials: "same-origin",
@@ -818,6 +819,7 @@ function DocImageView({
     <NodeViewWrapper
       className={`oa-doc-img ${widthClass} ${selected ? "oa-doc-img-selected" : ""}${viewSug === "insert" || viewSug === "delete" ? ` oa-doc-img-sug-${viewSug}` : ""}`}
       data-doc-image=""
+      data-dragging={dragPx !== null ? "" : undefined}
       data-width={width}
       data-suggestion-id={viewSug ? sug.suggestionId : undefined}
       data-author-id={viewSug ? sug.authorId : undefined}

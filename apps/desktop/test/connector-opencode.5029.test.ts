@@ -105,7 +105,7 @@ function fixture(version = "1.19.6") {
     return {};
   });
   const attempts = new Map<string, object>();
-  let session = 1;
+  let session = new AbortController();
   let workspace = origin;
   const events = new EventEmitter();
   const engine = createConnectorEngine({
@@ -121,7 +121,7 @@ function fixture(version = "1.19.6") {
     ensureMemory: vi.fn(),
     origin: () => workspace,
     runtime: () => ({
-      connectorSession: () => session,
+      connectorSession: () => session.signal,
       connectionQuery: async (target, start) => {
         if (start) attempts.set(target, { ...start, state: "added" });
         return {
@@ -145,8 +145,9 @@ function fixture(version = "1.19.6") {
     engine,
     setVersion,
     switchTo(target: string) {
+      session.abort();
       workspace = target;
-      session++;
+      session = new AbortController();
     },
     file: join(config, "opencode.json"),
     jsonc: join(config, "opencode.jsonc"),

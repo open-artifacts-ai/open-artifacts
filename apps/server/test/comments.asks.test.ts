@@ -540,6 +540,7 @@ describe("asks", () => {
     const l = (await (
       await api(app, R.comments(s.id), viewer.cookie)
     ).json()) as CommentList;
+    expect(l.threads[0]).toMatchObject({ id: t.id, status: "resolved" });
     expect(l.threads[0]?.comments[0]?.ask).toMatchObject({
       closed: true,
       answer: { optionId: "compact" },
