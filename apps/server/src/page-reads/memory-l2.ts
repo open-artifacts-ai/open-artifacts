@@ -47,7 +47,7 @@ import {
 } from "../services/search.js";
 import { keywords } from "../services/user-word-keywords.js";
 import {
-  embedQuery,
+  fallbackReason,
   isAllowanceError,
   meaningIds,
   pauseRecall,
@@ -55,6 +55,7 @@ import {
   RecallPaused,
   recallAccess,
   revisionSql,
+  withQueryVector,
 } from "../services/user-word-recall.js";
 import { levelSql, listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
@@ -944,18 +945,24 @@ async function meaningLists(
   const recall = await recallAccess(env);
   if (recall.mode === "keyword") return null;
   try {
-    // One embedding serves both lookups.
-    const queryVector = embedQuery(recall, q);
-    queryVector.catch(() => undefined);
-    const [pages, words] = await Promise.all([
-      want.pages ? memoryMeaningIds(recall, userId, q, queryVector) : null,
-      want.words ? meaningIds(recall, userId, { text: q, queryVector }) : null,
-    ]);
-    return { pages, words };
+    return await withQueryVector(
+      recall,
+      "memory_search",
+      q,
+      async (queryVector) => {
+        const [pages, words] = await Promise.all([
+          want.pages ? memoryMeaningIds(recall, userId, queryVector) : null,
+          want.words ? meaningIds(recall, userId, { queryVector }) : null,
+        ]);
+        return { pages, words };
+      },
+    );
   } catch (e) {
     if (e instanceof RecallPaused) return null;
     if (isAllowanceError(e)) await pauseRecall(env).catch(() => undefined);
-    logWarn("memory_search_recall_fallback", e);
+    logWarn("memory_search_recall_fallback", undefined, {
+      reason: fallbackReason(e),
+    });
     return null;
   }
 }

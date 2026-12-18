@@ -21,6 +21,7 @@ import {
   type FolderSyncEngine,
   type FolderSyncEngineOptions,
   type FolderSyncSnapshot,
+  type FolderSyncStatus,
   openSyncStateStore,
   type RemoteSyncClient,
   type SyncStateStore,
@@ -112,6 +113,7 @@ export interface DesktopWindowHost {
   maximize(): void;
   close(): void;
   focus(): void;
+  focusActiveTab?(): void;
   showLinkNotice?(reason: "invalid" | "mismatch"): void;
   getContentBounds(): { width: number; height: number };
   sendToChrome(
@@ -145,6 +147,7 @@ export interface DesktopFolderSummary {
   readonly name: string;
   readonly localPath: string;
   readonly syncedCount: number;
+  readonly hasCompletedScan: boolean;
   readonly status: "synced" | "syncing" | "paused" | "error";
   readonly errorMessage?: string;
   readonly serverUnreachable?: boolean;
@@ -160,6 +163,7 @@ export interface DesktopFolderSummary {
 
 export interface DesktopRuntimeOptions {
   homeDir?: string;
+  onSyncStatus?(status: FolderSyncStatus | "stopped"): void;
   notice?(message: string): void;
   tabSession?: ReturnType<typeof import("./tab-session.ts").tabSession>;
   homeUrl: string;
@@ -698,6 +702,7 @@ export function createDesktopRuntime(
     if (liveSyncEngine) {
       liveSyncEngine.stopAll();
       liveSyncEngine = null;
+      opts.onSyncStatus?.("stopped");
     }
     liveSyncActiveOrigin = null;
     folderSnapshots.clear();
@@ -842,6 +847,8 @@ export function createDesktopRuntime(
           ) {
             return;
           }
+          if (folderSnapshots.get(snap.folderId)?.status !== snap.status)
+            opts.onSyncStatus?.(snap.status);
           folderSnapshots.set(snap.folderId, snap);
           // A watcher pass may already be in flight when New Doc is clicked.
           // Wait for this specific file's room acknowledgement, even on retry.
@@ -1236,6 +1243,7 @@ export function createDesktopRuntime(
           name: rec.displayName,
           localPath: rec.rootPath,
           syncedCount: liveSnap.syncedCount,
+          hasCompletedScan: liveSnap.lastSyncedAt !== null,
           status,
           artifacts,
           serverUnreachable: liveSnap.serverUnreachable,
@@ -1259,6 +1267,7 @@ export function createDesktopRuntime(
         name: rec.displayName,
         localPath: rec.rootPath,
         syncedCount: cached.syncedCount,
+        hasCompletedScan: !cached.error,
         status: resolveFolderStatus(rec.folderId, rec.paused, cached),
         artifacts,
         syncOff: syncDisabled,
@@ -1514,16 +1523,18 @@ export function createDesktopRuntime(
       })),
     };
     folderScanCache.set(folderId, cached);
-    if (liveSyncEngine && liveSyncActiveOrigin === currentInstanceOrigin) {
-      void liveSyncEngine.startFolder(folderId);
-    }
+    const engine =
+      liveSyncActiveOrigin === currentInstanceOrigin ? liveSyncEngine : null;
+    if (engine) void engine.startFolder(folderId);
     notifyStateChanged();
     return {
       id: folderId,
       name: displayName,
       localPath: pickedPath,
       syncedCount: cached.syncedCount,
-      status: resolveFolderStatus(folderId, false, cached),
+      // Even an empty local directory still needs its first workspace listing.
+      hasCompletedScan: !engine,
+      status: engine ? "syncing" : resolveFolderStatus(folderId, false, cached),
       skippedFiles: cached.skippedFiles,
     } satisfies DesktopFolderSummary;
   };
@@ -1595,16 +1606,22 @@ export function createDesktopRuntime(
       show("workspace");
       return;
     }
-    if (action === "next" || action === "previous") {
+    const digit = /^tab-([1-9])$/.exec(action)?.[1];
+    if (digit || action === "next" || action === "previous") {
       const tabs = tabManager.listTabs();
-      const index = tabs.findIndex((t) => t.id === tab?.id);
-      const target =
-        tabs[
-          (index + (action === "next" ? 1 : -1) + tabs.length) % tabs.length
-        ];
-      if (target) wrappedTabManager.activateTab(target.id);
+      let target: DesktopTabSummary | undefined;
+      if (digit) {
+        target = digit === "9" ? tabs.at(-1) : tabs[Number(digit) - 1];
+      } else {
+        const index = tabs.findIndex((t) => t.id === tab?.id);
+        const step = action === "next" ? 1 : -1;
+        target = tabs[(index + step + tabs.length) % tabs.length];
+      }
+      if (!target) return;
+      wrappedTabManager.activateTab(target.id);
       sendTabs();
       show("workspace");
+      opts.windowHost.focusActiveTab?.();
       return;
     }
     if (action === "import") {

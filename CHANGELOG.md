@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.534.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.4...v0.534.5) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** open the private folder with Desktop and helper diagnostics ([#5123](https://github.com/open-artifacts-ai/open-artifacts/issues/5123)) ([31b59fe](https://github.com/open-artifacts-ai/open-artifacts/commit/31b59fef7d1df548cb416dd83fb292b5b809cc9d))
+
+## [0.534.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.3...v0.534.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** show Syncing until the first folder scan completes ([#5111](https://github.com/open-artifacts-ai/open-artifacts/issues/5111)) ([3a5a6a5](https://github.com/open-artifacts-ai/open-artifacts/commit/3a5a6a568978f56eea3f49c9f38c0e74f95fc1b1))
+
 ## [0.534.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.2...v0.534.3) (2026-12-18)
 
 

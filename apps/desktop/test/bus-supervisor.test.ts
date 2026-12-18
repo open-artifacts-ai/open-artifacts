@@ -126,6 +126,15 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
       expect(bus.getStatus().hubConnected).toBe(true);
       expect(supervisor.stop).not.toHaveBeenCalled();
       await bus.stop(true);
+      const log = readFileSync(join(home, "logs", "desktop.log"), "utf8");
+      expect(log).toContain("bus starting");
+      expect(log).toContain("bus running restarts=0 hub=connected");
+      expect(log).toContain("bus error");
+      expect(log).toContain("bus stopped");
+      expect(log).not.toMatch(/team\.example|oa_machine|Local CLI/);
+      expect(
+        readFileSync(join(home, "logs", "desktop-bus.log"), "utf8"),
+      ).toContain("Attached to existing helper.");
       expect(readFileSync(path, "utf8")).toBe(JSON.stringify(legacy));
       expect(await start()).toBe("running");
       writeFileSync(
@@ -612,13 +621,20 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
       spawnFn: () => child,
     });
     supervisor.start();
+    const log = join(busHome, "logs", "desktop-bus.log");
+    expect(readFileSync(log, "utf8")).toContain("Helper started.");
     child.stderr.write(`${"x".repeat(90000)}\n`);
     child.stderr.write("helper line\n".repeat(8000));
     child.stderr.write("could not connect Bear");
     child.stderr.write("er privatevalue oa_machi");
     child.stderr.write("ne_privatevalue\n");
+    child.stderr.write("Autho");
+    child.stderr.write(
+      "rization: Basic privatevalue\nCookie: a=privatevalue; b=privatevalue\n",
+    );
+    child.stderr.write("https://example.test/?co");
+    child.stderr.write("de=privatevalue\n");
     child.stderr.write("daemon failed oa_machine_secret\n");
-    const log = join(busHome, "logs", "desktop-bus.log");
     expect(statSync(log).size).toBeLessThanOrEqual(64 * 1024);
     expect(readFileSync(log, "utf8")).toContain("daemon failed [redacted]");
     expect(readFileSync(log, "utf8")).not.toContain("privatevalue");

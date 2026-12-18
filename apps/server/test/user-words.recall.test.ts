@@ -697,7 +697,7 @@ describe("keyword fallback", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     index.hang = true;
     const pending = find(c, { artifactId: id, q: "bandaids" });
-    await vi.advanceTimersByTimeAsync(1600);
+    await vi.advanceTimersByTimeAsync(4000);
     const timed = await pending;
     vi.useRealTimers();
     expect(timed.recall).toBe("keyword");

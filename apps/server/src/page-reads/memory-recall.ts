@@ -160,18 +160,16 @@ export async function embedMemoryPages(
 }
 
 /**
- * Note ids nearest to q among this user's notes, best first. Rejects on any AI
+ * Note ids nearest to the query vector among this user's notes, best first. Rejects on any AI
  * or index error or when the budget runs out; the caller falls back to
  * keywords and re-reads every id from D1 under the full guard.
  */
 export async function memoryMeaningIds(
   recall: Recall,
   userId: string,
-  text: string,
-  queryVector?: Promise<number[]>,
+  queryVector: number[],
 ): Promise<string[]> {
   const ids = await meaningIds(recall, userId, {
-    text,
     source: "page",
     queryVector,
   });

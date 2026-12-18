@@ -29,6 +29,7 @@ import { createBusSupervisor } from "./bus-supervisor.ts";
 import { createConnectorEngine } from "./connector-engine.ts";
 import { connectorClipboardText } from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
+import { logDesktop } from "./desktop-logs.ts";
 import { createDesktopMemory } from "./desktop-memory.ts";
 import {
   computeContentViewBounds,
@@ -38,7 +39,7 @@ import {
   type HostWebContentsViewAdapter,
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
-import { desktopSettings } from "./desktop-settings.ts";
+import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import {
@@ -248,6 +249,7 @@ export interface ElectronModuleLike {
         executeJavaScript(source: string): Promise<unknown>;
       };
       send(channel: string, payload: unknown): void;
+      focus?(): void;
       on?(event: string, listener: (...args: unknown[]) => void): void;
       insertCSS?(css: string): Promise<unknown>;
       setWindowOpenHandler?(
@@ -283,6 +285,7 @@ export interface ElectronModuleLike {
         }[];
         send(channel: string): void;
       };
+      focus?(): void;
       isFocused?(): boolean;
       navigationHistory?: HostWebContentsViewAdapter["navigationHistory"];
       executeJavaScript?(
@@ -768,6 +771,12 @@ export async function bootElectronDesktop(
     opts.preloadEntryPath ?? join(here, "../preload/entry.cjs");
   const userDataDir = app.getPath("userData");
   const homeDir = app.getPath("home");
+  const busHome = join(homeDir, ".oa-bus");
+  logDesktop(busHome, {
+    version: desktopVersion(app),
+    platform,
+    packaged: isPackaged,
+  });
 
   if (existsSync(rendererDistDir)) {
     protocol.handle(
@@ -901,7 +910,6 @@ export async function bootElectronDesktop(
   const busEntryRelPath = "runtime/oa-bus.mjs";
 
   const buildBusSupervisor = opts.createBusSupervisorFn ?? createBusSupervisor;
-  const busHome = join(homeDir, ".oa-bus");
   const busSupervisor = !skipBus
     ? (opts.createWorkspaceBusFn ?? createWorkspaceBus)(
         busHome,
@@ -982,8 +990,9 @@ export async function bootElectronDesktop(
       shift: boolean;
       alt: boolean;
       key: string;
+      code: string;
+      isComposing: boolean;
       isAutoRepeat: boolean;
-      isComposing?: boolean;
     };
     if (
       key.type !== "keyDown" ||
@@ -992,7 +1001,7 @@ export async function bootElectronDesktop(
     )
       return;
     const name = key.key.toLowerCase();
-    const action = key.shift
+    let action = key.shift
       ? name === "m"
         ? "tray"
         : name === "i"
@@ -1011,6 +1020,11 @@ export async function bootElectronDesktop(
             f: "find",
           } as Record<string, string | undefined>
         )[name];
+    if (!key.shift && !key.isComposing && !(key.meta && key.control)) {
+      // On layouts such as AZERTY the unshifted number row produces symbols.
+      const digit = key.code?.startsWith("Digit") ? key.code.slice(5) : name;
+      if (/^[1-9]$/.test(digit)) action = `tab-${digit}`;
+    }
     if (!action) return;
     if (
       action === "quick-open" &&
@@ -1082,12 +1096,7 @@ export async function bootElectronDesktop(
       return;
     }
     if (action === "logs") {
-      void desktopSettings(
-        electron,
-        platform,
-        homeDir,
-        join(resourcesDir, busEntryRelPath),
-      )("logs").catch(() => notice("Could not open logs."));
+      void settings("logs").catch(() => notice("Could not open logs."));
       return;
     }
     if (action === "updates") {
@@ -1294,10 +1303,17 @@ export async function bootElectronDesktop(
   };
   // Use the same complete, stable promotion as the download page. This
   // command checks availability only and never downloads or executes code.
-  async function checkUpdates() {
+  function checkUpdates() {
+    return showUpdates().catch((error) => {
+      logDesktop(busHome, "update failed");
+      throw error;
+    });
+  }
+  async function showUpdates() {
     const release = await desktopRelease();
     const version = app.getVersion?.();
     if (!release || !version) {
+      logDesktop(busHome, "update unavailable");
       notice(
         "No stable release information is available. Please try again later.",
       );
@@ -1321,9 +1337,36 @@ export async function bootElectronDesktop(
       await shell.openExternal(release.notes);
     return { status: "checked", version: release.version };
   }
+  const settings = desktopSettings(
+    electron,
+    platform,
+    homeDir,
+    join(resourcesDir, busEntryRelPath),
+    busHome,
+    (toggle) => {
+      if (!tray) return null;
+      if (toggle) {
+        try {
+          if (keepRunning)
+            writeFileSync(trayPreference, "", { flag: "wx", mode: 0o600 });
+          else unlinkSync(trayPreference);
+        } catch (error) {
+          // Another writer may already have applied this preference.
+          if (
+            (error as NodeJS.ErrnoException).code !==
+            (keepRunning ? "EEXIST" : "ENOENT")
+          )
+            throw error;
+        }
+        keepRunning = !keepRunning;
+      }
+      return keepRunning;
+    },
+  );
   let pickerOpen = false;
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
+    onSyncStatus: (status) => logDesktop(busHome, `sync ${status}`),
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
     homeDir,
     notice,
@@ -1357,6 +1400,10 @@ export async function bootElectronDesktop(
       },
       close: () => mainWindow.close(),
       focus: focusWindow,
+      // Hiding a focused child can leave the window without a keyboard
+      // target. A failed tab renders its recovery card in chrome instead.
+      focusActiveTab: () =>
+        (visibleContents ?? mainWindow.webContents).focus?.(),
       showLinkNotice: (reason) => {
         if (showingNotice) return;
         showingNotice = true;
@@ -1645,6 +1692,7 @@ export async function bootElectronDesktop(
           placeSettings();
         },
         destroy: () => {
+          if (visibleContents === wc) visibleContents = undefined;
           invalidate();
           mainWindow.contentView.removeChildView(view);
           view.webContents.close?.();
@@ -1695,31 +1743,7 @@ export async function bootElectronDesktop(
       },
     },
     trayHost,
-    settings: desktopSettings(
-      electron,
-      platform,
-      homeDir,
-      join(resourcesDir, busEntryRelPath),
-      (toggle) => {
-        if (!tray) return null;
-        if (toggle) {
-          try {
-            if (keepRunning)
-              writeFileSync(trayPreference, "", { flag: "wx", mode: 0o600 });
-            else unlinkSync(trayPreference);
-          } catch (error) {
-            // Another writer may already have applied this preference.
-            if (
-              (error as NodeJS.ErrnoException).code !==
-              (keepRunning ? "EEXIST" : "ENOENT")
-            )
-              throw error;
-          }
-          keepRunning = !keepRunning;
-        }
-        return keepRunning;
-      },
-    ),
+    settings,
     notify: ({ title, body, open, snooze }) => {
       const Native = electron.Notification;
       if (!Native?.isSupported()) return;
@@ -1936,6 +1960,7 @@ export async function bootElectronDesktop(
       const result = await (opts.restartConnectorApp ?? restartConnectorApp)(
         id,
       );
+      if (!result.ok) logDesktop(busHome, "connector error restart");
       connectors.reset();
       return result;
     },

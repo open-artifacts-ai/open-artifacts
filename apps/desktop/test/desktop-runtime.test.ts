@@ -691,7 +691,9 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       );
 
       const watcherClosers: Array<ReturnType<typeof vi.fn>> = [];
+      const syncStatuses: string[] = [];
       const runtime = createDesktopRuntime({
+        onSyncStatus: (status) => syncStatuses.push(status),
         homeUrl: "https://open-artifacts.app/",
         allowedInstanceOrigins: ["https://open-artifacts.app"],
         syncDbPath: join(dataDir, opts.dbName),
@@ -778,6 +780,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
 
       return {
         runtime,
+        syncStatuses,
         ipcHandlers,
         fetchCalls,
         published,
@@ -920,6 +923,13 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     // Sign-out stops live sync engine cleanly so further retries make zero remote calls or watchers.
     const callsBeforeSignOut = on.getListCalls();
     await on.ipcHandlers.get("auth:sign-out")?.(VALID_EVENT, {});
+    expect(on.syncStatuses).toEqual(
+      expect.arrayContaining(["syncing", "synced", "offline", "paused"]),
+    );
+    expect(on.syncStatuses.at(-1)).toBe("stopped");
+    expect(on.syncStatuses).toEqual(
+      on.syncStatuses.filter((status, i, all) => status !== all[i - 1]),
+    );
     expect(await read("art_1")).toBeNull();
     expect(on.watcherClosers.every((fn) => fn.mock.calls.length > 0)).toBe(
       true,
@@ -941,13 +951,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     on.runtime.stop();
   });
 
-  function createWorkspaceRuntime() {
+  function createWorkspaceRuntime({ emptyFolder = false } = {}) {
     const onNavigation =
       vi.fn<NonNullable<HostWebContentsViewAdapter["onNavigation"]>>();
     const dataDir = makeTempDir("oa-desktop-switch-");
     const folderA = join(dataDir, "workspace-a");
     mkdirSync(folderA, { recursive: true });
-    writeFileSync(join(folderA, "note.md"), "# Secret A\n", "utf8");
+    if (!emptyFolder)
+      writeFileSync(join(folderA, "note.md"), "# Secret A\n", "utf8");
 
     const ipcHandlers = new Map<
       string,
@@ -987,10 +998,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
           await new Promise<void>((resolve) => {
             releaseAList = resolve;
           });
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
+          return Response.json({ items: [], nextCursor: null });
         }
         if (url === "https://b.example.com/api/v1/me") {
           bFlagSeen = true;
@@ -1009,6 +1017,8 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       },
     );
 
+    const sendToChrome = vi.fn();
+    const focusActiveTab = vi.fn();
     const runtime = createDesktopRuntime({
       homeUrl: "https://a.example.com/",
       allowedInstanceOrigins: [
@@ -1028,7 +1038,8 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         close: vi.fn(),
         focus: vi.fn(),
         getContentBounds: () => ({ width: 1200, height: 800 }),
-        sendToChrome: vi.fn(),
+        sendToChrome,
+        focusActiveTab,
       },
       createView: (): HostWebContentsViewAdapter => ({
         loadURL: vi.fn(),
@@ -1093,6 +1104,8 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     return {
       runtime,
       ipcHandlers,
+      sendToChrome,
+      focusActiveTab,
       setCacheSession,
       onNavigation,
       watcherClosers,
@@ -1104,6 +1117,95 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       hasSeenBFlag: () => bFlagSeen,
     };
   }
+
+  it("numbers tabs from Home through overflow, reserving 9 for the last tab", async () => {
+    const { runtime, ipcHandlers, sendToChrome, focusActiveTab } =
+      createWorkspaceRuntime();
+    const tabs = runtime.tabManager;
+    const active = () => tabs.getTabBarSnapshot().activeTabId;
+    // Sign-in can also send unrelated background sync notifications.
+    const tabUpdates = () =>
+      sendToChrome.mock.calls.filter(([, state]) => state.tabs || state.screen);
+    const origin = "https://a.example.com";
+    try {
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: origin,
+      });
+      const home = tabs.getTabBarSnapshot().homeTab.id;
+      const second = tabs.openTab(`${origin}/a/second`).id;
+      sendToChrome.mockClear();
+      await runtime.command("tab-5");
+      expect(active()).toBe(second);
+      expect(tabUpdates()).toEqual([]);
+      expect(focusActiveTab).not.toHaveBeenCalled();
+      await runtime.command("tab-1");
+      expect(active()).toBe(home);
+      await runtime.command("tab-9");
+      expect(active()).toBe(second);
+
+      const ids = [home, second];
+      for (let n = 3; n <= 11; n++)
+        ids.push(tabs.openTab(`${origin}/a/${n}`).id);
+      for (let n = 1; n <= 9; n++) {
+        sendToChrome.mockClear();
+        focusActiveTab.mockClear();
+        const expected = n === 9 ? ids.at(-1) : ids[n - 1];
+        await runtime.command(`tab-${n}`);
+        expect(active()).toBe(expected);
+        expect(tabUpdates()).toEqual([
+          [
+            "app:state-changed",
+            { tabs: expect.objectContaining({ activeTabId: expected }) },
+          ],
+          [
+            "app:state-changed",
+            expect.objectContaining({ screen: "workspace" }),
+          ],
+        ]);
+        expect(focusActiveTab).toHaveBeenCalledOnce();
+      }
+      tabs.closeTab(second);
+      await runtime.command("tab-2");
+      expect(active()).toBe(ids[2]);
+    } finally {
+      runtime.stop();
+    }
+  });
+
+  it("reports an empty pick as syncing until the workspace listing completes", async () => {
+    const { runtime, ipcHandlers, hasPendingList, releaseAList } =
+      createWorkspaceRuntime({ emptyFolder: true });
+    const invoke = (channel: string) =>
+      ipcHandlers.get(channel)?.(VALID_EVENT, {});
+    try {
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://a.example.com",
+      });
+      await vi.waitFor(async () =>
+        expect(await invoke("app:status")).toMatchObject({
+          localSyncEnabled: true,
+        }),
+      );
+      const picked = await invoke("folders:pick-and-add");
+      await vi.waitFor(() => expect(hasPendingList()).toBe(true));
+      const pending = {
+        status: "syncing",
+        syncedCount: 0,
+        hasCompletedScan: false,
+      };
+      expect(picked).toMatchObject({ folder: pending });
+      expect(await invoke("folders:list")).toMatchObject([pending]);
+      releaseAList();
+      await vi.waitFor(async () =>
+        expect(await invoke("folders:list")).toMatchObject([
+          { status: "synced", syncedCount: 0, hasCompletedScan: true },
+        ]),
+      );
+    } finally {
+      releaseAList();
+      runtime.stop();
+    }
+  });
 
   it.each(["auth:start-sign-in", "auth:cancel-sign-in", "auth:sign-out"])(
     "aborts connector probes and drops late IPC success on %s",

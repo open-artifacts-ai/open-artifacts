@@ -8,10 +8,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { logDesktop } from "./desktop-logs.ts";
 import type { ElectronModuleLike } from "./electron-main.ts";
 import type { SettingsAction } from "./ipc-router.ts";
 
 declare const __DESKTOP_VERSION__: string;
+
+export function desktopVersion(app: ElectronModuleLike["app"]) {
+  return typeof __DESKTOP_VERSION__ === "string"
+    ? __DESKTOP_VERSION__
+    : (app.getVersion?.() ?? "");
+}
 
 function quoted(value: string) {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -77,6 +84,7 @@ export function desktopSettings(
   platform: NodeJS.Platform,
   home: string,
   bus: string,
+  busHome: string,
   tray?: (toggle: boolean) => boolean | null,
 ) {
   const { app, shell } = e;
@@ -92,19 +100,17 @@ export function desktopSettings(
         });
       }
       if (action === "logs") {
-        const path = app.getPath("logs");
-        mkdirSync(path, { recursive: true });
-        if (!shell.openPath || (await shell.openPath(path))) throw new Error();
+        // Revalidate the directory and recreate the log if it was cleared.
+        const path = logDesktop(busHome, "logs requested");
+        if (!path || !shell.openPath || (await shell.openPath(path)))
+          throw new Error();
       }
       if (action === "install") {
         if (!app.isPackaged) throw new Error();
         installTools(bin, process.execPath, bus, win);
       }
       return {
-        version:
-          typeof __DESKTOP_VERSION__ === "string"
-            ? __DESKTOP_VERSION__
-            : (app.getVersion?.() ?? ""),
+        version: desktopVersion(app),
         system:
           (win ? "Windows" : platform === "darwin" ? "macOS" : "Linux") +
           " " +

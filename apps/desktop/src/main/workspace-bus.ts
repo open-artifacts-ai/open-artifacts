@@ -20,6 +20,7 @@ import {
   saveMachine,
 } from "./bus-profile.ts";
 import type { BusSupervisor, BusSupervisorStatus } from "./bus-supervisor.ts";
+import { logBus, logDesktop } from "./desktop-logs.ts";
 
 export { type Machine, machineForOrigin } from "./bus-profile.ts";
 
@@ -163,6 +164,10 @@ export function createWorkspaceBus(
   function set(next: typeof status) {
     if (JSON.stringify(next) === JSON.stringify(status)) return;
     status = next;
+    logDesktop(
+      home,
+      `bus ${next.state} restarts=${next.restarts} hub=${next.hubConnected ? "connected" : "offline"}`,
+    );
     notify();
   }
   function fail() {
@@ -313,6 +318,11 @@ export function createWorkspaceBus(
             (!lane.machine_id || lane.machine_id === expected.id) &&
             lane.link === "connected"
           : reply.hub === "connected";
+        if (!owned && !attached)
+          logBus(
+            home,
+            `${new Date().toISOString()} Attached to existing helper.\n`,
+          );
         attached = {
           origin,
           reply: expected.name
