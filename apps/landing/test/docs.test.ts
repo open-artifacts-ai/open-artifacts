@@ -11,6 +11,33 @@ const full = read("llms-full.txt");
 describe("Feature guides", () => {
   const guides = ["asks-and-comments", "formats", "memory", "sharing"];
 
+  it("keeps T3 Code pairing consistent in the bus guide and agent docs", () => {
+    const md = read("docs/agent-bus.md");
+    const t3Section = (guide: string) =>
+      guide.split("## T3 Code\n")[1]?.split("\n## ")[0]?.trim();
+    const section = t3Section(md);
+    expect(section).toContain(
+      "**Settings → Sharing & access** and click **+ Create link**",
+    );
+    expect(section).toContain("Do not click **Use in another app (MCP)**");
+    expect(section).toContain("t3 auth pairing create");
+    expect(section).toContain("**Sign-in code**");
+    expect(section).toContain("**Full access**");
+    expect(section).toContain("**Auto**");
+    expect(section).toContain("**Read only**");
+    const repoGuide = readFileSync(
+      new URL("../../../docs/agent-bus.md", import.meta.url),
+      "utf8",
+    );
+    expect(t3Section(repoGuide)).toEqual(section);
+    expect(index).toContain(`${site}/docs/agent-bus.md#t3-code`);
+    expect(read("docs/agent-bus/index.html")).toContain('id="t3-code"');
+    expect(read("docs/connect-agents/index.html")).toContain(
+      "/docs/agent-bus/#t3-code",
+    );
+    expect(full).toContain(md);
+  });
+
   it.each(guides)("builds %s and its Markdown mirror", (slug) => {
     const html = read(`docs/${slug}/index.html`);
     const md = read(`docs/${slug}.md`);

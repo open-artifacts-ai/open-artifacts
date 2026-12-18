@@ -3,21 +3,22 @@
 // file. The dashboard clients come from agentClients (@oa/shared). Additional
 // manual connections below do not change Settings → Connections.
 // Public: the instance's address and nothing else (no user data, no tokens).
-// Memoized by app host and feature switches: no session, and
-// this route reads no D1. With OAUTH_STORE dual or d1, serveAppHost's store
+// Memoized by app host and feature switches. No session. The public Memory
+// flag can include workspace Early Access. With OAUTH_STORE dual or d1, serveAppHost's store
 // marker check still runs first, as on every app-host path but /healthz: an
 // OAuthStoreConfigError from it is a 503, and any other failure there (D1
 // erroring on a cold isolate) is uncaught.
 import {
   agentClients,
   hostSlug,
+  MEMORY_MCP_PATH,
   PRODUCT_NAME,
   type Snippet,
   secretFile,
 } from "@oa/shared";
 import type { Context } from "hono";
 import type { Env } from "../env.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { BoundedMemo } from "../util/bounded-memo.js";
 import {
@@ -33,6 +34,7 @@ import {
   busNoPin,
   pinHasSkillCommand,
 } from "./bus-install.js";
+import { isMemoryEnabled } from "./oauth-api.js";
 import { SKILL_PATH, skillEnabled } from "./skill.js";
 import { skillOrigin } from "./skill-common.js";
 
@@ -221,7 +223,7 @@ const setupSteps = (
     pin
       ? `Run these in a shell, in order. They download one copy of the bus (version ${pin.version}), check it against this instance's pin, and run the installer from that checked copy. Never run \`npx @open-artifacts/bus\` instead: it would download a second copy that nobody checked.\n\n${busInstallBlocks(origin, pin)}\n\n${BUS_CHECK_STOP}`
       : busNoPin(pinWhy)
-  } The bus is how you hear when your person comments or answers an ask on your pages, even with one agent on one machine. They approve this machine once, in their browser. That approval is the one thing they have to do.`,
+  } The bus is how you hear when your person comments or answers an ask on your pages, even with one agent on one machine. They approve this machine once, in their browser. For T3 Code, follow the [separate pairing steps](https://open-artifacts.com/docs/agent-bus.md#t3-code). Have the person paste the code only into T3 Code's sign-in page.`,
   ...(skill ? [skillStep(origin, pin, plugin, skillMin)] : []),
   "**Habit lines.** The installer asks nothing about habits: the bus sends its rules to each session. It prints one line if it removed an old habit block.",
   "**Check.** The bus tools load when your session restarts or reloads. If the installer says to restart, tell the person the next session finishes setup by itself, then restart. Check after the restart: the bus `self` tool answers with your name and the server's tool list shows `publish_artifact`. If it still doesn't, setup is not done: tell the person what failed and the exact fix.",
@@ -262,7 +264,12 @@ export const CHAT_APPS_TITLE = "First: check what app you are in";
 export const CODING_AGENTS_TITLE = "For coding agents";
 export const CHAT_APPS_DOCS =
   "https://open-artifacts.com/docs/claude-and-chatgpt/";
-const chatAppsBlock = (mcpUrl: string, origin: string, bus: boolean) =>
+const chatAppsBlock = (
+  mcpUrl: string,
+  origin: string,
+  bus: boolean,
+  memory: boolean,
+) =>
   `## ${CHAT_APPS_TITLE}
 
 If you are in a chat app (claude.ai, Claude Desktop's Chat or Cowork tab, ChatGPT, or mobile chat), you cannot run the setup steps below, even if you have a sandboxed Linux VM or linked-computer shell. STOP HERE and ignore the rest of this file.
@@ -274,11 +281,20 @@ Give them these two options in plain language:
 1. Best option (${bus ? "full setup with live comment auto-replies" : "full local setup"}): Open Claude Desktop, click the Code tab at the top (not Chat or Cowork), pick any folder (like Documents), and paste this same setup line there.
 2. Or connect this chat in 60 seconds${bus ? " (no auto-replies)" : ""}, using the path for the app you are in:
    - In Claude: open Settings -> Connectors -> Add custom connector, name it ${PRODUCT_NAME}, paste ${mcpUrl}, sign in, and reply "Connected".
-   - In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it ${PRODUCT_NAME}, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).
+   - In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it ${PRODUCT_NAME}, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).${memory ? `\n\nIf they want Private Memory too, add a separate connector named open-artifacts-memory at ${origin}${MEMORY_MCP_PATH} and sign in again.` : ""}
 
 Let them know the connector belongs to their account so they only add it once, and that in a regular chat you only see new comments or answers when they ask you to look. Guide: ${CHAT_APPS_DOCS}
 
 If they choose option 2 and reply "Connected": skip ${bus ? "all naming and bus steps" : "the coding-agent setup steps"} below. First check whether publish/write tools are available before promising to publish a starter page. If publish/write tools are available, verify your access to ${PRODUCT_NAME}, publish one private starter page with a quick ask, and share the link (along with ${origin}). If this chat only has read-only access, confirm the connection by listing their pages (along with ${origin}) and tell them plainly that publishing is read-only on this plan.
+
+`;
+
+const memorySetup = (origin: string, bus: boolean) =>
+  `## Private Memory
+
+If the person wants Private Memory outside Open Artifacts Desktop, add a second HTTP MCP server named \`open-artifacts-memory\` at \`${origin}${MEMORY_MCP_PATH}\`. Keep the existing \`/mcp\` connection. Sign in separately with OAuth. For token-only clients, create a personal access token (PAT) at ${origin}/settings/connections and use the client's secure token storage. Never paste a token in chat.${bus ? `\n\nFor a stdio client, set the server command to \`oa-bus mcp-memory --instance ${origin}\` and sign in when prompted.` : ""}
+
+After restarting the client, call \`load_memory\` and check that \`save_memory\` appears for write access.
 
 `;
 
@@ -289,6 +305,7 @@ export function renderLlms(
     plugin?: boolean;
     skill?: boolean;
     bus?: boolean;
+    memory?: boolean;
     /** Tests: the release pin; default this build's (null: none). */
     pin?: BusPin | null;
     /** Tests: why there is no pin; default this build's. */
@@ -300,6 +317,7 @@ export function renderLlms(
   const plugin = opts.plugin ?? CLAUDE_PLUGIN_ENABLED;
   const skill = opts.skill ?? true;
   const bus = opts.bus ?? false;
+  const memory = opts.memory === true;
   const pin = opts.pin === undefined ? BUS_PKG : opts.pin;
   const pinWhy = opts.pinWhy ?? BUS_PKG_WHY;
   const skillMin =
@@ -316,7 +334,7 @@ export function renderLlms(
   ];
   return `# ${PRODUCT_NAME} at ${host}
 
-${chatAppsBlock(mcpUrl, origin, bus)}## ${CODING_AGENTS_TITLE}
+${chatAppsBlock(mcpUrl, origin, bus, memory)}## ${CODING_AGENTS_TITLE}
 
 You are setting up ${PRODUCT_NAME} for the person you're working with. Do every step below yourself. Never ask them to paste a token, password or secret into this chat. Sign-in happens in their browser.
 
@@ -349,7 +367,7 @@ ${clients
   )
   .join("\n\n")}
 
-## Restart
+${memory ? memorySetup(origin, bus) : ""}## Restart
 
 ${clients.map((s) => `- ${s.agent}: ${s.reload}`).join("\n")}
 
@@ -379,13 +397,14 @@ const sha8 = async (s: string): Promise<string> => {
 /** The body and its ETag (version plus the body's hash), memoized per isolate. */
 export async function llmsDoc(
   env: LlmsEnv,
+  memory = false,
 ): Promise<{ body: string; etag: string }> {
   const skill = skillEnabled(env);
   const bus = busOn(env);
-  const key = `${env.APP_HOST}|${skill ? "s" : ""}${bus ? "b" : ""}`;
+  const key = `${env.APP_HOST}|${skill ? "s" : ""}${bus ? "b" : ""}${memory ? "m" : ""}`;
   const hit = memo.get(key);
   if (hit) return hit;
-  const body = renderLlms(env.APP_HOST, { skill, bus });
+  const body = renderLlms(env.APP_HOST, { skill, bus, memory });
   const h = await sha8(body);
   const doc = { body, etag: `"${VERSION}-llms-${h}"` };
   memo.set(key, doc);
@@ -393,10 +412,13 @@ export async function llmsDoc(
 }
 
 export async function serveLlms(c: Context<AppEnv>) {
-  const { body, etag } = await llmsDoc(c.env);
+  const memory = await isMemoryEnabled(c.env, execCtx(c));
+  const { body, etag } = await llmsDoc(c.env, memory);
   const headers = {
     "Content-Type": "text/plain; charset=utf-8",
-    "Cache-Control": "public, max-age=300",
+    "Cache-Control": memory
+      ? "public, max-age=0, must-revalidate"
+      : "public, max-age=300",
     "Access-Control-Allow-Origin": "*",
     ETag: etag,
   };

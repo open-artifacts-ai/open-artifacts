@@ -53,6 +53,7 @@ export type StatusScreen = {
   machine?: string | undefined;
   instances: InstanceView[];
   folderHint?: string | undefined;
+  memoryHint?: string | undefined;
   /** Printed between instances and Agents only when non-empty (#3328 S2). */
   attention?: AttentionItem[];
   /** Omitted when the daemon or all instances are down. */
@@ -333,6 +334,10 @@ export function renderStatusScreen(
   }
 
   if (screen.folderHint) lines.push(screen.folderHint);
+  if (screen.memoryHint)
+    lines.push(
+      ...wrapWithPrefix("  ", 2, "  ", 2, screen.memoryHint, width, more),
+    );
 
   // 2b. Needs attention (#3328 S2) — only when something is wrong
   const attention = screen.attention ?? [];

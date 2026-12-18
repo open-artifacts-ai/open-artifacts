@@ -84,7 +84,11 @@ it("bounds both common prefix and rare keyword work on D1, with older matches re
       q === "a" ? "c02048" : "c00001",
     ]);
     const costs = await measure();
-    expect(costs).toHaveLength(2);
+    // Candidate bound, ranking, live caller, then at most 100 primary-key
+    // probes for the final authorized read after fusion.
+    expect(costs).toHaveLength(4);
+    expect(costs[3]?.plan).toContain("SEARCH w USING INTEGER PRIMARY KEY");
+    expect(costs[3]?.rows).toBeLessThan(2048);
     expect(costs[0]?.plan).toMatch(
       /SEARCH w USING COVERING INDEX user_words_recent .*user_id=.*at</,
     );

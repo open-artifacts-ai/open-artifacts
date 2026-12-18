@@ -83,6 +83,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "library.header_v2": true,
       "library.dnd_context_menu": true,
       "memory.enabled": false,
+      "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
       "labs.early_access": false,
       "desktop.app": false,

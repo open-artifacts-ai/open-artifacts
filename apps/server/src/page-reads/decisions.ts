@@ -6,6 +6,7 @@ import { isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
+import type { MemoryCredential } from "../mcp/memory-auth.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import { matchesAsker } from "../services/comment-provenance.js";
@@ -18,12 +19,18 @@ import {
   pauseRecall,
   RECALL_MIN_SCORE,
   RECALL_TOP_K,
-  recallBound,
-  recallPausedUntil,
+  type Recall,
+  RecallPaused,
+  recallAccess,
   revisionSql,
 } from "../services/user-word-recall.js";
 import { pageDb } from "./db.js";
-import { commentsReadableSql } from "./guard.js";
+import {
+  callerNow,
+  commentsReadableSql,
+  sameUserSql,
+  sqlFromGuard,
+} from "./guard.js";
 import { notSealedRaw } from "./sealed.js";
 
 // Each term gets one vote, including all its inflections and any final
@@ -115,14 +122,16 @@ type ListUserDecisionsOptions = ListUserDecisionsInput & {
   kinds?: readonly Word["kind"][];
 };
 type ScopeOpts = { excludeMemory?: boolean };
+type DecisionOpts = ScopeOpts & { credential?: MemoryCredential };
 function wordScope(
   caller: Caller,
   i: ListUserDecisionsOptions,
   opts?: ScopeOpts,
+  mask = false,
 ) {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Sign in first.");
-  const guest = isGuestRole(caller.user.role);
+  const guest = mask || isGuestRole(caller.user.role);
   const history = [sql`w.user_id = ${caller.user.id}`];
   if (i.since) history.push(sql`w.at >= ${new Date(i.since).toISOString()}`);
   if (i.before) history.push(sql`w.at < ${new Date(i.before).toISOString()}`);
@@ -148,14 +157,74 @@ function wordScope(
 }
 type Scope = ReturnType<typeof wordScope>;
 
+// Never carry result text or sign-off state across a remote lookup.
+type Candidate = Pick<
+  Hit,
+  "kind" | "at" | "artifactId" | "commentId" | "threadId"
+> & {
+  wordId: number;
+  rev: string;
+  vectorId?: string;
+};
+const RANK_KEYS = sql`w.id as wordId, w.kind, w.at, w.artifact_id as artifactId,
+    w.thread_id as threadId, w.comment_id as commentId, ${sql.raw(revisionSql("w"))} as rev`;
+
+/** Rebuild the scope immediately before releasing any rows. The last SQL
+ * statement also pins the member, role and credential across the two reads. */
+async function liveDecisionScope(
+  env: Env,
+  was: Caller,
+  i: ListUserDecisionsOptions,
+  opts?: DecisionOpts,
+) {
+  if (was.kind !== "user") throw new ApiError("unauthorized", "Sign in first.");
+  const who = await callerNow(env, was);
+  if (who?.kind !== "user" || who.user.email !== was.user.email) return null;
+  const scope = wordScope(who, i, opts, isGuestRole(was.user.role));
+  scope.filters.push(
+    sameUserSql(who),
+    sql`exists (select 1 from users u where u.id=${who.user.id} and u.email=${who.user.email})`,
+  );
+  if (opts?.credential) {
+    // Both modules depend on the MCP server, which imports page reads.
+    const { memoryReadCredentialGuardSql, verifyMemoryReadCredential } =
+      await import("../mcp/memory-auth.js");
+    const { liveMemoryMemberGuard } = await import("./memory.js");
+    const workspace = { allowWorkspace: true };
+    try {
+      await verifyMemoryReadCredential(
+        env,
+        who.user.id,
+        opts.credential,
+        workspace,
+      );
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "unauthorized") return null;
+      throw e;
+    }
+    const credential = memoryReadCredentialGuardSql(
+      env,
+      who.user.id,
+      opts.credential,
+      workspace,
+    );
+    scope.filters.push(
+      sqlFromGuard(liveMemoryMemberGuard(env, who.user.id, credential)),
+    );
+  }
+  return scope;
+}
+
 /** The selected hits, under the full scope: user, comments on, current access, filters. */
-function selectHits(
+function selectHits<T = Hit>(
   env: Env,
   { caller, guest, filters }: Scope,
   extra: {
     candidates?: SQL;
     probes?: SQL[];
     cols?: SQL;
+    rankOnly?: boolean;
+    order?: SQL;
     join?: SQL;
     where?: SQL;
     limit: number;
@@ -166,14 +235,15 @@ function selectHits(
     left join spaces on spaces.id=artifacts.space_id
     left join shares on shares.artifact_id=artifacts.id and shares.email=${normalizeEmail(caller.user.email)}
     where ${and(...filters, ...(extra.where ? [extra.where] : []))}`;
-  return pageDb(env).all<
-    Hit & { vectorId?: string }
-  >(sql`select w.kind, w.artifact_id as artifactId,
+  const fields = extra.rankOnly
+    ? RANK_KEYS
+    : sql`w.kind, w.artifact_id as artifactId,
     w.thread_id as threadId, w.comment_id as commentId, w.user_id as userId,
     ${guest ? sql`w.guest_question` : sql`w.question`} as question,
     ${guest ? sql`w.guest_option_label` : sql`w.option_label`} as optionLabel,
-    nullif(${guest ? sql`w.guest_text` : sql`w.text`}, '') as text, w.option_id as optionId, w.at, w.asker, w.eligible, w.signoff${extra.cols ?? sql``}
-    ${extra.probes ? keywordRanking(from, extra.probes, guest) : sql`${from} order by ${NEWEST}`} limit ${extra.limit}`);
+    nullif(${guest ? sql`w.guest_text` : sql`w.text`}, '') as text, w.option_id as optionId, w.at, w.asker, w.eligible, w.signoff`;
+  return pageDb(env).all<T>(sql`select ${fields}${extra.cols ?? sql``}
+    ${extra.probes ? keywordRanking(from, extra.probes, guest) : sql`${from} order by ${extra.order ?? NEWEST}`} limit ${extra.limit}`);
 }
 const NEWEST = sql`w.at desc,w.artifact_id desc,w.comment_id desc,w.kind desc`;
 
@@ -188,9 +258,10 @@ async function recentKeywordHits(
   env: Env,
   caller: Caller,
   i: ListUserDecisionsOptions,
-  opts?: ScopeOpts,
+  opts?: DecisionOpts,
 ) {
-  const scope = wordScope(caller, i, opts);
+  const scope = await liveDecisionScope(env, caller, i, opts);
+  if (!scope) return { hits: [], nextCursor: null };
   const limit = i.limit ?? 25;
   const filters = scope.filters;
   if (i.cursor) filters.push(beforeCursor(i.cursor));
@@ -247,11 +318,12 @@ function rankedCursor(offset: number): string {
 /** The meaning list: vector hits re-read from D1 under the full scope, current text only. */
 async function meaningHits(
   env: Env,
+  recall: Recall,
   scope: Scope,
   i: ListUserDecisionsInput & { q: string },
-): Promise<Hit[]> {
+): Promise<Candidate[]> {
   const ids = await meaningIds(
-    env,
+    recall,
     scope.caller.kind === "user" ? scope.caller.user.id : "",
     {
       text: i.q,
@@ -264,23 +336,22 @@ async function meaningHits(
     },
   );
   if (!ids.length) return [];
-  const rows = await selectHits(env, scope, {
+  const rows = await selectHits<Candidate>(env, scope, {
+    rankOnly: true,
     cols: sql`, v.vector_id as vectorId`,
     join: sql`join user_word_vectors v on v.artifact_id=w.artifact_id and v.comment_id=w.comment_id and v.user_id=w.user_id and v.kind=w.kind`,
     where: sql`v.rev=${sql.raw(revisionSql("w"))} and v.vector_id in (select value from json_each(${JSON.stringify(ids)}))`,
     limit: RECALL_TOP_K,
   });
   const rank = (id: string) => ids.indexOf(id);
-  return rows
-    .sort((x, y) => rank(x.vectorId ?? "") - rank(y.vectorId ?? ""))
-    .map(({ vectorId: _vectorId, ...hit }) => hit);
+  return rows.sort((x, y) => rank(x.vectorId ?? "") - rank(y.vectorId ?? ""));
 }
 
 async function rankedHits(
   env: Env,
   caller: Caller,
   i: ListUserDecisionsOptions & { q: string },
-  opts?: ScopeOpts,
+  opts?: DecisionOpts,
 ) {
   const offset = rankedOffset(i.cursor);
   const limit = i.limit ?? 25;
@@ -299,22 +370,19 @@ async function rankedHits(
       "bad_request",
       `Keyword search covers at most ${MAX_KEYWORD_CANDIDATES} personal entries. Narrow the date range with since or before.`,
     );
-  const keyword = await selectHits(env, scope, {
+  const keyword = await selectHits<Candidate>(env, scope, {
+    rankOnly: true,
     candidates: sql`json_each(${candidates.ids}) ids cross join `,
     where: sql`w.id=ids.value`,
     probes,
     limit: MAX_RANKED,
   });
   let mode: "hybrid" | "keyword" = "keyword";
-  let meaning: Hit[] = [];
-  const reason = !recallBound(env)
-    ? null
-    : (await recallPausedUntil(env).catch(() => null)) !== null
-      ? "paused"
-      : "";
-  if (reason === "") {
+  let meaning: Candidate[] = [];
+  const recall = await recallAccess(env);
+  if (recall.mode === "hybrid") {
     try {
-      meaning = await meaningHits(env, scope, i);
+      meaning = await meaningHits(env, recall, scope, i);
       mode = "hybrid";
       // Hybrid means the lookup succeeded. Record what actually survived
       // the cutoff and the D1 recheck, without logging any query or IDs.
@@ -324,20 +392,41 @@ async function rankedHits(
       });
     } catch (e) {
       if (isAllowanceError(e)) await pauseRecall(env).catch(() => undefined);
-      logWarn("user_words_recall_fallback", e, { reason: fallbackReason(e) });
+      if (e instanceof RecallPaused)
+        logInfo("user_words_recall_fallback", { reason: "paused" });
+      else
+        logWarn("user_words_recall_fallback", e, { reason: fallbackReason(e) });
     }
-  } else if (reason === "paused") {
-    logInfo("user_words_recall_fallback", { reason: "paused" });
   } else {
-    logInfo("user_words_recall_fallback", { reason: "unbound" });
+    logInfo("user_words_recall_fallback", { reason: recall.reason });
   }
   const fused = fuseRanks([keyword, meaning]).slice(0, MAX_RANKED);
-  const page = fused.slice(offset, offset + limit);
+  // Both lists (including a keyword fallback after an AI failure) are only
+  // candidates. Re-read the exact rows under today's ACL before paging. Pin
+  // the full key as SQLite can reuse a deleted integer primary key.
+  const live = await liveDecisionScope(env, caller, i, opts);
+  if (!live || !fused.length) return { hits: [], mode, nextCursor: null };
+  const hits = await selectHits(env, live, {
+    candidates: sql`json_each(${JSON.stringify(fused)}) ids cross join `,
+    where: sql`w.id=json_extract(ids.value,'$.wordId')
+      and w.artifact_id=json_extract(ids.value,'$.artifactId')
+      and w.thread_id=json_extract(ids.value,'$.threadId')
+      and w.comment_id=json_extract(ids.value,'$.commentId')
+      and w.kind=json_extract(ids.value,'$.kind')
+      and ${sql.raw(revisionSql("w"))}=json_extract(ids.value,'$.rev')
+      and (json_extract(ids.value,'$.vectorId') is null or exists (
+        select 1 from user_word_vectors v where v.vector_id=json_extract(ids.value,'$.vectorId')
+        and v.artifact_id=w.artifact_id and v.comment_id=w.comment_id
+        and v.user_id=w.user_id and v.kind=w.kind and v.rev=json_extract(ids.value,'$.rev')
+      ))`,
+    order: sql`cast(ids.key as integer)`,
+    limit: offset + limit + 1,
+  });
   return {
-    hits: page,
+    hits: hits.slice(offset, offset + limit),
     mode,
     nextCursor:
-      offset + limit < fused.length ? rankedCursor(offset + limit) : null,
+      offset + limit < hits.length ? rankedCursor(offset + limit) : null,
   };
 }
 
@@ -353,7 +442,7 @@ export async function listUserDecisions(
   caller: Caller,
   agent: AgentAttr | null,
   input: ListUserDecisionsOptions,
-  opts?: ScopeOpts,
+  opts?: DecisionOpts,
 ) {
   if (input.q) {
     const { hits, nextCursor, mode } = await rankedHits(

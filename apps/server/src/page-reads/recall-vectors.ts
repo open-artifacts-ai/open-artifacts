@@ -1,0 +1,341 @@
+import type { Env } from "../env.js";
+import { logWarn } from "../log.js";
+import { physicalVectorId, processedMutations } from "../multitenant/vector.js";
+import { revisionSql } from "../services/user-word-recall.js";
+import { sealedRaw } from "./sealed.js";
+
+type Store = Pick<Env, "DB" | "RECALL_INDEX">;
+
+// Include this in the existing trash listing. A soft-deleted page cannot
+// acquire a new writer, so pages without vectors need no extra D1 call.
+export const HAS_RECALL_VECTORS_SQL =
+  "exists (select 1 from recall_vectors r where r.artifact_id=artifacts.id)";
+
+type Write = {
+  id: string;
+  values: number[];
+  metadata: { a: string; u: string; t: number } & (
+    | { s: "page"; v: number }
+    | { s: "word"; fa: string; ga: string }
+  );
+  word?: { comment: string; kind: string; rev: string; model: string };
+};
+
+// Longer than a scheduled Worker invocation. A lost writer is an ambiguous
+// upsert: retire its ID before permitting the same ID to be used again.
+const LEASE_MS = 30 * 60 * 1000;
+const BATCH = 20; // Vectorize getByIds limit.
+const UNFENCED = "not exists (select 1 from settings where key='recall:purge')";
+const OWNER_LIVE = "u.erased_at is null and u.erase_claimed_at is null";
+const CURRENT = (r: string) =>
+  `w.artifact_id=${r}.artifact_id and w.comment_id=${r}.comment_id and w.user_id=${r}.user_id and w.kind=${r}.kind`;
+
+// Bind the IDs and revision keys only. Never copy text or embeddings to the
+// ledger. Checking the live source in the INSERT closes the embedding race.
+// page-read-ok: own-rows scheduled index maintenance, no content leaves SQL
+const INPUT = `with input as (select
+    value->>'$.id' as vector_id, value->>'$.physical' as physical_id,
+    value->>'$.metadata.a' as artifact_id, value->>'$.metadata.u' as user_id,
+    value->>'$.word.comment' as comment_id, value->>'$.word.kind' as kind,
+    value->>'$.word.rev' as rev, value->>'$.word.model' as model,
+    value->>'$.metadata.fa' as fa, value->>'$.metadata.ga' as ga,
+    value->>'$.metadata.v' as version, value->>'$.metadata.t' as updated
+    from json_each(?1))`;
+
+const CLAIM = `${INPUT}
+  insert into recall_vectors(vector_id,physical_id,artifact_id,user_id,comment_id,kind,lease,lease_until)
+  select i.vector_id,i.physical_id,i.artifact_id,i.user_id,i.comment_id,i.kind,?2,?3
+  from input i join artifacts a on a.id=i.artifact_id
+  join users u on u.id=i.user_id
+  left join memory_meta mm on mm.artifact_id=i.artifact_id
+  where ${UNFENCED} and ${OWNER_LIVE} and a.deleted_at is null
+    and (mm.expires_at is null or mm.expires_at>?4)
+    and not exists (select 1 from user_word_vector_deletes d where d.vector_id=i.vector_id)
+    and ((i.comment_id is null and ${sealedRaw("a")} and mm.user_id=i.user_id
+       and a.space_id=i.user_id and a.current_version=i.version and a.updated_at=i.updated)
+      or exists (select 1 from user_words w where ${CURRENT("i")} and ${revisionSql("w")}=i.rev))
+  on conflict(vector_id) do update set
+    physical_id=excluded.physical_id, lease=excluded.lease, lease_until=excluded.lease_until
+  where recall_vectors.lease is null and recall_vectors.delete_at is null
+    and (recall_vectors.physical_id is null or recall_vectors.physical_id=excluded.physical_id)
+    and recall_vectors.artifact_id=excluded.artifact_id and recall_vectors.user_id=excluded.user_id
+  returning vector_id`;
+
+// Only the current revision can replace a mapping. The old ID and every
+// losing write go to the deletion queue in the very same transaction.
+const LIVE_WORDS = `${INPUT}
+  , live as (select i.*,w.at from input i
+    join recall_vectors r on r.vector_id=i.vector_id and r.lease=?2
+    join user_words w on ${CURRENT("i")} and ${revisionSql("w")}=i.rev
+    where not exists (select 1 from user_word_vector_deletes d where d.vector_id=i.vector_id)
+      and ${UNFENCED})`;
+
+export async function writeRecallVectors(
+  { DB }: Store,
+  index: Vectorize,
+  batch: Write[],
+): Promise<boolean> {
+  const token = `w:${crypto.randomUUID()}`;
+  const data = JSON.stringify(
+    batch.map(({ id, metadata, word }) => ({
+      id,
+      metadata,
+      word,
+      physical: physicalVectorId(index, id),
+    })),
+  );
+  const now = Date.now();
+  const rows = await DB.prepare(CLAIM)
+    .bind(data, token, now + LEASE_MS, now)
+    .all<{ vector_id: string }>();
+  const claimed = new Set(rows.results.map((r) => r.vector_id));
+  if (!claimed.size) return false;
+  let mutation: string;
+  try {
+    const receipt = await index.upsert(
+      batch
+        .filter((v) => claimed.has(v.id))
+        .map(({ id, values, metadata }) => ({ id, values, metadata })),
+    );
+    if (!receipt?.mutationId) throw new Error("Missing upsert receipt");
+    mutation = receipt.mutationId;
+  } catch (e) {
+    // Even a transport error can follow a committed remote write. Hold
+    // the writer lease just as we do after a crash. A retry must not delete
+    // or reuse this ID before the outstanding invocation has ended.
+    await DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
+        select vector_id from recall_vectors where lease=?`)
+      .bind(token)
+      .run();
+    throw e;
+  }
+  await DB.batch([
+    ...(batch[0]?.word
+      ? [
+          DB.prepare(`${LIVE_WORDS}
+        insert or ignore into user_word_vector_deletes(vector_id)
+        select v.vector_id from live i join user_word_vectors v using(artifact_id,comment_id,user_id,kind)
+        where v.vector_id<>i.vector_id and v.at<=i.at`).bind(data, token),
+          DB.prepare(`${LIVE_WORDS}
+        insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model,fa,ga,rev)
+        select vector_id,artifact_id,comment_id,user_id,kind,at,model,fa,ga,rev from live where true
+        on conflict(artifact_id,comment_id,user_id,kind) do update
+        set vector_id=excluded.vector_id,at=excluded.at,rev=excluded.rev,
+          model=excluded.model,fa=excluded.fa,ga=excluded.ga
+        where excluded.at>=user_word_vectors.at`).bind(data, token),
+          DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
+        select r.vector_id from recall_vectors r where r.lease=?
+          and not exists (select 1 from user_word_vectors v where v.vector_id=r.vector_id)`).bind(
+            token,
+          ),
+        ]
+      : []),
+    DB.prepare(`update recall_vectors set lease=null,lease_until=null,
+      write_mutation=?1,write_at=?2 where lease=?3`).bind(
+      mutation,
+      Date.now(),
+      token,
+    ),
+  ]);
+  return claimed.size === batch.length;
+}
+
+type Pending = {
+  vector_id: string;
+  physical_id: string | null;
+  write_mutation: string | null;
+  write_at: number | null;
+  delete_mutation: string | null;
+  delete_at: number | null;
+};
+type Removal = { artifact: string } | { member: string };
+
+// 0118 registered every pre-existing note, including on installations that
+// never bound an index. The old writer persisted a cursor (even the empty
+// string) before any dispatch. Only a speculative note with no such history
+// may be ignored without a binding. Unknown pending IDs must still block.
+const SPECULATIVE_NOTE = `r.physical_id is null and r.comment_id is null
+  and r.artifact_id is not null and r.user_id is not null
+  and r.vector_id='m:' || r.artifact_id and r.lease is null
+  and r.write_mutation is null and r.delete_at is null
+  and not exists (select 1 from settings where key in ('memory_embed_cursor','memory_prune_cursor'))`;
+
+// A projection rewrite deletes and reinserts even unchanged entries. Only
+// cancel a pending removal when its exact mapping is still live and no
+// deletion has been attempted. Never cancel a purge or an abandoned write.
+// page-read-ok: own-rows retry queue for the indexed user's own projection
+const STILL_CURRENT = `select r.vector_id from recall_vectors r
+  join user_word_vectors v using(vector_id)
+  join user_words w on ${CURRENT("v")} and ${revisionSql("w")}=v.rev
+  join artifacts a on a.id=v.artifact_id
+  join users u on u.id=v.user_id
+  left join memory_meta mm on mm.artifact_id=v.artifact_id
+  where r.lease=?1 and r.delete_at is null and ${UNFENCED}
+    and a.deleted_at is null and ${OWNER_LIVE}
+    and (mm.expires_at is null or mm.expires_at>?2)`;
+
+// A failed or killed invocation leaves the durable queue intact. Token checks
+// fence a late cleanup from acknowledging a different invocation's receipt.
+async function removeBatch(
+  DB: D1Database,
+  index: Vectorize,
+  token: string,
+  rows: Pending[],
+) {
+  if (!rows.length) return;
+  for (const row of rows) {
+    if (
+      row.physical_id &&
+      row.physical_id !== physicalVectorId(index, row.vector_id)
+    )
+      throw new Error("Recall index scope changed");
+  }
+  const done = await processedMutations(index);
+  const ready = rows.filter(
+    (r) => !r.write_mutation || done(r.write_mutation, r.write_at),
+  );
+  const send = ready.filter((r) => !r.delete_mutation);
+  const check = ready.filter(
+    (r) => r.delete_mutation && done(r.delete_mutation, r.delete_at),
+  );
+  if (send.length) {
+    const ids = send.map((r) => r.vector_id);
+    const serialized = JSON.stringify(ids);
+    // Persist the physical ID for pre-migration removals too. Mark the
+    // attempt before dispatch so an ambiguous response can't be cancelled.
+    const claimed = await DB.prepare(`update recall_vectors set
+      physical_id=?1 || vector_id, delete_at=?2, write_mutation=null, write_at=null
+      where lease=?3 and vector_id in (select value from json_each(?4))
+      returning vector_id`)
+      .bind(physicalVectorId(index, ""), Date.now(), token, serialized)
+      .all();
+    if (claimed.results.length !== ids.length)
+      throw new Error("Lost recall cleanup lease");
+    const { mutationId } = await index.deleteByIds(ids);
+    if (!mutationId) throw new Error("Missing deletion receipt");
+    const at = Date.now();
+    await DB.prepare(`update recall_vectors set delete_mutation=?1,delete_at=?2
+      where lease=?3 and vector_id in (select value from json_each(?4))`)
+      .bind(mutationId, at, token, serialized)
+      .run();
+    if ((await processedMutations(index))(mutationId, at)) check.push(...send);
+  }
+  if (!check.length) return;
+  const ids = check.map((r) => r.vector_id);
+  const found = new Set((await index.getByIds(ids)).map((v) => v.id));
+  const gone = JSON.stringify(ids.filter((id) => !found.has(id)));
+  const confirmed =
+    "lease=?1 and vector_id in (select value from json_each(?2))";
+  await DB.batch([
+    DB.prepare(`delete from user_word_vector_deletes where vector_id in
+      (select vector_id from recall_vectors where ${confirmed})`).bind(
+      token,
+      gone,
+    ),
+    DB.prepare(`delete from recall_vectors where ${confirmed}`).bind(
+      token,
+      gone,
+    ),
+    // A settled mutation with a surviving vector needs another delete.
+    DB.prepare(
+      `update recall_vectors set delete_mutation=null where ${confirmed}`,
+    ).bind(token, JSON.stringify(ids.filter((id) => found.has(id)))),
+  ]);
+}
+
+/**
+ * Privileged, erase-only maintenance. No AI, serving flag, budget or pause.
+ * One bounded batch per call, oldest checks first. A scoped erasure returns
+ * false until the last ID is confirmed absent, including in-flight writes.
+ */
+export async function drainRecallDeletes(
+  { DB, RECALL_INDEX: index }: Store,
+  now = Date.now(),
+  target?: Removal | "workspace",
+): Promise<boolean> {
+  const token = `d:${crypto.randomUUID()}`;
+  const scope = target === "workspace" ? undefined : target;
+  const predicate = scope
+    ? "member" in scope
+      ? "r.user_id=?"
+      : "r.artifact_id=?"
+    : "1";
+  const args = scope ? ["member" in scope ? scope.member : scope.artifact] : [];
+  try {
+    if (scope && "member" in scope) {
+      // Only a successful, guarded erase claim can retire a member's
+      // decisions on pages belonging to other people.
+      await DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
+        select r.vector_id from recall_vectors r join users u on u.id=r.user_id
+        where r.user_id=? and (u.erase_claimed_at is not null or u.erased_at is not null)`)
+        .bind(scope.member)
+        .run();
+    }
+    if (index) {
+      const clock = Date.now();
+      // Keep an idle cron (including a hosted install with recall disabled)
+      // to one indexed SQL check and no remote index calls.
+      if (
+        !target &&
+        !(await DB.prepare(`select 1 where
+          exists(select 1 from user_word_vector_deletes)
+          or exists(select 1 from recall_vectors where lease_until<=?1)
+          or exists(select 1 from memory_meta m join recall_vectors r on m.artifact_id=r.artifact_id
+            where m.expires_at<=?2)`)
+          .bind(clock, now)
+          .first())
+      )
+        return true;
+      // page-read-ok: own-rows expiration of the indexed notes, no content
+      const [, , lease, , , removals] = await DB.batch<Pending>([
+        DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
+          select r.vector_id from memory_meta m join recall_vectors r on m.artifact_id=r.artifact_id
+          where m.expires_at<=? and not exists
+            (select 1 from user_word_vector_deletes d where d.vector_id=r.vector_id)
+          limit ${BATCH}`).bind(now),
+        DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
+          select vector_id from recall_vectors where lease_until<=? and lease like 'w:%'
+          limit ${BATCH}`).bind(clock),
+        DB.prepare(`update recall_vectors set lease=?1,lease_until=?2,checked_at=?3,
+          delete_at=case when lease like 'w:%' then ?3 else delete_at end
+          where vector_id in (
+            select d.vector_id from user_word_vector_deletes d join recall_vectors r using(vector_id)
+            where (r.lease is null or r.lease_until<=?3) and ${predicate}
+            order by r.checked_at,d.vector_id limit ${BATCH})`).bind(
+          token,
+          clock + LEASE_MS,
+          clock,
+          ...args,
+        ),
+        DB.prepare(
+          `delete from user_word_vector_deletes where vector_id in (${STILL_CURRENT})`,
+        ).bind(token, now),
+        DB.prepare(`delete from user_word_vectors where vector_id in (
+          select r.vector_id from recall_vectors r join user_word_vector_deletes d using(vector_id)
+          where r.lease=?)`).bind(token),
+        DB.prepare(`select r.* from recall_vectors r join user_word_vector_deletes d using(vector_id)
+          where r.lease=?`).bind(token),
+      ]);
+      try {
+        await removeBatch(DB, index, token, removals?.results ?? []);
+      } finally {
+        if (lease?.meta.changes)
+          await DB.prepare(
+            "update recall_vectors set lease=null,lease_until=null where lease=?",
+          )
+            .bind(token)
+            .run();
+      }
+    }
+    if (!target) return true;
+    const pending =
+      await DB.prepare(`select 1 from recall_vectors r where ${predicate}
+      ${index ? "" : `and not (${SPECULATIVE_NOTE})`} limit 1`)
+        .bind(...args)
+        .first();
+    return !pending;
+  } catch (e) {
+    logWarn("recall_vector_delete_failed", e);
+    return false;
+  }
+}

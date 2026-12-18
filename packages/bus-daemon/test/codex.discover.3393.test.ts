@@ -254,6 +254,51 @@ describe("parseCodexConfigHome / codexConfigHome (#3393)", () => {
 });
 
 describe("codexAttestor.discover (#3393)", () => {
+  it("does not discover or restore a second agent for T3 Code's Codex provider (#4991)", () => {
+    const w = makeWorld();
+    const meta = { originator: "T3 Code", source: "vscode" };
+    writeThread(w.codexDir, THREAD, { meta, call: "call_t3" });
+    writeThread(w.codexDir, THREAD2, { meta: { source: "vscode" } });
+    w.state.locks.set(THREAD, [P]);
+    w.state.locks.set(THREAD2, [P]);
+    let managed = true;
+    const attestor = codexAttestor({
+      home: w.codexDir,
+      procs: w.procs,
+      holding: w.holding,
+      holdersOf: w.holdersOf,
+      underT3Code: (pid, start) => managed && pid === P && start === START,
+      retryMs: 0,
+    });
+    const holder = { pid: P, start: START };
+    expect(attestor.discover(new Set())).toEqual([
+      { thread: THREAD2, ...holder, cwd: CWD },
+    ]);
+    expect(attestor.restore({ thread: THREAD, ...holder })).toEqual({
+      dropped: "t3code",
+    });
+
+    // T3's MCP hello still has to prove the underlying Codex tool call.
+    const h = hello({
+      kind: "codex",
+      agent_ref: THREAD,
+      pid: ADAPTER,
+      cwd: CWD,
+      proposed_name: "codex",
+      codex: { thread_id: THREAD, call_id: "call_t3", ppid: P },
+    });
+    expect(attestor.attestNow(h)).toEqual({ ok: true, cwd: CWD, pid: P });
+
+    // The rollout retains its originator if the user later resumes it outside T3.
+    managed = false;
+    expect(attestor.discover(new Set([THREAD2]))).toEqual([
+      { thread: THREAD, ...holder, cwd: CWD },
+    ]);
+    expect(attestor.restore({ thread: THREAD, ...holder })).toEqual({
+      cwd: CWD,
+    });
+  });
+
   it("discovers a live user thread, pins it for sweep/attest, and skips known, non-codex, subagent, and unsafe entries", () => {
     const w = makeWorld();
     writeThread(w.codexDir, THREAD, { call: "call_later" });
@@ -811,6 +856,60 @@ describe("Codex /new pane handover (#3927)", () => {
 });
 
 describe("daemon Codex first-write registration (#3393)", () => {
+  it("only suppresses a T3-origin rollout while its writer runs under T3 (#4991)", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh4991-");
+    const t3codeHome = tmp("ob-t34991-");
+    const server = 7777;
+    mkdirSync(join(t3codeHome, "userdata"));
+    writeFileSync(
+      join(t3codeHome, "userdata", "server-runtime.json"),
+      JSON.stringify({
+        version: 1,
+        pid: server,
+        port: 3838,
+        origin: "http://127.0.0.1:3838",
+        startedAt: "2026-12-17T10:00:00Z",
+      }),
+      { mode: 0o600 },
+    );
+    let parents = [P, 123, server];
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => myBusHome,
+        watchLocks: false,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        relockEvery: 1,
+      },
+      t3code: {
+        t3codeHome,
+        isRunning: (pid) => pid === server,
+        isListeningOnPort: (pid, port) => pid === server && port === 3838,
+        procStart: () => "Thu Dec 17 10:00:00 2026",
+        procUid: () => process.getuid?.() ?? 1000,
+        ancestors: () => parents,
+      },
+    });
+    writeThread(w.codexDir, THREAD, { meta: { originator: "T3 Code" } });
+    w.state.locks.set(THREAD, [P]);
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD)).toBeUndefined();
+
+    // A standalone Codex process can reuse the PID and resume the same rollout.
+    parents = [P, 456];
+    w.state.procs.set(P, { ppid: 456, start: "later", comm: "codex" });
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+  });
+
   it("registers a fresh Codex thread automatically (no oa_bus call, no /hooks), persists it, and reuses it on later hello", async () => {
     const w = makeWorld();
     const myBusHome = tmp("ob-bh3393-");

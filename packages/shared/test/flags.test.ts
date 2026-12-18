@@ -42,6 +42,7 @@ describe("runtime flag registry (#3947)", () => {
       "library.header_v2",
       "library.dnd_context_menu",
       "memory.enabled",
+      "memory.semantic_recall",
       "analytics.mcp_tracking",
       "labs.early_access",
       "desktop.app",
@@ -300,6 +301,7 @@ describe("Early Access catalog (#4308)", () => {
 
   it("keeps rollout plumbing, retired and WIP flags internal", () => {
     for (const key of [
+      "memory.semantic_recall",
       "analytics.mcp_tracking",
       "design.html_artboards",
       "labs.early_access",

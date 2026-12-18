@@ -148,7 +148,6 @@ export function trackViewportVar(): () => void {
     if (typeof ResizeObserver === "function")
       ro = new ResizeObserver(() => later());
     set();
-    const off = onViewport(set);
     // The title bar moves with the page and with its own wrapping: scrolls
     // come in bursts, so those run once per frame.
     let frame = 0;
@@ -159,6 +158,16 @@ export function trackViewportVar(): () => void {
         set();
       });
     };
+    const off = onViewport(() => {
+      set();
+      // #5016: iOS can finish panning just after the last viewport event.
+      // Refresh the sheet lift before the focused composer measures this frame.
+      if (
+        keyboardInset() &&
+        document.activeElement?.closest("[data-oa-composer]")
+      )
+        later();
+    });
     window.addEventListener("scroll", later, true);
     window.addEventListener("resize", later);
     stop = () => {

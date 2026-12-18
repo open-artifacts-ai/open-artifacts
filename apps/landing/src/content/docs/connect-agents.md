@@ -35,7 +35,7 @@ Choose this path if you don't use Desktop for this app. Replace `artifacts.examp
 - **Artifacts and comments** use `https://artifacts.example.com/mcp`. Name the connection `open-artifacts` or use the name you chose with setup's `--name` flag.
 - **[Private Memory](/docs/memory/)** uses a separate connection to `https://artifacts.example.com/memory/mcp` when Memory is enabled. Name it `open-artifacts-memory`, sign in separately and ask the agent to call `load_memory`. This connection alone can't publish pages or read their comments.
 
-**OAuth** clients need only the URL. Sign in to the workspace in the browser when prompted. A direct URL doesn't install the [agent bus](/docs/agent-bus/) for live replies.
+**OAuth** clients need only the URL. Sign in to the workspace in the browser when prompted. A direct URL doesn't install the [agent bus](/docs/agent-bus/) for live replies. To receive comments in T3 Code, [pair T3 Code with the bus](/docs/agent-bus/#t3-code).
 
 **Personal access tokens** are for clients without OAuth. Create one under **Settings → Connections** in the workspace. Use the client's secret store or a token file. Never paste the token into chat or a command. Don't run setup with `--new-owner-token` to connect another agent. That revokes the existing owner's token.
 

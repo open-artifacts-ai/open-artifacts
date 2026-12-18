@@ -96,6 +96,7 @@ import {
 import {
   type Attest,
   agyCommOf,
+  ancestorChain,
   attest,
   attestT3Code,
   claudeProcStartOf,
@@ -1490,32 +1491,41 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const discoverClaude = cl.discover ?? isDefaultHome();
   const claudeHomeOf = cl.homeOf ?? procBusHome;
   /**
-   * #4299: Claude Code inside T3 Code still writes a session file, but the
-   * thread is already the `t3code` agent. Asked once per process (pid and
-   * start time), and only while a T3 Code server is running.
+   * #4299, #4991: T3's providers also leave session files and writer locks.
+   * Don't register the provider as a second agent for the same thread.
    */
   const underT3Seen = new Map<string, boolean>();
-  const claudeUnderT3 =
-    cl.underT3Code ??
-    ((pid: number): boolean => {
+  const sessionUnderT3 = (
+    pid: number,
+    procStart: string,
+    provider: "claude-code" | "codex",
+  ): boolean => {
+    const key = `${provider}:${pid}:${procStart}`;
+    const seen = underT3Seen.get(key);
+    if (seen !== undefined) return seen;
+    const check = () => {
+      if (provider === "claude-code" && cl.underT3Code)
+        return cl.underT3Code(pid);
       const t3 = inspectT3CodeRuntime(deps.t3code?.t3codeHome ?? t3codeHome(), {
         ...deps.t3code,
         isRunning: deps.t3code?.isRunning ?? isRunning,
       });
       if (t3.state !== "ok") return false;
+      // T3 shares one Codex app-server across its threads. Only the MCP
+      // children have T3CODE_THREAD_ID. The rollout already named T3 Code.
+      if (provider === "codex")
+        return (deps.t3code?.ancestors ?? ancestorChain)(pid)
+          .slice(1)
+          .includes(t3.runtime.pid);
       return runsUnderT3Code(pid, {
         ...(deps.t3code?.procEnv ? { procEnv: deps.t3code.procEnv } : {}),
         ...(deps.t3code?.ancestors ? { ancestors: deps.t3code.ancestors } : {}),
         t3ServerPid: t3.runtime.pid,
       });
-    });
-  const sessionUnderT3 = (pid: number, procStart: string): boolean => {
-    const key = `${pid}:${procStart}`;
-    const seen = underT3Seen.get(key);
-    if (seen !== undefined) return seen;
+    };
     let under = false;
     try {
-      under = claudeUnderT3(pid);
+      under = check();
     } catch {
       under = false;
     }
@@ -1759,6 +1769,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** Hellos admitted from a proxied call (#1856): link_proof only. */
   const linkOnly = new WeakSet<object>();
   const codexCheck = codexAttestor({
+    underT3Code: (pid, start) => sessionUnderT3(pid, start, "codex"),
     // #1856 / #3995: the proxied instance entry's calls (legacy mcp-proxy swaps
     // and `oa-bus mcp-artifacts` entries in $CODEX_HOME/config.toml) are
     // attested as the adapter's are.
@@ -3314,7 +3325,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
       // #4299: a Claude session T3 Code runs is its thread's `t3code` agent;
       // a `claude-code` twin would take the thread's name and its mail.
-      if (!prev && sessionUnderT3(s.pid, s.procStart)) continue;
+      if (!prev && sessionUnderT3(s.pid, s.procStart, "claude-code")) continue;
       // Admitted before its session file existed: learn the process start
       // now (live or already closed by a tick that could not see the file),
       // so a later /clear in this process is recognised (#1295).
