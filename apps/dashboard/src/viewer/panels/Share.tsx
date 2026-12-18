@@ -68,7 +68,7 @@ import { isOrgAdmin } from "../../settings/spaces/access";
 import { Delivery, OutsideOff, sharingGuidance } from "../../sharing/Delivery";
 import { ShareInheritanceNotice } from "../attachments/ShareInheritanceNotice";
 import { ReadableLink } from "./ReadableLink";
-import { ShareV2 } from "./ShareV2";
+import { AGENT_PERMISSION, ShareV2 } from "./ShareV2";
 import {
   type NotEmailed,
   notEmailedLine,
@@ -329,6 +329,7 @@ function ShareV1({
   const { id } = artifact;
   // #3037: only a page's own code can call the live data boxes.
   const onPage = artifact.format === "html";
+  const agentActions = useFlag("artifacts.agent_actions");
   const can = useCan(artifact);
   const vis = can.setVisibility;
   const people = can.share;
@@ -1123,6 +1124,21 @@ function ShareV1({
             </div>
           );
         })}
+        {agentActions && onPage && me?.user.id === artifact.owner.id && (
+          <div className="oa-cap">
+            <LabelledCheckbox
+              id="oa-cap-agent"
+              describedBy="oa-cap-agent-hint"
+              label={AGENT_PERMISSION.name}
+              checked={artifact.capabilities.agent === true}
+              disabled={!vis}
+              onCheckedChange={(agent) => save({ capabilities: { agent } })}
+            />
+            <small id="oa-cap-agent-hint" className="oa-muted">
+              {AGENT_PERMISSION.desc}
+            </small>
+          </div>
+        )}
         {artifact.capabilities.db && (
           <div className="oa-cap">
             <p id="oa-share-writers" className="font-medium">

@@ -34,6 +34,24 @@ function notify<T>(listeners: Set<(v: T) => void>, value: T) {
   }
 }
 
+// Closing the host dialog can restore focus only as far as the iframe.
+// Finish the handoff inside it, leaving any new focus choice alone.
+async function review(result: Promise<AgentRun>) {
+  const trigger = document.activeElement;
+  try {
+    return await result;
+  } finally {
+    if (
+      trigger instanceof HTMLElement &&
+      trigger !== document.body &&
+      trigger.isConnected &&
+      document.hasFocus() &&
+      document.activeElement === document.body
+    )
+      trigger.focus({ preventScroll: true });
+  }
+}
+
 export function createAgent(bridge: Bridge): Agent {
   const status = new Set<(s: AgentStatus) => void>();
   const updates = new Map<string, Set<(s: AgentRun) => void>>();
@@ -88,7 +106,9 @@ export function createAgent(bridge: Bridge): Agent {
     },
     async request(request) {
       check();
-      let snapshot = receive(await bridge.call("agent.request", request));
+      let snapshot = receive(
+        await review(bridge.call("agent.request", request)),
+      );
       const { runId } = snapshot;
       const listeners = new Set<(s: AgentRun) => void>();
       const done = new Promise<AgentRun>((resolve) => {
@@ -118,7 +138,7 @@ export function createAgent(bridge: Bridge): Agent {
         async cancel() {
           if (agentRunDone(snapshot)) return snapshot;
           check();
-          const result = await bridge.call("agent.cancel", { runId });
+          const result = await review(bridge.call("agent.cancel", { runId }));
           if (result.runId !== runId)
             throw new RuntimeError("internal", "invalid cancellation receipt");
           return receive(result);

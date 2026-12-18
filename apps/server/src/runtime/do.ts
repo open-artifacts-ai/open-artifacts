@@ -3031,9 +3031,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return started;
   }
 
-  agentRunList(actor: string) {
+  agentRunFeed(actor: string, owner: string) {
     this.agentRuns.expire(this.now());
-    return this.agentRuns.list(actor);
+    return this.agentRuns.feed(actor, owner);
+  }
+
+  agentRunList(actor: string, working?: { identityId: string; since: number }) {
+    const runs = this.agentRuns;
+    runs.expire(this.now());
+    if (working) runs.working(actor, working.identityId, working.since);
+    return runs.list(actor);
   }
 
   pendingAgentRun(runId: string, owner: string) {
@@ -4822,6 +4829,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 type RpcMethods =
   | "beginAgentRun"
   | "agentRunList"
+  | "agentRunFeed"
   | "pendingAgentRun"
   | "settleAgentRun"
   | "cancelAgentRun"

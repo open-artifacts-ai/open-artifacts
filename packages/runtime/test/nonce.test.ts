@@ -186,6 +186,44 @@ describe("agent API (#5034)", () => {
     },
   );
 
+  it.each(["body", "other", "removed", "background"])(
+    "returns focus only to a still-connected trigger in a focused frame (%s)",
+    async (focus) => {
+      const agent = await boot(true);
+      const button = document.createElement("button");
+      const other = document.createElement("input");
+      document.body.append(button, other);
+      try {
+        button.focus();
+        const request = agent.request({ label: "Go" });
+        await flush();
+        button.blur();
+        if (focus === "other") other.focus();
+        if (focus === "removed") button.remove();
+        vi.spyOn(document, "hasFocus").mockReturnValue(focus !== "background");
+        const restore = vi.spyOn(button, "focus");
+        send({
+          type: "result",
+          id: last().id,
+          ok: false,
+          error: {
+            code: "capability_denied",
+            message: "Agent action unavailable",
+          },
+        });
+        await expect(request).rejects.toMatchObject({
+          code: "capability_denied",
+        });
+        expect(restore).toHaveBeenCalledTimes(focus === "body" ? 1 : 0);
+        if (focus === "body") expect(document.activeElement).toBe(button);
+        if (focus === "other") expect(document.activeElement).toBe(other);
+      } finally {
+        button.remove();
+        other.remove();
+      }
+    },
+  );
+
   it("sends a sanitized proposal only to the trusted origin, and settles the live handle", async () => {
     const agent = await boot(true);
     const ready = { available: true, state: "ready", agentName: "Codex" };

@@ -28,6 +28,41 @@ type NewThreadAnchor = Parameters<
   ReturnType<typeof useCreateThread>["mutateAsync"]
 >[0]["anchor"];
 
+/** Shared draft and live roster. Artifact actions must never post a comment
+ * or silently substitute the first live agent for the reviewed recipient. */
+export function useAskAgentDraft(
+  artifactId: string,
+  mentionAllowed: boolean,
+  initialPrompt = "",
+) {
+  const [prompt, setPrompt] = useState(initialPrompt);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
+    livePollMs: BUS_POLL_MS,
+    refetchOnMountAlways: true,
+  });
+  const agentsError = mentionAllowed && agentsQ.isError;
+  const liveAgents = useMemo(
+    () => (mentionAllowed && !agentsError ? liveAgentsOf(agentsQ.data) : []),
+    [mentionAllowed, agentsError, agentsQ.data],
+  );
+  const settled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
+
+  return {
+    prompt,
+    setPrompt,
+    liveAgents,
+    agentsError,
+    settled,
+    error,
+    setError,
+    notice,
+    setNotice,
+  };
+}
+
 /**
  * State and submit flow shared by the Slides and Design Ask Agent composers:
  * live-agent targeting, the offline-pick guard, the length cap and the thread
@@ -51,24 +86,21 @@ export function useAskAgent({
   threadAnchor: NewThreadAnchor;
   onAskPosted?: (threadId: string) => void;
 }) {
-  const [prompt, setPrompt] = useState("");
-  const [choice, setChoice] = useState<AskAgentChoice>({ kind: "default" });
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
   const mentionAllowed = canMention && !guest && open;
-  const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
-    livePollMs: BUS_POLL_MS,
-    refetchOnMountAlways: true,
-  });
+  const [choice, setChoice] = useState<AskAgentChoice>({ kind: "default" });
   const artifactQ = useArtifact(artifactId);
   const pageAgent = mentionAllowed ? (artifactQ.data?.pageAgent ?? null) : null;
-  const agentsError = mentionAllowed && agentsQ.isError;
-  const liveAgents = useMemo(
-    () => (mentionAllowed && !agentsError ? liveAgentsOf(agentsQ.data) : []),
-    [mentionAllowed, agentsError, agentsQ.data],
-  );
-  const settled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
+  const {
+    prompt,
+    setPrompt,
+    liveAgents,
+    agentsError,
+    settled,
+    error,
+    setError,
+    notice,
+    setNotice,
+  } = useAskAgentDraft(artifactId, mentionAllowed);
 
   const { targetAgent, pickedOffline } = useMemo(() => {
     if (!mentionAllowed || choice.kind === "teammates" || agentsError) {

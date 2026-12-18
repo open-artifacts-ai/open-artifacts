@@ -1,4 +1,9 @@
-import { type ArtifactSummary, ArtifactSummarySchema, R } from "@oa/shared";
+import {
+  type AgentReceipt,
+  type ArtifactSummary,
+  ArtifactSummarySchema,
+  R,
+} from "@oa/shared";
 import {
   type QueryClient,
   type QueryKey,
@@ -174,6 +179,9 @@ export function useLiveVersions(o: {
   chromeless: boolean;
   embed: boolean;
   presenceFor?: string;
+  /** Reuse the authorized viewer socket. An interrupted run catches up on hello. */
+  onAgentRun?: (run: AgentReceipt) => void;
+  onAgentSync?: () => void;
   /**
    * A doc open in the live editor: the room already shows every edit, so a
    * newer saved version (its own autosave, #2750) is never held or swapped.
@@ -711,6 +719,10 @@ export function useLiveVersions(o: {
       embed,
       presence,
       onEvent: (e) => {
+        if (e.type === "agent_run") {
+          now.current.o.onAgentRun?.(e.run);
+          return;
+        }
         if (refetchesComments(e)) {
           // A comment changed, or the socket (re)connected and may have
           // missed some (cloud #291): refetch the list.
@@ -732,6 +744,7 @@ export function useLiveVersions(o: {
           else void refetchNow(qc, ASK_SLOTS_KEY);
         }
         if (e.type === "hello") {
+          if (sawHello || down.current) now.current.o.onAgentSync?.();
           sawHello = true;
           down.current = false;
           enqueue({ version: e.version });

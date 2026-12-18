@@ -135,4 +135,37 @@ describe("ArtifactRuntime agent_runs (#5034)", () => {
       ).toBe(50);
     });
   });
+
+  it("only a fresh working turn by the delivered recipient advances the actor’s run once", async () => {
+    const instance = fresh();
+    await instance.agentRunList(newId());
+    await runInDurableObject(instance, (_, s) => {
+      const events: AgentRun[] = [];
+      const db = new AgentRuns(s.storage.sql, (_, run) => events.push(run));
+      const a = inputs();
+      const start = db.begin(a, t);
+      if ("error" in start) throw new Error(start.error);
+      const { runId } = start.run;
+      db.working(a.actor, a.identityId, t + 1);
+      expect(db.feed(a.actor, a.owner).deliveredTo).toBeUndefined();
+      db.settle(runId, "delivered", t + 2);
+      expect(db.feed(a.actor, newId()).deliveredTo).toBeUndefined();
+      expect(db.feed(a.actor, a.owner).deliveredTo).toBe(a.identityId);
+      db.working(a.actor, a.identityId, t + 1);
+      db.working(a.actor, newId(), t + 3);
+      db.working(newId(), a.identityId, t + 3);
+      expect(db.list(a.actor)[0]?.state).toBe("delivered");
+      db.working(a.actor, a.identityId, t + 4);
+      db.working(a.actor, a.identityId, t + 5);
+      expect(db.list(a.actor)[0]?.state).toBe("working");
+      expect(db.feed(a.actor, a.owner).deliveredTo).toBeUndefined();
+      db.cancel(a.actor, runId, t + 6);
+      db.working(a.actor, a.identityId, t + 7);
+      expect(events.map((e) => e.state)).toEqual([
+        "delivered",
+        "working",
+        "cancelled",
+      ]);
+    });
+  });
 });
