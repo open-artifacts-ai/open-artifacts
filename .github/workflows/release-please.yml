@@ -18,10 +18,12 @@ jobs:
     # Every write (release PR, tags, releases) uses the release App's token
     # (token: below); nothing here uses GITHUB_TOKEN, so it gets no scope.
     permissions: {}
-    # Back-to-back pushes queue instead of racing on the release PR ("Error updating ref").
+    # Cadence holds this same lock across the queue check and enqueue. Keep
+    # every pending push so a cadence run cannot displace the tag's own run.
     concurrency:
       group: release-please
       cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     outputs:
       release_created: ${{ steps.rp.outputs.release_created }}
@@ -63,15 +65,23 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: node --experimental-strip-types --no-warnings scripts/ci/release-kind.ts --repo "$REPO" --sha "$SHA" >> "$GITHUB_OUTPUT"
-      # Never tag an empty release commit (#2379): the merge queue once built
-      # one for an already-landed release PR. Fails red before the tag exists.
-      - name: The release commit changes the version
+      # Even a changed version can be wrong (#3240). Check the merged PR's
+      # intended tag and notes against this exact commit before publishing.
+      - name: Verify the release commit and intended version
         if: ${{ steps.kind.outputs.is_release == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: node --experimental-strip-types --no-warnings scripts/ci/release-commit-changed.ts
+      - id: edit
+        name: Defer edits to a queued release branch
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: node --experimental-strip-types scripts/ci/release-cadence.ts edit --repo "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
       - id: rp
         uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
         with:
           skip-github-release: ${{ steps.kind.outputs.is_release != 'true' }}
+          skip-github-pull-request: ${{ steps.edit.outputs.can_edit != 'true' }}
           token: ${{ steps.app.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json

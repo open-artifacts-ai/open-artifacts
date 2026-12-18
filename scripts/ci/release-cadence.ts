@@ -1,31 +1,57 @@
-// Release cadence: put the release-please PR at the front of the merge queue
-// as soon as it is green, and keep one `blocker` issue open while a release is
-// stuck. There is no wait for the queue to drain: the release PR jumps ahead of
-// any queued code PRs (GraphQL enqueuePullRequest with jump: true), so its merge
-// group holds only the release and keeps the release-only fast path. Code PRs
-// queued behind it go into the next release.
-// Usage: node --experimental-strip-types scripts/ci/release-cadence.ts <plan|arm|blocker> --repo owner/name
-// `plan` prints `write=true|false` (does arm need the App token?).
-// Needs GH_TOKEN in the environment. `arm` runs with the release App's token
-// (so the merge triggers workflows); `blocker` runs with GITHUB_TOKEN.
-import { spawnSync } from "node:child_process";
+// Release cadence. Jump the queue when possible. The required merge-group
+// check verifies what would land, regardless of the granted position.
+// Usage: release-cadence.ts <plan|arm|edit|blocker> --repo owner/name
+// The App token is for writes. Reads in arm use the job token.
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import {
+  type Exec,
+  execWith,
+  ghReads,
+  ghWrite,
+  type Read,
+  type Wait,
+} from "./gh-read.ts";
+import {
+  type Change,
+  cmpSemver,
+  fileProblems,
+  jsonField,
+  missingChanges,
+  RELEASE_BRANCH,
+  SEMVER,
+  titleVersion,
+} from "./release-versions.ts";
 
-export const RELEASE_BRANCH =
-  "release-please--branches--main--components--open-artifacts";
+export type { Exec, ExecResult } from "./gh-read.ts";
+export { RELEASE_BRANCH } from "./release-versions.ts";
+
 const BLOCKED = "Release blocked:";
 const DAY_MS = 24 * 3600_000;
+const SHA = /^[0-9a-f]{40}$/;
 
-export type ExecResult = { code: number; stdout: string; stderr: string };
-export type Exec = (
-  cmd: string,
-  args: string[],
-) => ExecResult | Promise<ExecResult>;
+const CHECKS = `statusCheckRollup {
+  state
+  contexts(first: 100) {
+    pageInfo { hasNextPage }
+    nodes {
+      __typename
+      ... on CheckRun {
+        databaseId name conclusion status detailsUrl startedAt completedAt
+        checkSuite { app { databaseId } workflowRun { workflow { id } } }
+      }
+      ... on StatusContext { context state targetUrl createdAt }
+    }
+  }
+}`;
 
-const QUERY = `query($owner: String!, $name: String!, $head: String!, $branch: String!) {
+// The App's pre-edit check needs no access to CI.
+const query = (
+  checks: boolean,
+) => `query($owner: String!, $name: String!, $head: String!, $branch: String!) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, headRefName: $head, first: 1) {
+    ref(qualifiedName: "refs/heads/main") { target { oid } }
+    pullRequests(states: OPEN, baseRefName: $branch, headRefName: $head, first: 2) {
       nodes {
         id
         number
@@ -35,21 +61,14 @@ const QUERY = `query($owner: String!, $name: String!, $head: String!, $branch: S
         isDraft
         isCrossRepository
         isInMergeQueue
+        mergeQueueEntry { position }
+        headRefOid
         commits(last: 1) {
           nodes {
             commit {
               oid
-              statusCheckRollup {
-                state
-                contexts(first: 100) {
-                  pageInfo { hasNextPage }
-                  nodes {
-                    __typename
-                    ... on CheckRun { databaseId name conclusion status detailsUrl startedAt completedAt checkSuite { app { databaseId } workflowRun { workflow { id } } } }
-                    ... on StatusContext { context state targetUrl createdAt }
-                  }
-                }
-              }
+              parents(first: 2) { nodes { oid } }
+              ${checks ? CHECKS : ""}
             }
           }
         }
@@ -98,67 +117,27 @@ export type ReleasePr = {
   /** True when GraphQL contexts(first: 100) had more pages (fail closed to raw rollup). */
   contextsTruncated?: boolean;
   oid: string;
-  /** Main already carries the version this PR's head sets (it landed; GitHub still reads it open). */
-  landed?: boolean;
+  parent: string;
+  main: string;
 };
-type Snapshot = { pr?: ReleasePr; others: number };
+type Snapshot = { pr?: ReleasePr; others: number; queued: boolean };
 
-async function gh(exec: Exec, args: string[]): Promise<string> {
-  const r = await exec("gh", args);
-  if (r.code !== 0)
-    throw new Error(
-      `gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim() || `exit ${r.code}`}`,
-    );
-  return r.stdout;
+function rawFile(read: Read, repo: string, file: string, ref: string): string {
+  return read([
+    "api",
+    "-H",
+    "Accept: application/vnd.github.raw",
+    `repos/${repo}/contents/${file}?ref=${ref}`,
+  ]);
 }
 
-/** A file's raw text at a ref, or "" when it cannot be read. */
-async function rawFile(
-  exec: Exec,
-  repo: string,
-  file: string,
-  ref: string,
-): Promise<string> {
-  try {
-    return await gh(exec, [
-      "api",
-      "-H",
-      "Accept: application/vnd.github.raw",
-      `repos/${repo}/contents/${file}?ref=${ref}`,
-    ]);
-  } catch {
-    return "";
-  }
-}
-
-const jsonField = (text: string, read: (j: unknown) => unknown): string => {
-  try {
-    const v = read(JSON.parse(text));
-    return typeof v === "string" ? v : "";
-  } catch {
-    return "";
-  }
-};
-
-/** The root package.json version at a ref, or "" when it cannot be read. */
-async function packageVersion(
-  exec: Exec,
-  repo: string,
-  ref: string,
-): Promise<string> {
-  return jsonField(
-    await rawFile(exec, repo, "package.json", ref),
-    (j) => (j as { version?: unknown })?.version,
-  );
-}
-
-async function snapshot(exec: Exec, repo: string): Promise<Snapshot> {
+function snapshot(read: Read, repo: string, checks = true): Snapshot {
   const [owner, name] = repo.split("/");
-  const out = await gh(exec, [
+  const out = read([
     "api",
     "graphql",
     "-f",
-    `query=${QUERY}`,
+    `query=${query(checks)}`,
     "-f",
     `owner=${owner}`,
     "-f",
@@ -168,39 +147,68 @@ async function snapshot(exec: Exec, repo: string): Promise<Snapshot> {
     "-f",
     "branch=main",
   ]);
-  const repository = JSON.parse(out)?.data?.repository;
-  const n = repository?.pullRequests?.nodes?.[0];
-  const entries: { pullRequest?: { headRefName?: string } }[] =
-    repository?.mergeQueue?.entries?.nodes ?? [];
+  const result = JSON.parse(out);
+  const repository = result?.data?.repository;
+  const nodes = repository?.pullRequests?.nodes;
+  const main = repository?.ref?.target?.oid;
+  if (
+    result?.errors?.length ||
+    !Array.isArray(nodes) ||
+    nodes.length > 1 ||
+    !SHA.test(main)
+  )
+    throw new Error("could not identify main and the open release PR");
+  const queue = repository.mergeQueue;
+  const entries: { pullRequest: { headRefName: string } }[] =
+    queue === null ? [] : queue?.entries?.nodes;
+  if (
+    !Array.isArray(entries) ||
+    (queue !== null && entries.length !== queue.entries.totalCount)
+  )
+    throw new Error("could not read the full merge queue");
   const others = entries.filter(
-    (e) =>
-      !String(e.pullRequest?.headRefName ?? "").startsWith("release-please--"),
+    (e) => !e.pullRequest.headRefName.startsWith("release-please--"),
   ).length;
-  if (!n) return { others };
-  const commit = n.commits?.nodes?.[0]?.commit;
-  const rollup = commit?.statusCheckRollup;
+  const listed = entries.some(
+    (e) => e.pullRequest.headRefName === RELEASE_BRANCH,
+  );
+  if (!nodes.length) return { others, queued: listed };
+  const n = nodes[0];
+  const commit = n?.commits?.nodes?.[0]?.commit;
+  const oid = n?.headRefOid;
+  const parents = commit?.parents?.nodes;
+  if (
+    !Number.isSafeInteger(n?.number) ||
+    typeof n?.isInMergeQueue !== "boolean" ||
+    typeof n.isCrossRepository !== "boolean" ||
+    typeof n.isDraft !== "boolean" ||
+    !SHA.test(oid) ||
+    commit?.oid !== oid ||
+    parents?.length !== 1 ||
+    !SHA.test(parents[0].oid)
+  )
+    throw new Error("incomplete or inconsistent release head or queue state");
+  const queued = listed || n.isInMergeQueue || !!n.mergeQueueEntry;
+  const rollup = commit.statusCheckRollup;
   const contexts: Context[] = rollup?.contexts?.nodes ?? [];
-  const oid = String(commit?.oid ?? "");
-  const [mainV, headV] = await Promise.all([
-    packageVersion(exec, repo, "main"),
-    oid ? packageVersion(exec, repo, oid) : "",
-  ]);
   return {
     others,
+    queued,
     pr: {
       id: String(n.id ?? ""),
       number: n.number,
       url: n.url,
       title: n.title,
       createdAt: n.createdAt,
-      queued: Boolean(n.isInMergeQueue),
+      queued,
       draft: Boolean(n.isDraft),
       fork: Boolean(n.isCrossRepository),
       rollup: rollup?.state ?? "NONE",
       contexts,
       contextsTruncated: Boolean(rollup?.contexts?.pageInfo?.hasNextPage),
       oid,
-      landed: Boolean(mainV) && mainV === headV,
+      parent: parents[0].oid,
+      main,
     },
   };
 }
@@ -213,6 +221,7 @@ export type ArmResult =
   | { action: "untested"; pr: number }
   | { action: "landed"; pr: number }
   | { action: "refused"; pr: number; reasons: string[] }
+  | { action: "regenerate"; pr: number }
   | { action: "enqueued"; pr: number };
 
 /**
@@ -243,20 +252,15 @@ export type Required = { name: string; app: number };
  * not read: it needs admin, and the floor already holds the two checks only
  * it lists. A failed read throws, so the plan fails closed.
  */
-export async function requiredChecks(
-  exec: Exec,
-  repo: string,
-): Promise<Required[]> {
+export function requiredChecks(read: Read, repo: string): Required[] {
   // Every page (a failed page fails the whole read), one rule per line.
-  const rules = (
-    await gh(exec, [
-      "api",
-      "--paginate",
-      `repos/${repo}/rules/branches/main?per_page=100`,
-      "--jq",
-      ".[] | @json",
-    ])
-  )
+  const rules = read([
+    "api",
+    "--paginate",
+    `repos/${repo}/rules/branches/main?per_page=100`,
+    "--jq",
+    ".[] | @json",
+  ])
     .split("\n")
     .filter((l) => l.trim())
     .map(
@@ -303,19 +307,15 @@ type CheckRow = {
  * in the concurrency queue, and still only a head CI passed is queued.
  * Returns the checks that are missing or not green ([] means passed).
  */
-export async function ciProblems(
-  exec: Exec,
-  repo: string,
-  sha: string,
-): Promise<string[]> {
-  const out = await gh(exec, [
+export function ciProblems(read: Read, repo: string, sha: string): string[] {
+  const out = read([
     "api",
     "--paginate",
     `repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`,
     "--jq",
     ".check_runs[] | {id, name, status, conclusion, app: .app.id, head_sha} | @json",
   ]);
-  const required = await requiredChecks(exec, repo);
+  const required = requiredChecks(read, repo);
   const rows = out
     .split("\n")
     .filter((l) => l.trim())
@@ -341,23 +341,15 @@ export async function ciProblems(
   return problems;
 }
 
-type Opts = { exec: Exec; repo: string };
+type Opts = { exec: Exec; repo: string; wait?: Wait };
 type Plan =
   | { do: "none"; result: ArmResult; msg: string }
+  | { do: "regenerate"; pr: ReleasePr; msg: string }
   | { do: "enqueue"; pr: ReleasePr; sha: string; ahead: number };
 
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
-const cmpSemver = (a: string, b: string): number => {
-  const x = SEMVER.exec(a)?.slice(1).map(Number) ?? [];
-  const y = SEMVER.exec(b)?.slice(1).map(Number) ?? [];
-  for (let k = 0; k < 3; k++)
-    if ((x[k] ?? 0) !== (y[k] ?? 0)) return (x[k] ?? 0) - (y[k] ?? 0);
-  return 0;
-};
-
-/** The highest vX.Y.Z tag, or "" when none can be read. */
-async function latestTag(exec: Exec, repo: string): Promise<string> {
-  const out = await gh(exec, [
+/** The highest stable tag. An empty successful response is not a read error. */
+function latestTag(read: Read, repo: string): string {
+  const out = read([
     "api",
     "--paginate",
     `repos/${repo}/git/matching-refs/tags/v`,
@@ -371,80 +363,44 @@ async function latestTag(exec: Exec, repo: string): Promise<string> {
   return vs.sort(cmpSemver).at(-1) ?? "";
 }
 
-/**
- * Why this head must not be queued, or [] when it may: the title's version,
- * the manifest, package.json and CHANGELOG.md's first heading all agree, and
- * that version is above the latest vX.Y.Z tag and above main's own manifest
- * and package.json versions. Anything unreadable refuses.
- * #3240 merged an old head (0.252.1 files under the 0.253.0 title), and the
- * next release PR (#3243) then proposed 0.246.1 below tag v0.253.0.
- */
-export async function versionProblems(
-  exec: Exec,
+/** A change between generating the PR and merging it can invalidate its notes
+ * without changing the version. Never decide freshness from a partial range. */
+function changesSince(
+  read: Read,
   repo: string,
-  pr: { title: string; sha: string },
-): Promise<string[]> {
-  const [manifest, pkg, changelog, tag, mainManifest, mainPkg] =
-    await Promise.all([
-      rawFile(exec, repo, ".release-please-manifest.json", pr.sha),
-      packageVersion(exec, repo, pr.sha),
-      rawFile(exec, repo, "CHANGELOG.md", pr.sha),
-      latestTag(exec, repo),
-      rawFile(exec, repo, ".release-please-manifest.json", "main"),
-      packageVersion(exec, repo, "main"),
-    ]);
-  const onMain: [string, string][] = [
-    [
-      "main's .release-please-manifest.json",
-      jsonField(mainManifest, (j) => (j as Record<string, unknown>)?.["."]),
-    ],
-    ["main's package.json", mainPkg],
-  ];
-  const found: [string, string][] = [
-    ["title", /\brelease (\d+\.\d+\.\d+)$/.exec(pr.title.trim())?.[1] ?? ""],
-    [
-      ".release-please-manifest.json",
-      jsonField(manifest, (j) => (j as Record<string, unknown>)?.["."]),
-    ],
-    ["package.json", pkg],
-    ["CHANGELOG.md", /^## \[?(\d+\.\d+\.\d+)\]?/m.exec(changelog)?.[1] ?? ""],
-  ];
-  const out: string[] = [];
-  for (const [where, v] of found)
-    if (!SEMVER.test(v)) out.push(`no version readable from ${where}`);
-  const versions = new Set(found.map(([, v]) => v));
-  if (!out.length && versions.size > 1)
-    out.push(
-      `versions disagree: ${found.map(([w, v]) => `${w} ${v}`).join(", ")}`,
+  parent: string,
+  main: string,
+): Change[] {
+  if (parent === main) return [];
+  const result = JSON.parse(
+    read([
+      "api",
+      `repos/${repo}/compare/${parent}...${main}`,
+      "--jq",
+      "{status, total_commits, commits: [.commits[] | {sha, message: .commit.message}]}",
+    ]),
+  );
+  const changes: Change[] = result.commits;
+  if (
+    result.status !== "ahead" ||
+    !Array.isArray(changes) ||
+    changes.length !== result.total_commits ||
+    changes.at(-1)?.sha !== main ||
+    changes.some((c) => !SHA.test(c.sha) || typeof c.message !== "string")
+  )
+    throw new Error(
+      `could not verify the full release base range ${parent}...${main}`,
     );
-  if (!tag) out.push("no vX.Y.Z tag readable");
-  for (const [where, m] of onMain)
-    if (!SEMVER.test(m)) out.push(`no version readable from ${where}`);
-  const v = found[0]?.[1] ?? "";
-  if (out.length) return out;
-  if (cmpSemver(v, tag) <= 0)
-    out.push(`version ${v} is not above the latest tag v${tag}`);
-  for (const [where, m] of onMain)
-    if (cmpSemver(v, m) <= 0)
-      out.push(`version ${v} is not above ${where} (${m})`);
-  return out;
+  return changes;
 }
 
-async function plan(o: Opts): Promise<Plan> {
-  const { pr, others } = await snapshot(o.exec, o.repo);
+function plan(read: Read, repo: string): Plan {
+  const { pr, others } = snapshot(read, repo);
   if (!pr)
     return {
       do: "none",
       result: { action: "none" },
       msg: "no open release PR",
-    };
-  // GitHub can still read a landed release PR as open (#2379): queueing it again
-  // made the queue build an empty commit that got tagged. Leave it alone.
-  if (pr.landed)
-    return {
-      do: "none",
-      result: { action: "landed", pr: pr.number },
-      msg: `release PR #${pr.number} already landed (main carries its version), not queueing`,
     };
   if (pr.queued)
     return {
@@ -458,34 +414,68 @@ async function plan(o: Opts): Promise<Plan> {
       result: { action: "draft", pr: pr.number },
       msg: `release PR #${pr.number} is ${pr.draft ? "a draft" : "from a fork"}, not queueing`,
     };
+  const mainPkg = jsonField(
+    rawFile(read, repo, "package.json", pr.main),
+    "version",
+  );
+  const pkg = rawFile(read, repo, "package.json", pr.oid);
+  // GitHub can still read a landed release PR as open (#2379): queueing it again
+  // made the queue build an empty commit that got tagged. Leave it alone.
+  if (mainPkg && mainPkg === jsonField(pkg, "version"))
+    return {
+      do: "none",
+      result: { action: "landed", pr: pr.number },
+      msg: `release PR #${pr.number} already landed (main carries its version), not queueing`,
+    };
   const rollup = effectiveRollup(pr);
-  if (rollup !== "SUCCESS")
-    return {
-      do: "none",
-      result: { action: "not-green", pr: pr.number, state: rollup },
-      msg: `release PR #${pr.number} checks are ${rollup}, not queueing`,
-    };
-  // Only a head CI passed is queued: the required checks on that exact SHA,
-  // looked up on every event, not taken from this event.
+  const pending: Plan = {
+    do: "none",
+    result: { action: "not-green", pr: pr.number, state: rollup },
+    msg: `release PR #${pr.number} checks are ${rollup}, not queueing`,
+  };
+  if (pr.parent === pr.main && rollup !== "SUCCESS") return pending;
   const sha = pr.oid;
-  const ci = /^[0-9a-f]{40}$/.test(sha)
-    ? await ciProblems(o.exec, o.repo, sha)
-    : ["no head commit"];
-  if (ci.length)
-    return {
-      do: "none",
-      result: { action: "untested", pr: pr.number },
-      msg: `release PR #${pr.number} head ${sha}: CI has not passed (${ci.join(", ")}), not queueing`,
-    };
-  const reasons = await versionProblems(o.exec, o.repo, {
-    title: pr.title,
-    sha,
-  });
+  const changelog = rawFile(read, repo, "CHANGELOG.md", sha);
+  const manifest = rawFile(read, repo, ".release-please-manifest.json", sha);
+  const reasons = fileProblems(pr.title, { manifest, pkg, changelog });
+  const tag = latestTag(read, repo);
+  const mainManifest = jsonField(
+    rawFile(read, repo, ".release-please-manifest.json", pr.main),
+    ".",
+  );
+  const onMain = [
+    ["main's .release-please-manifest.json", mainManifest],
+    ["main's package.json", mainPkg],
+  ];
+  if (!tag) reasons.push("no vX.Y.Z tag readable");
+  for (const [where, m] of onMain)
+    if (!SEMVER.test(m)) reasons.push(`no version readable from ${where}`);
+  if (!reasons.length) {
+    const v = titleVersion(pr.title);
+    if (cmpSemver(v, tag) <= 0)
+      reasons.push(`version ${v} is not above the latest tag v${tag}`);
+    for (const [where, m] of onMain)
+      if (cmpSemver(v, m) <= 0)
+        reasons.push(`version ${v} is not above ${where} (${m})`);
+  }
   if (reasons.length)
     return {
       do: "none",
       result: { action: "refused", pr: pr.number, reasons },
       msg: `release PR #${pr.number} not queued: ${reasons.join("; ")}`,
+    };
+  const changes = changesSince(read, repo, pr.parent, pr.main);
+  const missing = missingChanges(changelog, changes);
+  if (missing.length) return { do: "regenerate", pr, msg: missing.join("; ") };
+  if (rollup !== "SUCCESS") return pending;
+  // Only a head CI passed is queued: the required checks on that exact SHA,
+  // looked up on every event, not taken from this event.
+  const ci = ciProblems(read, repo, sha);
+  if (ci.length)
+    return {
+      do: "none",
+      result: { action: "untested", pr: pr.number },
+      msg: `release PR #${pr.number} head ${sha}: CI has not passed (${ci.join(", ")}), not queueing`,
     };
   return { do: "enqueue", pr, sha, ahead: others };
 }
@@ -502,11 +492,15 @@ export async function willWrite(o: Opts): Promise<boolean> {
 export async function planStep(
   o: Opts,
 ): Promise<{ write: boolean; msg: string; refused: string[] }> {
-  const p = await plan(o);
+  const { read } = ghReads(o.exec, o.wait);
+  const p = plan(read, o.repo);
   if (p.do !== "none")
     return {
       write: true,
-      msg: `queueing release PR #${p.pr.number}`,
+      msg:
+        p.do === "regenerate"
+          ? `regenerating release PR #${p.pr.number}: ${p.msg}`
+          : `queueing release PR #${p.pr.number}`,
       refused: [],
     };
   return {
@@ -522,18 +516,67 @@ const ENQUEUE = `mutation($id: ID!, $oid: GitObjectID!) {
   }
 }`;
 
-/** The PR's head commit right now, read fresh (not from the planning read). */
-async function headNow(exec: Exec, repo: string, n: number): Promise<string> {
+/** Used under the same release-please job lock as arm. A stale open-PR list
+ * cannot authorize an edit when the queue still names the release branch. */
+export function canEdit(o: Opts): boolean {
+  const { read } = ghReads(o.exec, o.wait);
+  const { queued, pr } = snapshot(read, o.repo, false);
+  if (queued || pr?.fork || pr?.draft) return false;
+  if (!pr) return true;
+  const now = current(read, o.repo, pr);
   return (
-    await gh(exec, ["api", `repos/${repo}/pulls/${n}`, "--jq", ".head.sha"])
-  ).trim();
+    now.state === "OPEN" &&
+    !now.queued &&
+    !now.isDraft &&
+    now.headRefOid === pr.oid
+  );
 }
 
-/**
- * Puts the green release PR at the front of the merge queue, pinned to the
- * head the green CI run tested (expectedHeadOid), with no wait for queued code
- * PRs. Anything short of the front is an error.
- */
+// Read the PR itself, including after a lost response. An open-PR list can
+// lag, and can even describe a different PR on this reused branch.
+function current(read: Read, repo: string, pr: ReleasePr) {
+  const [owner, name] = repo.split("/");
+  const result = JSON.parse(
+    read([
+      "api",
+      "graphql",
+      "-f",
+      `query=query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        ref(qualifiedName: "refs/heads/main") { target { oid } }
+        pullRequest(number: $number) {
+          id state headRefOid headRefName baseRefName title isDraft isCrossRepository
+          isInMergeQueue mergeQueueEntry { position }
+        }
+      }
+    }`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+      "-F",
+      `number=${pr.number}`,
+    ]),
+  );
+  const now = result?.data?.repository?.pullRequest;
+  const main = result?.data?.repository?.ref?.target?.oid;
+  if (
+    result?.errors?.length ||
+    now?.id !== pr.id ||
+    !SHA.test(now.headRefOid) ||
+    now.headRefName !== RELEASE_BRANCH ||
+    now.baseRefName !== "main" ||
+    now.isCrossRepository !== false ||
+    typeof now.isInMergeQueue !== "boolean" ||
+    typeof now.isDraft !== "boolean" ||
+    !SHA.test(main)
+  )
+    throw new Error(
+      `could not confirm release PR #${pr.number} head and queue membership`,
+    );
+  return { ...now, main, queued: now.isInMergeQueue || !!now.mergeQueueEntry };
+}
+
 export async function arm(
   o: Opts & {
     log: (line: string) => void;
@@ -541,47 +584,85 @@ export async function arm(
     writeExec?: Exec;
   },
 ): Promise<ArmResult> {
-  const p = await plan(o);
+  const { read } = ghReads(o.exec, o.wait);
+  const p = plan(read, o.repo);
   if (p.do === "none") {
     if (p.result.action === "refused") throw new Error(p.msg);
     o.log(p.msg);
     return p.result;
   }
   if (!p.pr.id) throw new Error(`release PR #${p.pr.number}: no node id`);
-  // release-please may push a new head between the plan and now (#3240): read
-  // it fresh, and leave a moved head to its own CI run.
-  const now = await headNow(o.exec, o.repo, p.pr.number);
-  if (now !== p.sha) {
+  const pr = p.pr.number;
+  const now = current(read, o.repo, p.pr);
+  if (now.state === "MERGED") return { action: "landed", pr };
+  if (now.queued) return { action: "already", pr };
+  if (now.headRefOid !== p.pr.oid) {
     o.log(
-      `release PR #${p.pr.number} head moved to ${now} after CI tested ${p.sha}: not queueing; the next event handles the new head`,
+      `release PR #${pr} head moved to ${now.headRefOid} after CI tested ${p.pr.oid}: not queueing`,
     );
-    return { action: "untested", pr: p.pr.number };
+    return { action: "untested", pr };
   }
-  const out = await gh(o.writeExec ?? o.exec, [
-    "api",
-    "graphql",
-    "-f",
-    `query=${ENQUEUE}`,
-    "-f",
-    `id=${p.pr.id}`,
-    "-f",
-    `oid=${p.sha}`,
-  ]);
-  const entry = JSON.parse(out)?.data?.enqueuePullRequest?.mergeQueueEntry;
-  if (!entry)
-    throw new Error(
-      `release PR #${p.pr.number}: enqueuePullRequest returned no queue entry`,
+  if (
+    now.state !== "OPEN" ||
+    now.isDraft ||
+    now.title !== p.pr.title ||
+    now.main !== p.pr.main
+  ) {
+    o.log(
+      `release PR #${pr} or main changed during the run, deferring to a fresh plan`,
     );
-  // Only the front counts: a granted jump that still left it behind another
-  // entry is not the front.
-  if (entry.position !== 1)
-    throw new Error(
-      `release PR #${p.pr.number} was queued at position ${entry.position} (jump: ${entry.jump}), not at the front: code PRs ahead of it may merge with it. The release App may need to be allowed to jump the queue.`,
+    return { action: "untested", pr };
+  }
+  if (p.do === "regenerate") {
+    o.log(
+      `regenerating off-queue release PR #${pr} from main ${now.main}: ${p.msg}`,
     );
+    return { action: "regenerate", pr };
+  }
+  let reason: string;
+  try {
+    const result = JSON.parse(
+      ghWrite(o.writeExec ?? o.exec, [
+        "api",
+        "graphql",
+        "-f",
+        `query=${ENQUEUE}`,
+        "-f",
+        `id=${p.pr.id}`,
+        "-f",
+        `oid=${p.sha}`,
+      ]),
+    );
+    const entry = result?.data?.enqueuePullRequest?.mergeQueueEntry;
+    if (!result?.errors?.length && entry?.position === 1) {
+      o.log(
+        `queued release PR #${pr} at the front of the merge queue (position 1, jump: ${entry.jump}), ahead of ${p.ahead} code PRs`,
+      );
+      return { action: "enqueued", pr };
+    }
+    reason = entry
+      ? `returned position ${entry.position}`
+      : "returned no queue entry";
+  } catch (e) {
+    reason = e instanceof Error ? e.message : String(e);
+  }
+  // A timeout, malformed reply or unexpected position can all follow a
+  // successful write. Reconcile *before* any further action. Never retry it.
+  const after = current(read, o.repo, p.pr);
+  if (after.headRefOid !== p.sha)
+    throw new Error(
+      `release PR #${pr} head moved after enqueue of ${p.sha}, not retrying`,
+    );
+  if (after.state === "MERGED") return { action: "landed", pr };
+  if (after.state !== "OPEN" || !after.queued)
+    throw new Error(
+      `release PR #${pr}: enqueuePullRequest ${reason}, membership unconfirmed for ${p.sha}`,
+    );
+  const position = after.mergeQueueEntry?.position;
   o.log(
-    `queued release PR #${p.pr.number} at the front of the merge queue (position ${entry.position}, jump: ${entry.jump}), ahead of ${p.ahead} code PRs`,
+    `::warning::release PR #${pr}: enqueuePullRequest ${reason}. Confirmed ${p.sha} queued${position ? ` at position ${position}` : ""}. Merge-group CI verifies the release.`,
   );
-  return { action: "enqueued", pr: p.pr.number };
+  return { action: "enqueued", pr };
 }
 
 const PASSING = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
@@ -730,20 +811,21 @@ export type BlockerResult =
   | { action: "closed"; issues: number[] };
 
 /** Keeps one `blocker` issue in step with a stuck release PR, and closes it once the release shipped. */
-export async function blocker(o: {
-  exec: Exec;
-  repo: string;
-  now: () => number;
-  log: (line: string) => void;
-}): Promise<BlockerResult> {
-  const { pr } = await snapshot(o.exec, o.repo);
+export async function blocker(
+  o: Opts & {
+    now: () => number;
+    log: (line: string) => void;
+  },
+): Promise<BlockerResult> {
+  const { read } = ghReads(o.exec, o.wait);
+  const { pr } = snapshot(read, o.repo);
   let issues: {
     number: number;
     title: string;
     createdAt: string;
     body?: string;
   }[] = JSON.parse(
-    await gh(o.exec, [
+    read([
       "issue",
       "list",
       "--repo",
@@ -762,18 +844,20 @@ export async function blocker(o: {
   // Close stale blockers on every run: a release newer than the issue means it shipped.
   const closed: number[] = [];
   if (issues.length) {
-    const latest = await o.exec("gh", [
-      "api",
-      `repos/${o.repo}/releases/latest`,
-    ]);
-    if (latest.code === 0) {
-      const rel: { tag_name?: string; published_at?: string } = JSON.parse(
-        latest.stdout,
-      );
+    let latest: string | undefined;
+    try {
+      latest = read(["api", `repos/${o.repo}/releases/latest`]);
+    } catch (e) {
+      // A repository with no releases has no evidence to close anything.
+      if (!(e instanceof Error && /HTTP 404\b/.test(e.message))) throw e;
+    }
+    if (latest !== undefined) {
+      const rel: { tag_name?: string; published_at?: string } =
+        JSON.parse(latest);
       const shipped = Date.parse(rel.published_at ?? "");
       for (const i of issues) {
         if (!(shipped > Date.parse(i.createdAt))) continue;
-        await gh(o.exec, [
+        ghWrite(o.exec, [
           "issue",
           "close",
           String(i.number),
@@ -826,7 +910,7 @@ export async function blocker(o: {
         return closed.length
           ? { action: "closed", issues: closed }
           : { action: "none" };
-      await gh(o.exec, [
+      ghWrite(o.exec, [
         "issue",
         "edit",
         String(existing.number),
@@ -839,7 +923,7 @@ export async function blocker(o: {
       ]);
       return { action: "refreshed", issue: existing.number };
     }
-    await gh(o.exec, [
+    ghWrite(o.exec, [
       "label",
       "create",
       "blocker",
@@ -851,7 +935,7 @@ export async function blocker(o: {
       "--description",
       "A release or deploy is stuck",
     ]);
-    await gh(o.exec, [
+    ghWrite(o.exec, [
       "issue",
       "create",
       "--repo",
@@ -871,40 +955,25 @@ export async function blocker(o: {
     : { action: "none" };
 }
 
-const execWith =
-  (token?: string): Exec =>
-  (cmd, args) => {
-    const r = spawnSync(cmd, args, {
-      encoding: "utf8",
-      env: token ? { ...process.env, GH_TOKEN: token } : process.env,
-    });
-    return {
-      code: r.status ?? 1,
-      stdout: r.stdout ?? "",
-      stderr: r.stderr ?? "",
-    };
-  };
-
-const realExec: Exec = (cmd, args) => {
-  const r = spawnSync(cmd, args, { encoding: "utf8" });
-  return {
-    code: r.status ?? 1,
-    stdout: r.stdout ?? "",
-    stderr: r.stderr ?? "",
-  };
-};
+const realExec = execWith();
 
 async function main(argv: string[]) {
   const [mode, flag, repo] = argv;
   if (
-    (mode !== "arm" && mode !== "blocker" && mode !== "plan") ||
+    !["arm", "blocker", "plan", "edit"].includes(mode) ||
     flag !== "--repo" ||
     !repo
   ) {
     console.error(
-      "usage: release-cadence.ts <arm|blocker|plan> --repo owner/name",
+      "usage: release-cadence.ts <arm|blocker|plan|edit> --repo owner/name",
     );
     return 2;
+  }
+  if (mode === "edit") {
+    const edit = canEdit({ exec: realExec, repo });
+    console.log(`can_edit=${edit}`);
+    if (!edit) console.error("deferring release PR edits while queued or held");
+    return 0;
   }
   if (mode === "plan") {
     const p = await planStep({ exec: realExec, repo });
@@ -927,6 +996,8 @@ async function main(argv: string[]) {
           log,
         })
       : await blocker({ exec: realExec, repo, now: Date.now, log });
+  if (r.action === "regenerate" && process.env.GITHUB_OUTPUT)
+    appendFileSync(process.env.GITHUB_OUTPUT, "regenerate=true\n");
   console.log(JSON.stringify(r));
   return 0;
 }
