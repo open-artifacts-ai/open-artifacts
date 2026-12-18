@@ -20,6 +20,14 @@ apps/server/src/mcp/tool-manifest.json
 coverage/
 .claude/*
 !.claude/settings.json
+!.claude/hooks/
+.claude/hooks/*
+!.claude/hooks/on-stop.sh
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/verify/
+.claude/skills/verify/*
+!.claude/skills/verify/SKILL.md
 .astro/
 test-results/
 playwright-report/
