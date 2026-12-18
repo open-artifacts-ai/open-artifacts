@@ -28,6 +28,7 @@ import {
   desktopFeedOf,
 } from "../src/services/desktop-feed.js";
 import { writeInboxItems } from "../src/services/inbox-items.js";
+import { DEFAULT_PREFS, putPrefs } from "../src/services/notification-prefs.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, login, requestCallerFor } from "./helpers.js";
@@ -211,6 +212,43 @@ describe("GET /api/v1/desktop/feed: the flag (#4270)", () => {
 });
 
 describe("GET /api/v1/desktop/feed: what it holds (#4270)", () => {
+  it("applies the member's interruption level and pause without losing tray items", async () => {
+    const owner = await mk("feed-prefs", "scout");
+    const id = await mkPage(owner);
+    await agentAsks(owner, id, "Ready?");
+    const thread = await typesThread(owner, id, "Status?");
+    await agentReplies(owner, id, thread, "Drafting");
+    await agentReplies(owner, id, thread, `@${owner.handle} ready`);
+    const first = await feed(owner);
+    expect(first.notifications).toEqual({
+      interrupt: "mentions",
+      lockScreenDetail: false,
+    });
+    expect(
+      on(first, id)
+        .map((i) => i.kind)
+        .sort(),
+    ).toEqual(["ask", "mention", "reply"]);
+    await putPrefs(E, owner.userId, {
+      ...DEFAULT_PREFS,
+      interrupt: "everything",
+      lockScreenDetail: true,
+    });
+    expect((await feed(owner, first.cursor)).notifications).toEqual({
+      interrupt: "everything",
+      lockScreenDetail: true,
+    });
+    for (const change of [
+      { interrupt: "none" },
+      { pausedUntil: new Date(Date.now() + 3600000).toISOString() },
+    ]) {
+      await putPrefs(E, owner.userId, { ...DEFAULT_PREFS, ...change });
+      const muted = await feed(owner);
+      expect(muted.notifications?.interrupt).toBe("none");
+      expect(muted.counts.asks).toBe(1);
+    }
+  });
+
   it("an agent's Ask card shows with the agent's name, the question and the artifact id", async () => {
     const id = await mkPage(me);
     const asked = await agentAsks(me, id, "Ship the launch plan today?");

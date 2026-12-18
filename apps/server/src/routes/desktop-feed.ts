@@ -42,6 +42,7 @@ export function mountDesktopFeed(app: AppType): void {
     const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
+    c.header("Cache-Control", "no-store");
     const parsed = DesktopFeedQuerySchema.safeParse(c.req.query());
     if (!parsed.success)
       throw new ApiError("bad_request", "Invalid query", parsed.error.issues);

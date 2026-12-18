@@ -1,4 +1,5 @@
 import {
+  appendFile,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -29,6 +30,7 @@ import { createBusSupervisor } from "./bus-supervisor.ts";
 import { createConnectorEngine } from "./connector-engine.ts";
 import { connectorClipboardText } from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
+import type { FeedFailure } from "./desktop-feed.ts";
 import { createDesktopMemory } from "./desktop-memory.ts";
 import {
   computeContentViewBounds,
@@ -41,6 +43,7 @@ import {
 import { desktopSettings } from "./desktop-settings.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
+import { type NativeFailure, notifyNative } from "./native-notification.ts";
 import {
   type DesktopWebSessionCookie,
   type ExchangeDesktopAuthCodeOptions,
@@ -1316,6 +1319,25 @@ export async function bootElectronDesktop(
     return { status: "checked", version: release.version };
   }
   let pickerOpen = false;
+  // Only fixed categories and numeric HTTP statuses can enter this log.
+  const lastFailure = new Map<string, number>();
+  function reportNotificationFailure(category: FeedFailure | NativeFailure) {
+    const now = Date.now();
+    const last = lastFailure.get(category);
+    if (last !== undefined && now - last < 300000) return;
+    lastFailure.set(category, now);
+    const line = `${new Date(now).toISOString()} notifications ${category}\n`;
+    const fallback = () => console.warn(line.trim());
+    try {
+      const logs = app.getPath("logs");
+      mkdirSync(logs, { recursive: true });
+      appendFile(join(logs, "desktop.log"), line, { mode: 0o600 }, (error) => {
+        if (error) fallback();
+      });
+    } catch {
+      fallback();
+    }
+  }
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
@@ -1714,29 +1736,14 @@ export async function bootElectronDesktop(
         return keepRunning;
       },
     ),
-    notify: ({ title, body, open, snooze }) => {
-      const Native = electron.Notification;
-      if (!Native?.isSupported()) return;
-      try {
-        const toast = new Native({
-          title,
-          body,
-          actions: [
-            { type: "button", text: "Open tab" },
-            { type: "button", text: "Snooze 1h" },
-          ],
-        });
-        toast.on("click", open);
-        toast.on("action", (_, index) => {
-          if (index === 0) open();
-          else if (index === 1) snooze();
-        });
-        toast.show();
-        return () => toast.close();
-      } catch {
-        return;
-      }
-    },
+    reportFeedFailure: reportNotificationFailure,
+    notify: (alert) =>
+      notifyNative(
+        electron.Notification,
+        platform === "darwin" && isPackaged,
+        alert,
+        reportNotificationFailure,
+      ),
     busSupervisor,
     revokeSession: async (origin, tokenId, token) => {
       await Promise.all([

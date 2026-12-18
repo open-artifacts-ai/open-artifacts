@@ -164,6 +164,7 @@ export interface DesktopRuntimeOptions {
   notice?(message: string): void;
   tabSession?: ReturnType<typeof import("./tab-session.ts").tabSession>;
   homeUrl: string;
+  reportFeedFailure?: FeedHost["report"];
   notify?: FeedHost["notify"];
   settings?: (action: Exclude<SettingsAction, "restart">) => Promise<unknown>;
   readAgentCount?: (origin: string) => Promise<number>;
@@ -487,7 +488,12 @@ export function createDesktopRuntime(
         currentInstanceOrigin,
         token,
         opts.fetchFn ?? fetch,
-        { notify: opts.notify, changed: refreshTrayMenu, open: showArtifact },
+        {
+          report: opts.reportFeedFailure,
+          notify: opts.notify,
+          changed: refreshTrayMenu,
+          open: showArtifact,
+        },
       );
     const read = opts.readAgentCount;
     if (!read) return;

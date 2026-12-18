@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -351,6 +358,133 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       }),
     });
   }
+
+  it("writes only the HTTP category to desktop.log after a failed sign-in poll", async () => {
+    const mock = makeMockElectron();
+    const booted = await bootWithLogin(
+      mock,
+      "darwin",
+      undefined,
+      async (input) =>
+        String(input).includes("/desktop/feed")
+          ? new Response("private response", { status: 403 })
+          : Response.json({ flags: {} }),
+    );
+    if (!booted) throw Error("Boot failed");
+    try {
+      await mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/", isMainFrame: true },
+        },
+        { instanceOrigin: "https://team.example" },
+      );
+      const log = join(mock.electron.app.getPath("logs"), "desktop.log");
+      await vi.waitFor(() =>
+        expect(readFileSync(log, "utf8")).toMatch(
+          /^[0-9T:.Z-]+ notifications http-403\n$/,
+        ),
+      );
+    } finally {
+      booted.runtime.stop();
+    }
+  });
+
+  it.each(["darwin", "win32"] as const)(
+    "starts the feed on %s sign-in and opens the clicked thread",
+    async (platform) => {
+      const mock = makeMockElectron();
+      mock.electron.app.setAppUserModelId = vi.fn();
+      const toast = new EventEmitter();
+      const shown = once(toast, "shown");
+      mock.electron.Notification = class extends EventEmitter {
+        static isSupported() {
+          return true;
+        }
+        show() {
+          toast.once("click", () => this.emit("click"));
+          toast.emit("shown");
+        }
+        close() {}
+      };
+      const calls: unknown[] = [];
+      const origin = "https://team.example";
+      const booted = await bootWithLogin(
+        mock,
+        platform,
+        undefined,
+        async (input, init) => {
+          if (!String(input).includes("/desktop/feed"))
+            return Response.json({ flags: {} });
+          calls.push([input, init?.headers]);
+          const first = calls.length === 1;
+          return Response.json({
+            cursor: first ? "one" : "two",
+            counts: { asks: 0 },
+            items: first
+              ? []
+              : [
+                  {
+                    id: "abc",
+                    kind: "mention",
+                    actor: { kind: "agent", name: "Design", me: false },
+                    artifact: { id: "page", title: "Memo" },
+                    text: "Hi",
+                    href: "/a/page?thread=123",
+                    createdAt: "2026-12-14T00:00:00Z",
+                  },
+                ],
+          });
+        },
+      );
+      if (!booted) throw Error("Boot failed");
+      try {
+        if (platform === "win32")
+          expect(mock.electron.app.setAppUserModelId).toHaveBeenCalledWith(
+            "com.openartifacts.desktop",
+          );
+        await mock.ipcHandlers.get("auth:start-sign-in")?.(
+          {
+            sender: mock.webContentsObj,
+            senderFrame: { url: "app://desktop/", isMainFrame: true },
+          },
+          { instanceOrigin: origin },
+        );
+        expect(calls).toEqual([
+          [`${origin}/api/v1/desktop/feed`, { Authorization: "Bearer test" }],
+        ]);
+        booted.runtime.pollFeed();
+        await shown;
+        expect(calls[1]).toEqual([
+          `${origin}/api/v1/desktop/feed?since=one`,
+          { Authorization: "Bearer test" },
+        ]);
+        mock.show.mockClear();
+        mock.focus.mockClear();
+        toast.emit("click");
+        expect(mock.show).toHaveBeenCalledOnce();
+        expect(mock.focus).toHaveBeenCalledOnce();
+        const tabs = booted.runtime.tabManager.getTabBarSnapshot();
+        expect(
+          tabs.visibleTabs.find((t) => t.id === tabs.activeTabId)?.url,
+        ).toBe(`${origin}/a/page?thread=123`);
+        const next = "https://next.example";
+        await mock.ipcHandlers.get("auth:start-sign-in")?.(
+          {
+            sender: mock.webContentsObj,
+            senderFrame: { url: "app://desktop/", isMainFrame: true },
+          },
+          { instanceOrigin: next },
+        );
+        expect(calls[2]).toEqual([
+          `${next}/api/v1/desktop/feed`,
+          { Authorization: "Bearer test" },
+        ]);
+      } finally {
+        booted.runtime.stop();
+      }
+    },
+  );
 
   it.each([
     ["timeout", "timeout"],
