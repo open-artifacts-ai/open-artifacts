@@ -60,57 +60,104 @@ export function claudeWaitingHookCommand(
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-const isLink = (path: string): boolean => {
-  try {
-    return lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
-  }
-};
+type HookGroup = Record<string, unknown> & { hooks: Record<string, unknown>[] };
 
-type HookItem = Record<string, unknown>;
-type HookGroup = Record<string, unknown> & { hooks?: unknown[] };
+function validGroups(groups: unknown): groups is HookGroup[] {
+  return (
+    Array.isArray(groups) &&
+    groups.every(
+      (g) =>
+        isRecord(g) &&
+        (g.matcher === undefined || typeof g.matcher === "string") &&
+        Array.isArray(g.hooks) &&
+        g.hooks.every(isRecord),
+    )
+  );
+}
 
 function stripExactCommands(
-  groups: unknown[],
+  groups: HookGroup[],
   owned: ReadonlySet<string>,
 ): HookGroup[] {
-  const out: HookGroup[] = [];
-  for (const g of groups) {
-    if (!isRecord(g) || !Array.isArray(g.hooks)) {
-      if (isRecord(g)) out.push(g as HookGroup);
-      continue;
-    }
-    const kept = g.hooks.filter(
+  return groups.flatMap((group) => {
+    const hooks = group.hooks.filter(
       (h) =>
-        !(isRecord(h) && typeof h.command === "string" && owned.has(h.command)),
+        !(
+          h.type === "command" &&
+          typeof h.command === "string" &&
+          owned.has(h.command)
+        ),
     );
-    if (kept.length > 0) out.push({ ...g, hooks: kept });
-  }
-  return out;
+    if (hooks.length === group.hooks.length) return [group];
+    return hooks.length ? [{ ...group, hooks }] : [];
+  });
 }
 
 function readSettings(
   path: string,
 ):
   | { ok: true; doc: Record<string, unknown>; existed: boolean }
-  | { ok: false } {
-  if (isLink(path) || isLink(dirname(path))) return { ok: false };
+  | { ok: false; state: "unsupported" | "unknown" } {
   let text: string;
   try {
+    if (lstatSync(dirname(path)).isSymbolicLink() || !lstatSync(path).isFile())
+      return { ok: false, state: "unsupported" };
     text = readFileSync(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT")
       return { ok: true, doc: {}, existed: false };
-    return { ok: false };
+    return { ok: false, state: "unknown" };
   }
   try {
     const parsed: unknown = JSON.parse(text);
-    if (!isRecord(parsed)) return { ok: false };
+    if (!isRecord(parsed)) return { ok: false, state: "unknown" };
     return { ok: true, doc: parsed, existed: true };
   } catch {
-    return { ok: false };
+    return { ok: false, state: "unknown" };
   }
+}
+
+type HookCoverage = "registered" | "incomplete" | "unsupported" | "unknown";
+
+const disabled = (doc: Record<string, unknown>) =>
+  doc.disableAllHooks === true || doc.allowManagedHooksOnly === true;
+
+// Report registration only. Never return settings, paths, commands or parse errors.
+export function claudeWaitingHookCoverage(opts: {
+  home: string;
+  busHome: string;
+  env?: Record<string, string | undefined>;
+}): HookCoverage {
+  const read = readSettings(claudeSettingsFile(opts));
+  if (!read.ok) return read.state;
+  const { hooks } = read.doc;
+  if (hooks === undefined || disabled(read.doc)) return "incomplete";
+  if (!isRecord(hooks)) return "unsupported";
+  const command = readRecord(opts.busHome)?.command;
+  let complete = true;
+  for (const { event, matcher } of CLAUDE_WAITING_HOOK_EVENTS) {
+    const groups = hooks[event] === undefined ? [] : hooks[event];
+    if (!validGroups(groups)) return "unsupported";
+    let count = 0;
+    for (const group of groups) {
+      for (const hook of group.hooks) {
+        if (typeof command !== "string" || !command || hook.command !== command)
+          continue;
+        count++;
+        if (
+          hook.type !== "command" ||
+          (group.matcher ?? "") !== matcher ||
+          group.disabled === true ||
+          hook.disabled === true ||
+          hook.enabled === false ||
+          group.enabled === false
+        )
+          complete = false;
+      }
+    }
+    if (count !== 1) complete = false;
+  }
+  return complete ? "registered" : "incomplete";
 }
 
 /**
@@ -122,35 +169,35 @@ export function installClaudeWaitingHooks(opts: {
   busHome: string;
   env?: Record<string, string | undefined>;
   busBin: string[];
-}): { changed: boolean; skipped?: string } {
+}): { changed: boolean; skipped?: boolean } {
   const path = claudeSettingsFile(opts);
   const read = readSettings(path);
-  if (!read.ok)
-    return {
-      changed: false,
-      skipped: `Left ${path} alone (symlink or invalid JSON).`,
-    };
+  if (!read.ok || disabled(read.doc)) return { changed: false, skipped: true };
   const cmd = claudeWaitingHookCommand(opts.busBin, opts.home, opts.busHome);
   const prev = readRecord(opts.busHome)?.command;
   const owned = new Set<string>([cmd, ...(prev ? [prev] : [])]);
   const existingHooks = read.doc.hooks;
   if (existingHooks !== undefined && !isRecord(existingHooks))
-    return {
-      changed: false,
-      skipped: `Left ${path} alone: hooks has an unexpected shape.`,
-    };
+    return { changed: false, skipped: true };
 
+  let skipped = false;
+  let installed = false;
   const hooks: Record<string, unknown> = { ...(existingHooks ?? {}) };
   for (const { event, matcher } of CLAUDE_WAITING_HOOK_EVENTS) {
-    const cur = hooks[event];
-    if (cur !== undefined && !Array.isArray(cur)) continue;
-    const base = stripExactCommands(Array.isArray(cur) ? cur : [], owned);
+    const cur = hooks[event] === undefined ? [] : hooks[event];
+    if (!validGroups(cur)) {
+      skipped = true;
+      continue;
+    }
+    installed = true;
+    const base = stripExactCommands(cur, owned);
     const ours: HookGroup = {
       matcher,
-      hooks: [{ type: "command", command: cmd } satisfies HookItem],
+      hooks: [{ type: "command", command: cmd }],
     };
     hooks[event] = [...base, ours];
   }
+  if (!installed) return { changed: false, skipped: true };
   const next = `${JSON.stringify({ ...read.doc, hooks }, null, 2)}\n`;
   let changed = true;
   if (read.existed) {
@@ -160,7 +207,7 @@ export function installClaudeWaitingHooks(opts: {
   }
   if (changed) writeAtomic(path, next);
   if (prev !== cmd) writeRecord(opts.busHome, { command: cmd });
-  return { changed };
+  return { changed, skipped };
 }
 
 /**
@@ -188,7 +235,7 @@ export function uninstallClaudeWaitingHooks(opts: {
   let changed = false;
   for (const { event } of CLAUDE_WAITING_HOOK_EVENTS) {
     const cur = hooks[event];
-    if (!Array.isArray(cur)) continue;
+    if (!validGroups(cur)) continue;
     const nextGroups = stripExactCommands(cur, owned);
     if (JSON.stringify(nextGroups) !== JSON.stringify(cur)) {
       changed = true;
