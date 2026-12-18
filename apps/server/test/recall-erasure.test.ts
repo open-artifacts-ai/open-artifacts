@@ -6,6 +6,7 @@ import type { Env } from "../src/env.js";
 import {
   drainRecallDeletes,
   embedMemoryPages,
+  runMaintenance,
 } from "../src/page-reads/index.js";
 import { purgeNow } from "../src/services/artifacts.js";
 import { makeFolder, trashFolder } from "../src/services/folders.js";
@@ -262,4 +263,50 @@ it("retains a timed-out upsert through late provider delivery and writer recover
   expect(await purgeNow(off, id)).toBe(true);
   expect(index.store.has(vid)).toBe(false);
   expect(index.deletes.flat()).toEqual([vid]);
+});
+
+it("recall-reconcile maintenance reports incomplete when Vectorize deletion fails even if D1 succeeds", async () => {
+  const { e, off, index, id, client } = await fixture();
+  try {
+    await embedMemoryPages(e);
+    const vid = `m:${id}`;
+    expect(index.store.has(vid)).toBe(true);
+    index.failWrites = new Error("vectorize unavailable");
+    const forget = await tool(client, "forget_memory", {
+      id,
+      expectedVersion: 1,
+    });
+    expect(forget.isError, textOf(forget)).toBeFalsy();
+    // Keep Vectorize failing while D1 stays healthy and serving is off.
+    const failed = await runMaintenance(off, {
+      job: "recall-reconcile",
+      at: Date.now(),
+    });
+    expect(failed.complete).toBe(false);
+    expect(failed.census.failedCalls).toBe(0);
+    expect(failed.census.rejected).toBe(0);
+    expect(failed.census.operationFailures).toBeGreaterThanOrEqual(1);
+    expect(failed.held).toBe(0);
+    expect(index.store.has(vid)).toBe(true);
+    // Once Vectorize recovers, the same child drains the delete and completes.
+    index.failWrites = null;
+    const recovered = await runMaintenance(off, {
+      job: "recall-reconcile",
+      at: Date.now(),
+    });
+    expect(recovered.complete).toBe(true);
+    expect(recovered.census.operationFailures).toBe(0);
+    expect(recovered.census.rejected).toBe(0);
+    expect(recovered.held).toBe(0);
+    expect(index.store.has(vid)).toBe(false);
+    expect(
+      await env.DB.prepare(
+        "select vector_id from user_word_vector_deletes where vector_id=?",
+      )
+        .bind(vid)
+        .first(),
+    ).toBeNull();
+  } finally {
+    await close(client);
+  }
 });

@@ -255,7 +255,7 @@ export async function runMaintenance(
             const out = await maintenanceUnit(env, 32, (e) =>
               reconcileUserWords(e, request.at),
             );
-            unfinished = !del.admitted || !out.admitted;
+            unfinished = !del.admitted || !del.value || !out.admitted;
             return 0;
           }
           case "memory-embed": {

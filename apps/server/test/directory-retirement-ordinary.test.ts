@@ -187,6 +187,94 @@ it("retains the initial directory page while an already-applied suspension still
   await expect(bind()).resolves.toBeUndefined();
 });
 
+it("advances past a full batch of 25 pending owner-offboard notices without starving later active users on the same page", async () => {
+  const e: Env = {
+    ...env,
+    OAUTH_STORE: "d1",
+    OAUTH_KV: undefined,
+    HOSTED: "1",
+  };
+  // Keep one surviving owner so all 25 co-owners are offboardable.
+  const survivor = await seedUser(
+    `surviving-owner-${newId()}@example.test`,
+    "owner",
+  );
+  const tag = newId();
+  const pendingIds: string[] = [];
+  const pendingPage = [];
+  for (let i = 0; i < 25; i++) {
+    const uid = `00-${tag}-${String(i).padStart(2, "0")}`;
+    const sub = `sub-pending-${tag}-${i}`;
+    const email = `pending-owner-${tag}-${i}@example.test`;
+    pendingIds.push(uid);
+    await e.DB.batch([
+      e.DB.prepare(
+        "insert into users(id,email,name,role,status,created_at) values(?,?,?,'owner','active',?)",
+      ).bind(uid, email, `Owner ${i}`, Date.now()),
+      e.DB.prepare(
+        "insert into identities(provider,subject,tenant,user_id,created_at,directory_bound) values('google',?,'example.test',?,?,1)",
+      ).bind(sub, uid, Date.now()),
+    ]);
+    pendingPage.push({
+      id: sub,
+      primaryEmail: email,
+      suspended: true,
+      deleted: false,
+      isAdmin: false,
+      customerId: "C-original",
+    });
+  }
+  // Pass 1: commit all 25 co-owners as suspended with pending offboard notices
+  // and unsettled OAuth cutoff demands.
+  await expect(
+    bindPage(e, pendingPage, { tenant: "example.test", allowEmail: false }),
+  ).rejects.toMatchObject({ code: "storage_unavailable" });
+  expect(
+    await e.DB.prepare(
+      "select count(*) n from settings where key like 'directory:owner-offboard:%' and json_extract(value,'$.state')='pending'",
+    ).first<number>("n"),
+  ).toBeGreaterThanOrEqual(25);
+  // Add a 26th active member whose user_id sorts after all 25 pending rows.
+  const activeId = `zz-${tag}-active`;
+  const activeSub = `sub-active-${tag}`;
+  const activeEmail = `active-tail-${tag}@example.test`;
+  await e.DB.batch([
+    e.DB.prepare(
+      "insert into users(id,email,name,role,status,created_at) values(?,?,?,'member','active',?)",
+    ).bind(activeId, activeEmail, "Tail Member", Date.now()),
+    e.DB.prepare(
+      "insert into identities(provider,subject,tenant,user_id,created_at,directory_bound) values('google',?,'example.test',?,?,1)",
+    ).bind(activeSub, activeId, Date.now()),
+  ]);
+  const fullPage = [
+    ...pendingPage,
+    {
+      id: activeSub,
+      primaryEmail: activeEmail,
+      suspended: true,
+      deleted: false,
+      isAdmin: false,
+      customerId: "C-original",
+    },
+  ];
+  // Pass 2: the 25 pending owner-offboard rows fill LIMIT 25, yet keyset
+  // pagination still reaches and suspends the 26th active user while keeping
+  // the page pending until all OAuth cutoffs settle.
+  await expect(
+    bindPage(e, fullPage, { tenant: "example.test", allowEmail: false }),
+  ).rejects.toMatchObject({ code: "storage_unavailable" });
+  expect(
+    await e.DB.prepare("select status from users where id=?")
+      .bind(activeId)
+      .first("status"),
+  ).toBe("suspended");
+  expect(
+    await e.DB.prepare("select status from users where id=?")
+      .bind(survivor)
+      .first("status"),
+  ).toBe("active");
+});
+
 it("disconnect preserves unfinished tenant work and journals all owner notices before bounded delivery", async ({
   task,
 }) => {

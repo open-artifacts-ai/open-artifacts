@@ -89,13 +89,17 @@ const LINK_CREATED = `insert or ignore into identities
   where not exists (select 1 from identities i
                     where i.provider = 'google' and i.subject = ${ID})`;
 
-/** Active install users bound to a suspended directory user. */
-const SUSPENDED_LINKED = `select i.user_id id from identities i
+/** Active install users bound to a suspended directory user, or suspended
+ * former owners with a pending offboard notice. Ordered by user_id for
+ * keyset pagination so pending rows cannot starve later active users. */
+const SUSPENDED_LINKED = `select distinct i.user_id id from identities i
   join users u on u.id = i.user_id
   where i.provider = 'google' and (u.status = 'active' or (u.status='suspended' and exists
     (select 1 from settings n where n.key='directory:owner-offboard:'||hex(cast(u.id as blob))||':'||u.session_epoch
       and json_extract(n.value,'$.state')='pending')))
     and i.subject in (select value from json_each(?1))
+    and i.user_id > ?2
+  order by i.user_id
   limit ${SUSPEND_BATCH}`;
 
 const domainOf = (email: string) => email.slice(email.lastIndexOf("@") + 1);
@@ -204,16 +208,19 @@ export async function bindPage(
       : []),
   ]);
   if (suspended.length === 0) return;
-  // Every suspended linked user on the page, in batches: each batch's rows
-  // leave 'active', so the next read returns the rest. Bounded by the page
-  // (a row that fails to change can't loop forever).
+  // Every suspended linked user on the page, in batches ordered by user_id
+  // with a keyset cursor so rows that remain pending (e.g. a suspended former
+  // owner whose offboard notice awaits OAuth cutoff completion) cannot fill
+  // every batch and starve later active users on the same page.
   const ids = JSON.stringify(suspended);
+  let after = "";
   let pendingCutoff: unknown;
   for (let i = 0; i <= Math.ceil(suspended.length / SUSPEND_BATCH); i++) {
     const { results } = await stmt(env.DB, SUSPENDED_LINKED)
-      .bind(ids)
+      .bind(ids, after)
       .all<{ id: string }>();
     if (results.length === 0) break;
+    after = results[results.length - 1]?.id ?? after;
     for (const r of results) {
       guard();
       try {
@@ -233,6 +240,7 @@ export async function bindPage(
         throw error;
       }
     }
+    if (results.length < SUSPEND_BATCH) break;
   }
   if (pendingCutoff !== undefined) throw pendingCutoff;
   // A previous attempt may already have applied the status cutoff before
