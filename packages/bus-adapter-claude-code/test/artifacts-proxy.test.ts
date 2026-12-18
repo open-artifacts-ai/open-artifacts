@@ -1119,9 +1119,15 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(await call()).toBe(s1);
   });
 
-  it.each(["opencode", "cyberstrike", "hermes", "openclaw"])(
-    "forwards the %s plugin's per-call proof only with machine auth",
-    async (host) => {
+  it.each([
+    ["opencode", "opencode"],
+    ["opencode", "C:\\Users\\Jo Doe\\.opencode\\bin\\opencode.exe"],
+    ["cyberstrike", "cyberstrike"],
+    ["hermes", "hermes"],
+    ["openclaw", "openclaw"],
+  ] as const)(
+    "forwards the %s plugin's per-call proof from %s only with machine auth",
+    async (host, processName) => {
       const home = makeTmpDir();
       const native = Buffer.alloc(32, 3).toString("base64url");
       for (const token of ["oa_machine_test", undefined]) {
@@ -1142,7 +1148,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
                 host === "hermes" || host === "openclaw"
                   ? { OA_BUS_ARTIFACTS_PLUGIN: host }
                   : {},
-              proc: () => ({ name: host, ppid: 1 }),
+              proc: () => ({ name: processName, ppid: 1 }),
             }),
           fetch: async (_url, init) => {
             const headers = new Headers(init?.headers);

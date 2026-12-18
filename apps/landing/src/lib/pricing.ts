@@ -3,6 +3,8 @@
 // The original home opens on Yearly: the per-month figure first, the yearly total under it.
 
 export type Plan = {
+  /** Stable conversion name. Solo is the paid individual plan. */
+  key: "pro" | "team" | "business" | "self_host";
   name: string;
   blurb: string;
   detail: string;
@@ -19,6 +21,7 @@ export type Plan = {
 
 export const PLAN_LIST: Omit<Plan, "cta">[] = [
   {
+    key: "pro",
     name: "Solo",
     blurb: "You and your agents",
     detail: "Free for 30 days. No card needed.",
@@ -29,6 +32,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     pop: false,
   },
   {
+    key: "team",
     name: "Team",
     blurb: "Invite your team",
     detail: "Start a 30-day free trial when you invite someone.",
@@ -39,6 +43,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     pop: true,
   },
   {
+    key: "business",
     name: "Business",
     blurb: "Controls for your company",
     detail: "View and export 400 days of audit history.",
@@ -49,6 +54,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     pop: false,
   },
   {
+    key: "self_host",
     name: "Self-host",
     blurb: "In your own account",
     detail: "Run Open Artifacts on your own Cloudflare account.",

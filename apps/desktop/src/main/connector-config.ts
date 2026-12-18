@@ -1,6 +1,7 @@
 import { isDeepStrictEqual as same } from "node:util";
 import {
   jsoncServers,
+  removeIfEmpty,
   removeJsoncValue,
   setJsoncValue,
 } from "@oa/bus-adapter-mcp-json";
@@ -9,6 +10,7 @@ import {
   type ConnectorDefinition,
   CorruptConfigError,
 } from "@oa/desktop-core";
+import type { OpenCodePlugin } from "@open-artifacts/bus/src/steps/opencode.ts";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { type AST, parseTOML } from "toml-eslint-parser";
 
@@ -176,12 +178,12 @@ export function mergeTomlMcpConfig(
   }
 }
 
-function section(def: ConnectorDefinition) {
+function section(def: ConnectorDefinition, plugin?: OpenCodePlugin) {
   switch (def.configFormat) {
     case "json-servers":
       return ["servers"];
     case "json-opencode":
-      return ["mcp", "servers"];
+      return plugin === "v1" ? ["mcp"] : ["mcp", "servers"];
     default:
       return ["mcpServers"];
   }
@@ -189,7 +191,15 @@ function section(def: ConnectorDefinition) {
 
 export function parseServers(def: ConnectorDefinition, raw: string) {
   if (def.configFormat === "toml") return tomlDoc(raw).mcp_servers;
-  return jsoncServers(raw.replace(/^\uFEFF/, ""), section(def));
+  const body = raw.replace(/^\uFEFF/, "");
+  const servers = jsoncServers(body, section(def));
+  if (def.configFormat !== "json-opencode") return servers;
+  // OpenCode also reads flat v1 entries. Scan both so a version change
+  // cannot hide another workspace, a name collision, or an old oa_bus.
+  const { servers: _nested, ...flat } = jsoncServers(body, ["mcp"]);
+  if (Object.keys(flat).some((key) => Object.hasOwn(servers, key)))
+    throw new CorruptConfigError("Ambiguous OpenCode server name");
+  return { ...flat, ...servers };
 }
 
 export function editServer(
@@ -197,6 +207,7 @@ export function editServer(
   raw: string | null,
   serverName: string,
   entry?: Entry,
+  plugin?: OpenCodePlugin,
 ) {
   if (def.configFormat === "toml")
     return mergeTomlMcpConfig(raw, {
@@ -208,12 +219,30 @@ export function editServer(
   if (entry) assertNoPlaintextSecrets(entry);
   const servers = parseServers(def, before);
   checkName(serverName, servers);
-  if (same(servers[serverName], entry)) return before;
-  const path = [...section(def), serverName];
+  const path = [...section(def, plugin), serverName];
   const body = before.replace(/^\uFEFF/, "");
-  const next =
-    before.slice(0, before.length - body.length) +
-    (entry ? setJsoncValue(body, path, entry) : removeJsoncValue(body, path));
+  // Only move the named server. Other workspace and user entries stay put.
+  let previous = path;
+  if (
+    def.configFormat === "json-opencode" &&
+    Object.hasOwn(servers, serverName)
+  ) {
+    const nested = jsoncServers(body, ["mcp", "servers"]);
+    previous = [
+      ...section(def, Object.hasOwn(nested, serverName) ? "v2" : "v1"),
+      serverName,
+    ];
+  }
+  const moving = !same(previous, path);
+  if (!moving && same(servers[serverName], entry)) return before;
+  let edited = body;
+  if (!entry || moving) {
+    edited = removeJsoncValue(body, previous);
+    if (previous.length === 3)
+      edited = removeIfEmpty(edited, ["mcp", "servers"]);
+  }
+  if (entry) edited = setJsoncValue(edited, path, entry);
+  const next = before.slice(0, before.length - body.length) + edited;
   if (entry) servers[serverName] = entry;
   else delete servers[serverName];
   if (!same(parseServers(def, next), servers))

@@ -55,6 +55,7 @@ export interface Bridge {
   readonly appOrigin: string | undefined;
   /** #2408: the shell's own protocol, or 0 until it says (an older shell never does). */
   shellProtocol(): number;
+  agentEnabled(): boolean;
   call<M extends RuntimeMethod>(
     method: M,
     params: RuntimeParams<M>,
@@ -95,6 +96,8 @@ export function createBridge(
   /** Set by the first shell message; a late shell is still accepted. */
   let shell = false;
   let shellProto = 0;
+  let agentWelcome = false;
+  let agentProtocol = false;
   /** The first data_editors_only refusal has been logged. */
   let editorsWarned = false;
   const noShell = () => new RuntimeError("no_shell", RAW_VIEW_MESSAGE);
@@ -129,7 +132,19 @@ export function createBridge(
       return;
     }
     shell = true;
-    if (m.type === "shell.protocol") shellProto = m.protocol;
+    const trusted = !!appOrigin && origin === appOrigin && !!nonce;
+    if (m.type === "shell.protocol") {
+      shellProto = m.protocol;
+      agentProtocol = trusted && shellProto >= s.PROTOCOL_AGENT_ACTIONS;
+    }
+    if (m.type === "welcome")
+      agentWelcome = trusted && m.capabilities.agent === true;
+    if (
+      m.type === "result" &&
+      pending.get(m.id)?.method.startsWith("agent.") &&
+      !trusted
+    )
+      return;
     if (m.type !== "result") {
       for (const l of [...listeners]) {
         try {
@@ -174,14 +189,19 @@ export function createBridge(
     nonce,
     appOrigin,
     shellProtocol: () => shellProto,
+    agentEnabled: () => agentWelcome && agentProtocol,
     call(method, params) {
       if (raw) return Promise.reject(noShell());
       const id = newCallId();
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new RuntimeError("internal", "shell did not respond"));
-        }, CALL_TIMEOUT_MS);
+        // The person may need time to read and edit the full proposal.
+        const timer = setTimeout(
+          () => {
+            pending.delete(id);
+            reject(new RuntimeError("internal", "shell did not respond"));
+          },
+          method === "agent.request" ? 5 * 60_000 : CALL_TIMEOUT_MS,
+        );
         pending.set(id, {
           method,
           resolve: resolve as (v: unknown) => void,
@@ -202,7 +222,18 @@ export function createBridge(
           if (!parsed.success)
             return fail("bad_request", `invalid params for ${method}`);
           try {
-            post(s, { oa: 1, type: "call", id, method, params: parsed.data });
+            const call = {
+              oa: 1,
+              type: "call",
+              id,
+              method,
+              params: parsed.data,
+            } as const;
+            if (method.startsWith("agent.")) {
+              if (!appOrigin || !agentProtocol || !agentWelcome)
+                return fail("capability_denied", "Agent actions unavailable");
+              win.parent.postMessage({ ...call, nonce }, appOrigin);
+            } else post(s, call);
           } catch {
             // DataCloneError: params that postMessage cannot copy.
             fail("bad_request", "params are not cloneable");

@@ -10,6 +10,8 @@ export default defineConfig({
       name: "landing-routes",
       hooks: {
         "astro:config:setup"({ command, injectRoute }) {
+          // Render the Workers headers with the same build env as the pages.
+          injectRoute({ pattern: "/_headers", entrypoint: "./src/headers.ts" });
           const refresh =
             process.env.LANDING_V10 === "true" || command === "dev";
           injectRoute({

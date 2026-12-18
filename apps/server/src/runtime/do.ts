@@ -83,6 +83,11 @@ import {
   type ThumbResult,
 } from "../services/thumbs.js";
 import {
+  AGENT_RUN_SCHEMA,
+  type AgentRunInput,
+  AgentRuns,
+} from "./agent-runs.js";
+import {
   ANSWER_LOCK_TTL_MS,
   acquireAnswerLock,
   addHeld,
@@ -543,6 +548,7 @@ create table if not exists thumb_job (
 create table if not exists access_change (
   id integer primary key check (id = 1), at integer not null
 );
+${AGENT_RUN_SCHEMA}
 ${VIEWER_SCHEMA}
 ${COMMENTS_SCHEMA}`;
 
@@ -572,6 +578,8 @@ const DATA_IP_TAG = "~d:ip";
 export const EVENTS_VERSION_HEADER = "X-OA-Version";
 export const EVENTS_NAMED_HEADER = "X-OA-Named";
 export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
+export const EVENTS_AGENT_HEADER = "X-OA-Agent-Runs";
+const agentTag = (actor: string) => `~ev:agent:${actor}`;
 /** An opaque, account-scoped request identifier plus a hash of the intended write. */
 export type MobileRequest = { key: string; digest: string };
 
@@ -589,6 +597,8 @@ const STALE_RETRY_MARGIN_MS = 250;
 
 /** A new version, broadcast to R.events sockets by scheduleIndex. */
 export type VersionEvent = {
+  /** Internal proof from the publish path. Never projected onto the version frame. */
+  agentPublisher?: { userId: string; identityId: string };
   at: string;
   by: { kind: "user" | "agent"; name: string | null };
   /**
@@ -660,6 +670,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
           ?.flushDueAt,
       ];
       await this.ctx.storage.deleteAlarm();
+      const runsDue = this.agentRuns.due();
+      if (Number.isFinite(runsDue)) due.push(runsDue);
       for (const at of due) if (at != null) await this.armAt(at);
       return result;
     });
@@ -1820,6 +1832,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       tags = [EVENTS_TAG, pool, named ? EVENTS_NAMED_TAG : EVENTS_ANON_TAG];
       if (req.headers.get(EVENTS_COMMENTS_HEADER) === "1")
         tags.push(EVENTS_COMMENTS_TAG);
+      if (userId && req.headers.get(EVENTS_AGENT_HEADER) === "1")
+        tags.push(agentTag(userId));
       const tag = `ea:${actor}`;
       if (
         this.ctx.getWebSockets(tag).length >=
@@ -2102,6 +2116,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
       fail("bad_request", "invalid version");
     // The object's own share of index_enqueue's wall time (returned).
     const t0 = Date.now();
+    if (event?.agentPublisher) {
+      this.agentRuns.expire(this.now());
+      this.agentRuns.publish(version, event.agentPublisher, this.now());
+    }
     if (event) this.broadcastVersion(version, event);
     const due = this.now() + INDEX_DELAY_MS;
     this.sql.exec(
@@ -2367,6 +2385,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       } else next = Math.min(next, t + SOCKET_TTL_MS);
     }
     this.viewers.alarm(now);
+    this.agentRuns.expire(now);
     const job = this.pendingIndex();
     // Gate off: no thumbnail bookkeeping at all (a job queued while it was
     // on stays dormant, unread and unattempted).
@@ -2452,7 +2471,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const pendingThumb = thumbs ? this.pendingThumbnail() : null;
     if (pendingThumb) next = Math.min(next, pendingThumb.due);
     // A close or touch can have armed an earlier deadline during any await.
-    next = Math.min(next, this.viewers.due);
+    next = Math.min(next, this.viewers.due, this.agentRuns.due());
     // A mutation may still be awaiting its alarm write before committing dirty rows.
     if (
       this.wordArtifactId() &&
@@ -2907,6 +2926,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           !this.pendingHeldRetry() &&
           !(serverThumbnails(this.env) && this.pendingThumbnail()) &&
           !Number.isFinite(this.viewers.due) &&
+          !Number.isFinite(this.agentRuns.due()) &&
           this.ctx.getWebSockets().length === 0
         )
           await this.ctx.storage.deleteAlarm();
@@ -2964,6 +2984,54 @@ export class ArtifactRuntime extends DurableObject<Env> {
       marked,
       complete: this.wordPreparing === 0 && !this.wordsPending(),
     };
+  }
+
+  /** #5034: a per-person tag, assigned only by an authorized interactive upgrade. */
+  private get agentRuns() {
+    return new AgentRuns(this.sql, (actor, run) => {
+      const msg = JSON.stringify({ type: "agent_run", run });
+      for (const ws of this.ctx.getWebSockets(agentTag(actor))) {
+        try {
+          ws.send(msg);
+        } catch {
+          // Closing socket. The receipt is also available on reconnect.
+        }
+      }
+    });
+  }
+
+  async beginAgentRun(input: AgentRunInput) {
+    const runs = this.agentRuns;
+    const now = this.now();
+    runs.expire(now);
+    const started = this.ctx.storage.transactionSync(() =>
+      runs.begin(input, now),
+    );
+    if (!("error" in started)) await this.armAt(runs.due());
+    return started;
+  }
+
+  agentRunList(actor: string) {
+    this.agentRuns.expire(this.now());
+    return this.agentRuns.list(actor);
+  }
+
+  pendingAgentRun(runId: string, owner: string) {
+    this.agentRuns.expire(this.now());
+    return this.agentRuns.pending(runId, owner);
+  }
+
+  settleAgentRun(
+    runId: string,
+    state: Parameters<AgentRuns["settle"]>[1],
+    deliveredTo?: string,
+  ) {
+    return this.agentRuns.settle(runId, state, this.now(), deliveredTo);
+  }
+
+  cancelAgentRun(actor: string, runId: string) {
+    this.agentRuns.expire(this.now());
+    return this.agentRuns.cancel(actor, runId, this.now());
   }
 
   /** #4201: Only events sockets authorized for comments.read learn open thread counts. */
@@ -4713,6 +4781,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
 }
 
 type RpcMethods =
+  | "beginAgentRun"
+  | "agentRunList"
+  | "pendingAgentRun"
+  | "settleAgentRun"
+  | "cancelAgentRun"
   | "get"
   | "list"
   | "listBudgeted"

@@ -9,6 +9,7 @@ import {
   type ShellToArtifact,
   type StreamFrame,
 } from "@oa/shared";
+import { type Agent, createAgent } from "./agent.js";
 import {
   type Bridge,
   createBridge,
@@ -26,6 +27,7 @@ export { RuntimeError, type RuntimeErrorCode } from "./bridge.js";
 
 export type Theme = "light" | "dark";
 export type Viewer = { email: string; name: string | null };
+export type { Agent, AgentRunHandle } from "./agent.js";
 export type { OnboardingProgress, StreamFrame };
 export type StreamStatus = "connected" | "offline";
 /**
@@ -62,6 +64,7 @@ export interface Collection {
 export interface OpenArtifacts {
   /** Resolves on the shell's `welcome` (at once in the raw view). */
   ready: Promise<void>;
+  agent: Agent;
   viewer: {
     /** The signed-in viewer, or null (anonymous viewers included). */
     get(): Promise<Viewer | null>;
@@ -479,6 +482,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
         }
         return;
       }
+      if (m.event === "agent.run" || m.event === "agent.status") return;
       if (!subs.has(m.collection)) return;
       const prev = queues.get(m.collection) ?? Promise.resolve();
       // Queued behind pending deliveries so a resync is never overtaken by older changes.
@@ -586,6 +590,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
 
   const api: OpenArtifacts = {
     ready,
+    agent: createAgent(bridge),
     viewer: {
       get: () => bridge.call("viewer.get", {}),
       anonId: () => bridge.call("viewer.anonId", {}),

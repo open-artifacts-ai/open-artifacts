@@ -15,7 +15,7 @@ const { pricing } = Astro.props;
         <a class="hide-s" target="_blank" rel="noopener" href="/docs/get-started/">Docs</a>
         <a class="nav-price" aria-current={pricing ? "page" : undefined} href="/pricing">Pricing</a>
         <a class="hide-s" target="_blank" rel="noopener" href={REPO_URL}>GitHub</a>
-        <a target="_blank" rel="noopener" href={signup}>Get started</a>
+        <a data-signup target="_blank" rel="noopener" href={signup}>Get started</a>
         <ThemeToggle />
       </nav>
     </div>

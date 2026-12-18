@@ -1,4 +1,5 @@
 import {
+  AGENT_ACTIONS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -572,6 +573,24 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`DELETE ${ARTS}/attachments/:attachedId`]: art("publish", {
     ...signedIn,
     runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
+  // #5034: the handler additionally requires an interactive, non-embed session,
+  // explicit opt-in, an owner-authored current version and a verified recipient.
+  [`GET ${ARTS}/agent-actions`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: AGENT_ACTIONS_FLAG,
+  }),
+  [`POST ${ARTS}/agent-actions`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: AGENT_ACTIONS_FLAG,
+  }),
+  [`GET ${ARTS}/agent-actions/:runId`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: AGENT_ACTIONS_FLAG,
+  }),
+  [`POST ${ARTS}/agent-actions/:runId/cancel`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: AGENT_ACTIONS_FLAG,
   }),
   // #4286 Relink agent (404 while artifacts.relink_agent is off; owner/editor only).
   [`PUT ${ARTS}/linked-agent`]: art("publish", {

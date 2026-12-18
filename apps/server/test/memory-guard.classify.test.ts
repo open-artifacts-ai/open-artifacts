@@ -329,6 +329,8 @@ describe("memory guard route classification (#1218)", () => {
 
   it("guards the memory-specific writes on a memory item", () => {
     for (const k of [
+      "POST /api/v1/artifacts/:id/agent-actions",
+      "POST /api/v1/artifacts/:id/agent-actions/:runId/cancel",
       "PUT /api/v1/artifacts/:id/ask-slots/:key",
       "PUT /api/v1/artifacts/:id/data",
       "POST /api/v1/artifacts/:id/doc/ops",

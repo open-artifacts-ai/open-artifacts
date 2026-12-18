@@ -12,6 +12,11 @@ import {
   removeDesktopAdapter,
 } from "@open-artifacts/bus/src/steps/desktop.ts";
 import {
+  desktopOpenCodeReady,
+  prepareDesktopOpenCode,
+} from "@open-artifacts/bus/src/steps/desktop-opencode.ts";
+import type { OpenCodePlugin } from "@open-artifacts/bus/src/steps/opencode.ts";
+import {
   desktopMemoryEntry,
   desktopProxyEntry,
   installBusLauncher,
@@ -28,6 +33,7 @@ import {
   reviewDamage,
   setupEntry,
 } from "./connector-executor.ts";
+import { desktopOpenCode } from "./connector-opencode.ts";
 import {
   ConnectorReceipts,
   receiptProof,
@@ -95,6 +101,7 @@ function setupDiagnostic(error: unknown): string {
 
 interface Verification {
   stamp?: string;
+  openCode?: { stamp: string; plugin: OpenCodePlugin };
   services?: ServiceChecks;
   status: "checking" | "restart_needed" | "connected" | "settings_added";
   error?: string;
@@ -147,9 +154,12 @@ export function createConnectorEngine(deps: EngineOptions) {
       busHome,
       busBin: [desktopEntry.command, desktopEntry.args[0] as string],
     };
+    const openCode = desktopOpenCode(env, platform);
     const options = {
       env,
       platform,
+      openCodeBin: openCode.bin,
+      openCodePlugin: checks.get("opencode")?.openCode?.plugin,
       desktopEntry,
       mcpUrl: `${origin}/mcp`,
       primaryOrigin: bus?.primaryOrigin?.(),
@@ -162,7 +172,16 @@ export function createConnectorEngine(deps: EngineOptions) {
       assets: join(resources, "assets"),
       ...adapterFiles(env, active),
     };
-    return { options, adapter, runtime, origin, active, signal: current, busy };
+    return {
+      options,
+      adapter,
+      runtime,
+      origin,
+      active,
+      openCode,
+      signal: current,
+      busy,
+    };
   }
 
   async function connect(
@@ -248,6 +267,23 @@ export function createConnectorEngine(deps: EngineOptions) {
       return { ...failure(id, message), failureStage: stage };
     }
     try {
+      if (id === "opencode") {
+        // The version check runs before any registration or config write.
+        stage = "other";
+        const oc = await ctx.openCode.probe();
+        if (!active()) return failure(id, "changed");
+        if (oc.kind === "absent" || oc.kind === "unknown")
+          return fail(
+            "Could not verify the OpenCode version for live comments. Check that opencode --version works and retry.",
+          );
+        if (oc.kind === "unsupported")
+          return fail(
+            `OpenCode ${oc.version} cannot receive live comments. Update to OpenCode ${oc.minimum} or newer and retry.`,
+          );
+        stage = "bus_register";
+        if (!item.sharedAdapter) prepareDesktopOpenCode(adapter, oc.kind);
+        options.openCodePlugin = oc.kind;
+      }
       if (!bus?.ensureEnrollment)
         return fail("Machine enrollment is unavailable in this build.");
       const [enrollment] = await Promise.all([
@@ -316,10 +352,15 @@ export function createConnectorEngine(deps: EngineOptions) {
           };
         }
       }
-      stage = "config_write";
+      stage = "other";
       const reopen =
         id === "claude-desktop" && (await claudeDesktopRunning({ platform }));
       if (!active()) return failure(id, "changed");
+      if (id === "opencode" && ctx.openCode.changed())
+        return fail(
+          "OpenCode changed during setup. Retry to check its version.",
+        );
+      stage = "config_write";
       const entry = setupEntry(id, options, attempt);
       const launch: Launch = {
         command: options.desktopEntry.command,
@@ -347,7 +388,11 @@ export function createConnectorEngine(deps: EngineOptions) {
           verifyingStamp = saved.stamp;
           stage = "bus_register";
           try {
-            await installDesktopAdapter(id, adapter, saved.sharedAdapter);
+            await installDesktopAdapter(
+              id,
+              { ...adapter, openCodePlugin: options.openCodePlugin },
+              saved.sharedAdapter,
+            );
           } catch (error) {
             return {
               ok: false,
@@ -382,10 +427,37 @@ export function createConnectorEngine(deps: EngineOptions) {
           ...(result.services ? {} : { failureStage: stage }),
         };
       }
+      stage = "config_write";
       if (!saved?.exact || saved.attempt !== attempt)
         return fail("The app settings changed. Retry setup.");
+      stage = "bus_register";
+      if (
+        id === "opencode" &&
+        (!options.openCodePlugin ||
+          ctx.openCode.changed() ||
+          !desktopOpenCodeReady(
+            adapter,
+            options.openCodePlugin,
+            !!saved.sharedAdapter,
+          ))
+      )
+        return fail(
+          "Could not verify OpenCode’s live comment plugin. Check its settings and retry.",
+        );
       const status = reopen ? "restart_needed" : "connected";
-      checks.set(id, { stamp: saved.stamp, status, services: result.services });
+      checks.set(id, {
+        stamp: saved.stamp,
+        status,
+        services: result.services,
+        ...(id === "opencode" && options.openCodePlugin
+          ? {
+              openCode: {
+                plugin: options.openCodePlugin,
+                stamp: ctx.openCode.stamp(),
+              },
+            }
+          : {}),
+      });
       receipts.reset();
       return { ...result, status, memoryFailed: false };
     } catch (error) {
@@ -409,6 +481,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         !busy.has(id) &&
         check &&
         (check.stamp !== stamp ||
+          (check.openCode && check.openCode.stamp !== ctx.openCode.stamp()) ||
           refresh ||
           row.status === "config_error" ||
           row.status === "unreadable")
@@ -422,11 +495,12 @@ export function createConnectorEngine(deps: EngineOptions) {
         void connect(id, "check");
         check = checks.get(id);
       }
+      const { openCode: _local, ...verification } = check ?? {};
       return {
         ...row,
         backup: backups.has(id),
         configured: !!row.stamp,
-        ...check,
+        ...verification,
         memoryFailed: check?.services?.memory?.ok === false,
         localVerified:
           !!row.exact &&

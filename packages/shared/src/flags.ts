@@ -111,6 +111,8 @@ export const SYSTEM_ASKS_FLAG = "asks.system" as const;
 export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
 /** Runtime flag key for surgical inline editing (#4143). */
 export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
+/** Host-confirmed interactive artifact requests to the linked agent (#5034). */
+export const AGENT_ACTIONS_FLAG = "artifacts.agent_actions" as const;
 /** Viewer rosters on the artifact events socket and agent presence. */
 export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
 /** Runtime flag key for Library header & filters simplification v2 (#4163). */
@@ -202,6 +204,7 @@ export const RUNTIME_FLAGS = [
   SYSTEM_ASKS_FLAG,
   INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
+  AGENT_ACTIONS_FLAG,
   VIEWER_PRESENCE_FLAG,
   LIBRARY_HEADER_V2_FLAG,
   LIBRARY_DND_CONTEXT_MENU_FLAG,
@@ -283,6 +286,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SYSTEM_ASKS_FLAG]: false,
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
+  [AGENT_ACTIONS_FLAG]: false,
   [VIEWER_PRESENCE_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
@@ -343,6 +347,7 @@ export const RuntimeFlagsSchema = z.object({
   [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
+  [AGENT_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
@@ -533,6 +538,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Fix text directly on HTML and Markdown artifacts without asking an agent to republish.",
     stage: "beta",
   },
+  [AGENT_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
   [LIBRARY_HEADER_V2_FLAG]: { tier: "internal" },
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: { tier: "internal" },

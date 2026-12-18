@@ -210,15 +210,19 @@ export type BusHubRpc = {
   /** #3808: a send-only credential can address only its D1-pinned agent. */
   deliverAlert(hash: string, message: string): Promise<AlertResult>;
   /** #2175: drop the notices still held for an agent removed from thread `threadId` (its thread_reply and asker rows, and `commentIds`' targets); returns the withdrawn targets (not settled). */
-  withdrawHeld(args: {
-    namespace: string;
-    name: string;
-    identityId?: string;
-    roleId?: string;
-    artifactId: string;
-    threadId: string;
-    commentIds: string[];
-  }): Promise<{
+  withdrawHeld(
+    args:
+      | {
+          namespace: string;
+          name: string;
+          identityId?: string;
+          roleId?: string;
+          artifactId: string;
+          threadId: string;
+          commentIds: string[];
+        }
+      | { artifactId: string; runId: string },
+  ): Promise<{
     withdrawn: Array<{ commentId: string; kind: string; key: string }>;
   }>;
   /** #1822: the live session whose proof hashes to `hash`, in this member's own hub; else null. */

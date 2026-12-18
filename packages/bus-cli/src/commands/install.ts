@@ -4,12 +4,6 @@ import {
   daemonSocketPath,
   isNamedPipePath,
 } from "@oa/bus-adapter-claude-code";
-import {
-  MIN_OPENCODE_V1_VERSION,
-  opencodeVersion,
-  supportsOpenCodeV1,
-  supportsPromptId,
-} from "@oa/bus-adapter-opencode";
 import { codexBinFile } from "@oa/bus-daemon";
 import { BUS_CMD, type StatusReply } from "@oa/bus-ipc";
 import { verifiedInstallHint } from "@oa/bus-protocol";
@@ -48,6 +42,7 @@ import {
   setMenubarEnabled,
 } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
+import { detectOpenCode } from "../steps/opencode.ts";
 import { installShim } from "../steps/path-shim.ts";
 import { isDefaultHome } from "../steps/service.ts";
 import { fetchSkillText, installSkill } from "../steps/skill.ts";
@@ -385,10 +380,11 @@ function machineOrigin(ctx: Ctx): string | undefined {
 
 async function skippedLines(ctx: Ctx, h: Harness, reason: string) {
   if (h !== "opencode") return ctx.copy.skipped(h, tildeReason(ctx, h, reason));
-  const v = await opencodeVersion(ctx.exec);
-  if (v === undefined) return ctx.copy.opencodeUnknown();
-  if (!supportsPromptId(v) && !supportsOpenCodeV1(v))
-    return ctx.copy.opencodeTooOld(v, MIN_OPENCODE_V1_VERSION);
+  const oc = await detectOpenCode(ctx);
+  if (oc.kind === "absent" || oc.kind === "unknown")
+    return ctx.copy.opencodeUnknown();
+  if (oc.kind === "unsupported")
+    return ctx.copy.opencodeTooOld(oc.version, oc.minimum);
   // Not the version: a malformed config, a dangling link…
   return ctx.copy.skipped(h, reason);
 }

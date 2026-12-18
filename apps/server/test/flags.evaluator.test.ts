@@ -94,6 +94,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "share.panel_v2": false,
       "sharing.cross_instance": false,
       "artifacts.relink_agent": false,
+      "artifacts.agent_actions": false,
       "docs.images": false,
       "onboarding.inspiration_v1": false,
       "artifacts.react_runtime": false,
