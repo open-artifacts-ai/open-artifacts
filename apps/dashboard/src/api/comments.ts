@@ -41,6 +41,7 @@ import {
   useContext,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { z } from "zod";
@@ -240,10 +241,18 @@ export const useThreads = (id: string, enabled: boolean, guest = false) => {
   const qc = useQueryClient();
   const q = useQuery({ ...threadsQuery(qc, id, guest), enabled });
   const pending = usePending(id);
-  const data = useMemo(
-    () => (q.data ? overlayPending(q.data, pending) : q.data),
-    [q.data, pending],
-  );
+  const reactions = useMutationState({
+    filters: { mutationKey: reactionKey(id), status: "pending" },
+    select: ({ state }) => state.context as PendingReaction | undefined,
+  });
+  const data = useMemo(() => {
+    if (!q.data) return;
+    let list = overlayPending(q.data, pending);
+    for (const edit of reactions) {
+      if (edit && !guest) list = overlayReaction(list, edit);
+    }
+    return list;
+  }, [q.data, pending, reactions, guest]);
   return data === q.data ? q : { ...q, data };
 };
 
@@ -1426,135 +1435,137 @@ export const useEditComment = (id: string, guest = false) =>
       ),
   );
 
-/** #3999: optimistically toggle a curated emoji reaction on a comment; syncs via server response & live WS. */
+type ReactionTarget = {
+  thread: string;
+  comment: string;
+  emoji: CommentReactionEmoji;
+};
+type PendingReaction = ReactionTarget & {
+  active: boolean;
+  viewerId?: string;
+};
+const reactionKey = (id: string) => ["comment-reaction", id] as const;
+
+/** A POST returns the whole set, but a different emoji may already be newer. */
+function patchReaction(
+  list: CommentList,
+  { thread, comment, emoji }: ReactionTarget,
+  update: (reaction?: CommentReaction) => CommentReaction | undefined,
+): CommentList {
+  return mapThread(list, thread, (t) => ({
+    ...t,
+    comments: t.comments.map((c) => {
+      if (c.id !== comment) return c;
+      const current = c.reactions ?? [];
+      const hit = current.find((r) => r.emoji === emoji);
+      const next = update(hit);
+      if (next === hit) return c;
+      const reactions = !next
+        ? current.filter((r) => r !== hit)
+        : hit
+          ? current.map((r) => (r === hit ? next : r))
+          : [...current, next];
+      if (reactions.length) return { ...c, reactions };
+      const { reactions: _omit, ...rest } = c;
+      return rest;
+    }),
+  }));
+}
+
+/** Apply the intended state to the latest read. A live refresh may already
+ * contain the write, or may have changed the other people in the list. */
+function overlayReaction(list: CommentList, pending: PendingReaction) {
+  const { active, viewerId, emoji } = pending;
+  return patchReaction(list, pending, (r) => {
+    if (!!r?.reactedByMe === active) return r;
+    const count = (r?.count ?? 0) + (active ? 1 : -1);
+    if (count < 1) return;
+    const others = (r?.actors ?? []).filter((a) => a.id !== viewerId);
+    return {
+      emoji,
+      count,
+      reactedByMe: active,
+      actors:
+        active && viewerId
+          ? [{ id: viewerId, name: "You" }, ...others].slice(
+              0,
+              COMMENT_REACTION_ACTORS_CAP,
+            )
+          : others,
+    };
+  });
+}
+
 export const useToggleReaction = (id: string, guest = false) => {
-  const inFlightRef = useRef(new Set<string>());
-  const mut = useRefetching(
-    id,
-    guest,
-    false,
-    (
-      v: { thread: string; comment: string; emoji: CommentReactionEmoji },
-      x,
-    ): Promise<ToggleReactionResult> =>
-      api.send(
-        "POST",
-        R.commentReactions(id, v.thread, v.comment),
-        { emoji: v.emoji },
-        ToggleReactionResultSchema,
-        undefined,
-        x,
-      ),
-    {
-      apply: (list, v, me) =>
-        mapThread(list, v.thread, (t) => ({
-          ...t,
-          comments: t.comments.map((c) => {
-            if (c.id !== v.comment) return c;
-            const current = c.reactions ?? [];
-            const idx = current.findIndex((r) => r.emoji === v.emoji);
-            const myId = me.id ?? "me";
-            let next: CommentReaction[];
-            if (idx >= 0) {
-              const hit = current[idx];
-              if (!hit) return c;
-              if (hit.reactedByMe) {
-                if (hit.count <= 1) {
-                  next = current.filter((_, i) => i !== idx);
-                } else {
-                  next = current.map((r, i) =>
-                    i === idx
-                      ? {
-                          ...r,
-                          count: r.count - 1,
-                          reactedByMe: false,
-                          actors: r.actors.filter(
-                            (a) => a.id !== myId && a.id !== "me",
-                          ),
-                        }
-                      : r,
-                  );
-                }
-              } else {
-                next = current.map((r, i) =>
-                  i === idx
-                    ? {
-                        ...r,
-                        count: r.count + 1,
-                        reactedByMe: true,
-                        actors:
-                          r.actors.length < COMMENT_REACTION_ACTORS_CAP
-                            ? [...r.actors, { id: myId, name: me.name }]
-                            : r.actors,
-                      }
-                    : r,
-                );
-              }
-            } else {
-              next = [
-                ...current,
-                {
-                  emoji: v.emoji,
-                  count: 1,
-                  reactedByMe: true,
-                  actors: [{ id: myId, name: me.name }],
-                },
-              ];
-            }
-            if (next.length === 0) {
-              const { reactions: _omit, ...rest } = c;
-              return rest;
-            }
-            return { ...c, reactions: next };
-          }),
-        })),
-      // Surgical rollback: restore ONLY the failed emoji so concurrent optimistic
-      // updates on other emojis for the same comment are preserved.
-      undo: (list, v, prev) => {
-        const wasComment = prev.threads
-          .find((t) => t.id === v.thread)
-          ?.comments.find((c) => c.id === v.comment);
-        if (!wasComment) return list;
-        const prevEmoji = wasComment.reactions?.find(
-          (r) => r.emoji === v.emoji,
-        );
-        return mapThread(list, v.thread, (t) => ({
-          ...t,
-          comments: t.comments.map((c) => {
-            if (c.id !== v.comment) return c;
-            const current = c.reactions ?? [];
-            const idx = current.findIndex((r) => r.emoji === v.emoji);
-            let next: CommentReaction[];
-            if (prevEmoji) {
-              next =
-                idx >= 0
-                  ? current.map((r, i) => (i === idx ? prevEmoji : r))
-                  : [...current, prevEmoji];
-            } else {
-              next = current.filter((r) => r.emoji !== v.emoji);
-            }
-            if (next.length === 0) {
-              const { reactions: _omit, ...rest } = c;
-              return rest;
-            }
-            return { ...c, reactions: next };
-          }),
-        }));
-      },
+  const qc = useQueryClient();
+  const mutationKey = reactionKey(id);
+  // The mutation observer only reports the last call. A different emoji
+  // can still fail while that call is in flight.
+  const [failed, setFailed] = useState<ReactionTarget>();
+  const mut = useMutation<
+    ToggleReactionResult,
+    ApiClientError,
+    ReactionTarget,
+    PendingReaction
+  >({
+    mutationKey,
+    onMutate: (v) => {
+      setFailed(undefined);
+      const current = qc
+        .getQueryData<CommentList>(commentsKey(id))
+        ?.threads.find((t) => t.id === v.thread)
+        ?.comments.find((c) => c.id === v.comment)
+        ?.reactions?.find((r) => r.emoji === v.emoji);
+      return {
+        ...v,
+        active: !current?.reactedByMe,
+        viewerId: guest ? undefined : qc.getQueryData<Me>(qk.me)?.user.id,
+      };
     },
-  );
+    mutationFn: (v) =>
+      withAnon(guest, false, (x) =>
+        api.send(
+          "POST",
+          R.commentReactions(id, v.thread, v.comment),
+          { emoji: v.emoji },
+          ToggleReactionResultSchema,
+          undefined,
+          x,
+        ),
+      ),
+    onSuccess: async (result, v) => {
+      // A GET started before the POST completed must not undo the returned actors.
+      await qc.cancelQueries({ queryKey: commentsKey(id) });
+      qc.setQueryData<CommentList>(
+        commentsKey(id),
+        (list) =>
+          list &&
+          patchReaction(list, v, () =>
+            result.reactions?.find((r) => r.emoji === v.emoji),
+          ),
+      );
+    },
+    // The pending overlay drops on error, exposing the latest confirmed list.
+    onError: (_, target) => setFailed(target),
+    onSettled: () => {
+      void refreshComments(qc, id);
+    },
+  });
   const mutate: typeof mut.mutate = (v, options) => {
-    const key = `${v.comment}:${v.emoji}`;
-    if (inFlightRef.current.has(key)) return;
-    inFlightRef.current.add(key);
-    void mut
-      .mutateAsync(v, options)
-      .catch(() => undefined)
-      .finally(() => {
-        inFlightRef.current.delete(key);
-      });
+    // Includes other mounted copies of the same comment.
+    if (
+      qc.isMutating({
+        mutationKey,
+        predicate: ({ state }) => {
+          const other = state.variables as ReactionTarget;
+          return other.comment === v.comment && other.emoji === v.emoji;
+        },
+      })
+    )
+      return;
+    mut.mutate(v, options);
   };
-  return { ...mut, mutate };
+  return { ...mut, mutate, failed };
 };
 export const useDeleteComment = (id: string, guest = false) =>
   useRefetching(

@@ -569,8 +569,9 @@ export type CommentThread = z.infer<typeof CommentThreadSchema>;
 
 export const CommentListSchema = z.object({
   threads: z.array(CommentThreadSchema),
-  /** Signed-out readers have no /me. The comments route supplies their rollout bit. */
+  /** Signed-out readers have no /me. The comments route supplies their rollout bits. */
   permalinks: z.literal(true).optional(),
+  reactionCards: z.literal(true).optional(),
   open: z.number().int().min(0),
   truncated: z.boolean(),
   /** #3168: opaque cursor for the next list_comments `since` read. */

@@ -98,6 +98,8 @@ export type CommentsApi = {
   artifactId: string;
   /** Clean viewer URL for stable links. Absent outside the rollout. */
   permalinkPath?: string;
+  /** Inspect the actors already returned on each reaction. */
+  reactionCards?: boolean;
   /** The version the viewer shows. */
   version: number;
   /** The shown version's format when it takes pins, else null. */
@@ -338,6 +340,8 @@ export function useCommentsController({
     !disabled && artifact.comments === true && mayRead && !isEmbed();
   const q = useThreads(id, wanted, !authed);
   const memberLinks = useFlag("comments.permalinks");
+  const memberCards = useFlag("comments.reaction_cards");
+  const reactionCards = authed ? memberCards : q.data?.reactionCards;
   const presence = useFlag(VIEWER_PRESENCE_FLAG) && shown;
   const permalinkPath = (authed ? memberLinks : q.data?.permalinks)
     ? viewerPath
@@ -800,6 +804,7 @@ export function useCommentsController({
       outsider,
       artifactId: id,
       permalinkPath,
+      reactionCards,
       version,
       pinFormat,
       contentHash,
@@ -899,6 +904,7 @@ export function useCommentsController({
       artifact.access,
       id,
       permalinkPath,
+      reactionCards,
       version,
       older,
       openCount,

@@ -4,6 +4,7 @@ import {
   COMMENT_BODY_MAX,
   COMMENT_GUEST_NAME_MAX,
   type CommentAuthor,
+  type CommentReactionEmoji,
   type Comment as CommentT,
   type CommentThread,
   MENTIONS_MAX,
@@ -133,6 +134,7 @@ import {
 import { CommentPictures } from "./pictures/view";
 import { PICTURE_WORDS } from "./pictures/words";
 import { besideWidth, placeBeside } from "./pinPlacement";
+import { useReactionError } from "./ReactionCard";
 import { useRoving } from "./roving";
 import {
   pairSuggestionThreads,
@@ -1984,6 +1986,8 @@ function CommentRowContent({
   thread,
   c,
   root,
+  toggleReaction,
+  reactionError,
   allProblems,
   replyHere,
 }: {
@@ -1991,6 +1995,8 @@ function CommentRowContent({
   thread: CommentThread;
   c: CommentT;
   root: boolean;
+  toggleReaction: ReturnType<typeof useToggleReaction>["mutate"];
+  reactionError?: React.ReactNode;
   /** The thread's new delivery problems per comment, computed once in ThreadCard. */
   allProblems: ReturnType<typeof newProblems>;
   /** #3042: open this thread's reply box (the card focuses it, not its own top). */
@@ -2001,7 +2007,8 @@ function CommentRowContent({
   const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
-  const toggleReaction = useToggleReaction(api.artifactId, api.guest);
+  const react = (emoji: CommentReactionEmoji) =>
+    toggleReaction({ thread: thread.id, comment: c.id, emoji });
   const del = useDeleteComment(api.artifactId, api.guest);
   const [requestedMode, setMode] = useState<"view" | "edit" | "delete">("view");
   // Keep can't undo a submitted deletion. Hide the prompt through the list
@@ -2020,8 +2027,15 @@ function CommentRowContent({
     api.canComment &&
     !isSending(c.id);
   const [overlap, setOverlap] = useState(false);
-  const checkOverlap = Boolean(c.people?.length || c.mentions?.length);
-  const reactionsInMenu = canReact && checkOverlap && overlap;
+  const checkOverlap = Boolean(
+    c.people?.length ||
+      c.mentions?.length ||
+      (api.reactionCards && c.reactions?.length),
+  );
+  // An inline refusal occupies the floating bar's spot at the bottom of
+  // the row. Keep the whole message readable, including “Try again”.
+  const reactionsInMenu =
+    canReact && (reactionError != null || (checkOverlap && overlap));
   const hasActions = link || c.can.edit || c.can.delete;
   // #2229: marks sit on people's comments, for members (#2004: not guests, nor the capped); an agent's own reply has none.
   const marks = !api.guest && !api.capped && c.author.kind !== "agent";
@@ -2128,13 +2142,7 @@ function CommentRowContent({
               reactionsInMenu ? (menu.open ? "actions" : "hidden") : "floating"
             }
             onOverlap={checkOverlap ? setOverlap : undefined}
-            onToggle={(emoji) =>
-              toggleReaction.mutate({
-                thread: thread.id,
-                comment: c.id,
-                emoji,
-              })
-            }
+            onToggle={react}
           />
         )}
         {mode === "delete" && (
@@ -2254,14 +2262,11 @@ function CommentRowContent({
         <ReactionPills
           reactions={c.reactions}
           canReact={canReact}
-          onToggle={(emoji) =>
-            toggleReaction.mutate({
-              thread: thread.id,
-              comment: c.id,
-              emoji,
-            })
-          }
+          cards={api.reactionCards}
+          viewerId={api.viewerId}
+          onToggle={react}
         />
+        {reactionError}
         <Delivery
           c={c}
           guest={api.guest}
@@ -2374,6 +2379,10 @@ function ThreadCard({
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
+  const reaction = useToggleReaction(api.artifactId, api.guest);
+  const reactionError = useReactionError(
+    api.reactionCards ? reaction.failed : undefined,
+  );
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
   // and the scroll, so the card does not jump to its top and steal the focus.
@@ -2652,6 +2661,8 @@ function ThreadCard({
               api={api}
               thread={t}
               c={first}
+              toggleReaction={reaction.mutate}
+              reactionError={reactionError(first.id)}
               allProblems={allProblems}
               root
               replyHere={replyHere}
@@ -2682,6 +2693,8 @@ function ThreadCard({
                   api={api}
                   thread={t}
                   c={c}
+                  toggleReaction={reaction.mutate}
+                  reactionError={reactionError(c.id)}
                   allProblems={allProblems}
                   root={false}
                   replyHere={replyHere}
@@ -2690,6 +2703,7 @@ function ThreadCard({
             </ul>
           )}
         </div>
+        {reactionError()}
         {statusErr != null && (
           <p role="alert" className={`${TXT} text-destructive`}>
             {statusErr}

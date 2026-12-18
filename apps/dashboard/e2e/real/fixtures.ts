@@ -182,6 +182,8 @@ export function devConfig(): Record<string, unknown> {
       "artifacts.slug_urls=true",
       // #4790: exercise Inbox and viewer permalinks against real comment IDs.
       "comments.permalinks=true",
+      // #4994: exercise the same rollout for members and signed-out readers.
+      "comments.reaction_cards=true",
       // #4730: real stream and link Asks in the bell and both Inbox layouts.
       "asks.system=true",
       "artifacts.streams=true",

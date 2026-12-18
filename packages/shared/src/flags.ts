@@ -22,6 +22,7 @@ import { z } from "zod";
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
+ * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `bus.send_only`: single-recipient CI alert credentials (#3808).
@@ -191,6 +192,7 @@ export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.ask_cards_v2",
   "comments.permalinks",
+  "comments.reaction_cards",
   "agents.consolidated_view",
   "auth.readonly_tokens",
   "bus.send_only",
@@ -274,6 +276,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "folders.enabled": true,
   "comments.ask_cards_v2": true,
   "comments.permalinks": false,
+  "comments.reaction_cards": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   "bus.send_only": false,
@@ -336,6 +339,7 @@ export const RuntimeFlagsSchema = z.object({
   "folders.enabled": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "comments.permalinks": z.boolean().default(false),
+  "comments.reaction_cards": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   "bus.send_only": z.boolean().default(false),
@@ -487,6 +491,7 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   "comments.ask_cards_v2": { tier: "internal" },
   "comments.permalinks": { tier: "internal" },
+  "comments.reaction_cards": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
   "bus.send_only": { tier: "internal" },
