@@ -20,6 +20,7 @@ import {
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
+import { SignInError } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { applicationMenu } from "./app-menu.ts";
 import { createAppProtocolHandler } from "./app-protocol.ts";
@@ -159,6 +160,7 @@ export interface ElectronTrayLike {
 
 export interface ElectronModuleLike {
   screen?: {
+    getPrimaryDisplay(): { workArea: Rect };
     getAllDisplays?(): { workArea: Rect }[];
     getDisplayMatching(rect: Rect): { workArea: Rect };
     getCursorScreenPoint(): { x: number; y: number };
@@ -343,10 +345,10 @@ export interface ElectronModuleLike {
       detail: string;
       buttons: string[];
     }): Promise<unknown>;
-    showOpenDialog(opts: {
-      properties: readonly string[];
-      title?: string;
-    }): Promise<{ canceled: boolean; filePaths: readonly string[] }>;
+    showOpenDialog(
+      parent: InstanceType<ElectronModuleLike["BrowserWindow"]>,
+      opts: { properties: readonly string[]; title?: string },
+    ): Promise<{ canceled: boolean; filePaths: readonly string[] }>;
   };
   safeStorage: {
     isAsyncEncryptionAvailable(): Promise<boolean>;
@@ -394,6 +396,21 @@ export interface BootElectronDesktopOptions {
   readonly macSystemVersion?: string;
   readonly createBusSupervisorFn?: typeof createBusSupervisor;
   readonly createWorkspaceBusFn?: typeof createWorkspaceBus;
+}
+
+function initialWindowBounds(area?: Rect) {
+  const width = area ? Math.min(1200, area.width) : 1200;
+  const height = area ? Math.min(820, area.height) : 820;
+  return {
+    width,
+    height,
+    minWidth: Math.min(390, width),
+    minHeight: Math.min(540, height),
+    ...(area && {
+      x: area.x + Math.floor((area.width - width) / 2),
+      y: area.y + Math.floor((area.height - height) / 2),
+    }),
+  };
 }
 
 const LOGOUT_TIMEOUT_MS = 3_000;
@@ -779,10 +796,7 @@ export async function bootElectronDesktop(
     : {};
   const mainWindow = new BrowserWindow({
     ...hiddenWindow,
-    width: 1200,
-    height: 820,
-    minWidth: 390,
-    minHeight: 540,
+    ...initialWindowBounds(electron.screen?.getPrimaryDisplay().workArea),
     frame: false,
     autoHideMenuBar: true,
     titleBarStyle: platform === "darwin" ? "hiddenInset" : "hidden",
@@ -1301,6 +1315,7 @@ export async function bootElectronDesktop(
       await shell.openExternal(release.notes);
     return { status: "checked", version: release.version };
   }
+  let pickerOpen = false;
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
@@ -1630,7 +1645,22 @@ export async function bootElectronDesktop(
         },
       };
     },
-    dialog,
+    // Keep one chooser attached to Desktop even with a focused workspace
+    // WebContentsView. On macOS the parent makes this a window sheet.
+    dialog: {
+      async showOpenDialog(options) {
+        if (pickerOpen) return { canceled: true, filePaths: [] };
+        pickerOpen = true;
+        try {
+          return await dialog.showOpenDialog(mainWindow, options);
+        } catch (error) {
+          notice("Unable to complete this action.");
+          throw error;
+        } finally {
+          pickerOpen = false;
+        }
+      },
+    },
     // Use Electron 45's asynchronous provider throughout. Synchronous
     // OSCrypt can block the main thread on a separate Keychain request.
     safeStorage: {
@@ -1721,7 +1751,7 @@ export async function bootElectronDesktop(
         activeSignInSession = null;
         await previous.cancel().catch(() => {});
       }
-      if (runSeq !== signInRunSeq) throw new Error("Sign-in failed: cancelled");
+      if (runSeq !== signInRunSeq) throw new SignInError("cancelled");
       if (origin === SIGNUP_ORIGIN) {
         const signup = startSignupHandoff();
         activeSignInSession = signup;
@@ -1750,7 +1780,7 @@ export async function bootElectronDesktop(
       });
       if (runSeq !== signInRunSeq) {
         await session.cancel().catch(() => {});
-        throw new Error("Sign-in failed: cancelled");
+        throw new SignInError("cancelled");
       }
       activeSignInSession = session;
       let resolveDeepLink:
@@ -1777,6 +1807,18 @@ export async function bootElectronDesktop(
           deepLinkPromise,
         ]);
         if (!outcome.ok) {
+          const { reason } = outcome;
+          if (
+            reason === "timeout" ||
+            reason === "cancelled" ||
+            reason === "expired"
+          )
+            throw new SignInError(reason);
+          if (
+            reason === "denied" &&
+            (outcome.error === "access_denied" || outcome.error === "declined")
+          )
+            throw new SignInError("denied");
           throw new Error(`Sign-in failed: ${outcome.reason}`);
         }
         // Return even a late exchange to the runtime. Its generation check

@@ -32,6 +32,7 @@ import {
   windowsDaemonPipePath,
 } from "@oa/bus-ipc";
 import {
+  DEFAULT_AUTH_TTL_MS,
   resolveConnectorConfigPath,
   type WorkspaceBridge,
 } from "@oa/desktop-core";
@@ -757,6 +758,106 @@ async function routeTestWorkspace(
 }
 
 test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () => {
+  test("#5052 sign-in distinguishes timeout, denial, Cancel and an unreachable workspace, then retries", async () => {
+    const mock = await startMockServer({ secureCookie: true });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-sign-in-retry-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await app.evaluate(({ shell }, ttl) => {
+        const urls: string[] = [];
+        (globalThis as { attempts?: string[] }).attempts = urls;
+        // Fire only the first loopback deadline, once the browser was opened.
+        let expire: (() => void) | undefined;
+        globalThis.setTimeout = new Proxy(globalThis.setTimeout, {
+          apply(timer, receiver, args) {
+            if (args[1] === ttl) {
+              globalThis.setTimeout = timer;
+              expire = args[0];
+            }
+            return Reflect.apply(timer, receiver, args);
+          },
+        });
+        shell.openExternal = async (url: string) => {
+          urls.push(url);
+          if (urls.length === 1) expire?.();
+        };
+      }, DEFAULT_AUTH_TTL_MS);
+      const attempt = async (index: number) => {
+        const urls = () =>
+          app.evaluate(
+            () => (globalThis as { attempts?: string[] }).attempts ?? [],
+          );
+        await expect.poll(urls).toHaveLength(index + 1);
+        const url = new URL((await urls())[index]);
+        expect(url.origin).toBe("https://workspace.test");
+        const callback = new URL(url.searchParams.get("redirect_uri") ?? "");
+        callback.searchParams.set("state", url.searchParams.get("state") ?? "");
+        return callback;
+      };
+      const retry = win.getByRole("button", { name: "Try again" });
+      const address = win.getByLabel("Workspace name or website");
+      const start = win.getByRole("button", { name: "Continue in browser" });
+      await win.getByText("Sign in", { exact: true }).click();
+      await address.fill("workspace.test");
+      await start.click();
+      const first = await attempt(0);
+      await expect(win.getByText("Sign-in timed out")).toBeVisible();
+      await expect(win.getByText(/Start a new sign-in/)).toBeVisible();
+      await retry.click();
+      const denied = await attempt(1);
+      expect(denied.search).not.toBe(first.search);
+      denied.searchParams.set("error", "access_denied");
+      expect((await fetch(denied)).status).toBe(400);
+      await expect(win.getByText("Connection declined")).toBeVisible();
+      await expect(
+        win.getByText(/declined the connection in your browser/),
+      ).toBeVisible();
+      await retry.click();
+      await attempt(2);
+      await win.getByRole("button", { name: "Cancel" }).click();
+      await expect(win.getByText("Sign-in cancelled")).toBeVisible();
+      await retry.click();
+      await expect(address).toHaveValue("workspace.test");
+      await start.click();
+      const unavailable = await attempt(3);
+      await app.evaluate(() => {
+        const request = globalThis.fetch;
+        globalThis.fetch = async (input, init) => {
+          if (String(input) === "https://workspace.test/auth/desktop/token")
+            throw new TypeError("Network request timed out");
+          return request(input, init);
+        };
+      });
+      unavailable.searchParams.set("code", "test_code");
+      expect((await fetch(unavailable)).status).toBe(200);
+      await expect(
+        win.getByText(/We couldn’t reach this workspace/),
+      ).toBeVisible();
+      await expect(address).toHaveValue("workspace.test");
+      await routeTestWorkspace(app, mock.origin);
+      await retry.click();
+      await expect(
+        win.getByRole("heading", {
+          name: /Connect your AI apps|No desktop AI apps found/,
+        }),
+      ).toBeVisible();
+      expect(await win.evaluate(() => window.oaDesktop?.auth.status())).toEqual(
+        {
+          signedIn: true,
+          instanceOrigin: "https://workspace.test",
+        },
+      );
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("Create workspace returns via the active deep link directly to AI setup", async () => {
     const mock = await startMockServer({ secureCookie: true });
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-first-run-"));
@@ -852,6 +953,22 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       expect(await main.evaluate((w) => w.isVisible())).toBe(!headless);
       if (headless)
         expect(await main.evaluate((w) => w.isFocused())).toBe(false);
+      const bounds = await main.evaluate((w) => w.getBounds());
+      const area = await app.evaluate(
+        ({ screen }, rect) => screen.getDisplayMatching(rect).workArea,
+        bounds,
+      );
+      // The window manager may reserve another pixel at a screen edge.
+      expect(bounds.width).toBeLessThanOrEqual(Math.min(1200, area.width));
+      expect(bounds.height).toBeLessThanOrEqual(Math.min(820, area.height));
+      expect(bounds.width).toBeGreaterThanOrEqual(Math.min(390, area.width));
+      expect(bounds.height).toBeGreaterThanOrEqual(Math.min(540, area.height));
+      expect(bounds.x).toBeGreaterThanOrEqual(area.x);
+      expect(bounds.y).toBeGreaterThanOrEqual(area.y);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(area.x + area.width);
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(
+        area.y + area.height,
+      );
 
       // Window chrome: the title bar drags the frameless window while its
       // controls stay clickable, and on macOS the real window buttons sit in
@@ -1079,6 +1196,71 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             new Promise<void>((resolve) => server.close(() => resolve())),
         ),
       );
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("#5052 Folders > Sync a Local Folder opens a window-owned picker from the workspace and Settings", async () => {
+    const mock = await startMockServer();
+    mock.setLocalSyncFlag(true);
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-menu-folder-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      await expect
+        .poll(() => visibleWorkspaceUrls(app))
+        .toContain(`${mock.origin}/`);
+      const folder = join(userDataDir, "Notes");
+      mkdirSync(folder);
+      await app.evaluate(({ BrowserWindow, dialog }, dir) => {
+        const owner = BrowserWindow.getAllWindows()[0];
+        const calls: unknown[] = [];
+        (globalThis as { pickers?: unknown[] }).pickers = calls;
+        dialog.showOpenDialog = async (...args: unknown[]) => {
+          calls.push({ owned: args[0] === owner, options: args.at(-1) });
+          return calls.length === 2
+            ? { canceled: false, filePaths: [dir] }
+            : { canceled: true, filePaths: [] };
+        };
+      }, folder);
+      const menu = (id: string) =>
+        app.evaluate(({ Menu }, id) => {
+          const item = Menu.getApplicationMenu()?.getMenuItemById(id);
+          if (!item?.enabled) throw new Error(`Unavailable menu item: ${id}`);
+          item.click();
+        }, id);
+      const calls = () =>
+        app.evaluate(() => (globalThis as { pickers?: unknown[] }).pickers);
+      await menu("oa-pick-folder");
+      await expect.poll(calls).toHaveLength(1);
+      await expect
+        .poll(() => visibleWorkspaceUrls(app))
+        .toContain(`${mock.origin}/`);
+      await menu("oa-pick-folder");
+      await expect(
+        chrome.getByRole("heading", { name: "Notes" }),
+      ).toBeVisible();
+      await menu("oa-settings");
+      await expect(chrome.locator(".settings-pane")).toBeVisible();
+      await menu("oa-pick-folder");
+      await expect.poll(calls).toHaveLength(3);
+      await expect(chrome.locator(".settings-pane")).toBeVisible();
+      expect(await calls()).toEqual(
+        Array(3).fill({
+          owned: true,
+          options: {
+            title: "Choose a folder to sync with Open Artifacts",
+            properties: ["openDirectory", "createDirectory"],
+          },
+        }),
+      );
+    } finally {
+      await app.close();
+      await mock.close();
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });

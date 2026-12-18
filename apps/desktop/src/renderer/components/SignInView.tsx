@@ -59,9 +59,11 @@ export function SignInView({
   const opening = mode === "opening";
   const cancelled = mode === "cancelled" || (mode === "error" && creating);
   const expired = mode === "expired";
+  const retry = mode === "timeout" || mode === "denied";
+  const recovery = cancelled || expired || retry;
   const unreachable = mode === "error" && !creating;
   const editing =
-    !waiting && !opening && !cancelled && !expired && (showForm || unreachable);
+    !waiting && !opening && !recovery && (showForm || unreachable);
   const invalid = unreachable || res.status === "invalid";
   const target = waitingOrigin || res.url;
 
@@ -70,7 +72,7 @@ export function SignInView({
   }, [editing]);
 
   useEffect(() => {
-    if (opening || !(waiting || editing || cancelled || expired)) return;
+    if (opening || !(waiting || editing || recovery)) return;
     function handleEscape(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.isComposing) return;
       if (waiting) onCancelSignIn();
@@ -86,8 +88,7 @@ export function SignInView({
     opening,
     waiting,
     editing,
-    cancelled,
-    expired,
+    recovery,
     onCancelSignIn,
     onModeChange,
     onClearError,
@@ -144,20 +145,31 @@ export function SignInView({
         Cancel
       </button>
     );
-  } else if (cancelled || expired) {
-    title = expired
-      ? "This link has expired"
-      : creating
-        ? "Setup paused"
-        : "Sign-in cancelled";
-    description = expired
-      ? "Sign in again to finish opening your workspace. Your work is still there."
-      : "You can come back when you’re ready.";
+  } else if (recovery) {
+    if (mode === "timeout") {
+      title = "Sign-in timed out";
+      description = "Start a new sign-in to connect your workspace.";
+    } else if (mode === "denied") {
+      title = "Connection declined";
+      description =
+        "You declined the connection in your browser. You can try again when you’re ready.";
+    } else if (expired) {
+      title = "This link has expired";
+      description =
+        "Sign in again to finish opening your workspace. Your work is still there.";
+    } else {
+      title = creating ? "Setup paused" : "Sign-in cancelled";
+      description = "You can come back when you’re ready.";
+    }
     body = (
       <button
         type="button"
         className="oa-btn accent"
-        onClick={creating && !expired ? create : () => changeView(true)}
+        onClick={() => {
+          if (retry && target) onStartSignIn(target);
+          else if (creating && !expired) create();
+          else changeView(true);
+        }}
       >
         {expired ? "Sign in again" : "Try again"}
       </button>
