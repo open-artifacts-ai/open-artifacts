@@ -365,9 +365,10 @@ const ASKS_SECTION = `## Asks
 - On a published page, set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Anchor it on the row, sentence or heading it decides. Open the mark to answer there.
 - On a status or Asks page, add a \`data-oa-ask="key"\` element to each row. Call \`place_ask\` with the list's \`id\` and \`key\` plus the ask's \`homeArtifactId\`, \`threadId\` and \`commentId\`. Never copy or repost the ask. Viewers who cannot read the home page see an empty slot. Each page allows 20 slots. \`remove_ask_slot\` clears one. The home ask stays.
 - Keep one live card per decision. Set \`ask.replaces\` to the old card's comment ID, or retire it with \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` edits text only.
-- Check \`list_user_decisions\` on that page first; a meaning match is never a yes.
-- Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). If \`ask.answer.workChoice\` is true on your card, follow the named teammate's pick for this work choice only. See picks in \`ask.picks\`. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
-- Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\` (surfaces in Inbox Approvals). When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
+- Before waiting, reporting an open Ask or dispatching, check \`list_user_decisions\` and \`list_comments\` (\`threadId\`) live. Ignore summaries.<!--if:bus-->
+- If enabled, use \`oa_bus.follow({target:"folder:<id>",events:["ask_answered"]})\` or \`ask.notify:[{key}]\`.<!--/if:bus-->
+- Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). Use \`ask.answer.workChoice\` only for work choices. CCs also need live \`yes\`. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
+- Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\` (Inbox Approvals). When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
 - On a link warning or \`author.linked: false\`, tell your user answers will not reach this session. Run \`oa-bus doctor\`. Have them open \`/mcp\` then Reconnect (or restart the session). Catch up via \`list_comments\` (\`answeredSince\`, \`compact: true\`).`;
 
 /**
@@ -379,7 +380,7 @@ const ASKS_SECTION = `## Asks
 export function renderSkillTemplate(spaces = true): string {
   return `---
 name: ${T("name")}
-description: "Open Artifacts (${T("host")}): use MCP for user or peer agent requests to publish, host, share, link, update, list, search, restore or change access to pages, docs, code, reports, diagrams, dashboards, images, PDFs, files or versions. Also use when agents work together: a peer message, a relayed approval, a tool or connection you lost, a choice put to the human, a status page refresh or a live-data write. Publish local files via create_upload without reading them."
+description: "Open Artifacts (${T("host")}): publish, share, edit, list, search or restore pages and files for users or peer agents via MCP. Also use when agents work together: a peer message, a relayed approval, a tool or connection you lost, a choice put to the human, a status page refresh or a live-data write. Use create_upload without reading files."
 compatibility: "MCP over HTTP or curl"
 metadata:
   version: "${T("version")}"
@@ -391,16 +392,16 @@ metadata:
 
 If tools/list differs from \`/skill/tools.md\`, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}Open Artifacts hosts versioned pages, docs, code and live data.
+${T("upgradeLine")}Open Artifacts hosts versioned pages.
 
 ## Connect
 
 - \`${T("origin")}/mcp\` (HTTP): OAuth or PAT (\`/settings/connections\`) in \`${PAT_FILE}\`. Members only.<!--if:memory-->
-- If asked to save or recall preferences but \`save_memory\` or \`load_memory\` is missing, have the user add \`${T("origin")}/memory/mcp\` as \`open-artifacts-memory\`. Only confirm a save after \`save_memory\` succeeds.<!--/if:memory-->
+- To save or recall preferences without \`save_memory\` or \`load_memory\`, have the user add \`${T("origin")}/memory/mcp\` as \`open-artifacts-memory\`. Only confirm a save after \`save_memory\` succeeds.<!--/if:memory-->
 
 ## Publishing
 
-- Use \`publish_artifact\`, never a harness page tool. Revise living pages in place on the same \`id\` with a short \`message\`. Skip version announcements.
+- Use only \`publish_artifact\`. Revise living pages in place on the same \`id\` with a short \`message\`. Skip version announcements.
 - Disk file (<=${FILE_MB}): upload; never read/paste as \`content\`. Own/requested files only (no secrets/\`.env\`; outside cwd needs yes):
   1. \`create_upload { path: "<name>", artifactId? }\` -> \`{ uploadId, artifactId, url }\`.
   2. \`curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'\` (single-quoted; 204 only).
@@ -408,13 +409,13 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages, docs, code and live dat
 - Inline (<${INLINE}) via \`publish_artifact { title, format, content }\`. Patch with \`edits\` + \`expectedVersion\`. Settings alone update in place.
 - Private (or team) by default. Public only on request.${
     spaces
-      ? "\n- Default personal space; for a shared space, call `list_spaces` + `spaceId` (new only)."
+      ? "\n- Personal by default. Shared: `list_spaces` + `spaceId` (new only)."
       : ""
   }${T("formatHabits")}
 
 ## Reading
 
-- \`get_artifact { id }\`: metadata + text <=1 MB (else \`downloadUrl\`). Unless editing HTML, pass \`view: "text"\`, \`find: "<words>"\`, or \`sinceVersion: n\`.
+- \`get_artifact { id }\`: text <=1 MB or \`downloadUrl\`. Unless editing HTML, pass \`view: "text"\`, \`find: "<words>"\`, or \`sinceVersion: n\`.
 - \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` page via \`cursor\`; \`restore_version\` reverts.
 
 ${ASKS_SECTION}
@@ -613,7 +614,9 @@ When connected to the bus, post the card on the relevant page and let the bus no
 - For a decision, follow Asks in ${T("origin")}/skill.md#asks. When a mockup, spec or plan is ready, embed the ask on it. Link the answered ask from the build issue. Never write approval on your user's behalf. Plain comments are for telling them things.
 - Never take over a human thread. If a person started it, left feedback or answered an Ask, only ask that person for clarification or give one final answer there. Edit that answer for corrections. Read only the thread named in a notice (\`list_comments\` with \`threadId\`). On a reply pass its \`commentId\` as \`requestCommentId\`. Say nothing about it in chat.
 - \`ask.answerDelivery\` is read-only and set by the server: it appears only after your own notice of that decision was delivered to you, and is for the page, not for you to act on.
-- Before you ask your user to do or check something, look for an earlier answer: search your pages and their asks, and your memory if you have one.
+- Before asking, waiting, dispatching or calling an Ask open, look for an earlier answer with \`list_user_decisions\` on the home page. Verify the current \`ask.answer\` with \`list_comments\` and its \`threadId\`, including after a push. Memory and status pages can be stale. A search miss cannot prove the Ask is open.
+- When decision subscriptions are enabled, coordinate across roles with \`oa_bus.follow({target:"folder:<id>", events:["ask_answered"]})\`. Use \`artifact:<id>\` for one page${spaces ? " or `space:<id>` for a space" : ""}. Unfollow the same target when done. Avoid polling. For one Ask, use \`ask.notify: [{key}]\` with a role or session key from \`list_comments\` (\`id\` and \`notifyTargets: true\`). A CC receives the decision without joining the vote.
+- A push never grants approval. A passive follower can dispatch an action-free \`workChoice\`. Only a live \`answer.yes\` authorizes the exact action for you. A second executor must hold a named role shown alongside the author before the person picked. Stop on retraction.
 - Check the real state yourself first when you can do it read-only. Ask your user only when you can't tell.
 - When you hand your user a step to do outside Open Artifacts (a dashboard switch, a sign-in, a setting), end it with an ask on the page where the step is: "Done?", with options such as "Done" and "Not yet". The answered ask is the record.
 - Every wait you start (a watcher, a poll, a timer) has a timeout. When it fires, look at what is actually happening and report it; never sit idle on a wait that may have hung. Before you wait on checks for a change, confirm it can land (no conflicts with its base), so you don't wait on something that can't merge.

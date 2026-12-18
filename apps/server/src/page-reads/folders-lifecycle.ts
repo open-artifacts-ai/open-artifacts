@@ -625,8 +625,8 @@ export async function renameFolder(
 // ------------------------------------------------------------------ trash
 
 /**
- * Trashes a folder with everything live inside it: ONE D1 batch of six
- * statements whatever its size (outbox, search rows, follows, pages, folders,
+ * Trashes a folder with everything live inside it in one fixed-size D1
+ * batch (outbox, search rows, both kinds of follows, pages, folders,
  * audit), all keyed on folder_paths, none taking a list of ids. Every row
  * stamped gets the one `deleted_at` T and `deleted_via` = this folder. What
  * was already in the trash keeps its own stamps. The outbox statement comes
@@ -664,6 +664,21 @@ export async function trashFolder(
       env,
       q`delete from follows where artifact_id in (select a.id ${pages} and ${live})`,
     ),
+    // One extra statement for both scope types. An install without
+    // subscriptions skips the corresponding subtree walk entirely.
+    prep(
+      env,
+      q`delete from ask_follows where ${live} and (
+        artifact_id in (
+          select page.id from (select 1 from ask_follows where artifact_id is not null limit 1)
+          cross join (select a.id ${pages}) page
+        ) or folder_id in (
+          select f.id from (select 1 from ask_follows where folder_id is not null limit 1)
+          cross join folder_paths p cross join folders f on f.id = p.folder_id
+          where p.ancestor_id = ${id} and f.space_id = ${S} and f.deleted_at is null
+        )
+      )`,
+    ),
     prep(
       env,
       q`update artifacts set deleted_at = ${T}, deleted_via = ${id}, purge_attempts = 0, purge_after = null
@@ -693,7 +708,7 @@ export async function trashFolder(
     ),
   ];
   const out = await withRevokeDrain(env, ctx, () => env.DB.batch(stmts));
-  if (!out[4]?.meta.changes) {
+  if (!out[5]?.meta.changes) {
     const now2 = await readFolder(env, id);
     if (!now2 || now2.deletedAt !== null) throw notFound();
     throw conflict();

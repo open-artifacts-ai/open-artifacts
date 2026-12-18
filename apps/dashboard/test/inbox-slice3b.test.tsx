@@ -2955,7 +2955,7 @@ describe("Safe multi-select and background triage", () => {
       fireEvent.click(rows()[0] as HTMLInputElement);
       fireEvent.click(button("read"));
       await waitFor(() =>
-        expect(document.querySelectorAll("[data-unread-dot]")).toHaveLength(1),
+        expect(document.querySelectorAll(".oa-ib-row.unread")).toHaveLength(1),
       );
       expect(rows()).toHaveLength(2);
       fireEvent.click(rows()[0] as HTMLInputElement);
@@ -3064,7 +3064,7 @@ describe("Safe multi-select and background triage", () => {
       );
       fireEvent.click(button("read"));
       await waitFor(() =>
-        expect(document.querySelector("[data-unread-dot]")).toBeNull(),
+        expect(document.querySelectorAll(".oa-ib-row.read")).toHaveLength(2),
       );
       expect(rows()).toHaveLength(2);
       expect(lastClient.getQueryData(qk.me)).toMatchObject({
@@ -3097,7 +3097,7 @@ describe("Safe multi-select and background triage", () => {
       );
       stale.release();
       await inFlight;
-      expect(document.querySelector("[data-unread-dot]")).toBeNull();
+      expect(document.querySelectorAll(".oa-ib-row.read")).toHaveLength(2);
       expect(rows()).toHaveLength(2);
     } finally {
       hold.release();

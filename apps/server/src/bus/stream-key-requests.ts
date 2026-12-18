@@ -1,6 +1,7 @@
 import { isMachineToken } from "@oa/bus-protocol";
 import {
   AUTH,
+  RATE_PREFIX,
   STREAMS_FLAG,
   StreamKeyPollInputSchema,
   type StreamKeyPollResult,
@@ -51,7 +52,7 @@ import { answerSystemAsk } from "../services/system-asks.js";
 import { getUser } from "../services/users.js";
 import { b64urlEncode, sha256Hex } from "../util/crypto.js";
 import { verifyMachineToken } from "./machine-auth.js";
-import { overLimit, STREAM_APPROVE_KEY } from "./rate-limit.js";
+import { overLimit } from "./rate-limit.js";
 import { type KeyApprovalView, renderKeyApproval } from "./stream-key-page.js";
 
 // #3998 Slice 3b: `oa-bus keys create --scope stream --name <stream>`.
@@ -77,9 +78,9 @@ const MAX_FORM_BYTES = 8 * 1024;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export const RL_KEYS = {
-  create: "bus-skreq:u:",
-  createMachine: "bus-skreq:m:",
-  approve: STREAM_APPROVE_KEY,
+  create: RATE_PREFIX.busStreamCreate,
+  createMachine: RATE_PREFIX.busStreamMachine,
+  approve: RATE_PREFIX.busStreamApprove,
 } as const;
 
 /** 8 characters of an alphabet without 0/1/O/I, formatted `K7M4-9Q2P`. */

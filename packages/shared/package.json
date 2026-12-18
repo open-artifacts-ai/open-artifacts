@@ -18,6 +18,10 @@
       "types": "./dist/harness-skills.d.ts",
       "import": "./dist/harness-skills.js"
     },
+    "./hosted-contract": {
+      "types": "./dist/hosted-contract.d.ts",
+      "import": "./dist/hosted-contract.js"
+    },
     "./mocks": {
       "types": "./dist/mocks/index.d.ts",
       "import": "./dist/mocks/index.js"

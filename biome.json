@@ -31,6 +31,10 @@
   },
   "overrides": [
     {
+      "includes": ["contracts/hosted.v1.json"],
+      "formatter": { "enabled": false }
+    },
+    {
       "includes": ["**/*.astro"],
       "linter": {
         "rules": {

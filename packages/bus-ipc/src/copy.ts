@@ -629,8 +629,10 @@ export const earlierStatusText = (message: string): string =>
   `Your previous status did not reach the user. ${message}`;
 
 /** The `follow` result (#1317). */
-export const followText = (url: string): string =>
-  `Following ${url}. You get a notice here when it changes.`;
+export const followText = (url: string, target?: string): string =>
+  target && /^(artifact|folder|space):/.test(target)
+    ? `Following ${target} for ask_answered only. ${url}`
+    : `Following ${url}. You get a notice here when it changes.`;
 
 /** The `unfollow` result. */
 export const unfollowText = (removed: boolean, artifact: string): string =>
@@ -640,10 +642,19 @@ export const unfollowText = (removed: boolean, artifact: string): string =>
 
 /** The `following` result: one line per artifact, newest first. */
 export const followingText = (
-  follows: readonly { url: string; followed_at: string }[],
+  follows: readonly {
+    url: string;
+    followed_at: string;
+    artifact_id?: string;
+  }[],
 ): string =>
   follows.length
-    ? follows.map((f) => `${f.url} (since ${f.followed_at})`).join("\n")
+    ? follows
+        .map(
+          (f) =>
+            `${f.artifact_id && /^(artifact|folder|space):/.test(f.artifact_id) ? `${f.artifact_id} [ask_answered] ` : ""}${f.url} (since ${f.followed_at})`,
+        )
+        .join("\n")
     : "You are not following any artifacts.";
 
 /** What an agent sees when its daemon is too old for the follow frames. */

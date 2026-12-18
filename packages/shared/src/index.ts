@@ -39,6 +39,7 @@ export * from "./paths.js";
 export * from "./person-handle.js";
 export * from "./print.js";
 export * from "./protocol.js";
+export * from "./rate-keys.js";
 export * from "./referrals.js";
 export * from "./released.js";
 export * from "./routes.js";

@@ -35,6 +35,13 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo } from "../log.js";
+import {
+  ASK_FOLLOW_COUNT,
+  decisionSubscriptionsEnabled,
+  followDecisions,
+  listDecisionFollows,
+  unfollowDecisions,
+} from "../page-reads/index.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
 import {
   addressKey,
@@ -176,6 +183,35 @@ function address(a: BusAddress): BusAddress {
   return r.data;
 }
 
+/** Only the hub may name the calling role/session. A typed target is
+ * round-trippable through the existing following/unfollow wire format. */
+export type FollowOptions = {
+  subscriber?: string;
+  /** Also list or remove subscriptions started before taking a role. */
+  personal?: string;
+  events?: readonly ["ask_answered"];
+};
+function decisionTarget(env: Env, ref: string, opts: FollowOptions) {
+  const match = /^(folder|space|artifact):(.+)$/.exec(ref.trim());
+  if (!opts.events && !match) return null;
+  if (
+    !opts.subscriber ||
+    (opts.events &&
+      (opts.events.length !== 1 || opts.events[0] !== "ask_answered"))
+  )
+    throw notFound();
+  const scope =
+    match?.[1] === "folder"
+      ? "folder"
+      : match?.[1] === "space"
+        ? "space"
+        : "artifact";
+  const raw = match?.[2] ?? ref;
+  const id = scope === "artifact" ? artifactIdOf(env, raw) : raw;
+  if (!id || !isId(id)) throw notFound();
+  return { scope, id, subscriber: opts.subscriber } as const;
+}
+
 export type FollowEntry = {
   artifactId: string;
   url: string;
@@ -187,6 +223,7 @@ const FOLLOW = `insert into follows (user_id, artifact_id, namespace, agent_name
   where (
     (select count(*) from follows where user_id = ?1)
     + (select count(*) from github_follows where user_id = ?1)
+    + ${ASK_FOLLOW_COUNT}
   ) < ?6
   on conflict do nothing
   returning created_at as createdAt`;
@@ -204,9 +241,21 @@ export async function follow(
   userId: string,
   to: BusAddress,
   ref: string,
+  opts: FollowOptions = {},
 ): Promise<FollowEntry> {
   const a = address(to);
   const user = await busMember(env, userId);
+  const target = decisionTarget(env, ref, opts);
+  if (target) {
+    if (!user) throw notFound();
+    const { artifactId, url, followedAt } = await followDecisions(
+      env,
+      user,
+      target.subscriber,
+      target,
+    );
+    return { artifactId, url, followedAt };
+  }
   const ghTarget = parseGithubTarget(ref);
   if (ghTarget) {
     return await followGithubTarget(env, user, a, ghTarget);
@@ -239,8 +288,22 @@ export async function unfollow(
   userId: string,
   to: BusAddress,
   ref: string,
+  opts: FollowOptions = {},
 ): Promise<{ removed: boolean; artifactId: string }> {
   const a = address(to);
+  const target = decisionTarget(env, ref, opts);
+  if (target) {
+    const user = await busMember(env, userId);
+    if (!user || !(await decisionSubscriptionsEnabled(env, user)))
+      throw notFound();
+    return unfollowDecisions(
+      env,
+      userId,
+      target.subscriber,
+      target,
+      opts.personal,
+    );
+  }
   const gh = await unfollowGithubTarget(env, userId, a, ref);
   if (gh) return gh;
   const id = artifactIdOf(env, ref);
@@ -264,9 +327,10 @@ export async function following(
   env: Env,
   userId: string,
   to: BusAddress,
+  opts: FollowOptions = {},
 ): Promise<FollowEntry[]> {
   const a = address(to);
-  const [{ results }, ghFollows] = await Promise.all([
+  const [{ results }, ghFollows, decisions] = await Promise.all([
     stmt(
       env.DB,
       `select artifact_id as artifactId, created_at as createdAt from follows
@@ -276,6 +340,13 @@ export async function following(
       .bind(userId, a.namespace, a.name, FOLLOW_LIMIT)
       .all<{ artifactId: string; createdAt: number }>(),
     listGithubFollows(env, userId, a),
+    opts.subscriber
+      ? busMember(env, userId).then((user) =>
+          user && opts.subscriber
+            ? listDecisionFollows(env, user, opts.subscriber, opts.personal)
+            : [],
+        )
+      : [],
   ]);
   const combined = [
     ...results.map((r) => ({
@@ -285,6 +356,7 @@ export async function following(
       followedAt: new Date(r.createdAt).toISOString(),
     })),
     ...ghFollows,
+    ...decisions,
   ];
   combined.sort((x, y) =>
     y.createdAt !== x.createdAt

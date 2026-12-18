@@ -37,6 +37,16 @@ const ALLOWLIST_GIT_PATH = "apps/server/test/node/page-reads-allowlist.ts";
 
 /** The module's public surface: only these leave src/page-reads/index.ts. */
 const API = [
+  "ASK_FOLLOW_COUNT",
+  "decisionFollowers",
+  "decisionSubscriptionsEnabled",
+  "ERASE_ASK_FOLLOWS_SQL",
+  "followDecisions",
+  "listDecisionFollows",
+  "pruneDecisionFollows",
+  "trashDecisionFollows",
+  "unfollowDecisions",
+
   "drainRecallDeletes",
   "HAS_RECALL_VECTORS_SQL",
   "purgeTenantRecall",
@@ -302,6 +312,8 @@ const API = [
   "resolveFolderPath",
   "resolveSlugTarget",
   "restoreFolder",
+  "currentDecisionAudience",
+  "recordDecisionRecipients",
   "retractAskPick",
   "runListBatches",
   "saveMemory",

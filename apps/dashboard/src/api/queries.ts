@@ -34,6 +34,7 @@ import {
   type GithubRepoView,
   GithubRepoViewSchema,
   HandleAvailabilitySchema,
+  isMemoryResource,
   type ListQueryInput,
   ListQuerySchema,
   type Me,
@@ -305,12 +306,22 @@ export const useSetOnboarding = (member?: { userId: string }) => {
     onSuccess: (r) => qc.setQueryData(qk.onboarding, r),
   });
 };
-export const useOAuthClients = (enabled = true) =>
+export const useOAuthClients = (
+  enabled = true,
+  { watchForMemory = false } = {},
+) =>
   useQuery({
     enabled,
     queryKey: qk.oauthClients,
     queryFn: ({ signal }) =>
       api.get(R.oauthClients, z.array(OAuthClientSchema), signal),
+    // The agent may finish OAuth in another window while setup is still open.
+    refetchInterval: (q) =>
+      watchForMemory &&
+      q.state.status === "success" &&
+      !q.state.data?.some((grant) => isMemoryResource(grant.resource))
+        ? BUS_POLL_MS
+        : false,
   });
 export const useRevokeToken = () =>
   useInvalidating(

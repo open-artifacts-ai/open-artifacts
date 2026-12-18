@@ -1,20 +1,15 @@
 import { Link } from "@tanstack/react-router";
 import { useLayoutEffect, useRef, useState } from "react";
-import { useFlag } from "../api/useFlag";
-import { useMe } from "../auth/useMe";
-import { canConnectAgents } from "../settings/AgentSetupCard";
 import { McpSetup, MEMORY_MCP_ANCHOR } from "../settings/McpSetup";
+import { useMemorySetup } from "../settings/useMemorySetup";
 import "./memoryConnect.css";
 
-/** Both sealed folder headers connect to the same personal Memory server. */
-export function MemoryConnect() {
-  const enabled = useFlag("memory.enabled");
-  const state = useMe();
+/** Both sealed folder headers and the starter use the same personal server. */
+export function MemoryConnect({ label = "Connect agent" }: { label?: string }) {
+  const me = useMemorySetup();
   const [open, setOpen] = useState(false);
-  if (!enabled || state.status !== "authed" || !canConnectAgents(state.me))
-    return null;
-  const { mcpUrl } = state.me.instance;
-  if (!mcpUrl) return null;
+  if (!me) return null;
+  const { mcpUrl } = me.instance;
   return (
     <>
       <button
@@ -23,7 +18,7 @@ export function MemoryConnect() {
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
-        Connect agent
+        {label}
       </button>
       {open && <MemoryDialog mcpUrl={mcpUrl} onClose={() => setOpen(false)} />}
     </>

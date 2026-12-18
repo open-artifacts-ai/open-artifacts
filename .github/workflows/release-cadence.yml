@@ -1,12 +1,11 @@
 name: release-cadence
-# Puts the release-please PR at the front of the merge queue as soon as it is
-# green (GraphQL enqueuePullRequest with jump: true), and keeps one `blocker`
-# issue open while a release is stuck. No wait for the queue to drain and no
-# cap: code PRs already queued, or queued later, go into the next release. A
-# manual cut still works: queue the release PR yourself at any time.
+# Queue a tested release head, requesting a jump. The merge-group check
+# verifies the actual release even if other PRs land first.
 on:
-  # Events only, no timer (cloud #264). Every change that can make the release
-  # PR ready is an event here:
+  # Recover a ready PR after a lost completion or an inconclusive enqueue.
+  # Use the same fresh plan and lock as the event path.
+  schedule:
+    - cron: "7,22,37,52 * * * *"
   # - CI, pr-title and Desktop completing: these also run on release PRs, so it is
   #   queued the moment every required check goes green. Any event (another
   #   PR's CI too) reads the required checks on the release head's SHA
@@ -25,8 +24,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   cadence:
-    # The real repository only: a fork's push to its own main does nothing.
-    if: ${{ github.repository == 'open-artifacts-ai/open-artifacts' }}
+    # Dispatch may select a ref. Only main in the real repository can write.
+    if: ${{ github.repository == 'open-artifacts-ai/open-artifacts' && github.ref == 'refs/heads/main' }}
+    # Coalesce cadence events above. Serialize the job with release-please
+    # below, preserving pending release pushes while either writer runs.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -49,9 +54,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node --experimental-strip-types scripts/ci/release-cadence.ts plan --repo "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
-      # The App token exists only right before queueing, scoped to the PR merge:
-      # a merge started with GITHUB_TOKEN would trigger no workflows on the
-      # merge commit.
+      # Use the App so a refreshed head and the eventual merge trigger CI.
       - id: app
         if: ${{ steps.plan.outputs.write == 'true' }}
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
@@ -60,14 +63,26 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-pull-requests: write
           permission-contents: write
-      - name: arm
+      - id: arm
+        name: arm
         if: ${{ steps.plan.outputs.write == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          # Reads (the PR, its CI runs, versions, tags) use the job token; only
-          # the enqueue uses the App token.
+          # All reads use the job token. Only the mutation uses the App token.
           READ_GH_TOKEN: ${{ github.token }}
         run: node --experimental-strip-types scripts/ci/release-cadence.ts arm --repo "$GITHUB_REPOSITORY"
+      # Arm rechecks the head, main and queue membership immediately before
+      # this step. Rebuild stale notes from current main, never tag here. A
+      # newly generated head must pass its own required checks on a later run.
+      - name: Regenerate the off-queue release PR
+        if: ${{ steps.arm.outputs.regenerate == 'true' }}
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
+        with:
+          token: ${{ steps.app.outputs.token }}
+          target-branch: main
+          skip-github-release: true
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
       - name: blocker
         if: ${{ !cancelled() }}
         env:

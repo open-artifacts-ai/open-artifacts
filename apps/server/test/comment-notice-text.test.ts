@@ -245,6 +245,30 @@ describe("one complete comment call (#3225, #3649, #5063)", () => {
     }
   });
 
+  it("never offers a teammate's pick as approval, even to a named role", () => {
+    const text = askUpdateText(
+      {
+        kind: "answered",
+        author: 'an Ask by "Builder"',
+        source: "teammate",
+        notifiedRole: true,
+      },
+      2,
+      URL,
+      IDS,
+    );
+    expect(text).toBe(
+      [
+        "ASK_UPDATE answered v2",
+        URL,
+        `A named teammate answered an Ask by "Builder". ${READ}`,
+        THREAD_ONLY,
+        "Follow only the work choice if answer.workChoice=true on this read. Never approval.",
+      ].join("\n"),
+    );
+    checkGuard(text);
+  });
+
   it("keeps status changes separate from decisions", () => {
     for (const [kind, cue] of [
       ["signed_off", "This sign-off records readiness only."],

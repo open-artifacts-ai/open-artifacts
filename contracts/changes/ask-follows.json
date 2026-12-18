@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "The migration seed exercises all three scope keys. Follow and bus tests cover scope access, revocation, trash, handover and replay in both hosted and self-hosted mode.",
+  "changes": ["add migrations 0119_ask_follows.sql"]
+}

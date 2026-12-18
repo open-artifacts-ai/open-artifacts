@@ -6,6 +6,7 @@ import {
   AgentWaitingSchema,
   BusNameSchema,
   CODEX_SPAWNED_SOURCES,
+  FollowEventsSchema,
   IsoTimeSchema,
   KindTokenSchema,
   LinkProofHashSchema,
@@ -303,12 +304,14 @@ export const Follow = z.object({
   ...optIn,
   type: z.literal("follow"),
   artifact: z.string().min(1).max(2048).refine(isWellFormed, WELL_FORMED),
+  events: FollowEventsSchema.optional(),
 });
 export const Unfollow = z.object({
   ...base,
   ...optIn,
   type: z.literal("unfollow"),
   artifact: z.string().min(1).max(2048).refine(isWellFormed, WELL_FORMED),
+  events: FollowEventsSchema.optional(),
 });
 export const Following = z.object({
   ...base,

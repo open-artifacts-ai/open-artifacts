@@ -16,6 +16,7 @@ import {
   type OAuthClient,
   OAuthClientPatchSchema,
   R,
+  type RatePrefix,
   RedirectKindSchema,
   type RuntimeFlags,
   resourceEndpointPath,
@@ -137,11 +138,11 @@ export type GrantProps = {
 
 const MAX_CLIENT_NAME = 64;
 /** Client registrations per IP (IPv6: per /64) per window of RL_ANON. */
-const REGISTER_KEY = "reg:ip:";
+const REGISTER_KEY = "reg:ip:" satisfies RatePrefix<"oauthRegister">;
 /** Token requests (grants and revocations) per IP (IPv6: per /64) per RL_ANON window. */
-const TOKEN_IP_KEY = "tok:ip:";
+const TOKEN_IP_KEY = "tok:ip:" satisfies RatePrefix<"oauthTokenIp">;
 /** Consent page renders (beginConsent: a KV write) per user per RL_ANON window. */
-const CONSENT_KEY = "consent:u:";
+const CONSENT_KEY = "consent:u:" satisfies RatePrefix<"oauthConsent">;
 const MAX_TOKEN_BODY = 16 * 1024;
 const MAX_FORM_BYTES = 8 * 1024;
 const GRANT_ID = /^[A-Za-z0-9_-]{1,128}$/;

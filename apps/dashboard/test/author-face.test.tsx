@@ -2,6 +2,7 @@ import { type CommentAuthor, PRESENCE_PALETTE_SIZE } from "@oa/shared";
 import { render, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
+  AgentTile,
   AuthorFace,
   AuthorSub,
   PartyFace,
@@ -32,6 +33,36 @@ const face = (a: CommentAuthor) =>
       <AuthorSub a={a} />
     </>,
   ).container;
+
+describe("#5047 agent badge sizing", () => {
+  it.each([
+    [16, "size-4", "size-[15px]", "2.4", "size-3"],
+    [20, "size-5", "size-[19px]", "2.25", "size-[15px]"],
+    [24, "size-6", "size-6", "2", "size-[18px]"],
+    [28, "size-7", "size-[26px]", "2", "size-[21px]"],
+    [48, "size-12", "size-10", "2", "size-9"],
+  ] as const)(
+    "sizes Lucide, drawn, fallback and unlinked icons on a %ipx tile",
+    (size, box, glyph, stroke, bot) => {
+      const { container, rerender } = render(
+        <AgentTile size={size} animal={null} />,
+      );
+      const tile = () => container.querySelector('[data-avatar="agent"]');
+      expect(tile()).toHaveClass(box, "border-dashed");
+      const robot = container.querySelector("svg.lucide-bot");
+      expect(robot).toHaveClass(bot);
+      expect(robot).toHaveAttribute("stroke-width", "2.2");
+
+      for (const id of ["cat", "fox", "bear", "unicorn"]) {
+        rerender(<AgentTile size={size} animal={{ id, color: 2 }} />);
+        expect(tile()).toHaveClass(box);
+        const svg = container.querySelector("svg");
+        expect(svg, id).toHaveClass(glyph);
+        expect(svg, id).toHaveAttribute("stroke-width", stroke);
+      }
+    },
+  );
+});
 
 describe("#1822 author face", () => {
   it("#3742 uses the first handle letter and shows the handle only once", () => {

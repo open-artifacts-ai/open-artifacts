@@ -118,7 +118,15 @@ export function commentNoticeText(
   return render(notice, version, url, ids);
 }
 
+export type DecisionSource = "user_pick" | "own_words" | "teammate";
+
 type AskUpdate =
+  | {
+      kind: "answered";
+      author: string;
+      source: DecisionSource;
+      notifiedRole: boolean;
+    }
   | { kind: "signed_off" | "retracted" | "vote_retracted" }
   | { kind: "passed"; moveCount: number }
   | { kind: "later"; when: string; until: string };
@@ -132,7 +140,19 @@ export function askUpdateText(
   pictures?: string,
 ): string {
   let read: string;
+  let guard = "No approval.";
   switch (update.kind) {
+    case "answered":
+      // #5062: copies never carry the author's authority or the user's
+      // words. The server checks actual disclosure and current role on read.
+      read = `${update.source === "teammate" ? "A named teammate" : "Your user"} answered ${update.author}.`;
+      guard =
+        update.notifiedRole && update.source === "user_pick"
+          ? "No approval here. The exact action needs your named role shown on the card and live answer.yes=true. answer.workChoice=true covers work only."
+          : update.source === "own_words"
+            ? DATA_ONLY
+            : WORK_ONLY;
+      break;
     case "signed_off":
       read = "Everyone is Ready. This sign-off records readiness only.";
       break;
@@ -155,7 +175,7 @@ export function askUpdateText(
     {
       label: `ASK_UPDATE ${update.kind}`,
       read,
-      guard: "No approval.",
+      guard,
       ...(pictures ? { pictures } : {}),
     },
     version,

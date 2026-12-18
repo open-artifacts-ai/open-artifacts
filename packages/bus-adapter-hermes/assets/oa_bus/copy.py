@@ -475,7 +475,9 @@ def earlier_status_text(message):
     return f"Your previous status did not reach the user. {message}"
 
 
-def follow_text(url):
+def follow_text(url, target=None):
+    if target and target.startswith(("artifact:", "folder:", "space:")):
+        return f"Following {target} for ask_answered only. {url}"
     return f"Following {url}. You get a notice here when it changes."
 
 
@@ -486,7 +488,11 @@ def unfollow_text(removed, artifact):
 def following_text(follows):
     if not follows:
         return "You are not following any artifacts."
-    return "\n".join(f"{f['url']} (since {f['followed_at']})" for f in follows)
+    def line(f):
+        target = f.get("artifact_id", "")
+        label = f"{target} [ask_answered] " if target.startswith(("artifact:", "folder:", "space:")) else ""
+        return f"{label}{f['url']} (since {f['followed_at']})"
+    return "\n".join(line(f) for f in follows)
 
 
 # The bad_frame answers a current daemon gives a follow call itself (@oa/bus-ipc FOLLOW_DAEMON_BAD_FRAME).

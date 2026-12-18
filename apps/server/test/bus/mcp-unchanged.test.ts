@@ -53,8 +53,22 @@ describe("/mcp is unchanged by the bus", () => {
     const live = await surface(pat, E());
     expect(live.tools).toBe(on.tools);
     expect(live.instructions).toBe(off.instructions);
-    expect(off.tools).not.toMatch(/\bbus\b|machine_token|follow/i);
-    expect(on.without).not.toMatch(/\bbus\b|machine_token|follow/i);
+    // #5062 documents the optional external follow tool in two descriptions.
+    // It never adds a follow tool, credentials or other bus fields to MCP.
+    for (const json of [off.tools, on.without]) {
+      const tools = JSON.parse(json) as (Tool & { description?: string })[];
+      const documented: string[] = [];
+      for (const t of tools) {
+        if (t.description?.includes("oa_bus.follow")) {
+          documented.push(t.name);
+          t.description = t.description.replace("oa_bus.follow", "");
+        }
+      }
+      expect(documented).toEqual(["add_comment", "list_user_decisions"]);
+      expect(JSON.stringify(tools)).not.toMatch(
+        /\bbus\b|machine_token|follow/i,
+      );
+    }
     d.close();
   });
 });
