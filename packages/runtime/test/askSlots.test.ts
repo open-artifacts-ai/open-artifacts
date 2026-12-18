@@ -50,10 +50,77 @@ beforeEach(() => {
 });
 afterEach(() => {
   ctl.abort();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("ask slots in the frame", () => {
+  it("holds early protocol and size messages until the body is complete (#5013)", () => {
+    const state = vi
+      .spyOn(document, "readyState", "get")
+      .mockReturnValue("loading");
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    start();
+    fromShell({ type: "shell.protocol", protocol: 8 });
+    fromShell({ type: "ask.slotSize", key: "late", h: 123 });
+    const el = slot("late");
+    frames();
+    expect(observe).not.toHaveBeenCalled();
+    expect(slotsMsgs()).toEqual([]);
+    state.mockReturnValue("interactive");
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    frames();
+    expect(el.style.height).toBe("123px");
+    expect(lastSlots()).toMatchObject([{ key: "late" }]);
+  });
+
+  it("skips unrelated changes but discovers the first nested slot and later live links (#5013)", async () => {
+    proto = 13;
+    start();
+    frames();
+    const link = document.createElement("a");
+    link.href = "#other";
+    document.body.append(link);
+    link.className = "selected";
+    link.style.color = "red";
+    link.textContent = "Next";
+    await Promise.resolve();
+    expect(raf).toHaveLength(0);
+
+    const group = document.createElement("div");
+    group.innerHTML = '<div data-oa-ask="late"></div>';
+    document.body.append(group);
+    await Promise.resolve();
+    frames();
+    expect(lastSlots()).toMatchObject([{ key: "late" }]);
+    link.className = "expanded";
+    await Promise.resolve();
+    expect(raf).toHaveLength(1);
+    frames();
+    group.remove();
+    await Promise.resolve();
+    frames();
+    expect(lastSlots()).toEqual([]);
+
+    link.className = "unrelated";
+    await Promise.resolve();
+    expect(raf).toHaveLength(0);
+    link.href = "#oa-ask-later";
+    await Promise.resolve();
+    frames();
+    expect(lastSlots()).toMatchObject([{ kind: "reference", key: "later" }]);
+  });
+
+  it("does not start watching after disposal during parse (#5013)", () => {
+    vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    start().dispose();
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    frames();
+    expect(observe).not.toHaveBeenCalled();
+    expect(slotsMsgs()).toEqual([]);
+  });
+
   it("reports each [data-oa-ask] element by key, on the next frame", () => {
     slot("launch-day");
     slot("other-1");
