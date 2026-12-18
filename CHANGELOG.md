@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.528.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.1...v0.528.0) (2026-12-18)
+
+
+### Features
+
+* **landing:** wire cookieless PostHog conversion analytics on Landing, Pricing, and Docs ([#5039](https://github.com/open-artifacts-ai/open-artifacts/issues/5039)) ([e8b7bf7](https://github.com/open-artifacts-ai/open-artifacts/commit/e8b7bf7b6c4a58c3d4d2adefe45f0f8d0c0db981))
+
 ## [0.527.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.0...v0.527.1) (2026-12-18)
 
 
