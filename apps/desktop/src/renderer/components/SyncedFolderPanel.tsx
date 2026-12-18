@@ -170,8 +170,8 @@ export function SyncedFolderPanel({
     ? folder.skippedFiles
     : [];
   const cards = folder.artifacts ?? [];
-  const isEmpty =
-    cards.length === 0 && folder.syncedCount === 0 && skippedFiles.length === 0;
+  const hasFiles =
+    cards.length > 0 || folder.syncedCount > 0 || skippedFiles.length > 0;
   const [query, setQuery] = useState("");
   const [, tick] = useState(0);
   const now = Date.now();
@@ -198,6 +198,12 @@ export function SyncedFolderPanel({
   const error = failure || folder.errorMessage;
   const unavailable = error === "Folder unavailable on this computer";
   const healthy = folder.status === "synced" && !offline && !error && !disabled;
+  // Pausing the first scan preserves its provisional zero count.
+  const showEmpty =
+    !hasFiles &&
+    !error &&
+    !offline &&
+    (folder.status === "synced" || (paused && folder.hasCompletedScan));
   const status = disabled
     ? "Sync off"
     : paused
@@ -212,7 +218,7 @@ export function SyncedFolderPanel({
   const newDoc = (
     <button
       type="button"
-      className={isEmpty ? "oa-btn" : "oa-btn sm"}
+      className={showEmpty ? "oa-btn" : "oa-btn sm"}
       disabled={!onNewDoc || creating || paused || disabled || unavailable}
       onClick={async () => {
         setCreating(true);
@@ -291,7 +297,7 @@ export function SyncedFolderPanel({
             </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            {!isEmpty && newDoc}
+            {(hasFiles || folder.status === "syncing") && newDoc}
             {!disabled && !paused && (
               <button
                 type="button"
@@ -532,7 +538,7 @@ export function SyncedFolderPanel({
         ) : term && cards.length > 0 ? (
           <div role="status">No matching artifacts</div>
         ) : null}
-        {isEmpty && !error && !offline && (
+        {showEmpty && (
           <div className="oa-empty-drop">
             <div className="oa-app-tile">
               <UiIcon
