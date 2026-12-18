@@ -1144,7 +1144,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     !quitGuardDirtyTabs.length &&
     (command === "find" || command === "commands");
   useDialogFocusTrap(commandDialog, dialogOpen, closeCommand);
-  const mod = os === "mac" ? "⌘" : "Ctrl+";
+  // Linux shares the Mac window styling, but uses Control for shortcuts.
+  const mod = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl+";
   const portal = useSettingsPortal(
     bridge?.app.settings,
     screen === "settings" || screen === "connectors",
@@ -1585,6 +1586,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                 <>
                   {Object.entries({
                     T: "New Tab",
+                    "1-9": "Switch Tab",
                     N: "New Doc",
                     K: "Quick Open",
                     F: "Find in Page",

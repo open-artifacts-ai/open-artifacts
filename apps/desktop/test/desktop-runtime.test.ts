@@ -1009,6 +1009,8 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       },
     );
 
+    const sendToChrome = vi.fn();
+    const focusActiveTab = vi.fn();
     const runtime = createDesktopRuntime({
       homeUrl: "https://a.example.com/",
       allowedInstanceOrigins: [
@@ -1028,7 +1030,8 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         close: vi.fn(),
         focus: vi.fn(),
         getContentBounds: () => ({ width: 1200, height: 800 }),
-        sendToChrome: vi.fn(),
+        sendToChrome,
+        focusActiveTab,
       },
       createView: (): HostWebContentsViewAdapter => ({
         loadURL: vi.fn(),
@@ -1093,6 +1096,8 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     return {
       runtime,
       ipcHandlers,
+      sendToChrome,
+      focusActiveTab,
       setCacheSession,
       onNavigation,
       watcherClosers,
@@ -1104,6 +1109,54 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       hasSeenBFlag: () => bFlagSeen,
     };
   }
+
+  it("numbers tabs from Home through overflow, reserving 9 for the last tab", async () => {
+    const { runtime, ipcHandlers, sendToChrome, focusActiveTab } =
+      createWorkspaceRuntime();
+    const tabs = runtime.tabManager;
+    const active = () => tabs.getTabBarSnapshot().activeTabId;
+    const origin = "https://a.example.com";
+    try {
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: origin,
+      });
+      const home = tabs.getTabBarSnapshot().homeTab.id;
+      const second = tabs.openTab(`${origin}/a/second`).id;
+      sendToChrome.mockClear();
+      await runtime.command("tab-5");
+      expect(active()).toBe(second);
+      expect(sendToChrome).not.toHaveBeenCalled();
+      expect(focusActiveTab).not.toHaveBeenCalled();
+      await runtime.command("tab-1");
+      expect(active()).toBe(home);
+      await runtime.command("tab-9");
+      expect(active()).toBe(second);
+
+      const ids = [home, second];
+      for (let n = 3; n <= 11; n++)
+        ids.push(tabs.openTab(`${origin}/a/${n}`).id);
+      for (let n = 1; n <= 9; n++) {
+        sendToChrome.mockClear();
+        focusActiveTab.mockClear();
+        const expected = n === 9 ? ids.at(-1) : ids[n - 1];
+        await runtime.command(`tab-${n}`);
+        expect(active()).toBe(expected);
+        expect(sendToChrome).toHaveBeenCalledWith("app:state-changed", {
+          tabs: expect.objectContaining({ activeTabId: expected }),
+        });
+        expect(sendToChrome).toHaveBeenLastCalledWith(
+          "app:state-changed",
+          expect.objectContaining({ screen: "workspace" }),
+        );
+        expect(focusActiveTab).toHaveBeenCalledOnce();
+      }
+      tabs.closeTab(second);
+      await runtime.command("tab-2");
+      expect(active()).toBe(ids[2]);
+    } finally {
+      runtime.stop();
+    }
+  });
 
   it.each(["auth:start-sign-in", "auth:cancel-sign-in", "auth:sign-out"])(
     "aborts connector probes and drops late IPC success on %s",

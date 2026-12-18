@@ -1922,6 +1922,85 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("#5118 numbered shortcuts switch tabs from chrome and the focused workspace", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-tab-keys-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      const home = `${mock.origin}/`;
+      const other = `${mock.origin}/a/other`;
+      const visible = () => visibleWorkspaceUrls(app);
+      // Exercise Electron's before-input-event on the intended WebContents.
+      const press = (url: string, keyCode: string, extra: string[] = []) =>
+        app.evaluate(
+          ({ webContents }, { url, keyCode, extra }) => {
+            const target = webContents
+              .getAllWebContents()
+              .find((wc: { getURL(): string }) => wc.getURL() === url);
+            if (!target) throw new Error(`Missing view for ${url}`);
+            target.focus();
+            const primary = process.platform === "darwin" ? "meta" : "control";
+            for (const type of ["keyDown", "keyUp"] as const)
+              target.sendInputEvent({
+                type,
+                keyCode,
+                modifiers: [primary, ...extra],
+              });
+          },
+          { url, keyCode, extra },
+        );
+      await chrome.evaluate((url) => window.oaDesktop?.tabs.open(url), other);
+      await expect.poll(visible).toEqual([other]);
+      await chrome.locator(".oa-tab-home").focus();
+      await press(chrome.url(), "1");
+      await expect.poll(visible).toEqual([home]);
+      await expect(chrome.locator(".oa-tab-home")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+
+      const workspace = app
+        .context()
+        .pages()
+        .find((p) => p.url() === home);
+      if (!workspace) throw new Error("Missing Home view");
+      await workspace.evaluate(() => {
+        const editor = document.createElement("textarea");
+        document.body.append(editor);
+        editor.focus();
+        editor.addEventListener("keydown", (event) => {
+          if (event.code.startsWith("Digit")) {
+            editor.value += event.code.slice(-1);
+            event.preventDefault();
+          }
+        });
+      });
+      for (const n of "123456") await press(home, n, ["alt"]);
+      for (const n of "345") await press(home, n, ["shift"]);
+      await expect(workspace.locator("textarea")).toHaveValue("123456345");
+      await press(home, "5");
+      await expect.poll(visible).toEqual([home]);
+      await press(home, "9");
+      await expect.poll(visible).toEqual([other]);
+      await expect(chrome.locator(".oa-tab.active .oa-tab-lbl")).toHaveText(
+        "OA Mock Server /a/other",
+      );
+      await app.evaluate(({ Menu }) =>
+        Menu.getApplicationMenu()?.getMenuItemById("oa-tab-1")?.click(),
+      );
+      await expect.poll(visible).toEqual([home]);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("#4659 Back and Forward follow the active tab and native menu", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-history-"));

@@ -198,6 +198,35 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     ).toBeEnabled();
   });
 
+  it.each([
+    ["MacIntel", "⌘1-9"],
+    ["Win32", "Ctrl+1-9"],
+    ["Linux x86_64", "Ctrl+1-9"],
+  ])("lists the Switch Tab shortcut on %s", async (platform, shortcut) => {
+    const os = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    try {
+      let push!: (payload: unknown) => void;
+      const bridge = createChromeBridge(
+        async (channel) =>
+          channel === "auth:status"
+            ? { signedIn: true, instanceOrigin: "https://team.example" }
+            : null,
+        (channel, handler) => {
+          if (channel === "app:state-changed") push = handler;
+          return () => {};
+        },
+      );
+      render(<DesktopApp bridge={bridge} />);
+      await screen.findByText("Open Artifacts Workspace");
+      await act(async () => push({ command: "commands" }));
+      const dialog = screen.getByRole("dialog", { name: "Keyboard Shortcuts" });
+      const row = within(dialog).getByText("Switch Tab");
+      expect(within(row).getByText(shortcut)).toBeVisible();
+    } finally {
+      os.mockRestore();
+    }
+  });
+
   it("uses the Settings picker immediately for the native folder command, respecting active dialogs", async () => {
     let push!: (payload: unknown) => void;
     const pick = vi.fn(async () => ({ canceled: true }));
