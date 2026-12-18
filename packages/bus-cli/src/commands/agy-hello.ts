@@ -27,6 +27,7 @@ import {
 import { BRIEF_RULES_MAX_BYTES } from "@oa/bus-protocol";
 import { type Ctx, say } from "../context.ts";
 import { AGY_WATCH_FILE, agyPluginDir } from "../steps/antigravity.ts";
+import { sessionRules } from "../steps/memory.ts";
 
 /** The most the hook waits for agy's payload on stdin. */
 const STDIN_WAIT_MS = 5000;
@@ -212,6 +213,7 @@ export async function agyHello(
   const deps = { ...defaults(ctx), ...over };
   const fields: Record<string, string | number> = {};
   let atStart = false;
+  let cwd = ctx.cwd;
   let rules: string | null | undefined;
   let watchLine: string | undefined;
   let watchCode: string | undefined;
@@ -219,6 +221,7 @@ export async function agyHello(
     const text = await deps.stdin();
     atStart = eventOf(text) === "SessionStart";
     const start = parseSessionStart(text);
+    if (start) cwd = start.cwd;
     if (!start) fields.reason = "bad_payload";
     const agy = start ? findAgy(deps.ppid, deps.proc) : undefined;
     if (start && agy === undefined) fields.reason = "no_agy_ancestor";
@@ -284,6 +287,7 @@ export async function agyHello(
     } catch {
       rules = undefined;
     }
+    if (fits(rules)) rules = sessionRules(ctx, "antigravity", rules, cwd);
     const rulesCode = fits(rules) ? from : "rules_none";
     fields.code = watchCode ? `${rulesCode},${watchCode}` : rulesCode;
   } else if (watchCode) {

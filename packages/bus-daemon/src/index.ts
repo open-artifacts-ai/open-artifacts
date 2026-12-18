@@ -503,6 +503,7 @@ export type DaemonDeps = {
    * session start; default: install.json's `habits.optedOut`. Tests only.
    */
   habitsOff?: () => boolean;
+  sessionRules?: (kind: "pi" | "opencode", hub: string) => string;
   version?: string;
   log?: (msg: string) => void;
   /** #3880: injectable fs.watch implementation (tests). */
@@ -5784,8 +5785,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         },
         replaceKeySupport: (ref) => laneOfRef(ref)?.deliveryMeta === true,
         // #3043: the rules a session is told at start, or none when opted out.
-        habits: () =>
-          (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,
+        habits: () => {
+          if ((deps.habitsOff ?? (() => habitsOff(home())))()) return null;
+          if (hello.kind === "pi" || hello.kind === "opencode") {
+            const lane = laneOfRef(hello.agent_ref);
+            if (lane && deps.sessionRules)
+              return deps.sessionRules(hello.kind, lane.cfg.hub);
+          }
+          return BRIEF_RULES;
+        },
         linked: (ref, hash, expectedOrigin, instance) => {
           if (instance !== undefined) {
             const wantLane = lanes.get(instance);

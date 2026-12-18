@@ -13,10 +13,10 @@ import { opencodeApi, rootSession } from "./session.ts";
 import { handleToolCall, TOOLS } from "./tools.ts";
 
 /** Builds the OpenCode oa_bus MCP server with tools and initialize instructions wired. */
-export function createServer(home: string): Server {
+export function createServer(home: string, brief?: string): Server {
   const server = new Server(
     { name: "oa_bus", version: "0.1.0" },
-    serverOptions(home),
+    serverOptions(home, brief),
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [...TOOLS],
