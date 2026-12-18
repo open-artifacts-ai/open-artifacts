@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.535.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.535.1...v0.535.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **shortcuts:** preserve native Ctrl+K on macOS in Quick Open and Live Docs ([#5128](https://github.com/open-artifacts-ai/open-artifacts/issues/5128)) ([933b0fb](https://github.com/open-artifacts-ai/open-artifacts/commit/933b0fb5e47976143b21529a315b106bd1b54f5c))
+
 ## [0.535.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.535.0...v0.535.1) (2026-12-18)
 
 
