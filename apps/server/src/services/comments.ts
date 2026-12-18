@@ -1007,12 +1007,15 @@ async function withDecisionRouting(
   const user = await getUser(env, id);
   if (!user || !(await decisionSubscriptionsEnabled(env, user))) return;
   const identity = viewer.agent?.identity?.identityId;
-  const roles =
-    identity && stored.some((c) => c.ask?.answer)
-      ? ((await agentFacesOf(env, id, [identity]))
-          .get(identity)
-          ?.intervals?.filter((r) => r.until === null) ?? [])
-      : [];
+  // A role's display name is part of the disclosure. Index the active
+  // bus assignments by immutable ID and fail closed on a rename or move.
+  const heldNames = new Map<string, string>();
+  if (identity && stored.some((c) => c.ask?.answer)) {
+    const face = (await agentFacesOf(env, id, [identity])).get(identity);
+    for (const interval of face?.intervals ?? [])
+      if (interval.until === null)
+        heldNames.set(`role:${interval.roleId}`, interval.role);
+  }
   for (const [i, c] of stored.entries()) {
     const ask = c.ask;
     const view = views[i]?.ask;
@@ -1047,11 +1050,10 @@ async function withDecisionRouting(
       personal &&
       answer.disclosed &&
       c.author.agent?.identity &&
-      view.notify?.some((p) =>
-        roles.some(
-          (r) => roleIdFromKey(p.key) === r.roleId && r.role === p.name,
-        ),
-      )
+      view.notify?.some(({ key, name }) => {
+        const roleId = roleIdFromKey(key);
+        return roleId !== undefined && heldNames.get(`role:${roleId}`) === name;
+      })
     ) {
       view.answer.yes = true;
     }
@@ -1060,7 +1062,7 @@ async function withDecisionRouting(
       recipients &&
       !view.answer.yes &&
       (recipients.includes(`agent:${identity}`) ||
-        roles.some((r) => recipients.includes(`role:${r.roleId}`))) &&
+        recipients.some((recipient) => heldNames.has(recipient))) &&
       !ask.options.some((o) => o.action) &&
       (personal || teammateWorkChoice(ask, id))
     )

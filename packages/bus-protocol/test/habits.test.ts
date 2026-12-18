@@ -20,7 +20,7 @@ describe("the brief rules (#3043)", () => {
 
   it("checks live decisions and routes handoffs without polling (#5062)", () => {
     expect(BRIEF_RULES).toContain(
-      "Check list_user_decisions live before reporting open",
+      "Check it and list_user_decisions live before reporting open",
     );
     expect(BRIEF_RULES).toContain("list_comments with threadId");
     expect(BRIEF_RULES).toContain("follow (ask_answered) or ask.notify");

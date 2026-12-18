@@ -625,8 +625,8 @@ export async function renameFolder(
 // ------------------------------------------------------------------ trash
 
 /**
- * Trashes a folder with everything live inside it: ONE D1 batch of bounded
- * statements whatever its size (outbox, search rows, follows, pages, folders,
+ * Trashes a folder with everything live inside it in one fixed-size D1
+ * batch (outbox, search rows, both kinds of follows, pages, folders,
  * audit), all keyed on folder_paths, none taking a list of ids. Every row
  * stamped gets the one `deleted_at` T and `deleted_via` = this folder. What
  * was already in the trash keeps its own stamps. The outbox statement comes
@@ -664,14 +664,20 @@ export async function trashFolder(
       env,
       q`delete from follows where artifact_id in (select a.id ${pages} and ${live})`,
     ),
-    // Remove only follows of live scopes in the tree being trashed.
+    // One extra statement for both scope types. An install without
+    // subscriptions skips the corresponding subtree walk entirely.
     prep(
       env,
       q`delete from ask_follows where ${live} and (
-        artifact_id in (select a.id ${pages}) or folder_id in (
-          select f.id from folders f join folder_paths p on p.folder_id=f.id
-          where p.ancestor_id=${id} and f.space_id=${S} and f.deleted_at is null
-        ))`,
+        artifact_id in (
+          select page.id from (select 1 from ask_follows where artifact_id is not null limit 1)
+          cross join (select a.id ${pages}) page
+        ) or folder_id in (
+          select f.id from (select 1 from ask_follows where folder_id is not null limit 1)
+          cross join folder_paths p cross join folders f on f.id = p.folder_id
+          where p.ancestor_id = ${id} and f.space_id = ${S} and f.deleted_at is null
+        )
+      )`,
     ),
     prep(
       env,

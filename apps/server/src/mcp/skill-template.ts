@@ -366,7 +366,7 @@ const ASKS_SECTION = `## Asks
 - On a status or Asks page, add a \`data-oa-ask="key"\` element to each row. Call \`place_ask\` with the list's \`id\` and \`key\` plus the ask's \`homeArtifactId\`, \`threadId\` and \`commentId\`. Never copy or repost the ask. Viewers who cannot read the home page see an empty slot. Each page allows 20 slots. \`remove_ask_slot\` clears one. The home ask stays.
 - Keep one live card per decision. Set \`ask.replaces\` to the old card's comment ID, or retire it with \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` edits text only.
 - Before waiting, reporting an open Ask or dispatching, check \`list_user_decisions\` and \`list_comments\` (\`threadId\`) live. Ignore summaries.<!--if:bus-->
-- If enabled, \`oa_bus.follow({target:"folder:<id>",events:["ask_answered"]})\` or \`ask.notify:[{key}]\`.<!--/if:bus-->
+- If enabled, use \`oa_bus.follow({target:"folder:<id>",events:["ask_answered"]})\` or \`ask.notify:[{key}]\`.<!--/if:bus-->
 - Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). Use \`ask.answer.workChoice\` only for work choices. CCs also need live \`yes\`. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
 - Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\` (Inbox Approvals). When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
 - On a link warning or \`author.linked: false\`, tell your user answers will not reach this session. Run \`oa-bus doctor\`. Have them open \`/mcp\` then Reconnect (or restart the session). Catch up via \`list_comments\` (\`answeredSince\`, \`compact: true\`).`;
@@ -380,7 +380,7 @@ const ASKS_SECTION = `## Asks
 export function renderSkillTemplate(spaces = true): string {
   return `---
 name: ${T("name")}
-description: "Open Artifacts (${T("host")}): use MCP to publish, share, update, list, search or restore pages, docs, code, dashboards, images, PDFs and files for users or peer agents. Also use when agents work together: a peer message, a relayed approval, a tool or connection you lost, a choice put to the human, a status page refresh or a live-data write. Use create_upload without reading files."
+description: "Open Artifacts (${T("host")}): publish, share, edit, list, search or restore pages and files for users or peer agents via MCP. Also use when agents work together: a peer message, a relayed approval, a tool or connection you lost, a choice put to the human, a status page refresh or a live-data write. Use create_upload without reading files."
 compatibility: "MCP over HTTP or curl"
 metadata:
   version: "${T("version")}"
@@ -390,14 +390,14 @@ metadata:
 
 # Open Artifacts (${T("host")})
 
-If tools/list differs from \`/skill/tools.md\`, fetch ${T("origin")}/skill.md to refresh.
+If tools/list differs from \`/skill/tools.md\`, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}
+${T("upgradeLine")}Open Artifacts hosts versioned pages.
 
 ## Connect
 
 - \`${T("origin")}/mcp\` (HTTP): OAuth or PAT (\`/settings/connections\`) in \`${PAT_FILE}\`. Members only.<!--if:memory-->
-- If asked to save or recall preferences but \`save_memory\` or \`load_memory\` is missing, have the user add \`${T("origin")}/memory/mcp\` as \`open-artifacts-memory\`. Only confirm a save after \`save_memory\` succeeds.<!--/if:memory-->
+- To save or recall preferences without \`save_memory\` or \`load_memory\`, have the user add \`${T("origin")}/memory/mcp\` as \`open-artifacts-memory\`. Only confirm a save after \`save_memory\` succeeds.<!--/if:memory-->
 
 ## Publishing
 
@@ -409,13 +409,13 @@ ${T("upgradeLine")}
 - Inline (<${INLINE}) via \`publish_artifact { title, format, content }\`. Patch with \`edits\` + \`expectedVersion\`. Settings alone update in place.
 - Private (or team) by default. Public only on request.${
     spaces
-      ? "\n- Default personal space; for a shared space, call `list_spaces` + `spaceId` (new only)."
+      ? "\n- Personal by default. Shared: `list_spaces` + `spaceId` (new only)."
       : ""
   }${T("formatHabits")}
 
 ## Reading
 
-- \`get_artifact { id }\`: metadata + text <=1 MB (else \`downloadUrl\`). Unless editing HTML, pass \`view: "text"\`, \`find: "<words>"\`, or \`sinceVersion: n\`.
+- \`get_artifact { id }\`: text <=1 MB or \`downloadUrl\`. Unless editing HTML, pass \`view: "text"\`, \`find: "<words>"\`, or \`sinceVersion: n\`.
 - \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` page via \`cursor\`; \`restore_version\` reverts.
 
 ${ASKS_SECTION}
