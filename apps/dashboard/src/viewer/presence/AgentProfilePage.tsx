@@ -19,6 +19,11 @@ import { AppLink } from "../../library/AppLink";
 import { AgentTile } from "../comments/AuthorFace";
 import { Connection, useAgentProfile } from "./Profile";
 
+// Keep the ref stable so polling the profile never steals focus.
+function focusBack(link: HTMLAnchorElement | null) {
+  link?.focus({ preventScroll: true });
+}
+
 export function AgentProfilePage() {
   const {
     artifactId = "",
@@ -103,6 +108,7 @@ export function AgentProfilePage() {
     <div className="oa-presence vp-page">
       <nav className="vp-nav" aria-label="Agent profile">
         <AppLink
+          ref={standalone ? focusBack : undefined}
           href={back}
           onClick={(event) => {
             if (

@@ -130,6 +130,9 @@ for (const enabled of [false, true])
       await expect(input).toHaveValue("status:live app:Codex");
       await page.getByRole("link", { name: /Open profile for Design/ }).click();
       await expect(page.getByText("Where it runs")).toBeVisible();
+      await expect(
+        page.getByRole("link", { name: `Back to ${tab.toLowerCase()}` }),
+      ).toBeFocused();
       if (tab === "Projects") await page.goBack();
       else await page.getByText(`Back to ${tab.toLowerCase()}`).click();
       await expect(input).toHaveValue("status:live app:Codex");
@@ -166,11 +169,16 @@ for (const width of [1280, 1024, 390]) {
         const before = await y();
         expect(before).toBeGreaterThan(200);
         expect(before).toBeLessThan(550);
-        for (const method of ["link", "browser"]) {
-          await page.keyboard.press("Enter");
+        const back = page.getByRole("link", {
+          name: `Back to ${tab.toLowerCase()}`,
+        });
+        for (const method of ["link", "browser", "click"]) {
+          if (method === "click") await row.click();
+          else await page.keyboard.press("Enter");
           await expect(page.getByText("Where it runs")).toBeVisible();
+          await expect(back).toBeFocused();
           if (method === "browser") await page.goBack();
-          else await page.getByText(`Back to ${tab.toLowerCase()}`).click();
+          else await back.click();
           await expect(input).toHaveValue("app:Codex");
           await expect(row).toBeFocused();
           await expect.poll(y).toBeCloseTo(before, 0);
@@ -195,6 +203,7 @@ for (const width of [1280, 1024, 390]) {
         await expect(page.locator(".agents-table .row")).toHaveCount(1);
         await input.press("Enter");
         await expect(page.getByText("Where it runs")).toBeVisible();
+        await expect(back).toBeFocused();
         await page.keyboard.press("Escape");
         await expect(row).toBeFocused();
         await expect(input).toHaveValue("Reviewer 30");
