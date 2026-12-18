@@ -5,6 +5,7 @@ import {
   WIN_PROC_TIMEOUT_MS,
   windowsPowerShellPath,
 } from "@oa/bus-ipc";
+import { z } from "zod";
 
 // Codex's File::try_lock uses an exclusive LockFileEx starting at byte zero,
 // even on an empty file. Windows lists openers, not lock owners. Require the
@@ -28,7 +29,7 @@ public static class WriterLock {
     static extern bool LockFileEx(SafeFileHandle file, uint flags, uint reserved,
         uint lengthLow, uint lengthHigh, ref NativeOverlapped offset);
 
-    static long OtherPid(SafeFileHandle file, int self) {
+    static long[] Openers(SafeFileHandle file) {
         const int FileProcessIdsUsingFileInformation = 47;
         // IO_STATUS_BLOCK is two native words. The result is a ULONG count
         // followed by a pointer-aligned array of ULONG_PTR process IDs.
@@ -37,28 +38,28 @@ public static class WriterLock {
         if (NtQueryInformationFile(file, status, data, data.Length * IntPtr.Size,
                 FileProcessIdsUsingFileInformation) != 0)
             throw new IOException();
-        if ((uint)data[0].ToInt64() != 2) return 0;
-        if (status[1].ToInt64() < 3 * IntPtr.Size) throw new IOException();
-        long a = data[1].ToInt64(), b = data[2].ToInt64();
-        if (a == self && b != self) return b;
-        if (b == self && a != self) return a;
-        return 0;
+        uint count = (uint)data[0].ToInt64();
+        if (count >= data.Length || status[1].ToInt64() < (count + 1) * IntPtr.Size)
+            throw new IOException("Incomplete process list");
+        var ids = new long[count];
+        for (int i = 0; i < count; ++i) ids[i] = data[i + 1].ToInt64();
+        return ids;
     }
 
-    public static long Writer(string path, int self) {
+    public static object Inspect(string path) {
         const uint LOCKFILE_FAIL_IMMEDIATELY = 1;
         const int ERROR_LOCK_VIOLATION = 33;
         try {
             using (var stream = File.Open(path, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete)) {
                 var file = stream.SafeFileHandle;
-                long pid = OtherPid(file, self);
-                if (pid == 0) return 0;
+                var before = Openers(file);
                 var offset = new NativeOverlapped();
                 // Success means no writer. Closing the handle releases our lock.
-                if (LockFileEx(file, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, ref offset)) return 0;
-                if (Marshal.GetLastWin32Error() != ERROR_LOCK_VIOLATION) throw new IOException();
-                return OtherPid(file, self) == pid ? pid : 0;
+                bool free = LockFileEx(file, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, ref offset);
+                if (!free && Marshal.GetLastWin32Error() != ERROR_LOCK_VIOLATION)
+                    throw new IOException("Lock query failed");
+                return new { before, after = free ? null : Openers(file) };
             }
         } catch (FileNotFoundException) { return 0; }
           catch (DirectoryNotFoundException) { return 0; }
@@ -66,12 +67,12 @@ public static class WriterLock {
 }
 '@
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
-foreach ($file in (ConvertFrom-Json -InputObject $reader.ReadToEnd())) {
-    [Console]::WriteLine([WriterLock]::Writer($file, $PID))
-}
+$files = ConvertFrom-Json -InputObject $reader.ReadToEnd()
+$rows = @(foreach ($file in $files) { [WriterLock]::Inspect($file) })
+[Console]::WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject @{self=$PID; rows=$rows}))
 `;
 
-function probe(files: string[]): string {
+export function probeWindowsLocks(files: string[]): string {
   // Paths are data on stdin, never PowerShell source or unbounded argv.
   const temp = tmpdir();
   return execFileSync(
@@ -82,7 +83,7 @@ function probe(files: string[]): string {
       encoding: "utf8",
       timeout: WIN_PROC_TIMEOUT_MS,
       windowsHide: true,
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
       // PowerShell 5.1 can create AppData in the caller's HOME even with -NoProfile.
       env: {
         ...process.env,
@@ -95,21 +96,37 @@ function probe(files: string[]): string {
   );
 }
 
+const pid = z.number().refine(isValidPid);
+const report = z.object({
+  self: pid,
+  rows: z.array(
+    z.union([
+      z.literal(0), // file disappeared
+      z.object({ before: z.array(pid), after: z.array(pid).nullable() }),
+    ]),
+  ),
+});
+
 /** One result per input file, in order. Discard partial or malformed batches. */
 export function lockHoldersWindows(
   files: string[],
-  run = probe,
+  run = probeWindowsLocks,
 ): Map<string, number[]> | undefined {
   const writers = new Map<string, number[]>();
   if (!files.length) return writers;
   try {
-    const rows = run(files).trim().split(/\r?\n/);
+    const { self, rows } = report.parse(JSON.parse(run(files)));
     if (rows.length !== files.length) return undefined;
+    // The query may omit the querying handle. Count only external openers.
+    const other = (ids: number[]) => {
+      const users = ids.filter((id) => id !== self);
+      return users.length === 1 ? users[0] : undefined;
+    };
     for (const [i, row] of rows.entries()) {
-      if (row === "0") continue;
-      const pid = Number(row);
-      if (!isValidPid(pid) || String(pid) !== row) return undefined;
-      writers.set(files[i], [pid]);
+      if (row === 0 || !row.after) continue;
+      const writer = other(row.before);
+      if (writer && writer === other(row.after))
+        writers.set(files[i], [writer]);
     }
     return writers;
   } catch {

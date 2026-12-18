@@ -33,7 +33,7 @@ import {
   returnName,
   unsafeClaudeSocket,
 } from "../src/transports/claude.ts";
-import { lockHoldersWindows } from "../src/win-locks.ts";
+import { lockHoldersWindows, probeWindowsLocks } from "../src/win-locks.ts";
 import { hello } from "./helpers.ts";
 
 const tmpDirs: string[] = [];
@@ -50,18 +50,37 @@ afterEach(() => {
 
 describe("Windows writer ownership (#5049)", () => {
   const files = ["C:\\one.lock", "C:\\two.lock"];
-  it("maps a complete probe batch in file order and rejects partial or malformed results", () => {
-    expect(lockHoldersWindows(files, () => "0\r\n123\r\n")).toEqual(
-      new Map([[files[1], [123]]]),
-    );
+  const result = (...rows: unknown[]) => JSON.stringify({ self: 42, rows });
+  const locked = { before: [123], after: [123] };
+  it("requires the same sole external opener on both sides of exclusive contention", () => {
+    for (const before of [[123], [42, 123], [123, 42]]) {
+      expect(
+        lockHoldersWindows(files, () => result(0, { before, after: [123] })),
+      ).toEqual(new Map([[files[1], [123]]]));
+    }
+    for (const row of [
+      { before: [123], after: null },
+      { before: [42], after: [42] },
+      { before: [], after: [123] },
+      { before: [123], after: [124] },
+      { before: [123, 124], after: [123] },
+      { before: [123], after: [123, 124] },
+    ]) {
+      expect(lockHoldersWindows(files, () => result(row, 0))).toEqual(
+        new Map(),
+      );
+    }
+  });
+
+  it("rejects partial, malformed and failed probe batches", () => {
     for (const output of [
       "",
-      "123",
-      "123\n0\n0",
-      "123\n-1",
-      "123\n4294967296",
-      "123\n1e3",
-      "123\n?",
+      result(locked),
+      result(locked, 0, 0),
+      result(locked, { before: [123] }),
+      ...[-1, 0, 1.5, 4294967296, "123"].map((id) =>
+        result(locked, { before: [id], after: [id] }),
+      ),
     ]) {
       expect(lockHoldersWindows(files, () => output)).toBeUndefined();
     }
@@ -128,6 +147,12 @@ describe("Windows writer ownership (#5049)", () => {
           (await lines[Symbol.asyncIterator]().next()).value,
         );
         expect(adapter).toBeGreaterThan(0);
+        const batch = [file, stale, reader];
+        const evidence = probeWindowsLocks(batch);
+        expect(
+          lockHoldersWindows(batch, () => evidence),
+          evidence,
+        ).toEqual(new Map([[file, [pid]]]));
         expect(
           holdingFiles([
             { pid, file },
