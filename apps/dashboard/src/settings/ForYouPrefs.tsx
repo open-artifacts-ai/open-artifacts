@@ -41,7 +41,9 @@ import {
   usePushSubscriptions,
   useRemoveApnsDevice,
 } from "../foryou/push";
+import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
 import { toast } from "../layout/toast";
+import { DesktopNotifications, desktopNote } from "./DesktopNotifications";
 import { OptionSelect } from "./OptionSelect";
 import { Switch } from "./spaces/Switch";
 
@@ -101,15 +103,30 @@ export const levelWords = (interrupt: NotificationPrefs["interrupt"]) =>
 export function ForYouPrefs() {
   const prefs = usePrefs(true);
   const mutes = useMutes(true);
-  const key = usePushKey(true);
+  const { bridge } = useDesktopWorkspace();
+  const key = usePushKey(!bridge);
   // Lifted here: the banner and the device list say the same thing about this browser.
-  const [perm] = useState(permission);
-  if (!prefs.data || key.isPending) return null;
+  const [perm] = useState(() =>
+    bridge ? ("unsupported" as const) : permission(),
+  );
+  if (!prefs.data || (!bridge && key.isPending)) return null;
   return (
     <>
-      <DeviceBanner prefs={prefs.data} pushKey={key.data ?? null} perm={perm} />
+      {bridge ? (
+        <DesktopNotifications
+          bridge={bridge}
+          prefs={prefs.data}
+          className={BOX}
+        />
+      ) : (
+        <DeviceBanner
+          prefs={prefs.data}
+          pushKey={key.data ?? null}
+          perm={perm}
+        />
+      )}
       <Level prefs={prefs.data} />
-      <Devices pushKey={key.data ?? null} perm={perm} />
+      <Devices desktop={!!bridge} pushKey={key.data ?? null} perm={perm} />
       <Schedule prefs={prefs.data} />
       <LockScreen prefs={prefs.data} />
       {mutes.data && <Muted items={mutes.data.items} />}
@@ -474,18 +491,20 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
 
 /** Every device this account is on, with its state and a Remove (off deletes it). */
 function Devices({
+  desktop,
   pushKey,
   perm,
 }: {
+  desktop: boolean;
   pushKey: string | null;
   perm: NotificationPermission | "unsupported";
 }) {
-  const supported = pushSupported();
-  const subs = usePushSubscriptions(pushKey !== null && supported);
+  const supported = !desktop && pushSupported();
+  const subs = usePushSubscriptions(desktop || (pushKey !== null && supported));
   const meId = useMeId();
   const qc = useQueryClient();
   const patch = usePatchSubscription();
-  const mine = thisSubscription(subs.data, meId);
+  const mine = desktop ? undefined : thisSubscription(subs.data, meId);
   const items = subs.data?.items ?? [];
   // #4453: the member's iPhones, listed only while mobile.apns_push is on.
   const apnsOn = useFlag("mobile.apns_push");
@@ -519,13 +538,28 @@ function Devices({
       <b id="oa-devices" className="block font-semibold">
         Your devices
       </b>
-      {items.length === 0 && phones.length === 0 && pushKey === null && (
-        <p className={`m-0 mt-1 ${MUTED_SM}`}>
-          This site can't send notifications yet. An owner can turn that on by
-          upgrading the instance.
-        </p>
-      )}
-      <ul className="m-0 mt-1 list-none p-0">
+      {desktop &&
+        items.length === 0 &&
+        phones.length === 0 &&
+        subs.isSuccess && (
+          <p className={desktopNote}>
+            No browsers or phones connected. Desktop alerts are managed
+            separately.
+          </p>
+        )}
+      {!desktop &&
+        items.length === 0 &&
+        phones.length === 0 &&
+        pushKey === null && (
+          <p className={`m-0 mt-1 ${MUTED_SM}`}>
+            This site can't send notifications yet. An owner can turn that on by
+            upgrading the instance.
+          </p>
+        )}
+      <ul
+        className="m-0 mt-1 list-none p-0"
+        hidden={desktop && !items.length && !phones.length}
+      >
         {items.map((d) => {
           const here = d.id === mine?.id;
           const name = d.label ?? thisBrowser();
@@ -621,7 +655,9 @@ function Devices({
                             tone: "danger",
                           }),
                         onSuccess: () =>
-                          toast({ title: `${name} won't get notifications.` }),
+                          toast({
+                            title: `${name} won't get notifications.`,
+                          }),
                       })
                     }
                   >
@@ -647,11 +683,13 @@ function Devices({
           Your browser is blocking notifications.
         </p>
       )}
-      <p className={`m-0 mt-1 ${MUTED_SM}`}>
-        {iosNeedsHomeScreen()
-          ? "Add your iPhone: open this site in Safari, tap Share, tap Add to Home Screen, then turn it on there."
-          : "Turning a device off removes it, and its notifications stop."}
-      </p>
+      {(!desktop || items.length > 0 || phones.length > 0) && (
+        <p className={`m-0 mt-1 ${MUTED_SM}`}>
+          {!desktop && iosNeedsHomeScreen()
+            ? "Add your iPhone: open this site in Safari, tap Share, tap Add to Home Screen, then turn it on there."
+            : "Turning a device off removes it, and its notifications stop."}
+        </p>
+      )}
     </section>
   );
 }

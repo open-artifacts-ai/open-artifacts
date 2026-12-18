@@ -85,6 +85,8 @@ const request = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("authorize") }),
   z.strictObject({ action: z.literal("state") }),
+  z.strictObject({ action: z.literal("notification-status") }),
+  z.strictObject({ action: z.literal("notification-test") }),
   z.strictObject({ action: z.literal("agents") }),
   z.strictObject({ action: z.literal("settings") }),
   z.strictObject({
@@ -123,6 +125,7 @@ export function registerWorkspaceIpc(opts: {
   ): void;
   openPresenter?(sender: unknown, url: string): Promise<void>;
   navigateHistory?(sender: unknown, direction: "back" | "forward"): void;
+  notification?(sender: unknown, test: boolean): string;
   origin(): string | null;
   generation(): number;
   contents(): Iterable<WorkspaceContents>;
@@ -156,6 +159,14 @@ export function registerWorkspaceIpc(opts: {
     if (!parsed.success) throw new Error("Invalid workspace request");
     const data = parsed.data;
     switch (data.action) {
+      case "notification-status":
+      case "notification-test":
+        return (
+          opts.notification?.(
+            event.sender,
+            data.action === "notification-test",
+          ) ?? "unavailable"
+        );
       case "presenter":
         if (!opts.openPresenter) throw new Error("Presenter unavailable");
         return opts.openPresenter(event.sender, data.url);

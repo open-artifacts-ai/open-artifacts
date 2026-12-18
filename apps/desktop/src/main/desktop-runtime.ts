@@ -169,6 +169,9 @@ export interface DesktopRuntimeOptions {
   homeUrl: string;
   reportFeedFailure?: FeedHost["report"];
   notify?: FeedHost["notify"];
+  notification?(
+    test: boolean,
+  ): "unknown" | "unavailable" | "failed" | "requested";
   settings?: (action: Exclude<SettingsAction, "restart">) => Promise<unknown>;
   readAgentCount?: (origin: string) => Promise<number>;
   allowedInstanceOrigins: readonly string[];
@@ -1663,6 +1666,12 @@ export function createDesktopRuntime(
     ipcMain: opts.ipcMain,
     dialog: opts.dialog,
     origin: signedInOrigin,
+    notification(sender, test) {
+      const view = viewsByTabId.get(tabManager.getTabBarSnapshot().activeTabId);
+      if (view?.workspaceContents !== sender)
+        throw new Error("Inactive workspace");
+      return opts.notification?.(test) ?? "unavailable";
+    },
     settingsSlot(sender, rect) {
       const activeId = tabManager.getTabBarSnapshot().activeTabId;
       if (

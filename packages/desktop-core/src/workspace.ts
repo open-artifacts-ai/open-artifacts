@@ -25,6 +25,10 @@ export interface WorkspaceBridge {
   /** Empty space reserved by the dashboard. No local settings cross this bridge. */
   reportSettingsSlot?(rect: SettingsSlot | null): Promise<void>;
   readonly isDesktop: true;
+  notificationStatus?(): Promise<"unknown" | "blocked" | "unavailable">;
+  testNotification?(): Promise<
+    "requested" | "failed" | "blocked" | "unavailable"
+  >;
   openPresenter?(url: string): Promise<void>;
   openDesktopSettings?(): Promise<void>;
   openAgentsPanel(): Promise<void>;

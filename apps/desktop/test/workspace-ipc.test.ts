@@ -20,6 +20,7 @@ function setup() {
       connectedAppCount: 1,
       folders: [],
     })),
+    notification: vi.fn(() => "requested"),
     openTab: vi.fn(),
     openPresenter: vi.fn(async () => {}),
     settingsSlot: vi.fn(),
@@ -45,6 +46,19 @@ function setup() {
 }
 
 describe("workspace IPC", () => {
+  it("only lets the workspace main frame request a fixed local test", async () => {
+    const { invoke, event, notification } = setup();
+    const payload = { action: "notification-test" };
+    await expect(
+      invoke({ ...event, senderFrame: { ...event.senderFrame } }, payload),
+    ).rejects.toThrow("Unauthorized");
+    await expect(
+      invoke(event, { ...payload, body: "injected" }),
+    ).rejects.toThrow("Invalid");
+    expect(notification).not.toHaveBeenCalled();
+    await expect(invoke(event, payload)).resolves.toBe("requested");
+    expect(notification).toHaveBeenCalledWith(event.sender, true);
+  });
   it("accepts only bounded slot dimensions from the workspace top frame, never local actions", async () => {
     const { invoke, event, settingsSlot, showPanel } = setup();
     const rect = { x: 16, y: 160, width: 358, height: 644 };
