@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.527.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.526.1...v0.527.0) (2026-12-18)
+
+
+### Features
+
+* **dashboard:** add compact corner reload notice when a newer build deploys ([#5026](https://github.com/open-artifacts-ai/open-artifacts/issues/5026)) ([a1ef555](https://github.com/open-artifacts-ai/open-artifacts/commit/a1ef555f34806897767bc7a3ab7b2e74fa6d54c8))
+
 ## [0.526.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.526.0...v0.526.1) (2026-12-18)
 
 
