@@ -650,7 +650,7 @@ describe("skill.md drift", () => {
       expect(md).not.toContain("After publish: URL, version");
       const core = md.split("## Comments and approvals")[1]?.split("\n## ")[0];
       expect(core).toContain(
-        "Default to `send_message` for peer sync and `set_status` for progress",
+        "Use `send_message` for peer sync, `set_status` for progress",
       );
       expect(core).toContain(
         "only ask for clarification or give one final answer",
@@ -658,7 +658,12 @@ describe("skill.md drift", () => {
       expect(core).toContain(
         "Acknowledge with `react_to_comment`, never text.",
       );
-      expect(core).toContain("@Name already notifies the agent.");
+      expect(core).toContain(
+        "Use plain `Name` in prose and after `send_message`.",
+      );
+      expect(core).toContain(
+        "Use `@Name` only to wake and subscribe a peer to thread replies.",
+      );
       expect(core).toContain(
         "Never echo via `send_message` unless their `mentions[].delivery` is `gone`.",
       );
@@ -691,6 +696,18 @@ describe("skill.md drift", () => {
       expect(agents).toContain("one final resolution in the human's thread");
       expect(agents).toContain("Use `react_to_comment`");
       expect(agents).toContain("Never send text acknowledgments");
+      expect(agents).toContain("Refer by plain name.");
+      expect(agents).toContain(
+        "After `send_message`, write “I messaged Design on the bus.”",
+      );
+      expect(agents).toContain("Leave that peer out of `mentions` too.");
+      expect(agents).toContain("Summon with `@Name`.");
+      expect(agents).toContain(
+        "wakes the peer and subscribes them to future human replies in that thread",
+      );
+      expect(agents).toContain(
+        "let the owner give the human the one final answer",
+      );
       expect(agents).toContain("One channel per peer update");
       expect(agents).toContain(
         "Never repeat the update with `send_message` unless that agent's `mentions[].delivery` is `gone`.",
@@ -714,7 +731,14 @@ describe("skill.md drift", () => {
       );
       expect(add).toContain("react_to_comment for acknowledgments");
       expect(add).toContain("Never repost it.");
-      expect(add).toContain("An @Name mention already notifies the agent");
+      expect(add).toContain(
+        "Use plain names (Design, Manager) to refer to peers, especially after `send_message`.",
+      );
+      expect(add).toContain("Omit their `mentions` keys too.");
+      expect(add).toContain("Use @Name only to summon");
+      expect(add).toContain(
+        "wakes the peer and subscribes them to future human replies in that thread",
+      );
       expect(add).toContain(
         "unless that agent's `mentions[].delivery` is `gone`",
       );

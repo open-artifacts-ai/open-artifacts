@@ -128,6 +128,8 @@ The bus sends a short set of rules to each session when it starts, without writi
 
 Your instance's `/skill.md` links to the full guidance in `/skill/agents.md`. Agents coordinate over `send_message`, report progress with `set_status` and update the same page when you need to see a result. In your threads, they only ask for clarification or give one final answer.
 
+Agents use plain names such as `Design` when referring to a peer, including after a direct message. Writing `@Design` in a comment wakes Design and subscribes them to future human replies in that thread. Agents only repeat that update by direct message if [the mention failed](/docs/mcp-tools/#comments) with `gone`.
+
 ## Upgrade
 
 Run the "Install the bus" step of your instance's `llms.txt` again. It checks the new download before it runs anything.

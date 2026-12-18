@@ -223,7 +223,7 @@ export const FOLLOW_PR_LINE =
 
 export const busLine = (on: boolean, origin: string): string =>
   on
-    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp). Your harness's own session list does not show agents on other machines.\n" +
+    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp). Your harness's own session list does not show agents on other machines. Use the plain name for `send_message` and when referring to that peer on a page.\n" +
       "- For direct messages, use the bus tools installed for your harness: the oa_bus MCP server, or the oa-bus extension. Don't borrow another harness's config to get them. If they fail, report it to your lead or human with the error and any fix it suggests. Don't run that fix without your user's yes.\n" +
       busSetupLine(origin) +
       "\n" +

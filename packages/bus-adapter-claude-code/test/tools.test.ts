@@ -34,10 +34,16 @@ describe("claude mcp tools", () => {
     for (const t of TOOLS) expect(t.description).not.toMatch(/claude/i);
   });
 
-  it("defaults to bus coordination and limits follow-ups after a mention (#4875)", () => {
+  it("keeps peer updates on one channel in either order (#4875, #4990)", () => {
     const send = TOOLS.find((t) => t.name === "send_message")?.description;
     expect(send).toContain("bus by default for peer coordination");
     expect(send).toContain("never for acknowledgments");
+    expect(send).toContain(
+      "After send_message, refer to the peer by plain Name in comments and pages.",
+    );
+    expect(send).toContain(
+      "Use @Name only to wake a peer and subscribe them to future human replies in that thread.",
+    );
     expect(send).toContain("a different, unmentioned agent with work to do");
     expect(send).toContain("whose mentions[].delivery is gone in add_comment");
     expect(send).not.toContain("use @Name in the thread");

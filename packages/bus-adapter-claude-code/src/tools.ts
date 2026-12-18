@@ -66,7 +66,7 @@ export const TOOLS = [
   {
     name: "send_message",
     description:
-      "Use the bus by default for peer coordination, including handoffs, holds, reviews and CI, never for acknowledgments. After an @Name mention, message only a different, unmentioned agent with work to do or a recipient whose mentions[].delivery is gone in add_comment.",
+      "Use the bus by default for peer coordination, including handoffs, holds, reviews and CI, never for acknowledgments. After send_message, refer to the peer by plain Name in comments and pages. Use @Name only to wake a peer and subscribe them to future human replies in that thread. After a mention, message only a different, unmentioned agent with work to do or a recipient whose mentions[].delivery is gone in add_comment.",
     inputSchema: {
       type: "object",
       properties: {
