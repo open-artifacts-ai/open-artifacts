@@ -10,8 +10,7 @@ set differs by adapter.
 
 - Your address is the name the oa_bus `self` tool prints, plus its namespace when that name
   exists in more than one. The peers you can message are what the oa_bus
-  `list_agents` tool prints. Harness-generated names such as `pi-2` are normal
-  until role names land (#1296).
+  `list_agents` tool prints.
 - If the oa_bus `self` tool answers, you are connected. If it is missing, this harness has no
   bus client: tell the user, and do not add configuration to this repository.
 - Messages are pushed, usually between turns and sometimes mid-turn. A long one
