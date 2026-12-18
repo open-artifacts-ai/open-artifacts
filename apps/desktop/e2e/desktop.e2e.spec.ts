@@ -1200,6 +1200,55 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("#5119 Help and Settings open the running Desktop and helper logs", async () => {
+    const mock = await startMockServer();
+    const userDataDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-logs-")));
+    const logs = join(userDataDir, "home", ".oa-bus", "logs");
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+      withBus: true,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      const desktop = () => readFileSync(join(logs, "desktop.log"), "utf8");
+      expect(desktop()).toContain(`startup version=${resolveDesktopVersion()}`);
+      // Intercept only the final handoff to Finder / Explorer.
+      const paths = await app.evaluateHandle(({ shell }) => {
+        const opened: string[] = [];
+        shell.openPath = async (path: string) => {
+          opened.push(path);
+          return "";
+        };
+        return opened;
+      });
+      const opened = async () =>
+        (await paths.jsonValue()).map((p) => realpathSync(p));
+      const menu = (id: string) =>
+        app.evaluate(({ Menu }, id) => {
+          const item = Menu.getApplicationMenu()?.getMenuItemById(id);
+          if (!item?.enabled) throw new Error(`Unavailable menu item: ${id}`);
+          item.click();
+        }, id);
+      await menu("oa-logs");
+      await expect.poll(opened).toEqual([logs]);
+      await signInToMock(app, chrome, mock.origin);
+      await expect.poll(desktop, { timeout: 15000 }).toContain("bus running");
+      expect(readFileSync(join(logs, "desktop-bus.log"), "utf8")).toContain(
+        "Helper started.",
+      );
+      await menu("oa-settings");
+      await chrome.getByRole("button", { name: "Advanced" }).click();
+      await chrome.getByRole("button", { name: "Show logs" }).click();
+      await expect.poll(opened).toEqual([logs, logs]);
+      expect(desktop()).not.toContain(mock.origin);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("#5052 Folders > Sync a Local Folder opens a window-owned picker from the workspace and Settings", async () => {
     const mock = await startMockServer();
     mock.setLocalSyncFlag(true);
@@ -2941,6 +2990,15 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           .cookies.get({ name: "oa_session" });
       });
       expect(cookiesAfterSignOut).toHaveLength(0);
+      const diagnostics = readFileSync(
+        join(userDataDir, "home", ".oa-bus", "logs", "desktop.log"),
+        "utf8",
+      );
+      expect(diagnostics).toContain("sync synced");
+      expect(diagnostics).toContain("sync stopped");
+      expect(diagnostics).not.toMatch(
+        /tok_e2e_live|mock_e2e_auth_code|e2e_live_web_cookie|note\.md|synced-docs|E2E Live Sync/,
+      );
     } finally {
       if (app) await app.close();
       await mock.close();
