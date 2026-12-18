@@ -153,6 +153,33 @@ const searchRows = async (ids: string[]) =>
       .first<{ n: number }>()
   )?.n;
 
+// #5062. Exercise both partial indexes without making the tests depend on
+// the subscription flag. Trash must clean up even after the flag is off.
+async function seedDecisionFollows(user: P, folderId: string, pageId: string) {
+  const sub = `role:${newId()}`;
+  await env.DB.prepare(
+    `insert into ask_follows (user_id,subscriber,artifact_id,folder_id,created_at)
+     values (?1,?2,?3,null,?5), (?1,?2,null,?4,?5)`,
+  )
+    .bind(user.id, sub, pageId, folderId, Date.now())
+    .run();
+  return () =>
+    env.DB.prepare(
+      "select count(*) as n from ask_follows where user_id = ? and subscriber = ?",
+    )
+      .bind(user.id, sub)
+      .first<number>("n");
+}
+
+const trashAudits = async (id: string) =>
+  (
+    await env.DB.prepare(
+      "select json_extract(detail, '$.pages') as pages from audit_events where action = 'folder.trash' and target_id = ?",
+    )
+      .bind(id)
+      .all<{ pages: number }>()
+  ).results;
+
 async function code(p: Promise<unknown>): Promise<string> {
   try {
     await p;
@@ -521,6 +548,13 @@ describe("statement counts", () => {
   it("20,000 pages with search rows and follows: one batch of 11 and one of 7; rows written pinned; everything comes back", async () => {
     const f = await makeFolder(OFF, own.m, { name: "count 20000" });
     await bulk(f.id, 20_000, true);
+    const page = await env.DB.prepare(
+      "select id from artifacts where folder_id = ? limit 1",
+    )
+      .bind(f.id)
+      .first<string>("id");
+    if (!page) throw new Error("Missing bulk page");
+    const remaining = await seedDecisionFollows(own, f.id, page);
     expect(await rowsOf(f.id)).toEqual({
       live: 20_000,
       trashed: 0,
@@ -540,6 +574,8 @@ describe("statement counts", () => {
     });
     const r = await trashFolder(t.env, own.m, f.id);
     expect(r.pages).toBe(20_000);
+    expect(await trashAudits(f.id)).toEqual([{ pages: 20_000 }]);
+    expect(await remaining()).toBe(0);
     expect(t.batches.filter((n) => n > 2)).toEqual([11]);
     // The FTS delete and the follows delete ran on real rows.
     expect(await rowsOf(f.id)).toEqual({
@@ -560,6 +596,7 @@ describe("statement counts", () => {
     await restoreFolder(rs.env, own.m, f.id);
     expect(rs.batches).toEqual([7]);
     // Every page and its search row came back (follows are not restored).
+    expect(await remaining()).toBe(0);
     expect(await rowsOf(f.id)).toEqual({
       live: 20_000,
       trashed: 0,
@@ -572,6 +609,13 @@ describe("statement counts", () => {
   }, 240_000);
 
   it("a wide tree (500 folders): one batch each, every folder stamped and brought back, rows pinned", async () => {
+    // A subscription elsewhere once forced another walk of this whole tree.
+    const neighbor = await makeFolder(OFF, other.m, { name: "outside" });
+    const outside = await seedDecisionFollows(
+      other,
+      neighbor.id,
+      await mkPage(neighbor.id, { ownerId: other.id }),
+    );
     const root = await makeFolder(OFF, own.m, { name: "wide root" });
     const tail = newId();
     await env.DB.prepare(
@@ -598,7 +642,9 @@ describe("statement counts", () => {
       .bind(root.id)
       .first<{ n: number }>();
     expect(trashed?.n).toBe(500);
-    // Measured at 12 read and 5 written per folder.
+    expect(await trashAudits(root.id)).toEqual([{ pages: 0 }]);
+    expect(await outside()).toBe(2);
+    // A wide, empty tree must stay within the same per-folder limits.
     expect(t.meta.written).toBeLessThanOrEqual(500 * 6);
     expect(t.meta.read).toBeLessThanOrEqual(500 * 13);
     const rs = counting(OFF);
@@ -1671,6 +1717,7 @@ describe("a write between the precheck and the batch", () => {
     const sp = await shared([[boss, "manager"]]);
     const base = await makeFolder(ON, boss.m, { name: "RB base", spaceId: sp });
     const page = await mkPage(base.id, { spaceId: sp, ownerId: boss.id });
+    const subscriptions = await seedDecisionFollows(boss, base.id, page);
     const restrict = async () => {
       await env.DB.prepare(
         "update users set restricted_manual = 1 where id = ?",
@@ -1692,6 +1739,8 @@ describe("a write between the precheck and the batch", () => {
     ).toBe("conflict");
     expect((await folderOf(base.id))?.d).toBeNull();
     expect((await pageOf(page))?.d).toBeNull();
+    expect(await subscriptions()).toBe(2);
+    expect(await trashAudits(base.id)).toEqual([]);
     await lift();
     expect(
       await code(
@@ -1718,6 +1767,8 @@ describe("a write between the precheck and the batch", () => {
     // The same Manager, not restricted, still can.
     await trashFolder(ON, boss.m, base.id);
     expect((await folderOf(base.id))?.d).not.toBeNull();
+    expect(await subscriptions()).toBe(0);
+    expect(await trashAudits(base.id)).toEqual([{ pages: 1 }]);
   });
 
   it("the owner of My Artifacts restricted, suspended or a group-restricted after the precheck cannot commit; the plan lock never stops them", async () => {
