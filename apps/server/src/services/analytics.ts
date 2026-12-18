@@ -33,13 +33,13 @@ import {
 } from "@oa/shared";
 import { deriveKey } from "../auth/keys.js";
 import { isGuestRole } from "../auth/policy.js";
-import { notSealedRaw } from "../auth/sealed.js";
 import { billingOn, readPlan } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
 import { MEMORY_TOOL_NAMES, TOOL_DEFS } from "../mcp/tool-defs.js";
+import { notSealedRaw } from "../page-reads/index.js";
 import { VERSION } from "../version.gen.js";
 import {
   NOT_A_WELCOME,
