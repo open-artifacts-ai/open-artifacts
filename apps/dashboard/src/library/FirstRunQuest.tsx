@@ -1,3 +1,4 @@
+import { AppLink } from "./AppLink";
 import type { QuestState } from "./inspirationData";
 
 function StepNum({
@@ -114,13 +115,15 @@ export function FirstRunQuest({
               Connect your AI app
             </div>
             <div className="q-step-desc">
-              Claude, ChatGPT, Gemini, or any MCP-compatible app.
+              {quest.connect
+                ? "Your AI app is connected."
+                : "Claude, ChatGPT, Gemini, or any MCP-compatible app."}
             </div>
             {!quest.connect && (
               <div className="q-step-foot">
-                <a href="/settings/agents" className="btn xs accent">
+                <AppLink href="/settings/connections" className="btn xs accent">
                   Set up connection
-                </a>
+                </AppLink>
               </div>
             )}
           </div>

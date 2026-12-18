@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../../src/env.js";
 import {
   BUS_HUB_TIMEOUT_MS,
   busView,
   listBusAgents,
+  listBusLinks,
+  listBusRoles,
   REVOKED_MACHINE_VISIBLE_MS,
   revokeBusMachine,
 } from "../../src/services/bus.js";
@@ -125,6 +127,44 @@ describe("listBusAgents", () => {
       agents: [],
       live: true,
     });
+  });
+});
+
+describe("roles and links before and after the first connection", () => {
+  it("knows an empty bus without a hub, but reports an actual read failure", async () => {
+    const { userId } = await member();
+    const read = vi.fn(async () => {
+      throw new Error("hub unavailable");
+    });
+    const env = {
+      ...e,
+      BUS_HUB: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          pendingRoleMoveAudits: async () => [],
+          listRoles: read,
+          listRoleProposals: async () => ({ proposals: [], expired: [] }),
+          listLinks: read,
+        }),
+      },
+    } as unknown as Env;
+    expect(await listBusRoles(env, userId)).toEqual({
+      roles: [],
+      proposals: [],
+      live: true,
+      needsSetup: true,
+    });
+    expect(await listBusLinks(env, userId)).toEqual({ links: [], live: true });
+    expect(read).not.toHaveBeenCalled();
+    const m = await machine("offline", userId);
+    await connectedOnce(m.id);
+    expect(await listBusRoles(env, userId)).toEqual({
+      roles: [],
+      proposals: [],
+      live: false,
+    });
+    expect(await listBusLinks(env, userId)).toEqual({ links: [], live: false });
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });
 

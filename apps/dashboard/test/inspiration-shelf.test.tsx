@@ -2,13 +2,21 @@ import {
   DEFAULT_RUNTIME_FLAGS,
   type Me,
   PublishInputSchema,
+  R,
   SLIDES_MANIFEST_PATH,
   SlidesManifestSchema,
 } from "@oa/shared";
-import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
+import { qk } from "../src/api/queries";
 import {
   buildExampleHtml,
   examplePublishInput,
@@ -17,10 +25,18 @@ import {
   EXAMPLES_BY_ROLE,
   exampleLabel,
   PROMPTS_BY_ROLE,
+  QUEST_STORAGE_KEY,
   ROLES,
 } from "../src/library/inspirationData";
 import { duplicateSlideInDeck } from "../src/viewer/slides/slideDeckHtml";
-import { calls, installHarness, mount, page, server } from "./harness";
+import {
+  calls,
+  installHarness,
+  lastClient,
+  mount,
+  page,
+  server,
+} from "./harness";
 
 installHarness();
 
@@ -34,7 +50,7 @@ const serveEmpty = (flags: Me["flags"] = DEFAULT_RUNTIME_FLAGS) => {
   server.use(
     http.get("*/api/v1/me", () => HttpResponse.json({ ...fixtures.me, flags })),
     http.get("*/api/v1/artifacts", () => page([], null)),
-    http.get("*/api/v1/folders", () => HttpResponse.json({ items: [] })),
+    http.get("*/api/v1/folders", () => page([], null)),
   );
 };
 
@@ -235,6 +251,85 @@ describe("InspirationShelf (#4424)", () => {
   });
 
   describe("non-empty library", () => {
+    it("keeps the organized state when the root has only folders", async () => {
+      server.use(
+        ...createHandlers({
+          flags: flagOn({ "folders.enabled": true }),
+          seedFolders: true,
+        }),
+      );
+      server.use(http.get(`*${R.artifacts}`, () => page([], null)));
+      mount("/");
+      await screen.findByRole("heading", {
+        name: "Everything is organized in your folders",
+      });
+      expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
+    });
+
+    it("keeps filtered results separate from a first run", async () => {
+      serveEmpty(flagOn());
+      mount("/?format=html");
+      await screen.findByText("No artifacts match these filters");
+      expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
+    });
+
+    it("keeps the seeded page accessible and skips the Welcome redirect, even before first open", async () => {
+      const welcome = { ...fixtures.artifacts[0], title: "Renamed tour" };
+      serveEmpty(flagOn());
+      server.use(
+        http.get(`*${R.artifacts}`, () => page([welcome], null)),
+        http.get(`*${R.onboarding}`, () =>
+          HttpResponse.json({
+            dismissed: true,
+            completed: false,
+            welcomeId: welcome.id,
+            welcomeOpened: false,
+            agentConnected: true,
+          }),
+        ),
+      );
+      const writes = calls("PUT");
+      const router = mount("/");
+      expect(await screen.findByTestId("first-run-quest")).toHaveTextContent(
+        "1 of 3",
+      );
+      expect(
+        await screen.findByRole("link", { name: welcome.title }),
+      ).toBeVisible();
+      expect(router.state.location.pathname).toBe("/");
+      expect(writes.some((c) => c.path === R.onboarding)).toBe(false);
+    });
+
+    it("a member's own Welcome alongside the seeded Welcome hides Quick start", async () => {
+      const [seed, mine] = fixtures.artifacts;
+      serveEmpty(flagOn());
+      server.use(
+        http.get(`*${R.artifacts}`, () =>
+          page(
+            [
+              { ...seed, title: "Welcome" },
+              { ...mine, title: "Welcome" },
+            ],
+            null,
+          ),
+        ),
+        http.get(`*${R.onboarding}`, () =>
+          HttpResponse.json({
+            dismissed: false,
+            completed: false,
+            welcomeId: seed.id,
+            welcomeOpened: true,
+          }),
+        ),
+      );
+      mount("/");
+      await screen.findByRole("region", { name: "Get started" });
+      expect(
+        await screen.findAllByRole("link", { name: "Welcome" }),
+      ).toHaveLength(2);
+      expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
+    });
+
     it("InspirationShelf does NOT render when library has artifacts (flag on)", async () => {
       serveWithArtifacts(flagOn());
       mount("/");
@@ -244,6 +339,56 @@ describe("InspirationShelf (#4424)", () => {
       expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
     });
   });
+
+  it.each(["owner", "member"] as const)(
+    "keeps both connection steps in sync for a %s, including a change in another tab",
+    async (role) => {
+      let agentConnected = false;
+      localStorage.setItem(
+        QUEST_STORAGE_KEY,
+        JSON.stringify({ connect: true }),
+      );
+      serveEmpty(flagOn());
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            user: { ...fixtures.me.user, role },
+            flags: flagOn(),
+          }),
+        ),
+        http.get(`*${R.onboarding}`, () =>
+          HttpResponse.json({
+            dismissed: false,
+            completed: false,
+            agentConnected,
+            firstArtifact: null,
+            firstComment: null,
+            busConnected: false,
+          }),
+        ),
+      );
+      mount("/");
+      const checklist = await screen.findByRole("region", {
+        name: "Get started",
+      });
+      const quest = await screen.findByTestId("first-run-quest");
+      const setup = () =>
+        within(quest).queryByRole("link", { name: "Set up connection" });
+      expect(checklist).toHaveTextContent("0 of 4");
+      expect(checklist).not.toHaveTextContent("Your first page has a question");
+      expect(quest).toHaveTextContent("0 of 3");
+      expect(setup()).toHaveAttribute("href", "/settings/connections");
+      agentConnected = true;
+      await act(async () => {
+        await lastClient.invalidateQueries({ queryKey: qk.onboarding });
+      });
+      await waitFor(() => expect(checklist).toHaveTextContent("1 of 4"));
+      expect(quest).toHaveTextContent("1 of 3");
+      expect(quest).toHaveTextContent("Your AI app is connected.");
+      expect(setup()).toBeNull();
+    },
+  );
 
   describe("copy to library", () => {
     it.each([
