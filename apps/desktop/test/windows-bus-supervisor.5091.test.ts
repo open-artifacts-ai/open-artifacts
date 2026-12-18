@@ -1,5 +1,6 @@
 // Exercise the real Desktop supervisor against the bus daemon across IPC.
 import "../../../packages/bus-ipc/test-setup/home-sentinel.ts";
+import { execFile } from "node:child_process";
 import {
   connectDaemon,
   daemonHabits,
@@ -31,13 +32,100 @@ it.skipIf(process.platform !== "win32")(
       env,
       pids: [process.pid, process.ppid],
     });
+    if (!rows) {
+      // Only record timing, phase names and exit codes. Never print the
+      // environment, command output, usernames, or file paths.
+      const groups = {
+        host: ["COMPUTERNAME"],
+        account: [
+          "USERDOMAIN",
+          "USERDOMAIN_ROAMINGPROFILE",
+          "LOGONSERVER",
+          "SESSIONNAME",
+        ],
+        root: [
+          "SystemDrive",
+          "ProgramData",
+          "ALLUSERSPROFILE",
+          "PUBLIC",
+          "windir",
+        ],
+        programs: [
+          "ProgramFiles",
+          "ProgramFiles(x86)",
+          "ProgramW6432",
+          "CommonProgramFiles",
+          "CommonProgramFiles(x86)",
+          "CommonProgramW6432",
+        ],
+        cpu: [
+          "OS",
+          "PROCESSOR_ARCHITECTURE",
+          "PROCESSOR_IDENTIFIER",
+          "PROCESSOR_LEVEL",
+          "PROCESSOR_REVISION",
+          "NUMBER_OF_PROCESSORS",
+        ],
+      };
+      console.warn(
+        "Desktop helper environment keys",
+        Object.keys(env).sort().join(","),
+      );
+      await Promise.all(
+        Object.entries({
+          ...groups,
+          all: Object.values(groups).flat(),
+          baseline: [],
+        }).map(async ([label, keys]) => {
+          const probe = { ...env };
+          for (const [k, v] of Object.entries(process.env)) {
+            if (
+              v &&
+              keys.some((name) => name.toLowerCase() === k.toLowerCase())
+            )
+              probe[k] = v;
+          }
+          const t = performance.now();
+          await winProcessListAsync({
+            env: probe,
+            pids: [process.pid, process.ppid],
+            timeoutMs: 16_000,
+            exec: (file, args, opts) =>
+              new Promise((resolve) => {
+                const script = args.pop();
+                args.push(
+                  `[Console]::Error.WriteLine('oa:start'); Get-Process -Id $pid | Out-Null; [Console]::Error.WriteLine('oa:process'); Get-Command Get-CimInstance | Out-Null; [Console]::Error.WriteLine('oa:module'); ${script}; [Console]::Error.WriteLine('oa:done')`,
+                );
+                const child = execFile(
+                  file,
+                  args,
+                  opts,
+                  (err, stdout, stderr) => {
+                    console.warn(
+                      "Lookup sample",
+                      label,
+                      Math.round(performance.now() - t),
+                      err?.code,
+                      err?.signal,
+                      stderr.match(/oa:[a-z]+/g),
+                      stdout.length,
+                    );
+                    resolve(stdout);
+                  },
+                );
+                child.stdin?.end();
+              }),
+          });
+        }),
+      );
+    }
     expect(rows?.find((row) => row.pid === process.pid)).toMatchObject({
       ppid: process.ppid,
       name: expect.stringMatching(/^node\.exe$/i),
       creationDate: expect.stringMatching(/Z$/),
     });
   },
-  25_000,
+  50_000,
 );
 
 it.each([9000, 19_000])(
