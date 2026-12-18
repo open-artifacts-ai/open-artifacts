@@ -1,7 +1,7 @@
 ---
 title: Privacy Policy
 description: What data hosted Open Artifacts and this website collect, why, and how long we keep it.
-updated: "November 14, 2026"
+updated: "December 18, 2026"
 ---
 
 This policy explains what **Leo Urbina Consulting LLC** ("we", "us") collects when you use:
@@ -75,7 +75,7 @@ The Service uses only cookies it needs to work. All are `HttpOnly`, `Secure` and
 
 The Service also keeps a few things in your browser's local storage: an anonymous id, so live pages can tell your edits apart if you aren't logged in, and display preferences such as the theme. Artifacts are served from a separate host that sets no cookies.
 
-**This website** (open-artifacts.com) sets no cookies and has no analytics or tracking beacon.
+**This website** (open-artifacts.com) sets no cookies. We use cookieless PostHog analytics to count visits to the home page, pricing and docs, and to see which links, plans, downloads and videos people use. We count copies of setup snippets without reading the copied text. We include campaign tags and the referring site. PostHog uses your IP address and browser information to count visitors for the day, then removes them from the event. These analytics use no browser storage or cross-site tracking. We send no analytics when your browser signals Do Not Track (DNT) or Global Privacy Control (GPC).
 
 ## Google user data
 
@@ -134,7 +134,7 @@ The providers that process data for us:
 |---|---|
 | Cloudflare | Hosting and storage; service logs; sending email; Turnstile, a bot check on login code requests, which receives your IP address; and Browser Run, which renders artifacts in a remote browser to make thumbnails |
 | Stripe | Trials and payments: it receives the billing contact's email address, plus your card details and billing address when you pay, and creates your invoices |
-| PostHog | Product analytics: it receives the setup events described above |
+| PostHog | Product analytics for hosted setup events and cookieless website analytics as described above |
 | Google | Login, and the Google Workspace directory if your organization connects it |
 | GitHub | Checking for new Open Artifacts releases; no personal data is sent |
 
