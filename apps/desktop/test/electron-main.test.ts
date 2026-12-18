@@ -1032,6 +1032,75 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       booted?.runtime.stop();
     }
   });
+  it.each(["darwin", "win32", "linux"] as const)(
+    "routes only plain numbered tab shortcuts from chrome and workspace on %s",
+    async (platform) => {
+      const { electron, webContentsListeners } = makeMockElectron();
+      const workspace: Array<(...args: unknown[]) => void> = [];
+      const View = electron.WebContentsView;
+      electron.WebContentsView = class extends View {
+        constructor(opts: ConstructorParameters<typeof View>[0]) {
+          super(opts);
+          this.webContents.on = (name, fn) => {
+            if (name === "before-input-event") workspace.push(fn);
+          };
+        }
+      };
+      const booted = await bootElectronDesktop(electron, { platform });
+      if (!booted) throw Error("Desktop did not boot");
+      const { runtime } = booted;
+      try {
+        runtime.tabManager.openTab("https://open-artifacts.app/a/page");
+        const command = vi.spyOn(runtime, "command").mockResolvedValue();
+        const mac = platform === "darwin";
+        const chrome = webContentsListeners.get("before-input-event") ?? [];
+        for (const handlers of [chrome, workspace]) {
+          const press = (key: string, extra = {}) => {
+            command.mockClear();
+            const event = { preventDefault: vi.fn() };
+            const input = {
+              type: "keyDown",
+              key,
+              code: `Digit${key}`,
+              meta: mac,
+              control: !mac,
+              ...extra,
+            };
+            for (const handle of handlers) handle(event, input);
+            return event.preventDefault;
+          };
+          for (const n of "123456789") {
+            expect(press(n)).toHaveBeenCalledOnce();
+            expect(command).toHaveBeenCalledExactlyOnceWith(`tab-${n}`);
+            for (const extra of [{ alt: true }, { shift: true }]) {
+              expect(press(n, extra)).not.toHaveBeenCalled();
+              expect(command).not.toHaveBeenCalled();
+            }
+          }
+          // A number-row key can produce a symbol on a non-US layout.
+          expect(press("1", { key: "&" })).toHaveBeenCalledOnce();
+          expect(command).toHaveBeenCalledExactlyOnceWith("tab-1");
+          for (const extra of [
+            { meta: false, control: false },
+            { meta: !mac, control: mac },
+            { meta: true, control: true },
+            { isComposing: true },
+            { type: "keyUp" },
+          ]) {
+            expect(press("2", extra)).not.toHaveBeenCalled();
+            expect(command).not.toHaveBeenCalled();
+          }
+          expect(press("0")).not.toHaveBeenCalled();
+          expect(command).not.toHaveBeenCalled();
+          expect(press("2", { isAutoRepeat: true })).toHaveBeenCalledOnce();
+          expect(command).not.toHaveBeenCalled();
+        }
+      } finally {
+        runtime.stop();
+      }
+    },
+  );
+
   it.each([
     ["darwin", "meta", "metaKey"],
     ["win32", "control", "ctrlKey"],

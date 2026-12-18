@@ -249,6 +249,7 @@ export interface ElectronModuleLike {
         executeJavaScript(source: string): Promise<unknown>;
       };
       send(channel: string, payload: unknown): void;
+      focus?(): void;
       on?(event: string, listener: (...args: unknown[]) => void): void;
       insertCSS?(css: string): Promise<unknown>;
       setWindowOpenHandler?(
@@ -284,6 +285,7 @@ export interface ElectronModuleLike {
         }[];
         send(channel: string): void;
       };
+      focus?(): void;
       isFocused?(): boolean;
       navigationHistory?: HostWebContentsViewAdapter["navigationHistory"];
       executeJavaScript?(
@@ -988,6 +990,8 @@ export async function bootElectronDesktop(
       shift: boolean;
       alt: boolean;
       key: string;
+      code: string;
+      isComposing: boolean;
       isAutoRepeat: boolean;
     };
     if (
@@ -997,7 +1001,7 @@ export async function bootElectronDesktop(
     )
       return;
     const name = key.key.toLowerCase();
-    const action = key.shift
+    let action = key.shift
       ? name === "m"
         ? "tray"
         : name === "i"
@@ -1016,6 +1020,11 @@ export async function bootElectronDesktop(
             f: "find",
           } as Record<string, string | undefined>
         )[name];
+    if (!key.shift && !key.isComposing && !(key.meta && key.control)) {
+      // On layouts such as AZERTY the unshifted number row produces symbols.
+      const digit = key.code?.startsWith("Digit") ? key.code.slice(5) : name;
+      if (/^[1-9]$/.test(digit)) action = `tab-${digit}`;
+    }
     if (!action) return;
     (event as { preventDefault(): void }).preventDefault();
     if (key.isAutoRepeat) return;
@@ -1386,6 +1395,10 @@ export async function bootElectronDesktop(
       },
       close: () => mainWindow.close(),
       focus: focusWindow,
+      // Hiding a focused child can leave the window without a keyboard
+      // target. A failed tab renders its recovery card in chrome instead.
+      focusActiveTab: () =>
+        (visibleContents ?? mainWindow.webContents).focus?.(),
       showLinkNotice: (reason) => {
         if (showingNotice) return;
         showingNotice = true;
@@ -1674,6 +1687,7 @@ export async function bootElectronDesktop(
           placeSettings();
         },
         destroy: () => {
+          if (visibleContents === wc) visibleContents = undefined;
           invalidate();
           mainWindow.contentView.removeChildView(view);
           view.webContents.close?.();

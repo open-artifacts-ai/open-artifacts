@@ -99,6 +99,15 @@ export function applicationMenu(mac: boolean, run: (action: string) => void) {
         { role: "minimize" },
         item("Next Tab", "next", "Ctrl+Tab"),
         item("Previous Tab", "previous", "Ctrl+Shift+Tab"),
+        // Register the accelerators without adding nine rows to Window.
+        ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
+          ...item(
+            n === 9 ? "Switch to Last Tab" : `Switch to Tab ${n}`,
+            `tab-${n}`,
+            `${mac ? "Cmd" : "Ctrl"}+${n}`,
+          ),
+          visible: false,
+        })),
         sep,
         item("Presenter View", "presenter"),
         ...(mac ? [{ role: "front" }] : []),

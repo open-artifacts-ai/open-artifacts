@@ -31,6 +31,7 @@ describe("privileged desktop commands", () => {
             id?: string;
             role?: string;
             accelerator?: string;
+            visible?: boolean;
             click?: () => void;
           }>,
       );
@@ -38,6 +39,15 @@ describe("privileged desktop commands", () => {
       expect(items.find((i) => i.id === "oa-quick-open")?.accelerator).toBe(
         "CmdOrCtrl+K",
       );
+      for (let n = 1; n <= 9; n++) {
+        const item = items.find((i) => i.id === `oa-tab-${n}`);
+        expect(item).toMatchObject({
+          accelerator: `${mac ? "Cmd" : "Ctrl"}+${n}`,
+          visible: false,
+        });
+        item?.click?.();
+        expect(run).toHaveBeenLastCalledWith(`tab-${n}`);
+      }
       for (const action of [
         "settings",
         "new-tab",
