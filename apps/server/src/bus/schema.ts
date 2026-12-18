@@ -440,6 +440,8 @@ create table if not exists notices (
   to_identity text,
   -- #2768: the notice's structured fields (JSON, bounded; null: none).
   meta text,
+  -- #5062: internal delivery source for rechecking a held decision.
+  ask_route text,
   primary key (to_ns, to_lname, ckey)
 );
 create index if not exists notices_due on notices(parked, not_before);
@@ -718,6 +720,8 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     sql.exec("alter table notices add column to_identity text");
   if (!noticeCols.has("meta"))
     sql.exec("alter table notices add column meta text");
+  if (!noticeCols.has("ask_route"))
+    sql.exec("alter table notices add column ask_route text");
   sql.exec(HUB_SCHEMA_B7_INDEXES);
   // open-bus #422: when the machine's last daemon socket went (epoch ms);
   // null while it is connected, or not yet seen offline. The alarm closes the

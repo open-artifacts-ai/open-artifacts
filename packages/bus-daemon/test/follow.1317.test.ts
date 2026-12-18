@@ -85,6 +85,20 @@ describe("follow frames in routeLocal", () => {
     expect(d.sent[0]).toMatchObject({ from_ref: "A" });
   });
 
+  it("forwards the decision filter for subscribe and unsubscribe", () => {
+    const c = setup();
+    for (const type of ["follow", "unfollow"]) {
+      const frame = { type, artifact: "folder:a", events: ["ask_answered"] };
+      c.route({ ...frame, from_ref: "B" });
+      expect(c.sent.at(-1)).toMatchObject({ ...frame, from_ref: "A" });
+      expect(c.route({ ...frame, events: ["commented"] })).toMatchObject({
+        type: "error",
+        code: "bad_frame",
+      });
+    }
+    expect(c.sent).toHaveLength(2);
+  });
+
   it("the hub's answer returns under the adapter's own frame id", () => {
     const c = setup();
     c.route({ type: "follow", artifact: "abc" });

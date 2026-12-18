@@ -100,6 +100,10 @@ import {
 } from "../multitenant/do-snapshot.js";
 import {
   canReplayAgentAction,
+  currentDecisionAudience,
+  decisionFollowers,
+  decisionSubscriptionsEnabled,
+  pruneDecisionFollows,
   settleQueuedAgentAction,
 } from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -126,6 +130,7 @@ import type { DeliveryOutcome } from "../services/bus-delivery.js";
 import { agentKey, roleKey } from "../services/comment-agents.js";
 import {
   artifactIdOf,
+  type FollowOptions,
   follow,
   following,
   knownKey,
@@ -4504,11 +4509,12 @@ type NoticeRow = {
   toIdentity: string | null;
   /** #2768: the notice's structured fields as JSON (NoticeMeta); null: none. */
   meta: string | null;
+  askRoute?: string | null;
   /** #3539: when the notice became due (epoch ms), for `deliver.sent_at` age-stamping. */
   notBefore?: number;
 };
 const NOTICE_COLS =
-  "to_ns as toNs, to_lname as toLname, ckey, id, text, ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity, meta, not_before as notBefore";
+  "to_ns as toNs, to_lname as toLname, ckey, id, text, ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks, to_identity as toIdentity, meta, ask_route as askRoute, not_before as notBefore";
 
 /** #1752: folded targets a waiting notice keeps; older ones settle as gone at once. */
 const NOTICE_FOLD_MAX = 50;
@@ -4695,6 +4701,9 @@ type NoticeAuthzCache = {
   userLoaded: boolean;
   caller: Caller | null;
   access: Map<string, Awaited<ReturnType<typeof accessLevel>>>;
+  decisionsEnabled?: boolean;
+  followers?: Map<string, Set<string>>;
+  audiences?: Map<string, Awaited<ReturnType<typeof currentDecisionAudience>>>;
 };
 
 /** #4201, #5034: queued comments, asks and agent actions require live
@@ -4705,6 +4714,9 @@ function protectedNoticeTarget(
   r: NoticeRow,
 ): { artifactId: string; kind: string | null } | null {
   const meta = parseNoticeMeta(r.meta);
+  if (r.askRoute) {
+    return { artifactId: meta?.artifact_id ?? "", kind: meta?.kind ?? null };
+  }
   if (meta?.kind === "artifact_action" || r.ckey.endsWith(`:action:${r.id}`)) {
     const id = meta?.artifact_id;
     return {
@@ -4766,6 +4778,15 @@ function wellFormedNotice(n: BusNotice): boolean {
     typeof n === "object" &&
     n !== null &&
     n.from === NOTICE_SENDER &&
+    (n.askRoute === undefined ||
+      (n.kind === "ask_answered" &&
+        ["follow", "notify", "fallback", "retracted"].includes(n.askRoute) &&
+        !n.target &&
+        isId(n.artifactId) &&
+        isId(n.threadId) &&
+        isId(n.commentId) &&
+        n.coalesceKey === `${n.artifactId}:${n.commentId}:answered` &&
+        (n.toIdentity ? !n.toRoleId : isId(n.toRoleId)))) &&
     (n.kind !== "artifact_action" ||
       (n.tier === "artifact_confirmed" &&
         !!n.artifactId &&
@@ -9726,6 +9747,7 @@ export class BusHub extends DurableObject<Env> {
     to: { namespace: string; name: string },
     agent: AgentRow,
     ref: string,
+    opts: FollowOptions,
   ): Promise<{ removed: boolean } | { error: unknown }> {
     // The roles it holds as the frame arrives: their part of the page ends
     // once the delete is done, after any re-key queued before it (which may
@@ -9737,8 +9759,9 @@ export class BusHub extends DurableObject<Env> {
     const p = this.#rekeyed.then(async () => {
       try {
         if (gate) await gate;
-        const r = await unfollow(this.env, userId, to, ref);
-        this.#endRolePart(roleIds, ref);
+        const r = await unfollow(this.env, userId, to, ref, opts);
+        if (!opts.events && !/^(artifact|folder|space):/.test(ref.trim()))
+          this.#endRolePart(roleIds, ref);
         return r;
       } catch (error) {
         return { error };
@@ -9768,6 +9791,28 @@ export class BusHub extends DurableObject<Env> {
     ))
       known.add(knownKey(r));
     return known;
+  }
+
+  // #5062. Bind once at frame receipt, before a rename, role handover
+  // or reuse of the address. A machine cannot supply a subscriber id.
+  #decisionSubscribers(agent: AgentRow): FollowOptions {
+    const sql = this.ctx.storage.sql;
+    const role = one<{ id: string }>(
+      sql,
+      `select id from roles where org_id=? and agent_id=? and namespace=? and auto_name=0 order by id limit 1`,
+      OWNER_ORG_ID,
+      agent.id,
+      agent.namespace,
+    );
+    // A follow must never create a verified bus identity. A role is
+    // stable in its own right. Session-only follows require a prior link.
+    const identity = identityOfAgent(sql, agent.id);
+    const personal = identity ? `agent:${identity}` : undefined;
+    // A session keeps its pre-role subscriptions. The role's own follows
+    // are visible only to the current holder, including after handover.
+    return role
+      ? { subscriber: `role:${role.id}`, personal }
+      : { subscriber: personal };
   }
 
   #followsInFlight = 0;
@@ -9802,9 +9847,19 @@ export class BusHub extends DurableObject<Env> {
     // #3132: on receipt, before anything awaits: the role's part ends while
     // the role is still where the agent held it, and the D1 delete takes its
     // place in the follow queue ahead of any later move.
+    const decisions =
+      f.type !== "following" &&
+      (f.events || /^(folder|space|artifact):/.test(f.artifact.trim()));
+    const opts: FollowOptions =
+      decisions || f.type === "following"
+        ? {
+            ...this.#decisionSubscribers(agent),
+            ...(f.type !== "following" && f.events ? { events: f.events } : {}),
+          }
+        : {};
     const unfollowed =
       f.type === "unfollow"
-        ? this.#unfollowNow(userId, to, agent, f.artifact)
+        ? this.#unfollowNow(userId, to, agent, f.artifact, opts)
         : null;
     const wire = (e: {
       artifactId: string;
@@ -9823,7 +9878,7 @@ export class BusHub extends DurableObject<Env> {
       await this.#rekeyed;
       const work =
         f.type === "follow"
-          ? this.#followOrPrune(userId, to, f.artifact).then(
+          ? this.#followOrPrune(userId, to, f.artifact, opts).then(
               (e) =>
                 ({ v: 1, id: f.id, type: "followed", ...wire(e) }) as const,
             )
@@ -9839,7 +9894,7 @@ export class BusHub extends DurableObject<Env> {
                   removed: r.removed,
                 } as const;
               })
-            : following(this.env, userId, to).then(
+            : following(this.env, userId, to, opts).then(
                 (l) =>
                   ({
                     v: 1,
@@ -9878,9 +9933,10 @@ export class BusHub extends DurableObject<Env> {
     userId: string,
     to: { namespace: string; name: string },
     ref: string,
+    opts: FollowOptions,
   ) {
     try {
-      return await follow(this.env, userId, to, ref);
+      return await follow(this.env, userId, to, ref, opts);
     } catch (e) {
       if (!(e instanceof ApiError && e.code === "follow_limit")) throw e;
       const n = await pruneDeadFollows(
@@ -9888,9 +9944,23 @@ export class BusHub extends DurableObject<Env> {
         userId,
         this.#knownAddresses(),
       );
-      if (n === 0) throw e;
-      logEvent("follows_pruned", { n });
-      return follow(this.env, userId, to, ref);
+      const known = all<{ subscriber: string }>(
+        this.ctx.storage.sql,
+        `select 'role:' || id as subscriber from roles where org_id=?
+         union all select 'agent:' || identity_id from agents where org_id=? and identity_id is not null`,
+        OWNER_ORG_ID,
+        OWNER_ORG_ID,
+      );
+      const pruned =
+        n +
+        (await pruneDecisionFollows(
+          this.env,
+          userId,
+          known.map((r) => r.subscriber),
+        ));
+      if (pruned === 0) throw e;
+      logEvent("follows_pruned", { n: pruned });
+      return follow(this.env, userId, to, ref, opts);
     }
   }
 
@@ -11891,8 +11961,8 @@ export class BusHub extends DurableObject<Env> {
       }
       sql.exec(
         `insert or replace into notices
-           (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta)
-         values (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+           (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta, ask_route)
+         values (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
         ...key,
         r.id,
         r.text,
@@ -11904,6 +11974,7 @@ export class BusHub extends DurableObject<Env> {
         r.foldAcks,
         r.toIdentity,
         r.meta,
+        r.askRoute ?? null,
       );
       this.#arm(row.expiresAt);
     }
@@ -12088,7 +12159,7 @@ export class BusHub extends DurableObject<Env> {
         ))
     )
       return "dropped";
-    if (!roleId && !forwarded && n.kind !== "artifact_action") {
+    if (!roleId && !forwarded && !n.askRoute && n.kind !== "artifact_action") {
       // An address-only answer cannot cross a Free. Older senders may omit
       // the ask time, in which case the asker cannot be established either.
       if (
@@ -12211,6 +12282,7 @@ export class BusHub extends DurableObject<Env> {
         }
         // #2793 S3b: no agent holds it, but a guest of this member may: only
         // the three structured kinds reach it, now or never (nothing is held).
+        if (n.askRoute) return "dropped";
         const viaGuest = this.#guestNotice(n);
         if (viaGuest !== null) return viaGuest;
         logEvent("notice_dropped", { reason: "identity" });
@@ -12313,6 +12385,7 @@ export class BusHub extends DurableObject<Env> {
         foldAcks: folds.length > 0 ? JSON.stringify(folds) : null,
         toIdentity: heldIdentity,
         meta: noticeMetaOf(n),
+        askRoute: n.askRoute ?? null,
       };
       if (
         this.#sendNotice(
@@ -12360,8 +12433,8 @@ export class BusHub extends DurableObject<Env> {
     const expiresAt = Math.max(notBefore, now) + NOTICE_HOLD_MS;
     const foldRef = foldN > 0 ? n.artifactId : null;
     sql.exec(
-      `insert or replace into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert or replace into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta, ask_route)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ...key,
       n.id,
       n.text,
@@ -12374,6 +12447,7 @@ export class BusHub extends DurableObject<Env> {
       folds.length > 0 ? JSON.stringify(folds) : null,
       heldIdentity,
       noticeMetaOf(n),
+      n.askRoute ?? null,
     );
     this.#arm(parked > 0 ? expiresAt : notBefore);
     this.#arm(expiresAt);
@@ -12484,12 +12558,63 @@ export class BusHub extends DurableObject<Env> {
       access = await accessLevel(this.env, caller, artifactId);
       cache.access.set(artifactId, access);
     }
-    return (
-      access !== null &&
-      access !== undefined &&
-      access.artifact.comments === 1 &&
-      can(access.level, "comments.read", accessCtx(caller, access))
+    if (
+      access?.artifact.comments !== 1 ||
+      !can(access.level, "comments.read", accessCtx(caller, access))
+    )
+      return false;
+    if (!row.askRoute) return true;
+    const meta = parseNoticeMeta(row.meta);
+    if (
+      access.sealed ||
+      kind !== "ask_answered" ||
+      caller.kind !== "user" ||
+      !meta?.comment_id ||
+      !meta.thread_id ||
+      row.ckey !== `${artifactId}:${meta.comment_id}:answered` ||
+      !(row.toIdentity || row.toLname.startsWith(":"))
+    )
+      return false;
+
+    cache.decisionsEnabled ??= await decisionSubscriptionsEnabled(
+      this.env,
+      caller.user,
     );
+    if (!cache.decisionsEnabled) return false;
+    // A pick can be retracted while its fanout is awaiting the hub. Scope
+    // these caches to a single flush, sharing one lookup per card/page.
+    cache.audiences ??= new Map();
+    const { audiences } = cache;
+    if (!audiences.has(row.ckey))
+      audiences.set(
+        row.ckey,
+        await currentDecisionAudience(
+          this.env,
+          artifactId,
+          userId,
+          meta.thread_id,
+          meta.comment_id,
+        ),
+      );
+    const current = audiences.get(row.ckey);
+    if (!current) return false;
+    if (row.askRoute === "retracted") return !current.answered;
+    const subscriber = row.toIdentity
+      ? `agent:${row.toIdentity}`
+      : `role:${row.toLname.slice(1)}`;
+    if (!current.recipients.has(subscriber)) return false;
+    if (row.askRoute !== "follow")
+      return row.askRoute === "notify" || row.askRoute === "fallback";
+
+    // A direct share may still allow the page after it leaves the folder.
+    cache.followers ??= new Map();
+    const { followers } = cache;
+    if (!followers.has(artifactId))
+      followers.set(
+        artifactId,
+        new Set(await decisionFollowers(this.env, caller, access)),
+      );
+    return followers.get(artifactId)?.has(subscriber) ?? false;
   }
 
   /**

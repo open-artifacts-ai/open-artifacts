@@ -28,6 +28,16 @@ export {
 } from "./sealed.js";
 
 export {
+  ASK_FOLLOW_COUNT,
+  decisionFollowers,
+  decisionSubscriptionsEnabled,
+  ERASE_ASK_FOLLOWS_SQL,
+  followDecisions,
+  listDecisionFollows,
+  pruneDecisionFollows,
+  unfollowDecisions,
+} from "./decision-follows.js";
+export {
   agentAction,
   canReplayAgentAction,
   pagePublisher,
@@ -217,6 +227,8 @@ export {
   readMobileReceipt,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
+  currentDecisionAudience,
+  recordDecisionRecipients,
   retractAskPick,
   setCommentReactionInStore,
   setThreadStatus,

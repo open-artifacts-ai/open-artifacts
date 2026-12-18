@@ -37,6 +37,9 @@ export type NoticeKind =
  * Nothing in it is authored by a person or an agent.
  */
 export type BusNotice = {
+  /** Internal only. Revalidate delayed Ask copies against the current
+   * flag and, for passive followers, current scope on the user's bus. */
+  askRoute?: "follow" | "notify" | "fallback" | "retracted";
   /** A roster-verified role target survives changes of holder. */
   toRoleId?: string;
   /** Random id, for receipts and logs. */

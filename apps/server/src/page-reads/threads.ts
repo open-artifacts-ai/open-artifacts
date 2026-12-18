@@ -30,6 +30,53 @@ import { type PageProof, pageOf } from "./proof.js";
 import { notSealedPageSql, sealedArtifactIds } from "./sealed.js";
 import { storeCall } from "./store-call.js";
 
+/** Internal routing only. The runtime compares the answer timestamp
+ * atomically. Never let a delayed fanout overwrite a replacement or unsend. */
+export async function recordDecisionRecipients(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  at: string,
+  recipients: string[],
+) {
+  return runtimeStub(env, artifactId).commentsAnswerNotice({
+    threadId,
+    commentId,
+    key: `answer@${at}`,
+    recipients,
+  });
+}
+
+/** The hub already checked live comments.read. Release only this member's
+ * routing snapshot, never the pick or the comment text. Missing or invalid
+ * cards cannot authenticate a queued notice. */
+export async function currentDecisionAudience(
+  env: Env,
+  artifactId: string,
+  userId: string,
+  threadId: string,
+  commentId: string,
+) {
+  const c = await runtimeStub(env, artifactId).commentsAskRead(
+    threadId,
+    commentId,
+  );
+  if (
+    !c ||
+    !("ask" in c) ||
+    !c.ask ||
+    c.deleted ||
+    c.author.kind !== "user" ||
+    c.author.ref !== userId ||
+    c.ask.withdrawn ||
+    c.ask.replacedBy
+  )
+    return null;
+  const answer = c.ask.answer;
+  return { answered: !!answer, recipients: new Set(answer?.recipients) };
+}
+
 export async function retractAskPick(
   env: Env,
   proof: PageProof<"comments.write">,
@@ -67,24 +114,30 @@ export async function retractAskPick(
   }
   // Use the ordinary masked thread read for the response, including any
   // newer pick that raced this write. Never release raw comment data.
-  return release(env, page, proof, result, async ({ comment, decision }) => {
-    const { askingAddress, listThread } = await import(
-      "../services/comments.js"
-    );
-    const { threads } = await listThread(
-      env,
-      page,
-      viewer,
-      input.threadId,
-      undefined,
-      { commentIds: new Set([input.commentId]) },
-    );
-    const current = threads[0]?.comments[0];
-    if (!current) throw new ApiError("not_found", "Not found");
-    const asker =
-      author.kind === "user" &&
-      !current.ask?.answer &&
-      !current.ask?.picks?.some((p) => p.by.me)
+  return release(
+    env,
+    page,
+    proof,
+    result,
+    async ({ comment, decision, recipients }) => {
+      const { askingAddress, listThread } = await import(
+        "../services/comments.js"
+      );
+      const { threads } = await listThread(
+        env,
+        page,
+        viewer,
+        input.threadId,
+        undefined,
+        { commentIds: new Set([input.commentId]) },
+      );
+      const current = threads[0]?.comments[0];
+      if (!current) throw new ApiError("not_found", "Not found");
+      const stillRetracted =
+        author.kind === "user" &&
+        !current.ask?.answer &&
+        !current.ask?.picks?.some((p) => p.by.me);
+      const asker = stillRetracted
         ? await askingAddress(
             env,
             page,
@@ -93,8 +146,15 @@ export async function retractAskPick(
             comment.createdAt,
           )
         : null;
-    return { comment: current, decision, asker, askerId: author.ref };
-  });
+      return {
+        comment: current,
+        decision,
+        asker,
+        askerId: author.ref,
+        recipients: stillRetracted ? recipients : undefined,
+      };
+    },
+  );
 }
 
 // Comment threads live in the page's runtime Durable Object, outside D1, so
