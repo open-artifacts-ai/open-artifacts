@@ -133,7 +133,12 @@ export const hello = (over: Partial<Hello>): Hello => ({
 export async function daemonHarness(
   over: Partial<DaemonDeps> = {},
   /** #3593: the stub answers `link_bind` with `link_bound`, as the real hub does; false leaves it to the test. */
-  hub: { answerLinkBind?: boolean; port?: number; http?: RequestListener } = {},
+  hub: {
+    answerLinkBind?: boolean;
+    port?: number;
+    http?: RequestListener;
+    machineId?: string;
+  } = {},
 ) {
   const { wss, url, upgradeAttempts, rejectUpgrades } = await wsServer(
     hub.port,
@@ -167,12 +172,13 @@ export async function daemonHarness(
       }
     });
   });
-  const path = join(mkdtempSync(join(tmpdir(), "ob-d-")), "d.sock");
+  const path =
+    over.socketPath ?? join(mkdtempSync(join(tmpdir(), "ob-d-")), "d.sock");
   const daemon = await runDaemon({
     config: {
       // The instance origin: the daemon dials its /bus/connect.
       hub: url.replace(/\/hub$/, ""),
-      machine_id: "m1",
+      machine_id: hub.machineId ?? "m1",
       label: "laptop",
       machine_token: "oa_machine_SECRETSECRETSECRET",
     },

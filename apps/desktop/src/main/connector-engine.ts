@@ -79,6 +79,9 @@ const failure = (
   manualSnippet: "",
 });
 
+const openCodeChanged =
+  "OpenCode changed during setup. Retry to check its version.";
+
 function setupDiagnostic(error: unknown): string {
   if (error instanceof Error && !("code" in error))
     return safeDiagnostic(error.message).slice(0, 320);
@@ -168,6 +171,7 @@ export function createConnectorEngine(deps: EngineOptions) {
     };
     const adapter = {
       ...profile,
+      platform,
       origin,
       assets: join(resources, "assets"),
       ...adapterFiles(env, active),
@@ -272,6 +276,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         stage = "other";
         const oc = await ctx.openCode.probe();
         if (!active()) return failure(id, "changed");
+        if (ctx.openCode.changed()) return fail(openCodeChanged);
         if (oc.kind === "absent" || oc.kind === "unknown")
           return fail(
             "Could not verify the OpenCode version for live comments. Check that opencode --version works and retry.",
@@ -357,9 +362,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         id === "claude-desktop" && (await claudeDesktopRunning({ platform }));
       if (!active()) return failure(id, "changed");
       if (id === "opencode" && ctx.openCode.changed())
-        return fail(
-          "OpenCode changed during setup. Retry to check its version.",
-        );
+        return fail(openCodeChanged);
       stage = "config_write";
       const entry = setupEntry(id, options, attempt);
       const launch: Launch = {

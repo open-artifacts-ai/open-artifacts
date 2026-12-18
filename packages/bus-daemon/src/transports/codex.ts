@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import {
   splitWindowsCommandLine,
+  splitWinPath,
   stripTerminalControls,
   systemTool,
   winProcessArgsAsync,
@@ -89,6 +90,7 @@ export type CodexBin = {
  * Undefined when there is none.
  */
 export function resolveCodexBin(o: {
+  platform?: NodeJS.Platform;
   configFile?: string;
   path?: string;
   app?: string | null;
@@ -105,9 +107,12 @@ export function resolveCodexBin(o: {
       )
         return { path: raw.bin, from: "config" };
     } catch {}
-  for (const dir of (o.path ?? "").split(delimiter)) {
+  const windows = (o.platform ?? process.platform) === "win32";
+  const path = o.path ?? "";
+  for (const dir of windows ? splitWinPath(path) : path.split(delimiter)) {
     if (!isAbsolute(dir)) continue;
-    const p = join(dir, "codex");
+    // Filesystem probes do not expand PATHEXT. Queue runs without a shell.
+    const p = join(dir, windows ? "codex.exe" : "codex");
     if (executable(p)) return { path: p, from: "path" };
   }
   const app = o.app === null ? undefined : codexAppBin(o.app ?? CODEX_APP);

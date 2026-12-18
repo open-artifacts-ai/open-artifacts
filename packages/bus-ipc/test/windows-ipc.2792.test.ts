@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { daemonStatus } from "../src/client.ts";
+import { daemonStatus, helloTimeoutMs } from "../src/client.ts";
 import {
   computePipeStatusProof,
   PIPE_SECRET_FILE,
@@ -44,6 +44,7 @@ import {
   WIN_OWNER_SID_CACHE_MAX,
   WIN_OWNER_SID_CACHE_TTL_MS,
   WIN_PROC_TIMEOUT_MS,
+  WIN_SNAPSHOT_TIMEOUT_MS,
   type WinExecDeps,
   winAncestorChain,
   winBasename,
@@ -647,6 +648,19 @@ describe("Windows named-pipe serveDaemon behavior (#2792, #4260)", () => {
   });
 });
 
+it("gives only the Windows hello enough time for each native lookup (#5091)", () => {
+  expect(WIN_SNAPSHOT_TIMEOUT_MS).toBeGreaterThan(10_000);
+  expect(helloTimeoutMs("opencode", "win32")).toBe(
+    WIN_SNAPSHOT_TIMEOUT_MS + 2000,
+  );
+  expect(helloTimeoutMs("codex", "win32")).toBe(
+    WIN_SNAPSHOT_TIMEOUT_MS + 2 * WIN_PROC_TIMEOUT_MS + 2000,
+  );
+  expect(helloTimeoutMs("codex", "darwin")).toBe(16_000);
+  expect(helloTimeoutMs("codex", "linux")).toBe(5000);
+  expect(helloTimeoutMs("opencode", "darwin")).toBe(5000);
+});
+
 describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
   it("validates PIDs strictly and never executes PowerShell for invalid PIDs", () => {
     expect(isValidPid(1)).toBe(true);
@@ -808,6 +822,34 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     expect(() =>
       winProcessInfo(123, { execSync, throwOnTimeout: true }),
     ).toThrow(timeoutErr);
+  });
+
+  it("limits a Windows batch to unique numeric PIDs and refuses bad output (#5091)", async () => {
+    const exec = vi.fn(async () =>
+      JSON.stringify([{ ProcessId: 7 }, { ProcessId: 9 }]),
+    );
+    expect(await winProcessListAsync({ exec, pids: [0, 7] })).toBeNull();
+    expect(await winProcessListAsync({ exec, pids: [] })).toEqual([]);
+    expect(exec).not.toHaveBeenCalled();
+    expect(await winProcessListAsync({ exec, pids: [7, 8, 7] })).toMatchObject([
+      { pid: 7 },
+    ]);
+    expect(exec).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.arrayContaining([
+        expect.stringContaining(
+          "SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate FROM Win32_Process WHERE ProcessId=7 OR ProcessId=8'",
+        ),
+      ]),
+      expect.objectContaining({
+        timeout: WIN_SNAPSHOT_TIMEOUT_MS,
+        windowsHide: true,
+      }),
+    );
+    exec.mockResolvedValueOnce("truncated");
+    expect(await winProcessListAsync({ exec, pids: [7] })).toBeNull();
+    exec.mockResolvedValueOnce("");
+    expect(await winProcessListAsync({ exec, pids: [7] })).toEqual([]);
   });
 
   it("walks ancestor chains, snapshots, and established TCP connections", async () => {
@@ -1002,6 +1044,12 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
         ppid: process.ppid,
         name: current?.name,
         creationDate: current?.creationDate,
+      });
+      expect(await winProcessInfoAsync(process.pid)).toMatchObject({
+        pid: process.pid,
+        ppid: process.ppid,
+        creationDate: info?.creationDate,
+        commandLine: info?.commandLine,
       });
       expect(procStartOf(process.pid)).toBe(info?.creationDate);
       const mySid = winCurrentUserSid({ throwOnTimeout: true });

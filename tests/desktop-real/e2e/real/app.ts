@@ -82,6 +82,7 @@ export async function launchDesktop(
     // The daemon may probe installed CLIs (for instance opencode --version).
     // Keep probes in the test profile, ahead of the staged launcher and OS tools.
     env.PATH = [
+      join(homeDir, ".local", "bin"),
       join(homeDir, ".opencode", "bin"),
       dirname(process.execPath),
       ...(process.platform === "win32"

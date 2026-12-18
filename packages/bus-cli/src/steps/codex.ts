@@ -70,6 +70,7 @@ export function hasCodex(o: {
  * the pin in `configFile` (when given), PATH, then the app (undefined: none).
  */
 export const findCodexBin = (o: {
+  platform?: NodeJS.Platform;
   configFile?: string;
   path?: string;
   app?: string;

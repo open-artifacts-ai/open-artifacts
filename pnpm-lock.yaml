@@ -288,6 +288,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@oa/bus-daemon':
+        specifier: workspace:*
+        version: link:../../packages/bus-daemon
       '@open-artifacts/bus':
         specifier: workspace:*
         version: link:../../packages/bus-cli
