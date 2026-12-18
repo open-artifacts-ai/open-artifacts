@@ -1,5 +1,6 @@
 import type { Me } from "@oa/shared";
 import { useHeld, useListens } from "../api/agentAsks";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 import { useOAuthClients, useTokens } from "../api/queries";
 import { useMe } from "../auth/useMe";
 import { muted } from "./ui";
@@ -90,6 +91,7 @@ export function AgentSetupBody({
         value={text}
         fieldLabel="Setup prompt"
         buttonText="Copy"
+        prompt
         buttonLabel="Copy setup prompt"
       />
     </div>
@@ -102,6 +104,7 @@ export function AgentSetupBody({
 export function AgentSetupCard() {
   const canSetUp = useCanSetUpAgent();
   const state = useMe();
+  useOnboardingEvents(canSetUp ? "connect_apps" : undefined);
   if (!canSetUp || state.status !== "authed" || !state.me.instance.mcpUrl)
     return null;
   const bus = state.me.busOn === true;
@@ -126,6 +129,7 @@ export function AgentSetupCard() {
           value={setupPrompt()}
           fieldLabel="Setup prompt"
           buttonText="Copy"
+          prompt
           buttonLabel="Copy setup prompt"
         />
         <p className="vo-note-line">
@@ -155,6 +159,7 @@ export function AgentSetupCard() {
           value={FIRST_CHAT_PROMPT}
           fieldLabel="First chat prompt"
           buttonText="Copy prompt"
+          prompt
           buttonLabel="Copy first prompt"
         />
         <p className="vo-note-line">

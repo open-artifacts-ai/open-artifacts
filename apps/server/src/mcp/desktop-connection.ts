@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
-import { normalizeMcpClientProduct } from "../services/analytics.js";
+import {
+  normalizeAgentClientKind,
+  noteMemberFirst,
+} from "../services/analytics.js";
 import type { ToolEnv } from "./server.js";
 
 const appAttempt = z
@@ -137,11 +140,7 @@ async function begin(env: Env, req: Request, user: string) {
   const parsed = initialize.safeParse(await req.clone().json());
   if (!parsed.success) return;
   const name = parsed.data.params.clientInfo.name;
-  const client = /^(vs\s?code|visual studio code)\b/i.test(name)
-    ? "vscode"
-    : name === "windsurf"
-      ? "windsurf"
-      : normalizeMcpClientProduct(name).replace("_", "-");
+  const client = normalizeAgentClientKind(name).replace("_", "-");
   const requestId = crypto.randomUUID();
   const result = await stmt(
     env.DB,
@@ -151,7 +150,8 @@ async function begin(env: Env, req: Request, user: string) {
   )
     .bind(user, requestId, Date.now(), key.origin, key.attempt, client)
     .run();
-  if (result.meta.changes) return { ...key, requestId, id: parsed.data.id };
+  if (result.meta.changes)
+    return { ...key, requestId, id: parsed.data.id, client };
 }
 
 // Observe only authenticated, body-capped /mcp requests. Receipt storage
@@ -181,7 +181,7 @@ export async function observeDesktopSetup(
       if (!data) return;
       const parsed = reply.safeParse(JSON.parse(data));
       if (parsed.success && parsed.data.id === pending.id) {
-        await stmt(
+        const verified = await stmt(
           env.DB,
           `UPDATE desktop_connections SET state='verified',updated_at=?
  WHERE origin=? AND attempt=? AND request_id=? AND state='checking' AND updated_at>=?`,
@@ -194,6 +194,19 @@ export async function observeDesktopSetup(
             Date.now() - 10000,
           )
           .run();
+        // The helper's own probe cannot earn this. Only the matching app's
+        // initialize receipt for this member and current attempt can.
+        if (verified.meta.changes)
+          void noteMemberFirst(
+            env,
+            desktop.user,
+            {
+              event: "agent_connected",
+              via: "desktop",
+              clientKind: pending.client,
+            },
+            desktop.ctx,
+          );
       }
     })().catch(() => {
       /* Missing or malformed replies stay pending until timeout. */

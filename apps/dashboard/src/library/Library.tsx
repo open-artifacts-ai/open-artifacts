@@ -19,6 +19,7 @@ import { Folder as FolderIcon, FolderPlus, FolderUsers } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import { useTopFolders } from "../api/folders";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 import {
   qk,
   useBusAgents,
@@ -497,6 +498,14 @@ export function Library({ scope }: { scope: Scope }) {
     onboarding.isSuccess &&
     (!showTopFolders || topFoldersQ.isSuccess) &&
     items.every((a) => a.id === onboarding.data?.welcomeId);
+  // Quick start can be visible alongside the member's seeded Welcome.
+  const emptyRoot =
+    libraryRoot &&
+    canShowEmpty &&
+    !checkingInspiration &&
+    (!showTopFolders || topFoldersQ.isSuccess) &&
+    (items.length === 0 || showInspiration);
+  useOnboardingEvents(emptyRoot ? "empty_library" : undefined);
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
   const [emptyTitle, emptyText] =

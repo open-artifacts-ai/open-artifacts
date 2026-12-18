@@ -5,6 +5,7 @@ import type {
   ConnectorId,
   ConnectorPathEnv,
 } from "@oa/desktop-core";
+import type { ConnectorFailureStage } from "@oa/shared";
 import {
   desktopBusServer,
   installDesktopAdapter,
@@ -66,7 +67,10 @@ interface EngineOptions {
   copyPrompt: (text: string) => void;
 }
 
-const failure = (id: ConnectorId, error: string): ConnectConnectorResult => ({
+const failure = (
+  id: ConnectorId,
+  error: string,
+): Extract<ConnectConnectorResult, { ok: false }> => ({
   ok: false,
   id,
   status: "failed",
@@ -251,6 +255,7 @@ export function createConnectorEngine(deps: EngineOptions) {
     busy.add(id);
     checks.set(id, { stamp: item.stamp, status: "checking" });
     deps.change();
+    let stage: ConnectorFailureStage = "bus_register";
     function fail(message: string, services?: ServiceChecks) {
       if (!active()) return failure(id, "changed");
       checks.set(id, {
@@ -259,10 +264,12 @@ export function createConnectorEngine(deps: EngineOptions) {
         error: message,
         services,
       });
-      return failure(id, message);
+      return { ...failure(id, message), failureStage: stage };
     }
     try {
       if (id === "opencode") {
+        // The version check runs before any registration or config write.
+        stage = "other";
         const oc = await ctx.openCode.probe();
         if (!active()) return failure(id, "changed");
         if (oc.kind === "absent" || oc.kind === "unknown")
@@ -273,6 +280,7 @@ export function createConnectorEngine(deps: EngineOptions) {
           return fail(
             `OpenCode ${oc.version} cannot receive live comments. Update to OpenCode ${oc.minimum} or newer and retry.`,
           );
+        stage = "bus_register";
         if (!item.sharedAdapter) prepareDesktopOpenCode(adapter, oc.kind);
         options.openCodePlugin = oc.kind;
       }
@@ -344,6 +352,7 @@ export function createConnectorEngine(deps: EngineOptions) {
           };
         }
       }
+      stage = "other";
       const reopen =
         id === "claude-desktop" && (await claudeDesktopRunning({ platform }));
       if (!active()) return failure(id, "changed");
@@ -351,6 +360,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         return fail(
           "OpenCode changed during setup. Retry to check its version.",
         );
+      stage = "config_write";
       const entry = setupEntry(id, options, attempt);
       const launch: Launch = {
         command: options.desktopEntry.command,
@@ -376,6 +386,7 @@ export function createConnectorEngine(deps: EngineOptions) {
               error: "The app settings changed. Retry setup.",
             };
           verifyingStamp = saved.stamp;
+          stage = "bus_register";
           try {
             await installDesktopAdapter(
               id,
@@ -392,6 +403,7 @@ export function createConnectorEngine(deps: EngineOptions) {
                   : "Could not install this app’s hooks. Check its settings and retry.",
             };
           }
+          stage = "mcp_error";
           return verify(
             launch,
             memory,
@@ -409,10 +421,16 @@ export function createConnectorEngine(deps: EngineOptions) {
       }
       if (!result.ok) {
         fail(result.error, result.services);
-        return { ...result, manualSnippet: "" };
+        return {
+          ...result,
+          manualSnippet: "",
+          ...(result.services ? {} : { failureStage: stage }),
+        };
       }
+      stage = "config_write";
       if (!saved?.exact || saved.attempt !== attempt)
         return fail("The app settings changed. Retry setup.");
+      stage = "bus_register";
       if (
         id === "opencode" &&
         (!options.openCodePlugin ||

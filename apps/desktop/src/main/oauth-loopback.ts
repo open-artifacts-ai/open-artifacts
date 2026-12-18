@@ -13,6 +13,7 @@ import {
   normalizeInstanceOrigin,
 } from "@oa/desktop-core";
 import type { createDesktopMemory } from "./desktop-memory.ts";
+import { desktopOs } from "./onboarding-events.ts";
 
 export type LoopbackOAuthOutcome =
   | AuthCallbackResult
@@ -459,6 +460,7 @@ export async function exchangeDesktopAuthCode(
 
   const body = new URLSearchParams({
     grant_type: "authorization_code",
+    os: desktopOs(process.platform),
     code,
     code_verifier: codeVerifier,
     redirect_uri: redirectUri,

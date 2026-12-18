@@ -1,9 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 import { effectiveTheme } from "../theme";
 import { useTheme } from "../viewer/useTheme";
 import runtimeUrl from "./exampleRuntime.js?url&no-inline";
 import { buildExampleHtml } from "./exampleTemplate";
 import { type ExampleDef, exampleLabel } from "./inspirationData";
+
+// Only explicit preview selections. The sandboxed example keeps its contents
+// and input values private, including when copied into a member's Library.
+export function useExamplePreview() {
+  const [example, setExample] = useState<ExampleDef | null>(null);
+  const track = useOnboardingEvents();
+  function select(next: ExampleDef | null) {
+    if (next && next.id !== example?.id)
+      track?.({
+        event: "onboarding_demo_interacted",
+        demo: next.thumb === "calc" ? "calculator" : "example_preview",
+      });
+    setExample(next);
+  }
+  return [example, select] as const;
+}
 
 function PreviewContent({ example }: { example: ExampleDef }) {
   const frame = useRef<HTMLIFrameElement>(null);

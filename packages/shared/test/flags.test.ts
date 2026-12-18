@@ -45,6 +45,7 @@ describe("runtime flag registry (#3947)", () => {
       "memory.enabled",
       "memory.semantic_recall",
       "analytics.mcp_tracking",
+      "analytics.onboarding",
       "labs.early_access",
       "desktop.app",
       "desktop.local_sync",
@@ -304,6 +305,7 @@ describe("Early Access catalog (#4308)", () => {
     for (const key of [
       "memory.semantic_recall",
       "analytics.mcp_tracking",
+      "analytics.onboarding",
       "design.html_artboards",
       "labs.early_access",
       "comments.ask_cards_v2",

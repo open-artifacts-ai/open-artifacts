@@ -185,6 +185,7 @@ describe("the catalog (GET)", () => {
     for (const internal of [
       "labs.early_access",
       "analytics.mcp_tracking",
+      "analytics.onboarding",
       "library.header_v2",
     ])
       expect(v.features.map((f) => f.key)).not.toContain(internal);
@@ -371,6 +372,7 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
       expect(flags[k], k).toBe(k !== "design.enabled");
     for (const k of [
       "analytics.mcp_tracking",
+      "analytics.onboarding",
       "auth.readonly_tokens",
     ] as RuntimeFlagKey[])
       expect(flags[k], k).toBe(false);

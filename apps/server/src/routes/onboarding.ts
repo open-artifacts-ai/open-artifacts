@@ -1,4 +1,4 @@
-import { OnboardingPatchSchema, R } from "@oa/shared";
+import { OnboardingEventSchema, OnboardingPatchSchema, R } from "@oa/shared";
 import type { Context } from "hono";
 import {
   caller,
@@ -7,9 +7,14 @@ import {
   requireUser,
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
-import { jsonBody } from "../http/body.js";
+import { cappedJson, jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
+import {
+  analyticsOn,
+  onboardingAnalyticsOn,
+  trackOnboardingEvent,
+} from "../services/analytics.js";
 import {
   ensureWelcome,
   getOnboarding,
@@ -31,6 +36,27 @@ function member(c: Context<AppEnv>) {
 }
 
 export function mountOnboarding(app: AppType): void {
+  app.post(R.onboardingEvents, async (c) => {
+    const user = member(c);
+    // Authenticate even on a disabled install. Don't read bodies, evaluate
+    // flags, spend the rate limit or schedule work when there is no sink.
+    if (!analyticsOn(c.env)) return c.body(null, 204);
+    const ctx = execCtx(c);
+    if (!(await onboardingAnalyticsOn(c.env, user, ctx)))
+      throw new ApiError("not_found", "Not found");
+    // Separate from OAuth and sign-in budgets. Drop rather than forward
+    // unmetered telemetry when the limiter isn't available.
+    const limit = c.env.RL_ANON;
+    if (!limit) return c.body(null, 204);
+    if (!(await limit.limit({ key: `onboarding-events:u:${user.id}` })).success)
+      throw new ApiError("rate_limited", "Too many requests", undefined, {
+        "retry-after": "60",
+      });
+    const event = await cappedJson(c, OnboardingEventSchema, 1024);
+    trackOnboardingEvent(c.env, user, event, ctx);
+    return c.body(null, 204);
+  });
+
   app.get(R.onboarding, async (c) => {
     const user = member(c);
     // The Welcome is seeded after sign-in: a first read waits for it (#2632).

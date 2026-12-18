@@ -406,6 +406,107 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
+  it.each([
+    { hosted: true, enabled: true },
+    { hosted: false, enabled: true },
+    { hosted: true, enabled: false },
+  ])(
+    "reports one-click setup only to the enabled signed-in workspace ($hosted, $enabled)",
+    async ({ hosted, enabled }) => {
+      const mock = makeMockElectron();
+      const origin = "https://team.example";
+      const platform = process.platform === "win32" ? "win32" : "darwin";
+      const sent: RequestInit[] = [];
+      const gates: string[] = [];
+      let release!: () => void;
+      const slow = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const booted = await bootWithLogin(
+        mock,
+        platform,
+        async () => {
+          throw new Error("sensitive path and workspace");
+        },
+        async (input, init) => {
+          const url = String(input);
+          if (url === `${origin}/api/v1/me`) {
+            gates.push(url);
+            return Response.json({
+              instance: { hosted },
+              flags: {
+                "analytics.onboarding": enabled,
+                "desktop.local_sync": false,
+              },
+            });
+          }
+          if (url === `${origin}/api/v1/onboarding/events`) {
+            sent.push(init ?? {});
+            if (sent.length === 1) await slow;
+            throw new Error("offline");
+          }
+          return Response.json({});
+        },
+      );
+      if (!booted) throw new Error("Missing runtime");
+      const sender = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/", isMainFrame: true },
+      };
+      const invoke = (name: string, body: object) =>
+        mock.ipcHandlers.get(name)?.(sender, body);
+      try {
+        await invoke("auth:start-sign-in", { instanceOrigin: origin });
+        await invoke("connectors:recover", {
+          connectorId: "cursor",
+          action: "cancel",
+        });
+        for (let n = 0; n < 2; n++)
+          expect(
+            await invoke("connectors:connect", { connectorId: "cursor" }),
+          ).toMatchObject({ ok: false });
+        expect(gates).toHaveLength(1);
+        if (!enabled || !hosted) {
+          expect(sent).toHaveLength(0);
+          return;
+        }
+        await vi.waitFor(() => expect(sent).toHaveLength(5));
+        for (const init of sent)
+          expect(init).toMatchObject({
+            method: "POST",
+            redirect: "error",
+            headers: {
+              Authorization: "Bearer test",
+              "Content-Type": "application/json",
+            },
+          });
+        const props = {
+          client: "cursor",
+          os: platform === "win32" ? "windows" : "macos",
+        };
+        expect(sent.map((init) => JSON.parse(String(init.body)))).toEqual([
+          {
+            event: "onboarding_step_viewed",
+            stage: "connect_apps",
+            surface: "desktop",
+          },
+          ...[false, true].flatMap((retried) => [
+            { event: "onboarding_connector_attempted", ...props, retried },
+            {
+              event: "onboarding_connector_failed",
+              ...props,
+              retried,
+              failure_stage: "bus_register",
+            },
+          ]),
+        ]);
+      } finally {
+        release();
+        booted.runtime.stop();
+      }
+    },
+  );
+
   it("serializes connect and disconnect per app and rejects a stale session", async () => {
     const mock = makeMockElectron();
     let finish!: () => void;

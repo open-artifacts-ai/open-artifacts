@@ -41,7 +41,10 @@ afterEach(() => {
 
 function homeDir() {
   const home = mkdtempSync(join(tmpdir(), "Desktop OpenCode 5029 "));
-  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  // Windows may still hold node.exe briefly after the final MCP probe exits.
+  cleanup.push(() =>
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 }),
+  );
   return home;
 }
 
@@ -267,6 +270,7 @@ it.each([
     const f = fixture(version);
     expect(await f.connect()).toMatchObject({
       ok: false,
+      failureStage: "other",
       error: expect.stringMatching(error),
     });
     expect(f.row()).toMatchObject({
@@ -300,6 +304,7 @@ it("stops if an upgrade replaces the probed binary during enrollment", async () 
   });
   expect(await f.connect()).toMatchObject({
     ok: false,
+    failureStage: "other",
     error: expect.stringContaining("OpenCode changed"),
   });
   expect(existsSync(f.file)).toBe(false);
@@ -329,6 +334,7 @@ it("refuses a foreign oa_bus instead of silently masking the in-process tools", 
   write(f.file, raw);
   expect(await f.connect()).toMatchObject({
     ok: false,
+    failureStage: "config_write",
     error: expect.stringContaining("oa_bus"),
   });
   expect(read(f.file)).toBe(raw);
@@ -393,7 +399,10 @@ it("retains the shared plugin and both approved origins until the last workspace
 it("does not mistake successful MCP setup for a live plugin when the bundle is missing", async () => {
   const f = fixture();
   unlinkSync(f.v1Asset);
-  expect(await f.connect()).toMatchObject({ ok: false });
+  expect(await f.connect()).toMatchObject({
+    ok: false,
+    failureStage: "bus_register",
+  });
   expect(f.row()).toMatchObject({
     localVerified: false,
     status: "settings_added",

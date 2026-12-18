@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { api } from "../api/client";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 
 import { toast } from "../layout/toast";
 import { copyText } from "../settings/ui";
@@ -20,7 +21,7 @@ import {
   type RoleId,
 } from "./inspirationData";
 import "./inspirationShelf.css";
-import { PreviewModal } from "./PreviewModal";
+import { PreviewModal, useExamplePreview } from "./PreviewModal";
 import { PromptCard } from "./PromptCard";
 import { useExamples } from "./useExamples";
 
@@ -51,7 +52,8 @@ export function InspirationShelf({
 }) {
   const [role, setRole] = useState<RoleId>("all");
   const [quest, setQuestRaw] = useState(readQuest);
-  const [previewEx, setPreviewEx] = useState<ExampleDef | null>(null);
+  const [previewEx, setPreviewEx] = useExamplePreview();
+  const track = useOnboardingEvents();
   const [copiedIds, setCopiedIds] = useState<Record<string, boolean>>({});
   const [migrateCopied, setMigrateCopied] = useState(false);
   const navigate = useNavigate();
@@ -82,6 +84,7 @@ export function InspirationShelf({
           examplePublishInput(ex),
           PublishResultSchema,
         );
+        track?.({ event: "onboarding_example_saved" });
         qc.invalidateQueries({ queryKey: ["artifacts"] });
         setCopiedIds((prev) => ({ ...prev, [ex.title]: true }));
         if (!quest.create) {
@@ -100,7 +103,7 @@ export function InspirationShelf({
         });
       }
     },
-    [navigate, qc, quest, setQuest],
+    [track, navigate, qc, quest, setQuest],
   );
 
   return (
@@ -222,7 +225,12 @@ export function InspirationShelf({
               type="button"
               className={`btn sm${migrateCopied ? "" : " accent"}`}
               onClick={() => {
-                copyText(MIGRATION_PROMPT, "Migration prompt copied");
+                copyText(MIGRATION_PROMPT, "Migration prompt copied", () =>
+                  track?.({
+                    event: "onboarding_prompt_copied",
+                    source: "starter_card",
+                  }),
+                );
                 setMigrateCopied(true);
               }}
             >

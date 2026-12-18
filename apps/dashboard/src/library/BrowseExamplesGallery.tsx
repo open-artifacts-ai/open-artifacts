@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 
 import { toast } from "../layout/toast";
 import { ExampleCard } from "./ExampleCard";
@@ -14,13 +15,14 @@ import {
   type RoleId,
 } from "./inspirationData";
 import "./inspirationShelf.css";
-import { PreviewModal } from "./PreviewModal";
+import { PreviewModal, useExamplePreview } from "./PreviewModal";
 import { PromptCard } from "./PromptCard";
 import { useExamples } from "./useExamples";
 
 export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
   const [role, setRole] = useState<RoleId>("all");
-  const [previewEx, setPreviewEx] = useState<ExampleDef | null>(null);
+  const [previewEx, setPreviewEx] = useExamplePreview();
+  const track = useOnboardingEvents();
   const [copiedIds, setCopiedIds] = useState<Record<string, boolean>>({});
   const overlayRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -49,6 +51,7 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
           examplePublishInput(ex),
           PublishResultSchema,
         );
+        track?.({ event: "onboarding_example_saved" });
         qc.invalidateQueries({ queryKey: ["artifacts"] });
         setCopiedIds((prev) => ({ ...prev, [ex.title]: true }));
         toast({
@@ -65,7 +68,7 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
         });
       }
     },
-    [navigate, onClose, qc],
+    [track, navigate, onClose, qc],
   );
 
   return (

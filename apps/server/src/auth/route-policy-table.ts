@@ -493,9 +493,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // any non-guest member; guest_summary: install-wide, the org owner only.
   "POST /api/v1/notices/guest_shares/dismiss": { org: "notices.own" },
   "POST /api/v1/notices/guest_summary/dismiss": { org: "notices.manage" },
-  // The first-run checklist's install-wide state: the uncapped org owner.
+  // The caller's own first-run checklist and optional setup telemetry.
   "GET /api/v1/onboarding": { org: "onboarding.own" },
   "PUT /api/v1/onboarding": { org: "onboarding.own" },
+  // The handler checks the rollout after the analytics-off 204 (#5032).
+  "POST /api/v1/onboarding/events": { org: "onboarding.own" },
   // #2577: the team picker and the "listens to" asked flag: members, uncapped; the flag also a browser session.
   "GET /api/v1/me/teammates": { org: "teammates.read" },
   "POST /api/v1/me/onboarding/listens-asked": { org: "onboarding.own" },

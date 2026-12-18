@@ -61,6 +61,7 @@ import {
 } from "react";
 import { ApiClientError } from "../api/client";
 import { hasFeature } from "../api/contract";
+import { useDesktopDownloadClick } from "../api/onboardingEvents";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
@@ -295,6 +296,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const { spaces, personalSpaceId, cap } = useHosted();
   const uploadSpace = useUploadSpace(currentSpace?.id);
   const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
+  const desktopDownloadClick = useDesktopDownloadClick();
   const foldersEnabled = useFlag("folders.enabled");
   const { activeFolderId, activeFolder } = useActiveFolderPath(path);
   const baseCanCreate = canMeCreate(me);
@@ -441,6 +443,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
         this scroller instead of stretching the document past it (#2191). */}
         <main
           id="oa-main"
+          onClickCapture={desktopDownloadClick}
           tabIndex={-1}
           className="min-w-0 flex-1 outline-none md:relative md:min-h-0 md:overflow-auto md:rounded-b-[calc(var(--oa-radius-lg)-1px)] md:[scrollbar-gutter:stable]"
         >

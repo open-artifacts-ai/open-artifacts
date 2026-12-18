@@ -55,6 +55,7 @@ import {
 } from "../mcp/memory-auth.js";
 import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
 import type { AgentAttr } from "../services/agent-usage.js";
+import { noteMemberFirst } from "../services/analytics.js";
 import { softDelete } from "../services/artifacts.js";
 import { closeMatchQuery } from "../services/search.js";
 import { getUserWithEpoch } from "../services/users.js";
@@ -1618,6 +1619,9 @@ export async function saveMemoryCore(
     }
   }
   if (!made) throw new ApiError("conflict", "Could not save memory item.");
+  // The sealed page and its metadata committed. An edit, a rejected save
+  // or an Always-on toggle must never count as a first item.
+  void noteMemberFirst(env, user.id, "first_memory_saved", ctx);
   const parsedSources = parseStoredSources(storedSources);
   return {
     output: {

@@ -34,6 +34,7 @@ import {
   SymlinkRefusedError,
   writeConnectorConfigAtomic,
 } from "@oa/desktop-core";
+import type { ConnectorFailureStage } from "@oa/shared";
 import type { OpenCodePlugin } from "@open-artifacts/bus/src/steps/opencode.ts";
 import { desktopMemoryEntry } from "./bus-launcher.ts";
 import {
@@ -569,6 +570,8 @@ export type ConnectConnectorResult =
       error: string;
       manualSnippet: string;
       services?: ServiceChecks;
+      /** Setup failure before the verifier could return per-service results. */
+      failureStage?: ConnectorFailureStage;
     };
 
 function configFor(

@@ -22,7 +22,7 @@ import {
 } from "node:http";
 import { type AddressInfo, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import {
@@ -595,9 +595,13 @@ async function launchDesktopForTest(opts: {
     if (typeof v === "string") env[k] = v;
   }
   env.TEST_DESKTOP_ROOT = DESKTOP_ROOT;
-  if (opts.withBus && process.platform !== "win32") {
-    env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(":");
-  }
+  // Connector discovery looks for OpenCode on PATH even without the daemon.
+  env.PATH = [
+    dirname(process.execPath),
+    ...(process.platform === "win32"
+      ? [join(env.SystemRoot ?? "C:\\Windows", "System32")]
+      : ["/usr/bin", "/bin"]),
+  ].join(delimiter);
   env.OA_DESKTOP_HEADLESS = "1";
   env.OA_DESKTOP_USER_DATA_DIR = opts.userDataDir;
   env.OA_DESKTOP_HOME_URL = opts.homeOrigin;

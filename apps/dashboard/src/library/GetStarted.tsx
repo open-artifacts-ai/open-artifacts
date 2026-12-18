@@ -3,6 +3,7 @@ import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { BUS_LINE, COMMENT_STEP } from "../api/myOnboarding";
+import { useChecklistEvents } from "../api/onboardingEvents";
 import {
   BUS_POLL_MS,
   qk,
@@ -140,13 +141,16 @@ export function GetStarted({
     steps,
   ]);
 
+  // Index 6 is the optional invite step.
+  const INVITE = 6;
+  const cur = shown.find((i) => !five[i]) ?? (invited ? -1 : INVITE);
+  const track = useChecklistEvents(
+    live && ready && me?.instance.mcpUrl ? SETUP_STEPS[cur] : undefined,
+  );
   if (!live || !ready || all || !me?.instance.mcpUrl) return null;
 
   const hide = () => save({ dismissed: true });
   const count = shown.filter((i) => five[i]).length;
-  // Index 6 is the optional invite step.
-  const INVITE = 6;
-  const cur = shown.find((i) => !five[i]) ?? (invited ? -1 : INVITE);
   const st = (i: number) =>
     (i === INVITE ? invited : five[i]) ? "done" : cur === i ? "cur" : "todo";
   const no = (i: number) => shown.indexOf(i) + 1;
@@ -231,6 +235,7 @@ export function GetStarted({
                 value={FIRST_CHAT_PROMPT}
                 fieldLabel="First chat prompt"
                 buttonText="Copy prompt"
+                prompt
                 buttonLabel="Copy first prompt"
               />
               <Waiting>Waiting for the first artifact…</Waiting>
@@ -247,7 +252,15 @@ export function GetStarted({
         </Step>
         {steps.includes("comment") && (
           <Step n={no(3)} state={st(3)} title={COMMENT_STEP.title}>
-            <p className="m-0">
+            <p
+              className="m-0"
+              onClickCapture={
+                track && !o?.firstComment
+                  ? () =>
+                      track({ event: "onboarding_first_comment_nudge_clicked" })
+                  : undefined
+              }
+            >
               {o?.firstComment
                 ? COMMENT_STEP.done(o.firstComment.title)
                 : COMMENT_STEP.line}

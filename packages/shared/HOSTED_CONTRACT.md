@@ -205,6 +205,20 @@ Installs in one environment share a single Google client through the auth broker
 | `CodeVerifyFailureDetailsSchema` | 401 details: `invalid_code{attemptsLeft} \| expired \| no_pending`; locked: 429 `{ retryAfter, scope: "ip" }` (a per-address lock would enable victim lockout) |
 | `SessionPayload` (type, reference) | `{ uid, exp, iat, p: access \| google \| microsoft \| github \| apple \| code \| dev \| test, t?: tenant (verified Google hd, or the email domain of a domain-code session), e: session epoch, g?: enabled provider generation (required for Microsoft, GitHub and Apple), a?: Google auth_time (ms) of a forced re-authentication within 10 min (break-glass) }` |
 
+## Hosted onboarding analytics (#5032)
+
+`POST R.onboardingEvents` (`/api/v1/onboarding/events`) accepts one flat
+`OnboardingEventSchema` object with an `event` discriminator, capped at 1 KiB.
+The same uncapped member rule as `PUT R.onboarding` applies, including CSRF
+for cookies and the full-token scope for Desktop. Self-hosted or missing
+`POSTHOG_KEY` or `INSTALL_ID` returns 204 without reading the body. With
+analytics configured, the internal `analytics.onboarding` flag gates the
+route (404 when disabled). Both clients use the effective flag in `GET R.me`.
+The server spends `RL_ANON` under `onboarding-events:u:<member id>` (30 per
+minute, 429 with Retry-After on exhaustion), dropping events if unbound.
+Invalid events and extra properties return 400, oversized bodies 413. A 204
+never depends on PostHog delivery. Only the server can record a milestone.
+
 ## Spaces (`hosted/spaces.ts`, P3)
 
 | Route | Body → response | Who |
