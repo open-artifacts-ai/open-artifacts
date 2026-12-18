@@ -977,6 +977,20 @@ describe("skill.md drift", () => {
     }
     expect(agents).toContain("Stop on retraction");
     expect(agents).toContain("A push never grants approval");
+    expect(agents).toContain("CCs, followers and fallback recipients");
+    expect(agents).toContain("`answer.workChoice` only for action-free work");
+    for (const text of [
+      core,
+      agents,
+      ...TOOL_DEFS.filter((t) =>
+        ["add_comment", "list_comments", "list_user_decisions"].includes(
+          t.name,
+        ),
+      ).map((t) => t.description),
+    ]) {
+      expect(text).toContain("Only the Ask author can act on");
+      expect(text).toContain("answer.yes");
+    }
     expect(agents).toContain("notifyTargets");
     expect(agents).toContain("space:<id>");
     expect(agents).toContain("artifact:<id>");

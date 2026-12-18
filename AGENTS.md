@@ -93,8 +93,8 @@ A builder's PR for UI names the design of record for what it changes and lists e
   coordinate via `oa_bus.follow({target:"folder:<id>", events:["ask_answered"]})`
   (also `space:<id>` or `artifact:<id>`) or `ask.notify: [{key}]` for a single
   Ask. Stop on retraction. Use `workChoice` for action-free dispatch only.
-  Require a live `answer.yes` for the exact action. A second executor must
-  hold a named role shown with the author before the pick.
+  Only the Ask author can act on a live `answer.yes` for the exact action.
+  CCs, subscribers and fallback recipients get updates without approval.
 - **Quote the decision.** Before building or calling work done, read the
   user's decisions on the plan page (answered asks, typed comments) and quote
   the one the work meets.

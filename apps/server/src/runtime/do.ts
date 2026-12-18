@@ -3495,8 +3495,6 @@ export class ArtifactRuntime extends DurableObject<Env> {
     /** Optional expected `editedAt` revision guard (`null` requires an unedited card). */
     expectedEditedAt?: string | null;
     notificationApproval?: boolean;
-    /** A server-checked browser disclosure on this exact pick (#5062). */
-    disclosed?: true;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
     verified?: "passkey";
     /** #2381: the caller may edit the page (a decider must still). */
@@ -3758,14 +3756,6 @@ export class ArtifactRuntime extends DurableObject<Env> {
         if (isDecider && !keepTyped)
           setAnswer(this.sql, a.commentId, {
             ...(startedFromOptionId ? { startedFromOptionId } : {}),
-            ...(a.disclosed &&
-            r.ask.notify?.length &&
-            a.by.ref === author &&
-            a.by.typed &&
-            !a.by.agent &&
-            words === undefined
-              ? { disclosed: true as const }
-              : {}),
             optionId: a.optionId,
             ...(words !== undefined ? { ownWords: words } : {}),
             by: a.by,

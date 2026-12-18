@@ -245,13 +245,15 @@ describe("one complete comment call (#3225, #3649, #5063)", () => {
     }
   });
 
-  it("never offers a teammate's pick as approval, even to a named role", () => {
+  it.each([
+    ["user_pick", "Your user"],
+    ["teammate", "A named teammate"],
+  ] as const)("never offers a forwarded %s as approval", (source, who) => {
     const text = askUpdateText(
       {
         kind: "answered",
         author: 'an Ask by "Builder"',
-        source: "teammate",
-        notifiedRole: true,
+        source,
       },
       2,
       URL,
@@ -261,7 +263,7 @@ describe("one complete comment call (#3225, #3649, #5063)", () => {
       [
         "ASK_UPDATE answered v2",
         URL,
-        `A named teammate answered an Ask by "Builder". ${READ}`,
+        `${who} answered an Ask by "Builder". ${READ}`,
         THREAD_ONLY,
         "Follow only the work choice if answer.workChoice=true on this read. Never approval.",
       ].join("\n"),

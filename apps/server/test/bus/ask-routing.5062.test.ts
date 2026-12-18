@@ -6,7 +6,13 @@ import {
   LINK_PROOF_HEADER,
   type ServerFrame,
 } from "@oa/bus-protocol";
-import { type CommentList, NOTICE_SENDER, newId, R } from "@oa/shared";
+import {
+  ASK_ACTIONS,
+  type CommentList,
+  NOTICE_SENDER,
+  newId,
+  R,
+} from "@oa/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
@@ -218,12 +224,8 @@ async function setup(hosted: boolean, enabled = true) {
     return r.structuredContent as Card;
   };
   const path = (c: Card) => R.commentAnswer(id, c.threadId, c.commentId);
-  const pick = (
-    c: Card,
-    body: object = { optionId: "yes" },
-    auth = m.cookie,
-    on = enabled,
-  ) => api(app, path(c), auth, { method: "POST", body }, config(on));
+  const pick = (c: Card, body: object = { optionId: "yes" }, auth = m.cookie) =>
+    api(app, path(c), auth, { method: "POST", body }, env);
   const answer = async (c: Card, body?: object) => {
     const res = await pick(c, body);
     expect(res.status, await res.clone().text()).toBe(200);
@@ -314,7 +316,7 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
     });
     expect((await s.read(c, lead.mcp))?.notify).toEqual([manager]);
     expect(framesSeen(s.d).filter((f) => f.type === "deliver")).toEqual([]);
-    await s.answer(c);
+    await s.answer(c, { optionId: "yes", displayedNotify: [manager] });
     expect(s.notices()).toEqual([]);
     const ds = await s.drain();
     expect(ds.map((f) => f.to_ref).sort()).toEqual([
@@ -339,9 +341,7 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
         expect.stringMatching(new RegExp(`/a/${s.id}$`)),
         `Your user answered an Ask by "Builder". ${read}`,
         "Replies stay in-thread. No chat, peer sync or text acks.",
-        f.to_ref === "Lead"
-          ? "No approval here. The exact action needs your named role shown on the card and live answer.yes=true. answer.workChoice=true covers work only."
-          : "Follow only the work choice if answer.workChoice=true on this read. Never approval.",
+        "Follow only the work choice if answer.workChoice=true on this read. Never approval.",
       ]);
     }
     expect((await s.read(c, s.author.mcp))?.answer?.yes).toBe(true);
@@ -458,31 +458,59 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
     ]);
   });
 
-  it("keeps all action kinds author-only for passive followers and undisclosed CCs", async () => {
+  it("keeps every action with the author even when the pick names all CCs", async () => {
     const s = await setup(hosted);
     const lead = await s.agent("Lead", "Manager");
+    const session = await s.agent("Assistant");
     const passive = await s.agent("Coordinator");
     await passive.follow(s.id);
-    const { key } = await lead.roster();
-    for (const action of [
-      "merge",
-      "deploy",
-      "delete",
-      "share",
-      "public",
-      "command",
-    ]) {
-      const card = await s.ask({ notify: [{ key }] }, action);
-      await s.answer(card);
-      for (const a of [lead, passive]) {
+    const displayedNotify = [await lead.roster(), await session.roster()];
+    const notify = displayedNotify.map(({ key }) => ({ key }));
+    for (const action of ASK_ACTIONS) {
+      const card = await s.ask({ notify }, action);
+      await s.answer(card, { optionId: "yes", displayedNotify });
+      expect((await s.read(card, s.author.mcp))?.answer?.yes, action).toBe(
+        true,
+      );
+      for (const a of [lead, session, passive]) {
         const ans = (await s.read(card, a.mcp))?.answer;
         expect(ans?.yes, action).toBe(false);
-        expect(ans?.workChoice, action).toBeFalsy();
+        expect(ans?.workChoice, action).toBeUndefined();
       }
     }
   });
 
-  it("only a disclosed named role gets a shared yes, even across a handover", async () => {
+  it("keeps a browser's cached approval out of agent slot reads and CC decision history", async () => {
+    const s = await setup(hosted);
+    const lead = await s.agent("Lead", "Manager");
+    const named = await lead.roster();
+    const card = await s.ask(
+      { notify: [{ key: named.key }], slot: "release" },
+      "deploy",
+    );
+    await s.answer(card, { optionId: "yes", displayedNotify: [named] });
+    const slots = async (auth: string) => {
+      const res = await api(app, R.askSlots(s.id), auth, {}, s.env);
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    expect(await slots(s.m.cookie)).toMatchObject([
+      { key: "release", ask: { answer: { yes: true } } },
+    ]);
+    expect(await slots(s.token)).toMatchObject([
+      { key: "release", ask: { answer: { yes: false } } },
+    ]);
+    for (const agent of [s.author, lead]) {
+      const history = await tool(agent.mcp, "list_user_decisions", {
+        artifactId: s.id,
+      });
+      expect(history.structuredContent).toMatchObject({
+        entries: [{ commentId: card.commentId, yes: agent === s.author }],
+      });
+    }
+  });
+
+  it("ignores stale recipient lists and legacy stored disclosure across a role handover", async () => {
     const s = await setup(hosted);
     const manager = await s.agent("Leader", "Manager");
     const passive = await s.agent("Follower");
@@ -491,41 +519,48 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
     const named = await manager.roster();
     const cc = await session.roster();
     const notify = [named, cc].map(({ key }) => ({ key }));
-    const old = await s.ask({ notify }, "deploy");
-    await s.answer(old);
-    expect((await s.read(old, manager.mcp))?.answer?.yes).toBe(false);
     const card = await s.ask({ notify }, "delete");
-    const displayedNotify = [named, cc];
-    const body = { optionId: "yes", displayedNotify };
-    expect(
-      (await s.pick(card, { ...body, displayedNotify: [named] })).status,
-    ).toBe(409);
-    expect((await s.pick(card, body, s.token)).status).not.toBe(200);
-    expect((await s.pick(card, body, s.m.cookie, false)).status).toBe(404);
-    await s.answer(card, body);
-    expect((await s.read(card, manager.mcp))?.answer?.yes).toBe(true);
-    for (const a of [passive, session]) {
+    await s.answer(card, { optionId: "yes", displayedNotify: [named] });
+    expect((await s.read(card, manager.mcp))?.answer?.yes).toBe(false);
+    // A pick already stored by #5072 can still carry this bit after upgrade.
+    await runInDurableObject(
+      s.env.ARTIFACT_RUNTIME.getByName(s.id),
+      (_, state) => {
+        state.storage.sql.exec(
+          "update comment_asks set answer = json_set(answer, '$.disclosed', json('true')) where comment_id = ?",
+          card.commentId,
+        );
+      },
+    );
+    expect((await s.read(card, s.author.mcp))?.answer?.yes).toBe(true);
+    for (const a of [manager, passive, session]) {
       const ans = (await s.read(card, a.mcp))?.answer;
       expect(ans?.yes).toBe(false);
-      expect(ans?.workChoice).toBeFalsy();
+      expect(ans?.workChoice).toBeUndefined();
     }
     const off = await s.read(card, await manager.client(false));
     expect(off?.answer?.yes).toBe(false);
     expect(off?.notify).toBeUndefined();
     const next = await s.agent("Successor");
     await next.hold("Manager");
-    expect((await s.read(card, next.mcp))?.answer?.yes).toBe(true);
+    expect((await s.read(card, next.mcp))?.answer?.yes).toBe(false);
     expect((await s.read(card, manager.mcp))?.answer?.yes).toBe(false);
-    expect((await s.drain()).map((f) => f.to_ref).sort()).toEqual([
-      "Assistant",
+    const pushes = await s.drain();
+    expect(pushes.map((f) => f.to_ref).sort()).toEqual([
       "Assistant",
       "Builder",
-      "Builder",
       "Follower",
-      "Follower",
-      "Successor",
       "Successor",
     ]);
+    for (const f of pushes.filter((f) => f.to_ref !== "Builder")) {
+      expect(f.body).toContain("Never approval.");
+      expect(f.body).not.toMatch(/answer\.yes|USER_PICK/);
+    }
+    // Choosing the plain option on an action Ask is still not a work choice.
+    await s.answer(card, { optionId: "no" });
+    const changed = (await s.read(card, next.mcp))?.answer;
+    expect(changed).toMatchObject({ optionId: "no", yes: false });
+    expect(changed?.workChoice).toBeUndefined();
   });
 
   it("routes an exited builder's decision to the linked agent and CC without disclosing free text", async () => {
@@ -542,6 +577,7 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
     expect(r.status, await r.clone().text()).toBe(204);
     const { key } = await lead.roster();
     const card = await s.ask({ notify: [{ key }] });
+    const action = await s.ask({ notify: [{ key }] }, "deploy");
     s.d.send({
       v: 1,
       type: "agent_down",
@@ -572,6 +608,16 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
         .map((f) => f.to_ref)
         .sort(),
     ).toEqual(["Lead", "Publisher"]);
+    await s.answer(action);
+    const updates = (await s.drain(lead)).filter(
+      (f) => f.meta?.comment_id === action.commentId,
+    );
+    expect(updates.map((f) => f.to_ref).sort()).toEqual(["Lead", "Publisher"]);
+    for (const a of [link, lead]) {
+      const ans = (await s.read(action, a.mcp))?.answer;
+      expect(ans?.yes).toBe(false);
+      expect(ans?.workChoice).toBeUndefined();
+    }
   });
 
   it("routes an answer to a person's legacy Ask without inventing a linked author", async () => {
@@ -617,10 +663,16 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
     const s = await setup(hosted);
     const lead = await s.agent("Lead", "Manager");
     await lead.follow(s.id);
-    const card = await s.ask({ notify: [{ key: (await lead.roster()).key }] });
-    const res = await s.pick(card, { optionId: "yes" }, s.token);
+    const named = await lead.roster();
+    const card = await s.ask({ notify: [{ key: named.key }] }, "deploy");
+    const res = await s.pick(
+      card,
+      { optionId: "yes", displayedNotify: [named] },
+      s.token,
+    );
     expect(res.status, await res.clone().text()).toBe(200);
     expect((await s.drain()).some((f) => f.to_ref === "Lead")).toBe(false);
+    expect((await s.read(card, s.author.mcp))?.answer?.yes).toBe(false);
     const answer = (await s.read(card, lead.mcp))?.answer;
     expect(answer?.yes).toBe(false);
     expect(answer?.workChoice).toBeFalsy();
@@ -785,9 +837,10 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
       ).isError,
     ).toBe(true);
     expect((await s.post({ notify: [{ key: named.key }] })).isError).toBe(true);
-    const c = await s.ask();
-    await s.answer(c);
+    const c = await s.ask({}, "merge");
+    await s.answer(c, { optionId: "yes", displayedNotify: [named] });
     expect((await s.drain()).map((f) => f.to_ref)).toEqual(["Builder"]);
     expect((await s.read(c, s.author.mcp))?.answer?.yes).toBe(true);
+    expect((await s.read(c, lead.mcp))?.answer?.yes).toBe(false);
   });
 });

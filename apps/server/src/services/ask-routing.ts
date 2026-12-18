@@ -191,7 +191,6 @@ export async function notifyDecisionRecipients(
                 kind: "answered",
                 author,
                 source: x.source,
-                notifiedRole: route === "notify" && !!to.roleId,
               },
           x.version,
           url,

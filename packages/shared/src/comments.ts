@@ -125,7 +125,7 @@ export type KeyRef = z.infer<typeof KeyRefSchema>;
 const notifyKey = z
   .string()
   .regex(/^(?:agent:|role:[1-9A-HJ-NP-Za-km-z]{16}:)[0-9a-f]{32}$/);
-const notifyDisplay = z
+const notifyRecipients = z
   .array(z.strictObject({ key: notifyKey, name: z.string().min(1).max(64) }))
   .min(1)
   .max(ASK_TO_MAX);
@@ -255,8 +255,8 @@ export const CommentAskSchema = z
     options: askOptions,
     recommended: askRecommended,
     to: z.array(CommentAuthorSchema),
-    /** Read-only handoff recipients for the asker's own member. Never voters. */
-    notify: notifyDisplay.optional(),
+    /** Read-only CCs for the asking member. Receiving updates grants no vote or approval. */
+    notify: notifyRecipients.optional(),
     /** #2381: who decides. Absent on a client built before it: read the asker's own user. */
     decider: CommentAuthorSchema.optional(),
     /** #2381: set when the asker named someone other than its own user as decider: the asker, as an author. */
@@ -339,9 +339,8 @@ export const CommentAskSchema = z
         /**
          * #1797: your user's yes, computed for the caller by the server: typed,
          * picked by the caller's own person, on an ask the caller's own person
-         * wrote (as themselves or through an agent). Agent reads require
-         * authorship or a server-verified role disclosed on the original card.
-         * Never set by a client or inherited through a follow.
+         * wrote (as themselves or through an agent). Only the agent that
+         * posted the Ask can receive approval. Routing never delegates it.
          */
         yes: z.boolean(),
         /** An action-free work choice for the asker or a verified recipient. Never approval. */
@@ -775,9 +774,6 @@ export type ReplyBody = z.infer<typeof ReplyBodySchema>;
 
 /** POST R.commentAnswer body. */
 export const AnswerBodySchema = z.object({
-  /** #5062. Only the interactive card that showed both the author and
-   * these recipients may echo the exact list. Omitted on older clients. */
-  displayedNotify: notifyDisplay.optional(),
   reason: z.string().trim().min(1).max(280).optional(),
   /** Append to this answer timestamp only. */
   addToAnswer: z.string().min(1).max(40).optional(),

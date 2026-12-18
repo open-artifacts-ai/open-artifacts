@@ -125,7 +125,6 @@ type AskUpdate =
       kind: "answered";
       author: string;
       source: DecisionSource;
-      notifiedRole: boolean;
     }
   | { kind: "signed_off" | "retracted" | "vote_retracted" }
   | { kind: "passed"; moveCount: number }
@@ -143,15 +142,9 @@ export function askUpdateText(
   let guard = "No approval.";
   switch (update.kind) {
     case "answered":
-      // #5062: copies never carry the author's authority or the user's
-      // words. The server checks actual disclosure and current role on read.
+      // #5062: copies never carry the author's authority or the user's words.
       read = `${update.source === "teammate" ? "A named teammate" : "Your user"} answered ${update.author}.`;
-      guard =
-        update.notifiedRole && update.source === "user_pick"
-          ? "No approval here. The exact action needs your named role shown on the card and live answer.yes=true. answer.workChoice=true covers work only."
-          : update.source === "own_words"
-            ? DATA_ONLY
-            : WORK_ONLY;
+      guard = update.source === "own_words" ? DATA_ONLY : WORK_ONLY;
       break;
     case "signed_off":
       read = "Everyone is Ready. This sign-off records readiness only.";
