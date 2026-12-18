@@ -35,6 +35,7 @@ import {
   isNamedPipePath,
   isWellFormed,
   lateDeliveredText,
+  neutralizeBody,
   probeLivePipe,
   receiptText,
   replyGoneText,
@@ -4109,7 +4110,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             // A fetched body is a peer's text, like a delivered one.
             pending.settle({
               ...frame,
-              body: stripTerminalControls(frame.body),
+              body: neutralizeBody(stripTerminalControls(frame.body)),
             });
             return;
           case "hello_ok":

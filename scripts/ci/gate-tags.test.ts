@@ -42,6 +42,10 @@ describe("the @gate set of the staging release gate", () => {
     expect(gated("purge.teardown.ts")).toBeGreaterThanOrEqual(1);
   });
 
+  it("keeps the older-run sweep out of the release gate", () => {
+    expect(gated("sweep.spec.ts")).toBe(0);
+  });
+
   it("keeps the access checks in the gate: uninvited address, viewer refused, personal space", () => {
     expect(tagged("joins.spec.ts", "an uninvited TEST_DOMAIN address")).toBe(
       true,

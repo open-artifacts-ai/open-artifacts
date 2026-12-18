@@ -2,6 +2,7 @@ import { oversizedText, stripTerminalControls } from "@oa/bus-ipc";
 import {
   type DeliverFrame,
   frameId,
+  INSTANCE_SENDER_NAME,
   type NoticeMeta,
   type RefuseFrame,
 } from "@oa/bus-protocol";
@@ -222,6 +223,12 @@ export function createDeliver(ctx: {
         : Date.parse(frame.expires_at);
     const parsedSentAt =
       frame.sent_at === undefined ? Number.NaN : Date.parse(frame.sent_at);
+    // Check the wire identity before cleaning display names or dropping
+    // from_id on adapter IPC. Instance notices have no peer return address.
+    const meta =
+      frame.from_name === INSTANCE_SENDER_NAME && frame.from_id === undefined
+        ? frame.meta
+        : undefined;
     const done = fn(agent, {
       msg_id,
       from_name: stripTerminalControls(frame.from_name),
@@ -231,7 +238,7 @@ export function createDeliver(ctx: {
       ...(frame.body === undefined
         ? { notice: { size: frame.notice?.size ?? 0, msg_id } }
         : {}),
-      ...(frame.meta === undefined ? {} : { meta: frame.meta }),
+      ...(meta === undefined ? {} : { meta }),
       ...(Number.isNaN(parsedExpiry) ? {} : { expiresAt: parsedExpiry }),
       ...(Number.isNaN(parsedSentAt) ? {} : { sentAt: parsedSentAt }),
     }).catch((e: unknown): DeliverOutcome => {

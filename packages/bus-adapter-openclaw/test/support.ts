@@ -2,7 +2,12 @@ import type { DaemonClient } from "@oa/bus-ipc";
 import { Bus, type BusDeps } from "../src/bus.ts";
 import type { Root } from "../src/roots.ts";
 
-export type Msg = { id: string; from?: string; body?: string };
+export type Msg = {
+  id: string;
+  from?: string;
+  body?: string;
+  meta?: Record<string, string>;
+};
 
 /** A stand-in for the daemon and hub: it keeps what is unacked and pushes it on every connect. */
 export class Hub {
@@ -61,6 +66,7 @@ export class FakeClient {
       from_name: m.from ?? "peer",
       namespace: "ns",
       body: m.body ?? `body of ${m.id}`,
+      meta: m.meta,
     });
   }
   onDeliver(cb: (f: unknown) => void) {

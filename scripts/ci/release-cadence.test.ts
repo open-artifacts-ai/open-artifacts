@@ -955,7 +955,7 @@ describe("arm: reconcile the enqueue exactly once", () => {
         wait: (ms) => waits.push(ms),
       }),
     ).toEqual({ action: "enqueued", pr: 4989 });
-    expect(waits).toEqual([1000]);
+    expect(waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([1000]);
     expect(enqueues(g)).toHaveLength(1);
   });
 
@@ -1019,7 +1019,9 @@ describe("arm: reconcile the enqueue exactly once", () => {
       arm({ exec, repo: REPO, log: logs().log, wait: (ms) => waits.push(ms) }),
     ).rejects.toThrow(/could not read api graphql after 4 tries/);
     expect(enqueues(g)).toHaveLength(1);
-    expect(waits).toEqual([1000, 2000, 4000]);
+    expect(waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([
+      1000, 2000, 4000,
+    ]);
     for (const call of g.calls.slice(-4)) expect(call).toContain("number=301");
   });
 
@@ -1161,12 +1163,14 @@ describe("off-queue regeneration", () => {
       });
       if (failures === 1) {
         expect((await run).action).toBe("enqueued");
-        expect(waits).toEqual([1000]);
+        expect(waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([1000]);
       } else {
         await expect(run).rejects.toThrow(
           /CHANGELOG.md.*after 4 tries: HTTP 502/,
         );
-        expect(waits).toEqual([1000, 2000, 4000]);
+        expect(waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([
+          1000, 2000, 4000,
+        ]);
         expect(enqueues(g)).toHaveLength(0);
       }
     }

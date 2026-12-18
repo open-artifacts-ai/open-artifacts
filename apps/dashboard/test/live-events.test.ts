@@ -1,4 +1,4 @@
-// Live versions: the R.events client (one socket, never sends, reconnects)
+// Live versions: the R.events client (one socket, optional presence ping, reconnects)
 // and Design's safe-swap decision table (option B).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -7,10 +7,13 @@ import {
   onWake,
   RETRY_HINT_MAX_MS,
 } from "../src/viewer/liveEvents";
+import { createViewerPresence } from "../src/viewer/presence/roster";
 import { isSafeSwap } from "../src/viewer/useLiveVersions";
 
 class FakeWS {
   static all: FakeWS[] = [];
+  static OPEN = 1;
+  readyState = FakeWS.OPEN;
   onmessage: ((e: { data: unknown }) => void) | null = null;
   onclose: ((e: { code: number }) => void) | null = null;
   send = vi.fn();
@@ -27,13 +30,17 @@ class FakeWS {
 }
 const last = () => FakeWS.all[FakeWS.all.length - 1] as FakeWS;
 
-const mk = (embed = false) => {
+const mk = (
+  embed = false,
+  presence?: ReturnType<typeof createViewerPresence>,
+) => {
   const onEvent = vi.fn();
   const onGone = vi.fn();
   const onDown = vi.fn();
   const c = connectArtifactEvents({
     id: "abc",
     embed,
+    presence,
     onEvent,
     onGone,
     onDown,
@@ -83,7 +90,7 @@ describe("events socket", () => {
     expect(onEvent.mock.calls[1]?.[0].restoredFrom).toBe(1);
   });
 
-  it("never sends anything on the socket", () => {
+  it("never sends anything on a flag-off socket", () => {
     const { c } = mk();
     last().frame({ type: "hello", version: 1 });
     last().closed(4408);
@@ -92,6 +99,77 @@ describe("events socket", () => {
     vi.advanceTimersByTime(60_000);
     c.close();
     for (const w of FakeWS.all) expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it("uses the existing socket, waits for hello.you, and clears stale faces on missed pongs", () => {
+    const store = createViewerPresence();
+    const { c } = mk(false, store);
+    expect(FakeWS.all).toHaveLength(1);
+    expect(last().url).toBe(
+      "wss://app.test/api/v1/artifacts/abc/events?ping=1",
+    );
+    const me = {
+      kind: "person",
+      key: "1111111111111111",
+      name: "Me",
+      color: 3,
+      named: true,
+    };
+    const other = { ...me, key: "2222222222222222", name: "Sam" };
+    const frame = { type: "presence", total: 2, viewers: [me, other] };
+    last().frame(frame);
+    expect(store.getSnapshot()).toBeNull();
+    last().frame({ type: "hello", version: 1, you: me.key });
+    last().frame(frame);
+    expect(store.getSnapshot()).toEqual({ total: 1, viewers: [other] });
+    vi.advanceTimersByTime(29_999);
+    expect(last().send).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(last().send).toHaveBeenCalledWith("ping");
+    last().onmessage?.({ data: "pong" });
+    vi.advanceTimersByTime(30_000);
+    expect(last().send).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot()?.total).toBe(1);
+    vi.advanceTimersByTime(30_000);
+    expect(store.getSnapshot()).toBeNull();
+    expect(last().close).toHaveBeenCalledTimes(1);
+    c.close();
+  });
+
+  it("discards the prior roster across reconnect, gone, flag-off and embed", () => {
+    const store = createViewerPresence();
+    const { c } = mk(false, store);
+    const person = {
+      kind: "person",
+      key: "1111111111111111",
+      name: "Me",
+      color: 3,
+      named: true,
+    };
+    const frame = { type: "presence", total: 101, viewers: [person] };
+    const hello = { type: "hello", version: 2, you: "2222222222222222" };
+    const first = last();
+    first.frame(hello);
+    first.frame(frame);
+    expect(store.getSnapshot()?.total).toBe(100);
+    first.closed(4408);
+    first.frame(frame);
+    expect(store.getSnapshot()).toBeNull();
+    last().frame(hello);
+    last().frame(frame);
+    expect(store.getSnapshot()?.total).toBe(100);
+    last().closed(4403);
+    expect(store.getSnapshot()).toBeNull();
+    c.close();
+    for (const embed of [true, false]) {
+      const { c } = mk(embed, store);
+      last().frame(embed ? hello : { type: "hello", version: 2 });
+      last().frame(frame);
+      vi.advanceTimersByTime(60_000);
+      expect(last().send).not.toHaveBeenCalled();
+      expect(store.getSnapshot()).toBeNull();
+      c.close();
+    }
   });
 
   it("reconnects at once on 4408; the new hello catches up", () => {

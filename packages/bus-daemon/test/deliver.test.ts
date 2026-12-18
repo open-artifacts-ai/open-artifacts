@@ -101,9 +101,21 @@ describe("notice meta (#2768)", () => {
       meta,
     });
     await d.deliver(frame("mmmmmmmmmmmmmmm4"));
+    await d.deliver({
+      ...frame("mmmmmmmmmmmmmmm5"),
+      from_name: "open-artifacts",
+      from_id: "mmmmmmmmmmmmmmm6",
+      meta,
+    });
+    await d.deliver({
+      ...frame("mmmmmmmmmmmmmmm7"),
+      from_name: "open-artifacts\x1b[0m",
+      meta,
+    });
     d.stop();
     expect(seen[0]).toMatchObject({ body: "hi", meta });
-    expect(seen[1]).not.toHaveProperty("meta");
+    expect(seen).toHaveLength(4);
+    for (const mail of seen.slice(1)) expect(mail).not.toHaveProperty("meta");
   });
 });
 

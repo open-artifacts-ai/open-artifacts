@@ -58,7 +58,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [23306c613079] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [187952e52106] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [9f068a8ac952] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
     },
@@ -1068,14 +1068,12 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
   "test-hooks/index.ts": {
     tag: "not yet moved",
     units: {
-      PERSONAL_ARTIFACTS: 1,
-      purgePeople: 1,
       SPACES_BLOCKED: 1,
       SPACE_CREATE: 1,
       MEMBER_UPSERT: 1,
       spacesBlocked: 1,
       grantSpaces: 2,
-      mountTestHooks: 4,
+      mountTestHooks: 3,
     },
   },
 };

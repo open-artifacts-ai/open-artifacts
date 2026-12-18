@@ -234,6 +234,16 @@ export function createServer(ctx: McpContext): McpServer {
     // The page-reads caller for this MCP session (minted only here for MCP).
     caller: mintRequestCaller(callerOf(ctx.user)),
     agentNow,
+    // The session is minted before initialize. Read the client's version at
+    // tool call time, just as we do for the version's attribution.
+    get viewerAgent() {
+      const viewer = ctx.viewerAgent;
+      if (!viewer?.verified) return viewer;
+      const version = agentNow()?.version;
+      return version
+        ? { ...viewer, verified: { ...viewer.verified, version } }
+        : viewer;
+    },
   };
   enforceToolPolicy(server, t);
   enforceReadOnlyToolScope(server, ctx.tokenScope);

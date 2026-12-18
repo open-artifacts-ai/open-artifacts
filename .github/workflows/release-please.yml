@@ -93,21 +93,25 @@ jobs:
         run: |
           echo "::error::This commit is the release commit (kind: is_release=true) but release-please created no release, so no tag exists. Re-run this run (gh run rerun $GITHUB_RUN_ID): the action's own PR lookup can lag a just-merged PR."
           exit 1
+      # The alert reads this step from the completed run. Even a skipped or
+      # missing downstream verifier must leave an actionable destination.
+      - name: Record stable release destinations
+        if: steps.rp.outputs.release_created == 'true' && !contains(steps.rp.outputs.tag_name, '-')
+        env:
+          TAG: ${{ steps.rp.outputs.tag_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "$TAG at $GITHUB_SHA requires npm delivery and cloud pin progress." >> "$GITHUB_STEP_SUMMARY"
   # ---------- cloud pin bump on publish (cloud #264, plan step 8) ----------
-  # A stable release starts the cloud repo's pin-bump workflow at once, instead
-  # of waiting for its 6-hour timer (v0.241.0 waited 7 h). The token is the
-  # release App's, narrowed to the cloud repo and actions: write, so all this
-  # job can do is start a workflow there. pin-bump plans again on its own (it
-  # does nothing while a bump PR is open or one took the tag), and the cloud
-  # mirror still refuses a release whose verify-release here is not green, so
-  # starting before verify-release ends is safe. A failed dispatch turns this
-  # job red; the cloud timer stays as the fallback.
+  # Dispatch once. Even an accepted dispatch can go missing, and a 500
+  # can follow a successful write. Observe the pin with a separate read token.
   cloud-pin-bump:
     needs: [release-please]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.tag_name, '-') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
+    timeout-minutes: 13
+    permissions:
+      contents: read
     steps:
       - id: app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
@@ -120,12 +124,43 @@ jobs:
       - name: Start the cloud pin-bump workflow
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
           set -euo pipefail
-          gh workflow run pin-bump.yml --repo open-artifacts-ai/open-artifacts-cloud --ref main
-          echo "started open-artifacts-cloud pin-bump for $TAG"
+          if ! gh workflow run pin-bump.yml --repo open-artifacts-ai/open-artifacts-cloud --ref main 2>"$RUNNER_TEMP/dispatch.err"; then
+            if ! grep -Eiq 'HTTP (408|50[0234])|ECONNRESET|connection reset|timed? ?out|deadline exceeded|\bEOF\b' "$RUNNER_TEMP/dispatch.err"; then
+              echo "::error::Cloud dispatch refused. Check App access and workflow inputs."; exit 1
+            fi
+            echo "::warning::Cloud dispatch acknowledgement lost. Checking pin progress."
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - id: reader
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: open-artifacts-ai
+          repositories: open-artifacts-cloud
+          permission-contents: read
+      - id: pin
+        name: Observe cloud pin progress
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUD_TOKEN: ${{ steps.reader.outputs.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: node --experimental-strip-types scripts/ci/verify-cloud-pin.ts
+      - name: Confirm cloud main pin
+        if: steps.pin.outputs.status == 'landed'
+        run: echo "The matching or newer descendant pin has reached cloud main."
   deploy-landing:
+    outputs:
+      deployed: ${{ steps.deploy.outcome == 'success' }}
     needs: [release-please]
     # always(): on workflow_dispatch the release-please job is skipped.
     if: ${{ always() && (needs.release-please.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
@@ -176,6 +211,7 @@ jobs:
         if: steps.gate.outputs.present == 'true'
         run: node scripts/ops/check-landing-dist.ts apps/landing/dist --probe-signup
       - name: Deploy landing to production (open-artifacts.com)
+        id: deploy
         if: steps.gate.outputs.present == 'true'
         run: cd apps/landing && pnpm exec wrangler deploy
   # Stable releases only; independent of deploy-landing. Never runs from a bare push to main.
@@ -184,8 +220,9 @@ jobs:
   # release, or the newest older one that verifies (at most 3 back, with a
   # warning). It fails only if none verifies.
   deploy-prod:
-    needs: [release-please, publish-npm]
+    needs: [release-please, publish-npm, recover-npm]
     outputs:
+      deployed: ${{ steps.serving.outcome == 'success' }}
       installed: ${{ steps.preflight.outputs.installed }}
       # 'true' when the migration guard held the deploy (prod stays on the old version).
       held: ${{ steps.migration.outputs.hold }}
@@ -335,20 +372,12 @@ jobs:
         run: bash scripts/ci/prod-migration-guard.sh verify
       # #2257: the deploy is only done when the instance says so.
       - name: Check prod serves the released version
+        id: serving
         if: steps.guard.outputs.deploy == 'true' && steps.migration.outputs.hold == 'false' && steps.preflight.outputs.installed == 'true'
         timeout-minutes: 5
         env:
           HOST: ${{ env.PROD_APP_HOST }}
-        run: |
-          want="${TAG#v}"
-          got=""
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            got="$(curl -fsS -m 15 "https://$HOST/healthz" | jq -er 'select(.ok == true) | .version')" || got=""
-            [ "$got" = "$want" ] && { echo "$HOST serves $got"; exit 0; }
-            sleep 10
-          done
-          echo "::error title=Deploy not live::$HOST serves '${got:-nothing}', expected $want"
-          exit 1
+        run: node --experimental-strip-types scripts/ci/verify-release.ts --tag "$TAG" --health-url "https://$HOST/healthz"
       - name: Page with the restore point after a guarded upgrade fails
         if: failure() && steps.migration.outputs.guarded == 'true' && steps.record.outcome == 'success'
         env:
@@ -369,7 +398,9 @@ jobs:
   # The public demo, in parallel with deploy-prod: off until the repository variable
   # DEMO_ENABLED is 'true' (after ops-demo-install has run). Staging credentials only.
   deploy-demo:
-    needs: [release-please, publish-npm]
+    outputs:
+      deployed: ${{ steps.serving.outcome == 'success' }}
+    needs: [release-please, publish-npm, recover-npm]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && vars.DEMO_ENABLED == 'true' && needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -430,20 +461,12 @@ jobs:
         run: bash scripts/ci/prod-setup.sh demo-upgrade
       # #2257: the deploy is only done when the instance says so.
       - name: Check the demo serves the released version
+        id: serving
         if: steps.guard.outputs.deploy == 'true'
         timeout-minutes: 5
         env:
           HOST: ${{ env.DEMO_APP_HOST }}
-        run: |
-          want="${TAG#v}"
-          got=""
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            got="$(curl -fsS -m 15 "https://$HOST/healthz" | jq -r '.version // empty')" || got=""
-            [ "$got" = "$want" ] && { echo "$HOST serves $got"; exit 0; }
-            sleep 10
-          done
-          echo "::error title=Deploy not live::$HOST serves '${got:-nothing}', expected $want"
-          exit 1
+        run: node --experimental-strip-types scripts/ci/verify-release.ts --tag "$TAG" --health-url "https://$HOST/healthz"
       - name: Revoke leaked setup-ci tokens
         if: always() && steps.guard.outputs.deploy == 'true'
         timeout-minutes: 3
@@ -469,6 +492,10 @@ jobs:
     env:
       TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
       GH_TOKEN: ${{ github.token }}
+      # Reading a healthy version after a failed selftest must not clear an alert.
+      DEPLOYED_PROD: ${{ needs.deploy-prod.result == 'success' && needs.deploy-prod.outputs.deployed == 'true' }}
+      DEPLOYED_DEMO: ${{ needs.deploy-demo.result == 'success' && needs.deploy-demo.outputs.deployed == 'true' }}
+      DEPLOYED_LANDING: ${{ needs.deploy-landing.result == 'success' && needs.deploy-landing.outputs.deployed == 'true' }}
       # deploy-prod skipped itself (prod not installed) or the migration guard held
       # the release for a guarded dispatch: prod is not on this tag, so don't verify it.
       SKIP_PROD: ${{ (needs.deploy-prod.outputs.installed == 'false' || needs.deploy-prod.outputs.held == 'true') && '--skip-prod' || '' }}
@@ -495,10 +522,8 @@ jobs:
   # Stable releases only, from the release commit on main. The package's
   # version stays 0.0.0 (and "private": true) in the repository, so nothing
   # but pack-npm can make a publishable tarball: it sets the tag's version and
-  # drops "private" and devDependencies in its own checkout. Two jobs, so the
-  # code that install, prepack and the bin run never shares a runner with the
-  # npm token or the OIDC token: pack-npm has neither, publish-npm installs
-  # and runs nothing from the repository.
+  # drops "private" and devDependencies in its own checkout. Neither the
+  # packer nor the Sigstore verifier shares a runner with an OIDC writer.
   pack-npm:
     needs: [release-please]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.tag_name, '-') }}
@@ -509,6 +534,7 @@ jobs:
     outputs:
       version: ${{ steps.pack.outputs.version }}
       sha256: ${{ steps.pack.outputs.sha256 }}
+      sha512: ${{ steps.pack.outputs.sha512 }}
     env:
       TAG: ${{ needs.release-please.outputs.tag_name }}
     defaults:
@@ -534,6 +560,7 @@ jobs:
           version=${TAG#v}
           root=$(jq -r .version ../../package.json)
           [ "$root" = "$version" ] || { echo "::error::package.json at $TAG is $root, not $version"; exit 1; }
+          node --experimental-strip-types ../../scripts/ci/version-consistency.ts ../..
           npm pkg set "version=$version"
           npm pkg delete private devDependencies
           # The release commit goes into the attested bytes, so an updater can
@@ -564,44 +591,42 @@ jobs:
           got=$("$RUNNER_TEMP/unpacked/package/dist/index.js" --version)
           [ "$got" = "oa-bus $version" ] || { echo "::error::the bin reports '$got', not 'oa-bus $version'"; exit 1; }
           sha=$(sha256sum "$tgz" | cut -d' ' -f1)
-          { echo "version=$version"; echo "sha256=$sha"; } >> "$GITHUB_OUTPUT"
+          digest=$(sha512sum "$tgz" | cut -d' ' -f1)
+          { echo "version=$version"; echo "sha256=$sha"; echo "sha512=$digest"; } >> "$GITHUB_OUTPUT"
+          echo "Packed $TAG at $commit, sha512 $digest" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-tarball
           path: ${{ runner.temp }}/npm/*.tgz
           if-no-files-found: error
           retention-days: 7
-  # Authenticates with npm trusted publishing (OIDC), so no npm token exists:
-  # the trusted publisher on npmjs.com names this repository, this workflow
-  # and the npm-publish Environment (main and v* tags). No checkout, no install, no lifecycle scripts: this job runs only the
-  # pinned node and npm on the tarball pack-npm checked, whose sha256 comes
-  # from pack-npm's job output, not from the artifact. A re-run is a no-op
-  # once the version is on npm.
+  # Both writes use the same isolated runner recipe. No checkout, package
+  # scripts, artifact-supplied commands, npm credentials or explicit --tag.
+  # Serialize *across* versions because the implicit latest tag is shared.
   publish-npm:
     needs: [release-please, pack-npm]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.pack-npm.result == 'success' }}
     runs-on: ubuntu-latest
     environment: npm-publish
-    permissions:
+    permissions: &npm-write
       contents: read
-      # Trusted publishing (OIDC) and the provenance statement.
       id-token: write
-    concurrency:
-      group: publish-npm-${{ needs.release-please.outputs.tag_name }}
+    concurrency: &npm-lock
+      group: publish-open-artifacts-bus
       cancel-in-progress: false
+      queue: max
     timeout-minutes: 10
-    env:
-      PACKAGE: "@open-artifacts/bus"
+    outputs:
+      reason: ${{ steps.write.outputs.reason }}
+    env: &npm-release
+      TAG: ${{ needs.release-please.outputs.tag_name }}
       VERSION: ${{ needs.pack-npm.outputs.version }}
       SHA256: ${{ needs.pack-npm.outputs.sha256 }}
-    steps:
-      # No registry-url: it makes setup-node write an .npmrc auth line and
-      # export a placeholder auth token variable, which can shadow the OIDC
-      # exchange. npm defaults to registry.npmjs.org.
+      SHA512: ${{ needs.pack-npm.outputs.sha512 }}
+    steps: &npm-writer
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.21.0
-      # Node 22 ships npm 10; trusted publishing needs npm 11.5.1 or later.
       - name: Pin npm
         run: npm install -g --ignore-scripts npm@11.6.2
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -609,28 +634,169 @@ jobs:
           name: npm-tarball
           path: ${{ runner.temp }}/npm
       - id: check
-        name: Verify the tarball; skip if the version is already on npm
+        name: Recheck trusted source, bytes, absence and latest under the writer lock
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad version '$VERSION'"; exit 1; }
-          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad sha256 '$SHA256'"; exit 1; }
+          [[ "$TAG" == "v$VERSION" && "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ && "$SHA512" =~ ^[0-9a-f]{128}$ ]]
+          [[ "$GITHUB_REPOSITORY" == open-artifacts-ai/open-artifacts && "$GITHUB_REPOSITORY_OWNER_ID" == 344620586 ]]
+          [[ "$GITHUB_REPOSITORY_ID" == 1424382782 && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_WORKFLOW_REF" == open-artifacts-ai/open-artifacts/.github/workflows/release-please.yml@refs/heads/main ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]
           tgz="$RUNNER_TEMP/npm/open-artifacts-bus-$VERSION.tgz"
           echo "$SHA256  $tgz" | sha256sum -c -
-          if out=$(npm view "$PACKAGE@$VERSION" version 2>"$RUNNER_TEMP/npm-view.err"); then
-            if [ "$out" = "$VERSION" ]; then
-              echo "$PACKAGE@$VERSION is already on npm; nothing to publish"
-              echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0
+          echo "$SHA512  $tgz" | sha512sum -c -
+          tar -xOzf "$tgz" package/package.json | jq -se --arg v "$VERSION" --arg s "$GITHUB_SHA" '
+            length == 1 and (.[0] | .name == "@open-artifacts/bus" and .version == $v and
+            .oaBus.commit == $s and .private == null and .tag == null and .publishConfig == {"access":"public"})'
+          # Workflow reruns are read-only. A 200 only skips the PUT. The
+          # independent verifier still has to authenticate these exact bytes.
+          # Isolated runner, so no importing repository code here. Bound each
+          # GET to four attempts and 30s. Defer on rate limits or Retry-After.
+          body="$RUNNER_TEMP/metadata.json"
+          headers="$RUNNER_TEMP/headers"
+          guard_get() {
+            local url=$1 status rc backoff ms left deadline=$((SECONDS + 29))
+            local -a opts=(-H 'Cache-Control: no-cache')
+            if [[ "$url" == https://api.github.com/* ]]; then
+              opts+=(-H "Authorization: Bearer $GH_TOKEN")
+            elif [[ "$url" == 'https://registry.npmjs.org/@open-artifacts%2Fbus' ]]; then
+              opts+=(-H 'Accept: application/vnd.npm.install-v1+json')
+            else
+              opts+=(-H 'Accept: application/json')
             fi
-            [ -z "$out" ] || { echo "::error::npm view answered '$out' for $VERSION"; exit 1; }
-          elif ! grep -q E404 "$RUNNER_TEMP/npm-view.err"; then
-            cat "$RUNNER_TEMP/npm-view.err"; echo "::error::could not ask npm whether $VERSION exists"; exit 1
+            for backoff in 1 2 4 0; do
+              left=$((deadline - SECONDS))
+              (( left > 0 )) || return 1
+              if status=$(curl -sS -m "$((left < 10 ? left : 10))" --max-filesize 16777216 \
+                "${opts[@]}" -D "$headers" -o "$body" -w '%{http_code}' "$url"); then
+                case "$status" in
+                  200|404) echo "$status"; return 0 ;;
+                  408|500|502|503|504) ;;
+                  *) echo "::error::Release evidence HTTP $status" >&2; return 1 ;;
+                esac
+              else
+                rc=$?
+                case "$rc" in 18|28|56) ;; *) return 1 ;; esac
+              fi
+              if grep -Eiq '^(retry-after:|x-ratelimit-remaining: *0)' "$headers"; then return 1; fi
+              ms=$((backoff * (900 + RANDOM % 201)))
+              (( ms > 0 && SECONDS * 1000 + ms < deadline * 1000 )) || return 1
+              sleep "$(printf '%d.%03d' "$((ms / 1000))" "$((ms % 1000))")"
+            done
+          }
+          url='https://registry.npmjs.org/@open-artifacts%2Fbus'
+          status=$(guard_get "$url/$VERSION")
+          if [[ "$status" == 200 || "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          [[ "$status" == 404 ]]
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          status=$(guard_get "$api/releases/latest")
+          [[ "$status" == 200 ]]
+          jq -se --arg tag "$TAG" '
+            length == 1 and (.[0] | .tag_name == $tag and .draft == false and .prerelease == false and
+            (.published_at | type == "string") and (has("errors") | not))' "$body"
+          status=$(guard_get "$api/commits/$TAG")
+          [[ "$status" == 200 ]]
+          jq -se --arg sha "$GITHUB_SHA" 'length == 1 and (.[0] | .sha == $sha and (has("errors") | not))' "$body"
+          status=$(guard_get "$url")
+          [[ "$status" == 200 ]]
+          jq -se --arg v "$VERSION" '
+            def parts: if test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$") then split(".") | map(tonumber) else error("unsafe dist-tag") end;
+            length == 1 and (.[0] | .["dist-tags"].latest as $latest |
+              .name == "@open-artifacts/bus" and (has("errors") or has("error") | not) and (.versions | type == "object") and
+              .versions[$latest].version == $latest and ($latest | parts) < ($v | parts) and
+              (.versions | to_entries | all(.[]; .key == .value.version and (.key | parts) < ($v | parts))))' "$body"
           { echo "tarball=$tgz"; echo "publish=true"; } >> "$GITHUB_OUTPUT"
-      # npm exchanges this job's OIDC token for a short-lived publish token
-      # (https://docs.npmjs.com/trusted-publishers). --provenance is automatic
-      # there but stays, so the intent is explicit.
-      - name: Publish with provenance
+      - id: write
+        name: Attempt one trusted publish
         if: steps.check.outputs.publish == 'true'
         env:
           TARBALL: ${{ steps.check.outputs.tarball }}
-        run: npm publish "$TARBALL" --provenance --access public --ignore-scripts
+          # npm must not retry a PUT behind the verifier's back.
+          NPM_CONFIG_FETCH_RETRIES: "0"
+        run: |
+          set -euo pipefail
+          err="$RUNNER_TEMP/publish.err"
+          if timeout 180 npm publish "$TARBALL" --provenance --access public --ignore-scripts 2>"$err"; then
+            exit 0
+          else
+            rc=$?
+          fi
+          # Emit only a closed reason, never raw provider output. All failures
+          # reach verify-npm. Only the known ambiguous cases may request a retry.
+          # Notices include package files, sizes and checksums, never classify those.
+          grep -Eiv '^npm (notice|warn)' "$err" > "$err.errors" || true
+          err="$err.errors"
+          reason=refused
+          if grep -Eiq 'E40[013]|E4(22|29)|40[0139].*PUT|unauthorized|forbidden|rate limit|validation|invalid (token|signature|provenance)' "$err"; then
+            reason=refused
+          elif grep -Eiq 'rekor|transparency log|TLOG_CREATE_ENTRY' "$err" &&
+               grep -Eiq '\b(409|50[0234])\b|equivalent entry|aborted|reset|timed? ?out|socket hang up' "$err"; then
+            reason=rekor
+          elif [[ "$rc" == 124 ]] || grep -Eiq 'ECONNRESET|ETIMEDOUT|socket hang up|E50[0234].*PUT|50[0234].*PUT' "$err"; then
+            reason=lost-ack
+          fi
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "::warning::npm publish exited $rc ($reason). Checking the exact registry version."
+  # A separate, read-only job can propose one recovery. Only a fresh absence
+  # check under the global writer lock can actually authorize the second PUT.
+  plan-npm-recovery:
+    needs: [release-please, pack-npm, publish-npm]
+    if: ${{ !cancelled() && needs.publish-npm.result == 'success' && (needs.publish-npm.outputs.reason == 'rekor' || needs.publish-npm.outputs.reason == 'lost-ack') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    env: *npm-release
+    outputs:
+      recover: ${{ steps.proof.outputs.recover }}
+    steps:
+      - &proof-checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &proof-pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - &proof-node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - &proof-install
+        run: pnpm --filter @oa/bus-daemon install --ignore-scripts --frozen-lockfile
+      - id: proof
+        env:
+          RECOVERY_REASON: ${{ needs.publish-npm.outputs.reason }}
+        run: node --experimental-strip-types scripts/ci/verify-bus-publication.ts --plan-recovery
+  recover-npm:
+    needs: [release-please, pack-npm, plan-npm-recovery]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.pack-npm.result == 'success' && needs.plan-npm-recovery.result == 'success' && needs.plan-npm-recovery.outputs.recover == 'true' }}
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions: *npm-write
+    concurrency: *npm-lock
+    timeout-minutes: 10
+    env: *npm-release
+    steps: *npm-writer
+  # This is the npm verdict even for a lost acknowledgement or a rerun.
+  # Deploys can independently use their existing verified fallback (#2543).
+  verify-npm:
+    needs: [release-please, pack-npm, publish-npm, recover-npm]
+    if: ${{ !cancelled() && needs.pack-npm.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    env: *npm-release
+    steps:
+      - *proof-checkout
+      - *proof-pnpm
+      - *proof-node
+      - *proof-install
+      - name: Verify exact npm bytes and Sigstore provenance
+        run: node --experimental-strip-types scripts/ci/verify-bus-publication.ts

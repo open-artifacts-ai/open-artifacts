@@ -16,7 +16,7 @@ import { viewerPresenceKey } from "./viewer-presence-key.js";
 /** Request facts only. Raw credential and session identifiers never reach the DO. */
 export type ViewerAgent = Pick<
   AgentTouch,
-  "ownerActor" | "owner" | "authzAt" | "label" | "product"
+  "ownerActor" | "owner" | "authzAt" | "label" | "product" | "verified"
 > & {
   identity: string;
 };
@@ -32,7 +32,17 @@ export function viewerAgent(
     ownerActor: `u:${user.id}`,
     owner: shownName(user),
     authzAt,
-    identity: `a:${user.id}\0${connection}\0${session ?? ""}`,
+    // A verified bus session is the same face across connections. Unlinked
+    // calls sharing a credential cannot borrow a proved session's identity.
+    identity: agent.identity
+      ? `b:${user.id}\0${agent.identity.identityId}`
+      : `a:${user.id}\0${connection}\0${session ?? ""}`,
+    ...(agent.identity && {
+      verified: {
+        ...agent.identity,
+        ...(agent.version && { version: agent.version }),
+      },
+    }),
     product: agent.identity
       ? (productOf(agent.identity.kind) ?? null)
       : agent.via?.kind === "grant"

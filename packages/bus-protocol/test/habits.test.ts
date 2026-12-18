@@ -18,11 +18,10 @@ describe("the brief rules (#3043)", () => {
     for (const r of rules) expect(r.startsWith("- ")).toBe(true);
   });
 
-  it("checks live decisions and routes handoffs without polling (#5062)", () => {
+  it("scopes optional reads and checks live decisions before handoff (#5062, #5063)", () => {
     expect(BRIEF_RULES).toContain(
-      "Check it and list_user_decisions live before reporting open",
+      "If needed, use list_comments only with the named threadId. Check it and list_user_decisions live before reporting open or waiting.",
     );
-    expect(BRIEF_RULES).toContain("list_comments with threadId");
     expect(BRIEF_RULES).toContain("follow (ask_answered) or ask.notify");
   });
 

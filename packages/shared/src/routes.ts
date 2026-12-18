@@ -496,6 +496,8 @@ export const R = {
    * (or X-OA-Embed: 1) connects anonymously. `gone` is followed by close 4403.
    */
   events: (id: string) => `${A}/${seg(id)}/events`,
+  /** GET by viewer key or comment reference. Interactive members only. */
+  agentProfile: (id: string) => `${A}/${seg(id)}/agent-profile`,
   /** GET AgentActionsSchema, POST AgentActionPost -> AgentRun. Interactive shell only. */
   agentActions: (id: string) => `${A}/${seg(id)}/agent-actions`,
   agentAction: (id: string, runId: string) =>

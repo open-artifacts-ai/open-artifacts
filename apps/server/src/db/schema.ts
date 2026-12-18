@@ -512,6 +512,27 @@ export const artifacts = sqliteTable(
   ],
 );
 
+// #2018: references only. The profile read joins each page's current grants.
+export const agentCommentActivity = sqliteTable(
+  "agent_comment_activity",
+  {
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    commentId: text("comment_id").notNull(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    identityId: text("identity_id").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artifactId, t.commentId] }),
+    index("agent_comment_recent").on(t.ownerId, t.identityId, t.createdAt),
+  ],
+);
+
 export const versions = sqliteTable(
   "versions",
   {
@@ -562,6 +583,13 @@ export const versions = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.version] }),
+    index("agent_version_recent")
+      .on(
+        t.createdBy,
+        sql`json_extract(${t.agentIdentity}, '$.identityId')`,
+        t.createdAt,
+      )
+      .where(sql`json_valid(${t.agentIdentity})`),
     check("versions_manifest_json_check", sql`json_valid(${t.manifest})`),
     check("versions_format_check", inList("format", PHYSICAL_FORMATS)),
   ],

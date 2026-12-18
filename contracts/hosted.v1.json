@@ -293,7 +293,8 @@
     "0116_bus_send_keys.sql": "unmarked",
     "0117_inbox_agent_threads.sql": "additive-reviewed",
     "0118_recall_vectors.sql": "additive-reviewed",
-    "0119_ask_follows.sql": "unmarked"
+    "0119_ask_follows.sql": "unmarked",
+    "0120_agent_comment_activity.sql": "additive-reviewed"
   },
   "rateLimits": {
     "anonId": {
@@ -904,6 +905,14 @@
         "artifacts.agent_actions"
       ],
       "signedIn": true
+    },
+    "GET /api/v1/artifacts/:id/agent-profile": {
+      "action": "view",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.viewer_presence"
+      ]
     },
     "GET /api/v1/artifacts/:id/agents": {
       "action": "comments.read",

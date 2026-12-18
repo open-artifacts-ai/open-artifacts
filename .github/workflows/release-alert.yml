@@ -1,35 +1,8 @@
-# Keeps a `blocker` issue open while a release run on main is red (#1782). A
-# failed release run reaches nobody otherwise: the 4 hours v0.139.0 sat untagged
-# went unnoticed.
-#
-# - Only `push` runs count. A dispatch (a landing redeploy) says nothing about
-#   whether the last release commit was released.
-# - Red is `failure`, `timed_out` or `startup_failure`. `success` is green.
-#   A cancelled or skipped run gives no verdict. A missed release fails
-#   the next push in the `kind` step, which this alert catches.
-# - Two kinds of red, told apart by reading the run's jobs (actions: read):
-#   * only the `release-please` job failed: the issue "release-please failed",
-#     closed by any later green push run. Safe, because `kind` fails every later
-#     run while a release is missing.
-#   * any other job failed, timed out or was cancelled (deploy-prod,
-#     publish-npm, verify-release; one is cancelled here only after a failure): the
-#     release exists but a downstream step is red. A later green push run on a
-#     newer commit says nothing about it, so it gets its own issue
-#     "release-please failed at <full sha>", closed only by a green run of that
-#     same sha (a rerun). A person may close it if a newer release replaced it.
-#   If the jobs cannot be read the alert job fails loudly; it never guesses.
-# - A green run closes the plain issue and any issue for its own sha.
-# - Reads only the workflow_run event's own fields, passed through env: and
-#   never interpolated into a script. Only the trusted workflow SHA is
-#   checked out. No PR code, dependencies, App token or log excerpts.
-# - The concurrency group keeps two completions from opening two issues. GitHub
-#   keeps one running and one pending run per group, so a third completion
-#   replaces the pending one (cancel-in-progress: false only protects the
-#   running one). In rare cases that drops a red run: a red completion waiting
-#   as the pending one is replaced and never seen. The next red or green
-#   completion sets the state, so a dropped red is lost only if nothing red
-#   follows it.
-# - workflow_run runs only from the default branch's copy of this file.
+# Pushes to main only. Track a missed release separately from each downstream
+# destination. A green run (including a rerun with skipped jobs) is never by
+# itself evidence that a package, deployment or cloud pin reached its target.
+# Only the trusted default-branch workflow and scripts run with issues: write.
+# Serialize all completions so bursts cannot displace a pending red event.
 name: release-alert
 
 on:
@@ -43,6 +16,7 @@ permissions: {}
 concurrency:
   group: release-alert
   cancel-in-progress: false
+  queue: max
 
 jobs:
   report:

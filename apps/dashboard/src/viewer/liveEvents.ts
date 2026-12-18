@@ -2,8 +2,13 @@ import {
   type ArtifactEvent,
   ArtifactEventSchema,
   EVENTS_GONE_CLOSE,
+  PRESENCE_PING,
+  PRESENCE_PING_MS,
+  PRESENCE_PONG,
+  PRESENCE_STALE_MS,
   R,
 } from "@oa/shared";
+import type { ViewerPresenceStore } from "./presence/roster";
 
 /** The server closes near its signed-URL TTL with this: reconnect at once. */
 export const EVENTS_TTL_CLOSE = 4408;
@@ -19,6 +24,7 @@ export interface ArtifactEventsOptions {
    * anonymous (browsers send cookies on WebSockets).
    */
   embed: boolean;
+  presence?: ViewerPresenceStore;
   onEvent: (e: Exclude<ArtifactEvent, { type: "gone" }>) => void;
   /**
    * A `gone` frame (or a bare 4403 close, read as "changed"). No reconnect
@@ -41,9 +47,9 @@ export const clampRetryHint = (ms: number | null | undefined): number =>
     ? Math.min(ms, RETRY_HINT_MAX_MS)
     : 0;
 
-export const eventsUrl = (id: string, embed: boolean) => {
+export const eventsUrl = (id: string, embed: boolean, presence = false) => {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}${R.events(id)}${embed ? "?embed=1" : ""}`;
+  return `${proto}//${location.host}${R.events(id)}${embed ? "?embed=1" : presence ? "?ping=1" : ""}`;
 };
 
 /**
@@ -65,13 +71,20 @@ export function onWake(cb: () => void) {
 }
 
 /**
- * One R.events socket per viewer. Server to client only: this never sends a
- * frame (the server closes with 1008 if it gets one). Reconnects on 4408 at
+ * One R.events socket per viewer. Only a negotiated presence session sends
+ * anything, and only the server's literal ping. Reconnects on 4408 at
  * once, and with capped backoff once any connect has said hello (a failed
  * reconnect keeps backing off); each connect's hello carries the current
  * version, so missed ones catch up.
  */
 export function connectArtifactEvents(opts: ArtifactEventsOptions) {
+  const presence = opts.embed ? undefined : opts.presence;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  const reset = () => {
+    clearInterval(heartbeat);
+    heartbeat = undefined;
+    presence?.clear();
+  };
   let ws: WebSocket | null = null;
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -88,10 +101,16 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
     if (stopped || paused) return;
     idle = false;
     let hello = false;
-    const sock = new WebSocket(eventsUrl(opts.id, opts.embed));
+    let you: string | undefined;
+    let lastReply = 0;
+    const sock = new WebSocket(eventsUrl(opts.id, opts.embed, !!presence));
     ws = sock;
     sock.onmessage = (e) => {
       if (ws !== sock || typeof e.data !== "string") return;
+      if (e.data === PRESENCE_PONG) {
+        lastReply = Date.now();
+        return;
+      }
       let raw: unknown;
       try {
         raw = JSON.parse(e.data);
@@ -108,12 +127,30 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
         hello = true;
         everHello = true;
         attempt = 0;
+        reset();
+        you = f.data.you;
+        if (presence && you) {
+          lastReply = Date.now();
+          heartbeat = setInterval(() => {
+            if (ws !== sock || sock.readyState !== WebSocket.OPEN) return;
+            if (Date.now() - lastReply >= PRESENCE_STALE_MS) {
+              you = undefined;
+              reset();
+              sock.close();
+              return;
+            }
+            sock.send(PRESENCE_PING);
+          }, PRESENCE_PING_MS);
+        }
+      } else if (f.data.type === "presence" && you) {
+        presence?.receive(f.data, you);
       }
       opts.onEvent(f.data);
     };
     sock.onclose = (e) => {
       if (ws !== sock || stopped) return;
       ws = null;
+      reset();
       if (e?.code === EVENTS_GONE_CLOSE) {
         gone(sock, "changed");
         return;
@@ -136,6 +173,7 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
   const gone = (sock: WebSocket, reason: GoneReason, retryAfterMs?: number) => {
     if (paused) return;
     paused = true;
+    reset();
     notBefore = Date.now() + clampRetryHint(retryAfterMs);
     if (ws === sock) ws = null;
     sock.close();
@@ -164,6 +202,7 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
     },
     close() {
       stopped = true;
+      reset();
       clearTimeout(timer);
       const s = ws;
       ws = null;

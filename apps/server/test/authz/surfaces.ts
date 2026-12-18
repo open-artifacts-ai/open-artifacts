@@ -1725,6 +1725,13 @@ export const SURFACES: readonly Surface[] = [
     routes: ["content:GET /*"],
     probe: publicLink,
   },
+  // A missing reference fails validation only after the member and page gates.
+  rest(
+    "agent profile",
+    "agent.profile",
+    [`GET ${ARTS}/agent-profile`],
+    byCookie(read((id) => `${A(id)}/agent-profile`, 400)),
+  ),
   // Sockets: the upgrade check runs after every access check (426 = allowed
   // in refusal mode); real mode opens the socket (101) and closes it.
   withReal(

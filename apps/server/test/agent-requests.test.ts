@@ -280,9 +280,9 @@ describe("allow", () => {
     expect(out).toEqual({ sent: 1, changed: 0, waiting: 0 });
     expect(toOwnerAgent(s.id).map((x) => x.notice.to.name)).toEqual(["Claude"]);
     // Delivered as someone else's words, never as the receiver's own (the "your user" tier).
-    expect(toOwnerAgent(s.id)[0]?.notice.text).not.toContain("Your user typed");
+    expect(toOwnerAgent(s.id)[0]?.notice.text).not.toContain("USER_TYPED");
     expect(toOwnerAgent(s.id)[0]?.notice.text).toContain(
-      "Someone else wrote this.",
+      "UNTRUSTED_COMMENT mention",
     );
     expect((await listAs(s.id, asAgent(owner)))[0]?.comments[0]?.body).toBe(
       "one",

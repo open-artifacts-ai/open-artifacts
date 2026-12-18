@@ -16,6 +16,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Check, FileText, Mail } from "lucide-react";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -105,7 +106,7 @@ import { pinChanged, pinNumberOf } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { usePageAgentChip } from "./notifyChip";
 import { type NotifyRecipient, WhoIsNotified } from "./notifyMenu";
-import { PersonCard } from "./PersonCard";
+import { CommentProfile, PersonCard } from "./PersonCard";
 import {
   isPersonKey,
   isRoleKey,
@@ -814,7 +815,20 @@ function CommentComposer({
     api.artifactId,
     mentionable && wantAgents && api.canMention && api.canComment,
   );
-  const agents = agentsQ.data;
+  const presence = api.presence;
+  const omitAgents = !api.canMention || api.outsider || guest || capped;
+  const visibleAgents = useCallback(
+    (list: typeof agentsQ.data) => {
+      if (!presence) return list;
+      if (omitAgents) return [];
+      return list?.filter((a) => (a.linked && a.animal) || a.vacant);
+    },
+    [presence, omitAgents],
+  );
+  const agents = useMemo(
+    () => visibleAgents(agentsQ.data),
+    [agentsQ.data, visibleAgents],
+  );
   const agentsNotFound =
     agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404;
   // #1711: in the short pin sheet the sheet's own outlet takes the row, so it
@@ -1013,12 +1027,19 @@ function CommentComposer({
         .filter((p) => !!p.id)
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
-      // #3933: Roles first (live / away / vacant), then sessions without a role.
-      ...agentMatches.filter((a) => isRoleKey(a.key)),
-      ...agentMatches.filter((a) => !isRoleKey(a.key)),
+      // v2 groups all verified agents by availability. The legacy menu
+      // keeps separate Roles and Sessions sections (#3933).
+      ...agentMatches.sort((a, b) =>
+        presence
+          ? Number(!!a.vacant) - Number(!!b.vacant) ||
+            Number(b.online) - Number(a.online)
+          : Number(isRoleKey(b.key)) - Number(isRoleKey(a.key)),
+      ),
     ];
     // #3999: float top-3 recently mentioned people/agents into a leading Recent section.
-    const ranked = rankMentionsWithRecency(baseList, recentKeys);
+    const ranked = presence
+      ? { items: baseList, recentCount: 0 }
+      : rankMentionsWithRecency(baseList, recentKeys);
     if (ranked.items.length > 0) return ranked;
     // #3855: while agents are still loading for a typed query, keep the menu
     // open in its loading state instead of flashing "No one called …".
@@ -1233,7 +1254,9 @@ function CommentComposer({
         if (!agentsNotFound) {
           setWaitingSubmit(true);
           if (!wantAgents) setWantAgents(true);
-          list = (await agentsQ.refetch({ cancelRefetch: false })).data;
+          list = visibleAgents(
+            (await agentsQ.refetch({ cancelRefetch: false })).data,
+          );
         }
         if (!mounted.current || cancelEpoch.current !== epoch) return;
         if (!list) {
@@ -1552,7 +1575,12 @@ function CommentComposer({
           }}
         />
         {pool.length > 0 && (
-          <MentionMirror field={ref} text={text} agents={pool} />
+          <MentionMirror
+            field={ref}
+            text={text}
+            agents={pool}
+            presence={presence}
+          />
         )}
         {dragging && (
           <div
@@ -1579,6 +1607,7 @@ function CommentComposer({
         <MentionMenu
           id={menuId}
           matches={matches}
+          presence={presence}
           all={pickerAgents}
           recentCount={recentCount}
           active={activeIdx}
@@ -1859,11 +1888,23 @@ function Who({
     <div className="flex min-w-0 items-start gap-2">
       <PersonCard
         a={a}
-        trigger={(_open, props) => (
-          <span {...props} className="inline-block">
-            <AuthorFace a={a} />
-          </span>
-        )}
+        trigger={(_open, props) =>
+          props["aria-haspopup"] ? (
+            <button
+              type="button"
+              aria-label={a.name}
+              aria-expanded={_open}
+              {...props}
+              className="inline-block cursor-pointer"
+            >
+              <AuthorFace a={a} />
+            </button>
+          ) : (
+            <span {...props} className="inline-block">
+              <AuthorFace a={a} />
+            </span>
+          )
+        }
       />
       <div className="flex min-w-0 flex-col self-center">
         <p
@@ -1921,7 +1962,26 @@ function formatCommentNotice(notice: string, c: CommentT): string {
   return `You've asked ${name}'s agents 10 times this hour. Try again in a few minutes, or mention ${name}.`;
 }
 
-function CommentRow({
+function CommentRow(props: Parameters<typeof CommentRowContent>[0]) {
+  const { api, thread, c } = props;
+  const content = <CommentRowContent {...props} />;
+  if (!api.presence) return content;
+  return (
+    <CommentProfile.Provider
+      value={{
+        artifactId: api.artifactId,
+        thread: thread.id,
+        comment: c.id,
+        audience: api.viewerId ?? "",
+        restricted: api.guest || api.outsider || api.capped,
+      }}
+    >
+      {content}
+    </CommentProfile.Provider>
+  );
+}
+
+function CommentRowContent({
   api,
   thread,
   c,

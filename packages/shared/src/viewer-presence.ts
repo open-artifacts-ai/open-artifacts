@@ -5,6 +5,7 @@
  * per-artifact value that cannot link a viewer across artifacts.
  */
 import { z } from "zod";
+import { isId } from "./ids.js";
 
 /** Client ping cadence; the DO answers "pong" without waking. */
 export const PRESENCE_PING_MS = 30_000;
@@ -118,6 +119,19 @@ export const PresenceEntrySchema = z.object({
   agent: z
     .object({
       owner: z.string().max(PRESENCE_NAME_MAX),
+      /** Only a server-verified session can carry an animal or open a profile. */
+      linked: z.literal(true).optional(),
+      animal: z
+        .object({
+          id: z.string(),
+          color: z
+            .number()
+            .int()
+            .min(0)
+            .max(PRESENCE_PALETTE_SIZE - 1),
+        })
+        .optional(),
+      mine: z.literal(true).optional(),
       product: z.string().max(PRESENCE_NAME_MAX).optional(),
       label: z.string().max(PRESENCE_NAME_MAX).optional(),
       state: z.enum(["viewing", "editing"]),
@@ -149,7 +163,79 @@ export type AgentTouch = {
   product: string | null;
   owner: string;
   ownerActor: string;
+  /** Server-side only. Never send a raw bus identity to a viewer. */
+  verified?: {
+    identityId: string;
+    kind: string;
+    name: string;
+    namespace: string;
+    machine?: string;
+    version?: string;
+  };
   label: string | null;
   write: boolean;
   activity: string | null;
 };
+
+/** A reference to a face the caller can see. Never accept a bus id or a name. */
+export const AgentProfileSourceSchema = z.union([
+  z.strictObject({ viewer: PresenceKeySchema }),
+  z.strictObject({
+    thread: z.string().refine(isId),
+    comment: z.string().refine(isId),
+    mention: z
+      .string()
+      .regex(/^[A-Za-z0-9_.:-]{1,128}$/)
+      .optional(),
+  }),
+]);
+export type AgentProfileSource = z.infer<typeof AgentProfileSourceSchema>;
+
+export const AgentProfileSchema = z.object({
+  name: z.string(),
+  owner: z.string(),
+  animal: z.object({
+    id: z.string(),
+    color: z
+      .number()
+      .int()
+      .min(0)
+      .max(PRESENCE_PALETTE_SIZE - 1),
+  }),
+  /** No state when the hub could not be reached. */
+  state: z.enum(["live", "away"]).optional(),
+  mine: z
+    .object({
+      machine: z.string().optional(),
+      app: z.string().optional(),
+      version: z.string().optional(),
+      namespace: z.string().optional(),
+      lastActiveAt: z.string().optional(),
+      status: z.string().optional(),
+    })
+    .optional(),
+  /** Only the detail page asks for the work lists. */
+  work: z
+    .array(
+      z.object({
+        artifactId: z.string(),
+        title: z.string(),
+        at: z.string(),
+        version: z.number().int().positive().optional(),
+        thread: z.string().optional(),
+        comment: z.string().optional(),
+      }),
+    )
+    .optional(),
+  asks: z
+    .array(
+      z.object({
+        artifactId: z.string(),
+        question: z.string(),
+        thread: z.string(),
+        comment: z.string(),
+      }),
+    )
+    .optional(),
+});
+export type AgentProfile = z.infer<typeof AgentProfileSchema>;

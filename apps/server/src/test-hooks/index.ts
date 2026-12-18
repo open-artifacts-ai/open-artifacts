@@ -14,6 +14,8 @@ import {
   TEST_HOOKS,
   TEST_HOOKS_ALLOWED,
   TEST_OTP_OUTCOMES,
+  TEST_PURGE_AGE_MS,
+  TEST_PURGE_BATCH,
   TEST_RUN_HEADER,
   TEST_RUN_TAG,
   TestAuditInputSchema,
@@ -24,6 +26,7 @@ import {
   TestDirectoryHeldInputSchema,
   type TestHookRefusal,
   type TestOtpOutcome,
+  type TestPeoplePurgeInput,
   TestPeoplePurgeInputSchema,
   type TestPeoplePurgeResult,
   TestSessionInputSchema,
@@ -47,6 +50,7 @@ import {
 } from "../mcp/oauth-api.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
 import { issuerOrigin, type McpEndpoint, mcpResource } from "../mcp/server.js";
+import { personalPagesForTestPurge } from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { purgeNow } from "../services/artifacts.js";
@@ -398,67 +402,115 @@ async function auditRow(
   log(outcome === "ok" ? hook : outcome);
 }
 
-// people_purge (#2680): T19's people only. The prefix (?1, `t19-`, checked by
-// the schema) and TEST_DOMAIN (?2) are both enforced here in SQL with substr
-// (no LIKE wildcards), never the owner by role or by address (?3), never an
-// erased row. ?4 created before (ms), ?5 the cap.
+// eraseMember can commit the address wipe before its final BusHub cleanup
+// throws or the request is interrupted. Keep just that in-flight work in
+// test-only D1 until the idempotent erase returns. No address or name.
+const PURGE_DDL = `create table if not exists test_purge_pending (
+  user_id text primary key not null, prefix text not null, domain text not null
+) without rowid`;
+// The same scope for picking, resuming and verifying. An erased row is
+// eligible only to finish a previously started erase in this scope.
 const PURGE_MATCH = `from users
-  where substr(email, 1, length(?1)) = ?1
-    and substr(email, 1, 4) = 't19-'
-    and substr(email, length(email) - length(?2)) = '@' || ?2
-    and role <> 'owner' and email <> ?3
-    and erased_at is null and created_at < ?4`;
-const PURGE_PICK = `select id, status ${PURGE_MATCH} order by created_at limit ?5`;
-const PURGE_LEFT = `select count(*) as n ${PURGE_MATCH}`;
-const PERSONAL_ARTIFACTS = "select id from artifacts where space_id = ?";
+  where role <> 'owner' and email <> ?3 and created_at < ?4
+    and ((erased_at is null
+      and substr(email, 1, length(?1)) = ?1
+      and substr(email, 1, 4) = 't19-'
+      and substr(email, length(email) - length(?2)) = '@' || ?2)
+    or (erased_at is not null and id in (
+      select user_id from test_purge_pending
+      where domain = ?2 and (prefix = ?1 or ?1 = 't19-')
+    )))`;
+// A replay may have completed while this request was removing the member.
+// Never recreate a completed checkpoint or count it a second time.
+const PURGE_MARK = `insert or ignore into test_purge_pending (user_id, prefix, domain)
+  select id, ?1, ?2 from users where id = ?3 and erased_at is null`;
+
+// Leave headroom inside the runner's 30 s fetch for a slow last operation,
+// the count and audit. Bound the artifact listing even on a fast clock.
+const PURGE_WORK_MS = 12_000;
+const PURGE_ARTIFACTS = 4;
 
 /**
- * Erases up to `limit` matching people, oldest first: purges every artifact
- * in their personal space (trashed ones too: erase refuses while any is
- * left), removes them, then erases them, all as SYSTEM_ACTOR. A person that
- * fails is counted and skipped.
+ * The remaining rows are the checkpoint. Re-read from the front every
+ * time, including trash. Never step over an unfinished or failed person.
  */
 async function purgePeople(
   env: Env,
-  input: { prefix: string; before: number; limit: number },
+  input: TestPeoplePurgeInput,
   ctx: Pick<ExecutionContext, "waitUntil"> | undefined,
 ): Promise<TestPeoplePurgeResult> {
+  // Keep interpolated statements local so release builds drop the SQL.
+  const pick = `select id, status ${PURGE_MATCH} order by created_at, id limit ?5`;
+  const progress = `select id, status, count(*) over () as n ${PURGE_MATCH}
+    order by created_at, id limit 1`;
+  const start = Date.now();
+  const expired = () => Date.now() - start >= PURGE_WORK_MS;
   const args = [
     input.prefix,
     env.TEST_DOMAIN ?? "",
     normalizeEmail(env.OWNER_EMAIL ?? "") ?? "",
-    input.before,
+    input.prefix === "t19-"
+      ? Math.min(input.before, start - TEST_PURGE_AGE_MS)
+      : input.before,
   ] as const;
-  const { results: people } = await env.DB.prepare(PURGE_PICK)
-    .bind(...args, input.limit)
-    .all<{ id: string; status: string }>();
+  await env.DB.prepare(PURGE_DDL).run();
+  const people =
+    input.limit === 0
+      ? []
+      : (
+          await env.DB.prepare(pick)
+            .bind(...args, Math.min(input.limit, TEST_PURGE_BATCH))
+            .all<{ id: string; status: string }>()
+        ).results;
   let erased = 0;
   let failed = 0;
-  for (const p of people) {
+  let room = PURGE_ARTIFACTS;
+  batch: for (const p of people) {
+    if (expired()) break;
     try {
-      const { results: arts } = await env.DB.prepare(PERSONAL_ARTIFACTS)
-        .bind(p.id)
-        .all<{ id: string }>();
-      for (const a of arts) await purgeNow(env, a.id);
+      const arts = await personalPagesForTestPurge(env, p.id, room + 1);
+      for (const a of arts) {
+        if (!room || expired() || !(await purgeNow(env, a.id))) break batch;
+        room--;
+      }
+      if (expired()) break;
       if (p.status !== "removed")
         await removeMember(env, p.id, SYSTEM_ACTOR, ctx);
+      if (expired()) break;
+      await env.DB.prepare(PURGE_MARK)
+        .bind(input.prefix, env.TEST_DOMAIN, p.id)
+        .run();
+      if (expired()) break;
       await eraseMember(env, p.id, SYSTEM_ACTOR, ctx);
-      erased++;
+      const done = await env.DB.prepare(
+        "delete from test_purge_pending where user_id = ?",
+      )
+        .bind(p.id)
+        .run();
+      erased += done.meta.changes;
     } catch (e) {
-      failed++;
-      console.log(
-        JSON.stringify({
-          evt: "test_hook.people_purge_failed",
-          id: p.id,
-          e: String(e),
-        }),
-      );
+      if (!(e instanceof ApiError && e.code === "erase_in_progress")) {
+        failed++;
+        log("people_purge_failed");
+      }
+      break;
     }
   }
-  const left = await env.DB.prepare(PURGE_LEFT)
+  const left = await env.DB.prepare(progress)
     .bind(...args)
-    .first<{ n: number }>();
-  return { erased, failed, left: left?.n ?? 0 };
+    .first<{ id: string; status: string; n: number }>();
+  return {
+    erased,
+    failed,
+    left: left?.n ?? 0,
+    cursor: left
+      ? {
+          artifacts:
+            (await personalPagesForTestPurge(env, left.id, 1))[0]?.total ?? 0,
+          removed: left.status === "removed",
+        }
+      : null,
+  };
 }
 
 /**
@@ -867,12 +919,16 @@ export function mountTestHooks(app: AppType): void {
 
     if (hook === "people_purge") {
       const input = TestPeoplePurgeInputSchema.safeParse(body);
-      if (!input.success) {
+      if (
+        !input.success ||
+        !run?.startsWith("t19-") ||
+        (input.data.prefix !== "t19-" && input.data.prefix !== `${run}-`)
+      ) {
         await audit(env, hook, ip, "refused");
         return refused("bad_input");
       }
       const out = await purgePeople(env, input.data, execCtx(c));
-      await audit(env, hook, ip, "ok");
+      await audit(env, hook, ip, out.failed ? "error" : "ok");
       return c.json(out);
     }
 

@@ -153,7 +153,13 @@ const viewerRoute = (raw: string) => {
 /** Routes an anonymous visitor may see (a viewer route decides for itself). */
 const publicRoute = (raw: string) => {
   const p = raw.toLowerCase(); // the router matches case-insensitively
-  return p === "/sign-in" || p === "/no-access" || viewerRoute(p);
+  // A direct agent link renders the same missing page for every outsider.
+  return (
+    p === "/sign-in" ||
+    p === "/no-access" ||
+    viewerRoute(p) ||
+    /^\/agents\/profile\/[^/]+\/?$/.test(p)
+  );
 };
 
 /** The app's one Toaster sits beside every layout below. */

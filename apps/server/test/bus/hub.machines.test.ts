@@ -126,6 +126,7 @@ const RPC_ALLOWLIST = [
   "ping",
   // #4904: read-only session and role presence for the member's Inbox.
   "presenceOf",
+  "profileOf",
   "proofMissReason",
   "proofSeen",
   "proposeLink",

@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { PendingRead } from "../../../ci/provider-read.ts";
 import { homeOf, patTokenFile } from "../secret-file.ts";
 import { type Ctx, NeedInput, type Step } from "../step.ts";
 import { workerBindings } from "../worker.ts";
@@ -404,11 +405,15 @@ export const healthcheck: Step = {
       await until200(ctx, "OIDC discovery", oidc);
     }
     if (ctx.opts.email) {
-      const b = await workerBindings(ctx, state.accountId ?? "");
-      if (!b?.some((x) => x.type === "send_email" && x.name === "EMAIL"))
-        throw new Error(
-          `the deployed Worker ${ctx.opts.name} has no EMAIL (send_email) binding; rerun setup`,
-        );
+      // A fresh deploy can still return the previous Worker's settings.
+      const missing = `the deployed Worker ${ctx.opts.name} has no EMAIL (send_email) binding; rerun setup`;
+      const b = await workerBindings(ctx, state.accountId ?? "", (bindings) => {
+        if (
+          !bindings.some((x) => x.type === "send_email" && x.name === "EMAIL")
+        )
+          throw new PendingRead(missing);
+      });
+      if (!b) throw new Error(missing);
       ctx.notes.push("EMAIL binding deployed");
     }
     ctx.notes.push(accessOn ? "healthz and OIDC discovery ok" : "healthz ok");

@@ -1,5 +1,6 @@
 import {
   AGENT_ACTIONS_FLAG,
+  AgentProfileSourceSchema,
   ANON_ID_HEADER,
   DataNameSchema,
   DataQuerySchema,
@@ -62,9 +63,10 @@ import { cappedJson, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
-import { readDocState } from "../page-reads/index.js";
+import { agentProfile, readDocState } from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { publicName } from "../services/agent-display.js";
+import { hidesAgents } from "../services/artifacts.js";
 import { docsNeedPaid, docsUnavailable } from "../services/doc-format.js";
 import { docCreationOpen } from "../services/doc-switch.js";
 import { docsAvailable } from "../services/docs-available.js";
@@ -97,6 +99,7 @@ const QUERY = `${COL}/query`;
 const DOC = `${COL}/:doc`;
 const SUBSCRIBE = `${ART}/data-subscribe`;
 const EVENTS = `${ART}/events`;
+const PROFILE = `${ART}/agent-profile`;
 const DOC_SOCKET = `${ART}/doc`;
 const DOC_STATE = `${ART}/doc/state`;
 const COUNT = `${ART}/data-count/:col`;
@@ -594,6 +597,28 @@ export function mountRuntime(app: AppType): void {
     });
   });
 
+  // The route policy checks viewer_presence and page access first. Only the
+  // signed-in dashboard may follow a reference to a server-verified agent.
+  app.get(PROFILE, async (c) => {
+    const who = requestCaller(c);
+    if (!interactiveSession(c) || isEmbedRequest(c.req.raw) || hidesAgents(who))
+      throw new ApiError("not_found", "Not found");
+    const { detail, ...ref } = c.req.query();
+    const source = AgentProfileSourceSchema.safeParse(ref);
+    if (!source.success)
+      throw new ApiError("bad_request", "Expected an agent reference");
+    c.header("Cache-Control", "private, no-store");
+    return c.json(
+      await agentProfile(
+        c.env,
+        who,
+        c.req.param("id"),
+        source.data,
+        detail === "1",
+      ),
+    );
+  });
+
   // WebSocket feed of ArtifactEvent frames (live versions), served by the
   // artifact's DO. Read access only: no capability, works for every artifact.
   app.get(EVENTS, async (c) => {
@@ -639,6 +664,7 @@ export function mountRuntime(app: AppType): void {
     // Build the internal identity only after access and socket gates. Embed
     // mode is anonymous but must never contribute to or receive the roster.
     const presence: Record<string, string> = {};
+    let newPresenceId: string | undefined;
     const flags = !isEmbedRequest(c.req.raw)
       ? await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
           allowStale: !capsOf(r.artifact.capabilities).agent,
@@ -655,22 +681,24 @@ export function mountRuntime(app: AppType): void {
     )
       presence[EVENTS_AGENT_HEADER] = "1";
     if (flags?.[VIEWER_PRESENCE_FLAG]) {
-      const pid = getCookie(c, PRESENCE_COOKIE);
-      const identity =
-        who.kind === "user"
-          ? actor
-          : pid && PRESENCE_ID_RE.test(pid)
-            ? `p:${pid}`
-            : `s:${newId()}`;
+      let identity = actor;
+      if (who.kind !== "user") {
+        const pid = getCookie(c, PRESENCE_COOKIE);
+        if (pid && PRESENCE_ID_RE.test(pid)) identity = `p:${pid}`;
+        else {
+          newPresenceId = newId();
+          identity = `p:${newPresenceId}`;
+        }
+      }
       presence[VIEWER_PRESENCE_HEADER] = viewerPresenceHeader({
         key: await viewerPresenceKey(c.env, artifactId, identity),
         kind: who.kind === "user" ? "person" : "anon",
         name: who.kind === "user" ? publicName(who.user) : null,
-        guest: who.kind === "user" && isGuestRole(who.user.role),
+        guest: hidesAgents(who),
       });
       if (c.req.query("ping") === "1") presence[EVENTS_PING_HEADER] = "1";
     }
-    return runtimeStub(c.env, artifactId).fetch(
+    const upgrade = await runtimeStub(c.env, artifactId).fetch(
       "https://runtime.invalid/events",
       {
         headers: {
@@ -684,6 +712,20 @@ export function mountRuntime(app: AppType): void {
         },
       },
     );
+    // Keep an anonymous browser's seat across tabs and reloads. The cookie
+    // stays on the app origin, is session-only and grants no access.
+    if (!newPresenceId || !upgrade.webSocket) return upgrade;
+    const headers = new Headers(upgrade.headers);
+    const secure = appOrigin(c.env).startsWith("https:") ? "; Secure" : "";
+    headers.append(
+      "Set-Cookie",
+      `${PRESENCE_COOKIE}=${newPresenceId}; Path=/api/v1/artifacts/; HttpOnly; SameSite=Strict${secure}`,
+    );
+    return new Response(null, {
+      status: 101,
+      headers,
+      webSocket: upgrade.webSocket,
+    });
   });
 
   // The collaborative doc's room socket (#1100), served by the DocRoom DO.

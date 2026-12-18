@@ -21,6 +21,7 @@ import {
   freeAnimalSlot,
   type PresenceIdentity,
   type SeatRow,
+  verifiedAgent,
 } from "./roster.js";
 
 export const VIEWER_PRESENCE_HEADER = "X-OA-Viewer-Presence";
@@ -59,7 +60,7 @@ create index if not exists animal_expiry on viewer_presence_animal(until);
 create table if not exists viewer_presence_agent (
   key text primary key, ownerActor text not null, owner text not null,
   product text, label text, activity text, since integer not null,
-  seen integer not null, lastWrite integer, assignedName text
+  seen integer not null, lastWrite integer, assignedName text, verified text
 ) without rowid;
 create index if not exists agents_by_owner on viewer_presence_agent(ownerActor, seen);
 `;
@@ -158,6 +159,25 @@ export class ViewerPresence {
     return slot;
   }
 
+  /** Internal only. A stale key, even before the next alarm, resolves to nothing. */
+  profile(key: string) {
+    const row = this.sql
+      .exec<AgentRow>(
+        "select * from viewer_presence_agent where key = ? and seen >= ?",
+        key,
+        this.now() - AGENT_PRESENT_MS,
+      )
+      .toArray()[0];
+    const verified = row && verifiedAgent(row);
+    if (!row || !verified) return null;
+    return {
+      owner: row.ownerActor.slice(2),
+      identity: verified,
+      activity: row.activity,
+      seen: row.seen,
+    };
+  }
+
   /** Build the public frame once and private variants only for owners actually watching. */
   private presenceFrames(now: number, sockets: Joined[]) {
     const agents = this.sql
@@ -182,23 +202,43 @@ export class ViewerPresence {
       });
       return { text, hash: fnv1a(text) };
     };
-    const base = encode(roster.viewers);
-    const variants = new Map<string, typeof base>();
-    return (actor: string | null) => {
-      if (!actor) return base;
-      const labels = roster.labels.get(actor);
-      if (!labels) return base;
-      let frame = variants.get(actor);
+    const owners = new Map(agents.map((a) => [a.key, a.ownerActor]));
+    const mine = new Set(roster.viewers.map((v) => owners.get(v.key)));
+    // Shape each audience before encoding. Anonymous and capped sockets
+    // must not even receive an identity color or an editing indicator.
+    const variants = new Map<string, ReturnType<typeof encode>>();
+    return ({ actor, viewer }: Seat) => {
+      const outside = !actor || viewer.guest;
+      const audience = outside ? "outside" : mine.has(actor) ? actor : "member";
+      let frame = variants.get(audience);
       if (!frame) {
         frame = encode(
           roster.viewers.map((v) => {
-            const label = labels.get(v.key);
-            return v.agent && label
-              ? { ...v, agent: { ...v.agent, label } }
-              : v;
+            if (!v.agent) return v;
+            if (outside)
+              return {
+                key: v.key,
+                kind: v.kind,
+                name: "Agent",
+                named: false,
+                color: 0,
+              };
+            if (owners.get(v.key) === actor) {
+              const label = roster.labels.get(actor)?.get(v.key);
+              return {
+                ...v,
+                agent: { ...v.agent, mine: true, ...(label && { label }) },
+              };
+            }
+            const { activity: _activity, product, ...agent } = v.agent;
+            // A legacy unlinked product is already its public display name.
+            return {
+              ...v,
+              agent: { ...agent, ...(!agent.linked && product && { product }) },
+            };
           }),
         );
-        variants.set(actor, frame);
+        variants.set(audience, frame);
       }
       return frame;
     };
@@ -218,7 +258,7 @@ export class ViewerPresence {
     const frameFor = this.presenceFrames(now, sockets);
     for (const { ws, meta, p } of sockets) {
       if (now < due && ws !== joiner) continue;
-      const { text, hash } = frameFor(p.actor);
+      const { text, hash } = frameFor(p);
       if (hash === p.hash) continue;
       try {
         ws.send(text);
@@ -308,8 +348,10 @@ export class ViewerPresence {
     const prev = live.find((row) => row.key === t.key);
     if (!prev && live.length >= AGENTS_PER_OWNER) return;
     const activity = t.activity ?? prev?.activity ?? null;
+    const verified = t.verified ? JSON.stringify(t.verified) : null;
     const changed =
       !prev ||
+      verified !== prev.verified ||
       t.product !== prev.product ||
       t.label !== prev.label ||
       t.owner !== prev.owner ||
@@ -322,7 +364,7 @@ export class ViewerPresence {
         (prev.lastWrite !== null && now - prev.lastWrite < REFRESH_MS))
     )
       return;
-    return { prev, activity, changed };
+    return { prev, activity, changed, verified };
   }
 
   /** Check and register the owner's artifact in UserPresence before making a face visible. */
@@ -341,7 +383,7 @@ export class ViewerPresence {
     const now = this.now();
     const update = this.agentUpdate(t, now);
     if (!update) return;
-    const { prev, activity, changed } = update;
+    const { prev, activity, changed, verified } = update;
     if (!prev)
       this.sql.exec(
         "delete from viewer_presence_agent where ownerActor = ? and seen < ?",
@@ -350,8 +392,8 @@ export class ViewerPresence {
       );
     this.sql.exec(
       `insert or replace into viewer_presence_agent
-       (key, ownerActor, owner, product, label, activity, since, seen, lastWrite, assignedName)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (key, ownerActor, owner, product, label, activity, since, seen, lastWrite, assignedName, verified)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       t.key,
       t.ownerActor,
       t.owner,
@@ -362,6 +404,7 @@ export class ViewerPresence {
       now,
       t.write ? now : (prev?.lastWrite ?? null),
       prev?.product === t.product ? prev.assignedName : null,
+      verified,
     );
     await this.schedule(
       Math.min(

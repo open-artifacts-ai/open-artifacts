@@ -8,7 +8,9 @@ import {
   type Role,
   type Space,
   TEST_HOOKS,
+  TEST_PURGE_PREFIX,
   TEST_RUN_HEADER,
+  type TestPeoplePurgeInput,
   type TestSessionInput,
 } from "@oa/shared";
 import {
@@ -35,13 +37,20 @@ const KEY = hookKey(A.hookKeyFile);
  */
 process.env.T19_RUN ??= randomBytes(3).toString("hex");
 export const RUN = process.env.T19_RUN;
+if (!TEST_PURGE_PREFIX.test(`t19-${RUN}-`))
+  throw new Error("T19_RUN must be a single lowercase alphanumeric token");
 /** __Host-oa_session on staging; oa_session on the local pair (a dev Worker). */
 const COOKIE = A.cookieName;
 
 // A POST is sent once (retry.ts) except the session hook, which is safe to
 // repeat; a reset before any response is infra, named. Each attempt claims
 // its own hook-ledger slot (sendPacedHook), as the server spends one each.
-const post = (path: string, body: unknown, headers: Record<string, string>) =>
+const post = (
+  path: string,
+  body: unknown,
+  headers: Record<string, string>,
+  timeoutMs = FETCH_MS,
+) =>
   sendPacedHook(
     path,
     () => paceT19Hook(A.app),
@@ -57,25 +66,37 @@ const post = (path: string, body: unknown, headers: Record<string, string>) =>
           ...headers,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(FETCH_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       }),
     { origin: A.app },
   );
 
 /**
  * POST a /__test/* hook with rl-a's key: the raw response. Paced before every
- * attempt (hook-pace.ts): every /__test/* call counts against RL_ANON.
+ * attempt (hook-pace.ts): every authorized /__test/* call spends a slot.
  */
-export async function hookRes(path: string, body: unknown = {}) {
-  return post(path, body, { authorization: `Bearer ${KEY}` });
+export async function hookRes(
+  path: string,
+  body: unknown = {},
+  timeoutMs = FETCH_MS,
+) {
+  return post(path, body, { authorization: `Bearer ${KEY}` }, timeoutMs);
 }
 
 /** POST a /__test/* hook with rl-a's key; throws with the status unless 2xx. */
-export async function hook<T>(path: string, body: unknown = {}): Promise<T> {
-  const res = await hookRes(path, body);
+export async function hook<T>(
+  path: string,
+  body: unknown = {},
+  timeoutMs = FETCH_MS,
+): Promise<T> {
+  const res = await hookRes(path, body, timeoutMs);
   if (!res.ok) throw hookFailure(A.app, `rl-a hook ${path}`, res.status);
   return (await res.json()) as T;
 }
+
+/** Each purge or progress read takes its own paced slot and audit tag. */
+export const purgeHook = (input: TestPeoplePurgeInput, timeoutMs: number) =>
+  hook<unknown>(TEST_HOOKS.peoplePurge, input, timeoutMs);
 
 export const email = (tag: string) => `t19-${RUN}-${tag}@${A.testDomain}`;
 

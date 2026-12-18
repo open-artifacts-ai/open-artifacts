@@ -1,0 +1,211 @@
+import {
+  type AgentProfile,
+  AgentProfileSourceSchema,
+  commentHref,
+  isId,
+  VIEWER_PRESENCE_FLAG,
+  viewerPath,
+} from "@oa/shared";
+import { useLocation, useParams } from "@tanstack/react-router";
+import { ArrowLeft, ChevronRight, ClipboardList, FileText } from "lucide-react";
+import { useFlag } from "../../api/useFlag";
+import { useMe } from "../../auth/useMe";
+import { canUseBus } from "../../bus/access";
+import { agoText } from "../../foryou/model";
+import { useDocumentTitle } from "../../layout/useDocumentTitle";
+import { AppLink } from "../../library/AppLink";
+import { AgentTile } from "../comments/AuthorFace";
+import { Connection, useAgentProfile } from "./Profile";
+
+export function AgentProfilePage() {
+  const { artifactId = "" } = useParams({ strict: false }) as {
+    artifactId?: string;
+  };
+  const query = useLocation({ select: (l) => l.searchStr });
+  const source = AgentProfileSourceSchema.safeParse(
+    Object.fromEntries(new URLSearchParams(query)),
+  );
+  const enabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const state = useMe();
+  const me = state.status === "authed" ? state.me : undefined;
+  const allowed =
+    enabled &&
+    me &&
+    me.user.role !== "guest" &&
+    me.auth?.cap !== "guest" &&
+    me.auth?.cap !== "restricted";
+  const ref =
+    allowed && source.success && isId(artifactId)
+      ? { artifactId, source: source.data, audience: me.user.id }
+      : undefined;
+  const { profile, pending } = useAgentProfile(ref, true);
+  useDocumentTitle(profile?.name ?? null);
+  if (pending || state.status === "loading") return null;
+  if (!ref || !profile)
+    return (
+      <div className="oa-presence vp-page">
+        <div className="vp-detail">
+          <AppLink href="/" className="vp-link">
+            <ArrowLeft size={15} /> Back
+          </AppLink>
+          <h1 className="mt-8">Page not found</h1>
+        </div>
+      </div>
+    );
+  const target = ref.source;
+  const back =
+    "viewer" in target
+      ? viewerPath(artifactId)
+      : commentHref(viewerPath(artifactId), target.thread, target.comment);
+  const bus = canUseBus(me);
+  const mine = profile.mine;
+  return (
+    <div className="oa-presence vp-page">
+      <nav className="vp-nav" aria-label="Agent profile">
+        <AppLink href={back}>
+          <ArrowLeft size={15} /> Back to artifact
+        </AppLink>
+        <span className="vp-grow" />
+        {bus && (
+          <>
+            <AppLink href="/agents">Agents</AppLink>
+            <ChevronRight size={15} />
+            <AppLink href="/agents/sessions">Sessions</AppLink>
+          </>
+        )}
+      </nav>
+      <div className="vp-detail">
+        <div className="vp-flex">
+          <AgentTile animal={profile.animal} size={48} />
+          <div className="vp-grow">
+            <h1>
+              {profile.name} <span className="vp-badge">agent</span>
+            </h1>
+            <p className="vp-small">for {profile.owner}</p>
+          </div>
+          <strong className="vp-connection">
+            <Connection profile={profile} />
+          </strong>
+        </div>
+        {mine && (
+          <section className="vp-card">
+            <h2>Now</h2>
+            {mine.status && <p className="vp-report">{mine.status}</p>}
+            <small>
+              {[
+                mine.status && `Reported by ${profile.name}`,
+                mine.lastActiveAt &&
+                  `Last active ${agoText(mine.lastActiveAt)}`,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "No status reported."}
+            </small>
+            {(mine.machine || mine.app || mine.namespace) && (
+              <div className="vp-foot">
+                <h2>Where it runs</h2>
+                <dl>
+                  {mine.machine && (
+                    <>
+                      <dt>Machine</dt>
+                      <dd>{mine.machine}</dd>
+                    </>
+                  )}
+                  {mine.app && (
+                    <>
+                      <dt>App</dt>
+                      <dd>
+                        {[mine.app, mine.version].filter(Boolean).join(" · ")}
+                      </dd>
+                    </>
+                  )}
+                  {mine.namespace && (
+                    <>
+                      <dt>Namespace</dt>
+                      <dd>{mine.namespace}</dd>
+                    </>
+                  )}
+                </dl>
+              </div>
+            )}
+          </section>
+        )}
+        <Work profile={profile} />
+        {mine && bus && (
+          <section className="vp-card">
+            <h2>Your controls</h2>
+            <AppLink
+              className="vp-row"
+              href={
+                "/agents/roles" +
+                (mine.namespace
+                  ? `?${new URLSearchParams({ ns: mine.namespace })}`
+                  : "")
+              }
+            >
+              <span className="vp-grow">Edit role</span>
+              <ChevronRight size={15} />
+            </AppLink>
+            <AppLink className="vp-row" href="/settings/connections#oa-ask-h">
+              <span className="vp-grow">Who can ask my agents</span>
+              <ChevronRight size={15} />
+            </AppLink>
+            {/* Revocation is machine-wide. Keep that scope and the existing confirmation explicit. */}
+            {mine.machine && (
+              <AppLink className="vp-row" href="/settings/machines">
+                <span className="vp-grow">Manage connected machines</span>
+                <ChevronRight size={15} />
+              </AppLink>
+            )}
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Work({ profile: { asks, work } }: { profile: AgentProfile }) {
+  return (
+    <section className="vp-card">
+      <h2>Waiting on you</h2>
+      {asks?.length ? (
+        asks.map((a) => (
+          <AppLink
+            key={a.artifactId + a.comment}
+            className="vp-row vp-link"
+            href={commentHref(viewerPath(a.artifactId), a.thread, a.comment)}
+          >
+            <ClipboardList size={15} /> {a.question} <ChevronRight size={15} />
+          </AppLink>
+        ))
+      ) : (
+        <p className="vp-small">No open asks.</p>
+      )}
+      <h2 className="vp-foot">Recent work</h2>
+      {work?.length ? (
+        work.map((w) => (
+          <AppLink
+            key={w.artifactId + (w.comment ?? w.version)}
+            className="vp-row"
+            href={commentHref(
+              viewerPath(w.artifactId, w.version),
+              w.thread ?? null,
+              w.comment,
+            )}
+          >
+            <FileText size={15} />
+            <div className="vp-grow">
+              <strong className="vp-link">{w.title}</strong>
+              <div className="vp-small">
+                {w.version ? `Published v${w.version}` : "Commented"} ·{" "}
+                {agoText(w.at)}
+              </div>
+            </div>
+            <ChevronRight size={15} />
+          </AppLink>
+        ))
+      ) : (
+        <p className="vp-small">No recent work to show.</p>
+      )}
+    </section>
+  );
+}

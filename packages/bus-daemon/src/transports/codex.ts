@@ -3,9 +3,6 @@ import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import {
-  messageHeader,
-  neutralizeBody,
-  oversizedText,
   splitWindowsCommandLine,
   stripTerminalControls,
   systemTool,
@@ -18,6 +15,7 @@ import { type QueueRead, readQueue } from "../codex-queue-store.ts";
 import { NOTICE_WATCH_MS, type TakenWatch } from "../codex-taken.ts";
 import type { DeliverOutcome, Mail } from "../deliver.ts";
 import { steerCodex } from "./codex-steer.ts";
+import { inboundMessageText } from "./inbound-message.ts";
 
 /**
  * How long `codex queue` may run; it writes one sqlite row, but under heavy
@@ -306,20 +304,19 @@ export function codexText(
   mail: Mail,
   now?: number,
 ): string {
-  const header = `${messageHeader({
-    from: mail.from_name,
-    to: agent.busName,
-    namespace: mail.namespace,
-    global: agent.global,
-    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
-    ...(now !== undefined ? { now } : {}),
-  })} (msg_id ${mail.msg_id})`;
-  // the bus's own oversized notice is not peer text: it is never escaped.
-  const text = mail.notice
-    ? `${header}\n\n${mail.body}`
-    : `${header}\n\n${neutralizeBody(stripTerminalControls(mail.body))}`;
+  const text = inboundMessageText(agent, mail, now);
   if (Buffer.byteLength(text) <= CODEX_TEXT_CAP) return text;
-  return `${header}\n\n${oversizedText(mail.notice?.size ?? Buffer.byteLength(mail.body), mail.msg_id)}`;
+  return inboundMessageText(
+    agent,
+    {
+      ...mail,
+      notice: {
+        size: mail.notice?.size ?? Buffer.byteLength(mail.body),
+        msg_id: mail.msg_id,
+      },
+    },
+    now,
+  );
 }
 
 export type CodexTransportOptions = {

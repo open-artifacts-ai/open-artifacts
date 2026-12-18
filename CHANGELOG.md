@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.532.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.532.0...v0.532.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* bound and verify T19 test-user cleanup per request ([#5074](https://github.com/open-artifacts-ai/open-artifacts/issues/5074)) ([d91dcd2](https://github.com/open-artifacts-ai/open-artifacts/commit/d91dcd2f50b5acfd81c47c7326bf58e9a38f6cee))
+* **release:** verify bus publication and reconcile alerts by destination ([#5075](https://github.com/open-artifacts-ai/open-artifacts/issues/5075)) ([bdec021](https://github.com/open-artifacts-ai/open-artifacts/commit/bdec02101ca18b1bfc8cb7412c1134e410292385))
+
+## [0.532.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.531.0...v0.532.0) (2026-12-18)
+
+
+### Features
+
+* **asks:** route decisions to scoped bus followers and named roles ([#5072](https://github.com/open-artifacts-ai/open-artifacts/issues/5072)) ([07b39ad](https://github.com/open-artifacts-ai/open-artifacts/commit/07b39ad92cb6ae6996adc7ef35ad06f3e98508af))
+
 ## [0.531.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.530.0...v0.531.0) (2026-12-18)
 
 
