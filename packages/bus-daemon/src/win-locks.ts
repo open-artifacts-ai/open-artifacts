@@ -1,8 +1,8 @@
 import { execFile, execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import {
   isValidPid,
   WIN_PROC_TIMEOUT_MS,
+  windowsPowerShellEnv,
   windowsPowerShellPath,
 } from "@oa/bus-ipc";
 import { z } from "zod";
@@ -89,19 +89,11 @@ $rows = @(foreach ($file in $files) { [WriterLock]::Inspect($file, $PID) })
 
 const args = ["-NoProfile", "-NonInteractive", "-Command", PROBE];
 function options() {
-  const temp = tmpdir();
   return {
     encoding: "utf8" as const,
     timeout: WIN_PROC_TIMEOUT_MS,
     windowsHide: true,
-    // PowerShell 5.1 can create AppData in the caller's HOME even with -NoProfile.
-    env: {
-      ...process.env,
-      HOME: undefined,
-      USERPROFILE: temp,
-      APPDATA: temp,
-      LOCALAPPDATA: temp,
-    },
+    env: windowsPowerShellEnv(),
   };
 }
 

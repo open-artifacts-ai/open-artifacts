@@ -5,7 +5,9 @@ import {
   daemonHabits,
   daemonStatus,
   helloTimeoutMs,
+  winProcessListAsync,
 } from "@oa/bus-ipc";
+import { sanitizeBusEnv } from "@oa/desktop-core";
 import { expect, it, vi } from "vitest";
 import {
   daemonHarness,
@@ -16,6 +18,27 @@ import {
   windowsFixture,
 } from "../../../packages/bus-daemon/test/windows-fixture.ts";
 import { createWorkspaceBus } from "../src/main/workspace-bus.ts";
+
+it.skipIf(process.platform !== "win32")(
+  "reads a live Windows process pair with only Desktop's restricted helper environment",
+  async () => {
+    const { home } = windowsFixture();
+    const env = sanitizeBusEnv(process.env, {
+      busHome: home,
+      platform: "win32",
+    });
+    const rows = await winProcessListAsync({
+      env,
+      pids: [process.pid, process.ppid],
+    });
+    expect(rows?.find((row) => row.pid === process.pid)).toMatchObject({
+      ppid: process.ppid,
+      name: expect.stringMatching(/^node\.exe$/i),
+      creationDate: expect.stringMatching(/Z$/),
+    });
+  },
+  25_000,
+);
 
 it.each([9000, 19_000])(
   "keeps Desktop and unrelated sockets responsive across a %i ms Windows process read and a slow writer check",

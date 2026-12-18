@@ -113,6 +113,7 @@ export {
   winAncestorChain,
   winBasename,
   winCurrentUserSid,
+  windowsPowerShellEnv,
   windowsPowerShellPath,
   winEstablishedTcp,
   winProcessArgs,
