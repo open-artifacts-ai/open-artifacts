@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.533.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.0...v0.533.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **asks:** bound folder trash reads with active decision subscriptions ([#5077](https://github.com/open-artifacts-ai/open-artifacts/issues/5077)) ([95ca58e](https://github.com/open-artifacts-ai/open-artifacts/commit/95ca58ec66a02c89ec7c2a0f4519fce6068ef97b))
+
 ## [0.533.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.532.1...v0.533.0) (2026-12-18)
 
 
