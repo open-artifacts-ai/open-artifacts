@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.529.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.0...v0.529.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **bus:** attest native Windows Codex and verify thread writer ownership ([#5053](https://github.com/open-artifacts-ai/open-artifacts/issues/5053)) ([7f589a2](https://github.com/open-artifacts-ai/open-artifacts/commit/7f589a2d2ce0853a6750f1e5b25a7a278f879220))
+* **onboarding:** keep Quick start visible and open connection setup ([#5055](https://github.com/open-artifacts-ai/open-artifacts/issues/5055)) ([d8a7fa8](https://github.com/open-artifacts-ai/open-artifacts/commit/d8a7fa856f9e050a3aee4e715c6c6dd385527b00))
+
 ## [0.529.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.528.0...v0.529.0) (2026-12-18)
 
 
