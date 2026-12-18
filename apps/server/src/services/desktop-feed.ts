@@ -22,6 +22,7 @@ import {
 import type { StoredActor } from "../runtime/comments-store.js";
 import { askerFaces, type CommentViewer } from "./comments.js";
 import { needsYou, needsYouCount } from "./inbox.js";
+import { getPrefs, pauseState, quietState } from "./notification-prefs.js";
 
 type Me = Extract<RequestCaller, { kind: "user" }>;
 
@@ -95,7 +96,7 @@ export async function desktopFeedOf(
   now = Date.now(),
 ): Promise<DesktopFeed> {
   const at = since === undefined ? null : decodeCursor(since);
-  const [asks, shown, counts] = await Promise.all([
+  const [asks, shown, counts, prefs] = await Promise.all([
     // The app shows no "waiting" urgency, so the hub is not read.
     needsYou(env, caller, { ...opts, skipBus: true, activeOnly: true }, now),
     readAgentInboxItems(env, caller, {
@@ -104,6 +105,7 @@ export async function desktopFeedOf(
       ...(opts?.excludeMemory ? { excludeMemory: true } : {}),
     }),
     needsYouCount(env, caller, opts),
+    getPrefs(env, caller.user.id),
   ]);
 
   const waiting: Dated[] = [];
@@ -170,6 +172,13 @@ export async function desktopFeedOf(
     recent = recent.filter((d) => d.at >= from);
   }
   return {
+    notifications: {
+      interrupt:
+        pauseState(prefs, now).paused || quietState(prefs, now).quiet
+          ? "none"
+          : prefs.interrupt,
+      lockScreenDetail: prefs.lockScreenDetail,
+    },
     items: items.map((d) => d.item),
     cursor: encodeCursor({ f: from, i: recent.map((d) => d.item.id) }),
     counts: { asks: waiting.length, needsYou: counts.needsYou },

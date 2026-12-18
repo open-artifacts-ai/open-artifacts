@@ -739,6 +739,7 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
         execFileSync("/usr/bin/plutil", ["-extract", key, "raw", plist], {
           encoding: "utf8",
         }).trim();
+      expect(read("NSUserNotificationAlertStyle")).toBe("alert");
       expect(read("NSAppleEventsUsageDescription")).toBe(
         MAC_APPLE_EVENTS_USAGE,
       );

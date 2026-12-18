@@ -12,6 +12,8 @@ import type { FolderSyncStatus } from "@oa/local-sync";
 import type { ConnectorFailureStage } from "@oa/shared";
 import { checkedFile, privateDirectory } from "./bus-profile.ts";
 import type { BusSupervisorState } from "./bus-supervisor.ts";
+import type { FeedFailure } from "./desktop-feed.ts";
+import type { NativeFailure } from "./native-notification.ts";
 import { desktopOs } from "./onboarding-events.ts";
 
 export const LOG_LIMIT = 64 * 1024;
@@ -95,6 +97,7 @@ export function logBus(home: string, text: string) {
 type DesktopEvent =
   | { version: string; platform: NodeJS.Platform; packaged: boolean }
   | "logs requested"
+  | `notifications ${FeedFailure | NativeFailure}`
   | `bus ${BusSupervisorState} restarts=${number} hub=${"connected" | "offline"}`
   | `sync ${FolderSyncStatus | "stopped"}`
   | `update ${"unavailable" | "failed"}`

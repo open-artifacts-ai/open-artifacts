@@ -29,6 +29,7 @@ import { createBusSupervisor } from "./bus-supervisor.ts";
 import { createConnectorEngine } from "./connector-engine.ts";
 import { connectorClipboardText } from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
+import type { FeedFailure } from "./desktop-feed.ts";
 import { logDesktop } from "./desktop-logs.ts";
 import { createDesktopMemory } from "./desktop-memory.ts";
 import {
@@ -42,6 +43,7 @@ import {
 import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
+import { type NativeFailure, notifyNative } from "./native-notification.ts";
 import {
   type DesktopWebSessionCookie,
   type ExchangeDesktopAuthCodeOptions,
@@ -1359,6 +1361,15 @@ export async function bootElectronDesktop(
     },
   );
   let pickerOpen = false;
+  // Only fixed categories and numeric HTTP statuses can enter this log.
+  const lastFailure = new Map<string, number>();
+  function reportNotificationFailure(category: FeedFailure | NativeFailure) {
+    const now = Date.now();
+    const last = lastFailure.get(category);
+    if (last !== undefined && now - last < 300000) return;
+    lastFailure.set(category, now);
+    logDesktop(busHome, `notifications ${category}`);
+  }
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
     onSyncStatus: (status) => logDesktop(busHome, `sync ${status}`),
@@ -1739,29 +1750,14 @@ export async function bootElectronDesktop(
     },
     trayHost,
     settings,
-    notify: ({ title, body, open, snooze }) => {
-      const Native = electron.Notification;
-      if (!Native?.isSupported()) return;
-      try {
-        const toast = new Native({
-          title,
-          body,
-          actions: [
-            { type: "button", text: "Open tab" },
-            { type: "button", text: "Snooze 1h" },
-          ],
-        });
-        toast.on("click", open);
-        toast.on("action", (_, index) => {
-          if (index === 0) open();
-          else if (index === 1) snooze();
-        });
-        toast.show();
-        return () => toast.close();
-      } catch {
-        return;
-      }
-    },
+    reportFeedFailure: reportNotificationFailure,
+    notify: (alert) =>
+      notifyNative(
+        electron.Notification,
+        platform === "darwin" && isPackaged,
+        alert,
+        reportNotificationFailure,
+      ),
     busSupervisor,
     revokeSession: async (origin, tokenId, token) => {
       await Promise.all([

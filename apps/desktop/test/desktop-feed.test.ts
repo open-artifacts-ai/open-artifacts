@@ -41,6 +41,89 @@ describe("Desktop feed", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+  it("logs only failure categories and retries from the last good cursor", async () => {
+    vi.useFakeTimers();
+    const report = vi.fn();
+    const notify = vi.fn();
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response("one", 0))
+      .mockRejectedValueOnce(Error("private"))
+      .mockResolvedValueOnce(new Response("private", { status: 401 }))
+      .mockResolvedValueOnce(new Response("private", { status: 403 }))
+      .mockResolvedValueOnce(new Response("private"))
+      .mockResolvedValueOnce(Response.json({ private: true }))
+      .mockResolvedValueOnce(response("two", 1, item("a")))
+      .mockResolvedValueOnce(new Response("private", { status: 404 }));
+    const feed = startDesktopFeed(origin, "private", request, {
+      report,
+      notify,
+      open: vi.fn(),
+      changed: vi.fn(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 7; i++) await feed.poll();
+    expect(request.mock.calls[6]?.[0]).toBe(
+      `${origin}/api/v1/desktop/feed?since=one`,
+    );
+    expect(notify).toHaveBeenCalledOnce();
+    expect(report.mock.calls).toEqual(
+      [
+        "network",
+        "http-401",
+        "http-403",
+        "invalid-json",
+        "invalid-feed",
+        "http-404",
+      ].map((code) => [code]),
+    );
+    feed.stop();
+  });
+  it("keeps muted asks in the tray and applies preview and reply preferences to new alerts", async () => {
+    vi.useFakeTimers();
+    const notify = vi.fn();
+    const batch = (
+      cursor: string,
+      interrupt: string,
+      ...items: ReturnType<typeof item>[]
+    ) =>
+      Response.json({
+        cursor,
+        counts: { asks: 1 },
+        notifications: { interrupt, lockScreenDetail: false },
+        items,
+      });
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response("one", 0))
+      .mockResolvedValueOnce(batch("two", "none", item("a")))
+      .mockResolvedValueOnce(
+        batch(
+          "three",
+          "mentions",
+          item("b", "reply"),
+          item("c", "mention"),
+          item("a"),
+        ),
+      )
+      .mockResolvedValueOnce(batch("four", "everything", item("d", "reply")));
+    const feed = startDesktopFeed(origin, "private", request, {
+      notify,
+      open: vi.fn(),
+      changed: vi.fn(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await feed.poll();
+    expect(feed.count).toBe(1);
+    expect(notify).not.toHaveBeenCalled();
+    await feed.poll();
+    await feed.poll();
+    expect(notify.mock.calls.map(([a]) => [a.title, a.body])).toEqual([
+      ["Open Artifacts", "New mention"],
+      ["Open Artifacts", "New reply"],
+    ]);
+    feed.stop();
+  });
   it("uses cursors, reconciles answered asks and suppresses replay, snoozed and stale clicks", async () => {
     vi.useFakeTimers();
     const alerts: FeedAlert[] = [];

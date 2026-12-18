@@ -261,6 +261,7 @@ export function configureInfoPlist(
   plistReplaceString(plistPath, "CFBundleIconFile", macIconFile(desktopRoot));
   plistReplaceString(plistPath, "CFBundleVersion", version);
   plistReplaceString(plistPath, "CFBundleShortVersionString", version);
+  plistReplaceString(plistPath, "NSUserNotificationAlertStyle", "alert");
   plistReplaceString(plistPath, "LSMinimumSystemVersion", "13.0");
   plistReplaceString(
     plistPath,

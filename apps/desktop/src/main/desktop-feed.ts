@@ -6,7 +6,14 @@ export interface FeedAlert {
   open(): void;
   snooze(): void;
 }
+export type FeedFailure =
+  | "network"
+  | "invalid-json"
+  | "invalid-feed"
+  | "processing"
+  | `http-${number}`;
 export interface FeedHost {
+  report?(failure: FeedFailure): void;
   notify(alert: FeedAlert): (() => void) | undefined;
   open(url: string, title: string): void;
   changed(): void;
@@ -60,17 +67,28 @@ export function startDesktopFeed(
     const url = artifactUrl(origin, item.artifact.id, item.href);
     if (url && !abort.signal.aborted) host.open(url, item.artifact.title);
   }
+  let failure: FeedFailure = "processing";
   async function read(since?: string) {
     const url = new URL(R.desktopFeed, origin);
     if (since) url.searchParams.set("since", since);
+    failure = "network";
     const response = await request(url.href, {
       headers: { Authorization: `Bearer ${token}` },
       redirect: "error",
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout(15000)]),
     });
-    if (response.status === 404) return null;
+    failure = `http-${response.status}`;
+    if (response.status === 404) {
+      if (!abort.signal.aborted) host.report?.(failure);
+      return null;
+    }
     if (!response.ok) throw new Error("Feed unavailable");
-    return DesktopFeedSchema.parse(await response.json());
+    failure = "invalid-json";
+    const json = await response.json();
+    failure = "invalid-feed";
+    const data = DesktopFeedSchema.parse(json);
+    failure = "processing";
+    return data;
   }
   function clearFeed() {
     count = 0;
@@ -116,12 +134,25 @@ export function startDesktopFeed(
         // Initial unread history populates the tray silently.
         if (
           initial ||
+          feed.notifications?.interrupt === "none" ||
+          (item.kind === "reply" &&
+            feed.notifications?.interrupt === "mentions") ||
           Date.now() < snoozedUntil ||
           !artifactUrl(origin, item.artifact.id, item.href)
         )
           continue;
         const dismiss = host.notify({
-          ...notificationText(item),
+          ...(feed.notifications?.lockScreenDetail === false
+            ? {
+                title: "Open Artifacts",
+                body:
+                  item.kind === "ask"
+                    ? "New decision request"
+                    : item.kind === "mention"
+                      ? "New mention"
+                      : "New reply",
+              }
+            : notificationText(item)),
           open: () => {
             if (alerts.has(item.id)) open(item);
           },
@@ -143,7 +174,7 @@ export function startDesktopFeed(
         seen.delete(seen.values().next().value as string);
       host.changed();
     } catch {
-      // Keep the last cursor through offline intervals. Never log the response.
+      if (!abort.signal.aborted) host.report?.(failure);
     } finally {
       busy = false;
     }

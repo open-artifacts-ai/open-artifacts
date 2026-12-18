@@ -297,6 +297,13 @@ export type DesktopFeedItem = z.infer<typeof DesktopFeedItemSchema>;
  * before. Oldest first. `counts.asks` is always every open ask that waits.
  */
 export const DesktopFeedSchema = z.object({
+  /** Effective at poll time. Muted items still populate the tray and advance the cursor. */
+  notifications: z
+    .object({
+      interrupt: z.enum(["mentions", "everything", "none"]),
+      lockScreenDetail: z.boolean(),
+    })
+    .optional(),
   items: z.array(DesktopFeedItemSchema).max(DESKTOP_FEED_MAX),
   /** Opaque: pass it back as `since`. */
   cursor: z.string().max(DESKTOP_FEED_CURSOR_MAX),
