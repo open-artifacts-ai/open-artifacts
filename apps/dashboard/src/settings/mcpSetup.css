@@ -1,8 +1,10 @@
-/* Memory setup, #4845. Scoped to the dialog and the two-server card. */
+/* Keep both Connections deep links below the sticky Settings navigation. */
+#oa-ask-h,
 .oa-mcp-setup {
   scroll-margin-top: 128px;
 }
 
+/* Memory setup, #4845. Scoped to the dialog and the two-server card. */
 .oa-mcp-setup [data-slot="toggle-group"] {
   max-width: 100%;
 }
@@ -99,6 +101,7 @@
 }
 
 @media (max-width: 767px) {
+  #oa-ask-h,
   .oa-mcp-setup {
     scroll-margin-top: 170px;
   }
