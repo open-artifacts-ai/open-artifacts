@@ -659,7 +659,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     ).toBeNull();
   });
 
-  it("renders project scope meter, scope-full cap warning, and first-run empty state", async () => {
+  it("renders the project scope meter and scope-full cap warning", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     const fullProject = makeSealedProject({
       memory: {
@@ -695,8 +695,10 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     expect(
       screen.getByText(/Scope full: 100 \/ 100 items/),
     ).toBeInTheDocument();
+  });
 
-    // First-run empty root state
+  it("limits the empty folder's setup instructions to users who can connect", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
     const emptyRoot = makeSealedRoot({
       memory: {
         scope: "global",
@@ -721,6 +723,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     mount(`/f/${MEMORY_ROOT_ID}`);
     await screen.findByText("No memories yet");
     expect(screen.getByText("/memory/mcp")).toBeInTheDocument();
+    expect(screen.getByText("Connect agent")).toBeVisible();
 
     // A revoke-only account keeps its sealed folder without setup copy.
     act(() => {

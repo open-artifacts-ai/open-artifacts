@@ -110,18 +110,23 @@ async function install(
   return routes;
 }
 
+async function installWebStarter(page: Page, hosted: boolean) {
+  const routes = await install(page, hosted, true, true);
+  const grants = routes.get(R.oauthClients);
+  routes.set(R.folders, { items: [], nextCursor: null });
+  routes.set(R.oauthClients, [
+    { ...fixtures.oauthClients[0], resource: "/mcp" },
+  ]);
+  return () => routes.set(R.oauthClients, grants);
+}
+
 for (const hosted of [false, true]) {
   const mode = hosted ? "hosted" : "self-hosted";
-  test(`${mode} connects from the web starter and dismisses both Memory hints together (#5007)`, async ({
+  test(`${mode} connects from the web starter and promotes the first memory (#5007)`, async ({
     page,
     context,
   }) => {
-    const routes = await install(page, hosted, true, true);
-    const grants = routes.get(R.oauthClients);
-    routes.set(R.folders, { items: [], nextCursor: null });
-    routes.set(R.oauthClients, [
-      { ...fixtures.oauthClients[0], resource: "/mcp" },
-    ]);
+    const grantMemory = await installWebStarter(page, hosted);
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.goto("/agents?mock=off");
     await page.getByRole("button", { name: "Open Memory" }).click();
@@ -145,7 +150,19 @@ for (const hosted of [false, true]) {
     );
     await page.getByText("2. Save your first memory").click();
     await expect(page.getByText(/^Remember as a global/)).toBeVisible();
+    grantMemory();
+    await page.goto("/memory?mock=off");
+    await page.getByRole("button", { name: "Connect another agent" }).click();
+    await expect(
+      page.getByRole("dialog").getByText("load_memory"),
+    ).toBeVisible();
+    await expect(setup).toHaveCount(0);
+  });
 
+  test(`${mode} focuses the Memory picker and dismisses both hints together (#5007)`, async ({
+    page,
+  }) => {
+    await installWebStarter(page, hosted);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: "dark" });
     await page.goto("/settings/connections?mock=off");
@@ -164,14 +181,7 @@ for (const hosted of [false, true]) {
     await expect(page.getByLabel("Find an agent")).toBeVisible();
     await expect(dismiss).toHaveCount(0);
     await page.goto("/memory?mock=off");
-    await expect(setup).toBeVisible();
-    routes.set(R.oauthClients, grants);
-    await page.reload();
-    await page.getByRole("button", { name: "Connect another agent" }).click();
-    await expect(
-      page.getByRole("dialog").getByText("load_memory"),
-    ).toBeVisible();
-    await expect(setup).toHaveCount(0);
+    await expect(page.getByText("Set up manually")).toBeVisible();
   });
 
   test(`${mode} connects from both folders and keeps grant filtering independent`, async ({
