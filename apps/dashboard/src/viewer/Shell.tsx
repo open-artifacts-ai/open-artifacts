@@ -14,6 +14,7 @@ import {
   projectDesignComponents,
   R,
   SLIDES_MANUAL_EDIT_FLAG,
+  VIEWER_PRESENCE_FLAG,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -149,6 +150,7 @@ import { OlderBanner } from "./OlderBanner";
 import { DesignProperties } from "./panels/DesignProperties";
 import type { DesignEditorState, Snapshot } from "./panels/designPropertyDraft";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
+import { ViewerPresence } from "./presence/ViewerPresence";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
 import { SlidesControls } from "./SlidesControls";
@@ -356,6 +358,7 @@ function Viewer({
   colState,
   activeState,
   viewState,
+  presence,
   slot,
   newer = false,
   onLatest,
@@ -407,6 +410,7 @@ function Viewer({
   viewState: Held<PanelView>;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
+  presence?: ReactNode;
   newer?: boolean;
   onLatest?: () => void;
   gone?: Gone | null;
@@ -2893,6 +2897,7 @@ function Viewer({
                     />
                   )}
                   <TopNavV2
+                    presence={presence}
                     embedded={embedded}
                     docSync={docSync}
                     onPrint={print}
@@ -3014,6 +3019,7 @@ function Viewer({
                     <Crumbs title={artifact.title} />
                   )}
                   <TitleBar
+                    presence={presence}
                     docSync={docSync}
                     onPrint={print}
                     meId={meId ?? null}
@@ -3198,6 +3204,7 @@ function Viewer({
               artifact={artifact}
               live={
                 <>
+                  {presence}
                   {commentsButton && (
                     <FsTip label="Comments">
                       <button
@@ -3987,8 +3994,14 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     [],
   );
   const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
+  const presenceEnabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const presenceFor =
+    presenceEnabled && !embedded && !embed && me.status === "authed"
+      ? `${me.me.user.id}/${me.me.user.role}/${me.me.auth?.cap ?? ""}`
+      : undefined;
   const live = useLiveVersions({
     id,
+    presenceFor,
     data,
     explicit: v,
     chromeless,
@@ -4177,6 +4190,15 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
               meId={authed ? me.me.user.id : null}
               shown={shown}
               slot={shown ? slot : undefined}
+              presence={
+                shown && !live.gone && live.presence && presenceFor ? (
+                  <ViewerPresence
+                    artifactId={id}
+                    store={live.presence}
+                    audience={presenceFor}
+                  />
+                ) : null
+              }
               newer={shown && newer}
               onLatest={live.held ? live.view : live.jumpToLatest}
               gone={live.gone}

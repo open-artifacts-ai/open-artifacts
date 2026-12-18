@@ -258,6 +258,7 @@ export type BusHubRpc = {
   ): Promise<{ identityId: string; kind: string } | null>;
   /** #1889: the current bus name of each agent identity in this member's own hub, with its role (#3132). */
   namesOf(identityIds: string[]): Promise<AgentNameRow[]>;
+  profileOf(identityId: string): Promise<BusAgent | null>;
   /** #3335: the current name and holder of each role id in this member's own hub. */
   rolesOf(roleIds: string[]): Promise<RoleFaceRow[]>;
   /** #3132: the live holder the session `identityId` handed its role to, for what it began at `originAt`. */
@@ -951,6 +952,28 @@ export async function agentNamesOf(
   for (const [id, f] of await agentFacesOf(env, userId, identityIds))
     if (f.name) out.set(id, f.name);
   return out;
+}
+
+/** Server-only profile. A timeout is not evidence that a session went away. */
+export async function agentSessionOf(
+  env: Env,
+  owner: string,
+  identityId: string,
+) {
+  try {
+    if (!busOn(env)) return undefined;
+    if (!(await hasConnectedMachine(env, owner))) return null;
+    const hub = busHub(env, owner);
+    if (!hub || typeof hub.profileOf !== "function") return undefined;
+    const result = await within(
+      hub.profileOf(identityId).then((session) => ({ session })),
+      lookupBounds.link,
+    );
+    return result?.session;
+  } catch (e) {
+    logError("bus_profile_lookup_failed", e);
+    return undefined;
+  }
 }
 
 /** An agent identity's current bus name and role (#3132), as namesOf reads them. */

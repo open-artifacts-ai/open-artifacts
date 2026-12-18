@@ -745,6 +745,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .toArray().length
       )
         sql.exec("alter table comments add column deleted_at text");
+      if (
+        !sql
+          .exec(
+            "select 1 from pragma_table_info('viewer_presence_agent') where name = 'verified'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table viewer_presence_agent add column verified text");
       // #2590: docs.outsider, for DOs created before it.
       if (
         !sql
@@ -2010,6 +2018,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
     await this.viewers.touch(touch, () =>
       this.touchPresence(ownerActor.slice(2), authzAt),
     );
+  }
+
+  viewerAgentProfile(key: string) {
+    return this.viewers.profile(key);
   }
 
   /** A succeeded data operation must never fail because presence did. */
@@ -4806,6 +4818,7 @@ type RpcMethods =
   | "closeActor"
   | "closeAllSockets"
   | "touchViewerAgent"
+  | "viewerAgentProfile"
   | "scheduleIndex"
   | "pendingIndex"
   | "storageDelete"

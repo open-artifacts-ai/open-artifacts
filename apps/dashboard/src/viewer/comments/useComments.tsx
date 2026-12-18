@@ -4,6 +4,7 @@ import type {
   CommentThread,
   SelectionAnchor,
 } from "@oa/shared";
+import { VIEWER_PRESENCE_FLAG } from "@oa/shared";
 import {
   createContext,
   useCallback,
@@ -74,6 +75,8 @@ export type CommentsApi = {
   enabled: boolean;
   /** False while this layer is a hidden live-version preload (`ArtifactShell`). */
   shown?: boolean;
+  /** One subscription for the layer, shared by every row and composer. */
+  presence?: boolean;
   viewerId?: string | null;
   /** The signed-in viewer's display name (null when signed out). */
   viewerName?: string | null;
@@ -335,6 +338,7 @@ export function useCommentsController({
     !disabled && artifact.comments === true && mayRead && !isEmbed();
   const q = useThreads(id, wanted, !authed);
   const memberLinks = useFlag("comments.permalinks");
+  const presence = useFlag(VIEWER_PRESENCE_FLAG) && shown;
   const permalinkPath = (authed ? memberLinks : q.data?.permalinks)
     ? viewerPath
     : undefined;
@@ -785,6 +789,7 @@ export function useCommentsController({
     () => ({
       enabled,
       shown,
+      presence,
       viewerId,
       viewerName,
       canComment: mayComment,
@@ -883,6 +888,7 @@ export function useCommentsController({
     [
       enabled,
       shown,
+      presence,
       viewerId,
       viewerName,
       mayComment,

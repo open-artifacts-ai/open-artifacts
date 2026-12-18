@@ -8,8 +8,8 @@ import { hmacSign } from "../util/crypto.js";
  * First 16 base64url characters of HMAC(artifact id + NUL + identity) under
  * the `oa:viewer-presence` key. Per artifact, so it cannot link a viewer
  * across artifacts, and it reveals no user id, cookie or token.
- * `identity` is `u:{userId}`, `p:{oa_pid}`, `s:{random}` (no valid cookie: one
- * face per socket) or `a:{session or connection}` (an agent).
+ * `identity` uses `u:` for a user, `p:` for an anonymous session, `b:` for
+ * an owner's verified bus identity and `a:` for an unlinked connection.
  */
 export async function viewerPresenceKey(
   env: Pick<Env, "SESSION_SECRET">,

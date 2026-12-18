@@ -423,6 +423,7 @@ export function TitleBar({
   onPrint,
   versionsOpen,
   onVersions,
+  presence,
   live,
   newer = false,
   gone = false,
@@ -483,6 +484,7 @@ export function TitleBar({
   onVersions: () => void;
   /** The live-version chip, right after the version chip. */
   live?: ReactNode;
+  presence?: ReactNode;
   /** A newer version exists and isn't shown: a dot on the version chip. */
   newer?: boolean;
   /** Deleted or no access: Full screen, Versions and Share are disabled. */
@@ -1085,6 +1087,7 @@ export function TitleBar({
             {narrow || stage >= 3 ? "" : " for you"}
           </ShButton>
         )}
+        {presence}
         {comments && (
           <ShButton
             variant="outline"

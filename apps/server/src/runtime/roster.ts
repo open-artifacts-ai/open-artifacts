@@ -5,13 +5,20 @@
 // `viewers`; a token label goes only into `labels`, keyed by its owner.
 import {
   AGENT_PRESENT_MS,
+  type AgentTouch,
   ANIMALS,
   PRESENCE_LIST_MAX,
   PRESENCE_NAME_MAX,
   PRESENCE_PALETTE_SIZE,
   type PresenceEntry,
 } from "@oa/shared";
-import { cleanName, fnv1a, publicName } from "../services/agent-display.js";
+import {
+  cleanName,
+  faceOf,
+  fnv1a,
+  linkedAgentName,
+  publicName,
+} from "../services/agent-display.js";
 
 export { cleanName, fnv1a };
 
@@ -36,6 +43,7 @@ export const AGENTS_PER_OWNER = 4;
 export type AgentRow = {
   key: string;
   product: string | null;
+  verified?: string | null;
   assignedName?: string | null;
   owner: string;
   ownerActor: string;
@@ -45,6 +53,11 @@ export type AgentRow = {
   lastWrite: number | null;
   activity: string | null;
 };
+
+/** Internal proof snapshot, stored only for the life of the agent lease. */
+export function verifiedAgent(row: AgentRow): AgentTouch["verified"] {
+  return row.verified ? JSON.parse(row.verified) : undefined;
+}
 
 /** Stable color index; an agent's key is per session, so each gets its own. */
 export const colorOf = (key: string): number =>
@@ -170,14 +183,16 @@ export const buildRoster = (
   for (const a of live) if (a.assignedName) used.add(a.assignedName);
   for (const a of live) {
     const product = personName(a.product);
-    const base = product ?? "Agent";
-    let name = a.assignedName ?? base;
-    for (let n = 2; !a.assignedName && used.has(name); n++) {
+    const proof = verifiedAgent(a);
+    const animal = proof && faceOf(proof.identityId);
+    const base = proof ? clip(linkedAgentName(proof)) : (product ?? "Agent");
+    let name = proof ? base : (a.assignedName ?? base);
+    for (let n = 2; !proof && !a.assignedName && used.has(name); n++) {
       const suffix = `-${n}`;
       const room = PRESENCE_NAME_MAX - suffix.length;
       name = `${clip(base, room)}${suffix}`;
     }
-    if (!a.assignedName) newAgentNames.set(a.key, name);
+    if (!proof && !a.assignedName) newAgentNames.set(a.key, name);
     used.add(name);
     const activity = cleanName(a.activity);
     entries.push({
@@ -187,10 +202,11 @@ export const buildRoster = (
         key: a.key,
         kind: "agent",
         name,
-        named: product !== null,
-        color: colorOf(a.key),
+        named: !!proof || product !== null,
+        color: animal?.color ?? colorOf(a.key),
         agent: {
           owner: personName(a.owner) ?? "Member",
+          ...(animal && { linked: true, animal }),
           ...(product ? { product } : {}),
           state:
             a.lastWrite !== null && now - a.lastWrite <= AGENT_PRESENT_MS

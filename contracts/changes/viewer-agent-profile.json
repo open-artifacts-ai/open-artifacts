@@ -1,0 +1,8 @@
+{
+  "compatibility": "additive",
+  "tests": "Migration tests exercise the additive activity index and backfill. Viewer presence tests and the authorization matrix cover flag-off denial, interactive access, redaction by viewer, and filtering to readable pages.",
+  "changes": [
+    "add migrations 0119_agent_comment_activity.sql",
+    "add routes GET /api/v1/artifacts/:id/agent-profile"
+  ]
+}

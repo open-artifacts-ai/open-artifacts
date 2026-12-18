@@ -5,6 +5,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env as baseEnv } from "cloudflare:workers";
 import {
   AGENT_PRESENT_MS,
+  AgentProfileSchema,
   type ArtifactEvent,
   ArtifactEventSchema,
   type Member,
@@ -24,7 +25,10 @@ import { ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { revokeUserLive } from "../src/runtime/revoke.js";
 import { AGENTS_PER_OWNER } from "../src/runtime/roster.js";
 import { viewerAgent } from "../src/runtime/viewer-presence-agent.js";
+import { faceOf } from "../src/services/agent-display.js";
 import { getSummary, publish } from "../src/services/artifacts.js";
+import * as bus from "../src/services/bus.js";
+import { scanFirstComments } from "../src/services/first-comment-scan.js";
 import { getUser } from "../src/services/users.js";
 import {
   drainPendingWaitUntil,
@@ -234,6 +238,300 @@ const countAgents = (id: string) =>
         .one().n,
   );
 
+describe("viewer presence: verified profiles", () => {
+  const identity = {
+    identityId: newId(),
+    kind: "codex",
+    name: "Mountain Guide",
+    namespace: "plans-private",
+    machine: "Studio",
+  };
+  const actor = () => ({
+    kind: "user" as const,
+    ref: owner.userId,
+    agent: { name: "Codex", via: "g:private", identity },
+  });
+  const profile = async (path: string, u: U) => {
+    const response = await api(app, path, u.cookie);
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(JSON.stringify(data)).not.toContain(identity.identityId);
+    AgentProfileSchema.parse(data);
+    return data;
+  };
+
+  it("only follows a live, page-scoped, proved face and shapes each audience on the wire", async () => {
+    const id = await pub();
+    const [mine, team, restricted, signedOut] = [
+      await open(id, owner),
+      await open(id, viewer),
+      await open(id, guest),
+      await open(id, null),
+    ];
+    await tick(id);
+    const key = newId();
+    await runtimeStub(env, id).touchViewerAgent({
+      ownerActor: `u:${owner.userId}`,
+      owner: "Evie Owner",
+      authzAt: Date.now(),
+      key,
+      verified: { ...identity, version: "1.2.3" },
+      product: "Codex",
+      label: null,
+      write: true,
+      activity: "My draft",
+    });
+    const animal = faceOf(identity.identityId);
+    for (const socket of [mine, team, restricted, signedOut]) {
+      const [entry] = agents(await socket.until(hasAgent));
+      expect(socket.raw.join(" ")).not.toContain(identity.identityId);
+      if (socket === mine || socket === team) {
+        expect(entry).toMatchObject({
+          name: identity.name,
+          color: animal.color,
+          agent: {
+            animal,
+            linked: true,
+            owner: "Evie Owner",
+            state: "editing",
+          },
+        });
+      } else {
+        expect(entry).toEqual({
+          kind: "agent",
+          named: false,
+          color: 0,
+          name: "Agent",
+          key,
+        });
+      }
+      if (socket === mine)
+        expect(entry?.agent).toMatchObject({
+          mine: true,
+          activity: "My draft",
+        });
+      else
+        expect(JSON.stringify(entry)).not.toMatch(
+          /My draft|mine|Codex|Studio|plans-private/,
+        );
+    }
+    const path = `${R.agentProfile(id)}?viewer=${key}`;
+    const session = vi.spyOn(bus, "agentSessionOf").mockResolvedValue({
+      ...identity,
+      id: "agent1",
+      machineId: "machine1",
+      global: false,
+      machineLabel: "Studio.local",
+      state: "live",
+      running: true,
+      statusLabel: "Drafting",
+      updatedAt: new Date().toISOString(),
+      since: null,
+    });
+    try {
+      expect(await profile(path, owner)).toMatchObject({
+        name: identity.name,
+        animal,
+        state: "live",
+        mine: {
+          machine: "Studio",
+          app: "Codex",
+          version: "1.2.3",
+          namespace: "plans-private",
+          status: "Drafting",
+        },
+      });
+      expect(await profile(path, viewer)).toEqual({
+        name: identity.name,
+        animal,
+        owner: "Evie Owner",
+        state: "live",
+      });
+      session.mockResolvedValue(null);
+      expect(await profile(path, viewer)).toMatchObject({ state: "away" });
+      session.mockResolvedValue(undefined);
+      expect(await profile(path, viewer)).not.toHaveProperty("state");
+      for (const auth of [guest.cookie, null, await pat(owner, "agent")])
+        expect((await api(app, path, auth)).status).toBe(404);
+      expect(
+        (await api(app, path, owner.cookie, { headers: { "x-oa-embed": "1" } }))
+          .status,
+      ).toBe(404);
+      expect(
+        (
+          await api(
+            app,
+            path,
+            owner.cookie,
+            {},
+            { ...env, FLAG_OVERRIDES: "artifacts.viewer_presence=0" },
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await api(
+            app,
+            `${R.agentProfile(await pub())}?viewer=${key}`,
+            owner.cookie,
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await api(
+            app,
+            `${path}&identityId=${identity.identityId}`,
+            owner.cookie,
+          )
+        ).status,
+      ).toBe(400);
+      await tick(id, AGENT_PRESENT_MS + 1);
+      expect((await api(app, path, owner.cookie)).status).toBe(404);
+    } finally {
+      session.mockRestore();
+    }
+  });
+
+  it("replays old comments once, skipping copies and removing deleted references", async () => {
+    const id = await pub();
+    const store = runtimeStub(env, id);
+    const thread = newId(),
+      comment = newId();
+    const add = {
+      actor: actor(),
+      threadId: thread,
+      commentId: comment,
+      rate: "u:one",
+      anchor: { kind: "note" as const },
+      version: 1,
+      body: "Already on the page",
+    };
+    await store.commentsAdd(add);
+    await store.commentsAdd({
+      ...add,
+      threadId: newId(),
+      commentId: newId(),
+      actor: { ...actor(), origin: "copy" },
+    });
+    const rows = async () =>
+      (
+        await env.DB.prepare(
+          "select comment_id from agent_comment_activity where artifact_id=?",
+        )
+          .bind(id)
+          .all<{ comment_id: string }>()
+      ).results;
+    expect(await rows()).toEqual([{ comment_id: comment }]);
+    await env.DB.prepare(
+      "delete from agent_comment_activity where artifact_id=?",
+    )
+      .bind(id)
+      .run();
+    await env.DB.prepare(
+      "insert or replace into settings(key,value) values ('agent_comment_backfill','')",
+    ).run();
+    for (let i = 0; i < 50; i++) {
+      await scanFirstComments(env);
+      if (
+        !(await env.DB.prepare(
+          "select 1 from settings where key in ('agent_comment_backfill','user_words_backfill')",
+        ).first())
+      )
+        break;
+    }
+    expect(await rows()).toEqual([{ comment_id: comment }]);
+    await store.commentsDelete({
+      threadId: thread,
+      commentId: comment,
+      by: actor(),
+      moderator: true,
+    });
+    expect(await rows()).toEqual([]);
+  });
+
+  it("resolves authors and targets from stored comments and rechecks every work item's grants", async () => {
+    const id = await pub();
+    const hidden = await pub(owner, {
+      visibility: "private",
+      title: "Private itinerary",
+    });
+    const key = `agent:${"a".repeat(32)}`;
+    const thread = newId(),
+      comment = newId();
+    for (const page of [id, hidden]) {
+      await env.DB.prepare(
+        "update versions set agent_identity=? where artifact_id=?",
+      )
+        .bind(JSON.stringify(identity), page)
+        .run();
+      await runtimeStub(env, page).commentsAdd({
+        actor: actor(),
+        threadId: thread,
+        commentId: comment,
+        rate: "u:one",
+        anchor: { kind: "note" },
+        version: 1,
+        body: "Check the route",
+        extras: {
+          mentions: [
+            {
+              kind: "agent",
+              key,
+              name: identity.name,
+              owner: owner.userId,
+              identity,
+            },
+          ],
+        },
+      });
+      await env.DB.prepare(`insert into artifact_asks(artifact_id,thread_id,comment_id,addressee,open,answered,question,asker)
+        values (?,?,?,?,1,0,?,?)`)
+        .bind(
+          page,
+          thread,
+          comment,
+          viewer.userId,
+          "Approve?",
+          JSON.stringify(actor()),
+        )
+        .run();
+    }
+    const path =
+      R.agentProfile(id) +
+      "?thread=" +
+      thread +
+      "&comment=" +
+      comment +
+      "&detail=1";
+    const own = AgentProfileSchema.parse(await profile(path, owner));
+    expect(own.asks).toEqual([]);
+    expect(own.work).toHaveLength(4);
+    for (const ref of [path, `${path}&mention=${key}`]) {
+      const other = AgentProfileSchema.parse(await profile(ref, viewer));
+      expect(other.mine).toBeUndefined();
+      expect(other.work).toHaveLength(2);
+      expect(other.work?.every((item) => item.artifactId === id)).toBe(true);
+      expect(other.asks).toEqual([
+        { artifactId: id, thread, comment, question: "Approve?" },
+      ]);
+    }
+    expect(
+      (await api(app, `${path}&mention=forged`, owner.cookie)).status,
+    ).toBe(404);
+    await env.DB.prepare(
+      "update artifact_asks set answered=1 where artifact_id=?",
+    )
+      .bind(id)
+      .run();
+    expect(await profile(path, viewer)).toMatchObject({ asks: [] });
+    await env.DB.prepare("update artifacts set comments=0 where id=?")
+      .bind(id)
+      .run();
+    expect((await api(app, path, viewer.cookie)).status).toBe(404);
+  });
+});
+
 describe("viewer presence: AI agents", () => {
   it("binds read touches to the approved page and the request's own actor", async () => {
     const id = await pub(owner, { visibility: "private" });
@@ -337,15 +635,15 @@ describe("viewer presence: AI agents", () => {
         owner: "Evie Owner",
         product: "Claude Code",
         state: "viewing",
-        activity: "reading the plan",
       },
     });
+    expect(v.raw.join("\n")).not.toContain("reading the plan");
     await c.close();
   });
 
-  it("a publish through MCP makes it Editing with the change note as activity", async () => {
+  it("a publish through MCP makes it Editing with the change note as activity for its owner", async () => {
     const id = await pub();
-    const v = await open(id, viewer);
+    const v = await open(id, owner);
     const c = await connect(await grant(owner));
     await tick(id);
     await tool(c, "publish_artifact", {
@@ -672,6 +970,27 @@ describe("viewer presence: event and agent gates", () => {
       }
     },
   );
+
+  it("assigns an anonymous session on upgrade so a second tab reuses the same seat", async () => {
+    const id = await pub();
+    await tick(id);
+    const res = await api(app, R.events(id), null, {
+      headers: { upgrade: "websocket", "cf-connecting-ip": ip() },
+    });
+    if (!res.webSocket) throw new Error("expected websocket");
+    const me = wrap(res.webSocket);
+    const first = await me.until(() => true);
+    const cookie = res.headers.get("set-cookie");
+    expect(cookie).toMatch(
+      /^oa_pid=[A-Za-z0-9_-]{16}; Path=\/api\/v1\/artifacts\/; HttpOnly; SameSite=Strict/,
+    );
+    expect(cookie).not.toMatch(/expires|max-age|domain/i);
+    const [pair] = cookie?.split(";") ?? [];
+    if (!pair) throw new Error("Missing session cookie");
+    const tab = await open(id, null, { cookie: pair });
+    expect(tab.roster[0]).toEqual(first);
+    expect(tab.roster[0]?.total).toBe(1);
+  });
 
   it("uses a valid anonymous session per artifact and isolates missing or malformed cookies per socket", async () => {
     const id = await pub();
