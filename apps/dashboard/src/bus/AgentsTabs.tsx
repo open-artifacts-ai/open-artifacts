@@ -6,6 +6,7 @@
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { Projects } from "../settings/agents/Projects";
+import { MemoryHint } from "../settings/MemoryHint";
 import { AgentsHeading } from "./AgentsHeading";
 import { RolesTab } from "./RolesTab";
 import { Roster } from "./Roster";
@@ -39,6 +40,7 @@ export function AgentsTabs({
   return (
     <div className="mx-auto grid min-w-0 max-w-[1120px] gap-[var(--oa-space-4)]">
       <AgentsHeading />
+      {tab === "sessions" && <MemoryHint />}
       <nav
         aria-label="Agents sections"
         className="flex flex-wrap gap-x-[var(--oa-space-1)] gap-y-0 shadow-[inset_0_-1px_0_var(--color-border)]"

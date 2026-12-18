@@ -17,7 +17,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
   qk,
@@ -46,6 +46,7 @@ import {
 import { ConfirmDialog } from "./ConfirmDialog";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
 import { McpSetup, MEMORY_MCP_ANCHOR, SnippetTabs } from "./McpSetup";
+import { MemoryHint } from "./MemoryHint";
 import { StreamsCard } from "./Streams";
 import { saveTokenCommand } from "./snippets";
 import { Switch } from "./spaces/Switch";
@@ -158,7 +159,7 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
   ).length;
   const memoryCount = allGrants.length - mainCount;
   const shownGrants =
-    !memoryEnabled || scopeFilter === "all"
+    !memoryEnabled || revokeOnly || scopeFilter === "all"
       ? allGrants
       : allGrants.filter((g) =>
           scopeFilter === "memory"
@@ -185,7 +186,7 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
             : "Apps you approved can publish as you. One app can run many agents."
       }
     >
-      {memoryEnabled && allGrants.length > 0 && (
+      {memoryEnabled && !revokeOnly && allGrants.length > 0 && (
         <fieldset
           className="oa-mem-seg m-0 w-fit"
           aria-label="Filter connections by endpoint"
@@ -285,7 +286,7 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
               );
             })}
           </ul>
-          {memoryEnabled && (
+          {memoryEnabled && !revokeOnly && (
             <p className={`m-0 ${muted}`} data-memory-revoke-note="">
               Revoking a <strong>Memory</strong> grant stops that app from
               reading or saving memory without disconnecting its{" "}
@@ -768,12 +769,21 @@ export function Connections() {
   const fromMemory = useRouterState({
     select: (state) => state.location.hash === MEMORY_MCP_ANCHOR,
   });
+  const memoryToggle = useRef<HTMLButtonElement>(null);
+  function showMemory() {
+    const toggle = memoryToggle.current;
+    if (!toggle) return;
+    if (toggle.getAttribute("aria-checked") !== "true") toggle.click();
+    toggle.focus({ preventScroll: true });
+    toggle.closest("section")?.scrollIntoView?.({ block: "start" });
+  }
   return (
     <div className={STACK}>
       <ReadOnlyNote />
       <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
         {CONNECTIONS_INTRO}
       </p>
+      {memoryEnabled && canConnect && <MemoryHint onSetup={showMemory} />}
       <AgentSetupCard />
       <AgentRequests />
       {canConnect && mcpUrl && (
@@ -783,6 +793,7 @@ export function Connections() {
             mcpUrl={mcpUrl}
             mode={memoryEnabled ? "choose" : "main"}
             startOnMemory={fromMemory}
+            memoryToggleRef={memoryToggle}
           />
         </SettingsCard>
       )}
