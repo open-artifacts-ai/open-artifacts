@@ -331,6 +331,8 @@ describe("pr-title.yml", () => {
     expect(checkout.if).toBe("github.event_name == 'pull_request'");
     expect(checkout.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
     expect(checkout.with).toEqual({
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      ref: "${{ github.event.pull_request.base.sha }}",
       "sparse-checkout": "scripts/ci",
       "persist-credentials": false,
     });

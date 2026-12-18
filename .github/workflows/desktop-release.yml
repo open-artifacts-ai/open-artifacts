@@ -37,6 +37,20 @@ jobs:
       mac: ${{ steps.signing.outputs.mac }}
       win_mode: ${{ steps.signing.outputs.win_mode }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin one commit and protect signing keys from unreviewed refs
+        id: source
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+            echo "::error::Dispatch from main with a source commit on main"
+            exit 1
+          }
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Select signing credentials before building
         id: signing
         env:
@@ -103,25 +117,6 @@ jobs:
             mode=none
           fi
           echo "win_mode=$mode" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ inputs.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Pin one commit and protect signing keys from unreviewed refs
-        id: source
-        env:
-          SIGNING: ${{ steps.signing.outputs.mac == 'true' || steps.signing.outputs.win_mode != 'none' }}
-        run: |
-          # Every step in the Windows job can request the dispatch ref's OIDC
-          # token, even in an unsigned run. Never give main's token to a PR.
-          if [[ "$SIGNING" == true || "$GITHUB_REF" == refs/heads/main ]]; then
-            git merge-base --is-ancestor HEAD origin/main || {
-              echo "::error::Signing and dispatches from main require a commit from main"
-              exit 1
-            }
-          fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   mac:
     needs: prepare

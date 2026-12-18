@@ -80,11 +80,11 @@ describe("Windows release workflow", () => {
     const source = prepare.steps.find(
       (s: { id?: string }) => s.id === "source",
     );
-    expect(source.env.SIGNING).toContain(
-      "steps.signing.outputs.win_mode != 'none'",
+    expect(prepare.steps.indexOf(source)).toBeLessThan(
+      prepare.steps.indexOf(preflight),
     );
     expect(source.run).toContain(
-      "git merge-base --is-ancestor HEAD origin/main",
+      "git merge-base --is-ancestor HEAD refs/remotes/origin/main",
     );
     expect(windows.steps[0].with.ref).toContain("needs.prepare.outputs.sha");
   });

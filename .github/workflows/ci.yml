@@ -71,7 +71,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-        run: node --experimental-strip-types scripts/ci/release-commit-changed.ts --merge-group
+        run: |
+          set -eo pipefail
+          policy=$(mktemp -d)
+          git archive "$BASE_SHA" scripts/ci | tar -x -C "$policy"
+          node --experimental-strip-types "$policy/scripts/ci/release-commit-changed.ts" --merge-group
       # Fast path for release-please PRs: decided inside each job (a skipped or
       # missing job would count as passing a required check). The script comes from
       # the BASE commit, never from the code under test, and any error or any
