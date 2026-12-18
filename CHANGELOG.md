@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.533.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.2...v0.533.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **e2e:** check the invited member’s first page by onboarding flag in T19 ([#5093](https://github.com/open-artifacts-ai/open-artifacts/issues/5093)) ([cf472e4](https://github.com/open-artifacts-ai/open-artifacts/commit/cf472e47b7d1044a57ecac214a87c37f07e27b96))
+* **onboarding:** wait for an Artifacts client before crediting Desktop setup ([#5094](https://github.com/open-artifacts-ai/open-artifacts/issues/5094)) ([31f04be](https://github.com/open-artifacts-ai/open-artifacts/commit/31f04bed49612e719eca066689ee79782b39236d))
+
 ## [0.533.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.1...v0.533.2) (2026-12-18)
 
 
