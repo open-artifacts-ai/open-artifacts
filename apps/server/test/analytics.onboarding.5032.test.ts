@@ -665,6 +665,12 @@ describe("server-owned onboarding milestones (#5032)", () => {
       "agent_replied_to_mention",
       "onboarding_completed",
     ]);
+    const reply = captures().find(
+      (b) => b.event === "agent_replied_to_mention",
+    );
+    const done = captures().find((b) => b.event === "onboarding_completed");
+    expect(reply.timestamp).toBe(reply.properties.time);
+    expect(done.timestamp).toBe(reply.timestamp);
     await expectMember(userId, e);
     expect(JSON.stringify(captures())).not.toMatch(
       /Cedar|private|confidential/i,

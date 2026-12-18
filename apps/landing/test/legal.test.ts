@@ -83,7 +83,7 @@ describe("legal pages", () => {
       "IP address",
       "error messages",
       "prompt or memory content",
-      "No tracking script runs in your browser",
+      "No tracking script runs in your browser for these events",
       "Self-hosted instances send no setup events",
     ])
       expect(setup).toContain(phrase);

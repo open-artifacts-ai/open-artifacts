@@ -274,6 +274,8 @@ async function claimMemberFirst(
   details?: FirstDetails,
 ): Promise<void> {
   try {
+    // Measure the action before any background lookup or delivery delay.
+    const now = Date.now();
     const user = await getUser(env, userId);
     if (!user || isGuestRole(user.role)) return;
     const newStep =
@@ -323,7 +325,6 @@ async function claimMemberFirst(
       if (!fc) return;
       at = fc.at;
     }
-    const now = Date.now();
     const r = await stmt(env.DB, SET_FIRST)
       .bind(memberFirstKey(event, userId), String(at ?? now))
       .run();
@@ -333,8 +334,10 @@ async function claimMemberFirst(
       newStep ||
       (COMPLETION_STEPS.has(event) && (await onboardingAnalyticsOn(env, user)));
     const fields = extended && details ? firstProperties(details) : {};
+    // A slow capture mustn't place the final reply after its completion.
+    const timestamp = at ?? (extended ? now : undefined);
     await Promise.all([
-      sendMemberEvent(env, userId, { event, ...fields }, now, at),
+      sendMemberEvent(env, userId, { event, ...fields }, now, timestamp),
       extended && COMPLETION_STEPS.has(event) && claimCompletion(env, userId),
     ]);
   } catch (e) {
