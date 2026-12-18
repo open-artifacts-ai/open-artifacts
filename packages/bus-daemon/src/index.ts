@@ -144,6 +144,7 @@ import {
 import {
   CODEX_REFUSALS,
   type CodexAttestDeps,
+  type CodexInspection,
   type CodexRestore,
   codexArtifactsProxyNamespaces,
   codexAttestor,
@@ -264,6 +265,7 @@ import {
   openSessions,
   openState,
 } from "./presence/opencode.ts";
+import { type WindowsProbes, windowsProbes } from "./process-inspection.ts";
 import { proposeReach, REACH_COPY } from "./reach.ts";
 import {
   canonicalFolder,
@@ -478,6 +480,8 @@ const piLike = (hello: Hello) =>
 export const REF_BOUND = "agent_ref is bound to another live connection";
 
 export type DaemonDeps = {
+  /** Override the native Windows probes in daemon integration tests. */
+  windows?: Partial<WindowsProbes>;
   /** #3203: refreshes each instance's installed skills when its version changes. */
   skillRefresh?: LaneSkillRefresher;
   transports?: Partial<Record<AgentRecord["kind"], DeliverFn>>;
@@ -827,6 +831,10 @@ const agentFields = (a: AgentRecord, reason?: string): EventFields => ({
 
 export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const cfg = deps.config ?? readConfig();
+  const win =
+    process.platform === "win32" || deps.windows
+      ? windowsProbes(deps.windows)
+      : undefined;
   const log = deps.log ?? ((msg: string) => console.error(`oa-bus: ${msg}`));
   const watchFallback = new WatchFallbackTracker(log);
   const daemonWatchOpts = {
@@ -1030,9 +1038,21 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const t = bindingNow();
     if (t - bindingSweptAt < BINDING_SWEEP_MS) return;
     bindingSweptAt = t;
-    for (const [ref, claim] of bindings)
-      if (bindingLapsed(ref, claim, (p) => claudeSessions.procStart(p)))
-        bindings.delete(ref);
+    const sweep = (start: (pid: number) => string | null) => {
+      for (const [ref, claim] of bindings)
+        if (bindingLapsed(ref, claim, start)) bindings.delete(ref);
+    };
+    if (!win) return sweep(claudeSessions.procStart);
+    const closed = [...bindings].filter(([ref]) => !conns.has(ref));
+    if (closed.length)
+      void win.processes(closed.map(([, c]) => c.pid)).then((rows) => {
+        for (const [ref, claim] of closed)
+          if (
+            bindings.get(ref) === claim &&
+            bindingLapsed(ref, claim, (p) => rows?.get(p)?.start ?? null)
+          )
+            bindings.delete(ref);
+      });
   };
 
   /**
@@ -1665,7 +1685,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     cl.adapterLinksFile ?? join(home(), "adapter-links.json");
   const sameAdapterProc = (pid: number, procStart: string) => {
     if (!running(pid)) return false;
-    const now = claudeSessions.procStart(pid, procStart);
+    const now = win
+      ? win.startForCleanup(pid)
+      : claudeSessions.procStart(pid, procStart);
     return now === null || now === procStart;
   };
   let adapterSaved: AdapterLink[] = readAdapterLinks(
@@ -1674,9 +1696,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     log,
   ).filter((e) => sameAdapterProc(e.pid, e.procStart));
   let adapterWritten: string | undefined = JSON.stringify(adapterSaved);
-  const seedAdapterLinks = (rec: AgentRecord): void => {
+  const seedAdapterLinks = (rec: AgentRecord, start: string | null): void => {
     if (rec.pid === undefined || rec.linkHashes?.length) return;
-    const start = claudeSessions.procStart(rec.pid);
     const hit = adapterSaved.find(
       (e) =>
         e.ref === rec.ref &&
@@ -1696,7 +1717,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     for (const [ref, claim] of bindings) {
       const a = agents.byRef(ref);
       if (!a?.linkHashes?.length || a.pid !== claim.pid) continue;
-      const start = claim.start ?? claudeSessions.procStart(claim.pid);
+      const start =
+        claim.start ??
+        (win
+          ? win.startForCleanup(claim.pid)
+          : claudeSessions.procStart(claim.pid));
       if (!start || !sameAdapterProc(claim.pid, start)) continue;
       rows.push({
         ref,
@@ -1764,16 +1789,20 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const cxDiscoverDebounceMs = cx.discoverDebounceMs ?? 15;
   const cxControlThreads = cx.controlThreads ?? readCodexControlThreads;
   const cxControlRetryMs = cx.controlRetryMs ?? 150;
-  let onCodexHookThread: (thread: string) => void = () => {};
-  let discoverCodexNow: (only?: readonly string[]) => boolean = () => false;
+  let onCodexHookThread: (thread: string) => Promise<void> = async () => {};
+  let discoverCodexNow: (
+    only?: readonly string[],
+    io?: CodexInspection,
+  ) => boolean = () => false;
   /** One per daemon: it pins each Codex process's start and the call ids used. */
   /** Hellos admitted from a proxied call (#1856): link_proof only. */
   const linkOnly = new WeakSet<object>();
   const codexCheck = codexAttestor({
+    ...(win ? { platform: "win32", windows: win } : {}),
     underT3Code: (pid, start) => sessionUnderT3(pid, start, "codex"),
     // #1856 / #3995: the proxied instance entry's calls (legacy mcp-proxy swaps
-    // and `oa-bus mcp-artifacts` entries in $CODEX_HOME/config.toml) are
-    // attested as the adapter's are.
+    // and `mcp-artifacts` or `mcp-memory` entries in $CODEX_HOME/config.toml)
+    // are attested as the adapter's are.
     namespaces: () => [
       ...new Set([
         ...codexProxyNamespaces(home()),
@@ -1783,7 +1812,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ...cx,
   });
   /** Lock proofs run lsof (about 50-100 ms each), so not on every sync. */
-  const platform = cx.platform ?? process.platform;
+  const platform = cx.platform ?? (win ? "win32" : process.platform);
   const relockEvery = cx.relockEvery ?? 15;
   // An explicit relockEvery keeps its old meaning (one tick for both), so an
   // operator or a test that set it is not silently outranked on Darwin.
@@ -3101,17 +3130,28 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               a.instance === lane.name,
           );
       let rec = findRec();
+      const io = codexCheck.inspectWindows
+        ? await codexCheck.inspectWindows(
+            [frame.thread_id],
+            rec ? [rec.pid] : [],
+          )
+        : undefined;
+      if (codexStopped || lane.revoked) return;
       if (!rec) {
-        discoverCodexNow([frame.thread_id]);
+        discoverCodexNow([frame.thread_id], io);
         rec = findRec();
       }
       if (rec && lane.codexCheck && !lane.revoked) {
         const names = codexOaEntries(home(), instanceOrigin(lane.cfg.hub));
-        const hit = await codexCheck.remote(frame, {
-          pid: rec.pid as number,
-          namespaces: names.map(codexEntryNamespace),
-          cwd: rec.cwd,
-        });
+        const hit = await codexCheck.remote(
+          frame,
+          {
+            pid: rec.pid as number,
+            namespaces: names.map(codexEntryNamespace),
+            cwd: rec.cwd,
+          },
+          io,
+        );
         if (hit && findRec() === rec) {
           ok = true;
           const entry = names.find((n) => codexEntryNamespace(n) === hit.ns);
@@ -4483,9 +4523,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // (verified against lock + rollout) before its first OA write.
     onHabits: (req) => {
       if (req.codex_thread) {
-        try {
-          onCodexHookThread(req.codex_thread);
-        } catch {}
+        void onCodexHookThread(req.codex_thread).catch(() => {});
       }
       return (deps.habitsOff ?? (() => habitsOff(home())))()
         ? null
@@ -4979,7 +5017,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           }),
       };
     },
-    onHello: (hello, closed) => {
+    onHello: async (hello, closed) => {
       /**
        * agy S3: one watcher per agy process, admitted only while a
        * conversation of that process is on the bus; it gets that one's name.
@@ -5047,6 +5085,39 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // Only codex may leave it out: its cwd comes from the rollout (C26j).
       if (hello.cwd === undefined && hello.kind !== "codex")
         return { error: "cwd is required" };
+      // One observation covers the executable, start, reconnect claim and
+      // restored proofs. Never use a previous hello's PID as identity.
+      const current = bindings.get(hello.agent_ref);
+      if (
+        win &&
+        current &&
+        conns.has(hello.agent_ref) &&
+        (current.kind !== hello.kind ||
+          !piLike(hello) ||
+          current.token !== hello.bind_token)
+      )
+        return { error: REF_BOUND };
+      const needsProcess = piLike(hello) && !!hello.attest.proc_start;
+      const ids = new Set<number>();
+      if (needsProcess) ids.add(hello.pid);
+      if (current?.start && !conns.has(hello.agent_ref)) ids.add(current.pid);
+      const rows = win && ids.size ? await win.processes([...ids]) : undefined;
+      if (closed()) return { error: "the connection closed" };
+      const starts = new Map<number, string | null>();
+      const startFor = (pid: number) => {
+        if (!starts.has(pid))
+          starts.set(
+            pid,
+            win ? (rows?.get(pid)?.start ?? null) : startOfPid(pid),
+          );
+        return starts.get(pid) ?? null;
+      };
+      const prior = agents.byRef(hello.agent_ref);
+      const priorPid =
+        prior?.live && prior.kind === "codex" && prior.pid !== hello.codex?.ppid
+          ? prior.pid
+          : undefined;
+      const priorStart = prior?.procStart;
       // One log level: off unless OA_BUS_DEBUG=1, since Claude reconnects per tool call.
       // Called once the hello is accepted, never for a rejected one.
       const attested = (pid: number) => {
@@ -5059,7 +5130,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         deps.attest ??
         ((h) =>
           h.kind === "codex"
-            ? codexCheck.attest(h)
+            ? codexCheck.attest(h, priorPid)
             : h.kind === "t3code"
               ? attestT3Code(h, {
                   t3codeHome: deps.t3code?.t3codeHome,
@@ -5102,6 +5173,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                       ? (deps.freehand?.ancestors ?? oc.ancestors)
                       : oc.ancestors,
                   comm: oc.comm,
+                  ...(win && needsProcess
+                    ? {
+                        comm: (pid: number) => rows?.get(pid)?.comm ?? null,
+                        procStart: startFor,
+                      }
+                    : {}),
                   codex: codexCheck,
                   ...(deps.freehand?.freehandHome !== undefined
                     ? { freehandHome: deps.freehand.freehandHome }
@@ -5118,7 +5195,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   ...(deps.freehand?.isRunning !== undefined
                     ? { isRunning: deps.freehand.isRunning }
                     : {}),
-                  ...(deps.freehand?.procStart !== undefined
+                  ...(h.kind === "freehand" &&
+                  deps.freehand?.procStart !== undefined
                     ? { procStart: deps.freehand.procStart }
                     : {}),
                   ...(deps.freehand?.lockHolder !== undefined
@@ -5134,7 +5212,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 }))
       )(hello);
       // Codex may wait once for its call to reach the rollout: the rest runs after.
-      const admit = (check: Attest): HelloResult | { error: string } => {
+      const admit = (
+        check: Attest & { inspection?: CodexInspection },
+      ): HelloResult | { error: string } => {
         if (!check.ok) {
           ev(hello.kind === "codex" ? "codex_refused" : "agent_refused", {
             kind: hello.kind,
@@ -5155,7 +5235,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         let bindToken: string | undefined;
         // A binding lapses when its claimant is gone, its pid has another start time, or it sat closed too long.
         const claim = bindings.get(hello.agent_ref);
-        if (claim && bindingLapsed(hello.agent_ref, claim, startOfPid))
+        if (claim && bindingLapsed(hello.agent_ref, claim, startFor))
           bindings.delete(hello.agent_ref);
         const held = bindings.get(hello.agent_ref);
         // Every kind is checked: a claude-code or opencode v2 hello cannot take a bound socket ref.
@@ -5170,11 +5250,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           bindToken = held?.token ?? randomBytes(24).toString("base64url");
         const bound = (): { bind_token?: string } => {
           if (bindToken === undefined) return {};
+          const start = startFor(pid);
           bindings.set(hello.agent_ref, {
             token: bindToken,
             pid,
             kind: hello.kind,
-            ...(startOfPid(pid) ? { start: startOfPid(pid) as string } : {}),
+            ...(start ? { start } : {}),
           });
           return { bind_token: bindToken };
         };
@@ -5217,7 +5298,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           prev.kind === "codex" &&
           hello.kind === "codex" &&
           prev.pid !== pid &&
-          !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid }], true).size
+          (!codexCheck.inspectWindows ||
+            (check.inspection &&
+              prev === prior &&
+              prev.pid === priorPid &&
+              prev.procStart === priorStart)) &&
+          !codexCheck.sweep(
+            [{ thread: prev.ref, pid: prev.pid }],
+            true,
+            check.inspection,
+          ).size
         ) {
           prev.pid = pid;
           const start = codexCheck.startOf(pid);
@@ -5570,7 +5660,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           void claude.revive(rec.ref);
         }
         // #3593: a socket adapter back after a daemon restart keeps its proof.
-        if (piLike(hello)) seedAdapterLinks(rec);
+        if (piLike(hello)) seedAdapterLinks(rec, startFor(pid));
         conns.set(rec.ref, (conns.get(rec.ref) ?? 0) + 1);
         claimProofs();
         if (
@@ -6145,8 +6235,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const RESTORE_TRIES = 5;
   const restoreCodex = () => {
     if (deps.attest) return;
-    const attempt = (rows: CodexAgent[], tries: number) => {
+    const attempt = async (rows: CodexAgent[], tries: number) => {
       const again: CodexAgent[] = [];
+      const io =
+        rows.length && codexCheck.inspectWindows
+          ? await codexCheck.inspectWindows(
+              rows.map((r) => r.ref),
+              rows.map((r) => r.pid),
+            )
+          : undefined;
+      if (codexStopped) return;
       for (const r of rows) {
         if (agents.byRef(r.ref)) {
           restorePending.delete(r.ref);
@@ -6156,11 +6254,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ev("codex_restore_dropped", { thread: r.ref, pid: r.pid, reason });
         let res: CodexRestore | undefined;
         try {
-          res = codexCheck.restore({
-            thread: r.ref,
-            pid: r.pid,
-            start: r.procStart,
-          });
+          res = codexCheck.restore(
+            {
+              thread: r.ref,
+              pid: r.pid,
+              start: r.procStart,
+            },
+            io,
+          );
         } catch {}
         if (!res) {
           drop("error");
@@ -6257,12 +6358,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const delay = (deps.restoreRetryMs ?? 1000) * 2 ** tries;
       const t = setTimeout(() => {
         restoreTimers.delete(t);
-        attempt(again, tries + 1);
+        void attempt(again, tries + 1).catch((e) =>
+          log(`codex restore failed: ${errText(e)}`),
+        );
       }, delay);
       t.unref();
       restoreTimers.add(t);
     };
-    attempt(readCodexAgents(codexAgentsFile), 0);
+    return attempt(readCodexAgents(codexAgentsFile), 0);
   };
 
   /** #2029: each Codex thread proved here, kept so mail held for it can wake it. */
@@ -6370,20 +6473,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // The checks cost an lsof, a ps and rollout reads: not on every sync. A
       // known waiting ref that Codex has since loaded is rechecked on each
       // relock tick (~30 s) instead, so a reload does not wait out this bound.
-      if (
+      const recentlyChecked =
         wakeCheckedAt !== undefined &&
-        now - wakeCheckedAt < (cx.wakeCheckMs ?? 300_000)
-      ) {
-        // Mail was already observed. When Codex reloads its chat, recheck
-        // the hub on this lock sweep instead of waiting for another poll.
-        if (
-          !waitingForLoad.size ||
-          !codexCheck.holders([...waitingForLoad])?.size
-        )
-          return;
-      }
+        now - wakeCheckedAt < (cx.wakeCheckMs ?? 300_000);
+      if (recentlyChecked && !waitingForLoad.size) return;
+      const refs = rows.map((r) => r.ref);
+      const io = codexCheck.inspectWindows
+        ? await codexCheck.inspectWindows(refs)
+        : undefined;
+      if (codexStopped) return;
+      const held = codexCheck.holders(refs, io);
+      if (recentlyChecked && ![...waitingForLoad].some((ref) => held?.has(ref)))
+        return;
       wakeCheckedAt = now;
-      const held = codexCheck.holders(rows.map((r) => r.ref));
       if (!held) return;
       const once = (key: string, msg: string) => {
         if (wakeLogged.has(key + msg)) return;
@@ -6893,10 +6995,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         }
         controlMap = control;
         if (control.size > 0) {
+          const threads = [...control.keys()];
+          const io = codexCheck.inspectWindows
+            ? await codexCheck.inspectWindows(threads)
+            : undefined;
+          if (codexStopped || !codexRoutedHere()) return;
           const found = codexCheck.discover(
             codexKnownRefs(),
-            [...control.keys()],
+            threads,
             control,
+            io,
           );
           if (found === undefined) {
             transient = true;
@@ -6975,9 +7083,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     probeCodexControlEntries(only.map((t) => [t, retryMissing]));
   };
 
-  const discoverCodex = (only?: readonly string[]): boolean => {
+  const discoverCodex = (
+    only?: readonly string[],
+    io?: CodexInspection,
+  ): boolean => {
     if (!codexRoutedHere()) return false;
-    const found = codexCheck.discover(codexKnownRefs(), only);
+    const found = codexCheck.discover(codexKnownRefs(), only, undefined, io);
     if (found === undefined) return false;
     if (found.length > 0) admitDiscoveredCodex(found);
     return true;
@@ -6992,7 +7103,27 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
 
-  const scanNewCodexLocks = (): void => {
+  // Collect just the locks needed for this pass. A directory event and a
+  // scheduled retry for the same thread share one writer and process read.
+  const windowsDiscovery = (full: boolean): Set<string> => {
+    const threads = new Set<string>();
+    if (!codexRoutedHere()) return threads;
+    const known = codexKnownRefs();
+    for (const t of [
+      ...codexPending.keys(),
+      ...codexControlNewLocks,
+      ...paneWait.keys(),
+    ])
+      if (!known.has(t)) threads.add(t);
+    for (const name of readCodexLockNames() ?? []) {
+      if (!name.endsWith(".lock") || (!full && isCodexLockSeen(name))) continue;
+      const thread = name.slice(0, -5);
+      if (!known.has(thread)) threads.add(thread);
+    }
+    return threads;
+  };
+
+  const scanNewCodexLocks = (io?: CodexInspection): void => {
     if (!codexRoutedHere()) return;
     const fresh: string[] = [];
     const seen = new Set<string>();
@@ -7024,7 +7155,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       codexEventLocks.clear();
     }
     if (fresh.length === 0) return;
-    const found = codexCheck.discover(codexKnownRefs(), fresh);
+    const found = codexCheck.discover(codexKnownRefs(), fresh, undefined, io);
     if (found && found.length > 0) admitDiscoveredCodex(found);
     // A brand-new lock may precede rollout flush (or belong to a fresh untouched
     // TUI with no rollout yet, #3027): probe app-server control once per new lock.
@@ -7039,10 +7170,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (unadmitted.length > 0) probeCodexControl(unadmitted, true);
   };
 
-  const flushCodexPending = (): void => {
+  const flushCodexPending = (io?: CodexInspection): void => {
     if (!codexRoutedHere() || codexPending.size === 0) return;
     const list = [...codexPending.keys()];
-    const found = codexCheck.discover(codexKnownRefs(), list);
+    const found = codexCheck.discover(codexKnownRefs(), list, undefined, io);
     if (found === undefined) return;
     if (found.length > 0) admitDiscoveredCodex(found);
     for (const t of list) {
@@ -7063,11 +7194,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (codexStopped || !codexRoutedHere()) return;
     if (thread) queueCodexPending(thread);
     if (codexDiscoverTimer !== undefined) return;
-    codexDiscoverTimer = setTimeout(() => {
+    codexDiscoverTimer = setTimeout(async () => {
+      const io =
+        codexCheck.inspectWindows && !codexStopped
+          ? await codexCheck.inspectWindows([...windowsDiscovery(false)])
+          : undefined;
       codexDiscoverTimer = undefined;
       if (codexStopped) return;
-      scanNewCodexLocks();
-      flushCodexPending();
+      scanNewCodexLocks(io);
+      flushCodexPending(io);
       if (codexPending.size > 0 && cxWatchLocks && cxDiscoverDebounceMs > 0) {
         let minTries = CODEX_DISCOVER_TRIES;
         for (const tries of codexPending.values())
@@ -7172,13 +7307,26 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     } catch {}
   };
 
-  onCodexHookThread = (thread) => {
+  onCodexHookThread = async (thread) => {
     const parsed = CodexThreadIdSchema.safeParse(thread);
     if (!parsed.success || !codexRoutedHere()) return;
     const lockName = `${parsed.data}.lock`;
     if (existsSync(join(cxHome, "thread-writer-locks", lockName)))
       rememberCodexEventLock(lockName);
     const prev = agents.byRef(parsed.data);
+    const pid = prev?.pid;
+    const start = prev?.procStart;
+    const io = codexCheck.inspectWindows
+      ? await codexCheck.inspectWindows([thread], pid ? [pid] : [])
+      : undefined;
+    if (
+      codexStopped ||
+      !codexRoutedHere() ||
+      agents.byRef(parsed.data) !== prev ||
+      prev?.pid !== pid ||
+      prev?.procStart !== start
+    )
+      return;
     let sweptDead = false;
     if (
       prev?.live &&
@@ -7186,14 +7334,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       !codexCheck.sweep(
         [{ thread: prev.ref, pid: prev.pid, live: true }],
         true,
-        undefined,
+        io,
         refreshCodexCwd,
       ).size
     ) {
       prev.live = false;
       sweptDead = true;
     }
-    discoverCodex([parsed.data]);
+    discoverCodex([parsed.data], io);
     if (!agents.byRef(parsed.data)?.live) {
       if (sweptDead) {
         announceSessions();
@@ -7206,7 +7354,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
 
-  const discoverCodexTick = (relockTick: boolean): void => {
+  const discoverCodexTick = (
+    relockTick: boolean,
+    io?: CodexInspection,
+  ): void => {
     if (!codexRoutedHere()) {
       clearCodexControlState();
       closeCodexLockWatch();
@@ -7215,7 +7366,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ensureCodexLockWatch();
     if (!codexDiscoverStarted) {
       const names = readCodexLockNames();
-      if (names === undefined || !discoverCodex()) return;
+      if (names === undefined || !discoverCodex(undefined, io)) return;
       const nextDirLocks = new Set<string>();
       const unadmitted: string[] = [];
       for (const name of names) {
@@ -7227,7 +7378,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
       let liveUnadmitted: string[] = [];
       if (unadmitted.length > 0) {
-        const held = codexCheck.heldLocks(unadmitted);
+        const held = codexCheck.heldLocks(unadmitted, io);
         if (held === undefined) return;
         liveUnadmitted = [...held].sort();
       }
@@ -7237,9 +7388,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (liveUnadmitted.length > 0) probeCodexControl(liveUnadmitted, true);
       return;
     }
-    flushCodexPending();
-    scanNewCodexLocks();
-    if (relockTick) discoverCodex();
+    flushCodexPending(io);
+    scanNewCodexLocks(io);
+    if (relockTick) discoverCodex(undefined, io);
   };
 
   /**
@@ -7270,7 +7421,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             !retiredCodex.has(a.ref) &&
             (a.live || relockTick),
         );
-    const finish = (inspect?: CodexAttestDeps["procs"]) => {
+    const finish = (inspect?: CodexAttestDeps["procs"] | CodexInspection) => {
       if (codexStopped) return;
       try {
         syncCodexInner(candidates(), relockTick, lockTicks === 0, inspect);
@@ -7279,30 +7430,39 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (!deps.attest && relockTick) void wakeAway();
       }
     };
-    // Startup reconciles restored sessions before announcing them. Later
-    // POSIX ticks must not park every socket behind a slow ps.
-    if (firstCodexSync || !scanPids || deps.attest) {
+    // POSIX reconciles restored sessions on the first tick. Windows must
+    // never run CIM or a lock probe on the event loop, even at startup.
+    const windows = codexCheck.inspectWindows;
+    if ((!windows && (firstCodexSync || !scanPids)) || deps.attest) {
       firstCodexSync = false;
       return finish();
     }
     const pins = new Map(
       candidates().map(({ pid }) => [pid, codexCheck.startOf(pid)]),
     );
-    if (!pins.size) return finish();
+    const inspect = async (): Promise<
+      NonNullable<CodexAttestDeps["procs"]> | CodexInspection
+    > => {
+      const ids = [...pins.keys()];
+      if (windows) {
+        const threads = windowsDiscovery(!codexDiscoverStarted || relockTick);
+        if (lockTicks === 0) for (const a of candidates()) threads.add(a.ref);
+        return windows([...threads], ids);
+      }
+      const rows = await scanPids?.(ids).catch(() => undefined);
+      // A hello can replace the pinned process during ps. Never drop a
+      // new owner on the strength of an earlier process snapshot.
+      return (pids) =>
+        pids.every(
+          (id) => pins.has(id) && pins.get(id) === codexCheck.startOf(id),
+        )
+          ? rows
+          : undefined;
+    };
+    if (!windows && !pins.size) return finish();
     scanningCodex = true;
-    void scanPids([...pins.keys()])
-      .catch(() => undefined)
-      .then((rows) => {
-        // A hello can replace the pinned process during ps. Never drop a
-        // new owner on the strength of an earlier process snapshot.
-        finish((ids) =>
-          ids.every(
-            (id) => pins.has(id) && pins.get(id) === codexCheck.startOf(id),
-          )
-            ? rows
-            : undefined,
-        );
-      })
+    void inspect()
+      .then(finish)
       .catch((e) =>
         log(
           `codex session sync failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -7316,8 +7476,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     candidates: AgentRecord[],
     relockTick: boolean,
     lockTick: boolean,
-    inspect?: CodexAttestDeps["procs"],
+    inspect?: CodexAttestDeps["procs"] | CodexInspection,
   ) => {
+    const io = typeof inspect === "object" ? inspect : undefined;
     const all = candidates.map((a) => ({
       thread: a.ref,
       pid: a.pid,
@@ -7342,7 +7503,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
       if (dropped.length > 0) {
         // Immediate `codex resume` under a new PID revives on the same tick.
-        discoverCodex(dropped);
+        if (!discoverCodex(dropped, io) && io)
+          for (const thread of dropped) scheduleCodexDiscover(thread);
         if (dropped.some((t) => !agents.byRef(t)?.live)) announceSessions();
       }
     }
@@ -7350,7 +7512,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // Re-attest before retrying. Untouched threads may still be visible
       // only through the app-server control socket.
       const waiting = [...paneWait.keys()];
-      discoverCodex(waiting);
+      discoverCodex(waiting, io);
       probeCodexControl(waiting.filter((t) => paneWait.has(t)));
     }
     for (const [t, deadline] of paneWait)
@@ -7359,7 +7521,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         Date.now() - deadline > 60_000
       )
         paneWait.delete(t);
-    discoverCodexTick(relockTick);
+    discoverCodexTick(relockTick, io);
     rehomeCodex();
     renameCodexThreads();
     // persistCodex keeps only live threads: a restart during a drop still needs a hello.
@@ -7734,7 +7896,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   for (const row of savedAnnounced)
     if (row.kind === "codex" && row.retiredCodex)
       retiredCodex.set(row.ref, row.retiredCodex);
-  restoreCodex();
+  await restoreCodex();
   {
     const rows = readAntigravityAgents(agyAgentsFile);
     // What the file holds now: a row that does not come back is written out.

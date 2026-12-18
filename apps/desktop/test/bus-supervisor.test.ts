@@ -147,6 +147,8 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
   it.each([
     "unavailable",
     "persistent silence",
+    "wrong machine",
+    "wrong pid",
     "stopped before probe",
     "stopped during probe",
   ])(
@@ -204,6 +206,13 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
         else if (failure === "persistent silence")
           for (let i = 0; i < 3; i++)
             inspect.mockRejectedValueOnce(new DaemonSilentError("stalled"));
+        else if (failure === "wrong machine" || failure === "wrong pid")
+          inspect.mockResolvedValueOnce({
+            pid: failure === "wrong pid" ? 102 : 101,
+            machine_id:
+              failure === "wrong machine" ? "C".repeat(16) : machine.machine_id,
+            hub: "connected",
+          });
         else if (failure === "stopped before probe") running = false;
         else
           inspect.mockImplementationOnce(async () => {
@@ -212,12 +221,15 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
           });
         await bus.recheck?.();
         expect(bus.getStatus().state).toBe(
-          failure === "unavailable" || failure === "persistent silence"
-            ? "error"
-            : "stopped",
+          failure.startsWith("stopped") ? "stopped" : "error",
         );
-        if (failure === "persistent silence")
-          expect(inspect).toHaveBeenCalledTimes(3);
+        expect(inspect).toHaveBeenCalledTimes(
+          failure === "persistent silence"
+            ? 3
+            : failure === "stopped before probe"
+              ? 0
+              : 1,
+        );
         expect(running).toBe(false);
         inspect.mockClear();
         await bus.recheck?.();

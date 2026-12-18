@@ -7,6 +7,7 @@ import {
   ADAPTER_CAPS,
   type DaemonClient,
   type Hello,
+  helloTimeoutMs,
   LINK_PROOF_HEADER,
 } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
@@ -195,6 +196,37 @@ describe("Codex proxy: a proof per thread, bound on every call (#1856)", () => {
       expect(t.seen[0]?.headers.get("authorization")).toBe(
         "Bearer tok-env-value",
       );
+    }
+  });
+
+  it("keeps the proof deadline at two seconds after a slow Windows hello (#5091)", async () => {
+    let welcome = () => {};
+    const request = vi.fn(() => new Promise<never>(() => {}));
+    const t = setup({
+      linkMs: helloTimeoutMs("codex", "win32") + 2000,
+      connect: () =>
+        new Promise((resolve) => {
+          welcome = () =>
+            resolve({
+              welcome: { caps: [ADAPTER_CAPS.link] },
+              request,
+              close: vi.fn(),
+            } as unknown as DaemonClient);
+        }),
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const done = t.proxy.call(call(meta(TA, "call_a")));
+      await vi.advanceTimersByTimeAsync(18_000);
+      welcome();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(t.seen).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(t.seen[0]?.headers.has(LINK_PROOF_HEADER)).toBe(false);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

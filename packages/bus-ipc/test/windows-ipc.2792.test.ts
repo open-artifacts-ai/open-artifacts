@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { daemonStatus } from "../src/client.ts";
+import { daemonStatus, helloTimeoutMs } from "../src/client.ts";
 import {
   computePipeStatusProof,
   PIPE_SECRET_FILE,
@@ -647,6 +647,14 @@ describe("Windows named-pipe serveDaemon behavior (#2792, #4260)", () => {
   });
 });
 
+it("gives only the Windows hello enough time for each native lookup (#5091)", () => {
+  expect(helloTimeoutMs("opencode", "win32")).toBe(WIN_PROC_TIMEOUT_MS + 2000);
+  expect(helloTimeoutMs("codex", "win32")).toBe(3 * WIN_PROC_TIMEOUT_MS + 2000);
+  expect(helloTimeoutMs("codex", "darwin")).toBe(16_000);
+  expect(helloTimeoutMs("codex", "linux")).toBe(5000);
+  expect(helloTimeoutMs("opencode", "darwin")).toBe(5000);
+});
+
 describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
   it("validates PIDs strictly and never executes PowerShell for invalid PIDs", () => {
     expect(isValidPid(1)).toBe(true);
@@ -808,6 +816,32 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     expect(() =>
       winProcessInfo(123, { execSync, throwOnTimeout: true }),
     ).toThrow(timeoutErr);
+  });
+
+  it("limits a Windows batch to unique numeric PIDs and refuses bad output (#5091)", async () => {
+    const exec = vi.fn(async () =>
+      JSON.stringify([{ ProcessId: 7 }, { ProcessId: 9 }]),
+    );
+    expect(await winProcessListAsync({ exec, pids: [0, 7] })).toBeNull();
+    expect(await winProcessListAsync({ exec, pids: [] })).toEqual([]);
+    expect(exec).not.toHaveBeenCalled();
+    expect(await winProcessListAsync({ exec, pids: [7, 8, 7] })).toMatchObject([
+      { pid: 7 },
+    ]);
+    expect(exec).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.arrayContaining([
+        expect.stringContaining('-Filter "ProcessId=7 OR ProcessId=8"'),
+      ]),
+      expect.objectContaining({
+        timeout: WIN_PROC_TIMEOUT_MS,
+        windowsHide: true,
+      }),
+    );
+    exec.mockResolvedValueOnce("truncated");
+    expect(await winProcessListAsync({ exec, pids: [7] })).toBeNull();
+    exec.mockResolvedValueOnce("");
+    expect(await winProcessListAsync({ exec, pids: [7] })).toEqual([]);
   });
 
   it("walks ancestor chains, snapshots, and established TCP connections", async () => {

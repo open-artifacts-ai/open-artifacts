@@ -22,6 +22,7 @@ export {
   daemonSetWaiting,
   daemonStatus,
   HelloRefused,
+  helloTimeoutMs,
   type LinkProofReply,
   type RegisterLaunchResult,
 } from "./client.ts";

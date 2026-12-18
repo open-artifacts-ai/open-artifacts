@@ -11,6 +11,32 @@ import {
   type StatusReply,
 } from "./frames.ts";
 import { LineDecoder } from "./lines.ts";
+import { WIN_PROC_TIMEOUT_MS } from "./win-process.ts";
+
+/** Only the initial hello waits for native verification. A Windows Codex
+ * hello needs CIM, then possibly an active writer scan and its own scan.
+ * Socket plugins need one CIM query. A refusal always settles immediately. */
+export function helloTimeoutMs(
+  kind: Hello["kind"],
+  platform = process.platform,
+): number {
+  if (platform === "win32") {
+    if (kind === "codex") return 3 * WIN_PROC_TIMEOUT_MS + 2_000;
+    if (
+      kind === "opencode" ||
+      kind === "cyberstrike" ||
+      kind === "pi" ||
+      kind === "omp" ||
+      kind === "hermes" ||
+      kind === "openclaw" ||
+      kind === "kimi-work" ||
+      kind === "gemini-cli"
+    )
+      return WIN_PROC_TIMEOUT_MS + 2_000;
+  }
+  // A cold Codex hello on macOS may need both ps (8 s) and lsof (6 s).
+  return platform === "darwin" && kind === "codex" ? 16_000 : 5_000;
+}
 
 export type DaemonClient = {
   welcome: Extract<DaemonFrame, { type: "welcome" }>;
@@ -207,17 +233,10 @@ export async function connectDaemon(opts: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const welcomeRaw = await new Promise<DaemonFrame>((resolve, reject) => {
     waiters.push({ resolve, reject });
-    // A cold Codex hello on macOS may need both ps (8 s) and lsof (6 s).
-    timer = setTimeout(
-      () => {
-        reject(new DaemonSilentError("daemon did not answer hello"));
-        sock.destroy();
-      },
-      opts.timeoutMs ??
-        (process.platform === "darwin" && opts.hello.kind === "codex"
-          ? 16_000
-          : 5000),
-    );
+    timer = setTimeout(() => {
+      reject(new DaemonSilentError("daemon did not answer hello"));
+      sock.destroy();
+    }, opts.timeoutMs ?? helloTimeoutMs(opts.hello.kind));
     sock.write(`${JSON.stringify(opts.hello)}\n`);
   }).finally(() => clearTimeout(timer));
   if (welcomeRaw.type !== "welcome") {

@@ -191,6 +191,11 @@ describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
         'args = ["mcp-artifacts"]',
         `env = { OA_BUS_HOME = ${JSON.stringify(busDir)} }`,
         "",
+        "[mcp_servers.open-artifacts-memory]",
+        'command = "node"',
+        'args = ["oa-bus.mjs", "mcp-memory", "--instance", "http://localhost:8787"]',
+        `env = { OA_BUS_HOME = ${JSON.stringify(busDir)} }`,
+        "",
         "[mcp_servers.disabled_oa]",
         'command = "oa-bus"',
         'args = ["mcp-artifacts"]',
@@ -205,6 +210,7 @@ describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
 
     expect(codexArtifactsProxyNamespaces(codexDir, busDir)).toEqual([
       "mcp__open_artifacts",
+      "mcp__open_artifacts_memory",
     ]);
     expect(
       parseCodexArtifactsProxyNamespaces(

@@ -1,11 +1,15 @@
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
-import { LINK_PROOF_HEADER } from "@oa/bus-ipc";
+import { helloTimeoutMs, LINK_PROOF_HEADER } from "@oa/bus-ipc";
 import { parseAnswer, type Rpc } from "./parse-answer.ts";
 
 /** The daemon gets this long to take a link_proof; later, the call goes unlinked. */
 export const PROOF_MS = 2000;
 /** The whole link step (session lookup, hello, link_proof) gets this long; later, the call goes unlinked. */
 export const LINK_MS = 3000;
+/** Windows Codex opens a freshly attested daemon connection per proxied
+ * call. Neither handshake time nor writer contention extends link_proof. */
+export const CODEX_LINK_MS =
+  process.platform === "win32" ? helloTimeoutMs("codex") + PROOF_MS : LINK_MS;
 /** One request to the instance. */
 export const UPSTREAM_MS = 60_000;
 /** Proofs kept (one per session or thread); the oldest is dropped (it gets a new one next call). */

@@ -330,7 +330,13 @@ export function createWorkspaceBus(
           state: "running",
           hubConnected: connected,
         });
-      } else if (!owned || (current.pid !== null && ++attempts >= 40)) {
+      } else if (
+        reply ||
+        !owned ||
+        (current.pid !== null && ++attempts >= 40)
+      ) {
+        // Only a missing listener can still be starting. A reply for another
+        // machine or process is a failed identity check on the first attempt.
         throw new Error("Bus unavailable");
       } else set({ ...current, state: "starting", hubConnected: false });
       timer = setTimeout(

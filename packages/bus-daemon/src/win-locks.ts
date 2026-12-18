@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import {
   isValidPid,
@@ -87,28 +87,49 @@ $rows = @(foreach ($file in $files) { [WriterLock]::Inspect($file, $PID) })
 [Console]::WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject @{self=$PID; rows=$rows}))
 `;
 
-export function probeWindowsLocks(files: string[]): string {
-  // Paths are data on stdin, never PowerShell source or unbounded argv.
+const args = ["-NoProfile", "-NonInteractive", "-Command", PROBE];
+function options() {
   const temp = tmpdir();
-  return execFileSync(
-    windowsPowerShellPath(),
-    ["-NoProfile", "-NonInteractive", "-Command", PROBE],
-    {
-      input: JSON.stringify(files),
-      encoding: "utf8",
-      timeout: WIN_PROC_TIMEOUT_MS,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-      // PowerShell 5.1 can create AppData in the caller's HOME even with -NoProfile.
-      env: {
-        ...process.env,
-        HOME: undefined,
-        USERPROFILE: temp,
-        APPDATA: temp,
-        LOCALAPPDATA: temp,
-      },
+  return {
+    encoding: "utf8" as const,
+    timeout: WIN_PROC_TIMEOUT_MS,
+    windowsHide: true,
+    // PowerShell 5.1 can create AppData in the caller's HOME even with -NoProfile.
+    env: {
+      ...process.env,
+      HOME: undefined,
+      USERPROFILE: temp,
+      APPDATA: temp,
+      LOCALAPPDATA: temp,
     },
-  );
+  };
+}
+
+export function probeWindowsLocks(files: string[]): string {
+  return execFileSync(windowsPowerShellPath(), args, {
+    ...options(),
+    input: JSON.stringify(files),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+/** Same native probe and strict result validation, without blocking the IPC loop. */
+export function lockHoldersWindowsAsync(
+  files: string[],
+): Promise<Map<string, number[]> | undefined> {
+  if (!files.length) return Promise.resolve(new Map());
+  return new Promise((resolve) => {
+    const child = execFile(
+      windowsPowerShellPath(),
+      args,
+      options(),
+      (err, output) =>
+        resolve(err ? undefined : lockHoldersWindows(files, () => output)),
+    );
+    // Paths are data on stdin, never PowerShell source or unbounded argv.
+    child.stdin?.on("error", () => resolve(undefined));
+    child.stdin?.end(JSON.stringify(files));
+  });
 }
 
 const pid = z.number().refine(isValidPid);

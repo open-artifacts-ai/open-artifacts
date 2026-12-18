@@ -203,8 +203,8 @@ const SINGLE_PROC_SCRIPT = (pid: number): string =>
 const ANCESTOR_CHAIN_SCRIPT = (pid: number, maxDepth: number): string =>
   `$map = @{}; Get-CimInstance Win32_Process | ForEach-Object { $map[[int]$_.ProcessId] = $_ }; $cur = ${pid}; $out = @(); for ($i = 0; $i -lt ${maxDepth} -and $cur -gt 0; $i++) { $p = $map[$cur]; if (-not $p) { break }; $out += [pscustomobject]@{ ProcessId = [int]$p.ProcessId; ParentProcessId = [int]$p.ParentProcessId; Name = $p.Name; ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine; CreationDateUtc = if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') } else { $null } }; $next = [int]$p.ParentProcessId; if ($next -le 0 -or $next -eq $cur) { break }; $cur = $next }; if ($out.Count -gt 0) { $out | ConvertTo-Json -Compress }`;
 
-const ALL_PROCS_SCRIPT =
-  "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,@{Name='CreationDateUtc';Expression={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{$null}}} | ConvertTo-Json -Compress";
+const processListScript = (filter = "") =>
+  `$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process${filter} | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,@{Name='CreationDateUtc';Expression={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{$null}}} | ConvertTo-Json -Compress`;
 
 const ESTABLISHED_TCP_SCRIPT = (pid: number): string =>
   `Get-NetTCPConnection -OwningProcess ${pid} -State Established -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort | ConvertTo-Json -Compress`;
@@ -378,19 +378,31 @@ export function winAncestorChain(
 export function winProcessSnapshot(
   deps: WinExecDeps = {},
 ): Map<number, WinProcessInfo> | null {
-  const out = runPowerShellSync(ALL_PROCS_SCRIPT, deps);
+  const out = runPowerShellSync(processListScript(), deps);
   if (out === null) return null;
   const list = parseWinProcessListJson(out);
   if (list.length === 0) return null;
   return new Map(list.map((p) => [p.pid, p]));
 }
 
-/** Async list of all running Windows processes, or null on query failure. */
+/** One CIM request for a batch of PIDs (all processes if omitted). No command lines. */
 export async function winProcessListAsync(
-  deps: WinExecAsyncDeps = {},
+  deps: WinExecAsyncDeps & { pids?: readonly number[] } = {},
 ): Promise<WinProcessInfo[] | null> {
-  const out = await runPowerShellAsync(ALL_PROCS_SCRIPT, deps);
-  return out === null ? null : parseWinProcessListJson(out);
+  const pids = deps.pids && new Set(deps.pids);
+  if (pids?.size === 0) return [];
+  if (pids && ![...pids].every(isValidPid)) return null;
+  // Avoid the cost of serializing the entire process table for each hello
+  // and liveness tick. Bound the WQL expression for unusually large sweeps.
+  const filter =
+    pids && pids.size <= 64
+      ? ` -Filter "${[...pids].map((pid) => `ProcessId=${pid}`).join(" OR ")}"`
+      : "";
+  const out = await runPowerShellAsync(processListScript(filter), deps);
+  if (out === null) return null;
+  const rows = parseWinProcessListJson(out);
+  if (!rows.length && (out.trim() || !filter)) return null;
+  return pids ? rows.filter((p) => pids.has(p.pid)) : rows;
 }
 
 function formatWinEndpoint(addr: string, port: number): string | null {
