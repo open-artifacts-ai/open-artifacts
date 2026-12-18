@@ -43,7 +43,7 @@ chmod 700 "$state"
 counter="$state/$key"
 # Serialize overlapping stops for this exact tree and session only.
 exec 9>>"$counter"
-flock 9
+if command -v flock >/dev/null 2>&1; then flock 9; fi
 tries=$(<"$counter")
 tries=${tries:-0}
 if (( tries < 3 )); then

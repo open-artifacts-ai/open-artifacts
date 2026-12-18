@@ -16,7 +16,15 @@ const skill = ".claude/skills/verify/SKILL.md";
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" });
 
-it("only exposes the project settings, Stop hook and verify guide", () => {
+it("points both agent entry points to the shared verification guide", () => {
+  const guide = readFileSync("docs/verify.md", "utf8");
+  expect(guide).toContain("scripts/check.sh");
+  expect(guide).toContain("HOSTED=1");
+  expect(readFileSync("AGENTS.md", "utf8")).toContain("](docs/verify.md)");
+  expect(readFileSync(skill, "utf8")).toContain("](../../../docs/verify.md)");
+});
+
+it("only exposes the project settings, Stop hook and verify skill", () => {
   const ignored = [
     ".claude/settings.local.json",
     ".claude/worktrees/foo",
