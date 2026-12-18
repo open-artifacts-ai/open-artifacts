@@ -280,8 +280,8 @@ const swap = (
   return Object.fromEntries(
     Object.entries(v).map(([k, x]) => [
       k,
-      // A version's agent takes the row's name; here the person should show.
-      k === "agent"
+      // Hide a version's agent to show the person, preserving capabilities.agent.
+      k === "agent" && typeof x === "object"
         ? null
         : keys.includes(k) && x && pick(x as { email?: string })
           ? goneRef
