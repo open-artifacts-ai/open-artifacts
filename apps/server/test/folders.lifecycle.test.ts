@@ -499,13 +499,13 @@ describe("statement counts", () => {
       }>();
 
   for (const n of [1, 2000]) {
-    it(`trash and restore are 10 and 7 statements for ${n} page(s)`, async () => {
+    it(`trash and restore are 11 and 7 statements for ${n} page(s)`, async () => {
       const f = await makeFolder(OFF, own.m, { name: `count ${n}` });
       await bulk(f.id, n);
       const t = counting(OFF);
       const r = await trashFolder(t.env, own.m, f.id);
       expect(r.pages).toBe(n);
-      expect(t.batches.filter((n) => n > 2)).toEqual([10]);
+      expect(t.batches.filter((n) => n > 2)).toEqual([11]);
       const rs = counting(OFF);
       await restoreFolder(rs.env, own.m, f.id);
       expect(rs.batches).toEqual([7]);
@@ -518,7 +518,7 @@ describe("statement counts", () => {
     });
   }
 
-  it("20,000 pages with search rows and follows: one batch of 10 and one of 7; rows written pinned; everything comes back", async () => {
+  it("20,000 pages with search rows and follows: one batch of 11 and one of 7; rows written pinned; everything comes back", async () => {
     const f = await makeFolder(OFF, own.m, { name: "count 20000" });
     await bulk(f.id, 20_000, true);
     expect(await rowsOf(f.id)).toEqual({
@@ -540,7 +540,7 @@ describe("statement counts", () => {
     });
     const r = await trashFolder(t.env, own.m, f.id);
     expect(r.pages).toBe(20_000);
-    expect(t.batches.filter((n) => n > 2)).toEqual([10]);
+    expect(t.batches.filter((n) => n > 2)).toEqual([11]);
     // The FTS delete and the follows delete ran on real rows.
     expect(await rowsOf(f.id)).toEqual({
       live: 0,
@@ -591,7 +591,7 @@ describe("statement counts", () => {
     await noProblems();
     const t = counting(OFF);
     await trashFolder(t.env, own.m, root.id);
-    expect(t.batches.filter((n) => n > 2)).toEqual([10]);
+    expect(t.batches.filter((n) => n > 2)).toEqual([11]);
     const trashed = await env.DB.prepare(
       "select count(*) n from folders where deleted_via = ? and deleted_at is not null",
     )
@@ -629,7 +629,7 @@ describe("statement counts", () => {
     const pg = await mkPage(parent as string);
     const t = counting(OFF);
     await trashFolder(t.env, own.m, top);
-    expect(t.batches.filter((n) => n > 2)).toEqual([10]);
+    expect(t.batches.filter((n) => n > 2)).toEqual([11]);
     expect((await pageOf(pg))?.d).not.toBeNull();
     const stamped = await env.DB.prepare(
       "select count(*) n from folders where deleted_via = ? and deleted_at is not null",

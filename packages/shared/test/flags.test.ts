@@ -68,6 +68,7 @@ describe("runtime flag registry (#3947)", () => {
       "folders.project_links",
       "folders.bulk_mcp_move",
       "asks.undo_send",
+      "asks.decision_subscriptions",
       "settings.theme_picker",
       "settings.directory",
     ]);

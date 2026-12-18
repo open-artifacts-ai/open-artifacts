@@ -292,7 +292,8 @@
     "0115_system_ask_reservations.sql": "unmarked",
     "0116_bus_send_keys.sql": "unmarked",
     "0117_inbox_agent_threads.sql": "additive-reviewed",
-    "0118_recall_vectors.sql": "additive-reviewed"
+    "0118_recall_vectors.sql": "additive-reviewed",
+    "0119_ask_follows.sql": "unmarked"
   },
   "rateLimits": {
     "anonId": {

@@ -19,6 +19,7 @@ import { setCommentReaction } from "../../services/comment-reactions.js";
 import {
   addReply,
   addThread,
+  askNotifyTargets,
   type CommentViewer,
   type CommentWho,
   editComment,
@@ -289,6 +290,36 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
       const { viewer, proof } = await open(i.id, "comments.read");
+      if (i.notifyTargets) {
+        if (
+          viewer.guest ||
+          viewer.capped ||
+          (await isOutsideMember(env, t.user.id))
+        )
+          throw new ApiError("not_found", "Not found");
+        if (
+          Object.keys(i).some(
+            (k) => !["id", "notifyTargets", "verbose"].includes(k),
+          )
+        )
+          throw new ApiError("bad_request", "Use notifyTargets alone with id.");
+        const targets = (await askNotifyTargets(env, i.id, t.user.id)).map(
+          ({ key, name, address }) => ({
+            key,
+            name,
+            namespace: address.namespace,
+          }),
+        );
+        await recheck(env, i.id, caller, "comments.enabled");
+        const notifyTargets = i.verbose
+          ? targets
+          : fitItemsToBudget(targets, 64, MCP_DEFAULT_JSON_BUDGET_BYTES).items;
+        const truncated = notifyTargets.length < targets.length;
+        return ok(
+          `Found ${notifyTargets.length} recipients for ask.notify.${truncated ? " Use verbose for all." : ""}`,
+          { notifyTargets, truncated },
+        );
+      }
       // A queued notification or a web view cannot complete the Desktop
       // proof. Check only the comments actually returned to this agent.
       const threadListResult = (
@@ -471,6 +502,8 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         !viewer.guest &&
         !viewer.capped &&
         !(await isOutsideMember(env, t.user.id));
+      if (!canMention && i.ask?.notify)
+        throw new ApiError("not_found", "Not found");
       if (!canMention && i.mentions?.length)
         throw new ApiError("forbidden", "Only team members can mention here.");
       const tokens = canMention ? mentionTokens(i.body) : [];

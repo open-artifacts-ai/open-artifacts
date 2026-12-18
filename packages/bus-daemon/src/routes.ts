@@ -496,6 +496,7 @@ export function routeLocal(
               type: frame.type,
               from_ref: ref,
               artifact: frame.artifact,
+              ...(frame.events ? { events: frame.events } : {}),
             };
       if (!ClientFrameSchema.safeParse(build("probe")).success)
         return {

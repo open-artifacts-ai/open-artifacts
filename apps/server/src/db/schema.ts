@@ -1582,6 +1582,44 @@ export const follows = sqliteTable(
   ],
 );
 
+// Scoped Ask answer subscriptions (#5062). No name-based identity fallback.
+export const askFollows = sqliteTable(
+  "ask_follows",
+  {
+    id: integer("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    subscriber: text("subscriber").notNull(),
+    artifactId: text("artifact_id").references(() => artifacts.id, {
+      onDelete: "cascade",
+    }),
+    folderId: text("folder_id").references((): AnySQLiteColumn => folders.id, {
+      onDelete: "cascade",
+    }),
+    spaceId: text("space_id").references(() => spaces.id, {
+      onDelete: "cascade",
+    }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    check(
+      "ask_follows_scope",
+      sql`(${t.artifactId} is not null) + (${t.folderId} is not null) + (${t.spaceId} is not null) = 1`,
+    ),
+    index("ask_follows_subscriber").on(t.userId, t.subscriber),
+    uniqueIndex("ask_follows_artifact")
+      .on(t.artifactId, t.userId, t.subscriber)
+      .where(sql`${t.artifactId} is not null`),
+    uniqueIndex("ask_follows_folder")
+      .on(t.folderId, t.userId, t.subscriber)
+      .where(sql`${t.folderId} is not null`),
+    uniqueIndex("ask_follows_space")
+      .on(t.spaceId, t.userId, t.subscriber)
+      .where(sql`${t.spaceId} is not null`),
+  ],
+);
+
 // The member's "agents that get share notices" (#1292): bus addresses, none
 // by default (a `shared` notice with none picked is dropped).
 export const shareNoticeAgents = sqliteTable(

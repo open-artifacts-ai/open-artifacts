@@ -48,6 +48,7 @@ import { installCache } from "../install-cache.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
   storeCall as call,
+  decisionSubscriptionsEnabled,
   designBoardInVersion,
   type PageProof,
   pageOf,
@@ -282,7 +283,7 @@ export type CommentViewer = {
   readOnly?: boolean;
   /**
    * #2224: the viewer is an agent (an MCP caller) with this connection; absent
-   * for a person. An agent sees `answer.yes` only on an ask it posted itself.
+   * for a person. Only an author or a disclosed named role can get `answer.yes`.
    */
   agent?: AgentAttr | null;
   /**
@@ -984,6 +985,91 @@ const threadAgentView = (
   };
 };
 
+/** #5062. Keep the roster private to the asking member. Resolve the
+ * reading session's roles fresh, never from the display-name cache. A
+ * passive recipient gets at most an action-free work choice. */
+async function withDecisionRouting(
+  env: Env,
+  viewer: CommentViewer,
+  stored: StoredComment[],
+  views: Comment[],
+) {
+  const id = viewer.userId;
+  if (
+    !id ||
+    outsider(viewer) ||
+    !stored.some(
+      (c) =>
+        c.author.ref === id && (c.ask?.notify || c.ask?.answer?.recipients),
+    )
+  )
+    return;
+  const user = await getUser(env, id);
+  if (!user || !(await decisionSubscriptionsEnabled(env, user))) return;
+  const identity = viewer.agent?.identity?.identityId;
+  // A role's display name is part of the disclosure. Index the active
+  // bus assignments by immutable ID and fail closed on a rename or move.
+  const heldNames = new Map<string, string>();
+  if (identity && stored.some((c) => c.ask?.answer)) {
+    const face = (await agentFacesOf(env, id, [identity])).get(identity);
+    for (const interval of face?.intervals ?? [])
+      if (interval.until === null)
+        heldNames.set(`role:${interval.roleId}`, interval.role);
+  }
+  for (const [i, c] of stored.entries()) {
+    const ask = c.ask;
+    const view = views[i]?.ask;
+    if (
+      !view ||
+      !ask ||
+      c.deleted ||
+      maskedFor(c, viewer) ||
+      c.author.kind !== "user" ||
+      c.author.ref !== id
+    )
+      continue;
+    if (ask.notify?.length && ask.notify.every((p) => p.owner === id))
+      view.notify = ask.notify.map(({ key, name }) => ({ key, name }));
+    const answer = ask.answer;
+    if (
+      !identity ||
+      !answer ||
+      !view.answer ||
+      ask.shape ||
+      ask.memoryProposal ||
+      ask.irreversible ||
+      ask.replacedBy ||
+      ask.withdrawn ||
+      ask.confirm ||
+      answer.ownWords !== undefined ||
+      !ask.options.some((option) => option.id === answer.optionId)
+    )
+      continue;
+    const personal = personalPick(c, id);
+    if (
+      personal &&
+      answer.disclosed &&
+      c.author.agent?.identity &&
+      view.notify?.some(({ key, name }) => {
+        const roleId = roleIdFromKey(key);
+        return roleId !== undefined && heldNames.get(`role:${roleId}`) === name;
+      })
+    ) {
+      view.answer.yes = true;
+    }
+    const recipients = answer.recipients;
+    if (
+      recipients &&
+      !view.answer.yes &&
+      (recipients.includes(`agent:${identity}`) ||
+        recipients.some((recipient) => heldNames.has(recipient))) &&
+      !ask.options.some((o) => o.action) &&
+      (personal || teammateWorkChoice(ask, id))
+    )
+      view.answer.workChoice = true;
+  }
+}
+
 async function threadViews(
   env: Env,
   artifactId: string,
@@ -1050,6 +1136,12 @@ async function threadViews(
         }
       : {}),
   }));
+  await withDecisionRouting(
+    env,
+    viewer,
+    threads.flatMap((t) => t.comments),
+    out.flatMap((t) => t.comments),
+  );
   await fillReplacedTitles(
     env,
     out.flatMap((t) => t.comments),
@@ -2008,6 +2100,7 @@ async function commentView(
     viewer,
     await ctxFor(env, ids, hasAgent(c), { comments: [c] }),
   );
+  await withDecisionRouting(env, viewer, [c], [out]);
   await fillReplacedTitles(env, [out], viewer);
   await withPictures(
     env,
@@ -2736,6 +2829,47 @@ const AGENT_KEY = /^agent:[0-9a-f]{32}$/;
 const unknownKey = (key: string) =>
   new ApiError("bad_request", `Unknown agent or person: ${key}`);
 
+// #5062. CCs are neither mentions nor voters. Only this person's own
+// roster counts, including held roles. Session keys bind to an identity
+// now, so a later agent reusing the name cannot receive the decision.
+export async function askNotifyTargets(
+  env: Env,
+  artifactId: string,
+  userId: string,
+) {
+  const user = await getUser(env, userId);
+  if (!user || !(await decisionSubscriptionsEnabled(env, user)))
+    throw new ApiError("not_found", "Ask decision subscriptions are disabled.");
+  const access = await accessLevel(env, callerOf(user), artifactId);
+  if (!access || access.sealed) throw new ApiError("not_found", "Not found");
+  const own = await viewerRosterAgents(env, artifactId, userId, true);
+  return own.filter(
+    (a) =>
+      a.userId === userId &&
+      !a.vacant &&
+      ((a.online && a.linked) || !!roleIdFromKey(a.key)),
+  );
+}
+
+async function resolveAskNotify(
+  env: Env,
+  artifactId: string,
+  userId: string,
+  refs: KeyRef[],
+): Promise<StoredAgent[]> {
+  const own = await askNotifyTargets(env, artifactId, userId);
+  return Promise.all(
+    [...new Set(refs.map((r) => r.key))].map(async (key) => {
+      const target = own.find((a) => a.key === key);
+      if (!target) throw unknownKey(key);
+      if (roleIdFromKey(key)) return storedAgent(target);
+      const identity = await agentIdentityOf(env, userId, target.address);
+      if (!identity) throw unknownKey(key);
+      return storedAgent(target, identity);
+    }),
+  );
+}
+
 // #4732: resolve MCP mentions only from the caller's own live snapshot.
 // A held role and its public session name both address the same role key.
 async function siblingTargets(
@@ -2965,6 +3099,10 @@ async function resolveExtras(
   let replacesByRole = false;
   const asked: RosterAgent[] = [];
   if (askIn) {
+    const notify =
+      askIn.notify && viewerId
+        ? await resolveAskNotify(env, artifactId, viewerId, askIn.notify)
+        : undefined;
     const to: StoredParty[] = [];
     for (const { key } of askIn.to) {
       if (to.some((p) => p.key === key)) continue;
@@ -3046,6 +3184,7 @@ async function resolveExtras(
       ),
       ...(askIn.recommended ? { recommended: askIn.recommended } : {}),
       to,
+      ...(notify ? { notify } : {}),
       ...(decider ? { decider } : {}),
       ...(decider && askIn.decider?.reason
         ? { chosenReason: askIn.decider.reason }
@@ -4132,6 +4271,7 @@ export type PickAuth = {
   interactive: boolean;
   assertion?: unknown;
   notificationApproval?: boolean;
+  displayedNotify?: { key: string; name: string }[];
   mobile?: MobileRequest;
 };
 
@@ -4221,7 +4361,50 @@ export async function answerAsk(
   // A guest (role or guest cap) picks nothing; a restricted or capped member still can.
   if (viewer.guest === true || (await guestWho(env, who)))
     throw new ApiError("forbidden", "Only the people asked can answer");
-  const { ask, held } = await storedAsk(env, artifactId, threadId, commentId);
+  const { ask, held, author } = await storedAsk(
+    env,
+    artifactId,
+    threadId,
+    commentId,
+  );
+  // A legacy card, MCP/PAT, mobile/notification, own words or a handoff
+  // cannot delegate a yes. Only the interactive card may echo what it showed.
+  const disclosed = _pick.displayedNotify !== undefined;
+  if (disclosed) {
+    const user =
+      who.kind === "user" &&
+      who.id === author &&
+      typedByPerson(who) &&
+      _pick.interactive &&
+      !_pick.mobile &&
+      !_pick.notificationApproval &&
+      !beforeCommit &&
+      typeof pick === "string" &&
+      !ask.confirm &&
+      !ask.memoryProposal &&
+      !ask.shape &&
+      !ask.irreversible &&
+      !ask.decider
+        ? await getUser(env, author)
+        : null;
+    if (!user || !(await decisionSubscriptionsEnabled(env, user)))
+      throw new ApiError("not_found", "Not found");
+    const shown = _pick.displayedNotify;
+    if (
+      !ask.notify?.length ||
+      shown?.length !== ask.notify.length ||
+      !ask.notify.every(
+        (p, i) =>
+          p.owner === author &&
+          p.key === shown[i]?.key &&
+          p.name === shown[i]?.name,
+      )
+    )
+      throw new ApiError(
+        "conflict",
+        "Recipients changed. Open the current Ask card.",
+      );
+  }
   // A DO card can become visible just before its D1 binding commits. Never
   // accept an ordinary (unlocked) answer in that window or after binding loss.
   if (ask.irreversible && !beforeCommit)
@@ -4325,6 +4508,7 @@ export async function answerAsk(
               : {}),
           ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
           mobile: _pick.mobile,
+          ...(disclosed ? { disclosed: true as const } : {}),
           ...(_pick.notificationApproval ? { notificationApproval: true } : {}),
           ...(reason ? { reason } : {}),
           canDecide: caps.canDecide,
@@ -4460,6 +4644,7 @@ export async function answerAsk(
             ? "signed_off"
             : "answered",
         decided ? c.ask?.answer?.at : undefined,
+        { author: c.author, notify: c.ask?.notify },
       ),
     );
   return commentView(env, c, viewer);
@@ -4479,21 +4664,22 @@ export async function retractAsk(
   if (who.kind !== "user" || !who.typed || who.agent || viewer.guest)
     throw new ApiError("forbidden", "Only the person who picked can unsend.");
   const artifactId = pageOf(proof, "comments.write");
-  const { comment, decision, asker, askerId } = await retractAskPick(
-    env,
-    proof,
-    {
-      threadId,
-      commentId,
-      by: actorOf(who),
-      rate: rateKeyOf(who),
-      canDecide,
-      expectedAt,
-    },
-    viewer,
-  );
+  const { comment, decision, asker, askerId, recipients } =
+    await retractAskPick(
+      env,
+      proof,
+      {
+        threadId,
+        commentId,
+        by: actorOf(who),
+        rate: rateKeyOf(who),
+        canDecide,
+        expectedAt,
+      },
+      viewer,
+    );
   invalidateAskSlotsCache(artifactId, env);
-  if (asker)
+  if (asker || recipients?.length)
     await inBackground(
       after.ctx,
       notifyAskPick(
@@ -4510,6 +4696,8 @@ export async function retractAsk(
         false,
         undefined,
         decision ? "retracted" : "vote_retracted",
+        undefined,
+        { recipients },
       ),
     );
   return comment;

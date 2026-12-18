@@ -336,6 +336,7 @@ type StoredNotice = {
   foldAcks: string | null;
   toIdentity: string | null;
   meta: string | null;
+  askRoute: string | null;
 };
 
 /**
@@ -355,7 +356,7 @@ export function moveNotices(
   if (fromNs === toNs && fromLname === toLname) return;
   const cols = `ckey, id, text, not_before as notBefore, expires_at as expiresAt, parked,
     ack, fold_n as foldN, fold_ref as foldRef, fold_acks as foldAcks,
-    to_identity as toIdentity, meta`;
+    to_identity as toIdentity, meta, ask_route as askRoute`;
   const srcRows = all<StoredNotice>(
     sql,
     `select ${cols} from notices where to_ns = ? and to_lname = ?${unboundOnly ? " and to_identity is null" : ""}`,
@@ -395,7 +396,7 @@ export function moveNotices(
     const foldRef = keep.foldRef ?? other.foldRef;
     sql.exec(
       `update notices set id = ?, text = ?, not_before = ?, expires_at = ?, parked = ?,
-         ack = ?, fold_n = ?, fold_ref = ?, fold_acks = ?, to_identity = ?, meta = ?
+         ack = ?, fold_n = ?, fold_ref = ?, fold_acks = ?, to_identity = ?, meta = ?, ask_route = ?
        where to_ns = ? and to_lname = ? and ckey = ?`,
       keep.id,
       keep.text,
@@ -408,6 +409,7 @@ export function moveNotices(
       mergedAcks.length > 0 ? JSON.stringify(mergedAcks) : null,
       keep.toIdentity ?? other.toIdentity,
       keep.meta,
+      keep.askRoute,
       toNs,
       toLname,
       src.ckey,

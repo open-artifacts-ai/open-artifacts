@@ -161,6 +161,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "folders.project_links": false,
       "folders.bulk_mcp_move": false,
       "asks.undo_send": false,
+      "asks.decision_subscriptions": false,
       "settings.theme_picker": false,
       "settings.directory": false,
     });
@@ -739,6 +740,7 @@ describe("GET /api/v1/me flags payload", () => {
       "folders.project_links": false,
       "folders.bulk_mcp_move": false,
       "asks.undo_send": false,
+      "asks.decision_subscriptions": false,
       "settings.theme_picker": false,
       "settings.directory": false,
     });

@@ -209,6 +209,7 @@ def check_adapter_frame(frame):
             "a label of 1 to 64 characters",
         )
     elif t == "follow" or t == "unfollow":
+        _opt(frame, "events", lambda v: v == ["ask_answered"], "ask_answered only")
         _need(
             frame,
             "artifact",
