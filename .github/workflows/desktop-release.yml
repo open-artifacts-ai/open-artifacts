@@ -17,7 +17,7 @@ on:
         type: boolean
         default: true
       require_win_signing:
-        description: "Require Authenticode signing"
+        description: "Require Authenticode signing (always required for publishing)"
         type: boolean
         default: false
 
@@ -35,41 +35,74 @@ jobs:
     outputs:
       sha: ${{ steps.source.outputs.sha }}
       mac: ${{ steps.signing.outputs.mac }}
-      win: ${{ steps.signing.outputs.win }}
+      win_mode: ${{ steps.signing.outputs.win_mode }}
     steps:
-      - name: Reject missing or partial credentials before building
+      - name: Select signing credentials before building
         id: signing
         env:
           REQUIRE_MAC: ${{ inputs.require_mac_signing || inputs.publish }}
-          REQUIRE_WIN: ${{ inputs.require_win_signing }}
+          REQUIRE_WIN: ${{ inputs.require_win_signing || inputs.publish }}
           APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
           WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
           WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
         run: |
           set -euo pipefail
-          check_credentials() {
-            local platform=$1 required=$2 key count=0
-            shift 2
+          credentials() {
+            local key count=0
             for key do
               if [[ -n "${!key//[[:space:]]/}" ]]; then count=$((count+1)); fi
             done
-            if [[ "$count" == "$#" ]]; then
-              echo "$platform=true" >> "$GITHUB_OUTPUT"
-            elif [[ "$required" == true || "$count" != 0 ]]; then
-              echo "::error::Missing or incomplete $platform signing credentials"
-              exit 1
+            if (( count == $# )); then
+              echo complete
+            elif (( count )); then
+              echo partial
             else
-              echo "$platform=false" >> "$GITHUB_OUTPUT"
+              echo none
             fi
           }
-          check_credentials mac "$REQUIRE_MAC" APPLE_CERT_P12_BASE64 APPLE_CERT_PASSWORD \
-            APPLE_SIGNING_IDENTITY APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID
-          check_credentials win "$REQUIRE_WIN" WIN_CERT_PFX_BASE64 WIN_CERT_PASSWORD
+          mac=$(credentials APPLE_CERT_P12_BASE64 APPLE_CERT_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID)
+          if [[ "$mac" == complete ]]; then
+            echo "mac=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$REQUIRE_MAC" == true || "$mac" == partial ]]; then
+            echo "::error::Missing or incomplete mac signing credentials"
+            exit 1
+          else
+            echo "mac=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          azure=$(credentials AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID \
+            AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_CERT_PROFILE)
+          pfx=$(credentials WIN_CERT_PFX_BASE64 WIN_CERT_PASSWORD)
+          if [[ "$azure" == complete ]]; then
+            # The Entra subject uses the repository's immutable OIDC prefix
+            # and the workflow dispatch branch, independent of inputs.ref.
+            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "::error::Dispatch Azure signing from the main branch"
+              exit 1
+            fi
+            mode=azure
+          elif [[ "$pfx" == complete ]]; then
+            mode=pfx
+          elif [[ "$REQUIRE_WIN" == true || "$pfx" == partial ]]; then
+            echo "::error::Missing or incomplete Windows signing credentials"
+            exit 1
+          else
+            echo "::notice::No complete Windows signer. Building an unsigned rehearsal."
+            mode=none
+          fi
+          echo "win_mode=$mode" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.ref }}
@@ -78,11 +111,13 @@ jobs:
       - name: Pin one commit and protect signing keys from unreviewed refs
         id: source
         env:
-          SIGNING: ${{ steps.signing.outputs.mac == 'true' || steps.signing.outputs.win == 'true' }}
+          SIGNING: ${{ steps.signing.outputs.mac == 'true' || steps.signing.outputs.win_mode != 'none' }}
         run: |
-          if [[ "$SIGNING" == true ]]; then
+          # Every step in the Windows job can request the dispatch ref's OIDC
+          # token, even in an unsigned run. Never give main's token to a PR.
+          if [[ "$SIGNING" == true || "$GITHUB_REF" == refs/heads/main ]]; then
             git merge-base --is-ancestor HEAD origin/main || {
-              echo "::error::Signing requires a commit from main"
+              echo "::error::Signing and dispatches from main require a commit from main"
               exit 1
             }
           fi
@@ -187,6 +222,11 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      WIN_SIGN_MODE: ${{ needs.prepare.outputs.win_mode }}
     defaults:
       run:
         shell: pwsh
@@ -203,15 +243,19 @@ jobs:
       - run: pnpm --filter @oa/desktop... run build
       - run: pnpm --filter @oa/desktop run stage:bus
       - run: pnpm --filter @oa/desktop run ensure:electron
-      - name: Import Authenticode certificate
-        if: needs.prepare.outputs.win == 'true'
-        env:
-          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
-          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+      - name: Locate Windows SDK SignTool
+        if: env.WIN_SIGN_MODE != 'none'
         run: |
           $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
           if (!$tool) { throw 'Windows SDK signtool.exe not found' }
+          "WIN_SIGNTOOL_PATH=$($tool.FullName)" >> $env:GITHUB_ENV
+      - name: Import Authenticode certificate
+        if: env.WIN_SIGN_MODE == 'pfx'
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
           $pfx = Join-Path $env:RUNNER_TEMP oa.pfx
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
           $password = ConvertTo-SecureString $env:WIN_CERT_PASSWORD -AsPlainText -Force
@@ -220,25 +264,81 @@ jobs:
           Remove-Item -LiteralPath $pfx -Force
           $signer = @($certs | Where-Object HasPrivateKey)
           if ($signer.Count -ne 1) { throw 'Expected one signing certificate with a private key' }
-          "WIN_SIGNTOOL_PATH=$($tool.FullName)" >> $env:GITHUB_ENV
           "WIN_SIGN_THUMBPRINT=$($signer[0].Thumbprint)" >> $env:GITHUB_ENV
       - name: Package the app and per-user NSIS installer
+        if: env.WIN_SIGN_MODE != 'azure'
         run: pnpm --filter @oa/desktop run package:win --installer
+      - name: Stage and stamp the Windows app before Azure login
+        if: env.WIN_SIGN_MODE == 'azure'
+        run: pnpm --filter @oa/desktop run package:win --stage
+      - name: Sign in to Azure with GitHub OIDC
+        id: azure-login
+        if: env.WIN_SIGN_MODE == 'azure'
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
+        env:
+          AZURE_CORE_OUTPUT: none
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the app and bundled runtime for both NSIS and the portable ZIP
+        if: env.WIN_SIGN_MODE == 'azure'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
+          files-folder: ${{ github.workspace }}\apps\desktop\release\win-x64\Open Artifacts
+          files-folder-filter: Open Artifacts.exe
+          files: ${{ github.workspace }}\apps\desktop\release\win-x64\Open Artifacts\resources\runtime\node.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          cache-dependencies: false
+      - name: Verify the signed app before packaging
+        if: env.WIN_SIGN_MODE == 'azure'
+        run: |
+          $app = 'apps/desktop/release/win-x64/Open Artifacts'
+          ./apps/desktop/scripts/verify-win-signature.ps1 -Files "$app/Open Artifacts.exe", "$app/resources/runtime/node.exe"
+      - name: Wrap the signed app and sign the embedded NSIS uninstaller
+        if: env.WIN_SIGN_MODE == 'azure'
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
+        run: pnpm --filter @oa/desktop run package:win --installer --azure
+      - name: Sign the finished per-user NSIS installer
+        if: env.WIN_SIGN_MODE == 'azure'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
+          files-folder: ${{ github.workspace }}\apps\desktop\release\win-x64
+          files-folder-filter: "*-setup.exe"
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          cache-dependencies: false
       - name: Verify the shipped installer and its app
-        if: needs.prepare.outputs.win == 'true'
+        if: env.WIN_SIGN_MODE != 'none'
         run: |
           $dir = 'apps/desktop/release/win-x64'
-          $setup = Get-Item "$dir/*-setup.exe"
-          foreach ($file in @("$dir/Open Artifacts/Open Artifacts.exe", $setup.FullName)) {
-            & $env:WIN_SIGNTOOL_PATH verify /pa /v $file
-            if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
-            $sig = Get-AuthenticodeSignature -FilePath $file
-            if ($sig.SignerCertificate.Thumbprint -ne $env:WIN_SIGN_THUMBPRINT -or !$sig.TimeStamperCertificate) {
-              throw 'Wrong Authenticode signer or missing timestamp'
-            }
-          }
+          $setup = @(Get-Item "$dir/*-setup.exe")
+          if ($setup.Count -ne 1) { throw 'Expected exactly one Windows installer' }
+          ./apps/desktop/scripts/verify-win-signature.ps1 -Files "$dir/Open Artifacts/Open Artifacts.exe", $setup[0].FullName
+      - name: Hash the verified Azure-signed installer
+        if: env.WIN_SIGN_MODE == 'azure'
+        run: node apps/desktop/scripts/package-win.mjs --checksum
+      - name: Sign out of Azure before installer smoke tests
+        if: always() && steps.azure-login.outcome == 'success'
+        run: az logout
       - name: Remove temporary certificate and private key
-        if: always()
+        if: always() && env.WIN_SIGN_MODE == 'pfx'
         run: |
           $pfx = Join-Path $env:RUNNER_TEMP oa.pfx
           if (Test-Path $pfx) { Remove-Item -LiteralPath $pfx -Force }

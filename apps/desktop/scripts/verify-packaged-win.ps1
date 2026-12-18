@@ -62,6 +62,20 @@ if ($LASTEXITCODE -ne 0) { throw 'Invalid installer execution level or product i
 $previousExe = $env:OA_DESKTOP_WIN_EXE
 try {
   Invoke-Silent $setup.FullName
+  if ($env:WIN_SIGN_MODE -in 'azure', 'pfx') {
+    $files = @($uninstaller)
+    $payload = @('Open Artifacts.exe')
+    if ($env:WIN_SIGN_MODE -eq 'azure') { $payload += 'resources\runtime\node.exe' }
+    foreach ($relative in $payload) {
+      $staged = Join-Path $setup.DirectoryName "Open Artifacts\$relative"
+      $installed = Join-Path $appDir $relative
+      if ((Get-FileHash -LiteralPath $staged).Hash -ne (Get-FileHash -LiteralPath $installed).Hash) {
+        throw "Installed $relative differs from the signed app"
+      }
+      $files += $installed
+    }
+    & "$PSScriptRoot/verify-win-signature.ps1" -Files $files
+  }
   foreach ($file in @($setup.FullName, $exe, $uninstaller)) {
     $info = (Get-Item -LiteralPath $file).VersionInfo
     if ($info.ProductName -ne 'Open Artifacts' -or $info.ProductVersion -ne $version -or $info.FileVersion -ne $version) {

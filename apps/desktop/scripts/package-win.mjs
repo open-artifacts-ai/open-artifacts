@@ -10,8 +10,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import {
   ensureElectronBinary,
@@ -63,10 +64,21 @@ export function stampWindowsExecutable(file, version, iconPath) {
   writeFileSync(file, Buffer.from(exe.generate()));
 }
 
-function sha256File(filePath) {
-  const hash = createHash("sha256");
-  hash.update(readFileSync(filePath));
-  return hash.digest("hex");
+export function writeWindowsChecksum(file) {
+  const bytes = readFileSync(file);
+  if (!bytes.length) throw new Error(`Empty Windows artifact: ${file}`);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(`${file}.sha256`, `${digest}  ${basename(file)}\n`, "utf8");
+  return digest;
+}
+
+function installerPath(desktopRoot, version) {
+  return join(
+    desktopRoot,
+    "release",
+    "win-x64",
+    `Open-Artifacts-${version}-win-x64-setup.exe`,
+  );
 }
 
 function ensureBuiltDist(desktopRoot) {
@@ -135,18 +147,41 @@ export function windowsSigner(env = process.env, run = execFileSync) {
   };
 }
 
+// electron-builder creates, embeds and deletes the uninstaller in one build.
+// Only its signing hook can reach that file. The next workflow action signs
+// the outer installer after the build returns.
+export function azureUninstallerSigner(installer, run = execFileSync) {
+  return (file) => {
+    if (file === installer) return;
+    if (file !== installer.replace(/\.exe$/, ".__uninstaller.exe"))
+      throw new Error(`Unexpected NSIS signing target: ${file}`);
+    run(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        join(SCRIPTS_DIR, "sign-win-uninstaller.ps1"),
+        file,
+      ],
+      { stdio: "inherit" },
+    );
+  };
+}
+
 // NSIS wraps the same verified Electron tree as the portable ZIP. Keep
 // electron-builder out of the ordinary portable build and disable auto-publish.
 export async function buildWindowsInstaller(
   desktopRoot,
   appOutDir,
   version,
-  sign,
+  pfxSigner,
+  azure = false,
 ) {
   const { build, Platform, Arch } = await import("electron-builder");
   const releaseDir = join(desktopRoot, "release", "win-x64");
-  const name = `Open-Artifacts-${version}-win-x64-setup.exe`;
-  const installer = join(releaseDir, name);
+  const installer = installerPath(desktopRoot, version);
+  const sign = azure ? azureUninstallerSigner(installer) : pfxSigner;
   await build({
     projectDir: desktopRoot,
     prepackaged: appOutDir,
@@ -162,6 +197,8 @@ export async function buildWindowsInstaller(
         author: { name: WIN_APP_NAME },
       },
       directories: { output: releaseDir },
+      // An electron-builder block map would describe the unsigned setup.
+      ...(azure && { nsis: { differentialPackage: false } }),
       forceCodeSigning: Boolean(sign),
       win: sign
         ? {
@@ -173,16 +210,12 @@ export async function buildWindowsInstaller(
         : {},
     },
   });
-  const sha256 = sha256File(installer);
-  writeFileSync(`${installer}.sha256`, `${sha256}  ${name}\n`, "utf8");
+  // Azure signs setup outside electron-builder. Never write an unsigned digest.
+  if (!azure) writeWindowsChecksum(installer);
   return installer;
 }
 
-export async function packageWinApp(opts = {}) {
-  const sign = windowsSigner();
-  const desktopRoot = opts.desktopRoot ?? DESKTOP_ROOT;
-  const version = opts.version ?? resolveDesktopVersion(desktopRoot);
-
+async function stageWindowsApp(desktopRoot, version) {
   ensureBuiltDist(desktopRoot);
   stageBusRuntime({ resourcesDir: join(desktopRoot, "resources"), version });
   const electron = await ensureElectronBinary({ target: "win32-x64" });
@@ -262,18 +295,43 @@ export async function packageWinApp(opts = {}) {
   copyFileSync(icoSrc, join(bundleResourcesDir, "icon.ico"));
 
   stampWindowsExecutable(exePath, version, icoSrc);
-  sign?.(exePath);
+}
+
+export async function packageWinApp(opts = {}) {
+  const desktopRoot = opts.desktopRoot ?? DESKTOP_ROOT;
+  const version = opts.version ?? resolveDesktopVersion(desktopRoot);
+  const releaseDir = join(desktopRoot, "release", "win-x64");
+  const appOutDir = join(releaseDir, WIN_APP_NAME);
+  const exePath = join(appOutDir, WIN_EXE_NAME);
+  const sign = opts.azure ? null : windowsSigner();
+  if (opts.azure) {
+    // Re-staging or stamping here would discard the Azure signatures.
+    if (
+      !opts.installer ||
+      !existsSync(exePath) ||
+      !existsSync(join(appOutDir, "resources", "runtime", "node.exe"))
+    )
+      throw new Error("Azure packaging requires the staged app and runtime");
+  } else {
+    await stageWindowsApp(desktopRoot, version);
+    sign?.(exePath);
+  }
   const installer = opts.installer
-    ? await buildWindowsInstaller(desktopRoot, appOutDir, version, sign)
+    ? await buildWindowsInstaller(
+        desktopRoot,
+        appOutDir,
+        version,
+        sign,
+        opts.azure,
+      )
     : undefined;
 
   const zipName = `Open-Artifacts-${version}-win-x64.zip`;
   const zipPath = join(releaseDir, zipName);
   archiveZip(appOutDir, zipPath);
 
-  const zipSha256 = sha256File(zipPath);
+  const zipSha256 = writeWindowsChecksum(zipPath);
   const shaPath = `${zipPath}.sha256`;
-  writeFileSync(shaPath, `${zipSha256}  ${zipName}\n`, "utf8");
 
   return {
     version,
@@ -287,14 +345,39 @@ export async function packageWinApp(opts = {}) {
   };
 }
 
+export function parseWindowsArgs(args) {
+  const { values } = parseArgs({
+    args: args[0] === "--" ? args.slice(1) : args,
+    options: {
+      installer: { type: "boolean" },
+      azure: { type: "boolean" },
+      stage: { type: "boolean" },
+      checksum: { type: "boolean" },
+    },
+  });
+  if ((values.stage || values.checksum) && Object.keys(values).length > 1)
+    throw new Error("--stage and --checksum must each run alone");
+  if (values.azure && !values.installer)
+    throw new Error("--azure requires --installer");
+  return values;
+}
+
 const isEntrypoint =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
-  const result = await packageWinApp({
-    installer: process.argv.includes("--installer"),
-  });
-  console.log(
-    `[package-win] Built ${result.appOutDir} and ${result.zipPath} (sha256=${result.zipSha256}, signed=${result.signed})`,
-  );
+  const opts = parseWindowsArgs(process.argv.slice(2));
+  if (opts.stage) {
+    await stageWindowsApp(DESKTOP_ROOT, resolveDesktopVersion());
+  } else if (opts.checksum) {
+    writeWindowsChecksum(installerPath(DESKTOP_ROOT, resolveDesktopVersion()));
+  } else {
+    const result = await packageWinApp(opts);
+    const signing = opts.azure
+      ? "setup awaiting Azure signing"
+      : `signed=${result.signed}`;
+    console.log(
+      `[package-win] Built ${result.appOutDir} and ${result.zipPath} (sha256=${result.zipSha256}, ${signing})`,
+    );
+  }
 }
