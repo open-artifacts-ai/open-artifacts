@@ -10,7 +10,13 @@ export const PINNED = [
 ] as const;
 
 type Settings = {
-  bindings?: { type: string; name: string; text?: string }[];
+  bindings?: {
+    type: string;
+    name: string;
+    text?: string;
+    /** Vectorize bindings: the index the binding points at. */
+    index_name?: string;
+  }[];
 };
 
 type Binding = NonNullable<Settings["bindings"]>[number];

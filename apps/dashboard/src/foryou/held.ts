@@ -21,7 +21,7 @@ export function endDate(ms: number, now = Date.now()): string {
       : `${day} ${d.getFullYear()}`;
 }
 
-/** The end-date choices of "Allow on all pages" and "Allow in the space". */
+/** The end-date choices of "Allow on all pages" and "Allow in the shared folder". */
 export const UNTIL_CHOICES = LISTEN_ALL_DAYS.map((days) => ({
   days,
   label: days === 365 ? "1 year" : `${days} days`,
@@ -54,7 +54,7 @@ export function allowedText(o: {
     case "page":
       return `${got} ${who}'s later ones on "${o.page}" go straight to ${o.agent} until ${by}.`;
     case "space":
-      return `${got} ${who}'s later ones on pages in the "${o.space}" space go straight to your agents until ${by}. Change it in Settings, Connections.`;
+      return `${got} ${who}'s later ones on pages in the "${o.space}" shared folder go straight to your agents until ${by}. Change it in Settings, Connections.`;
     case "all":
       return `${who}'s requests reach your agents on every page they work on, until ${by}. Change it in Settings, Connections.`;
   }

@@ -166,6 +166,16 @@ describe("authz-probe", () => {
       "rest visibility",
       "rest delete",
       "rest undelete",
+      "rest pin",
+      "mcp request_signatures",
+      "mcp withdraw_signature_request",
+      "mcp create_folder",
+      "mcp rename_folder",
+      "mcp trash_folder",
+      "mcp restore_folder",
+      "mcp move_folder",
+      "mcp move_artifact_folder",
+      "mcp move_artifacts_folder",
       "mcp restore_version",
       "mcp unshare_artifact",
       "mcp set_visibility",
@@ -177,6 +187,7 @@ describe("authz-probe", () => {
       "mcp publish_artifact (settings only)",
       "mcp publish_artifact (settings only, description)",
       "mcp create_upload",
+      "mcp append_upload_chunk",
     ]);
   });
 });

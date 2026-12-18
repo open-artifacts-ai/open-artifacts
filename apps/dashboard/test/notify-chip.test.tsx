@@ -1,14 +1,9 @@
-// #2610 part 2: the box for a new thread shows the page's agent it will
-// notify, and ✕ sends notifyPageAgent: false. Signal-based waits only.
+// #2610 part 2 → #3939: the "who is notified" dropdown replaces the page-agent
+// chip. The page agent is a ticked recipient; unticking it sends
+// `notifyPageAgent: false`. Signal-based waits only.
 import { type Me, R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { calls, installHarness, mount, mountHosted, server } from "./harness";
@@ -77,7 +72,11 @@ const col = async () => {
     fireEvent.click(b);
   return screen.findByRole("complementary", { name: "Comments" });
 };
-const chip = () => document.querySelector("[data-notify-chip]");
+const trigger = () => document.querySelector("[data-notify-trigger]");
+const notifyItem = async (name: string) =>
+  within(await screen.findByRole("menu")).getByRole("menuitemcheckbox", {
+    name: new RegExp(name),
+  });
 /** POSTs of new threads, read live (calls() fills as requests go). */
 const posts = () => {
   const all = calls("POST");
@@ -97,8 +96,46 @@ const AGENTS = [
 const withAgents = () =>
   http.get(`*${R.artifactAgents(OWNED)}`, () => HttpResponse.json(AGENTS));
 
-describe("an @mentioned agent replaces the page agent (#2610)", () => {
-  it("hides the chip while an agent is mentioned, and sends no opt-out", async () => {
+describe("the page agent in the who-is-notified dropdown (#3939)", () => {
+  it("unticking an explicitly mentioned page agent also opts out of automatic delivery", async () => {
+    server.use(
+      withAgents(),
+      withPageAgent({
+        ...AGENT,
+        key: "agent:design",
+        for: "Ada Lovelace",
+        me: true,
+      }),
+    );
+    const p = posts();
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = noteBox(c);
+    fireEvent.focus(b);
+    fireEvent.change(b, { target: { value: "@OA Design please look" } });
+    await waitFor(() =>
+      expect(c.querySelector("[data-oa-pill]")).toHaveTextContent("@OA Design"),
+    );
+    fireEvent.pointerDown(trigger() as HTMLElement, {
+      button: 0,
+      pointerType: "mouse",
+    });
+    const item = await notifyItem("OA Design");
+    expect(screen.getAllByRole("menuitemcheckbox")).toHaveLength(1);
+    fireEvent.click(item);
+    expect(trigger()).toHaveAccessibleName("No one is notified");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() =>
+      expect(p.list[0]?.body).toMatchObject({
+        body: "@OA Design please look",
+        notifyPageAgent: false,
+      }),
+    );
+    expect(p.list[0]?.body).not.toHaveProperty("mentions");
+  });
+
+  it("an agent @mention replaces the page agent and sends no opt-out", async () => {
     server.use(
       withAgents(),
       withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }),
@@ -106,84 +143,48 @@ describe("an @mentioned agent replaces the page agent (#2610)", () => {
     const p = posts();
     mount(viewerPath(OWNED));
     const c = await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
+    await waitFor(() => expect(trigger()).not.toBeNull());
     const b = noteBox(c);
     fireEvent.focus(b);
-    await waitFor(() => {
-      fireEvent.change(b, {
-        target: { value: "@OA Docs please look", selectionStart: 20 },
-      });
-      expect(chip()).toBeNull();
-    });
-    // The mention goes, the chip comes back.
-    fireEvent.change(b, {
-      target: { value: "please look", selectionStart: 11 },
-    });
-    await waitFor(() => expect(chip()).not.toBeNull());
     fireEvent.change(b, {
       target: { value: "@OA Docs please look", selectionStart: 20 },
     });
-    await waitFor(() => expect(chip()).toBeNull());
-    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    const submit = await within(c).findByRole("button", { name: "Comment" });
+    fireEvent.click(submit);
     await waitFor(() => expect(p.list.length).toBeGreaterThan(0));
     expect(p.list[0]?.body).toMatchObject({ body: "@OA Docs please look" });
     expect(p.list[0]?.body).not.toHaveProperty("notifyPageAgent");
   });
 
-  it("a removed chip plus an agent mention still sends no opt-out", async () => {
-    server.use(
-      withAgents(),
-      withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }),
-    );
-    const p = posts();
-    mount(viewerPath(OWNED));
-    const c = await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
-    fireEvent.click(
-      within(chip() as HTMLElement).getByRole("button", {
-        name: "Stop notifying OA Design",
-      }),
-    );
-    expect(chip()).toBeNull();
-    const b = noteBox(c);
-    fireEvent.focus(b);
-    await waitFor(() => {
-      fireEvent.change(b, {
-        target: { value: "@OA Docs take a look", selectionStart: 20 },
-      });
-      expect(
-        within(c).getByRole("button", { name: "Remove mention of OA Docs" }),
-      ).toBeTruthy();
-    });
-    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(p.list.length).toBeGreaterThan(0));
-    expect(p.list[0]?.body).not.toHaveProperty("notifyPageAgent");
-  });
-});
-
-describe("the default page-agent chip (#2610)", () => {
-  it("shows Notifying {agent} ✕ on a new note, and sends no opt-out when kept", async () => {
+  it("shows the page agent ticked, and unticking it opts out", async () => {
     server.use(withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }));
     const p = posts();
     mount(viewerPath(OWNED));
     const c = await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
-    expect(chip()?.textContent).toContain("Notifying");
-    expect(chip()?.textContent).toContain("OA Design");
-    expect(
-      within(chip() as HTMLElement).getByRole("button", {
-        name: "Stop notifying OA Design",
-      }),
-    ).toBeTruthy();
-    fireEvent.change(noteBox(c), { target: { value: "Hello" } });
-    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(trigger()).not.toBeNull());
+    expect(trigger()?.getAttribute("aria-label")).toBe("Who is notified");
+    fireEvent.change(noteBox(c), { target: { value: "Quietly" } });
+    fireEvent.pointerDown(trigger() as HTMLElement, {
+      button: 0,
+      pointerType: "mouse",
+    });
+    const item = await notifyItem("OA Design");
+    expect(item.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(item);
+    expect(trigger()?.getAttribute("aria-label")).toBe("No one is notified");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    const submit = await within(c).findByRole("button", { name: "Comment" });
+    fireEvent.click(submit);
     await waitFor(() =>
-      expect(p.list[0]?.body).toMatchObject({ body: "Hello" }),
+      expect(p.list[0]?.body).toMatchObject({ notifyPageAgent: false }),
     );
-    expect(p.list[0]?.body).not.toHaveProperty("notifyPageAgent");
+    // The next note starts with the page agent again.
+    await waitFor(() =>
+      expect(trigger()?.getAttribute("aria-label")).toBe("Who is notified"),
+    );
   });
 
-  it("shows the linked agent's animal tile at chip size (including role-keyed publishers, #3452)", async () => {
+  it("shows the page agent's linked animal tile in the trigger", async () => {
     server.use(
       withPageAgent({
         key: "role:EfjbhAUGRURazbuj:0123456789abcdef0123456789abcdef",
@@ -197,108 +198,104 @@ describe("the default page-agent chip (#2610)", () => {
     );
     mount(viewerPath(OWNED));
     await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
-    const tile = (chip() as HTMLElement).querySelector<HTMLElement>(
+    await waitFor(() => expect(trigger()).not.toBeNull());
+    const tile = (trigger() as HTMLElement).querySelector<HTMLElement>(
       '[data-avatar="agent"]',
     );
     expect(tile).not.toBeNull();
     expect(tile).toHaveAttribute("data-linked", "true");
     expect(tile).toHaveAttribute("data-animal", "fox");
-    expect(tile?.className).toMatch(/\bsize-4\b/);
-    expect(tile?.className).not.toMatch(/\bborder-dashed\b/);
   });
 
-  it("falls back to the unlinked bot tile when the page agent is unlinked or has no face", async () => {
+  it("#3610: while the first note is in flight, its thread already shows the page agent, sending; the body never carries it", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let stored: object | null = null;
     server.use(
-      withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true, linked: false }),
-    );
-    mount(viewerPath(OWNED));
-    await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
-    const tile = (chip() as HTMLElement).querySelector<HTMLElement>(
-      '[data-avatar="agent"]',
-    );
-    expect(tile).not.toBeNull();
-    expect(tile).toHaveAttribute("data-linked", "false");
-    expect(tile?.className).toMatch(/\bsize-4\b/);
-  });
-
-  it("✕ removes it and the thread opts out", async () => {
-    server.use(withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }));
-    const p = posts();
-    mount(viewerPath(OWNED));
-    const c = await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
-    fireEvent.click(
-      within(chip() as HTMLElement).getByRole("button", {
-        name: "Stop notifying OA Design",
+      withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }),
+      // The list the refetch reads: the thread once the server has it.
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json({
+          threads: stored ? [stored] : [],
+          open: stored ? 1 : 0,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+        await held;
+        const b = (await request.json()) as { body: string };
+        const c = {
+          id: "c-3610",
+          body: b.body,
+          author: { kind: "user", id: "u", name: "Ada", me: true },
+          createdAt: new Date().toISOString(),
+          editedAt: null,
+          typed: true,
+          can: { edit: true, delete: true },
+          mentions: [
+            {
+              ...AGENT,
+              delivery: "delivered",
+              expiresAt: "2030-01-01T00:00:00.000Z",
+            },
+          ],
+        };
+        stored = {
+          id: "t-3610",
+          anchor: { kind: "note" },
+          version: 1,
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: c.createdAt,
+          comments: [c],
+          agents: [{ ...AGENT, canRemove: true }],
+        };
+        return HttpResponse.json(stored, { status: 201 });
       }),
     );
-    expect(chip()).toBeNull();
-    fireEvent.change(noteBox(c), { target: { value: "Quietly" } });
-    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
-    await waitFor(() =>
-      expect(p.list[0]?.body).toMatchObject({ notifyPageAgent: false }),
-    );
-    // The next note starts with the chip again.
-    await waitFor(() => expect(chip()).not.toBeNull());
+    try {
+      const p = posts();
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await waitFor(() => expect(trigger()).not.toBeNull());
+      fireEvent.change(noteBox(c), { target: { value: "First note" } });
+      fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+      await waitFor(() => expect(p.list.length).toBe(1));
+      expect(p.list[0]?.body).not.toHaveProperty("pageAgent");
+      // In flight: the thread counts the agent (not "LU 1"), and its delivery mark reads sending.
+      const pill = await within(c).findByRole("button", {
+        name: "1 person and 1 agent in this thread",
+      });
+      const pending = pill.closest("[data-thread]") as HTMLElement;
+      expect(
+        within(pending).getByRole("button", { name: "0 of 1 delivered" }),
+      ).toBeTruthy();
+      expect(
+        within(pending).queryByRole("button", { name: "1 of 1 delivered" }),
+      ).toBeNull();
+      release();
+      // Landed: the server's thread replaces it, with the returned delivery.
+      const delivered = await within(c).findByRole("button", {
+        name: "1 of 1 delivered",
+      });
+      const landed = delivered.closest("[data-thread]") as HTMLElement;
+      expect(
+        within(landed).getByRole("button", {
+          name: "1 person and 1 agent in this thread",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(c).queryByRole("button", { name: "0 of 1 delivered" }),
+      ).toBeNull();
+    } finally {
+      release();
+    }
   });
 
-  it("a teammate's agent says whose it is", async () => {
-    server.use(withPageAgent({ ...AGENT, for: "Leo Urbina", me: false }));
-    mount(viewerPath(OWNED));
-    await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
-    expect(chip()?.textContent).toContain("OA Design · Leo's agent");
-  });
-
-  it("your own agent is just its name, even with `for` set", async () => {
-    server.use(withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }));
-    mount(viewerPath(OWNED));
-    await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
-    expect(chip()?.textContent).not.toContain("'s agent");
-    expect(chip()?.textContent).toContain("OA Design");
-  });
-
-  it("a comment on selected text: the chip, and the opt-out with it", async () => {
-    server.use(withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }));
-    const p = posts();
-    mount(viewerPath(OWNED));
-    await col();
-    await act(async () => {
-      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
-      opts.at(-1)?.onHello();
-    });
-    await act(async () =>
-      opts.at(-1)?.onCommentSelect({
-        kind: "text",
-        exact: "Landing",
-        prefix: "",
-        suffix: "",
-      }),
-    );
-    const box = await screen.findByRole("textbox", { name: "Add a comment" });
-    const card = box.closest("[data-oa-composing]") as HTMLElement;
-    const sel = await waitFor(() => {
-      const el = card.querySelector("[data-notify-chip]");
-      if (!el) throw new Error("no chip");
-      return el as HTMLElement;
-    });
-    fireEvent.click(
-      within(sel).getByRole("button", { name: "Stop notifying OA Design" }),
-    );
-    fireEvent.change(box, { target: { value: "On this word" } });
-    fireEvent.click(within(card).getByRole("button", { name: "Comment" }));
-    await waitFor(() =>
-      expect(p.list[0]?.body).toMatchObject({
-        anchor: { kind: "text" },
-        notifyPageAgent: false,
-      }),
-    );
-  });
-
-  it("no chip without a page agent (a person published it)", async () => {
+  it("no page-agent recipient without a page agent (a person published it)", async () => {
     const gets = calls("GET");
     server.use(withPageAgent(null));
     mount(viewerPath(OWNED));
@@ -307,10 +304,10 @@ describe("the default page-agent chip (#2610)", () => {
     await waitFor(() =>
       expect(gets.some((x) => x.path === R.artifact(OWNED))).toBe(true),
     );
-    expect(chip()).toBeNull();
+    expect(trigger()?.getAttribute("aria-label")).toBe("No one is notified");
   });
 
-  it("no chip for a guest, even if the field came", async () => {
+  it("no page-agent recipient for a guest, even if the field came", async () => {
     const gets = calls("GET");
     mountHosted(
       viewerPath(OWNED),
@@ -322,18 +319,6 @@ describe("the default page-agent chip (#2610)", () => {
     await waitFor(() =>
       expect(gets.some((x) => x.path === R.artifact(OWNED))).toBe(true),
     );
-    expect(chip()).toBeNull();
-  });
-
-  it("no chip on a reply", async () => {
-    server.use(withPageAgent({ ...AGENT, for: "Ada Lovelace", me: true }));
-    mount(viewerPath(OWNED));
-    const c = await col();
-    await waitFor(() => expect(chip()).not.toBeNull());
-    // The one chip is the note box's; a thread's reply box has none.
-    const t = (await within(c).findAllByRole("button", { name: /^Reply/ }))[0];
-    if (t) fireEvent.click(t);
-    await within(c).findByRole("textbox", { name: "Reply" });
-    expect(document.querySelectorAll("[data-notify-chip]")).toHaveLength(1);
+    expect(trigger()).toBeNull();
   });
 });

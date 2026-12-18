@@ -1,13 +1,13 @@
 // #2512 S5, #3024: browser push for what needs a member. One set of account
-// choices (notification prefs: Needs you, every ask, quiet hours, lock screen).
-// A subscription row is one enrolled device (an address, keys, a label); an
-// endpoint belongs to one member at a time. A new Needs-you item (or one back
-// from Later) is queued for a member whose account Needs you is on and who has a
-// device, and its delivery event sends what is due to every device: held for the
-// 10-minute bundle and for quiet hours, one notification for everything due.
-// Updates never push. The text is written here and never taken from a client:
-// by default only "An agent is waiting for your answer"; the asker and the
-// question show only with lockScreenDetail.
+// choices (notification prefs: what interrupts them, a pause, quiet hours, lock
+// screen). A subscription row is one enrolled device (an address, keys, a
+// label); an endpoint belongs to one member at a time. A new Needs-you item (or
+// one back from Later) is queued for a member whose account interrupts for it
+// and who has a device, and its delivery event sends what is due to every
+// device: held for the 10-minute bundle, for quiet hours and for a pause, one
+// notification for everything due. Replies in your threads and shares interrupt
+// only at the "everything" level. The text is written here and never taken from
+// a client. The asker and the question show only with lockScreenDetail.
 import {
   BUS_PERMISSION_WAIT_LABELS,
   newId,
@@ -15,25 +15,41 @@ import {
   type PushSubscribeBody,
   type PushSubscriptionPatchBody,
   type PushSubscriptions,
+  type PushTestResult,
+  roleCardPath,
   stripNameControls,
   viewerPath,
 } from "@oa/shared";
-import { accessLevels, callerOf, capOfCaller } from "../auth/authz.js";
-import { capsReads } from "../auth/policy.js";
+import {
+  accessCtx,
+  accessLevels,
+  callerOf,
+  capOfCaller,
+  meetsLevel,
+} from "../auth/authz.js";
+import { can, capsReads } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
+import type { SystemRow } from "../db/system-asks.js";
 import { orgName } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
+import { readHeldAskStates } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
+import { agentFace } from "./agent-display.js";
+import { apnsDeviceUsers, apnsTargets, sendApnsRecorded } from "./apns.js";
 import { itemExcerpt } from "./inbox-items.js";
+import { laterRows } from "./inbox-later.js";
 import { mutedSet } from "./inbox-mutes.js";
 import { getSettings } from "./members.js";
-import { getPrefs, quietState } from "./notification-prefs.js";
+import { getPrefs, pauseState, quietState } from "./notification-prefs.js";
+import { deliverTo } from "./push-devices.js";
+import { pendingBindings, systemAsksOn } from "./system-ask-bindings.js";
+import { standaloneSources, systemHref } from "./system-ask-inbox.js";
 import { getUser } from "./users.js";
 import { pushEndpointOk, pushKeysOk, pushOn, sendPush } from "./web-push.js";
 
-/** Items that arrive within this long of the last push wait and go as one. */
+/** Items within this long of the last real notification wait and go as one. */
 export const BUNDLE_MS = 10 * 60_000;
 /** Browsers one member may have; the oldest is dropped past it. */
 export const MAX_SUBSCRIPTIONS = 10;
@@ -199,7 +215,94 @@ export async function removeSubscription(
   return (r.meta.changes ?? 0) > 0;
 }
 
+/** #3024 step 3: the one test notification: it proves the whole path and says nothing else. */
+export function testPayload(title: string): PushPayload {
+  return {
+    v: 1,
+    title,
+    body: "Test notification. It works.",
+    href: "/settings/notifications",
+    tag: "push-test",
+  };
+}
+
+/**
+ * #3024 step 3: "Send a test". One notification to every enrolled device of
+ * the caller, through the same send path as an ask (never queued, so a pause or
+ * quiet hours does not hold it: the person is asking right now). A device the
+ * push service refuses with 404 or 410 is removed; any other refusal is
+ * recorded on the device row for the settings page to show.
+ */
+export async function sendTestPush(
+  env: Env,
+  userId: string,
+  now = Date.now(),
+): Promise<PushTestResult> {
+  const settings = await getSettings(env).catch(() => null);
+  const payload = testPayload(orgName(settings?.name, env.APP_HOST));
+  const { results: subs } = await stmt(
+    env.DB,
+    "select id, endpoint, p256dh, auth from push_subscriptions where user_id = ?1",
+  )
+    .bind(userId)
+    .all<Sub>();
+  let sent = 0;
+  let removed = 0;
+  for (const s of subs) {
+    let r: Awaited<ReturnType<typeof sendPush>>;
+    try {
+      r = await sendPush(env, s, payload, now);
+    } catch (e) {
+      logWarn("push_test_failed", e, { subscription: s.id });
+      continue;
+    }
+    if (r === "unusable" || r === "failed") continue;
+    if (r.status === 404 || r.status === 410) {
+      await stmt(env.DB, "delete from push_subscriptions where id = ?1")
+        .bind(s.id)
+        .run();
+      removed++;
+      continue;
+    }
+    if (r.providerBody === null) sent++;
+    // #4941: record the diagnostic, leaving the account's bundle clock alone.
+    const preview = r.providerBody ?? "";
+    const reason = /"reason"\s*:\s*"([^"]*)"/u.exec(preview)?.[1] ?? preview;
+    await stmt(
+      env.DB,
+      "update push_subscriptions set last_provider_status = ?1, last_provider_reason = ?2 where id = ?3",
+    )
+      .bind(r.status, reason || null, s.id)
+      .run();
+  }
+  // #4453: the member's iPhones, when APNs is on for them (none otherwise).
+  const phones = await apnsTargets(env, userId);
+  for (const d of phones) {
+    const r = await sendApnsRecorded(env, d, payload, now, "test");
+    if (r.sent) sent++;
+    if (r.removed) removed++;
+  }
+  if (sent > 0) logInfo("push_sent", { userId, ok: sent, removed, test: true });
+  return { sent, devices: subs.length + phones.length };
+}
+
 // ------------------------------------------------------------------ queue
+
+/**
+ * #2921: what a mute of the asking agent matches, space-separated: its proven
+ * identity, and the connection it came through (`g:<grantId>`). Null for a person.
+ */
+export function agentMuteKeys(
+  actor: StoredActor | null | undefined,
+): string | null {
+  const a = actor?.agent;
+  if (!a) return null;
+  const keys = [
+    a.identity?.identityId,
+    a.via?.startsWith("g:") ? a.via : undefined,
+  ].filter((k): k is string => !!k);
+  return keys.length > 0 ? keys.join(" ") : null;
+}
 
 export type PushItem = {
   /** One row per (member, key): "ask:<comment id>", "later:<item id>:<until>". */
@@ -213,6 +316,7 @@ export type PushItem = {
   excerpt: string;
   /** The asker, when it is an agent of the member: who waits on whom. */
   askerRef?: string | null;
+  /** What a mute of the asking agent matches (agentMuteKeys). */
   agentKey?: string | null;
 };
 
@@ -221,17 +325,40 @@ const IN_CHUNK = 90;
 type Recipient = { id: string; waiting: number | null; last: number | null };
 type LaterRow = { user_id: string; item_id: string; until: number };
 
-async function recipients(env: Env, ids: string[]): Promise<Recipient[]> {
+/** #3024 step 3: a reply in my threads or a share is the "Everything for me" level; asks and mentions are not. */
+const isInboxUpdate = (r: { key: string }): boolean =>
+  r.key.startsWith("reply:") || r.key.startsWith("share:");
+
+async function recipients(
+  env: Env,
+  ids: string[],
+  everything = false,
+): Promise<Recipient[]> {
   const marks = ids.map((_, i) => `?${i + 1}`).join(",");
+  const level = `coalesce(n.interrupt, case when n.needs_you_browser = 0 then 'none' else 'mentions' end) ${everything ? "= 'everything'" : "<> 'none'"}`;
+  // #4453: members with an iPhone and APNs on count as having a device, and an
+  // iPhone's last send counts toward the bundle. Empty (no extra query) when
+  // the flag is off or the secrets are missing: the statement below is then
+  // exactly today's.
+  const phones = [...(await apnsDeviceUsers(env, ids))];
+  const withPhones = phones.length > 0;
   const { results } = await env.DB.prepare(
     `select p.user_id as id,
        (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
-       (select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id) as last
-     from (select distinct user_id from push_subscriptions where user_id in (${marks})) p
+       ${
+         withPhones
+           ? "(select max(t) from (select max(last_sent_at) as t from push_subscriptions s where s.user_id = p.user_id union all select max(last_sent_at) from apns_devices a where a.user_id = p.user_id and (a.token_id is null or exists (select 1 from tokens tk where tk.id = a.token_id and tk.revoked_at is null))))"
+           : "(select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id)"
+       } as last
+     from (${
+       withPhones
+         ? `select user_id from push_subscriptions where user_id in (${marks}) union select value from json_each(?${ids.length + 1})`
+         : `select distinct user_id from push_subscriptions where user_id in (${marks})`
+     }) p
      left join notification_prefs n on n.user_id = p.user_id
-     where coalesce(n.needs_you_browser, 1) = 1`,
+     where ${level}`,
   )
-    .bind(...ids)
+    .bind(...ids, ...(withPhones ? [JSON.stringify(phones)] : []))
     .all<Recipient>();
   return results;
 }
@@ -248,14 +375,28 @@ async function pendingInsert(
     to.waiting ?? now,
     to.last === null ? now : to.last + BUNDLE_MS,
   );
-  const quiet = quietState(await getPrefs(env, to.id), now);
+  const prefs = await getPrefs(env, to.id);
+  const quiet = quietState(prefs, now);
+  const paused = pauseState(prefs, now);
+  const due = quiet.quiet
+    ? Math.max(next, quiet.until)
+    : paused.paused
+      ? Math.max(next, paused.until)
+      : next;
   return stmt(
     env.DB,
     `insert into push_pending
        (id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, send_after, created_at)
      select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
-     where ?13 is null or exists (
-       select 1 from inbox_later where user_id = ?2 and item_id = ?13 and until = ?14 and pushed_at is null)
+     where coalesce(
+             (select interrupt from notification_prefs where user_id = ?2),
+             case
+               when (select needs_you_browser from notification_prefs where user_id = ?2) = 0 then 'none'
+               else 'mentions'
+             end)
+           ${isInboxUpdate(item) ? "= 'everything'" : "<> 'none'"}
+       and (?13 is null or exists (
+         select 1 from inbox_later where user_id = ?2 and item_id = ?13 and until = ?14 and pushed_at is null))
      on conflict (user_id, key) do nothing`,
   ).bind(
     newId(),
@@ -268,7 +409,7 @@ async function pendingInsert(
     itemExcerpt(item.excerpt),
     item.askerRef ?? null,
     item.agentKey ?? null,
-    quiet.quiet ? Math.max(next, quiet.until) : next,
+    due,
     now,
     later?.item_id ?? null,
     later?.until ?? null,
@@ -292,7 +433,7 @@ export async function queuePush(
   try {
     for (let i = 0; i < userIds.length; i += IN_CHUNK) {
       const chunk = userIds.slice(i, i + IN_CHUNK);
-      for (const to of await recipients(env, chunk)) {
+      for (const to of await recipients(env, chunk, isInboxUpdate(item))) {
         const insert = await pendingInsert(env, to, item, now);
         await insert.run();
       }
@@ -302,15 +443,18 @@ export async function queuePush(
   }
 }
 
-/** Serialize creation and delivery for a member, so concurrent asks share a bundle. */
-export async function deliverPushEvent(
+/** Serialize creation and delivery for a member, so concurrent asks share a bundle. */ export async function deliverPushEvent(
   env: Env,
   people: string[],
   item: PushItem,
 ) {
   if (!pushOn(env)) return;
   for (let i = 0; i < people.length; i += IN_CHUNK) {
-    for (const member of await recipients(env, people.slice(i, i + IN_CHUNK))) {
+    for (const member of await recipients(
+      env,
+      people.slice(i, i + IN_CHUNK),
+      isInboxUpdate(item),
+    )) {
       try {
         await env.ARTIFACT_RUNTIME.getByName(`push:${member.id}`).pushEvent(
           member.id,
@@ -321,6 +465,19 @@ export async function deliverPushEvent(
       }
     }
   }
+}
+
+/** No user code, label, namespace, submitted words or secret on a lock
+ * screen. System pushes always open review and never offer one-tap approval. */
+export function systemPushItem(row: SystemRow): PushItem {
+  return {
+    key: row.askRef,
+    kind: "ask",
+    artifactId: "",
+    threadId: "",
+    askerName: "Open Artifacts",
+    excerpt: "Review a workspace request.",
+  };
 }
 
 /**
@@ -354,13 +511,13 @@ export async function queueAskPush(
     askerName: actor.agent?.name ?? actor.name ?? "Someone",
     excerpt: info.question,
     askerRef: actor.agent ? actor.ref : null,
-    agentKey: actor.agent?.identity?.identityId ?? null,
+    agentKey: agentMuteKeys(actor),
   });
 }
 
 // ------------------------------------------------------------------ drain
 
-type Pending = {
+export type Pending = {
   id: string;
   user_id: string;
   key: string;
@@ -375,6 +532,7 @@ type Pending = {
   created_at: number;
   /** Set at send time: the ask is an open approval (artifact_asks.confirm). */
   approval?: boolean;
+  canDecide?: boolean;
 };
 
 type Sub = {
@@ -391,7 +549,7 @@ export const DEFAULT_MENTION_BODY = "Someone mentioned you";
 export const HELD_PUSH_PREFIX = "held:";
 export const DEFAULT_HELD_BODY = "A request is waiting for you to allow it";
 const isHeldPush = (r: { key: string }): boolean =>
-  r.key.startsWith(HELD_PUSH_PREFIX);
+  r.key.startsWith(HELD_PUSH_PREFIX) || r.key.startsWith("later:request:");
 
 /** #3363: an agent waiting on a permission prompt for 5+ min: key is "permission:<agent id>:<since>". */
 export const PERMISSION_PUSH_PREFIX = "permission:";
@@ -403,7 +561,19 @@ export const isPermissionPush = (r: { key: string }): boolean =>
 export const ROLE_PUSH_PREFIX = "role:";
 export const DEFAULT_ROLE_BODY = "An agent wants to take over a role";
 export const isRolePush = (r: { key: string }): boolean =>
-  r.key.startsWith(ROLE_PUSH_PREFIX);
+  r.key.startsWith(ROLE_PUSH_PREFIX) || r.key.startsWith("later:role:");
+const isSystemPush = (r: { key: string }) =>
+  r.key.startsWith("system:") || r.key.startsWith("later:system:");
+
+// New and returned items have the same Inbox id. Held pushes predate the
+// request: prefix. Never use a later reminder after another snooze or undo.
+function workspaceId({ key }: { key: string }) {
+  if (key.startsWith("later:"))
+    return key.slice("later:".length, key.lastIndexOf(":"));
+  if (key.startsWith(HELD_PUSH_PREFIX))
+    return `request:${key.slice(HELD_PUSH_PREFIX.length)}`;
+  return key;
+}
 
 const ALLOWED_PERMISSION_LABELS = new Set<string>(BUS_PERMISSION_WAIT_LABELS);
 
@@ -459,9 +629,11 @@ export function pushPayload(
   const mentions = items.filter(isMention).length;
   const waiting = items.filter(isPermissionPush).length;
   const roles = items.filter(isRolePush).length;
+  const replies = items.filter((r) => r.key.startsWith("reply:")).length;
+  const shares = items.filter((r) => r.key.startsWith("share:")).length;
   if (n > 1) {
     // Design v10, "Several at once": counts only, safe on a lock screen too.
-    const asks = n - mentions - waiting - roles;
+    const asks = n - mentions - waiting - roles - replies - shares;
     const parts = [
       waiting > 0 ? `${waiting} waiting for OK` : "",
       roles > 0 ? `${roles} ${roles === 1 ? "handover" : "handovers"}` : "",
@@ -469,9 +641,19 @@ export function pushPayload(
       mentions > 0
         ? `${mentions} ${mentions === 1 ? "mention" : "mentions"}`
         : "",
+      replies > 0 ? `${replies} ${replies === 1 ? "reply" : "replies"}` : "",
+      shares > 0 ? `${shares} ${shares === 1 ? "share" : "shares"}` : "",
     ].filter(Boolean);
     heading = `${n} things need you`;
     body = parts.join(", ");
+  } else if (isInboxUpdate(lead)) {
+    // #3024 step 3: a reply in my thread or a share, only at "Everything for me".
+    const what = lead.key.startsWith("reply:")
+      ? "replied in your thread"
+      : "shared a page with you";
+    body = detail
+      ? `${lead.asker_name} ${what}: ${lead.excerpt}`
+      : `${lead.asker_name} ${what}`;
   } else {
     const mention = isMention(lead);
     const asks = detail
@@ -496,13 +678,15 @@ export function pushPayload(
               ? DEFAULT_MENTION_BODY
               : DEFAULT_BODY;
   }
-  const href = isPermissionPush(lead)
-    ? "/agents"
-    : isRolePush(lead)
-      ? `/agents/roles?proposal=${encodeURIComponent(lead.key.slice(ROLE_PUSH_PREFIX.length))}`
-      : lead.thread_id
-        ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
-        : viewerPath(lead.artifact_id);
+  const href = isSystemPush(lead)
+    ? systemHref(workspaceId(lead).slice("system:".length))
+    : isPermissionPush(lead)
+      ? "/agents"
+      : isRolePush(lead)
+        ? roleCardPath(workspaceId(lead).slice(ROLE_PUSH_PREFIX.length))
+        : lead.thread_id
+          ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
+          : viewerPath(lead.artifact_id);
   return {
     v: 1,
     title: heading,
@@ -587,12 +771,28 @@ async function stillWanted(
   if (!user || capsReads(capOfCaller(callerOf(user)))) return [];
   const caller = callerOf(user);
   const readable = new Set<string>();
+  const commentsReadable = new Set<string>();
+  const editable = new Set<string>();
   for (const id of new Set(rows.map((r) => r.artifact_id).filter(Boolean))) {
     const [lvl] = await accessLevels(env, [caller], id);
-    if (lvl?.artifact) readable.add(id);
+    if (lvl?.artifact) {
+      readable.add(id);
+      if (meetsLevel(lvl.level, "editor")) editable.add(id);
+      if (
+        lvl.artifact.comments === 1 &&
+        can(lvl.level, "comments.read", accessCtx(caller, lvl))
+      )
+        commentsReadable.add(id);
+    }
   }
   const kept = rows.filter(
-    (r) => isPermissionPush(r) || isRolePush(r) || readable.has(r.artifact_id),
+    (r) =>
+      isPermissionPush(r) ||
+      isRolePush(r) ||
+      isSystemPush(r) ||
+      (r.key.startsWith("share:")
+        ? readable.has(r.artifact_id)
+        : commentsReadable.has(r.artifact_id)),
   );
   // "ask:<comment id>" and "later:ask:<comment id>:<until>" both wait on an open ask.
   const cid = (r: Pending): string =>
@@ -603,33 +803,35 @@ async function stillWanted(
       !isMention(r) &&
       !isHeldPush(r) &&
       !isPermissionPush(r) &&
-      !isRolePush(r),
+      !isRolePush(r) &&
+      !isSystemPush(r) &&
+      !isInboxUpdate(r),
   );
-  // A held request waits on its own items: at least one still held and in time.
-  const stillHeld = new Set<string>();
+  const workspace = kept.filter(
+    (r) => isHeldPush(r) || isRolePush(r) || isSystemPush(r),
+  );
+  const later = workspace.length
+    ? await laterRows(env, userId, workspace.map(workspaceId))
+    : new Map<string, number>();
+  const active = new Set<string>();
   const heldRows = kept.filter(isHeldPush);
-  if (heldRows.length > 0) {
-    const { results } = await stmt(
-      env.DB,
-      `select distinct r.id as id from held_requests r join held_request_items i on i.request_id = r.id
-        where r.receiver_id = ?1 and i.state = 'held' and i.expires_at > ?3
-          and r.id in (select value from json_each(?2))`,
-    )
-      .bind(
-        userId,
-        JSON.stringify(
-          heldRows.map((r) => r.key.slice(HELD_PUSH_PREFIX.length)),
-        ),
-        now,
-      )
-      .all<{ id: string }>();
-    for (const r of results) stillHeld.add(r.id);
+  if (heldRows.length) {
+    for (const r of await readHeldAskStates(env, userId, undefined, now)) {
+      if (r.quiet_until === null || r.quiet_until <= now)
+        active.add(`request:${r.id}`);
+    }
+  }
+  if (kept.some(isSystemPush) && (await systemAsksOn(env, user))) {
+    const sources = await standaloneSources(env, user, now);
+    const bindings = await pendingBindings(env, userId, sources);
+    for (const row of bindings.values()) active.add(row.askRef);
   }
   const open = new Map<string, { question: string; approval: boolean }>();
   if (asks.length > 0) {
     const { results } = await stmt(
       env.DB,
-      `select comment_id, question, confirm from artifact_asks
+      `select comment_id, question, confirm, l.until from artifact_asks a
+        left join inbox_later l on l.user_id = a.addressee and l.item_id = 'ask:' || a.comment_id
         where addressee = ?1 and open = 1 and comment_id in (select value from json_each(?2))`,
     )
       .bind(userId, JSON.stringify(asks.map(cid)))
@@ -637,15 +839,20 @@ async function stillWanted(
         comment_id: string;
         question: string | null;
         confirm: number | null;
+        until: number | null;
       }>();
-    for (const r of results)
-      open.set(r.comment_id, {
+    // Snoozing supersedes the original push and any earlier reminder still
+    // held for quiet hours, a pause or the bundle.
+    for (const r of results) {
+      const key = `ask:${r.comment_id}`;
+      open.set(r.until === null ? key : `later:${key}:${r.until}`, {
         question: r.question ?? "",
         approval: r.confirm === 1,
       });
+    }
   }
   // A mention waits on its own item (#2781): it must still exist for this member,
-  // be an unread Needs-you mention and, if new, not be put off (its return is
+  // be an unread personal mention and, if new, not be put off (its return is
   // what tells them then). A back-from-Later one is found by the original
   // per-member item id, and must still be on the same page and thread.
   const byKey = new Map<string, MentionItem>();
@@ -657,7 +864,7 @@ async function stillWanted(
       `select i.id as id, i.key as key, i.excerpt as excerpt, i.artifact_id as artifact_id, i.thread_id as thread_id,
               exists (select 1 from inbox_later l where l.user_id = i.user_id and l.item_id = 'mention:' || i.id) as deferred
          from inbox_items i
-        where i.user_id = ?1 and i.kind = 'mention' and i.level = 'needs_you' and i.key like 'person:%' and i.read_at is null
+        where i.user_id = ?1 and i.kind = 'mention' and i.key like 'person:%' and i.read_at is null
           and (i.key in (select value from json_each(?2)) or i.id in (select value from json_each(?3)))`,
     )
       .bind(
@@ -672,6 +879,24 @@ async function stillWanted(
     }
   }
   const out: Pending[] = [];
+  // #3024 step 3: a reply or a share waits on its own item: still there, still
+  // unread, on the same page (and thread, for a reply).
+  const updateRows = kept.filter(isInboxUpdate);
+  const liveUpdates = new Set<string>();
+  if (updateRows.length > 0) {
+    const { results } = await stmt(
+      env.DB,
+      `select key, artifact_id, thread_id from inbox_items
+        where user_id = ?1 and read_at is null and kind in ('reply', 'share')
+          and key in (select value from json_each(?2))`,
+    )
+      .bind(userId, JSON.stringify(updateRows.map((r) => r.key)))
+      .all<{ key: string; artifact_id: string; thread_id: string | null }>();
+    for (const r of results)
+      liveUpdates.add(
+        JSON.stringify([r.key, r.artifact_id, r.thread_id ?? ""]),
+      );
+  }
   // #3363: revalidate permission pushes against the member's BusHub at send
   // time so a wait cleared or closed during quiet hours/bundling never sends,
   // and a later wait (different `since`) cannot revive an old notice.
@@ -689,7 +914,6 @@ async function stillWanted(
   // #3314: revalidate role handover pushes against BusHub at send time so an
   // answered/expired proposal or a holder that came back live never sends.
   const roleRows = kept.filter(isRolePush);
-  const activeRoles = new Set<string>();
   if (roleRows.length > 0 && env.BUS_HUB) {
     try {
       const hub = env.BUS_HUB.get(env.BUS_HUB.idFromName(`bus:${userId}`));
@@ -702,7 +926,7 @@ async function stillWanted(
             !p.priorAgentId ||
             !holders[p.priorAgentId]?.live)
         ) {
-          activeRoles.add(`${ROLE_PUSH_PREFIX}${p.id}`);
+          active.add(`${ROLE_PUSH_PREFIX}${p.id}`);
         }
       }
     } catch (e) {
@@ -713,10 +937,19 @@ async function stillWanted(
     if (r.kind === "update") continue;
     if (isPermissionPush(r)) {
       if (activePerm.has(r.key)) out.push(r);
-    } else if (isRolePush(r)) {
-      if (activeRoles.has(r.key)) out.push(r);
-    } else if (isHeldPush(r)) {
-      if (stillHeld.has(r.key.slice(HELD_PUSH_PREFIX.length))) out.push(r);
+    } else if (isInboxUpdate(r)) {
+      if (liveUpdates.has(JSON.stringify([r.key, r.artifact_id, r.thread_id])))
+        out.push(r);
+    } else if (isRolePush(r) || isHeldPush(r) || isSystemPush(r)) {
+      const id = workspaceId(r);
+      const until = later.get(id);
+      if (
+        active.has(id) &&
+        (until === undefined
+          ? r.kind === "ask"
+          : r.key === `later:${id}:${until}`)
+      )
+        out.push(r);
     } else if (isPersonMention(r)) {
       const m = byKey.get(r.key);
       if (!m || m.deferred === 1 || m.artifact_id !== r.artifact_id) continue;
@@ -726,12 +959,13 @@ async function stillWanted(
       if (!m || m.artifact_id !== r.artifact_id) continue;
       out.push({ ...r, excerpt: m.excerpt, thread_id: m.thread_id ?? "" });
     } else if (r.kind === "ask" || r.kind === "later") {
-      const a = open.get(cid(r));
+      const a = open.get(r.key);
       if (a === undefined) continue;
       out.push({
         ...r,
         excerpt: a.question ? itemExcerpt(a.question) : r.excerpt,
         approval: a.approval,
+        canDecide: editable.has(r.artifact_id),
       });
     }
   }
@@ -759,18 +993,38 @@ async function drainMember(
   now: number,
 ): Promise<number> {
   const prefs = await getPrefs(env, userId);
-  // The account's Needs you is the one switch: off drops the rows. An Update
-  // never sends, even one queued before Updates stopped pushing.
-  const live = rows.filter(
-    (r) => r.kind !== "update" && prefs.needsYou.browser,
-  );
-  const off = rows.filter((r) => !live.includes(r));
+  // The account's level is the one switch: Nothing drops the rows. A reply or a
+  // share only interrupts at "everything". An Update never sends, even one
+  // queued before Updates stopped pushing.
+  const wanted = (r: Pending): boolean =>
+    r.kind !== "update" &&
+    prefs.interrupt !== "none" &&
+    (!isInboxUpdate(r) || prefs.interrupt === "everything");
+  const live = rows.filter(wanted);
+  const off = rows.filter((r) => !wanted(r));
   if (off.length > 0) await dropRows(env, off);
+  const updates = off.filter((r) => r.kind === "update").length;
   const drops: Record<string, number> = {
-    needs_you_off: off.filter((r) => r.kind !== "update").length,
-    update: off.filter((r) => r.kind === "update").length,
+    needs_you_off: prefs.interrupt === "none" ? off.length - updates : 0,
+    interrupt_filtered:
+      prefs.interrupt === "mentions" ? off.length - updates : 0,
+    update: updates,
   };
   if (live.length === 0) {
+    logDrops(userId, drops);
+    return 0;
+  }
+  // A pause holds everything to when it ends, like quiet hours: nothing is lost.
+  const paused = pauseState(prefs, now);
+  if (paused.paused) {
+    await env.DB.batch(
+      live.map((r) =>
+        stmt(
+          env.DB,
+          "update push_pending set send_after = max(send_after, ?1) where id = ?2",
+        ).bind(paused.until, r.id),
+      ),
+    );
     logDrops(userId, drops);
     return 0;
   }
@@ -804,8 +1058,10 @@ async function drainMember(
     .bind(userId, now, JSON.stringify(live.map((r) => r.id)))
     .all<{ id: string }>();
   const claimedIds = new Set(claimed.results.map((r) => r.id));
-  if (subs.length === 0 || claimedIds.size === 0) {
-    drops.no_device = subs.length === 0 ? claimedIds.size : 0;
+  // #4453: the member's iPhones, when APNs is on for them (none otherwise).
+  const phones = await apnsTargets(env, userId);
+  if (subs.length + phones.length === 0 || claimedIds.size === 0) {
+    drops.no_device = subs.length + phones.length === 0 ? claimedIds.size : 0;
     logDrops(userId, drops);
     return 0;
   }
@@ -815,32 +1071,50 @@ async function drainMember(
   let due = claimedRows.filter(
     (r) =>
       !muted.pages.has(r.artifact_id) &&
-      !(r.agent_key && muted.agents.has(r.agent_key)),
+      !r.agent_key?.split(" ").some((k) => muted.agents.has(k)),
   );
   drops.muted = claimedRows.length - due.length;
   const muteKept = due.length;
-  due = await stillWanted(env, userId, due, now);
-  drops.no_longer_wanted = muteKept - due.length;
-  if (due.length === 0) {
-    logDrops(userId, drops);
-    return 0;
-  }
   let ok = 0;
   let removed = 0;
-  for (const s of subs) {
+  const devices = [
+    ...subs.map((s) => ({ web: s }) as const),
+    ...phones.map((p) => ({ phone: p }) as const),
+  ];
+  for (const [idx, device] of devices.entries()) {
+    // #4201: recheck live eligibility before every device send so a downgrade
+    // or comments-off switch (initial or mid-drain) stops further deliveries.
+    due = await stillWanted(env, userId, due, now);
+    if (idx === 0) drops.no_longer_wanted = muteKept - due.length;
+    if (due.length === 0) {
+      if (idx === 0) {
+        logDrops(userId, drops);
+        return 0;
+      }
+      break;
+    }
     // Every enrolled device gets it; one device's failure never stops the others.
-    let r: Awaited<ReturnType<typeof sendPush>>;
+    const s = "web" in device ? device.web : undefined;
+    let r: Awaited<ReturnType<typeof deliverTo>>;
     try {
-      r = await sendPush(
+      r = await deliverTo(
         env,
-        s,
+        device,
         pushPayload(due, prefs.lockScreenDetail, title),
         now,
+        prefs.lockScreenDetail && due.length === 1 ? due[0] : undefined,
       );
     } catch (e) {
-      logWarn("push_send_failed", e, { subscription: s.id });
+      logWarn("push_send_failed", e, { subscription: s?.id });
       continue;
     }
+    // An iPhone: Apple's answer is already recorded on its row (APNs never throws).
+    if (typeof r === "object" && "phone" in r) {
+      if (r.phone.sent) ok++;
+      if (r.phone.removed) removed++;
+      continue;
+    }
+    if (!s) continue;
     if (typeof r === "object" && r.providerBody === null) {
       ok++;
       await stmt(
@@ -879,8 +1153,10 @@ async function drainMember(
       .run();
     removed++;
   }
-  // No device took it: the notification is gone, so say so in the same line.
-  if (ok === 0) {
+  if (ok > 0) {
+    logInfo("push_sent", { userId, ok, removed });
+  } else {
+    // No device took it: the notification is gone, so say so in the same line.
     drops.send_failed = due.length;
     drops.devices_removed = removed;
   }
@@ -896,6 +1172,31 @@ async function returningItem(
   env: Env,
   row: LaterRow,
 ): Promise<PushItem | null> {
+  if (/^(system|role|request):/.test(row.item_id)) {
+    if (!(await systemAsksOn(env, row.user_id))) return null;
+    // The underlying request, access and latest reminder are checked again
+    // in stillWanted, after any quiet hours or pause.
+    let artifactId = "";
+    if (row.item_id.startsWith("request:")) {
+      const [held] = await readHeldAskStates(
+        env,
+        row.user_id,
+        row.item_id.slice("request:".length),
+      );
+      if (!held) return null;
+      artifactId = held.artifact_id;
+    }
+    return {
+      kind: "later",
+      key: `later:${row.item_id}:${row.until}`,
+      artifactId,
+      threadId: "",
+      askerName: "Open Artifacts",
+      excerpt: row.item_id.startsWith("role:")
+        ? DEFAULT_ROLE_BODY
+        : "Review a workspace request.",
+    };
+  }
   const mention = row.item_id.startsWith("mention:");
   if (!mention && !row.item_id.startsWith("ask:")) return null;
   const source = await stmt(
@@ -931,10 +1232,12 @@ async function returningItem(
     key: `later:${row.item_id}:${row.until}`,
     artifactId: source.artifact_id,
     threadId: source.thread_id ?? "",
-    askerName: actor?.agent?.name ?? actor?.name ?? "Someone",
+    askerName: mention
+      ? mentionSenderName(actor, row.user_id)
+      : (actor?.agent?.name ?? actor?.name ?? "Someone"),
     excerpt: source.excerpt ?? "",
     askerRef: !mention && actor?.agent ? actor.ref : null,
-    agentKey: mention ? null : (actor?.agent?.identity?.identityId ?? null),
+    agentKey: agentMuteKeys(actor),
   };
 }
 
@@ -973,22 +1276,30 @@ export async function queueLaterReturns(
   }
 }
 
-/**
- * A person @mentioned the member (#2770): a Needs-you push, like an ask. The
- * same send-time checks (the item still exists, the page is still readable),
- * mutes (the page only: the mentioner is a person), quiet hours, bundling and
- * lock-screen detail. Stored as an "ask" row with the item's own key.
- */
+// Use the comment's agent attribution for lock-screen details. Without an owner
+// profile, agentFace uses a generic label for a teammate's private connection.
+function mentionSenderName(actor: StoredActor | null, userId: string): string {
+  if (!actor?.agent) return actor?.name ?? "Someone";
+  return agentFace(
+    { ref: actor.ref, agent: actor.agent },
+    { userId, guest: false },
+    undefined,
+    new Map(),
+  ).name;
+}
+
+/** A personal mention is an Update that interrupts like an ask, including agent mutes. */
 export const queueMentionPush = (
   env: Env,
   userId: string,
-  item: Omit<PushItem, "kind" | "askerRef" | "agentKey">,
+  item: Pick<PushItem, "key" | "artifactId" | "threadId" | "excerpt">,
+  actor: StoredActor,
 ): Promise<void> =>
   deliverPushEvent(env, [userId], {
     ...item,
     kind: "ask",
-    askerRef: null,
-    agentKey: null,
+    askerName: mentionSenderName(actor, userId),
+    agentKey: agentMuteKeys(actor),
   });
 
 /**

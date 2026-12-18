@@ -1,0 +1,12 @@
+/* Match the 11.5px prefix without shrinking the computed 16px font that
+   prevents iOS focus zoom (#3438). Keep the full cell as the input target. */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-readable-slug {
+    --slug-scale: calc(11.5 / 16);
+    transform: scale(var(--slug-scale));
+    transform-origin: left center;
+    width: calc(100% / var(--slug-scale));
+    height: calc(100% / var(--slug-scale));
+    padding-inline: calc(7px / var(--slug-scale));
+  }
+}

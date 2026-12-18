@@ -34,6 +34,8 @@ export type State = {
   analyticsSkipped?: boolean;
   /** Browser Run binding on/off; absent means on. Set by --no-browser, kept across --upgrade. */
   browser?: boolean;
+  /** Recall by meaning: true once its index is ready; false only when the owner opted out (--no-recall), kept across --upgrade. */
+  recall?: boolean;
   /** Workers plan read by prereqs: free, paid, or unknown (unreadable). */
   plan?: "free" | "paid" | "unknown";
   /** Tunable Worker vars (PUBLIC_HOME, ...) last deployed; kept across --upgrade. */

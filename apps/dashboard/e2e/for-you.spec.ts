@@ -76,6 +76,33 @@ async function start(
   };
 }
 
+for (const width of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`ask row names the asker once at ${width} ${theme}`, async ({
+      page,
+    }) => {
+      const shot = await start(page, width, theme);
+      await bell(page).click();
+      const row = panel(page)
+        .first()
+        .locator('[data-for-you-item="ask:fyAskComment1"]');
+      await expect(
+        row.getByRole("button", {
+          name: "Ship the landing with the waitlist?",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        row.getByText('OA Manager asks · on "Open Artifacts Asks"', {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(row).not.toContainText(/OA Manager[\s\S]*OA Manager/);
+      await shot("ask-row");
+    });
+  }
+}
+
 const width = 1280;
 const theme = "light";
 test("mixed, Later and an answered ask at 1280 light", {
@@ -91,20 +118,16 @@ test("mixed, Later and an answered ask at 1280 light", {
   await expect(
     p.getByText("Ship the landing with the waitlist?"),
   ).toBeVisible();
-  // The server's order: the waiting ask, then the mention.
+  // The server's order: the waiting ask, then a held request.
   const rows = p.locator("[data-for-you-item][data-level=needs_you]");
   await expect(rows.first()).toContainText("waiting 4 min");
-  await expect(rows.nth(1)).toContainText("Sam Rivera mentioned you");
-  // #2570: the comment's quote on the mention row.
-  await expect(rows.nth(1)).toContainText(
-    '"Can you check the yearly numbers?" · on "Pricing table"',
-  );
+  await expect(rows.nth(1)).toContainText("Sam Rivera wants to ask your agent");
   await expect(bell(page)).toHaveAttribute("data-state", "open");
   await axe(page);
   await noSidewaysScroll(page);
   await shot("2-open-mixed");
 
-  // Later, once: the mention folds into "Later (1)" and the bell drops to 1.
+  // Later, once: the request folds into "Later (1)" and the bell drops to 1.
   await rows.nth(1).getByRole("button", { name: "Later" }).click();
   const menu = page.getByRole("menu");
   await expect(
@@ -131,7 +154,9 @@ test("mixed, Later and an answered ask at 1280 light", {
     "href",
     /\/a\/Cd5fGhJkLm6nPqRs\?thread=fyAskThread1$/,
   );
-  await expect(p.getByText("OA Manager agent asks you")).toBeVisible();
+  await expect(p.locator("[data-ask-from]")).toContainText(
+    "OA Manager asks you ·",
+  );
   await expect(
     p.getByText("It goes live today; the bus section follows."),
   ).toBeVisible();

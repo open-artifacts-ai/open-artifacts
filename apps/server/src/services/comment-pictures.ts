@@ -5,6 +5,7 @@
 // serves it to whoever may read the page's comments, on every request. No
 // public or guessable URL, ever.
 import {
+  ASK_OPTIONS_MAX,
   COMMENT_PICTURE_HEIC_MESSAGE,
   COMMENT_PICTURE_MAX_BYTES,
   COMMENT_PICTURE_PENDING_MAX,
@@ -96,7 +97,9 @@ type Row = {
   received_at: number | null;
 };
 
-const asPicture = (r: Row): CommentPicture => ({
+export const asPicture = (
+  r: Pick<Row, "id" | "type" | "w" | "h" | "bytes" | "alt">,
+): CommentPicture => ({
   id: r.id,
   type: r.type as CommentPicture["type"],
   w: r.w,
@@ -138,14 +141,14 @@ export async function reservePicture(
   // Unused reservations first (they expire after an hour), then the day.
   const pending = await stmt(
     env.DB,
-    "select count(*) as n from comment_pictures where user_id = ?1 and comment_id is null and created_at > ?2",
+    `select count(*) as n from comment_pictures where user_id = ?1 and comment_id is null and created_at > ?2`,
   )
     .bind(user.id, now - COMMENT_PICTURE_PENDING_TTL_MS)
     .first<{ n: number }>();
   if ((pending?.n ?? 0) >= COMMENT_PICTURE_PENDING_MAX)
     throw new ApiError(
       "rate_limited",
-      "Too many pictures are waiting to be used. Attach them to a comment, or try again in an hour.",
+      "Too many pictures are waiting to be used. Attach them, or try again in an hour.",
       { reason: "pending", limit: COMMENT_PICTURE_PENDING_MAX },
     );
   const day = new Date(now).toISOString().slice(0, 10);
@@ -296,7 +299,7 @@ export async function putPicture(
     throw notFound();
   const row = await stmt(
     env.DB,
-    "select * from comment_pictures where id = ?1 and artifact_id = ?2",
+    `select * from comment_pictures where id = ?1 and artifact_id = ?2`,
   )
     .bind(pictureId, artifactId)
     .first<Row>();
@@ -312,7 +315,7 @@ export async function putPicture(
     );
   const claim = await stmt(
     env.DB,
-    "update comment_pictures set received_at = -1 where id = ?1 and received_at is null",
+    `update comment_pictures set received_at = -1 where id = ?1 and received_at is null`,
   )
     .bind(pictureId)
     .run();
@@ -321,7 +324,7 @@ export async function putPicture(
   const release = () =>
     stmt(
       env.DB,
-      "update comment_pictures set received_at = null where id = ?1 and received_at = -1",
+      `update comment_pictures set received_at = null where id = ?1 and received_at = -1`,
     )
       .bind(pictureId)
       .run();
@@ -369,7 +372,7 @@ export async function putPicture(
     });
     const done = await stmt(
       env.DB,
-      "update comment_pictures set bytes = ?2, w = ?3, h = ?4, type = ?6, received_at = ?5 where id = ?1 and received_at = -1",
+      `update comment_pictures set bytes = ?2, w = ?3, h = ?4, type = ?6, received_at = ?5 where id = ?1 and received_at = -1`,
     )
       .bind(
         pictureId,
@@ -408,8 +411,10 @@ export async function claimPictures(
   env: Env,
   artifactId: string,
   userId: string,
-  refs: CommentPictureRef[],
+  commentRefs: CommentPictureRef[],
+  optionRefs: CommentPictureRef[],
 ): Promise<{ holder: string; refs: CommentPictureRef[] }> {
+  const refs = [...commentRefs, ...optionRefs];
   const ids = new Set(refs.map((r) => r.pictureId));
   const bad = () =>
     new ApiError(
@@ -417,7 +422,11 @@ export async function claimPictures(
       "A picture isn't yours, isn't uploaded, was already used, or is on another page.",
       { reason: "picture" },
     );
-  if (ids.size !== refs.length || refs.length > COMMENT_PICTURES_MAX)
+  if (
+    ids.size !== refs.length ||
+    commentRefs.length > COMMENT_PICTURES_MAX ||
+    optionRefs.length > ASK_OPTIONS_MAX
+  )
     throw bad();
   const holder = `hold:${newId()}`;
   for (const r of refs) {
@@ -655,7 +664,7 @@ export async function sweepPictures(env: Env, now: number): Promise<number> {
   await env.FILES.delete(results.map((r) => r.r2_key));
   await stmt(
     env.DB,
-    "delete from comment_pictures where id in (select value from json_each(?1))",
+    `delete from comment_pictures where id in (select value from json_each(?1))`,
   )
     .bind(JSON.stringify(results.map((r) => r.id)))
     .run();

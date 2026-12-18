@@ -10,6 +10,15 @@ const RESCAN_EVERY = 1024;
 const BOM = "\xEF\xBB\xBF";
 const enc = new TextEncoder();
 
+/**
+ * Auto-injected clean print stylesheet (#3996): works out of the box with zero
+ * author config. Preserves author colors (`print-color-adjust: exact`), avoids
+ * clipping scrollable root containers, and hides comment highlights/markers
+ * and viewer chrome on print.
+ */
+export const PRINT_STYLE_TAG =
+  '<style data-oa-print="">@media print{html,body{height:auto!important;max-height:none!important;overflow:visible!important}*,*::before,*::after{-webkit-print-color-adjust:exact;print-color-adjust:exact}::highlight(oa-comment),::highlight(oa-comment-active),::highlight(oa-comment-ask){background:transparent!important;text-decoration:none!important}[data-oa-chrome],[data-oa-comment-marker]{display:none!important}}</style>';
+
 type Spot = { at: number; wrap: boolean };
 
 const isWs = (c: number) =>

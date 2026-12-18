@@ -230,7 +230,13 @@ export type SurfaceAction =
   /** /p/: served to anyone while public and live, whoever asks. */
   | "public.link"
   /** Not artifact-scoped: any caller who reaches the surface at all. */
-  | "reach";
+  | "reach"
+  /** #1499: a folder write in the caller's own My Artifacts (the owner's right): a session the cap leaves writable. */
+  | "folder.write"
+  /** #3929: pin a page for oneself: any page that shows in the caller's lists (as "list"), capped callers included. */
+  | "pin"
+  /** #4270: a doc's live Yjs state over REST: a read (capped callers included) that needs a session. */
+  | "doc.state";
 
 const READS: readonly SurfaceAction[] = [
   "view",
@@ -241,7 +247,6 @@ const READS: readonly SurfaceAction[] = [
   "data.read",
   "events",
   "subscribe",
-  "comments.read",
 ];
 const EDITS: readonly SurfaceAction[] = [
   "version.text",
@@ -289,12 +294,22 @@ export function expected(
   if (via === "mcp" && !t.mcp) return "deny";
   if (action === "reach") return "allow";
   const writer = t.session && !t.capped;
+  if (action === "folder.write") return yes(writer);
   if (action === "trash") return yes(a.deleted && writer && isFull(level));
   if (a.deleted) return yes(action === "undelete" && writer && isFull(level));
   if (level === null) return "deny";
-  if (action === "list")
+  if (action === "list" || action === "pin")
     return yes(t.session && (!t.capped || (t.grants ?? []).includes(art)));
   if (READS.includes(action)) return "allow";
+  if (action === "doc.state") return yes(t.session);
+  // #4201: a pure Viewer share without inherited comment access cannot read
+  // comments (in this fixture: guestShared's viewer share on personalPrivate).
+  if (action === "comments.read")
+    return yes(!(who === "guestShared" && art === "personalPrivate"));
+  // Private presenter reads require editor access. A billing plan write cap
+  // does not block this read; guest and restricted account caps still do.
+  if (action === "presenter.notes")
+    return yes(t.session && !t.capped && isEditor(level));
   // Data writes: "viewers" lets anyone who can view write (anonymous
   // callers reach a level only on public artifacts); "editors" only uncapped
   // editors and up. Storage is signed-in and uncapped only.
@@ -349,10 +364,15 @@ const ADMIN_ACTIONS = new Set([
  */
 export const CAPPED_WRITES: readonly string[] = [
   "PATCH /api/v1/me",
+  "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/artifacts/:id/data/:col/query",
+  "POST /api/v1/artifacts/:id/pdf",
+  "POST /api/v1/artifacts/:id/pin",
+  "DELETE /api/v1/artifacts/:id/pin",
   "DELETE /api/v1/tokens/:id",
   "DELETE /api/v1/oauth-clients/:grantId",
   "DELETE /api/v1/bus/machines/:id",
+  "DELETE /api/v1/bus/send-keys/:name",
   "DELETE /api/v1/bus/reach/:id",
   "POST /api/v1/notices/guest_shares/dismiss",
   // #2590: the route's own policy decides (a guest holding a commenter share).
@@ -361,6 +381,13 @@ export const CAPPED_WRITES: readonly string[] = [
   "DELETE /api/v1/artifacts/:id/data/:col/:doc",
   "POST /api/v1/artifacts/:id/comments",
   "POST /api/v1/artifacts/:id/comments/:threadId/replies",
+];
+
+/** Additional middleware exceptions for a guest cap with per-share authorization. */
+export const GUEST_CAPPED_WRITES = [
+  ...CAPPED_WRITES,
+  "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
 ];
 
 /**
@@ -412,6 +439,11 @@ function guardExpected(
     // The cap doesn't hide settings from members (read only).
     case "settings.read":
       return yes(t.team);
+    // #3313: custom-domain sites: the uncapped owner or admin. A write also
+    // needs a cookie session, which the handler enforces. Its own return, so
+    // it cannot join the owner-only group below.
+    case "sites.manage":
+      return yes((t.role === "owner" || t.role === "admin") && !t.capped);
     case "directory.manage":
     // Cookie sessions only: the handler refuses a PAT or grant (tested in
     // directory.disconnect.test.ts; the matrix probes writes by cookie).
@@ -419,6 +451,9 @@ function guardExpected(
     // #2552: the version machines run: the uncapped owner, cookie session only.
     case "bus.run_version":
     case "bus.updates_paused":
+    // cloud#862: the owner's referral invites, cookie session only (the
+    // handler refuses bearer auth; tested in referrals.862.test.ts).
+    case "referrals.manage":
       return yes(t.role === "owner" && !t.capped);
     // Any /api/v1 credential (session or PAT), the uncapped owner's only.
     case "broker.check":

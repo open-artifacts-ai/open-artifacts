@@ -4,6 +4,7 @@ for (const k of Object.keys(process.env))
     k === "OA_TOKEN" ||
     k === "OA_ACCESS_TOKEN" ||
     k === "ANALYTICS_TOKEN" ||
+    k === "QUONFIG_SDK_KEY" ||
     k.startsWith("CLOUDFLARE_")
   )
     delete process.env[k];

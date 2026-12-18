@@ -56,6 +56,7 @@ const WAY_ORDER: readonly LoginWay[] = [
   "google_workspace",
   "google_after_code",
   "email_code",
+  "access",
 ];
 
 /**
@@ -67,6 +68,9 @@ export function waysOf(r: Reach): LoginWay[] {
   else if (r.googleUncertain) ways.add("google_workspace");
   if (r.googleAfterCode) ways.add("google_after_code");
   if (r.methods.includes("email")) ways.add("email_code");
+  // #4256: Access is a way in too, so an Access-only install doesn't answer
+  // [] (can't log in) for an address its sign-in admits.
+  if (r.methods.includes("access")) ways.add("access");
   return WAY_ORDER.filter((w) => ways.has(w));
 }
 
@@ -205,7 +209,22 @@ export async function shareReach(
       role,
       ways,
     };
-  if (row && row.status !== "active") return { methods: [], role, ways };
+  // A removed or suspended person (#3620): no offered method admits them
+  // until an admin restores them, so say which, and the panel says how
+  // (Settings, Members) instead of "share with another address".
+  if (row && row.status !== "active")
+    return {
+      methods: [],
+      recipient: {
+        canSignIn: false,
+        reason: "no_sign_in_method",
+        // An unknown stored status reads as suspended, as members.ts statusOf
+        // fails closed (not imported: members.ts imports this file).
+        status: row.status === "removed" ? "removed" : "suspended",
+      },
+      role,
+      ways,
+    };
   // In a verified domain: an invite as a member would let them in, unless
   // no offered method admits a member there either.
   // No domains at all: nothing is "outside" them, only an invite admits.

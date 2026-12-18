@@ -7,11 +7,13 @@ import {
   LOGIN_DOMAINS_PATH,
   LoginDomainsBodySchema,
 } from "@oa/provisioning-contract/login-domains";
-import { LoginSettingsSchema, R } from "@oa/shared";
+import { LoginSettingsSchema, R, SEAT_LIMIT_HEADROOM } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
+import { memberCount } from "../src/billing/seats.js";
 import type { Env } from "../src/env.js";
+import { readSeatLimit } from "../src/services/seat-limit.js";
 import { direct, TEST_BROKER_KEY, uniq } from "./auth-helpers.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 
@@ -384,6 +386,65 @@ describe("refusals", () => {
     expect((await errOf(r)).message).toBe(UNSURE);
     expect(await auditRows(u.userId)).toBe(0);
   }, 30_000);
+
+  it("#2580: the seat limit is stored before the platform is asked, so a lost accept can't turn the join on without it", async () => {
+    await env.DB.prepare(
+      "delete from settings where key = 'login.seat_limit'",
+    ).run();
+    const { u, cookie } = await owner();
+    // Accepted, then the answer is lost: 503, unknown whether it applied.
+    const { g } = gate([{ status: 503, body: { error: "unavailable" } }]);
+    const r = await put(
+      H,
+      cookie,
+      { ...asks, seatLimit: 17 },
+      { LOGIN: g, LOGIN_EDITABLE: true },
+    );
+    expect(r.status).toBe(503);
+    expect(await readSeatLimit(env)).toBe(17);
+    const row = await env.DB.prepare(
+      "select detail d from audit_events where action = 'settings.change' and actor_id = ? order by at desc limit 1",
+    )
+      .bind(u.userId)
+      .first<{ d: string }>();
+    expect(JSON.parse(row?.d ?? "{}")).toEqual({
+      changes: { seatLimit: { from: null, to: 17 } },
+    });
+    // A gate that never answers: the same.
+    await env.DB.prepare(
+      "delete from settings where key = 'login.seat_limit'",
+    ).run();
+    const hang = { fetch: () => new Promise<Response>(() => {}) };
+    const r2 = await put(
+      H,
+      cookie,
+      { ...asks, seatLimit: 19 },
+      { LOGIN: hang, LOGIN_EDITABLE: true },
+    );
+    expect(r2.status).toBe(503);
+    expect(await readSeatLimit(env)).toBe(19);
+  }, 30_000);
+
+  it("#2580: turning the join on with no limit sent stores the default first; turning it off stores nothing", async () => {
+    await env.DB.prepare(
+      "delete from settings where key = 'login.seat_limit'",
+    ).run();
+    const { cookie } = await owner();
+    const off = await put(
+      H,
+      cookie,
+      { autoJoin: false, domains: [] },
+      { LOGIN: gate([ACCEPT]).g, LOGIN_EDITABLE: true },
+    );
+    expect(off.status).toBe(200);
+    expect(await readSeatLimit(env)).toBeNull();
+    const { g } = gate([{ status: 500, body: { error: "boom" } }]);
+    const r = await put(H, cookie, asks, { LOGIN: g, LOGIN_EDITABLE: true });
+    expect(r.status).toBe(503);
+    expect(await readSeatLimit(env)).toBe(
+      (await memberCount(env)) + SEAT_LIMIT_HEADROOM,
+    );
+  });
 
   it("a request that never left says nothing changed: no signing key", async () => {
     const { u, cookie } = await owner();

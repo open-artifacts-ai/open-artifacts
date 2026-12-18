@@ -1,6 +1,13 @@
+import type { CommentThread } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { MessageSquare, X } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { TXT } from "../ui";
 import { ActionRowOutlet, ActionRowProvider } from "./actionRow";
 import { CommentsBody } from "./CommentsBody";
@@ -23,13 +30,14 @@ const media = (q: string) => ({
 });
 const wide = media(WIDE_QUERY);
 const phone = media(PHONE_QUERY);
+const compact = media("(width < 640px)");
 const coarse = media("(pointer: coarse)");
 const narrow = media("(max-width: 599.98px)");
 
 /** Touch input (#1732). */
 export const useCoarsePointer = () =>
   useSyncExternalStore(coarse.subscribe, coarse.get, () => false);
-/** Up to 600px (the CSS `max-[600px]` breakpoint): the phone page bar (#2622). */
+/** The phone layout includes 600px. Tailwind max variants exclude their boundary. */
 export const usePhone = () =>
   useSyncExternalStore(phone.subscribe, phone.get, () => false);
 /** Below 600px: the header button's short label. */
@@ -45,6 +53,17 @@ export function useSurface(chromeless: boolean): Surface {
   const isPhone = useSyncExternalStore(phone.subscribe, phone.get, () => false);
   if (chromeless || isPhone) return "dialog";
   return isWide ? "column" : "panel";
+}
+
+/** #4987: use the existing Comments surface throughout the compact viewer,
+ * including the narrow panel just above the 600px sheet breakpoint. */
+export function useCanPinBeside(legacySurface: Surface): boolean {
+  const isCompact = useSyncExternalStore(
+    compact.subscribe,
+    compact.get,
+    () => false,
+  );
+  return legacySurface !== "dialog" && !isCompact;
 }
 
 /**
@@ -100,47 +119,34 @@ export function SelectionBar() {
 }
 
 /** The margin column: cards in document order beside the frame. */
-export function CommentsColumn({ textFormat }: { textFormat: boolean }) {
+export function CommentsColumn({
+  textFormat,
+  onDisplayedThreads,
+}: {
+  textFormat: boolean;
+  onDisplayedThreads?: (threads: readonly CommentThread[]) => void;
+}) {
   return (
     <aside
       aria-label="Comments"
       data-oa-keep-selection=""
       className="relative flex w-[340px] min-[960px]:w-[var(--oa-comments-w)] flex-none flex-col overflow-y-auto border-0 border-l border-l-[var(--oa-border)] bg-[var(--oa-bg)]"
     >
-      <CommentsBody textFormat={textFormat} />
+      <CommentsBody
+        textFormat={textFormat}
+        onDisplayedThreads={onDisplayedThreads}
+      />
     </aside>
   );
 }
 
-/** Full screen: an overlay at the right; phones: a bottom sheet. */
-export function CommentsDialog({
-  textFormat,
+export function SheetBackdrop({
   onClose,
-  pinCard = null,
-  pinReplies = false,
+  flat = false,
 }: {
-  textFormat: boolean;
   onClose: () => void;
-  /** The pin whose card is being read: keep the sheet short so its pin stays in view (#1657). */
-  pinCard?: string | null;
-  /** The open pin has replies: the short sheet takes the half height (#1783). */
-  pinReplies?: boolean;
+  flat?: boolean;
 }) {
-  const ref = useRef<HTMLElement>(null);
-  const api = useCommentsApi();
-  const [full, setFull] = useState(false);
-  // #1657: reading a pin card shrinks the sheet, so the image and that pin
-  // stay visible; dragging it back up still works. Keyed on the pin, so
-  // moving from one pin's card to another's shrinks it again.
-  useEffect(() => {
-    if (pinCard) setFull(false);
-  }, [pinCard]);
-  const height = full ? "full" : pinCard ? "pin" : "half";
-  // #1711: only the phone sheet's short height floats the row; the wide
-  // overlay keeps it in the card, like the column and the panel.
-  const onPhone = useSyncExternalStore(phone.subscribe, phone.get, () => false);
-  const floating = onPhone && height === "pin";
-  const drag = useRef<number | null>(null);
   // #3053: Esc closes the sheet from anywhere but a field or a modal above it,
   // not only while focus is inside the sheet's own section. A reader whose
   // focus sat on the page (or the frame had it last) pressed Esc and kept the
@@ -159,23 +165,148 @@ export function CommentsDialog({
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
   }, [onClose]);
+  return (
+    <div
+      data-sheet-backdrop=""
+      aria-hidden="true"
+      className={`fixed inset-0 bg-black/40 [@media(width>600px)]:hidden ${flat ? "z-[25]" : "z-20"}`}
+      // Keep the field's focus through the press: a blur lowers the
+      // keyboard, the sheet drops with it, and the tap's click is lost.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClose}
+    />
+  );
+}
+
+function clearDrag(sheet?: HTMLElement | null) {
+  sheet?.style.removeProperty("--oa-sheet-drag");
+  sheet?.removeAttribute("data-dragging");
+}
+
+/** Both phone sheets use the same snap distance. The flat shelf also follows the pointer. */
+export function SheetHandle({
+  full,
+  setFull,
+  preview,
+}: {
+  full: boolean;
+  setFull: (full: boolean) => void;
+  preview?: RefObject<HTMLElement | null>;
+}) {
+  const drag = useRef<{ id: number; y: number; height: number } | null>(null);
   const dragged = useRef(false);
-  const [opener] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => {
-    ref.current?.focus({ preventScroll: true });
-    return () => opener?.focus?.({ preventScroll: true });
+    // Rotation can unmount the handle mid-drag while the panel stays mounted.
+    const sheet = preview?.current;
+    return () => clearDrag(sheet);
+  }, [preview]);
+  const finish = (id: number) => {
+    const start = drag.current;
+    if (start?.id !== id) return;
+    drag.current = null;
+    clearDrag(preview?.current);
+    return start;
+  };
+  return (
+    <button
+      type="button"
+      data-sheet-handle=""
+      aria-label={full ? "Shrink comments" : "Expand comments"}
+      aria-expanded={full}
+      className="flex w-full flex-none cursor-grab touch-none items-center justify-center border-0 bg-transparent py-2 [@media(width>600px)]:hidden"
+      onClick={() => {
+        if (dragged.current) dragged.current = false;
+        else setFull(!full);
+      }}
+      onKeyDown={(e) => {
+        dragged.current = false;
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          e.preventDefault();
+          setFull(e.key === "ArrowUp");
+        }
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || drag.current) return;
+        drag.current = {
+          id: e.pointerId,
+          y: e.clientY,
+          height: preview?.current?.getBoundingClientRect().height ?? 0,
+        };
+        dragged.current = false;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const start = drag.current;
+        const sheet = preview?.current;
+        if (!sheet || start?.id !== e.pointerId) return;
+        sheet.dataset.dragging = "";
+        sheet.style.setProperty(
+          "--oa-sheet-drag",
+          `${start.height + start.y - e.clientY}px`,
+        );
+      }}
+      onPointerCancel={(e) => finish(e.pointerId)}
+      onLostPointerCapture={(e) => finish(e.pointerId)}
+      onPointerUp={(e) => {
+        const start = finish(e.pointerId);
+        if (!start) return;
+        const dy = e.clientY - start.y;
+        dragged.current = Math.abs(dy) > 30;
+        if (dragged.current) setFull(dy < 0);
+      }}
+    >
+      <span className="h-1 w-10 rounded-full bg-border" />
+    </button>
+  );
+}
+
+/** Full screen: an overlay at the right; phones: a bottom sheet. */
+export function CommentsDialog({
+  textFormat,
+  onClose,
+  pinCard = null,
+  pinReplies = false,
+  onDisplayedThreads,
+  returnFocusTo = null,
+}: {
+  textFormat: boolean;
+  onClose: () => void;
+  /** The pin whose card is being read: keep the sheet short so its pin stays in view (#1657). */
+  pinCard?: string | null;
+  /** The open pin has replies: the short sheet takes the half height (#1783). */
+  pinReplies?: boolean;
+  onDisplayedThreads?: (threads: readonly CommentThread[]) => void;
+  /** Explicit return-focus target when opened from a closing popup (e.g. a LiveAskSurface reference chip). */
+  returnFocusTo?: HTMLElement | null;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  const api = useCommentsApi();
+  const [full, setFull] = useState(false);
+  // #1657: reading a pin card shrinks the sheet, so the image and that pin
+  // stay visible; dragging it back up still works. Keyed on the pin, so
+  // moving from one pin's card to another's shrinks it again.
+  useEffect(() => {
+    if (pinCard) setFull(false);
+  }, [pinCard]);
+  const height = full ? "full" : pinCard ? "pin" : "half";
+  // #1711: only the phone sheet's short height floats the row; the wide
+  // overlay keeps it in the card, like the column and the panel.
+  const onPhone = usePhone();
+  const floating = onPhone && height === "pin";
+  const [opener] = useState(
+    () => returnFocusTo ?? (document.activeElement as HTMLElement | null),
+  );
+  useEffect(() => {
+    if (!ref.current?.contains(document.activeElement)) {
+      ref.current?.focus({ preventScroll: true });
+    }
+    return () => {
+      if (opener?.isConnected) opener.focus?.({ preventScroll: true });
+    };
   }, [opener]);
   return (
     <>
-      <div
-        data-sheet-backdrop=""
-        aria-hidden="true"
-        className="fixed inset-0 z-20 bg-black/40 min-[601px]:hidden"
-        // Keep the field's focus through the press: a blur lowers the
-        // keyboard, the sheet drops with it, and the tap's click is lost.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onClose}
-      />
+      <SheetBackdrop onClose={onClose} />
       <section
         ref={ref}
         tabIndex={-1}
@@ -183,7 +314,11 @@ export function CommentsDialog({
         aria-label="Comments"
         data-sheet-height={height}
         data-pin-replies={height === "pin" && pinReplies ? "" : undefined}
-        className={`group/sheet fixed inset-x-0 bottom-0 z-30 flex flex-col overflow-clip rounded-t-xl border border-border bg-[var(--oa-bg)] shadow-lg outline-none transition-[height] motion-reduce:transition-none max-[600px]:bottom-[var(--oa-kb,0px)] max-[600px]:right-[env(safe-area-inset-right)] max-[600px]:left-[env(safe-area-inset-left)] max-[600px]:max-h-[calc(100dvh-var(--oa-kb,0px)-1rem)] max-[600px]:data-[sheet-height=half]:h-[50dvh] max-[600px]:data-[sheet-height=full]:h-[90dvh] max-[600px]:data-[sheet-height=pin]:h-[34dvh] max-[600px]:data-[pin-replies]:data-[sheet-height=pin]:h-[50dvh] min-[601px]:inset-x-auto min-[601px]:top-14 min-[601px]:right-[max(1rem,env(safe-area-inset-right))] min-[601px]:bottom-4 min-[601px]:w-[360px] min-[601px]:rounded-xl`}
+        className={`group/sheet fixed z-30 flex flex-col overflow-clip border border-border bg-[var(--oa-bg)] shadow-lg outline-none transition-[height] motion-reduce:transition-none ${
+          onPhone
+            ? "inset-x-0 bottom-[var(--oa-kb,0px)] right-[env(safe-area-inset-right)] left-[env(safe-area-inset-left)] max-h-[calc(100dvh-var(--oa-kb,0px)-1rem)] rounded-t-xl data-[sheet-height=half]:h-[50dvh] data-[sheet-height=full]:h-[90dvh] data-[sheet-height=pin]:h-[34dvh] data-[pin-replies]:data-[sheet-height=pin]:h-[50dvh]"
+            : "top-14 right-[max(1rem,env(safe-area-inset-right))] bottom-4 w-[360px] rounded-xl"
+        }`}
         onFocusCapture={(e) => {
           // The phone keyboard would cover a half-height sheet.
           const t = e.target as HTMLElement;
@@ -196,36 +331,7 @@ export function CommentsDialog({
           }
         }}
       >
-        <button
-          type="button"
-          data-sheet-handle=""
-          aria-label={full ? "Shrink comments" : "Expand comments"}
-          className="flex w-full flex-none cursor-grab touch-none items-center justify-center border-0 bg-transparent py-2 min-[601px]:hidden"
-          onClick={() => {
-            if (dragged.current) dragged.current = false;
-            else setFull((f) => !f);
-          }}
-          onPointerDown={(e) => {
-            drag.current = e.clientY;
-            dragged.current = false;
-            e.currentTarget.setPointerCapture?.(e.pointerId);
-          }}
-          onPointerCancel={() => {
-            drag.current = null;
-            dragged.current = false;
-          }}
-          onPointerUp={(e) => {
-            const from = drag.current;
-            drag.current = null;
-            if (from == null) return;
-            const dy = e.clientY - from;
-            dragged.current = Math.abs(dy) > 30;
-            if (dy < -30) setFull(true);
-            else if (dy > 30) setFull(false);
-          }}
-        >
-          <span className="h-1 w-10 rounded-full bg-border" />
-        </button>
+        <SheetHandle full={full} setFull={setFull} />
         {/* #2179: the header sits above the sheet's scroller, so it never
             scrolls away. */}
         <div
@@ -254,6 +360,7 @@ export function CommentsDialog({
               textFormat={textFormat}
               grow={!floating}
               short={floating}
+              onDisplayedThreads={onDisplayedThreads}
             />
             {/* #1711: in the short pin sheet the active card's action row
                 floats here, at the bottom of the sheet, for a long thread

@@ -5,10 +5,10 @@ import {
   type Member,
   newId,
   normalizePath,
-  planOf,
   R,
   type UploadCreated,
   type UploadCreateInput,
+  workerPlanOf,
 } from "@oa/shared";
 import {
   authorize,
@@ -22,6 +22,7 @@ import { requireFreeStorage } from "../billing/caps.js";
 import { refuseViewOnly } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { purgeUploadChunks } from "../page-reads/index.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { sha256Sink } from "../util/digest.js";
 
@@ -100,31 +101,60 @@ export async function createUpload(
     if (!orgCan(user, "artifact.create", { cap: capOfCaller(who) }))
       throw new ApiError("space_forbidden", "You can't create artifacts");
   };
+  // #4363: attachTo makes the new page an attachment of a page the caller
+  // can edit (a new page only; refused while artifacts.attachments is off).
+  // Checked here and again when the page is published from this upload.
+  if (input.attachTo !== undefined) {
+    const { editableParent, requireAttachments } = await import(
+      "./attachments.js"
+    );
+    await requireAttachments(env, who);
+    if (artifactId !== undefined)
+      throw new ApiError(
+        "bad_request",
+        "attachTo is for a new page. Leave artifactId out to reserve one, and attach existing pages with attach_artifact.",
+        { path: "attachTo", reason: "attach_new_only" },
+      );
+    await editableParent(env, who, input.attachTo);
+  } else if (input.label !== undefined)
+    throw new ApiError("bad_request", "label needs attachTo", {
+      path: "label",
+      reason: "label_needs_attach_to",
+    });
   if (artifactId === undefined) {
     mayCreate();
     artifactId = newId();
     stmts.push(
       db
         .prepare(
-          "insert into reserved_artifacts (id, user_id, created_at) values (?, ?, ?)",
+          "insert into reserved_artifacts (id, user_id, created_at, attach_to, attach_label) values (?, ?, ?, ?, ?)",
         )
-        .bind(artifactId, user.id, now),
+        .bind(
+          artifactId,
+          user.id,
+          now,
+          input.attachTo ?? null,
+          input.label ?? null,
+        ),
     );
   } else {
-    const exists = await db
-      .prepare("select 1 from artifacts where id = ?")
-      .bind(artifactId)
+    // A missing id and an unreadable page answer alike (rule 11), whoever
+    // asks: only this user's own reservation, which they already know, takes
+    // the create branch. Everything else is authorize()'s 404 (#3890).
+    const reserved = await db
+      .prepare("select 1 from reserved_artifacts where id = ? and user_id = ?")
+      .bind(artifactId, user.id)
       .first();
-    if (exists) await authorize(env, who, artifactId, "upload");
+    if (!reserved) await authorize(env, who, artifactId, "upload");
     else {
-      mayCreate();
-      const r = await db
-        .prepare(
-          "select 1 from reserved_artifacts where id = ? and user_id = ?",
-        )
-        .bind(artifactId, user.id)
+      // Reserved: a page the user went on to publish is checked like any
+      // page; one not yet published is a create.
+      const exists = await db
+        .prepare("select 1 from artifacts where id = ?")
+        .bind(artifactId)
         .first();
-      if (!r) throw notFound();
+      if (exists) await authorize(env, who, artifactId, "upload");
+      else mayCreate();
     }
   }
   // Hosted billing: a free instance's storage cap (off until set).
@@ -174,6 +204,8 @@ export async function putUpload(
   sig: string,
   req: Request,
   now = Date.now(),
+  /** #4263: the body is the joined chunks of append_upload_chunk (the only PUT that may land on an upload that holds chunks). */
+  chunked = false,
 ): Promise<void> {
   if (!isId(uploadId) || !/^\d{1,12}$/.test(exp) || !sig) throw notFound();
   if (Number(exp) * 1000 <= now) throw notFound();
@@ -222,10 +254,15 @@ export async function putUpload(
   // Unsized: refuse an over-cap instance before storing anything (re-checked on the measured bytes below).
   if (measure) await requireFreeStorage(env, Number(len));
   // Write-once: claim the slot atomically (received_at = -1 while in flight).
+  // A signed PUT never lands on an upload that already holds chunks (#4263).
   const claim = await env.DB.prepare(
-    "update uploads set received_at = -1 where id = ? and received_at is null and consumed = 0",
+    `update uploads set received_at = -1 where id = ? and received_at is null and consumed = 0${
+      chunked
+        ? ""
+        : " and not exists (select 1 from upload_chunks where upload_id = ?)"
+    }`,
   )
-    .bind(uploadId)
+    .bind(...(chunked ? [uploadId] : [uploadId, uploadId]))
     .run();
   if (!claim.meta.changes)
     throw new ApiError(
@@ -290,7 +327,7 @@ export async function putUpload(
   // R2 verified the supplied checksum while storing the bytes. Without one,
   // paid plans reread and hash; Free keeps null to stay within its CPU budget.
   let digest: string | null = row.expected_sha256;
-  if (!digest && planOf(env.PLAN) === "paid") {
+  if (!digest && workerPlanOf(env) === "paid") {
     try {
       const stored = await env.FILES.get(row.r2_key);
       if (!stored) throw new Error("upload not readable after put");
@@ -326,6 +363,11 @@ export async function sweepUploads(env: Env, now: number): Promise<number> {
     .bind(cutoff, SWEEP_BATCH)
     .all<{ id: string; r2_key: string }>();
   if (results.length) {
+    // #4263: the chunk parts (objects and rows) of these uploads go first.
+    await purgeUploadChunks(
+      env,
+      results.map((r) => r.id),
+    );
     await env.FILES.delete(results.map((r) => r.r2_key));
     await db
       .prepare(

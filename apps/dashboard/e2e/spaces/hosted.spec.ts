@@ -118,31 +118,35 @@ test("admin: removing someone with personal artifacts lists them under Departed,
   await expect(departed).toHaveCount(0);
 });
 
-test("admin: Spaces settings shows the space with its manager and viewer", async ({
+test("retired settings redirects to Library and drops the stale query", async ({
   browser,
 }) => {
-  const { admin, mgr, viewer, space } = await world(browser);
+  const { admin, space } = await world(browser);
   const page = admin.page;
   await page.goto(`/settings/spaces?space=${space.id}`);
+  await expect(page).toHaveURL(`${APP}/`);
   await expect(
-    page.getByRole("heading", { level: 2, name: space.name }),
+    page.getByRole("heading", { level: 1, name: "Library" }),
   ).toBeVisible();
-  const people = page.getByRole("region", { name: "People" });
-  await expect(people.getByText(mgr.name)).toBeVisible();
-  await expect(people.getByText(viewer.name)).toBeVisible();
+  await page.goto("/settings/profile");
+  await expect(
+    page.getByRole("navigation", { name: "Settings sections" }),
+  ).toBeVisible();
+  await expect(page.locator('a[href="/settings/spaces"]')).toHaveCount(0);
 });
 
-test("space manager: manages their space, but Members and Directory stay closed", async ({
+test("shared folder manager sees their root but Members and Directory stay closed", async ({
   browser,
 }) => {
-  const { mgr, viewer, space } = await world(browser);
+  const { mgr, space } = await world(browser);
   const page = mgr.page;
-  await page.goto(`/settings/spaces?space=${space.id}`);
+  await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "Shared folders" })
+    .getByRole("link", { name: space.name })
+    .click();
   await expect(
-    page.getByRole("heading", { level: 2, name: space.name }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("region", { name: "People" }).getByText(viewer.name),
+    page.getByRole("heading", { level: 1, name: space.name }),
   ).toBeVisible();
   // Org settings redirect a member away.
   await page.goto("/settings/members");
@@ -172,23 +176,29 @@ test("Move: the manager moves a personal artifact into the space; the viewer can
   await expect(page.getByText(`Moved to ${space.name}.`)).toBeVisible();
 
   const v = viewer.page;
-  await v.goto(`/?space=${space.id}`);
+  await v.goto("/");
+  const shared = v.getByRole("navigation", { name: "Shared folders" });
+  await shared.getByRole("link", { name: space.name }).click();
+  await expect(v.getByText("View only", { exact: true })).toBeVisible();
+  await expect(
+    shared.getByRole("button", { name: `Expand ${space.name}` }),
+  ).toHaveCount(0);
+  await expect(v.getByRole("button", { name: "New folder" })).toHaveCount(0);
   await v.getByRole("link", { name: title }).first().click();
   await v.waitForURL(new RegExp(`/a/${id}`));
   await openDetails(v);
   await expect(v.getByRole("button", { name: "Move" })).toHaveCount(0);
 });
 
-// #2009: with directory sync off there is no Directory page or tab; the
-// not-connected header and the admin's "only the owner" copy are covered by
-// test/directory.test.tsx on a Business install that hasn't connected yet.
-test("Directory: with sync off, an admin lands on Connections and sees no Directory tab", async ({
+// #2009, #4838: with settings.directory off by default there is no Directory
+// page or tab; an admin visiting /settings/directory lands cleanly on Profile.
+test("Directory: with settings.directory off, an admin lands on Profile and sees no Directory tab", async ({
   browser,
 }) => {
   const { admin } = await world(browser);
   const page = admin.page;
   await page.goto("/settings/directory");
-  await page.waitForURL(/\/settings\/connections$/);
+  await page.waitForURL(/\/settings\/profile$/);
   await expect(
     page
       .getByRole("navigation", { name: "Settings sections" })

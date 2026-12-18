@@ -12,21 +12,21 @@ import {
 it.each([
   [
     "space_forbidden",
-    "You can't publish to this space. Ask a space manager to make you an editor.",
+    "You can't publish to this shared folder. Ask a folder manager to make you an editor.",
   ],
-  [
-    "space_personal",
-    "Personal spaces can't be used here. Pick a shared space.",
-  ],
+  ["space_personal", "Choose a shared folder instead of Personal."],
   [
     "space_not_empty",
-    "This space still has artifacts. Move or delete them first. Deleted ones stay in Trash for 30 days.",
+    "This shared folder still has artifacts. Move or delete them first. Deleted ones stay in Trash for 30 days.",
   ],
   [
     "public_links_off",
-    "Sharing by link is off for this space. A space manager can turn it on.",
+    "Sharing by link is off for this shared folder. A folder manager can turn it on.",
   ],
-  ["use_move", "This artifact already exists. Use Move to change its space."],
+  [
+    "use_move",
+    "This artifact already exists. Use Move to change its shared folder.",
+  ],
   [
     "invalid_successor",
     "Pick an active member who isn't a guest or restricted.",
@@ -90,6 +90,7 @@ it("directory_sync_off links to directory settings off the Directory page", () =
     to: "/settings/directory",
   });
   expect(errorLink(e, { onDirectoryPage: true })).toBeNull();
+  expect(errorLink(e, { directoryHidden: true })).toBeNull();
   expect(errorCopy(e, "x", { onDirectoryPage: false })).toBe(
     "Directory sync is off, so this isn't available right now.",
   );
@@ -164,13 +165,13 @@ it.each([
 it("plan_required before a trial ever ran offers the trial", () => {
   const e = planErr("plan_required", reason("solo"));
   expect(errorCopy(e, "x", { owner: true, trialNeverRan: true })).toBe(
-    "Spaces are a team feature. Invite someone to start your free 30-day trial, or choose a plan.",
+    "Shared folders are a team feature. Invite someone to start your free 30-day trial, or choose a plan.",
   );
   expect(errorCopy(e, "x", { owner: true, trialNeverRan: false })).toBe(
-    "Spaces are a team feature. Choose a plan to continue.",
+    "Shared folders are a team feature. Choose a plan to continue.",
   );
   expect(errorCopy(e, "x", { trialNeverRan: true })).toBe(
-    "Spaces are a team feature. This instance is on Solo. Ask an owner to invite someone or choose a plan.",
+    "Shared folders are a team feature. This instance is on Solo. Ask an owner to invite someone or choose a plan.",
   );
 });
 
@@ -210,10 +211,10 @@ it("plan_required names what was refused, not always Spaces (#1838)", () => {
   ).not.toMatch(/Spaces|Invite someone/);
   // Spaces, and a caller that doesn't say, keep the Spaces copy.
   expect(errorCopy(e, "x", { owner: true, refused: "spaces" })).toBe(
-    "Spaces are a team feature. Choose a plan to continue.",
+    "Shared folders are a team feature. Choose a plan to continue.",
   );
   expect(errorCopy(e, "x", { owner: true })).toBe(
-    "Spaces are a team feature. Choose a plan to continue.",
+    "Shared folders are a team feature. Choose a plan to continue.",
   );
 });
 
@@ -277,7 +278,7 @@ it("a capped admin is an owner but is never offered the trial (cap rule)", () =>
     errorCopy(planErr("plan_required", reason("solo")), "x", {
       ...billingContext(me("admin", "plan")),
     }),
-  ).toBe("Spaces are a team feature. Choose a plan to continue.");
+  ).toBe("Shared folders are a team feature. Choose a plan to continue.");
 });
 
 it("trialNeverRan needs an active plan: past_due, lapsed and suspended Solos aren't offered the trial", () => {
@@ -295,10 +296,10 @@ it("trialNeverRan needs an active plan: past_due, lapsed and suspended Solos are
 it("plan_required", () => {
   const e = planErr("plan_required", reason("solo"));
   expect(errorCopy(e, "x")).toBe(
-    "Spaces are a team feature. This instance is on Solo. Ask an owner to invite someone or choose a plan.",
+    "Shared folders are a team feature. This instance is on Solo. Ask an owner to invite someone or choose a plan.",
   );
   expect(errorCopy(e, "x", { owner: true })).toBe(
-    "Spaces are a team feature. Choose a plan to continue.",
+    "Shared folders are a team feature. Choose a plan to continue.",
   );
 });
 

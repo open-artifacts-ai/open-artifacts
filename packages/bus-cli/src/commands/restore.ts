@@ -5,9 +5,11 @@ import {
 import { checkSavedSessionAvailable, type SavedSession } from "@oa/bus-daemon";
 import {
   DaemonSilentError,
+  daemonCancelLaunch,
   daemonRegisterLaunch,
   daemonRestoreState,
   type SavedSessionInfo,
+  type StartableKind,
   stripTerminalControls,
 } from "@oa/bus-ipc";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
@@ -33,7 +35,7 @@ export async function registerLocalLaunch(
   ctx: Ctx,
   opts: {
     mode: "replace" | "start";
-    kind: SavedSessionInfo["kind"];
+    kind: StartableKind;
     roleName: string;
     cwd: string;
     replacesRef?: string;
@@ -43,6 +45,24 @@ export async function registerLocalLaunch(
   if (problem) throw new Error(problem);
   const path = daemonSocketPath(ctx.home);
   const fn = ctx.registerLaunch ?? daemonRegisterLaunch;
+  return await fn({ path, ...opts });
+}
+
+/** Releases a previously registered local launch reservation when spawn fails. */
+export async function cancelLocalLaunch(
+  ctx: Ctx,
+  opts: {
+    mode: "replace" | "start";
+    kind: StartableKind;
+    roleName: string;
+    cwd: string;
+    replacesRef?: string;
+  },
+) {
+  const problem = socketDirProblem(ctx.home);
+  if (problem) return { removed: false };
+  const path = daemonSocketPath(ctx.home);
+  const fn = ctx.cancelLaunch ?? daemonCancelLaunch;
   return await fn({ path, ...opts });
 }
 

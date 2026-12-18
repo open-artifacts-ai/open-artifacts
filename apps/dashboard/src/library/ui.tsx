@@ -6,9 +6,12 @@ export const PAGE = "flex flex-col gap-[var(--oa-space-4)]";
 /** Design's page h1: 20px, semibold. */
 export const H1 = "text-[length:var(--oa-text-xl)] font-semibold";
 export const BAR = "flex flex-wrap items-center gap-[var(--oa-space-2)]";
+const GRID_BASE =
+  "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-[var(--oa-space-4)]";
 /** Auto-filling 240px columns; two columns on phones. */
-export const GRID =
-  "grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-[var(--oa-space-4)] max-[600px]:grid-cols-2";
+export const GRID = `${GRID_BASE} max-[600px]:grid-cols-2`;
+/** Auto-filling 240px columns; single full-width column on phones. */
+export const GRID_MOBILE_SINGLE = `${GRID_BASE} max-[600px]:grid-cols-1`;
 export const LIST = "flex flex-col gap-[var(--oa-space-2)]";
 export const META = "text-[length:var(--oa-text-xs)] text-muted-foreground";
 export const ALERT =

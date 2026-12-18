@@ -1,4 +1,4 @@
-// P3 T18 follow-up: GET R.me tells the org owner refused by a directory
+// P3 T18 follow-up: GET R.me tells a protected owner refused by a directory
 // customer_mismatch to use break-glass (401 break_glass_required { fresh }),
 // audited as a break-glass use; every other refusal stays a plain 401.
 import { env } from "cloudflare:workers";
@@ -6,6 +6,8 @@ import { BreakGlassRequiredDetailsSchema, R } from "@oa/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
+import { ownerEmails } from "../src/directory/alert.js";
+import { applyUsers } from "../src/directory/apply.js";
 import { type Health, HK, NEVER } from "../src/directory/health.js";
 import { UPSERT } from "../src/directory/store.js";
 import type { Env } from "../src/env.js";
@@ -87,6 +89,10 @@ async function refusal(r: Response) {
 
 beforeEach(async () => {
   await resetDirectory();
+  // D1 persists across cases. Each recovery fixture has its own last owner.
+  await env.DB.prepare(
+    "update users set role = 'member' where role = 'owner'",
+  ).run();
   mail = mailer();
   e = directEnv(mail.env);
 });
@@ -119,6 +125,56 @@ describe("GET R.me during customer_mismatch", () => {
       expect(err.details).toBeUndefined();
       expect(await audits(u.id)).toBe(0);
     }
+  });
+
+  it("a reassigned mailbox loses its code and Access sessions, including recovery hints and mail", async () => {
+    const owner = await synced("owner");
+    const original = await cookieFor(owner.id);
+    const mailboxCookies = [];
+    for (const provider of ["code", "access"] as const) {
+      const signed = await signSession(e, owner.id, Date.now(), {
+        provider,
+        epoch: 0,
+        rowCode: provider === "code",
+      });
+      const cookie = `${sessionCookieName(e)}=${signed}`;
+      expect((await me(cookie)).status).toBe(200);
+      mailboxCookies.push(cookie);
+    }
+    await applyUsers(
+      e,
+      [
+        {
+          id: `replacement-${crypto.randomUUID()}`,
+          primaryEmail: owner.email,
+          customerId: "C0123",
+          isAdmin: false,
+          suspended: false,
+          deleted: false,
+        },
+      ],
+      { tenant: "a.com", lookup: async () => null },
+    );
+    expect(await ownerEmails(e)).toEqual([]);
+    expect((await me(original)).status).toBe(200);
+    for (const c of mailboxCookies)
+      expect((await refusal(await me(c))).code).toBe("unauthorized");
+    await mismatch();
+    for (const c of mailboxCookies)
+      expect((await refusal(await me(c))).code).toBe("unauthorized");
+    expect(await audits(owner.id)).toBe(0);
+    expect((await refusal(await me(original))).code).toBe(
+      "break_glass_required",
+    );
+    const response = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${R.directory}`, {
+        headers: { cookie: original },
+      }),
+      e,
+    );
+    expect(response.status).toBe(200);
+    expect(mail.sent).toEqual([]);
   });
 
   it("no mismatch: Me is unchanged for the owner", async () => {

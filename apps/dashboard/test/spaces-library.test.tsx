@@ -89,10 +89,8 @@ it("search carries spaceId", async () => {
 });
 
 it("off the library, ?space= belongs to the page: it's never cleared (the header search mounts everywhere)", async () => {
-  // /settings/spaces?space=<id> names a space the admin may have no role in.
   const router = mountHosted("/settings/profile?space=SpCliNpQrSt4uVwX");
-  // /me has answered once the sidebar's Spaces section shows.
-  await screen.findByRole("navigation", { name: "Spaces" });
+  await screen.findByRole("navigation", { name: "Shared folders" });
   expect(router.state.location.search).toEqual({ space: "SpCliNpQrSt4uVwX" });
   // The header search isn't scoped there either.
   expect(
@@ -120,7 +118,7 @@ const serverError = http.get("*/api/v1/artifacts", ({ request }) =>
     : undefined,
 );
 const REVOKED =
-  "Your role in it changed or the space was deleted. Ask a space manager if you think this is a mistake.";
+  "Your role in it changed or the shared folder was deleted. Ask a folder manager if you think this is a mistake.";
 
 it("a 404 on a space-scoped list says access is gone, with Back to Library", async () => {
   const router = mountHosted(`/?space=${ENG}`, true, undefined, [notFound]);
@@ -148,7 +146,7 @@ it("the 404 refetches /me", async () => {
   );
 });
 
-it("without a space name the notice says this space", async () => {
+it("without a space name the notice says this shared folder", async () => {
   mountHosted(
     `/?space=${PERSONAL}`,
     true,
@@ -164,12 +162,13 @@ it("without a space name the notice says this space", async () => {
     ],
   );
   expect(
-    await screen.findByText("You no longer have access to this space."),
+    await screen.findByText("You no longer have access to this shared folder."),
   ).toBeVisible();
 });
 
-it("other errors keep Couldn't load the library", async () => {
+it("other errors keep Couldn't load Library", async () => {
   mountHosted(`/?space=${ENG}`, true, undefined, [serverError]);
-  expect(await screen.findByText("Couldn't load the library.")).toBeVisible();
+  // library.header_v2 is GA: its error state (LibraryErrorV2).
+  expect(await screen.findByText("Couldn't load Library")).toBeVisible();
   expect(screen.queryByText(/You no longer have access/)).toBeNull();
 });

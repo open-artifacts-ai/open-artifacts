@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Open Artifacts">
+  <title>Open Artifacts</title>
+  <defs>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse" x1="331.38" y1="15.76" x2="692.62" y2="1008.24">
+      <stop stop-color="#fff"/><stop offset=".58" stop-color="#F2F4F8"/><stop offset="1" stop-color="#E7ECF5"/>
+    </linearGradient>
+    <filter id="dock" x="-14%" y="-14%" width="128%" height="128%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="12" stdDeviation="13" flood-color="#000" flood-opacity=".18"/>
+    </filter>
+    <filter id="lift" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="25" flood-color="#000" flood-opacity=".1"/>
+    </filter>
+  </defs>
+  <path fill="url(#face)" filter="url(#dock)" d="M382 100 C292 100 247 100 199 122 C165 138 138 165 122 199 C100 247 100 292 100 382 L100 642 C100 732 100 777 122 825 C138 859 165 886 199 902 C247 924 292 924 382 924 L642 924 C732 924 777 924 825 902 C859 886 886 859 902 825 C924 777 924 732 924 642 L924 382 C924 292 924 247 902 199 C886 165 859 138 825 122 C777 100 732 100 642 100 Z"/>
+  <g filter="url(#lift)">
+    <g transform="translate(264 264) scale(15.5)">
+      <path fill="#15181C" d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"/>
+      <path fill="#2350D0" d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/>
+    </g>
+  </g>
+</svg>

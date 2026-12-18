@@ -22,7 +22,9 @@ describe("instance name", () => {
 describe("role change mid-session", () => {
   it("a demoted admin leaves admin settings once an admin endpoint 404s", async () => {
     const router = mount("/settings/members");
-    await screen.findByRole("combobox", { name: /^Role for / });
+    expect(
+      await screen.findByRole("combobox", { name: "Role for Bob Builder" }),
+    ).toBeEnabled();
     // Another admin demotes this user; the server now answers admin routes with 404.
     server.use(
       http.get(`*${R.me}`, () =>

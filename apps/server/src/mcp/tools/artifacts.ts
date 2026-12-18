@@ -1,11 +1,19 @@
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   type ArtifactSummary,
+  DesignApplySchema,
+  type DesignResolvedNode,
   DOC_ENTRY,
+  designArtboardPreset,
+  designHtmlFilePath,
+  designHtmlServedPath,
   type GetArtifactResult,
+  type ListQuery,
+  projectDesignComponents,
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
+import { authorize, capOfCaller } from "../../auth/authz.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -13,6 +21,10 @@ import {
 } from "../../content/signing.js";
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin, contentOrigin } from "../../http/errors.js";
+import {
+  authorizePage,
+  touchViewerAgentLater,
+} from "../../page-reads/index.js";
 import {
   getSummary,
   isSettingsOnly,
@@ -27,10 +39,46 @@ import {
   undelete,
 } from "../../services/artifacts.js";
 import {
+  attachmentsFor,
+  withAttachmentFields,
+} from "../../services/attachments.js";
+import { listComments } from "../../services/comments.js";
+import {
+  commitDesign,
+  createDesign,
+  inspectDesign,
+} from "../../services/design.js";
+import { toFolder } from "../../services/folder-access.js";
+import {
+  requestArtifactFolderMove,
+  requestBulkFolderMove,
+  requestFolderMove,
+} from "../../services/folder-move-confirm.js";
+import {
+  folderDetail,
+  listFolderChildren,
+  openFolderRead,
+} from "../../services/folder-read.js";
+import {
+  isBulkMoveEnabled,
+  isFoldersEnabled,
+  isProjectLinksEnabled,
+  makeFolder,
+  renameFolder,
+  restoreFolder,
+  suggestFolders,
+  trashFolder,
+} from "../../services/folders.js";
+import { withImportKeys } from "../../services/import-keys.js";
+import {
   findInText,
   htmlToText,
   unifiedDiff,
 } from "../../services/page-text.js";
+import {
+  isPdfExportEnabled,
+  mintPdfExport,
+} from "../../services/pdf-export.js";
 import { search } from "../../services/search.js";
 import {
   deleteShare,
@@ -38,7 +86,10 @@ import {
   putShare,
 } from "../../services/shares.js";
 import { publishableSpaces, spacesOn } from "../../services/spaces.js";
+import { captureDesignBoard } from "../../services/thumbs.js";
+import { appendUploadChunk } from "../../services/upload-chunks.js";
 import { createUpload } from "../../services/uploads.js";
+import { observeDesktopProof } from "../desktop-connection.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   clipJsonUtf8,
@@ -48,7 +99,8 @@ import {
   MCP_OFFLOAD_CLIFF_BYTES,
   utf8Bytes,
 } from "../size-budget.js";
-import { toolConfig } from "../tool-defs.js";
+import { DESIGN_APPLY_RESULT, toolConfig } from "../tool-defs.js";
+import { openComments } from "./comments.js";
 
 /** get_artifact inlines text files up to this size. */
 export const INLINE_TEXT_BYTES = 1024 * 1024;
@@ -60,8 +112,24 @@ const HTML_TYPE = /^text\/html\b/i;
 const isHtmlType = (ct: string) => HTML_TYPE.test(ct);
 
 const notFound = () => new ApiError("not_found", "Not found");
+
+/** #1499: what every folder tool answers while the install has folders off. */
+const foldersOffResult = (): CallToolResult => ({
+  isError: true,
+  content: [
+    { type: "text", text: "Folders are not enabled on this instance." },
+  ],
+});
+/** #3996: what download_pdf answers while the install has artifacts.pdf_export off. */
+const pdfExportOffResult = (): CallToolResult => ({
+  isError: true,
+  content: [
+    { type: "text", text: "PDF export is not enabled on this instance." },
+  ],
+});
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const plural = (n: number, one: string, many = `${one}s`) =>
+  `${n} ${n === 1 ? one : many}`;
 const more = (cursor: string | null) => (cursor ? " (more: pass cursor)" : "");
 
 /**
@@ -115,6 +183,223 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   // Without the spaces feature no description names spaces, and
   // list_spaces isn't offered (parity 1, B12).
   const sp = spacesOn(env);
+  server.registerTool(
+    "design_create",
+    toolConfig("design_create", sp),
+    (input) =>
+      guard(async () => {
+        if (
+          (input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined) &&
+          !(await isProjectLinksEnabled(env, t.caller, t.exec))
+        )
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text" as const,
+                text: "Project filing for Designs is not enabled on this instance.",
+              },
+            ],
+          };
+        return ok(
+          "Created Design",
+          await createDesign(env, t.caller, input, t.agentNow(), t.exec),
+        );
+      }),
+  );
+  server.registerTool(
+    "design_inspect",
+    toolConfig("design_inspect", sp),
+    ({ id, version, includeComments, boardId, preview }) =>
+      guard(async () => {
+        const snapshot = await inspectDesign(env, t.caller, id, version);
+        if (preview && !boardId)
+          throw new ApiError(
+            "bad_request",
+            "Pass boardId to render an artboard preview.",
+          );
+        let rendered:
+          | Awaited<ReturnType<typeof captureDesignBoard>>
+          | undefined;
+        let properties: Record<string, unknown> = snapshot;
+        let boardElements: Set<string> | undefined;
+        if (boardId) {
+          const native = snapshot.native;
+          const page = native?.layout.value.find(({ boards }) =>
+            boards.some(({ id }) => id === boardId),
+          );
+          const board = page?.boards.find(({ id }) => id === boardId);
+          if (!native || !page || !board)
+            throw new ApiError(
+              "not_found",
+              "Design artboard not found at this version.",
+            );
+          const ids = new Set(board.elements.map(({ id }) => id));
+          const resolvedElements: DesignResolvedNode[] =
+            projectDesignComponents(native)
+              .board(board.id)
+              .map(({ layer, label, appearance, lineage }) => ({
+                ...layer,
+                label,
+                ...(appearance && { appearance }),
+                ...(lineage && { provenance: lineage }),
+              }));
+          boardElements = new Set(resolvedElements.map(({ id }) => id));
+          const componentValue = native.components?.value;
+          const instances = Object.fromEntries(
+            Object.entries(componentValue?.instances ?? {}).filter(([id]) =>
+              ids.has(id),
+            ),
+          );
+          const definitionIds = new Set(
+            Object.values(instances).map(({ definitionId }) => definitionId),
+          );
+          const definitions = Object.fromEntries(
+            Object.entries(componentValue?.definitions ?? {}).filter(([id]) =>
+              definitionIds.has(id),
+            ),
+          );
+          if (preview) {
+            const size = board.size ?? designArtboardPreset(board.device);
+            rendered = await captureDesignBoard(
+              env,
+              id,
+              snapshot.version,
+              boardId,
+              size,
+              t.caller,
+              contentViewer(env, user.id, t.sessionEpoch),
+              board.src
+                ? (designHtmlServedPath(native, board.src) ??
+                    designHtmlFilePath(board.src))
+                : undefined,
+            );
+          }
+          properties = {
+            version: snapshot.version,
+            pageId: page.id,
+            board,
+            resolvedElements,
+            ...(native.components && {
+              components: {
+                revision: native.components.revision,
+                value: componentValue && {
+                  schemaVersion: 1,
+                  definitions,
+                  instances,
+                },
+              },
+            }),
+            ...(native.styles && { styles: native.styles }),
+            ...(rendered && { preview: rendered.geometry }),
+            elements: Object.fromEntries(
+              Object.entries(native.elements).filter(([id]) => ids.has(id)),
+            ),
+            appearance: Object.fromEntries(
+              Object.entries(native.appearance ?? {}).filter(([id]) =>
+                ids.has(id),
+              ),
+            ),
+          };
+        }
+        const result = (message: string, values: Record<string, unknown>) => {
+          const response = ok(message, values);
+          if (!rendered) return response;
+          const emptyImage = {
+            type: "image" as const,
+            mimeType: "image/webp",
+            data: "",
+          };
+          const envelopeBytes = utf8Bytes(
+            JSON.stringify({
+              ...response,
+              content: [...response.content, emptyImage],
+            }),
+          );
+          if (
+            envelopeBytes + 4 * Math.ceil(rendered.bytes.byteLength / 3) >
+            MCP_OFFLOAD_CLIFF_BYTES
+          )
+            return ok(
+              "Preview exceeds the inline budget. Open this Design to view the artboard.",
+              {
+                id,
+                version: snapshot.version,
+                boardId,
+                previewOmitted: true,
+                truncated: true,
+                url: `${appOrigin(env)}/a/${id}`,
+              },
+            );
+          return {
+            ...response,
+            content: [
+              ...response.content,
+              {
+                type: "image" as const,
+                mimeType: "image/webp",
+                data: Buffer.from(rendered.bytes).toString("base64"),
+              },
+            ],
+          };
+        };
+        if (!includeComments) return result("Design properties", properties);
+        const { artifact } = await authorize(env, caller, id, "comments.read");
+        const opened =
+          artifact.comments === 1
+            ? await openComments(t, id, "comments.read")
+            : null;
+        const comments = opened
+          ? await listComments(env, opened.proof, "open", opened.viewer)
+          : { threads: [], truncated: false };
+        return result("Design properties and open comments", {
+          ...properties,
+          comments: comments.threads.filter(
+            (thread) =>
+              (!boardElements ||
+                (thread.anchor.kind === "text" &&
+                  thread.anchor.elementId !== undefined &&
+                  boardElements.has(thread.anchor.elementId))) &&
+              thread.version <= snapshot.version &&
+              (version === undefined ||
+                thread.version === version ||
+                thread.anchor.kind === "note"),
+          ),
+          commentsTruncated: comments.truncated,
+        });
+      }),
+  );
+  server.registerTool(
+    "design_apply",
+    toolConfig("design_apply", sp),
+    ({ id, ...input }) =>
+      guard(async () =>
+        ok(
+          DESIGN_APPLY_RESULT,
+          await commitDesign(
+            env,
+            t.caller,
+            id,
+            DesignApplySchema.parse(input),
+            t.agentNow(),
+            t.exec,
+          ),
+        ),
+      ),
+  );
+  server.registerTool(
+    "design_undo",
+    toolConfig("design_undo", sp),
+    ({ id, ...input }) =>
+      guard(async () =>
+        ok(
+          "Undid Design change",
+          await commitDesign(env, t.caller, id, input, t.agentNow(), t.exec),
+        ),
+      ),
+  );
 
   server.registerTool(
     "publish_artifact",
@@ -125,13 +410,23 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     ),
     (input) =>
       guard(async () => {
+        if (
+          (input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined) &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         // An id with neither content nor files: settings only, no version (#681 D).
         if (isSettingsOnly(input)) {
           const r = await publishSettings(env, user, input, t.exec);
           const line = `Updated the settings of ${r.id} in place (still v${r.version}, no new version): ${r.url}`;
           return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
         }
-        const r = await publish(env, user, input, t.agentNow(), t.exec, "any");
+        const r = await publish(env, user, input, t.agentNow(), t.exec, "any", {
+          viewerAgent: t.viewerAgent,
+        });
+        if (r.version === 1) observeDesktopProof(t, "published", r.id);
         const line = `Published ${input.title ? `"${input.title}" ` : ""}${r.id} v${r.version}: ${r.url}`;
         return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
       }),
@@ -145,6 +440,21 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const r = await createUpload(env, user, input);
         return ok(
           `Upload ${r.uploadId} reserved for artifact ${r.artifactId}: PUT the bytes to ${r.url} before ${r.expiresAt}`,
+          r,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "append_upload_chunk",
+    toolConfig("append_upload_chunk", sp),
+    (input) =>
+      guard(async () => {
+        const r = await appendUploadChunk(env, user, input, t.exec);
+        return ok(
+          r.complete
+            ? `Upload ${r.uploadId} is complete (${r.receivedBytes} bytes): publish_artifact with files: { "<path>": { uploadId: "${r.uploadId}" } }.`
+            : `Chunk ${r.index} stored (${r.receivedBytes} bytes so far). Send chunk ${r.nextIndex} next.`,
           r,
         );
       }),
@@ -165,41 +475,68 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
             "sinceVersion cannot be combined with view",
           );
       }
-      const artifact = await getSummary(env, caller, input.id);
+      const proof = await authorizePage(env, caller, input.id, "view");
+      const artifact = await getSummary(env, proof);
       const v = input.version ?? artifact.currentVersion;
       if (input.sinceVersion !== undefined && input.sinceVersion >= v)
         throw new ApiError(
           "bad_request",
           `sinceVersion (${input.sinceVersion}) must be less than version (${v})`,
         );
-      const [version] = await listVersions(env, caller, input.id, v + 1);
+      const [version] = await listVersions(env, t.caller, input.id, v + 1);
       if (!version || version.version !== v) throw notFound();
       const path = input.path ?? version.entry;
       const file = version.files.find((f) => f.path === path);
-      if (!file) throw notFound();
+      const isLiveDoc =
+        artifact.format === "doc" &&
+        v === artifact.currentVersion &&
+        (path === DOC_ENTRY || path === "doc.json");
+      const virtualLiveDocJson =
+        !file &&
+        isLiveDoc &&
+        path === "doc.json" &&
+        input.includeContent &&
+        docsAvailable(env);
+      if (!file && !virtualLiveDocJson) throw notFound();
+      // #4363: attachmentOnly, readable parents and the page's attachments
+      // as this caller may see them, while artifacts.attachments is on.
+      await withAttachmentFields(env, caller, artifact, t.exec);
+      await withImportKeys(env, caller, [artifact], t.exec);
+      const attachments = await attachmentsFor(env, caller, input.id, t.exec);
       const out: GetArtifactResult = { artifact, version };
       if (
-        input.includeContent &&
-        isTextType(file.contentType) &&
-        file.size <= INLINE_TEXT_BYTES
+        virtualLiveDocJson ||
+        (file &&
+          input.includeContent &&
+          isTextType(file.contentType) &&
+          file.size <= INLINE_TEXT_BYTES)
       ) {
-        const { body } = await readVersionFile(env, caller, input.id, v, path);
-        let raw = await body.text();
-        // A doc's room holds edits newer than its last saved version.
-        if (artifact.format === "doc" && v === artifact.currentVersion) {
+        let raw = file
+          ? await (
+              await readVersionFile(env, caller, input.id, v, path)
+            ).body.text()
+          : "";
+        // A doc's room holds edits newer than its last saved version (and can
+        // materialize live doc.json even when the saved version only has doc.md).
+        if (isLiveDoc) {
           const rooms = env.DOC_ROOM;
-          if (rooms && path === DOC_ENTRY && docsAvailable(env))
-            raw = await rooms
+          if (rooms && docsAvailable(env)) {
+            const live = await rooms
               .get(rooms.idFromName(input.id))
-              .markdown()
-              .catch(() => raw);
+              [path === "doc.json" ? "json" : "markdown"]()
+              .catch(() => (file ? raw : null));
+            if (live === null) throw notFound();
+            raw = live;
+          } else if (!file) {
+            throw notFound();
+          }
         }
-        const html = isHtmlType(file.contentType);
+        const html = file ? isHtmlType(file.contentType) : false;
         // #3165: optional text view, block find, or unified diff from sinceVersion.
         if (input.sinceVersion !== undefined) {
           const [prevVersion] = await listVersions(
             env,
-            caller,
+            t.caller,
             input.id,
             input.sinceVersion + 1,
           );
@@ -245,15 +582,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           artifact,
           v,
           path,
-          contentViewer(env, user.id, t.sessionEpoch),
+          contentViewer(env, user.id, t.sessionEpoch, capOfCaller(caller)),
         );
       }
+      if (attachments) out.attachments = attachments;
+      touchViewerAgentLater(env, t.exec, proof, t.viewerAgent, input.activity);
       const what =
         out.content !== undefined
           ? input.sinceVersion !== undefined
             ? `${path} diff v${input.sinceVersion}..v${v}`
             : input.find !== undefined
-              ? `${path} ${plural(out.matches ?? 0, "match")}`
+              ? `${path} ${plural(out.matches ?? 0, "match", "matches")}`
               : input.view === "text"
                 ? `${path} text inline`
                 : `${path} inline`
@@ -270,13 +609,32 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_artifacts", sp, docsAvailable(env)),
     (input) =>
       guard(async () => {
+        if (
+          input.folderId !== undefined &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         const explicit = input.limit !== undefined;
-        const page = await list(
-          env,
-          caller,
-          { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
-          explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
-        );
+        const q = { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT };
+        const opts = {
+          ...(explicit ? {} : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }),
+          excludeMemory: true,
+        };
+        // #1499: one folder's direct children, folders then pages.
+        if (input.folderId !== undefined) {
+          const kids = await listFolderChildren(
+            env,
+            caller,
+            input.folderId,
+            q as ListQuery,
+            opts,
+          );
+          return ok(
+            `${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}: ${appOrigin(env)}/`,
+            kids,
+          );
+        }
+        const page = await list(env, caller, q as ListQuery, opts);
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
         );
@@ -296,8 +654,18 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("search_artifacts", sp),
     (input) =>
       guard(async () => {
+        if (
+          input.folderId !== undefined &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         const explicit = input.limit !== undefined;
-        const searchUrl = `${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`;
+        const params = new URLSearchParams();
+        for (const [key, value] of Object.entries(input)) {
+          if (value !== undefined && key !== "limit" && key !== "cursor")
+            params.set(key === "spaceId" ? "space" : key, String(value));
+        }
+        const searchUrl = `${appOrigin(env)}/search?${params}`;
         const searchBudget = Math.min(
           MCP_DEFAULT_JSON_BUDGET_BYTES,
           Math.max(1024, MCP_OFFLOAD_CLIFF_BYTES - 192 - utf8Bytes(searchUrl)),
@@ -310,13 +678,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
-          explicit ? undefined : { maxBytes: searchBudget },
+          {
+            ...input,
+            maxBytes: explicit ? undefined : searchBudget,
+            excludeMemory: true,
+          },
         );
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
         );
         return ok(
-          `${plural(page.items.length, "match")}${
+          `${plural(page.items.length, "match", "matches")}${
             hasOversized
               ? " (oversized match summarized: call get_artifact for full details)"
               : ""
@@ -327,13 +699,225 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   );
 
   server.registerTool(
+    "create_folder",
+    toolConfig("create_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await makeFolder(env, user, input));
+        return ok(`Made folder "${f.name}" ${f.id}`, f);
+      }),
+  );
+
+  server.registerTool("get_folder", toolConfig("get_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      // One snapshot answers the folder and its children (read once).
+      const read = await openFolderRead(env, caller, input.id, {
+        excludeMemory: true,
+      });
+      const detail = folderDetail(read);
+      const kids = await listFolderChildren(
+        env,
+        caller,
+        input.id,
+        {
+          cursor: input.cursor,
+          limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT,
+        },
+        {
+          read,
+          excludeMemory: true,
+          ...(input.limit === undefined
+            ? { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }
+            : {}),
+        },
+      );
+      return ok(
+        `Folder "${detail.name}": ${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}`,
+        { folder: detail, ...kids },
+      );
+    }),
+  );
+
+  server.registerTool(
+    "rename_folder",
+    toolConfig("rename_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await renameFolder(env, user, input.id, input.name));
+        return ok(`Renamed folder ${f.id} to "${f.name}"`, f);
+      }),
+  );
+
+  server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      const r = await trashFolder(env, user, input.id, t.exec);
+      return ok(
+        `Trashed folder ${input.id} with ${plural(r.pages, "artifact")}`,
+        r,
+      );
+    }),
+  );
+
+  server.registerTool(
+    "restore_folder",
+    toolConfig("restore_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
+        return ok(`Restored folder "${f.name}" ${f.id}`, f);
+      }),
+  );
+
+  server.registerTool(
+    "move_artifact_folder",
+    toolConfig("move_artifact_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const r = await requestArtifactFolderMove(
+          env,
+          user,
+          input,
+          t.agentNow(),
+          caller,
+          t.exec,
+        );
+        if (r.alreadyInFolder) {
+          return ok(
+            `Artifact ${input.id} is already in ${input.folderId ? `folder ${input.folderId}` : "the top level"}.`,
+            r,
+          );
+        }
+        const gained = r.accessChanges.gained.length;
+        const accessNote =
+          gained === 0
+            ? "No new people will gain access."
+            : `${plural(gained, "new person", "new people")} will gain access (${r.accessChanges.gained
+                .slice(0, 5)
+                .map((g) => `${g.email} as ${g.role}`)
+                .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
+        return ok(
+          `Preview ready to move "${r.item.label}" to ${r.item.to}. ${accessNote} Confirm on the ask card at ${r.card?.url ?? viewUrl(env, input.id)} to execute the move.`,
+          r,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "move_artifacts_folder",
+    toolConfig("move_artifacts_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isBulkMoveEnabled(env, caller, t.exec))) {
+          if (!(await isFoldersEnabled(env, caller, t.exec)))
+            return foldersOffResult();
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text" as const,
+                text: "Bulk folder moves are not enabled on this instance.",
+              },
+            ],
+          };
+        }
+        const result = await requestBulkFolderMove(
+          env,
+          user,
+          input,
+          t.agentNow(),
+          caller,
+        );
+        return ok(
+          `Nothing moved. Review the private preview for ${plural(result.count, "page")} and confirm in your browser at ${result.card.url}`,
+          result,
+        );
+      }),
+  );
+
+  server.registerTool("move_folder", toolConfig("move_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      const r = await requestFolderMove(
+        env,
+        user,
+        input,
+        t.agentNow(),
+        caller,
+        t.exec,
+      );
+      if (r.alreadyInFolder) {
+        return ok(
+          `Folder "${r.folder.name}" (${r.folder.id}) is already in ${input.parentId ? `folder ${input.parentId}` : "the top level"}.`,
+          r,
+        );
+      }
+      const gained = r.accessChanges.gained.length;
+      const accessNote =
+        gained === 0
+          ? "No new people will gain access."
+          : `${plural(gained, "new person", "new people")} will gain access (${r.accessChanges.gained
+              .slice(0, 5)
+              .map((g) => `${g.email} as ${g.role}`)
+              .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
+      const actionNote = r.card
+        ? `Confirm on the ask card at ${r.card.url} to execute the move.`
+        : "Pass askArtifactId (a comment-enabled artifact) to post an ask confirmation card, or confirm the move in the web app.";
+      return ok(
+        `Preview ready to move folder "${r.item.label}" to ${r.item.to}. ${accessNote} ${actionNote}`,
+        r,
+      );
+    }),
+  );
+
+  server.registerTool(
+    "suggest_folder",
+    toolConfig("suggest_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        // #4591: rank the linked project folder first, by the VERIFIED bus namespace.
+        const ns = t.agentNow()?.identity?.namespace;
+        const r = await suggestFolders(
+          env,
+          caller,
+          input,
+          ns !== undefined &&
+            (await isProjectLinksEnabled(t.env, t.caller, t.exec))
+            ? { linkedNamespace: ns }
+            : {},
+        );
+        const top = r.suggestions[0];
+        const summary = top
+          ? `Suggested ${plural(r.suggestions.length, "folder")}: top match "${top.path}" (${top.folder.id}, score ${top.score})`
+          : r.suggestedNewName
+            ? `No existing folder matched; suggested new folder name: "${r.suggestedNewName}"`
+            : "No folder suggestions found";
+        return ok(summary, r);
+      }),
+  );
+
+  server.registerTool(
     "list_versions",
     toolConfig("list_versions", sp),
     (input) =>
       guard(async () => {
         const raw = await listVersions(
           env,
-          caller,
+          t.caller,
           input.id,
           input.cursor === undefined ? undefined : Number(input.cursor),
         );
@@ -367,11 +951,12 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const r = await restoreVersion(
           env,
-          user,
+          t.caller,
           input.id,
           input.version,
           t.agentNow(),
           t.exec,
+          t.viewerAgent,
         );
         return ok(
           `Restored v${input.version} of ${r.id} as v${r.version}: ${r.url}`,
@@ -380,14 +965,16 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       }),
   );
 
-  // #1100: offered only where docs are (as publish_artifact's doc format is).
+  // #1100, #4142: offered only where docs are (as publish_artifact's doc format is).
   if (docsAvailable(env))
     server.registerTool("edit_doc", toolConfig("edit_doc", sp), (input) =>
       guard(async () => {
         const { id, ...body } = input;
-        const r = await editDoc(env, user, t.agentNow(), id, body);
+        const r = await editDoc(env, user, t.agentNow(), id, body, t.exec);
         return ok(
-          `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
+          r.suggested
+            ? `Suggested edits on doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, ${r.suggestionIds?.length ?? 0} suggestion${r.suggestionIds?.length === 1 ? "" : "s"}, now ${r.bytes} bytes): ${viewUrl(env, id)}`
+            : `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
           r as unknown as Record<string, unknown>,
         );
       }),
@@ -410,7 +997,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
                 ? ` ${s.email} can't log in until an admin invites them as a member.`
                 : s.recipient.reason === "workspace_only"
                   ? ` ${s.email} can log in only if the address is a Google Workspace account.`
-                  : ` ${s.email} can't log in to this instance with the login methods it offers.`
+                  : s.recipient.status === "removed"
+                    ? ` ${s.email} was removed from this team, so they can't open it until an admin restores them in Settings › Members.`
+                    : s.recipient.status === "suspended"
+                      ? ` ${s.email}'s account is suspended, so they can't open it until an admin restores it in Settings › Members.`
+                      : ` ${s.email} can't log in to this instance with the login methods it offers.`
               : ""
           }`,
           s,
@@ -475,5 +1066,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const a = await undelete(env, user, input.id);
         return ok(`Restored "${a.title}" (${a.id}): ${viewUrl(env, a.id)}`, a);
       }),
+  );
+
+  server.registerTool("download_pdf", toolConfig("download_pdf", sp), (input) =>
+    guard(async () => {
+      if (!(await isPdfExportEnabled(env, caller, t.exec)))
+        return pdfExportOffResult();
+      const r = await mintPdfExport(env, caller, input, t.sessionEpoch);
+      return ok(
+        `PDF export link for ${r.artifactId} v${r.version} (${r.format}${r.landscape ? ", landscape" : ""}), valid until ${r.expiresAt}: ${r.url}`,
+        r,
+      );
+    }),
   );
 }

@@ -13,7 +13,12 @@ import { useKeyboardOpen } from "./viewport";
 export function scrollerOf(el: HTMLElement | null): HTMLElement | null {
   for (let n = el?.parentElement; n; n = n.parentElement) {
     const o = getComputedStyle(n).overflowY;
-    if (o === "auto" || o === "scroll") return n;
+    if (
+      o === "auto" ||
+      o === "scroll" ||
+      n.dataset.slot === "scroll-area-viewport"
+    )
+      return n;
   }
   return null;
 }
@@ -242,7 +247,13 @@ export function useKeepScroll(
   };
   // #2239: a down pill would sit under the on-screen keyboard: hide it.
   const hidden = keyboard && dir === "down";
-  return { pill: target && dir && !hidden ? dir : null, foot, go };
+  return {
+    pill: target && dir && !hidden ? dir : null,
+    foot,
+    go,
+    // Use the body until the panel has measured its scroll viewport.
+    viewport: scrollerEl ? scroller : root,
+  };
 }
 
 /**
@@ -252,11 +263,12 @@ export function useKeepScroll(
  * shifted up (header off-screen, a band below it) until a reload.
  * "end" puts the element's bottom at the scroller's (less its
  * `scroll-margin-bottom`); "nearest" scrolls only as far as needed, below the
- * sticky header.
+ * sticky header. "center" leaves a linked comment clear of both the header
+ * and the floating action row, aligning the top of an oversized comment.
  */
 export function scrollWithin(
   el: HTMLElement,
-  block: "nearest" | "end",
+  block: "nearest" | "end" | "center",
   smooth = false,
 ) {
   const box = scrollerOf(el);
@@ -265,7 +277,10 @@ export function scrollWithin(
   const r = el.getBoundingClientRect();
   const top = viewTop(box);
   let delta = 0;
-  if (block === "end") {
+  if (block === "center") {
+    const bottom = b.bottom - (outletOf(box)?.offsetHeight ?? 0);
+    delta = r.top - top - Math.max(8, (bottom - top - r.height) / 2);
+  } else if (block === "end") {
     const margin = Number.parseFloat(
       getComputedStyle(el).scrollMarginBottom || el.style.scrollMarginBottom,
     );
@@ -277,7 +292,12 @@ export function scrollWithin(
   if (box.scrollTo) {
     box.scrollTo({
       top: to,
-      behavior: smooth && !reduced() ? "smooth" : "auto",
+      behavior:
+        block === "center" && reduced()
+          ? "instant"
+          : smooth && !reduced()
+            ? "smooth"
+            : "auto",
     });
   } else box.scrollTop = to;
 }
@@ -286,6 +306,26 @@ export function scrollWithin(
 export function focusRow(el: HTMLElement) {
   if (!el.hasAttribute("tabindex")) el.tabIndex = -1;
   el.focus({ preventScroll: true });
+}
+
+/** Scope the lookup to the expanded card. Never substitute the newest reply. */
+export function revealComment(card: HTMLElement, id: string, smooth: boolean) {
+  const target = card.querySelector<HTMLElement>(
+    `[data-comment-id="${CSS.escape(id)}"]`,
+  );
+  if (!target) return;
+  scrollWithin(target, "center", smooth);
+  focusRow(target);
+  target.dataset.commentTarget = "";
+  const clear = () => {
+    delete target.dataset.commentTarget;
+    target.removeEventListener("animationend", finished);
+  };
+  const finished = (event: AnimationEvent) => {
+    if (event.animationName === "oa-comment-fade") clear();
+  };
+  target.addEventListener("animationend", finished);
+  return clear;
 }
 
 /**

@@ -19,6 +19,8 @@ export type UploadInput = {
   entry?: string;
   /** Hosted: the shared space to create it in (create only); omitted, the caller's personal space. */
   spaceId?: string;
+  /** #1499: file the created artifact directly into this folder. */
+  folderId?: string;
 };
 export type Progress = { done: number; total: number };
 
@@ -220,6 +222,7 @@ export function createArtifact(
       id: reserved,
       title: input.title.trim(),
       ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+      ...(input.folderId ? { folderId: input.folderId } : {}),
     },
     PublishResultSchema,
     signal,

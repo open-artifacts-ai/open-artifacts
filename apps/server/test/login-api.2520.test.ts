@@ -16,6 +16,7 @@ import type { EffectivePlan } from "../src/billing/plan.js";
 import type { Env } from "../src/env.js";
 import { admit } from "../src/services/identity.js";
 import { loginSettings, soloPlan } from "../src/services/login.js";
+import { type Reach, waysOf } from "../src/services/reach.js";
 import { direct, seedShare, trial, uniq } from "./auth-helpers.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 
@@ -44,6 +45,25 @@ const call = (
   );
 
 const owner = async () => (await login(uniq("own", "x.com"), "owner")).cookie;
+it("an owner's provider toggle invalidates only sessions from the disabled generation", async () => {
+  const e = direct({
+    APPLE_CLIENT_ID: "com.example.oa",
+    APPLE_CLIENT_SECRET: "apple-secret",
+  });
+  const { userId } = await login(uniq("toggle-owner"), "owner");
+  const ownerCookie = await fresh(userId, null);
+  const admin = await login(uniq("toggle-admin"), "admin");
+  const toggle = (cookie: string, enabled: boolean) =>
+    call(e, R.loginSettings, cookie, "PUT", { provider: "apple", enabled });
+  expect((await toggle(admin.cookie, true)).status).toBe(404);
+  expect((await toggle(ownerCookie, true)).status).toBe(200);
+  const cookie = `${sessionCookieName(e)}=${await signSession(e, admin.userId, Date.now(), { provider: "apple", epoch: 0 })}`;
+  expect((await call(e, R.me, cookie)).status).toBe(200);
+  expect((await toggle(ownerCookie, false)).status).toBe(200);
+  expect((await call(e, R.me, cookie)).status).toBe(401);
+  expect((await toggle(ownerCookie, true)).status).toBe(200);
+  expect((await call(e, R.me, cookie)).status).toBe(401);
+});
 const reachOf = (e: Env, cookie: string, email: string) =>
   call(e, `${R.memberReach}?email=${encodeURIComponent(email)}`, cookie);
 
@@ -254,6 +274,112 @@ describe("POST members (invite)", () => {
   });
 });
 
+// #4256: an Access-only install (AUTH_PROVIDERS=access, no Google, no codes)
+// admits an active row through Cloudflare Access. Its reach names "access",
+// never [], so the invite dialog counts and sends the address.
+describe("Access-only install (#4256)", () => {
+  const ACCESS_ONLY = direct({ AUTH_PROVIDERS: "access", EMAIL: undefined });
+  const invite = (e: Env, cookie: string, email: string) =>
+    call(e, R.members, cookie, "POST", { email, role: "member" });
+
+  it.each([
+    ["a gmail address", "gmail.com"],
+    ["an address in the login domains", "a.com"],
+    ["any other domain", "other.com"],
+  ])("GET reach, %s: access", async (_, domain) => {
+    const r = await reachOf(ACCESS_ONLY, await owner(), uniq("ac", domain));
+    expect(r.status).toBe(200);
+    expect(InviteReachSchema.parse(await r.json())).toEqual({
+      ways: ["access"],
+    });
+  });
+
+  it("an invite is 201 with reach access; inviting again is 200 with reach access", async () => {
+    const cookie = await owner();
+    const email = uniq("aci", "other.com");
+    const first = await invite(ACCESS_ONLY, cookie, email);
+    expect(first.status).toBe(201);
+    expect(MemberInviteResultSchema.parse(await first.json()).reach).toEqual({
+      ways: ["access"],
+    });
+    const again = await invite(ACCESS_ONLY, cookie, email);
+    expect(again.status).toBe(200);
+    expect(MemberInviteResultSchema.parse(await again.json()).reach).toEqual({
+      ways: ["access"],
+    });
+  });
+
+  it("a removed member: reach access with removed.at; an invite restores them with reach access", async () => {
+    const u = await login(uniq("acgone", "a.com"), "member");
+    const at = Date.UTC(2026, 10, 2);
+    await env.DB.prepare(
+      "update users set status = 'removed', status_changed_at = ? where id = ?",
+    )
+      .bind(at, u.userId)
+      .run();
+    const email = (
+      await env.DB.prepare("select email from users where id = ?")
+        .bind(u.userId)
+        .first<{ email: string }>()
+    )?.email as string;
+    const cookie = await owner();
+    expect(
+      InviteReachSchema.parse(
+        await (await reachOf(ACCESS_ONLY, cookie, email)).json(),
+      ),
+    ).toEqual({
+      ways: ["access"],
+      removed: { at: new Date(at).toISOString() },
+    });
+    const r = await invite(ACCESS_ONLY, cookie, email);
+    expect(r.status).toBe(200);
+    const body = MemberInviteResultSchema.parse(await r.json());
+    expect(body.id).toBe(u.userId);
+    expect(body.reach).toEqual({ ways: ["access"] });
+  });
+
+  const r = (o: Partial<Reach>): Reach => ({
+    methods: [],
+    googleUncertain: false,
+    inDomain: false,
+    googleAfterCode: false,
+    ...o,
+  });
+  it.each<[string, Reach, string[]]>([
+    ["access alone", r({ methods: ["access"] }), ["access"]],
+    // Without Access the ways are what they were before #4256.
+    ["nothing", r({}), []],
+    [
+      "google and codes",
+      r({ methods: ["google", "email"] }),
+      ["google", "email_code"],
+    ],
+    ["codes", r({ methods: ["email"] }), ["email_code"]],
+    [
+      "uncertain Google after a code",
+      r({ methods: ["email"], googleUncertain: true, googleAfterCode: true }),
+      ["google_workspace", "google_after_code", "email_code"],
+    ],
+    [
+      "access with uncertain Google",
+      r({ methods: ["access"], googleUncertain: true }),
+      ["google_workspace", "access"],
+    ],
+  ])("waysOf: %s", (_, reach, ways) => {
+    expect(waysOf(reach)).toEqual(ways);
+  });
+
+  it("Access next to Google and codes adds access after the other ways", async () => {
+    const e = direct({ AUTH_PROVIDERS: "access,google,email" });
+    const r = await reachOf(e, await owner(), uniq("acm", "a.com"));
+    expect(InviteReachSchema.parse(await r.json()).ways).toEqual([
+      "google",
+      "email_code",
+      "access",
+    ]);
+  });
+});
+
 describe("login settings", () => {
   const get = (cookie: string) => call(OWN, R.loginSettings, cookie);
 
@@ -405,7 +531,12 @@ describe("PUT login settings", () => {
   it("no fresh login: 401 reauth_required", async () => {
     const r = await put(await owner(), ["a.com"]);
     expect(r.status).toBe(401);
-    expect((await errOf(r)).code).toBe("reauth_required");
+    const err = await errOf(r);
+    expect(err.code).toBe("reauth_required");
+    const reauthUrl = (err.details as { reauthUrl?: string } | undefined)
+      ?.reauthUrl;
+    expect(reauthUrl).toContain("next=%2Fsettings%2Flogin");
+    expect(reauthUrl).not.toContain("%2Fapi%2Fv1%2Fsettings%2Flogin");
   });
 
   it("a fresh login whose hd differs: 403 domain_unproven with the domain", async () => {
@@ -491,6 +622,7 @@ describe("guest invites keep their role (#2520)", () => {
     const id = MemberInviteResultSchema.parse(await r.json()).id;
     const login1 = (email: string) => ({
       provider: "google" as const,
+      emailVerified: true,
       subject: `sub-${crypto.randomUUID()}`,
       email,
       name: "M",

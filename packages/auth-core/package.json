@@ -8,12 +8,14 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./sharing": "./src/sharing.ts",
     "./domains": {
       "types": "./src/domains.ts",
       "workerd": "./src/domains.ts",
       "import": "./dist/domains.js",
       "default": "./dist/domains.js"
-    }
+    },
+    "./test-helpers": "./src/test-helpers.ts"
   },
   "scripts": {
     "build": "tsc -b tsconfig.build.json",

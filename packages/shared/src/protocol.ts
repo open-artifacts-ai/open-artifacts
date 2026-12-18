@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  elementAnchorSchema,
   pinAnchorSchema,
   selectionAnchorSchema,
   textAnchorSchema,
@@ -7,6 +8,13 @@ import {
 import { ASK_SLOT_KEY, ASK_SLOTS_MAX } from "./ask-slots.js";
 import { ERROR_CODES } from "./errors.js";
 import { FORMATS } from "./formats.js";
+import {
+  INLINE_EDIT_LIMITS,
+  INLINE_EDIT_ROOM_LIMITS,
+  InlineEditLocatorSchema,
+  InlineEditPatchSchema,
+  InlineEditRemoteFocusEntrySchema,
+} from "./inline-edit.js";
 import { LIMITS } from "./limits.js";
 import { shellNonce } from "./nonce.js";
 import {
@@ -21,6 +29,12 @@ import {
   StorageKeySchema,
   ThemeSchema,
 } from "./schemas.js";
+import {
+  StreamActionIdSchema,
+  StreamActionResultSchema,
+  StreamFrameSchema,
+  StreamNameSchema,
+} from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
 
 /**
@@ -41,9 +55,27 @@ import { utf8Exceeds } from "./utf8.js";
  * it, and the shell drops the unknown key. #2426 B: 8 adds `ask.slots` (frame
  * to shell) and `ask.slotSize` (shell to frame); the runtime sends the first
  * only to a shell that announced 8, and the shell sends the second only to a
- * frame that said 8.
+ * frame that said 8. Protocol 9 adds element pins, their draft paths and
+ * document x/y positions. Both ends gate them on the peer announcement.
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_ELEMENT_PINS = 9;
+/** A newer HTML version can re-find an earlier version’s element or use its heading. */
+export const PROTOCOL_ELEMENT_VERSIONS = 10;
+export const PROTOCOL_COMMENT_ENTRY = 11;
+/** #3999: text anchors may carry `blockId` and `comment.positions` may report `state: "block"`. */
+export const PROTOCOL_BLOCK_ANCHORS = 12;
+export const PROTOCOL_LIVE_ASKS = 13;
+/** The runtime can chain wheel input from shell overlays into the artifact. */
+export const PROTOCOL_ASK_SLOT_WHEEL = 14;
+/** #4143: surgical in-place HTML & Markdown leaf-text editing over the two-origin bridge. */
+export const PROTOCOL_INLINE_EDIT = 15;
+export const PROTOCOL_VERSION = PROTOCOL_INLINE_EDIT;
+export const ASK_SLOT_WHEEL_MAX = 10_000;
+const wheelDelta = z
+  .number()
+  .finite()
+  .min(-ASK_SLOT_WHEEL_MAX)
+  .max(ASK_SLOT_WHEEL_MAX);
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -149,6 +181,9 @@ export const RUNTIME_METHODS = [
   "storage.set",
   "storage.delete",
   "storage.list",
+  "stream.subscribe",
+  "stream.unsubscribe",
+  "stream.action",
 ] as const;
 export type RuntimeMethod = (typeof RUNTIME_METHODS)[number];
 
@@ -168,12 +203,18 @@ const Theme = ThemeSchema;
  * same id). The token never enters the artifact frame.
  */
 export const ANON_ID_HEADER = "X-OA-Anon-Id";
+/**
+ * Response header on PATCH R.commentThread: "1" when the request actually
+ * transitioned the thread's status (open <-> resolved), "0" when it was
+ * already in the requested status (e.g. concurrent resolution).
+ */
+export const COMMENT_STATUS_CHANGED_HEADER = "X-OA-Status-Changed";
 /** Length of the per-artifact public anonId (updatedBy "anon:<short>"). */
 export const ANON_ID_SHORT_LEN = 8;
 /** A per-artifact public anonId (viewer.anonId(), updatedBy "anon:<anonId>"). */
 export const AnonIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8}$/);
 /** Body of GET R.anonId, which serves viewer.anonId() for anonymous viewers. */
-export const AnonViewerSchema = z.strictObject({ anonId: AnonIdSchema });
+export const AnonViewerSchema = z.object({ anonId: AnonIdSchema });
 export type AnonViewer = z.infer<typeof AnonViewerSchema>;
 
 /**
@@ -186,6 +227,17 @@ const nonce = z.string().max(64).optional();
 /** An opaque thread id the shell chose; never comment text. */
 export const CommentIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 export const COMMENT_THREADS_MAX = 500;
+
+/** #4143: frame-to-shell inline-edit patch with an optional unique leaf/cell discriminator for host coalescing. */
+export const BridgeInlineEditPatchSchema = z.strictObject({
+  ...InlineEditPatchSchema.shape,
+  leafId: z
+    .string()
+    .min(1)
+    .max(INLINE_EDIT_LIMITS.maxPathChars + 64)
+    .optional(),
+});
+export type BridgeInlineEditPatch = z.infer<typeof BridgeInlineEditPatchSchema>;
 
 export const ArtifactToShellSchema = z.union([
   z.strictObject({
@@ -319,7 +371,16 @@ export const ArtifactToShellSchema = z.union([
       .array(
         z.strictObject({
           id: CommentIdSchema,
-          state: z.enum(["exact", "partial", "collapsed", "orphan", "pin"]),
+          state: z.enum([
+            "exact",
+            "partial",
+            "collapsed",
+            "block",
+            "orphan",
+            "pin",
+          ]),
+          x: z.number().min(0).max(10_000_000).optional(),
+          y: z.number().min(0).max(10_000_000).optional(),
           top: z.number().finite().min(0).max(10_000_000).nullable(),
         }),
       )
@@ -353,15 +414,32 @@ export const ArtifactToShellSchema = z.union([
       .array(
         z.strictObject({
           key: z.string().regex(ASK_SLOT_KEY),
+          kind: z.enum(["reference", "list"]).optional(),
+          instance: z.number().int().positive().optional(),
+          pins: z
+            .array(z.string().regex(ASK_SLOT_KEY))
+            .max(ASK_SLOTS_MAX)
+            .optional(),
+          person: z.string().max(64).optional(),
+          agent: z.string().max(128).optional(),
+          page: z.string().max(64).optional(),
           rect: z.strictObject({
             x: z.number().finite().min(-100_000).max(100_000),
             y: z.number().finite().min(-100_000).max(100_000),
             width: z.number().finite().min(0).max(100_000),
             height: z.number().finite().min(0).max(100_000),
+            clipTop: z.number().finite().min(0).max(100_000).optional(),
+            clipBottom: z.number().finite().min(0).max(100_000).optional(),
           }),
         }),
       )
       .max(ASK_SLOTS_MAX),
+  }),
+  /** The reader pressed C in an HTML frame in selection mode. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("comment.pinMode"),
   }),
   /**
    * Esc pressed in the frame while in pin mode: leave pin mode. Carries no
@@ -399,11 +477,14 @@ export const ArtifactToShellSchema = z.union([
     oa: z.literal(1),
     nonce,
     type: z.literal("comment.pin"),
-    pin: z.strictObject({
-      x: z.number().min(0).max(1),
-      y: z.number().min(0).max(1),
-      page: z.number().int().min(1).max(100_000).optional(),
-    }),
+    pin: z.union([
+      elementAnchorSchema.omit({ version: true }),
+      z.strictObject({
+        x: z.number().min(0).max(1),
+        y: z.number().min(0).max(1),
+        page: z.number().int().min(1).max(100_000).optional(),
+      }),
+    ]),
     /** #2019: the click in frame-viewport pixels, so the shell can open the box beside it. */
     at: z
       .strictObject({
@@ -411,6 +492,74 @@ export const ArtifactToShellSchema = z.union([
         y: z.number().finite().min(0).max(100_000),
       })
       .optional(),
+  }),
+  /** #4143: surgical leaf-text edit patches from the sandboxed content frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.patch"),
+    patches: z
+      .array(BridgeInlineEditPatchSchema)
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPatches),
+  }),
+  /** #4143: frame confirmation of inline edit activation/teardown and editable leaf count. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.state"),
+    active: z.boolean(),
+    editableCount: z.number().int().min(0).max(100_000),
+  }),
+  /** #4143: frame acknowledgement after flushing all dirty inline-edited leaves. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.flushed"),
+    requestId: z.string().min(1).max(64),
+    hasError: z.boolean().optional(),
+  }),
+  /** #4143: frame-side validation error (e.g. text > 32,768 chars) so oversized edits are never silently dropped. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.error"),
+    code: z.enum(["text_too_long"]),
+    message: z.string().min(1).max(300),
+    leafId: z
+      .string()
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPathChars + 64)
+      .optional(),
+  }),
+  /** #4143: clears a per-leaf frame-side validation error when the leaf reverts cleanly without emitting a patch. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.errorCleared"),
+    leafId: z
+      .string()
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPathChars + 64),
+  }),
+  /** #4143: immediate zero-debounce signal when the user starts editing a leaf inside the frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.dirty"),
+    dirty: z.boolean(),
+  }),
+  /** #4143 Slice 3: lightweight leaf focus/blur event from the frame for live collaborator presence. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.focus"),
+    leafId: z
+      .string()
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPathChars + 64)
+      .nullable(),
+    locator: InlineEditLocatorSchema.nullable().optional(),
   }),
 ]);
 export type ArtifactToShell = z.infer<typeof ArtifactToShellSchema>;
@@ -470,6 +619,7 @@ export const ShellToArtifactSchema = z.union([
     event: z.literal("db.offline"),
     collection: DataNameSchema,
   }),
+  z.strictObject({ oa: z.literal(1), type: z.literal("print") }),
   z.strictObject({ oa: z.literal(1), type: z.literal("thumb.request") }),
   z.strictObject({ oa: z.literal(1), type: z.literal("theme"), theme: Theme }),
   /** After a live swap: scroll to where the previous version's frame was. */
@@ -498,6 +648,7 @@ export const ShellToArtifactSchema = z.union([
         z.strictObject({
           id: CommentIdSchema,
           anchor: z.discriminatedUnion("kind", [
+            elementAnchorSchema,
             textAnchorSchema,
             pinAnchorSchema,
           ]),
@@ -506,6 +657,7 @@ export const ShellToArtifactSchema = z.union([
           resolved: z.boolean().optional(),
           /** #1657: a pin whose page changed since it was placed (the card says so too). */
           changed: z.boolean().optional(),
+          earlierVersion: z.literal(true).optional(),
           /** #2019: what the pin's bubble shows (pins on images and pdfs only). */
           badge: PinBadgeSchema.optional(),
           /** #2426: an unanswered ask for this viewer: the mark is amber and says "Ask". */
@@ -518,6 +670,7 @@ export const ShellToArtifactSchema = z.union([
       .strictObject({
         x: z.number().min(0).max(1),
         y: z.number().min(0).max(1),
+        path: elementAnchorSchema.shape.path.optional(),
         page: z.number().int().min(1).max(100_000).optional(),
         badge: PinBadgeSchema.optional(),
       })
@@ -546,11 +699,71 @@ export const ShellToArtifactSchema = z.union([
     key: z.string().regex(ASK_SLOT_KEY),
     h: z.number().finite().min(0).max(ASK_SLOT_H_MAX),
   }),
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("ask.slotWheel"),
+    key: z.string().regex(ASK_SLOT_KEY),
+    instance: z.number().int().positive().optional(),
+    deltaX: wheelDelta,
+    deltaY: wheelDelta,
+    deltaMode: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+  }),
   /** Scroll the thread's highlight or pin into view and flash it. */
   z.strictObject({
     oa: z.literal(1),
     type: z.literal("comments.focus"),
     id: CommentIdSchema,
+  }),
+  /** Live telemetry stream frame delivered by the shell (#3998). */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("event"),
+    event: z.literal("stream.frame"),
+    name: StreamNameSchema,
+    frame: StreamFrameSchema,
+  }),
+  /** Live telemetry stream connection status change (#3998). */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("event"),
+    event: z.literal("stream.status"),
+    name: StreamNameSchema,
+    status: z.enum(["connected", "offline"]),
+  }),
+  /** #4143: enable or disable direct in-place leaf-text editing inside the sandboxed frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("inlineEdit.mode"),
+    active: z.boolean(),
+  }),
+  /** #4143: request immediate flush of any dirty edited leaves before exiting edit mode. */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("inlineEdit.flush"),
+    requestId: z.string().min(1).max(64),
+  }),
+  /** #4143 Slice 3: apply a remote collaborator's live text edit to a leaf inside the frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("inlineEdit.remotePatch"),
+    leafId: z
+      .string()
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPathChars + 64),
+    locator: InlineEditLocatorSchema,
+    afterText: z
+      .string()
+      .max(INLINE_EDIT_LIMITS.maxPatchTextChars)
+      .refine((s) => !s.includes("\u0000"), "Text must not contain NUL bytes"),
+    editorKey: z.string().min(1).max(64).optional(),
+  }),
+  /** #4143 Slice 3: update active remote collaborator focus outlines & name pills inside the frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("inlineEdit.remoteFocus"),
+    editors: z
+      .array(InlineEditRemoteFocusEntrySchema)
+      .max(INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom),
   }),
 ]);
 export type ShellToArtifact = z.infer<typeof ShellToArtifactSchema>;
@@ -572,6 +785,9 @@ export const METHOD_CAPABILITY: Record<RuntimeMethod, keyof Capabilities> = {
   "storage.set": "storage",
   "storage.delete": "storage",
   "storage.list": "storage",
+  "stream.subscribe": "streams",
+  "stream.unsubscribe": "streams",
+  "stream.action": "streams",
 };
 
 /** Posts to the parent shell, adding this load's nonce when there is one. */
@@ -690,6 +906,12 @@ export const RUNTIME_PARAMS = {
     cursor: z.string().optional(),
     limit: z.number().int().min(1).max(500).optional(),
   }),
+  "stream.subscribe": z.strictObject({ name: StreamNameSchema }),
+  "stream.unsubscribe": z.strictObject({ name: StreamNameSchema }),
+  "stream.action": z.strictObject({
+    name: StreamNameSchema,
+    action: StreamActionIdSchema,
+  }),
 } satisfies Record<RuntimeMethod, z.ZodType>;
 
 export type RuntimeParams<M extends RuntimeMethod> = z.input<
@@ -715,6 +937,9 @@ export const RUNTIME_RESULTS = {
   "storage.set": z.null(),
   "storage.delete": z.null(),
   "storage.list": PageSchema(StorageKeySchema),
+  "stream.subscribe": z.null(),
+  "stream.unsubscribe": z.null(),
+  "stream.action": StreamActionResultSchema,
 } satisfies Record<RuntimeMethod, z.ZodType>;
 
 export type RuntimeResult<M extends RuntimeMethod> = z.output<

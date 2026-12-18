@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { CODE_POLICY } from "@oa/shared";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CODE_LIMITS,
   counterBucket,
@@ -63,14 +63,22 @@ async function fixedCode(
 }
 
 /** The start of UTC hour `h` on a fixed future day (clean buckets per test). */
-const DAY0 =
-  Date.UTC(2031, 0, 1) + Math.floor(Math.random() * 1000) * 86_400_000;
+const DAY0 = Date.UTC(2031, 0, 1);
 const hourStart = (h: number) => DAY0 + h * 3_600_000;
 
 let E: string;
 let cfg: ReturnType<typeof authConfig>;
 const IP = "203.0.113.7";
+afterEach(() => vi.useRealTimers());
+/**
+ * A pinned clock, five minutes into a ten-minute, hour and day bucket. The
+ * throttles count in fixed wall-clock buckets, so a real clock lets a bucket
+ * edge fall between two requests of one case and flip the assertion (#3899).
+ */
+const T0 = Date.UTC(2031, 0, 15, 12, 5, 0);
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(T0);
   E = uniq("g", "x.com");
   cfg = authConfig(direct());
 });
@@ -709,6 +717,22 @@ describe("loginCodeEmail", () => {
     expect(m.subject).not.toContain("1234");
   });
 
+  it.each([
+    ["github", "GitHub"],
+    ["microsoft", "Microsoft"],
+    ["apple", "Apple"],
+    ["google", "Google"],
+  ] as const)("names the method being added for %s", (provider, label) => {
+    const msg = loginCodeEmail({
+      code: "12345678",
+      instance: "Acme",
+      appHost: "a.test",
+      minutes: 10,
+      link: { provider, email: "member@a.test" },
+    });
+    for (const part of [msg.text, msg.html])
+      expect(part).toContain(`add ${label} as a sign-in method`);
+  });
   it("escapes the instance name", () => {
     const m = loginCodeEmail({
       code: "12345678",

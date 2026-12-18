@@ -5,8 +5,9 @@
 import { R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
-import { LOGIN_SETTINGS } from "../src/api/loginSettings";
+import { LOGIN_SETTINGS, MEMBERS_REACH } from "../src/api/loginSettings";
 import {
   type LoginScenario,
   loginHandlers,
@@ -16,13 +17,16 @@ import {
 } from "../src/mockLogin";
 import { DOMAIN_AFTER_REAUTH_KEY, joinBody } from "../src/settings/domainJoin";
 import {
+  ACCESS_LINE,
   CANT_LINE,
   DOMAIN_OFF,
   domainList,
   EMAIL_CODE_LINE,
+  LOGIN,
   reachLine,
   SAVE,
   saveLine,
+  seatPrice,
   WORKSPACE_ONLY_LINE,
 } from "../src/settings/loginCopy";
 import { calls, installHarness, lastRedirect, mountHosted } from "./harness";
@@ -164,11 +168,19 @@ describe("Settings > Login, per state", () => {
       ),
     ).toBeVisible();
   });
+
+  it("Google and email both off: does not claim everyone uses an email code", () => {
+    expect(
+      LOGIN.methodsSub("Acme Artifacts", { google: false, email: false }),
+    ).toBe(
+      "Everyone who can get in uses the enabled sign-in methods for Acme Artifacts.",
+    );
+  });
 });
 
 describe("Settings tabs", () => {
   it("Login sits right after Members for an owner", async () => {
-    mountLogin("/settings/profile", "owner-on");
+    mountLogin("/settings/members", "owner-on");
     const nav = await screen.findByRole("navigation", {
       name: "Settings sections",
     });
@@ -196,7 +208,7 @@ describe("Settings tabs", () => {
   });
 
   it("a server without the route (404): no Login tab", async () => {
-    mountHosted("/settings/profile");
+    mountHosted("/settings/members");
     const nav = await screen.findByRole("navigation", {
       name: "Settings sections",
     });
@@ -219,6 +231,20 @@ describe("the domain join", () => {
       "Anyone in this Google Workspace can join. At a university or a shared mail provider, that can be many people.",
     );
     expect(d).toHaveTextContent("You will log in again to confirm it is you.");
+    // #2580: it asks for the seat limit, members (5) + 10 by default. The
+    // mock instance is on Business: a member adds $25.
+    const limit = within(d).getByLabelText(
+      "Seat limit for people who join by themselves",
+    );
+    expect(limit).toHaveValue(15);
+    expect(d).toHaveTextContent(
+      "When this many members is reached, new people from your domains have to be invited. Each member adds $25 a month. 5 members now.",
+    );
+    fireEvent.change(limit, { target: { value: "0" } });
+    expect(
+      within(d).getByRole("button", { name: "Log in again and turn on" }),
+    ).toBeDisabled();
+    fireEvent.change(limit, { target: { value: "20" } });
     fireEvent.click(
       within(d).getByRole("button", { name: "Log in again and turn on" }),
     );
@@ -226,7 +252,7 @@ describe("the domain join", () => {
     expect(lastRedirect.mock.calls[0]?.[0]).toMatch(/reauthed=1/);
     expect(
       JSON.parse(sessionStorage.getItem(DOMAIN_AFTER_REAUTH_KEY) ?? "{}").body,
-    ).toEqual({ autoJoin: true, domains: ["acme.com"] });
+    ).toEqual({ autoJoin: true, domains: ["acme.com"], seatLimit: 20 });
   });
 
   it("back from the login (L1): asks again, sends nothing until confirmed", async () => {
@@ -369,8 +395,91 @@ describe("the domain join", () => {
     );
     expect(screen.getByRole("switch", SWITCH)).toBeDisabled();
     expect(puts.map((c) => c.body)).toEqual([
-      { autoJoin: true, domains: ["acme.com"] },
+      { autoJoin: true, domains: ["acme.com"], seatLimit: 15 },
     ]);
+  });
+
+  it("#2580: with the join on, the owner changes the seat limit", async () => {
+    mountLogin("/settings/login", "owner-on");
+    const puts = calls("PUT");
+    const box = await screen.findByLabelText(
+      "Seat limit for people who join by themselves",
+    );
+    expect(box).toHaveValue(25);
+    expect(
+      screen.getByText(/Each member adds \$25 a month\. 18 members now\./),
+    ).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save limit" });
+    expect(save).toBeDisabled();
+    fireEvent.change(box, { target: { value: "40" } });
+    fireEvent.click(save);
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved.");
+    expect(
+      puts
+        .filter((c) => c.path.endsWith("/settings/login/seat-limit"))
+        .map((c) => c.body),
+    ).toEqual([{ seatLimit: 40 }]);
+  });
+
+  it("#2580: an install that joined before the limit shows none set; the owner can save the suggested number", async () => {
+    mountLogin("/settings/login", "legacy-on");
+    const puts = calls("PUT");
+    expect(
+      await screen.findByText(
+        "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
+      ),
+    ).toBeInTheDocument();
+    const box = screen.getByLabelText(
+      "Seat limit for people who join by themselves",
+    );
+    // A suggestion (members 18 + 10), not a saved limit: saving it is allowed.
+    expect(box).toHaveValue(28);
+    const save = screen.getByRole("button", { name: "Save limit" });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved.");
+    expect(
+      puts
+        .filter((c) => c.path.endsWith("/settings/login/seat-limit"))
+        .map((c) => c.body),
+    ).toEqual([{ seatLimit: 28 }]);
+    // Saved now: the unset line goes and the same number can't be resent.
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
+        ),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Save limit" })).toBeDisabled();
+  });
+
+  it("#2580: an admin on an install with no saved limit is told none is set", async () => {
+    mountLogin("/settings/login", "admin-legacy");
+    expect(
+      await screen.findByText(
+        "No seat limit is set, so anyone at these domains can join. 18 members now. Only the owner can change it.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/: 28\./)).not.toBeInTheDocument();
+  });
+
+  it("#2580: a member adds $10 on Team, $25 on Business", () => {
+    expect(seatPrice("team")).toBe("$10");
+    expect(seatPrice("trial")).toBe("$10");
+    expect(seatPrice("business")).toBe("$25");
+  });
+
+  it("#2580: an admin sees the seat limit and can't change it", async () => {
+    mountLogin("/settings/login", "admin");
+    expect(
+      await screen.findByText(
+        "Seat limit for people who join by themselves: 25. 18 members now. Only the owner can change it.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Save limit" }),
+    ).not.toBeInTheDocument();
   });
 
   it("domain_unproven for a personal account (provable null)", () => {
@@ -462,8 +571,23 @@ describe("invite rows, per reach (OA Backend's mapping)", () => {
       "sam@globex.io",
       "Outside your domain. Logs in with their own Google account or an email code.",
     ],
+    // #4256: an Access-only install admits them through Cloudflare Access.
+    [["access"], "sam@globex.io", ACCESS_LINE],
+    [["access"], "pat@acme.com", ACCESS_LINE],
+    // Access next to Google or codes keeps the Google and code lines.
+    [
+      ["google", "access"],
+      "pat@acme.com",
+      "At your domain. Logs in with Google.",
+    ],
+    [["google_workspace", "access"], "sam@globex.io", WORKSPACE_ONLY_LINE],
+    [["email_code", "access"], "sam@globex.io", EMAIL_CODE_LINE],
   ] as const)("ways %j", (ways, email, line) => {
     expect(reachLine(email, ways)).toBe(line);
+  });
+  it("an Access install says Cloudflare Access, never Google (#4256)", () => {
+    expect(ACCESS_LINE).toBe("Logs in through Cloudflare Access.");
+    expect(reachLine("sam@globex.io", ["access"])).not.toContain("Google");
   });
   it("a codes-only instance says how they log in (a period, like the others)", () => {
     expect(EMAIL_CODE_LINE).toBe("Logs in with an email code.");
@@ -538,6 +662,38 @@ describe("the invite dialog", () => {
       within(d).getByRole("button", { name: "Send 0 invites" }),
     ).toBeDisabled();
     expect(posts.filter((c) => c.path === R.members)).toHaveLength(0);
+  });
+
+  // #4256: on an Access-only install the server answers ways ["access"]; each
+  // address says Cloudflare Access, is counted, and sends.
+  it("Access-only install: the Access line, no can't-log-in pill, every address sends", async () => {
+    mountHosted("/settings/members", true, undefined, [
+      http.get(`*${MEMBERS_REACH}`, () =>
+        HttpResponse.json({ ways: ["access"] }),
+      ),
+      ...loginHandlers(
+        "owner-on",
+        createHandlers({ hosted: true }),
+        () => false,
+      ),
+    ]);
+    const posts = calls("POST");
+    const d = await openInvite();
+    list(d, "pat@acme.com, sam@globex.io ");
+    expect(await within(d).findAllByText(ACCESS_LINE)).toHaveLength(2);
+    expect(within(d).queryByText(CANT_LINE)).toBeNull();
+    expect(within(d).queryByText("can't log in")).toBeNull();
+    const send = within(d).getByRole("button", { name: "Send 2 invites" });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(
+        posts.filter((c) => c.path === R.members).map((c) => c.body),
+      ).toEqual([
+        { email: "pat@acme.com", role: "member" },
+        { email: "sam@globex.io", role: "member" },
+      ]),
+    );
   });
 
   it("codes off, outside: Google only if Workspace, still sendable", async () => {
@@ -756,5 +912,162 @@ describe("the first-invite step", () => {
     expect(
       within(d).getByRole("heading", { name: "Invite people" }),
     ).toBeVisible();
+  });
+});
+
+describe("Settings > Login provider toggles (#3087)", () => {
+  const baseSettings = (providers: {
+    microsoft: { configured: boolean; enabled: boolean };
+    github: { configured: boolean; enabled: boolean };
+    apple: { configured: boolean; enabled: boolean };
+  }) => ({
+    ...scenarioSettings("owner-off"),
+    providers,
+  });
+
+  it("owner sees switches for configured providers, not-configured pill for unconfigured, and toggles GitHub on", async () => {
+    let state = baseSettings({
+      microsoft: { configured: true, enabled: true },
+      github: { configured: true, enabled: false },
+      apple: { configured: false, enabled: false },
+    });
+    const puts = calls("PUT");
+    mountHosted(
+      "/settings/login",
+      { providers: ["google", "microsoft", "email"] },
+      undefined,
+      [
+        http.get(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state)),
+        http.put(`*${LOGIN_SETTINGS}`, async ({ request }) => {
+          const body = (await request.json()) as {
+            provider: "microsoft" | "github" | "apple";
+            enabled: boolean;
+          };
+          state = {
+            ...state,
+            providers: {
+              ...state.providers,
+              [body.provider]: {
+                ...state.providers[body.provider],
+                enabled: body.enabled,
+              },
+            },
+          };
+          return HttpResponse.json(state);
+        }),
+      ],
+    );
+
+    const msSwitch = await screen.findByRole("switch", { name: "Microsoft" });
+    const ghSwitch = screen.getByRole("switch", { name: "GitHub" });
+    expect(msSwitch).toHaveAttribute("aria-checked", "true");
+    expect(ghSwitch).toHaveAttribute("aria-checked", "false");
+
+    const appleRow = document.querySelector("[data-row=apple]") as HTMLElement;
+    expect(within(appleRow).getByText("not configured")).toBeVisible();
+    expect(screen.queryByRole("switch", { name: "Apple" })).toBeNull();
+
+    fireEvent.click(ghSwitch);
+    await waitFor(() =>
+      expect(puts.find((c) => c.path === LOGIN_SETTINGS)?.body).toEqual({
+        provider: "github",
+        enabled: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: "GitHub" })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      ),
+    );
+  });
+
+  it("refuses to disable the last active sign-in method", async () => {
+    const state = baseSettings({
+      microsoft: { configured: true, enabled: true },
+      github: { configured: true, enabled: false },
+      apple: { configured: false, enabled: false },
+    });
+    const puts = calls("PUT");
+    mountHosted("/settings/login", { providers: ["microsoft"] }, undefined, [
+      http.get(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state)),
+      http.put(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state)),
+    ]);
+
+    const msSwitch = await screen.findByRole("switch", { name: "Microsoft" });
+    expect(msSwitch).toHaveAttribute("aria-checked", "true");
+    expect(msSwitch).toBeDisabled();
+    expect(
+      screen.getByText("At least one sign-in method must stay on."),
+    ).toBeVisible();
+
+    fireEvent.click(msSwitch);
+    expect(puts.filter((c) => c.path === LOGIN_SETTINGS)).toHaveLength(0);
+  });
+
+  it("admin sees read-only status pills for providers and no toggle switches", async () => {
+    const state = baseSettings({
+      microsoft: { configured: true, enabled: true },
+      github: { configured: true, enabled: false },
+      apple: { configured: false, enabled: false },
+    });
+    mountHosted(
+      "/settings/login",
+      { providers: ["google", "microsoft", "email"], actAs: "admin" },
+      undefined,
+      [http.get(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state))],
+    );
+
+    await screen.findByRole("heading", { name: "How people log in" });
+    expect(screen.queryByRole("switch", { name: "Microsoft" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "GitHub" })).toBeNull();
+    const msRow = document.querySelector("[data-row=microsoft]") as HTMLElement;
+    const ghRow = document.querySelector("[data-row=github]") as HTMLElement;
+    const appleRow = document.querySelector("[data-row=apple]") as HTMLElement;
+    expect(within(msRow).getByText("on")).toBeVisible();
+    expect(within(ghRow).getByText("off")).toBeVisible();
+    expect(within(appleRow).getByText("not configured")).toBeVisible();
+  });
+
+  it("401 reauth_required on provider toggle shows warning notice with same-origin Sign in again link", async () => {
+    const state = baseSettings({
+      microsoft: { configured: true, enabled: true },
+      github: { configured: true, enabled: false },
+      apple: { configured: false, enabled: false },
+    });
+    mountHosted(
+      "/settings/login",
+      { providers: ["google", "microsoft", "email"] },
+      undefined,
+      [
+        http.get(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state)),
+        http.put(`*${LOGIN_SETTINGS}`, () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: "reauth_required",
+                message: "Fresh sign-in required",
+                details: {
+                  reauthUrl:
+                    "/auth/login/google?reauth=1&next=%2Fsettings%2Flogin",
+                },
+              },
+            },
+            { status: 401 },
+          ),
+        ),
+      ],
+    );
+
+    fireEvent.click(await screen.findByRole("switch", { name: "GitHub" }));
+    expect(
+      await screen.findByText("Confirm it's you to continue"),
+    ).toBeVisible();
+    const link = screen.getByRole("link", { name: "Sign in again" });
+    const parsed = new URL(link.getAttribute("href") ?? "", location.origin);
+    expect(parsed.origin).toBe(location.origin);
+    expect(`${parsed.pathname}${parsed.search}`).toBe(
+      "/auth/login/google?reauth=1&next=%2Fsettings%2Flogin",
+    );
   });
 });

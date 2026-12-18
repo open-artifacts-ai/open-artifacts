@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "allowJs": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["e2e", "test", "playwright.real.config.ts", "vitest.config.ts"]
+}

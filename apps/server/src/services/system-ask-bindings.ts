@@ -1,0 +1,328 @@
+import {
+  ASK_QUESTION_MAX,
+  type AskAction,
+  type BusRoleProposal,
+  type Member,
+  type RoleCard,
+  SYSTEM_ASKS_FLAG,
+  type SystemAsk,
+} from "@oa/shared";
+import { z } from "zod";
+import type { LinkProposalView } from "../bus/link-proposals.js";
+import type { ReachProposalView } from "../bus/reach-proposals.js";
+import {
+  insertSystemAsks,
+  type SystemRow,
+  systemRef,
+  systemRows,
+} from "../db/system-asks.js";
+import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
+import { ApiError } from "../http/errors.js";
+import { sha256Hex } from "../util/crypto.js";
+import { getUser } from "./users.js";
+
+export const systemAsksOn = async (env: Env, actor: Member | string) => {
+  const user = typeof actor === "string" ? await getUser(env, actor) : actor;
+  return (
+    !!user &&
+    (await runtimeFlags(env, user, undefined, { allowStale: false }))[
+      SYSTEM_ASKS_FLAG
+    ]
+  );
+};
+
+const ref = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const base = z.strictObject({
+  id: ref,
+  question: z.string().min(1).max(ASK_QUESTION_MAX),
+});
+export const streamPayload = base.extend({
+  source: z.literal("stream"),
+  stream: z.string(),
+  machineId: ref,
+});
+export const rolePayload = base.extend({
+  source: z.literal("role"),
+  action: z.enum(["clear", "set", "repoint"]),
+});
+export const reachLinkPayload = base.extend({
+  source: z.enum(["reach", "link"]),
+  action: z.enum(["link", "unlink", "reach"]),
+});
+export const heldPayload = base.extend({
+  source: z.literal("held"),
+  artifactId: ref,
+  revision: z.string().regex(/^[a-f0-9]{32}$/),
+});
+const payloadSchema = z.discriminatedUnion("source", [
+  streamPayload,
+  rolePayload,
+  reachLinkPayload,
+  heldPayload,
+]);
+type Payload = z.infer<typeof payloadSchema>;
+
+export function systemId(payload: Payload) {
+  return `${payload.source}_${payload.id}${payload.source === "held" ? `_${payload.revision}` : ""}`;
+}
+
+const decision = {
+  confirm: "confirm",
+  label: "Confirm",
+  cancel: "reject",
+  cancelLabel: "Reject",
+} as const;
+const namespace = { kind: "bus_reach_link", ...decision } as const;
+const options = {
+  stream: {
+    kind: "stream_key_mint",
+    confirm: "approve",
+    label: "Create key",
+    cancel: "deny",
+    cancelLabel: "Deny",
+  },
+  role: { kind: "bus_role_handover", ...decision },
+  reach: namespace,
+  link: namespace,
+  held: {
+    kind: "held_agent_request",
+    confirm: "allow",
+    label: "Allow",
+    cancel: "not_now",
+    cancelLabel: "Not now",
+  },
+} as const;
+
+function binding(
+  actorId: string,
+  createdAt: number,
+  expiresAt: number,
+  payload: Payload,
+): SystemRow {
+  const id = systemId(payload);
+  const {
+    kind,
+    confirm: confirmOptionId,
+    cancel: cancelOptionId,
+  } = options[payload.source];
+  return {
+    id,
+    askRef: systemRef(id),
+    kind,
+    actorId,
+    askArtifactId: null,
+    targetArtifactId: payload.source === "held" ? payload.artifactId : null,
+    confirmOptionId,
+    cancelOptionId,
+    requireUnedited: 1,
+    payloadJson: JSON.stringify(payloadSchema.parse(payload)),
+    status: "pending",
+    resultJson: null,
+    expiresAt,
+    createdAt,
+    decidedAt: null,
+  };
+}
+
+export function streamBinding(
+  actorId: string,
+  r: {
+    id: string;
+    streamName: string;
+    machineId: string;
+    createdAt: number;
+    expiresAt: number;
+  },
+) {
+  return binding(actorId, r.createdAt, r.expiresAt, {
+    source: "stream",
+    id: r.id,
+    stream: r.streamName,
+    machineId: r.machineId,
+    question: `Create a write-only key for stream “${r.streamName}”?`,
+  });
+}
+
+export function roleBinding(
+  actorId: string,
+  p: BusRoleProposal | RoleCard,
+  createdAt: string,
+) {
+  const who = p.agentName ?? "the new session";
+  const question =
+    p.action === "clear"
+      ? `Remove role “${p.name}” in ${p.namespace}?`
+      : p.action === "repoint"
+        ? `Hand over “${p.name}” in ${p.namespace} from ${p.priorHolderName ?? "the current session"} to ${who}?`
+        : `Give ${who} the role “${p.name}” in ${p.namespace}?`;
+  return binding(actorId, Date.parse(createdAt), Date.parse(p.expiresAt), {
+    source: "role",
+    id: "proposalId" in p ? p.proposalId : p.id,
+    action: p.action,
+    question,
+  });
+}
+
+export function busBinding(
+  actorId: string,
+  p: LinkProposalView | ReachProposalView,
+) {
+  const reach = "namespaces" in p;
+  const question = reach
+    ? `Let “${p.roleName}” in ${p.roleNamespace} reach ${p.namespaces.join(", ")}?`
+    : `${p.action === "link" ? "Link" : "Unlink"} ${p.a} and ${p.b}?`;
+  return binding(actorId, p.createdAt, p.expiresAt, {
+    source: reach ? "reach" : "link",
+    id: p.id,
+    action: reach ? "reach" : p.action,
+    question:
+      question.length <= ASK_QUESTION_MAX
+        ? question
+        : "Review the requested namespace access before confirming.",
+  });
+}
+
+// A request groups multiple comments. An edit that re-holds a delivery, a
+// partial release or a new item must not inherit the previous answer. No
+// comment text, poll secret, sealed key or confirmation URL enters D1 here.
+export async function heldBinding(
+  actorId: string,
+  r: {
+    id: string;
+    artifact_id: string;
+    created_at: number;
+    expires_at: number;
+    revision: string;
+  },
+) {
+  return binding(actorId, r.created_at, r.expires_at, {
+    source: "held",
+    id: r.id,
+    artifactId: r.artifact_id,
+    revision: (await sha256Hex(r.revision)).slice(0, 32),
+    question: "Allow the selected requests to reach your agents?",
+  });
+}
+
+export function payloadOf(row: SystemRow): Payload {
+  const parsed = payloadSchema.safeParse(JSON.parse(row.payloadJson));
+  if (!parsed.success) throw new ApiError("conflict", "Invalid system Ask.");
+  const p = parsed.data;
+  const { kind, confirm, cancel } = options[p.source];
+  if (
+    row.id !== systemId(p) ||
+    row.askRef !== systemRef(row.id) ||
+    row.askArtifactId !== null ||
+    row.targetArtifactId !== (p.source === "held" ? p.artifactId : null) ||
+    row.kind !== kind ||
+    row.confirmOptionId !== confirm ||
+    row.cancelOptionId !== cancel ||
+    !row.requireUnedited
+  )
+    throw new ApiError("conflict", "Invalid system Ask.");
+  return p;
+}
+
+export function systemCard(row: SystemRow, actor: Member): SystemAsk {
+  if (row.actorId !== actor.id) throw new ApiError("not_found", "Not found");
+  const p = payloadOf(row);
+  const { kind, confirm, label, cancel, cancelLabel } = options[p.source];
+  const decider = {
+    kind: "user" as const,
+    id: actor.id,
+    name: actor.name || "You",
+    me: true,
+  };
+  const action: AskAction =
+    "action" in p && (p.action === "clear" || p.action === "unlink")
+      ? "delete"
+      : "share";
+  const answered = row.status === "committed" || row.status === "cancelled";
+  const pick =
+    answered && row.decidedAt !== null
+      ? {
+          by: decider,
+          typed: true,
+          at: new Date(row.decidedAt).toISOString(),
+          optionId: row.status === "committed" ? confirm : cancel,
+        }
+      : undefined;
+  return {
+    id: row.id,
+    kind,
+    artifactId: null,
+    createdAt: new Date(row.createdAt).toISOString(),
+    ask: {
+      question: p.question,
+      irreversible: true,
+      decider,
+      role: "decide",
+      to: [decider],
+      expiresAt: new Date(row.expiresAt).toISOString(),
+      options: [
+        { id: confirm, label, action },
+        { id: cancel, label: cancelLabel },
+      ],
+      closed: row.status !== "pending",
+      ...(pick
+        ? {
+            picks: [pick],
+            answer: { ...pick, yes: row.status === "committed" },
+          }
+        : {}),
+    },
+  };
+}
+
+/** Compare the immutable server-owned parts of a binding on adoption,
+ * before executing, and when replaying a receipt. A changed request cannot
+ * inherit a pick, even if a stale worker still lists the original source. */
+export function sameCard(row: SystemRow, live: SystemRow | undefined): boolean {
+  return (
+    !!live &&
+    row.id === live.id &&
+    row.actorId === live.actorId &&
+    row.askRef === live.askRef &&
+    row.askArtifactId === null &&
+    row.targetArtifactId === live.targetArtifactId &&
+    row.requireUnedited === 1 &&
+    row.kind === live.kind &&
+    row.confirmOptionId === live.confirmOptionId &&
+    row.cancelOptionId === live.cancelOptionId &&
+    row.createdAt === live.createdAt &&
+    row.expiresAt === live.expiresAt &&
+    row.payloadJson === live.payloadJson
+  );
+}
+
+/** Adopt pending pre-upgrade rows in one batch, never revive a closed card.
+ * The current source, not a client-supplied payload, determines the binding. */
+export async function pendingBindings(
+  env: Env,
+  actorId: string,
+  sources: SystemRow[],
+) {
+  const rows = await systemRows(
+    env,
+    actorId,
+    sources.map((s) => s.id),
+  );
+  const missing = sources.filter((s) => !rows.has(s.id));
+  if (missing.length) {
+    await insertSystemAsks(env, missing).run();
+    for (const [id, row] of await systemRows(
+      env,
+      actorId,
+      missing.map((s) => s.id),
+    ))
+      rows.set(id, row);
+  }
+  const valid = new Map<string, SystemRow>();
+  for (const s of sources) {
+    const row = rows.get(s.id);
+    if (row?.status === "pending" && !row.resultJson && sameCard(row, s))
+      valid.set(s.id, row);
+  }
+  return valid;
+}

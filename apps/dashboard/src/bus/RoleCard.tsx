@@ -10,7 +10,12 @@ import {
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { ApiClientError } from "../api/client";
-import { useDecideRoleProposal } from "../foryou/api";
+import {
+  isTerminalRoleProposalError,
+  useDecideRoleProposal,
+  useRoleProposalError,
+} from "../foryou/api";
+import { useIsRoleProposalPending } from "../foryou/pendingRoleProposals";
 
 /** Why a Yes was refused (409 details.reason), in plain words; nothing was moved. */
 const REFUSED: Record<string, string> = {
@@ -26,6 +31,11 @@ const REFUSED: Record<string, string> = {
 export function roleDecideError(e: unknown): string {
   if (e instanceof ApiClientError) {
     const reason = (e.details as { reason?: unknown } | undefined)?.reason;
+    if (
+      reason === "name_taken" &&
+      Array.isArray((e.details as { reservations?: unknown }).reservations)
+    )
+      return e.message;
     if (typeof reason === "string" && REFUSED[reason]) return REFUSED[reason];
     if (e.status === 404) return "This ask is gone.";
   }
@@ -41,14 +51,25 @@ export function RoleCard({
   now?: number;
 }) {
   const decide = useDecideRoleProposal();
+  const isPending = useIsRoleProposalPending(card.proposalId);
+  const persistedError = useRoleProposalError(card.proposalId);
+  const dismissed =
+    isPending ||
+    decide.isPending ||
+    (decide.isSuccess && decide.data !== undefined) ||
+    (decide.isError && isTerminalRoleProposalError(decide.error));
+  if (dismissed) return null;
+  const error = decide.isError ? decide.error : persistedError;
   const yes =
     card.action === "clear"
       ? "Yes, remove it"
       : card.action === "set"
         ? "Yes, give it"
         : "Yes, hand it over";
-  const answer = (decision: "confirm" | "reject") =>
+  const answer = (decision: "confirm" | "reject") => {
+    if (isPending || decide.isPending) return;
     decide.mutate({ id: card.proposalId, decision });
+  };
   return (
     <div data-role-card={card.proposalId} className="grid gap-1.5">
       <span>{roleCardText(card, now)}</span>
@@ -63,7 +84,7 @@ export function RoleCard({
       <span className="flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"
-          disabled={decide.isPending}
+          disabled={isPending || decide.isPending}
           onClick={() => answer("confirm")}
         >
           {yes}
@@ -71,18 +92,18 @@ export function RoleCard({
         <Button
           size="sm"
           variant="outline"
-          disabled={decide.isPending}
+          disabled={isPending || decide.isPending}
           onClick={() => answer("reject")}
         >
           No
         </Button>
       </span>
-      {decide.isError && (
+      {error != null && (
         <p
           role="alert"
           className="m-0 text-[length:var(--oa-text-sm)] text-destructive"
         >
-          {roleDecideError(decide.error)}
+          {roleDecideError(error)}
         </p>
       )}
     </div>

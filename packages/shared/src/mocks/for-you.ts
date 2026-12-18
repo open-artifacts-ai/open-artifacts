@@ -9,6 +9,7 @@ import {
   type Inbox,
   type InboxItem,
   InboxLaterBodySchema,
+  type InboxMute,
   InboxMuteBodySchema,
   type InboxMutes,
   InboxReadBodySchema,
@@ -22,10 +23,10 @@ import { MOCK_HELD_ID } from "./agent-asks.js";
 import { FOR_YOU_ASK } from "./comments.js";
 
 /**
- * mixed: two need you (a waiting ask, a mention) and two updates.
+ * mixed: two need you (a waiting ask, a held request) and two updates.
  * calm: nothing needs you; "While you were away" and two updates.
  * empty: nothing at all (first time).
- * back: the mention is back from Later.
+ * back: the request is back from Later.
  * handover: one role handover card (#3132; pair with bus, its proposal is the bus fixture's).
  * held: one held request of someone else asking your agent (#2577; pair with agentAsks).
  * error: as mixed, but the list itself fails to load (the bell still counts).
@@ -93,32 +94,26 @@ export function createForYouMock(d: Deps): {
     artifact: page(d.landingId, "Open Artifacts Asks"),
     actor: agent("OA Manager", "owl", 4),
     agentKey: "agent:manager",
-    text: "Ship the landing with the waitlist?",
+    text: "OA Manager asks: Ship the landing with the waitlist?",
     href: `/a/${d.landingId}?thread=${FOR_YOU_ASK.thread}`,
     createdAt: ago(4 * MIN),
     readAt: null,
   };
-  /** Design v10: a mention that needs you, with Open and Later. */
-  const mention = (back: boolean): InboxItem =>
-    ({
-      id: "itm:mention1",
-      level: "needs_you",
-      kind: "mention",
-      artifact: page(d.otherId, "Pricing table"),
-      actor: person("Sam Rivera"),
-      text: "Sam Rivera mentioned you",
-      // #2570 (contract v7, PROVISIONAL): the comment's quote on a mention.
-      excerpt: "Can you check the yearly numbers?",
-      href: `/a/${d.otherId}`,
-      createdAt: ago(back ? 26 * 60 * MIN : 20 * MIN),
-      readAt: null,
-      ...(back
-        ? {
-            backFromLater: true as const,
-            later: { until: ago(MIN), used: true as const },
-          }
-        : {}),
-    }) as InboxItem;
+  const pendingRequest = (back: boolean): InboxItem => ({
+    id: `request:${MOCK_HELD_ID}`,
+    level: "needs_you",
+    kind: "request",
+    urgency: "approval",
+    artifact: page(d.otherId, "Pricing table"),
+    actor: person("Sam Rivera"),
+    text: "Sam Rivera wants to ask your agent",
+    href: `/a/${d.otherId}`,
+    createdAt: ago(back ? 26 * 60 * MIN : 20 * MIN),
+    readAt: null,
+    ...(back
+      ? { backFromLater: true, later: { until: ago(MIN), used: true } }
+      : {}),
+  });
   const update = (
     id: string,
     kind: InboxItem["kind"],
@@ -145,7 +140,7 @@ export function createForYouMock(d: Deps): {
   let later: InboxItem[] = [];
   let updates: InboxItem[] = [];
   if (d.variant === "mixed" || d.variant === "error") {
-    needsYou = [ask, mention(false)];
+    needsYou = [ask, pendingRequest(false)];
     updates = [
       update(
         "itm:reply1",
@@ -207,7 +202,7 @@ export function createForYouMock(d: Deps): {
       ),
     ];
   }
-  if (d.variant === "back") needsYou = [mention(true)];
+  if (d.variant === "back") needsYou = [pendingRequest(true)];
   if (d.variant === "handover")
     needsYou = [
       {
@@ -262,7 +257,8 @@ export function createForYouMock(d: Deps): {
     });
   const counts = () => ({
     needsYou: open().length,
-    unreadUpdates: updates.filter((x) => x.readAt === null).length,
+    unreadUpdates: updates.filter((x) => x.kind !== "away" && x.readAt === null)
+      .length,
   });
   // Design's screen 4: one agent and one page muted already.
   const mutes: InboxMutes["items"] =
@@ -305,36 +301,74 @@ export function createForYouMock(d: Deps): {
       http.get(`*${R.meInbox}`, ({ request }) => {
         if (d.variant === "error")
           return d.err("bad_request", "The list failed to load");
-        const from = Number(
-          new URL(request.url).searchParams.get("cursor") ?? 0,
-        );
+        const sp = new URL(request.url).searchParams;
+        const from = Number(sp.get("cursor") ?? 0);
+        const unreadOnly = sp.get("unread") === "1";
+        const source = unreadOnly
+          ? updates.filter((x) => x.readAt === null)
+          : updates;
         const next = from + INBOX_MOCK_PAGE;
         return HttpResponse.json({
           needsYou: open(),
           later,
-          updates: updates.slice(from, next),
-          cursor: next < updates.length ? String(next) : null,
+          updates: source.slice(from, next),
+          cursor: next < source.length ? String(next) : null,
           counts: counts(),
         } satisfies Inbox);
       }),
       http.post(`*${R.meInboxRead}`, async ({ request }) => {
         const p = InboxReadBodySchema.safeParse(await request.json());
         if (!p.success) return d.err("bad_request", "Invalid body");
-        const ids = new Set(p.data.ids);
-        updates = updates.map((x) => (ids.has(x.id) ? readNow(x) : x));
-        return done();
+        let read = 0;
+        if ("ids" in p.data) {
+          const ids = new Set(p.data.ids);
+          updates = updates.map((x) => {
+            if (!ids.has(x.id)) return x;
+            if (x.readAt === null) read += 1;
+            return readNow(x);
+          });
+        } else {
+          const { artifactId, threadId, threadIds, seenThrough } = p.data;
+          const filterThreads =
+            threadId !== undefined || threadIds !== undefined
+              ? new Set([...(threadId ? [threadId] : []), ...(threadIds ?? [])])
+              : null;
+          const cutoff =
+            seenThrough !== undefined ? Date.parse(seenThrough) : null;
+          updates = updates.map((x) => {
+            if (x.readAt !== null || x.artifact?.id !== artifactId) return x;
+            if (!filterThreads && x.kind !== "share") return x;
+            if (filterThreads) {
+              if (!["mention", "comment", "reply"].includes(x.kind)) return x;
+              const t = new URL(x.href, "https://x.invalid").searchParams.get(
+                "thread",
+              );
+              if (!t || !filterThreads.has(t)) return x;
+            }
+            if (cutoff !== null && !Number.isNaN(cutoff)) {
+              const itemAt = Date.parse(x.createdAt);
+              if (!Number.isNaN(itemAt) && itemAt > cutoff) return x;
+            }
+            read += 1;
+            return readNow(x);
+          });
+        }
+        return HttpResponse.json({ read });
       }),
       http.post(`*${R.meInboxReadAll}`, () => {
-        updates = updates.map(readNow);
-        return done();
+        let read = 0;
+        updates = updates.map((x) => {
+          if (x.readAt === null && x.kind !== "away") read += 1;
+          return readNow(x);
+        });
+        return HttpResponse.json({ read });
       }),
       http.post("*/api/v1/me/inbox/:id/later", async ({ request, params }) => {
         const p = InboxLaterBodySchema.safeParse(await request.json());
         if (!p.success) return d.err("bad_request", "Invalid body");
-        const it = needsYou.find((x) => x.id === params.id);
+        const it = [...needsYou, ...later].find((x) => x.id === params.id);
         if (!it) return d.err("not_found", "Not found");
-        if (it.later || it.backFromLater)
-          return d.err("later_used", "Already put off once");
+        const { backFromLater: _back, ...rest } = it;
         // "morning": 08:00 the next day (the server uses prefs.timeZone).
         const t = new Date(now());
         if (p.data.until === "hour") t.setTime(now() + 60 * MIN);
@@ -343,11 +377,11 @@ export function createForYouMock(d: Deps): {
           t.setHours(8, 0, 0, 0);
         }
         const moved: InboxItem = {
-          ...it,
+          ...rest,
           later: { until: t.toISOString(), used: true },
         };
         needsYou = needsYou.filter((x) => x !== it);
-        later = [...later, moved];
+        later = [...later.filter((x) => x !== it), moved];
         return HttpResponse.json(moved);
       }),
       http.get(`*${R.meNotificationPrefs}`, () => HttpResponse.json(prefs)),
@@ -364,8 +398,26 @@ export function createForYouMock(d: Deps): {
       http.post(`*${R.meInboxMutes}`, async ({ request }) => {
         const p = InboxMuteBodySchema.safeParse(await request.json());
         if (!p.success) return d.err("bad_request", "Invalid body");
-        if (!mutes.some((m) => m.kind === p.data.kind && m.id === p.data.id))
-          mutes.push({ ...p.data, name: nameOf(p.data.kind, p.data.id) });
+        const b = p.data;
+        // #2921: a thread agent or a connection, as the server would resolve them.
+        const m: InboxMute =
+          "grantId" in b
+            ? { kind: "agent", id: `g:${b.grantId}`, name: "Connection" }
+            : "agentKey" in b
+              ? { kind: "agent", id: `mock:${b.agentKey}`, name: "Agent" }
+              : { ...b, name: nameOf(b.kind, b.id) };
+        if (!mutes.some((x) => x.kind === m.kind && x.id === m.id))
+          mutes.push(m);
+        return HttpResponse.json(m satisfies InboxMute);
+      }),
+      // #2921: unmute a thread agent by its body (the page has no id).
+      http.delete(`*${R.meInboxMutes}`, async ({ request }) => {
+        const p = InboxMuteBodySchema.safeParse(await request.json());
+        if (!p.success || !("agentKey" in p.data))
+          return d.err("bad_request", "Invalid body");
+        const id = `mock:${p.data.agentKey}`;
+        const i = mutes.findIndex((m) => m.kind === "agent" && m.id === id);
+        if (i >= 0) mutes.splice(i, 1);
         return done();
       }),
       http.delete("*/api/v1/me/inbox/mutes/:kind/:id", ({ params }) => {

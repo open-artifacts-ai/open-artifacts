@@ -11,11 +11,13 @@ import { api, errOf, login } from "../helpers.js";
 type Vars = { PLAN?: string; HOSTED?: string; DOCS_PREVIEW?: string };
 const vars = env as Vars;
 const saved: Vars = {};
+let savedDocSwitch: boolean;
 const app = createApp();
 let owner: { cookie: string };
 
 beforeAll(async () => {
   Object.assign(saved, vars);
+  savedDocSwitch = DOC_SWITCH.creation;
   DOC_SWITCH.creation = false;
   owner = await login(`prev-${newId().slice(0, 6).toLowerCase()}@x.com`);
 });
@@ -23,6 +25,7 @@ afterAll(() => {
   vars.PLAN = saved.PLAN;
   vars.HOSTED = saved.HOSTED;
   vars.DOCS_PREVIEW = saved.DOCS_PREVIEW;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 async function as<T>(v: Vars, f: () => Promise<T>): Promise<T> {

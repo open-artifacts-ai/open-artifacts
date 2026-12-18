@@ -114,6 +114,7 @@ it("a Google login writes the user touch plus the auth.signin audit row", async 
   rows.n = 0;
   const r = await admit(counted, authConfig(direct()), {
     provider: "google",
+    emailVerified: true,
     subject: sub,
     email,
     name: "R",
@@ -342,7 +343,10 @@ it("move and transfer (P3 T10): the row, its index entries and the audit row", a
   expect(m.status).toBe(200);
   // The artifacts row 1 and its artifacts_space_live_idx entry 2 (out and
   // in), plus audit_events 6 (table, at, actor_at, action_at, target_at, space_at).
-  expect(rows.n).toBe(9);
+  // #1499: and the revoke_outbox entry the move captures (table, primary
+  // key, created_at index = 3) which the request's drain deletes again (not
+  // counted: the pins read the batch), and the page's unchanged folder_id.
+  expect(rows.n).toBe(13);
   const given = await mk();
   rows.n = 0;
   const t = await api(S as never, R.transferArtifact(given), u.cookie, {
@@ -352,16 +356,25 @@ it("move and transfer (P3 T10): the row, its index entries and the audit row", a
   expect(t.status).toBe(200);
   // Measured 12: the artifacts row and its owner and space index entries,
   // the editor share (table, shares_email_idx) and audit 6.
-  expect(rows.n).toBe(12);
+  // #1499: plus the revoke_outbox entry the transfer captures (3) and the
+  // owner's folder grantee capture (none here): measured 16.
+  expect(rows.n).toBe(16);
 });
 
-it("content host (P3 T11): one statement per file; the bound viewer adds one PK row", async () => {
-  // Every statement and the rows it read, through all() (first() has no meta).
+it("content host: one bounded access read for a private viewer, none for public or capture", async () => {
+  // first() and raw() omit metadata. For raw(), measure the same read via
+  // all() and return the original positional result Drizzle expects.
   const reads: number[] = [];
   const wrap = (s: D1PreparedStatement): D1PreparedStatement =>
     new Proxy(s, {
       get(t, p) {
         if (p === "bind") return (...a: unknown[]) => wrap(t.bind(...a));
+        if (p === "raw")
+          return async () => {
+            const r = await t.all();
+            reads.push(r.meta.rows_read);
+            return t.raw();
+          };
         if (p === "first")
           return async (col?: string) => {
             const r = await t.all<Record<string, unknown>>();
@@ -415,9 +428,9 @@ it("content host (P3 T11): one statement per file; the bound viewer adds one PK 
     return [...reads];
   };
   // Measured: artifacts PK 1, versions PK 1 on a manifest miss, users PK 1
-  // for a uid-bound token. The public-links toggle reads no spaces row.
-  expect(await read(`${bound}__view`)).toEqual([3]);
-  expect(await read(`${bound}a.css`)).toEqual([2]);
+  // for a bound token. Its private access check reads the artifact and space.
+  expect(await read(`${bound}__view`)).toEqual([3, 2]);
+  expect(await read(`${bound}a.css`)).toEqual([2, 2]);
   expect(await read(`${unbound}a.css`)).toEqual([1]);
   expect(await read(`${publicPrefix(pub, 1)}__view`)).toEqual([2]);
   expect(await read(`${publicPrefix(pub, 1)}a.css`)).toEqual([1]);
@@ -426,7 +439,7 @@ it("content host (P3 T11): one statement per file; the bound viewer adds one PK 
   await env.DB.prepare(
     "insert or replace into directory_state (key, value) values ('sync.state', 'ok')",
   ).run();
-  expect(await read(`${bound}a.css`)).toEqual([3]);
+  expect(await read(`${bound}a.css`)).toEqual([3, 2]);
   expect(await read(`${unbound}a.css`)).toEqual([1]);
   expect(await read(`${publicPrefix(pub, 1)}a.css`)).toEqual([1]);
   await resetDirectory();
@@ -502,8 +515,10 @@ it("directory connect (P3 T12): the pending flow, then binding, sealed token, au
   // deleted 2, confirm row deleted 1) + audit 5 + binding.initial 1, plus 6 per
   // created user (the super admin and the new user): users 2 (table, email
   // unique), personal space 2 (table, spaces_kind_name_idx), identity 2
-  // (table, identities_user_provider).
-  expect(w.n).toBe(24);
+  // (table, identities_user_provider). Plus 5 for the membership index (#849):
+  // each created user queues its address in member_index_outbox (row, index
+  // entry), and the AUTOINCREMENT sequence moves.
+  expect(w.n).toBe(29);
 
   // P3 T13 DirectorySync, steady state: after the first reconcile, a fast
   // tick with no events writes nothing, and the next hourly reconcile only
@@ -673,6 +688,16 @@ it("GET /me (P3 T18): one user statement; the break-glass owner read runs only a
     },
   });
   const e = { ...(env as object), DB: DBr } as typeof env;
+  // The last-owner check has to rule out every other owner, even on a
+  // large directory. Ordinary members must not add rows to that read.
+  await env.DB.batch([
+    env.DB.prepare("update users set role = 'member' where role = 'owner'"),
+    env.DB.prepare(
+      `with recursive seq(n) as (values(1) union all select n+1 from seq where n < 128)
+       insert into users(id, email, name, role, created_at)
+       select 'rows-bg-' || n, 'rows-bg-' || n || '@example.com', 'Member', 'member', 1 from seq`,
+    ),
+  ]);
   const owner = await seedUser(uniq("rows-me"), "owner", {
     googleSub: `rows-me-${crypto.randomUUID()}`,
   });
@@ -702,9 +727,15 @@ it("GET /me (P3 T18): one user statement; the break-glass owner read runs only a
   expect(userReads).toEqual([2]);
   await put("customer_mismatch");
   userReads.length = 0;
-  expect((await getMe()).status).toBe(401);
-  // getUser refused, then the mismatch-owner read.
+  const res = await getMe();
+  expect(res.status).toBe(401);
+  expect(await res.json()).toMatchObject({
+    error: { code: "break_glass_required" },
+  });
+  // getUser refused, then the mismatch-owner read (owner, state, link,
+  // and a bounded probe of the active-owner index).
   expect(userReads).toHaveLength(2);
+  expect(userReads[1]).toBeLessThanOrEqual(5);
   await resetDirectory();
 });
 

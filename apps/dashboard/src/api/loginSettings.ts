@@ -13,20 +13,33 @@
 // POST R.members also returns { reach: InviteReach }, takes role "guest", and
 //     answers 400 invite_unreachable for an address with no way in.
 
-import { DomainUnprovenDetailsSchema } from "@oa/shared";
+import {
+  DomainUnprovenDetailsSchema,
+  type LoginProviderPut,
+  type LoginSettings,
+  type LoginSettingsPut,
+  LoginSettingsSchema,
+} from "@oa/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { ApiClientError, api } from "./client";
 
+export type { LoginProviderPut, LoginSettings, LoginSettingsPut };
+export { LoginSettingsSchema };
+export type LinkOnlyProvider = LoginProviderPut["provider"];
+
 export const LOGIN_SETTINGS = "/api/v1/settings/login";
 export const MEMBERS_REACH = "/api/v1/members/reach";
 export const FIRST_INVITE_SEEN = "/api/v1/settings/login/first-invite-seen";
+export const LOGIN_SEAT_LIMIT = "/api/v1/settings/login/seat-limit";
 
 export const LoginWaySchema = z.enum([
   "google",
   "google_workspace",
   "google_after_code",
   "email_code",
+  // #4256: Cloudflare Access admits them.
+  "access",
 ]);
 export type LoginWay = z.infer<typeof LoginWaySchema>;
 
@@ -37,25 +50,6 @@ export const InviteReachSchema = z.object({
   removed: z.object({ at: z.string() }).optional(),
 });
 export type InviteReach = z.infer<typeof InviteReachSchema>;
-
-export const LoginSettingsSchema = z.object({
-  /** The login domains. */
-  domains: z.array(z.string()),
-  /** Anyone at the domains who logs in with Google joins as a member. */
-  autoJoin: z.boolean(),
-  /** False on self-host: set at setup (--auth-domains). */
-  editable: z.boolean(),
-  /** The owner's provable domain (their token's hd); null for a Gmail owner. */
-  provable: z.string().nullable(),
-  /** Members who joined by the domain (the turn-off dialog). */
-  joined: z.number().int().nonnegative(),
-  /** The owner answered the first-invite step (Skip or Continue). */
-  firstInviteSeen: z.boolean(),
-  /** An accepted change is still being applied (a hosted redeploy, about a minute). */
-  applying: z.boolean().optional(),
-});
-export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
-export type LoginSettingsPut = { autoJoin: boolean; domains: string[] };
 
 export const qkLogin = ["settings-login"] as const;
 
@@ -70,6 +64,14 @@ export const useLoginSettings = (enabled = true) =>
 
 export const putLoginSettings = (body: LoginSettingsPut) =>
   api.send("PUT", LOGIN_SETTINGS, body, LoginSettingsSchema);
+
+/** #3087: the owner turns Microsoft, GitHub, or Apple sign-in on or off. */
+export const putLoginProvider = (body: LoginProviderPut) =>
+  api.send("PUT", LOGIN_SETTINGS, body, LoginSettingsSchema);
+
+/** #2580: the owner changes the domain join's seat limit. */
+export const putSeatLimit = (seatLimit: number) =>
+  api.send("PUT", LOGIN_SEAT_LIMIT, { seatLimit }, LoginSettingsSchema);
 
 export const useSetLoginSettings = () => {
   const qc = useQueryClient();

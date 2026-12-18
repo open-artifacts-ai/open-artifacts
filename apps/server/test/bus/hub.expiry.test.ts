@@ -605,6 +605,42 @@ describe("#3205: an agy recipient's body is stored when pushed", () => {
     close();
   });
 
+  it("migrates an unacked inline delivery and starts the disconnected machine clock", async () => {
+    const { s, t, receiver, close } = await setupKind("opencode");
+    const { msg_id } = await sendAndReceipt(
+      s,
+      send("s1", "sref", receiver, "held"),
+    );
+    await waitFor(t, "deliver");
+    expect((await heldStats()).ids).toContain(msg_id);
+    const data = await (await stub()).exportMigrationSnapshot();
+    expect((await heldStats()).ids).not.toContain(msg_id);
+    const target = await hubOf("migrated");
+    expect(await target.importMigrationSnapshot(data)).toEqual({
+      sha256: data.sha256,
+    });
+    expect((await target.snapshot()).connected).toEqual([]);
+    await runInDurableObject(target, (_, ctx) => {
+      expect(
+        ctx.storage.sql
+          .exec(
+            `select m.body, r.state, r.held_at, a.live, d.disconnected_at
+         from mail m join receipts r on r.id=m.id join agents a on r.to_agent=a.id
+         join machines d on d.id=a.machine_id where m.id=?`,
+            msg_id,
+          )
+          .one(),
+      ).toEqual({
+        body: "held",
+        state: "pending",
+        held_at: null,
+        live: 1,
+        disconnected_at: expect.any(Number),
+      });
+    });
+    close();
+  });
+
   it("other kinds are held in memory as before: an eviction still expires the receipt (lost_body)", async () => {
     const { s, t, receiver, close } = await setupKind("opencode");
     const r = await sendAndReceipt(s, send("s1", "sref", receiver, "held"));

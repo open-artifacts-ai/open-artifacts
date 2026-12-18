@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { scheduled } from "../src/cron.js";
 import { renderSkill } from "../src/mcp/skill.js";
 import { RELEASE_KEY, RELEASES_API } from "../src/services/release.js";
+import { backgroundWork } from "./drain.js";
 import { login } from "./helpers.js";
 import { APP, callWorker, E } from "./mcp-helpers.js";
 
@@ -96,16 +97,13 @@ describe("item 39: hosted gating of the upgrade path", () => {
 
   it("the daily cron skips the release check on HOSTED=1 only", async () => {
     const run = async (e: unknown) => {
-      const waits: Promise<unknown>[] = [];
-      const ctx = {
-        waitUntil: (p: Promise<unknown>) => waits.push(p),
-        passThroughOnException() {},
-      } as unknown as ExecutionContext;
+      const work = backgroundWork();
+      const ctx = work.ctx as unknown as ExecutionContext;
       const f = vi
         .spyOn(globalThis, "fetch")
         .mockImplementation(async () => new Response("", { status: 500 }));
       await scheduled({ cron: "17 3 * * *" }, e as typeof env, ctx);
-      await Promise.all(waits);
+      await work.drain();
       const urls = f.mock.calls.map((c) => String(c[0]));
       f.mockRestore();
       return urls;

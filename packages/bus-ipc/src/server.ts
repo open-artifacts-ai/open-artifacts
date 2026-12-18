@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   linkSync,
@@ -9,12 +10,15 @@ import {
 } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
+import { daemonStatus } from "./client.ts";
 import {
   AdapterFrame,
+  CancelLaunchRequest,
   type DaemonFrame,
   Habits,
   type HabitsRequest,
   type Hello,
+  type LaunchCanceledReply,
   type LaunchRegisteredReply,
   LinkProofRequest,
   MAX_BODY_BYTES,
@@ -26,6 +30,18 @@ import {
   StatusRequest,
 } from "./frames.ts";
 import { FrameTooLarge, LineDecoder } from "./lines.ts";
+import {
+  computePipeStatusProof,
+  readPipeSecret,
+  rotatePipeSecret,
+  verifyPipeStatusProof,
+  windowsDaemonPipePath,
+} from "./pipe-secret.ts";
+import {
+  isValidPid,
+  winCurrentUserSid,
+  winProcessOwnerSid,
+} from "./win-process.ts";
 
 /** A daemon frame without the envelope the server fills in; distributes over the union. */
 export type Unframed<T = DaemonFrame> = T extends unknown
@@ -43,6 +59,18 @@ export type HelloResult = {
 };
 export type ServeOptions = {
   path: string;
+  /**
+   * Bus home directory for Windows named-pipe secret rotation (#2792, #4274).
+   * When set on `win32` (or when `path` is a Windows named pipe), `serveDaemon`
+   * probes any existing pipe derived from `<pipeHome>/pipe-secret`; if no live
+   * daemon answers, it atomically rotates `<pipeHome>/pipe-secret` to a fresh
+   * 32-byte random secret and listens on the newly derived pipe path.
+   */
+  pipeHome?: string;
+  /** Optional explicit pipe secret used to sign `status` proofs when `pipeHome` is not rotated. */
+  pipeSecret?: string;
+  /** Optional custom liveness probe (overridden by `io.probe` in tests). */
+  probe?: (path: string, pipeSecret?: string) => Promise<boolean>;
   /**
    * May answer later: frames after the hello wait for it, in order. `closed`
    * says whether the connection has gone since, so a late answer admits nothing.
@@ -97,15 +125,120 @@ export type ServeOptions = {
   ) =>
     | Omit<LaunchRegisteredReply, "v" | "id" | "type">
     | Promise<Omit<LaunchRegisteredReply, "v" | "id" | "type">>;
+  /** #4110: answers a local `cancel_launch` request without hello. */
+  onCancelLaunch?: (
+    req: CancelLaunchRequest,
+  ) =>
+    | Omit<LaunchCanceledReply, "v" | "id" | "type">
+    | Promise<Omit<LaunchCanceledReply, "v" | "id" | "type">>;
 };
 
-export type ServedDaemon = { close: () => Promise<void>; mode: number };
+export type ServedDaemon = {
+  close: () => Promise<void>;
+  mode: number;
+  /** Bound path (on Windows with `pipeHome`, the newly rotated named-pipe path). */
+  path: string;
+  /** Freshly rotated 64-hex pipe secret when `pipeHome` rotated `<pipeHome>/pipe-secret`. */
+  pipeSecret?: string;
+};
+
+/** True for a Windows named pipe path (`\\.\pipe\...` or `\\?\pipe\...`). */
+export function isNamedPipePath(path: string): boolean {
+  return /^\\\\[.?]\\pipe\\/i.test(path);
+}
+
+/** Injectable I/O seams for cross-platform unit tests. */
+export type ServeIo = {
+  platform?: string;
+  probe?: (path: string, pipeSecret?: string) => Promise<boolean>;
+  pipePath?: (home: string, secret: string) => string;
+  readPipeSecret?: (home: string) => string | null;
+  rotatePipeSecret?: (home: string) => string;
+  createServer?: typeof createServer;
+  mkdirSync?: typeof mkdirSync;
+  chmodSync?: typeof chmodSync;
+  lstatSync?: typeof lstatSync;
+  rmSync?: typeof rmSync;
+  statSync?: typeof statSync;
+  linkSync?: typeof linkSync;
+  renameSync?: typeof renameSync;
+};
+
+export type ProbeLivePipeDeps = {
+  timeoutMs?: number;
+  checkOwnerSid?: boolean;
+  currentUserSid?: () => string | null;
+  processOwnerSid?: (pid: number) => string | null;
+};
+
+/**
+ * Authenticates a candidate Windows named-pipe listener against `pipeSecret`
+ * using a fresh 16-byte random challenge nonce (#4274). Returns true only if
+ * the listener answers `status` with a valid HMAC-SHA256 proof of `pipeSecret`,
+ * a valid PID distinct from our own, and (when `checkOwnerSid` is enabled) a
+ * matching Windows owner SID. Any missing/invalid proof or error returns false
+ * so `serveDaemon` rotates `pipe-secret` instead of trusting a pipe squatter.
+ */
+export async function probeLivePipe(
+  path: string,
+  pipeSecret?: string,
+  deps: ProbeLivePipeDeps = {},
+): Promise<boolean> {
+  if (!pipeSecret) return false;
+  try {
+    const nonce = randomBytes(16).toString("hex");
+    const st = await daemonStatus({
+      path,
+      nonce,
+      timeoutMs: deps.timeoutMs ?? 1000,
+    });
+    if (!verifyPipeStatusProof(pipeSecret, nonce, st.proof)) return false;
+    if (!isValidPid(st.pid) || st.pid === process.pid) return false;
+    if (deps.checkOwnerSid) {
+      const cur = (deps.currentUserSid ?? winCurrentUserSid)();
+      return (
+        cur !== null &&
+        (deps.processOwnerSid ?? winProcessOwnerSid)(st.pid) === cur
+      );
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Probes whether a live listener already answers on `path`. */
+function probeLiveSocket(path: string, timeoutMs = 500): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const done = (v: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
+    const probe = connect(path);
+    probe.once("connect", () => {
+      probe.destroy();
+      done(true);
+    });
+    probe.once("error", () => done(false));
+    probe.setTimeout(timeoutMs, () => {
+      probe.destroy();
+      done(false);
+    });
+  });
+}
+
+const addrInUseError = (path: string) =>
+  Object.assign(new Error(`daemon already listening on ${path}`), {
+    code: "EADDRINUSE",
+  });
 
 /** Unlinks a socket file left by a dead daemon; throws EADDRINUSE if something still answers. */
-async function clearStale(path: string): Promise<void> {
+async function clearStale(path: string, io: ServeIo = {}): Promise<void> {
   let st: ReturnType<typeof lstatSync>;
   try {
-    st = lstatSync(path);
+    st = (io.lstatSync ?? lstatSync)(path);
   } catch {
     return;
   }
@@ -114,42 +247,95 @@ async function clearStale(path: string): Promise<void> {
       code: "ENOTSOCK",
     });
   }
-  const live = await new Promise<boolean>((resolve) => {
-    const probe = connect(path);
-    probe.once("connect", () => {
-      probe.destroy();
-      resolve(true);
-    });
-    probe.once("error", () => resolve(false));
-  });
-  if (live) {
-    throw Object.assign(new Error(`daemon already listening on ${path}`), {
-      code: "EADDRINUSE",
-    });
-  }
-  rmSync(path, { force: true });
+  const live = await (io.probe ?? probeLiveSocket)(path);
+  if (live) throw addrInUseError(path);
+  (io.rmSync ?? rmSync)(path, { force: true });
 }
 
-export async function serveDaemon(opts: ServeOptions): Promise<ServedDaemon> {
-  const parent = dirname(opts.path);
-  mkdirSync(parent, { recursive: true, mode: 0o700 });
-  chmodSync(parent, 0o700);
-  await clearStale(opts.path);
+export async function serveDaemon(
+  opts: ServeOptions,
+  io: ServeIo = {},
+): Promise<ServedDaemon> {
+  const platform = io.platform ?? process.platform;
+  // Only skip filesystem socket setup when the path actually targets a Windows
+  // named pipe (`\\.\pipe\...` or `\\?\pipe\...`) or `pipeHome` is used on win32.
+  const namedPipe =
+    isNamedPipePath(opts.path) ||
+    (Boolean(opts.pipeHome) && platform.startsWith("win32"));
+  let listenPath = opts.path;
+  let rotatedSecret: string | undefined;
+
+  const probeFn: (path: string, pipeSecret?: string) => Promise<boolean> =
+    io.probe ??
+    opts.probe ??
+    (namedPipe && opts.pipeHome
+      ? probeLivePipe
+      : (p: string) => probeLiveSocket(p));
+  const resolvePipePath = io.pipePath ?? windowsDaemonPipePath;
+
+  if (namedPipe) {
+    if (opts.pipeHome) {
+      // 1. Probe any existing live daemon on the CURRENT pipe-secret first.
+      const existing = (io.readPipeSecret ?? readPipeSecret)(opts.pipeHome);
+      if (existing) {
+        const existingPipe = resolvePipePath(opts.pipeHome, existing);
+        if (await probeFn(existingPipe, existing)) {
+          throw addrInUseError(existingPipe);
+        }
+      }
+      // 2. Confirmed no live daemon: atomically rotate pipe-secret BEFORE
+      //    deriving the new pipe path and binding, preventing pipe squatting.
+      rotatedSecret = (io.rotatePipeSecret ?? rotatePipeSecret)(opts.pipeHome);
+      listenPath = resolvePipePath(opts.pipeHome, rotatedSecret);
+    } else {
+      // Named pipes are kernel objects on Windows: never mkdir, chmod, lstat, or unlink.
+      if (await probeFn(listenPath)) throw addrInUseError(listenPath);
+    }
+  } else {
+    const parent = dirname(listenPath);
+    (io.mkdirSync ?? mkdirSync)(parent, { recursive: true, mode: 0o700 });
+    (io.chmodSync ?? chmodSync)(parent, 0o700);
+    await clearStale(listenPath, { ...io, probe: probeFn });
+  }
+  const activePipeSecret = rotatedSecret ?? opts.pipeSecret;
   const sockets = new Set<Socket>();
-  const server: Server = createServer((sock: Socket) => {
+  const server: Server = (io.createServer ?? createServer)((sock: Socket) => {
     sockets.add(sock);
     sock.once("close", () => sockets.delete(sock));
-    handle(sock, opts);
+    handle(sock, opts, activePipeSecret);
   });
   await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(opts.path, () => resolve());
+    server.once("error", (err: NodeJS.ErrnoException) => {
+      if (namedPipe && err.code === "EADDRINUSE") {
+        reject(addrInUseError(listenPath));
+        return;
+      }
+      reject(err);
+    });
+    if (namedPipe) {
+      server.listen({ path: listenPath, exclusive: true }, () => resolve());
+    } else {
+      server.listen(listenPath, () => resolve());
+    }
   });
-  chmodSync(opts.path, 0o600);
-  const st = statSync(opts.path);
+  if (namedPipe) {
+    return {
+      mode: 0o600,
+      path: listenPath,
+      ...(rotatedSecret !== undefined ? { pipeSecret: rotatedSecret } : {}),
+      close: () =>
+        new Promise<void>((resolve) => {
+          for (const s of sockets) s.destroy();
+          server.close(() => resolve());
+        }),
+    };
+  }
+  (io.chmodSync ?? chmodSync)(listenPath, 0o600);
+  const st = (io.statSync ?? statSync)(listenPath);
   const mode = st.mode & 0o777;
   return {
     mode,
+    path: listenPath,
     close: () =>
       new Promise<void>((resolve) => {
         for (const s of sockets) s.destroy();
@@ -157,16 +343,16 @@ export async function serveDaemon(opts: ServeOptions): Promise<ServedDaemon> {
         // it is no longer our socket, park a hard link and put it back after.
         let parked: string | undefined;
         try {
-          const now = statSync(opts.path);
+          const now = (io.statSync ?? statSync)(listenPath);
           if (now.ino !== st.ino || now.dev !== st.dev) {
-            parked = `${opts.path}.keep-${process.pid}`;
-            linkSync(opts.path, parked);
+            parked = `${listenPath}.keep-${process.pid}`;
+            (io.linkSync ?? linkSync)(listenPath, parked);
           }
         } catch {}
         server.close(() => {
           if (parked) {
             try {
-              renameSync(parked, opts.path);
+              (io.renameSync ?? renameSync)(parked, listenPath);
             } catch {}
           }
           resolve();
@@ -175,7 +361,7 @@ export async function serveDaemon(opts: ServeOptions): Promise<ServedDaemon> {
   };
 }
 
-function handle(sock: Socket, opts: ServeOptions) {
+function handle(sock: Socket, opts: ServeOptions, pipeSecret?: string) {
   const decoder = new LineDecoder();
   let hello: Hello | undefined;
   /** An un-helloed status was asked: the connection closes once it is answered. */
@@ -192,9 +378,21 @@ function handle(sock: Socket, opts: ServeOptions) {
     sock.write(`${JSON.stringify(f)}\n`);
     return true;
   };
+  const CLOSE_FLUSH_TIMEOUT_MS = 500;
+  const closeAfterFlush = () => {
+    answered = true;
+    sock.pause();
+    if (sock.destroyed) return;
+    const timer = setTimeout(() => {
+      if (!sock.destroyed) sock.destroy();
+    }, CLOSE_FLUSH_TIMEOUT_MS);
+    timer.unref();
+    sock.once("close", () => clearTimeout(timer));
+    if (!sock.writableEnded) sock.end();
+  };
   const fail = (id: string, message: string) => {
     send({ type: "error", id, code: "internal", message });
-    sock.destroy();
+    closeAfterFlush();
   };
 
   /** Frames read while an asynchronous hello is pending, handled once it settles. */
@@ -207,7 +405,7 @@ function handle(sock: Socket, opts: ServeOptions) {
     } catch (e) {
       const code = e instanceof FrameTooLarge ? "frame_too_large" : "bad_frame";
       send({ type: "error", id: "0", code, message: String(e) });
-      sock.destroy();
+      closeAfterFlush();
       return;
     }
     if (backlog) backlog.push(...frames);
@@ -229,8 +427,19 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(() => opts.onStatus?.(status.data))
           .then(
             (r) => {
-              if (r) send({ type: "status", id, ...r });
-              if (!helloed) sock.end();
+              if (r) {
+                const proof =
+                  pipeSecret && status.data.nonce
+                    ? computePipeStatusProof(pipeSecret, status.data.nonce)
+                    : undefined;
+                send({
+                  type: "status",
+                  id,
+                  ...r,
+                  ...(proof !== undefined ? { proof } : {}),
+                });
+              }
+              if (!helloed) closeAfterFlush();
             },
             (e: unknown) =>
               fail(id, e instanceof Error ? e.message : String(e)),
@@ -258,7 +467,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           bound,
           ...(reason === undefined ? {} : { reason }),
         });
-        sock.end();
+        closeAfterFlush();
         return;
       }
       const habits =
@@ -271,7 +480,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           rules = opts.onHabits(habits.data);
         } catch {}
         send({ type: "habits", id: habits.data.id, rules });
-        sock.end();
+        closeAfterFlush();
         return;
       }
       if (
@@ -296,7 +505,7 @@ function handle(sock: Socket, opts: ServeOptions) {
             code: "bad_frame",
             message: "invalid waiting state",
           });
-          sock.end();
+          closeAfterFlush();
           return;
         }
         let applied = false;
@@ -304,7 +513,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           applied = opts.onSetWaiting(parsedWaiting.data).applied;
         } catch {}
         send({ type: "waiting_set", id: parsedWaiting.data.id, applied });
-        sock.end();
+        closeAfterFlush();
         return;
       }
       if (
@@ -329,7 +538,7 @@ function handle(sock: Socket, opts: ServeOptions) {
             code: "bad_frame",
             message: "invalid restore_state request",
           });
-          sock.end();
+          closeAfterFlush();
           return;
         }
         const { id } = parsedRestore.data;
@@ -338,7 +547,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(
             (r) => {
               if (r) send({ type: "restore_state", id, ...r });
-              sock.end();
+              closeAfterFlush();
             },
             (e: unknown) =>
               fail(id, e instanceof Error ? e.message : String(e)),
@@ -369,7 +578,7 @@ function handle(sock: Socket, opts: ServeOptions) {
               parsedLaunch.error.issues[0]?.message ??
               "invalid register_launch request",
           });
-          sock.end();
+          closeAfterFlush();
           return;
         }
         const { id } = parsedLaunch.data;
@@ -378,7 +587,47 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(
             (r) => {
               if (r) send({ type: "launch_registered", id, ...r });
-              sock.end();
+              closeAfterFlush();
+            },
+            (e: unknown) =>
+              fail(id, e instanceof Error ? e.message : String(e)),
+          );
+        return;
+      }
+      if (
+        !hello &&
+        opts.onCancelLaunch &&
+        typeof raw === "object" &&
+        raw !== null &&
+        (raw as { type?: unknown }).type === "cancel_launch"
+      ) {
+        answered = true;
+        sock.pause();
+        const parsedCancel = CancelLaunchRequest.safeParse(raw);
+        if (!parsedCancel.success) {
+          const id =
+            typeof (raw as { id?: unknown }).id === "string" &&
+            (raw as { id: string }).id
+              ? (raw as { id: string }).id.slice(0, 64)
+              : "0";
+          send({
+            type: "error",
+            id,
+            code: "bad_frame",
+            message:
+              parsedCancel.error.issues[0]?.message ??
+              "invalid cancel_launch request",
+          });
+          closeAfterFlush();
+          return;
+        }
+        const { id } = parsedCancel.data;
+        Promise.resolve()
+          .then(() => opts.onCancelLaunch?.(parsedCancel.data))
+          .then(
+            (r) => {
+              if (r) send({ type: "launch_canceled", id, ...r });
+              closeAfterFlush();
             },
             (e: unknown) =>
               fail(id, e instanceof Error ? e.message : String(e)),
@@ -411,7 +660,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           code: "bad_frame",
           message: parsed.error.issues[0]?.message ?? "bad frame",
         });
-        sock.destroy();
+        closeAfterFlush();
         return;
       }
       const frame = parsed.data;
@@ -423,7 +672,7 @@ function handle(sock: Socket, opts: ServeOptions) {
             code: "unauthorized",
             message: "hello first",
           });
-          sock.destroy();
+          closeAfterFlush();
           return;
         }
         let result: ReturnType<ServeOptions["onHello"]>;
@@ -439,7 +688,7 @@ function handle(sock: Socket, opts: ServeOptions) {
             (r) => {
               const rest = backlog ?? [];
               backlog = undefined;
-              if (sock.destroyed) return;
+              if (sock.destroyed || answered) return;
               if (welcomed(frame, r)) handleFrames(rest);
             },
             (e: unknown) =>
@@ -457,7 +706,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           code: "bad_frame",
           message: "already helloed",
         });
-        sock.destroy();
+        closeAfterFlush();
         return;
       }
       const one = opts.oneRequest?.(hello) ?? false;
@@ -468,7 +717,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           code: "unauthorized",
           message: "this connection already served its one request",
         });
-        sock.destroy();
+        closeAfterFlush();
         return;
       }
       served = true;
@@ -476,7 +725,7 @@ function handle(sock: Socket, opts: ServeOptions) {
       const reply = one
         ? (f: DaemonFrame): boolean => {
             const ok = push(f);
-            if (f.id === frame.id) sock.end();
+            if (f.id === frame.id) closeAfterFlush();
             return ok;
           }
         : push;
@@ -484,7 +733,10 @@ function handle(sock: Socket, opts: ServeOptions) {
         const replyNow = opts.onFrame(frame, hello, reply);
         if (replyNow) {
           send({ ...replyNow, id: frame.id });
-          if (one) sock.end();
+          if (one) {
+            closeAfterFlush();
+            return;
+          }
         }
       } catch (e) {
         fail(frame.id, e instanceof Error ? e.message : String(e));
@@ -504,7 +756,7 @@ function handle(sock: Socket, opts: ServeOptions) {
         code: "unauthorized",
         message: result.error,
       });
-      sock.destroy();
+      closeAfterFlush();
       return false;
     }
     hello = frame;

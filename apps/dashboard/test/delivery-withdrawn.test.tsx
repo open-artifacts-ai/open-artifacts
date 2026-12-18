@@ -26,7 +26,7 @@ describe("#2175 / #2229 withdrawn delivery", () => {
     const { container } = render(<Delivery c={c("withdrawn")} />);
     expect(container.textContent).toBe("");
   });
-  it("shows a dash in the chip, with the details on hover", () => {
+  it("shows a dashed outline in the chip, with the details on hover", () => {
     const { container } = render(
       <MentionedText
         body="hi @Claude"
@@ -35,10 +35,10 @@ describe("#2175 / #2229 withdrawn delivery", () => {
       />,
     );
     const chip = container.querySelector("[data-mention-chip]") as HTMLElement;
-    expect(chip.querySelector('[data-mark="removed"]')).not.toBeNull();
+    expect(chip.hasAttribute("data-dashed")).toBe(true);
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toBe(
-      "Claude: removed before delivery",
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Removed before delivery",
     );
   });
   it("is listed in the faces' details but not counted", () => {

@@ -6,8 +6,8 @@ import {
   DaemonFrame,
   type Hello,
   type LaunchRegisteredReply,
-  type RestorableKind,
   type RestoreStateReply,
+  type StartableKind,
   type StatusReply,
 } from "./frames.ts";
 import { LineDecoder } from "./lines.ts";
@@ -47,11 +47,16 @@ export type DaemonClient = {
     namespaces?: string[];
     /** link_proof: the sha256 hex of this root's proof (needs the welcome's `link` cap). */
     hash?: string;
+    /** link_proof (#3995): optional expected instance origin; daemon binds only if lane hub origin matches. */
+    origin?: string;
+    instance?: string;
     /** A tool call: the reply carries this agent's late-delivery notices. */
     late?: true;
   }) => Promise<DaemonFrame>;
   /** Confirms a delivery was injected. Fire-and-forget: the daemon sends no reply. */
   ack: (msg_id: string) => void;
+  /** Sends a session rename when the welcome listed `rename`. Fire-and-forget. */
+  rename?: (name: string, name_chosen?: boolean) => void;
   onDeliver: (
     cb: (frame: Extract<DaemonFrame, { type: "deliver" }>) => void,
   ) => void;
@@ -202,10 +207,17 @@ export async function connectDaemon(opts: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const welcomeRaw = await new Promise<DaemonFrame>((resolve, reject) => {
     waiters.push({ resolve, reject });
-    timer = setTimeout(() => {
-      reject(new Error("daemon did not answer hello"));
-      sock.destroy();
-    }, opts.timeoutMs ?? 5000);
+    // A cold Codex hello on macOS may need both ps (8 s) and lsof (6 s).
+    timer = setTimeout(
+      () => {
+        reject(new DaemonSilentError("daemon did not answer hello"));
+        sock.destroy();
+      },
+      opts.timeoutMs ??
+        (process.platform === "darwin" && opts.hello.kind === "codex"
+          ? 16_000
+          : 5000),
+    );
     sock.write(`${JSON.stringify(opts.hello)}\n`);
   }).finally(() => clearTimeout(timer));
   if (welcomeRaw.type !== "welcome") {
@@ -230,7 +242,7 @@ export async function connectDaemon(opts: {
           if (pending.delete(id)) {
             holdWhilePending();
             reject(
-              new Error(
+              new DaemonSilentError(
                 `daemon request ${partial.type} timed out after ${ms} ms`,
               ),
             );
@@ -252,6 +264,18 @@ export async function connectDaemon(opts: {
       if (state === "closed") return;
       sock.write(
         `${JSON.stringify({ v: 1, type: "ack", id: `ack-${++seq}`, msg_id })}\n`,
+      );
+    },
+    rename: (name, name_chosen) => {
+      if (state === "closed") return;
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          type: "rename",
+          id: `rename-${++seq}`,
+          name,
+          ...(name_chosen ? { name_chosen: true } : {}),
+        })}\n`,
       );
     },
     onDeliver: (cb) => {
@@ -287,7 +311,7 @@ export async function connectDaemon(opts: {
 }
 
 /**
- * The socket took the connection but no usable status came back: silence,
+ * The socket took the connection but no usable reply came back: silence,
  * a close, an error frame or garbage. Something listens, so the daemon is
  * running; it is stalled or confused, not missing.
  */
@@ -308,6 +332,9 @@ const NOT_LISTENING = new Set([
 export function daemonStatus(opts: {
   path: string;
   cwd?: string;
+  attachInstance?: string;
+  /** #4274: optional hex challenge nonce for Windows named-pipe HMAC proof. */
+  nonce?: string;
   timeoutMs?: number;
 }): Promise<StatusReply> {
   return new Promise((resolve, reject) => {
@@ -339,7 +366,18 @@ export function daemonStatus(opts: {
     );
     sock.once("connect", () =>
       sock.write(
-        `${JSON.stringify({ v: 1, id: "status", type: "status", client_version: CLIENT_VERSION, caps: [ADAPTER_CAPS.pending], ...(opts.cwd ? { cwd: opts.cwd } : {}) })}\n`,
+        `${JSON.stringify({
+          v: 1,
+          id: "status",
+          type: "status",
+          client_version: CLIENT_VERSION,
+          caps: [ADAPTER_CAPS.pending],
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          ...(opts.attachInstance
+            ? { attach_instance: opts.attachInstance }
+            : {}),
+          ...(opts.nonce ? { nonce: opts.nonce } : {}),
+        })}\n`,
       ),
     );
     sock.on("data", (chunk) => {
@@ -616,7 +654,7 @@ export type RegisterLaunchResult = Pick<LaunchRegisteredReply, "ok" | "reason">;
 export function daemonRegisterLaunch(opts: {
   path: string;
   mode: "replace" | "start";
-  kind: RestorableKind;
+  kind: StartableKind;
   roleName: string;
   cwd: string;
   replacesRef?: string;
@@ -676,6 +714,76 @@ export function daemonRegisterLaunch(opts: {
                 ...(f.reason === undefined ? {} : { reason: f.reason }),
               }),
             );
+          if (f.type === "error")
+            return done(() => reject(new Error(f.message)));
+        }
+      } catch (e) {
+        done(() => reject(e instanceof Error ? e : new Error(String(e))));
+      }
+    });
+  });
+}
+
+/**
+ * #4110: releases a previously registered local launch reservation when the
+ * harness spawn fails (no hello; local 0600 socket only).
+ */
+export function daemonCancelLaunch(opts: {
+  path: string;
+  mode: "replace" | "start";
+  kind: StartableKind;
+  roleName: string;
+  cwd: string;
+  replacesRef?: string;
+  timeoutMs?: number;
+}): Promise<{ removed: boolean }> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () =>
+        done(() =>
+          reject(new DaemonSilentError("daemon did not answer cancel_launch")),
+        ),
+      opts.timeoutMs ?? 3000,
+    );
+    sock.once("error", (e: NodeJS.ErrnoException) =>
+      done(() =>
+        reject(
+          NOT_LISTENING.has(e.code ?? "")
+            ? e
+            : new DaemonSilentError(e.message),
+        ),
+      ),
+    );
+    sock.once("close", () =>
+      done(() => reject(new DaemonSilentError("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "cancel_launch",
+          type: "cancel_launch",
+          mode: opts.mode,
+          kind: opts.kind,
+          role_name: opts.roleName,
+          cwd: opts.cwd,
+          ...(opts.replacesRef ? { replaces_ref: opts.replacesRef } : {}),
+        })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "launch_canceled")
+            return done(() => resolve({ removed: f.removed }));
           if (f.type === "error")
             return done(() => reject(new Error(f.message)));
         }

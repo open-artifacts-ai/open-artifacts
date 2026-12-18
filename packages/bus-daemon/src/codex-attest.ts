@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   closeSync,
+  constants,
   fstatSync,
   lstatSync,
   openSync,
@@ -13,7 +14,14 @@ import {
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { busHome } from "@oa/bus-adapter-claude-code";
-import { type Hello, SPAWNED_SOURCES, systemTool } from "@oa/bus-ipc";
+import {
+  CODEX_REFUSALS,
+  CODEX_TOOL_NAMESPACE,
+  type Hello,
+  SPAWNED_SOURCES,
+  systemTool,
+  winProcessSnapshot,
+} from "@oa/bus-ipc";
 import {
   CodexDirectCallIdSchema,
   CodexExecCallIdSchema,
@@ -25,37 +33,11 @@ import {
 } from "@oa/bus-protocol";
 import { parse as parseToml } from "smol-toml";
 import type { CodexControlThread } from "./codex-control.ts";
+import { sameDarwinProcesses } from "./darwin-procs.ts";
 import { lstartEpoch } from "./presence/opencode.ts";
 
+export { CODEX_REFUSALS, CODEX_TOOL_NAMESPACE } from "@oa/bus-ipc";
 export type { CodexControlThread };
-
-/**
- * The tool namespace Codex gives our MCP entry: `mcp__<entry name>`, so the
- * installer must write exactly `[mcp_servers.oa_bus]`.
- */
-export const CODEX_TOOL_NAMESPACE = "mcp__oa_bus";
-
-/**
- * Refusal reasons for a codex hello (Design-approved copy). The adapter shows
- * each as "Open Artifacts bus did not accept this thread: <reason>".
- */
-export const CODEX_REFUSALS = {
-  notCodex: "it is not running under Codex.",
-  /** `ps` timed out or could not run: unknown, not "not Codex". Retryable. */
-  procUnknown:
-    "the bus could not check the process in time. Call the tool again.",
-  restarted: "Codex restarted. Call the tool again.",
-  notLoaded: "Codex does not have this thread loaded.",
-  callNotFound:
-    "this call is not an open Open Artifacts bus call in the thread. Call the tool again.",
-  /** An open code-mode exec in this turn that did not name an Open Artifacts bus tool literally (a lookup such as `tools[name]`). */
-  dynamicLookup: `Call the bus tool by its exact name, for example tools.${CODEX_TOOL_NAMESPACE}__self(), not through a dynamic lookup.`,
-  subagent:
-    "only the main Codex thread can use Open Artifacts bus, not a subagent.",
-  /** DRAFT (C27), pending Design. */
-  oneExec:
-    "this exec already made an Open Artifacts bus call. Make each Open Artifacts bus call in its own exec.",
-} as const;
 
 /**
  * #1856: where install keeps the instance entry it swapped for the Codex
@@ -167,13 +149,21 @@ export type CodexAttestDeps = {
   home?: string;
   /** One `ps -o pid=,ppid=,lstart=,comm=` for all of `pids`; a gone pid is absent. */
   procs?: (pids: number[]) => Map<number, Proc> | undefined;
+  /** Optional async process reader for background liveness ticks. */
+  sweepProcs?: (pids: number[]) => Promise<Map<number, Proc> | undefined>;
+  /** Async process inspection for socket hellos. Defaults to a fresh batched ps on POSIX. */
+  helloProcs?: (pids: number[]) => Promise<Map<number, Proc> | undefined>;
   /**
    * For each (pid, file), whether the pid holds the file: one `lsof` (macOS)
    * or one /proc/locks read (Linux) for all of them.
    */
-  holding?: (pairs: Hold[]) => boolean[] | undefined;
+  holding?: typeof holdingFiles;
+  /** Test seam for the live Darwin identity check on warm hellos. */
+  sameProcesses?: typeof sameDarwinProcesses;
   /** #2029: every pid holding each file, for `holders`; default one lsof. */
   holdersOf?: (files: string[]) => Map<string, number[]> | undefined;
+  /** Is this rollout's current writer a provider under the live T3 server? */
+  underT3Code?: (pid: number, start: string) => boolean;
   /** Test overrides (#2079): the OS and the /proc root the default holder lookup reads. */
   platform?: NodeJS.Platform;
   procRoot?: string;
@@ -199,7 +189,7 @@ export type CodexAttest =
   | { ok: false; reason: string };
 
 export type CodexAttestor = {
-  /** A promise only while an absent call gets its one asynchronous retry. */
+  /** May await process inspection and one retry for an absent call. */
   attest: (hello: Hello) => CodexAttest | Promise<CodexAttest>;
   /** `attest` without the retry: an absent call is refused at once. */
   attestNow: (hello: Hello) => CodexAttest;
@@ -215,6 +205,8 @@ export type CodexAttestor = {
   sweep: (
     live: { thread: string; pid: number; live?: boolean }[],
     relock: boolean,
+    inspect?: CodexAttestDeps["procs"],
+    onCwd?: (thread: string, cwd: string) => void,
   ) => Set<string>;
   /**
    * #2029: for each thread given, a `codex` process that holds its writer lock
@@ -246,7 +238,7 @@ export type CodexAttestor = {
    */
   remote: (
     check: unknown,
-    o: { pid: number; namespaces: readonly string[] },
+    o: { pid: number; namespaces: readonly string[]; cwd?: string },
   ) => Promise<{ ns: string } | false>;
   /**
    * #3027: threads whose writer lock is currently held by a live `codex`
@@ -284,7 +276,14 @@ export type DiscoveredCodex = {
 export type CodexRestore =
   | { cwd: string }
   | { unknown: true }
-  | { dropped: "other_process" | "no_rollout" | "subagent" | "no_lock" };
+  | {
+      dropped:
+        | "other_process"
+        | "no_rollout"
+        | "subagent"
+        | "no_lock"
+        | "t3code";
+    };
 
 /** What a thread proved under one (P, start). `rollout` is absent until Codex materializes it (#3027). */
 type Proof = { cwd: string; rollout?: string };
@@ -399,8 +398,15 @@ const plainFile = (path: string): boolean => {
  * §2): a same-user writer there can forge the rollout and the lock.
  */
 export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
+  const darwin = (deps.platform ?? process.platform) === "darwin";
   const procs = deps.procs ?? psRows;
-  const holding = deps.holding ?? holdingFiles;
+  const readHello =
+    deps.helloProcs ??
+    (deps.procs || process.platform === "win32" ? undefined : psRowsAsync);
+  const helloRows = readHello && batchHelloRows(readHello);
+  // Cache verified pairs together. A new child must prove its actual parent.
+  const verified = new Map<number, { parent: Proc; child: Proc; at: number }>();
+  const holding: typeof holdingFiles = deps.holding ?? holdingFiles;
   const retryMs = deps.retryMs ?? 50;
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -440,11 +446,21 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     if (meta) metas.set(thread, { rollout, meta });
     return meta;
   };
+  // T3's app-server also takes a Codex writer lock. Suppress only passive
+  // registration. A T3 MCP call still needs the full Codex attestation below.
+  // The originator alone survives a later standalone resume.
+  const t3Provider = (
+    meta: Record<string, unknown> | undefined,
+    pid: number,
+    start: string,
+  ) => meta?.originator === "T3 Code" && deps.underT3Code?.(pid, start);
   const no = (reason: string): CodexAttest => ({ ok: false, reason });
 
   /** P is gone or is another process now: nothing it proved stands. */
   const forget = (p: number) => {
     pinned.delete(p);
+    for (const [pid, entry] of verified)
+      if (pid === p || entry.child.ppid === p) verified.delete(pid);
     for (const k of proofs.keys())
       if (k.startsWith(`${p}\0`)) {
         proofs.delete(k);
@@ -456,6 +472,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
   const check = (
     hello: Hello,
     retry: boolean,
+    inspect = procs,
   ): CodexAttest | Promise<CodexAttest> => {
     const cx = hello.codex;
     if (!cx || cx.thread_id !== hello.agent_ref)
@@ -464,7 +481,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const thread = cx.thread_id;
     const p = cx.ppid;
     // 1. Parent: the claimed ppid is the adapter's real parent, and it is codex.
-    const rows = procs([hello.pid, p]);
+    const rows = inspect([hello.pid, p]);
     // ps timed out or failed: unknown, never "not Codex" and never admitted.
     if (!rows) return no(CODEX_REFUSALS.procUnknown);
     const proc = rows.get(p);
@@ -480,30 +497,41 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const key = `${p}\0${proc.start}\0${thread}`;
     const row = threadRow(home, thread);
     let proof = proofs.get(key);
-    // Codex can rotate the rollout while keeping both the host and thread, or
-    // materialize a rollout for a fresh TUI discovered via control metadata (#3027).
-    // Re-prove the on-disk file; replay history belongs to the thread and survives.
+    if (row && isSubagent(row.source)) return no(CODEX_REFUSALS.subagent);
+    // Materializing or rotating the rollout invalidates the file proof, not
+    // the pinned writer. Only that uninterrupted writer gets a PID-only scan.
     if (
-      proof &&
-      (!proof.rollout ||
-        (row?.rollout_path && row.rollout_path !== proof.rollout))
+      proof?.rollout &&
+      row?.rollout_path &&
+      row.rollout_path !== proof.rollout
     ) {
-      proofs.delete(key);
-      lapsed.delete(key);
-      proof = undefined;
+      // Retire the old file even if the new one cannot be read yet.
+      proof = { cwd: proof.cwd };
+      proofs.set(key, proof);
     }
-    if (proof && lapsed.has(key)) {
-      // Kept after a lock miss: the lock must be held again, as at a first hello.
+    if (!proof?.rollout || lapsed.has(key)) {
       const lock = lockOf(home, thread);
-      if (!plainFile(lock) || !holding([{ pid: p, file: lock }])?.[0])
+      try {
+        if (!lstatSync(lock).isFile()) {
+          if (proof) lapsed.add(key);
+          return no(CODEX_REFUSALS.notLoaded);
+        }
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT")
+          return no(CODEX_REFUSALS.lockUnknown);
+        if (proof) lapsed.add(key);
+        return no(CODEX_REFUSALS.lockMissing);
+      }
+      const continuing = darwin && proof && !lapsed.has(key) ? [lock] : [];
+      const held = holding([{ pid: p, file: lock }], continuing)?.[0];
+      if (held === undefined) return no(CODEX_REFUSALS.lockUnknown);
+      if (!held) {
+        if (proof) lapsed.add(key);
         return no(CODEX_REFUSALS.notLoaded);
+      }
       lapsed.delete(key);
     }
-    if (!proof) {
-      // 2. Lock: P has the thread loaded.
-      const lock = lockOf(home, thread);
-      if (!plainFile(lock) || !holding([{ pid: p, file: lock }])?.[0])
-        return no(CODEX_REFUSALS.notLoaded);
+    if (!proof?.rollout) {
       // 4. Not a subagent: the db decides; the rollout's session_meta when it can't.
       const rollout = row?.rollout_path ?? globRollout(home, thread);
       if (!rollout || !plainFile(rollout))
@@ -511,16 +539,17 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       const meta = metaOf(rollout, thread);
       if (!meta) return no(CODEX_REFUSALS.callNotFound);
       if (
-        isSubagent(row ? row.source : meta.source) ||
         isSubagent(meta.source) ||
         SPAWNED_SOURCES.has(String(meta.thread_source))
       )
         return no(CODEX_REFUSALS.subagent);
-      // The rollout's cwd is the thread's; the adapter's is a workspace guess.
-      if (typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
-        return no(CODEX_REFUSALS.callNotFound);
-      proof = { cwd: meta.cwd, rollout };
+      const cwd = row?.cwd ?? absoluteCwd(meta.cwd);
+      if (!cwd) return no(CODEX_REFUSALS.callNotFound);
+      proof = { cwd, rollout };
       pinned.set(p, proc.start);
+      proofs.set(key, proof);
+    } else if (row?.cwd && row.cwd !== proof.cwd) {
+      proof = { ...proof, cwd: row.cwd };
       proofs.set(key, proof);
     }
     // The hint is never enough, but an honest one saying subagent is believed.
@@ -599,7 +628,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     spend(thread, cx.call_id);
     const sc = scan;
     return sleep(retryMs).then(() => {
-      if (proofs.get(key) !== proof) return no(CODEX_REFUSALS.callNotFound);
+      if (proofs.get(key) !== proof || lapsed.has(key))
+        return no(CODEX_REFUSALS.callNotFound);
       advance(sc, ns);
       if (isOpen(sc)) return okFor(sc);
       if (itemUsed()) return no(CODEX_REFUSALS.oneExec);
@@ -607,10 +637,15 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     });
   };
 
-  const sweep: CodexAttestor["sweep"] = (live, relock) => {
+  const sweep: CodexAttestor["sweep"] = (
+    live,
+    relock,
+    inspect = procs,
+    onCwd,
+  ) => {
     const home = deps.home ?? codexHome();
     const rows = live.length
-      ? procs([...new Set(live.map((l) => l.pid))])
+      ? inspect([...new Set(live.map((l) => l.pid))])
       : new Map<number, Proc>();
     const still = new Set<string>();
     // ps could not run: nothing is learned, so live stays live.
@@ -622,30 +657,59 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const alive = new Set<string>();
     const recheck: { thread: string; key: string; hold: Hold; was: boolean }[] =
       [];
-    for (const { thread, pid, live: was = true } of live) {
+    for (const { thread, pid, live: was } of live) {
       const row = rows.get(pid);
       const start = pinned.get(pid);
-      if (!row || start === undefined || row.start !== start) {
+      if (
+        !row ||
+        basename(row.comm) !== "codex" ||
+        start === undefined ||
+        row.start !== start
+      ) {
         forget(pid);
         continue;
       }
       const key = `${pid}\0${start}\0${thread}`;
       if (!proofs.has(key)) continue;
-      if (was) alive.add(thread);
+      if (was !== false) alive.add(thread);
       const file = lockOf(home, thread);
       if (!relock) {
-        if (was) still.add(thread);
+        if (was !== false) still.add(thread);
       } else if (plainFile(file))
-        recheck.push({ thread, key, hold: { pid, file }, was });
+        recheck.push({ thread, key, hold: { pid, file }, was: was === true });
       else lapsed.add(key);
     }
     // One lsof (or /proc read) for every thread's lock.
-    const held = recheck.length ? holding(recheck.map((r) => r.hold)) : [];
+    const pairs = recheck.map((r) => r.hold);
+    // Only a daemon sweep supplies live explicitly. A restore, new
+    // admission or revival must check all possible flock owners.
+    const continuing = darwin
+      ? recheck
+          .filter((r) => r.was && !lapsed.has(r.key))
+          .map((r) => r.hold.file)
+      : [];
+    const held = pairs.length ? holding(pairs, continuing) : [];
     if (!held) return alive;
     recheck.forEach(({ thread, key }, i) => {
       if (held[i]) {
         still.add(thread);
         lapsed.delete(key);
+        // Discovery skips live refs. Observe resumes on positive lock checks
+        // too, without letting a missing database undo a known current cwd.
+        if (onCwd) {
+          const proof = proofs.get(key);
+          const row = threadRow(home, thread);
+          if (
+            proof &&
+            row?.cwd &&
+            !isSubagent(row.source) &&
+            (!row.rollout_path || row.rollout_path === proof.rollout)
+          ) {
+            if (proof.cwd !== row.cwd)
+              proofs.set(key, { ...proof, cwd: row.cwd });
+            onCwd(thread, row.cwd);
+          }
+        }
       } else lapsed.add(key);
     });
     return still;
@@ -665,8 +729,9 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const rollout = row?.rollout_path ?? globRollout(home, thread);
     if (!rollout || !plainFile(rollout)) return { dropped: "no_rollout" };
     const meta = metaOf(rollout, thread);
-    if (!meta || typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
-      return { dropped: "no_rollout" };
+    const cwd = row?.cwd ?? absoluteCwd(meta?.cwd);
+    if (!meta || !cwd) return { dropped: "no_rollout" };
+    if (t3Provider(meta, pid, start)) return { dropped: "t3code" };
     // The same bar as the first hello: never a subagent.
     if (
       isSubagent(row ? row.source : meta.source) ||
@@ -676,8 +741,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       return { dropped: "subagent" };
     const had = was !== undefined;
     pinned.set(pid, start);
-    proofs.set(`${pid}\0${start}\0${thread}`, { cwd: meta.cwd, rollout });
-    if (sweep([{ thread, pid }], true).has(thread)) return { cwd: meta.cwd };
+    proofs.set(`${pid}\0${start}\0${thread}`, { cwd, rollout });
+    if (sweep([{ thread, pid }], true).has(thread)) return { cwd };
     // Failed: drop this thread's proof; the pin goes unless another thread uses it.
     proofs.delete(`${pid}\0${start}\0${thread}`);
     lapsed.delete(`${pid}\0${start}\0${thread}`);
@@ -709,7 +774,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       ((fs: string[]) =>
         (deps.platform ?? process.platform) === "linux"
           ? lockHoldersLinux(fs, deps.procRoot)
-          : lsofHolders(fs));
+          : lsofHolders(fs, true));
     const held = lookup(files.map((t) => lockOf(home, t)));
     if (!held) return undefined;
     const pids = new Set<number>();
@@ -754,6 +819,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       return false;
     if (!isUserThread(home, f.thread)) return false;
     const row = threadRow(home, f.thread);
+    if (row?.cwd && o.cwd && row.cwd !== o.cwd) return false;
     const rollout = row?.rollout_path ?? globRollout(home, f.thread);
     if (!rollout || !plainFile(rollout)) return false;
     let scan = remoteScans.get(f.thread);
@@ -863,15 +929,15 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       const rollout = row?.rollout_path ?? globRollout(home, t);
       if (rollout && plainFile(rollout)) {
         const meta = metaOf(rollout, t);
-        if (!meta || typeof meta.cwd !== "string" || !isAbsolute(meta.cwd))
-          continue;
+        const cwd = row?.cwd ?? absoluteCwd(meta?.cwd);
+        if (!meta || !cwd) continue;
         if (
           isSubagent(row ? row.source : meta.source) ||
           isSubagent(meta.source) ||
           SPAWNED_SOURCES.has(String(meta.thread_source))
         )
           continue;
-        ready.push({ thread: t, rollout, cwd: meta.cwd });
+        ready.push({ thread: t, rollout, cwd });
         continue;
       }
       const ctrl = control?.get(t);
@@ -889,7 +955,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         SPAWNED_SOURCES.has(String(ctrl.threadSource))
       )
         continue;
-      ready.push({ thread: t, cwd: ctrl.cwd });
+      ready.push({ thread: t, cwd: row?.cwd ?? ctrl.cwd });
     }
     if (ready.length === 0) return [];
     const files = ready.map((r) => lockOf(home, r.thread));
@@ -898,8 +964,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       : (deps.platform ?? process.platform) === "linux"
         ? lockHoldersLinux(files, deps.procRoot)
         : only !== undefined && files.length <= 32
-          ? lsofHolders(files)
-          : lsofDirHolders(locksDir, files);
+          ? lsofHolders(files, true)
+          : lsofDirHolders(locksDir, files, true);
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
@@ -920,6 +986,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         break;
       }
       if (!hit) continue;
+      if (rollout && t3Provider(metaOf(rollout, t), hit.pid, hit.proc.start))
+        continue;
       const key = `${hit.pid}\0${hit.proc.start}\0${t}`;
       pinned.set(hit.pid, hit.proc.start);
       proofs.set(key, {
@@ -955,8 +1023,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       : (deps.platform ?? process.platform) === "linux"
         ? lockHoldersLinux(files, deps.procRoot)
         : files.length <= 32
-          ? lsofHolders(files)
-          : lsofDirHolders(locksDir, files);
+          ? lsofHolders(files, true)
+          : lsofDirHolders(locksDir, files, true);
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
@@ -993,12 +1061,68 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     return out;
   };
 
+  const attestWithRows = async (
+    hello: Hello,
+    p: number,
+    read: ReturnType<typeof batchHelloRows>,
+  ) => {
+    const pid = hello.pid;
+
+    if (!darwin) {
+      const rows = await read(pid, p);
+      return check(hello, true, () => rows);
+    }
+    const hit = verified.get(pid);
+    if (
+      hit &&
+      hit.child.ppid === p &&
+      pinned.get(p) === hit.parent.start &&
+      performance.now() - hit.at < 5_000
+    ) {
+      const pair = new Map([
+        [pid, hit.child],
+        [p, hit.parent],
+      ]);
+      try {
+        process.kill(pid, 0);
+        process.kill(p, 0);
+        // kill(0) alone can succeed after PID reuse. Compare both live
+        // identities, then recheck the pin in check() as on a cold call.
+        if (
+          (await (deps.sameProcesses ?? sameDarwinProcesses)(pair)) &&
+          verified.get(pid) === hit &&
+          performance.now() - hit.at < 5_000
+        )
+          return check(hello, true, () => pair);
+      } catch {
+        // A dead PID or unavailable identity probe requires fresh ps.
+      }
+    }
+    verified.delete(pid);
+    const rows = await read(pid, p);
+    const at = performance.now();
+    const result = await check(hello, true, () => rows);
+    const child = rows?.get(pid);
+    const parent = rows?.get(p);
+    if (result.ok && child && parent && pinned.get(p) === parent.start) {
+      if (verified.size >= 256)
+        verified.delete(verified.keys().next().value as number);
+      verified.set(pid, { child, parent, at });
+    }
+    return result;
+  };
+
   return {
     remote,
     holders,
     heldLocks,
     discover,
-    attest: (hello) => check(hello, true),
+    attest: (hello) => {
+      const cx = hello.codex;
+      if (!helloRows || !cx || cx.thread_id !== hello.agent_ref)
+        return check(hello, true);
+      return attestWithRows(hello, cx.ppid, helloRows);
+    },
     attestNow: (hello) => check(hello, false) as CodexAttest,
     sweep,
     startOf: (pid) => pinned.get(pid),
@@ -1332,7 +1456,20 @@ export function isSubagent(source: unknown): boolean {
   return r?.subagent !== undefined || r?.subAgent !== undefined;
 }
 
-type ThreadRow = { rollout_path: string | undefined; source: unknown };
+function absoluteCwd(value: unknown): string | undefined {
+  return typeof value === "string" &&
+    isAbsolute(value) &&
+    !value.includes("\0") &&
+    !/[\r\n]/.test(value)
+    ? value
+    : undefined;
+}
+
+type ThreadRow = {
+  rollout_path: string | undefined;
+  source: unknown;
+  cwd: string | undefined;
+};
 
 /**
  * The thread's row in `state_5.sqlite`, read-only. Not `immutable=1`: the db
@@ -1349,17 +1486,26 @@ export function threadRow(home: string, thread: string): ThreadRow | undefined {
       readOnly: true,
     });
     try {
-      const row = db
-        .prepare("SELECT rollout_path, source FROM threads WHERE id = ?")
-        .get(thread) as
-        | { rollout_path?: unknown; source?: unknown }
-        | undefined;
+      let query: import("node:sqlite").StatementSync;
+      try {
+        // node:sqlite can truncate embedded NULs when decoding TEXT.
+        query = db.prepare(
+          "SELECT rollout_path, source, CASE WHEN instr(cwd, char(0)) = 0 THEN cwd END AS cwd FROM threads WHERE id = ?",
+        );
+      } catch {
+        // Older schemas still carry authoritative source and rollout data.
+        query = db.prepare(
+          "SELECT rollout_path, source FROM threads WHERE id = ?",
+        );
+      }
+      const row = query.get(thread);
       if (!row) return undefined;
       const path = row.rollout_path;
       return {
         rollout_path:
           typeof path === "string" && isAbsolute(path) ? path : undefined,
         source: row.source,
+        cwd: absoluteCwd(row.cwd),
       };
     } finally {
       db.close();
@@ -1433,6 +1579,73 @@ const exitedOne = (e: unknown): boolean => {
   return x.status === 1 && !x.signal && x.code !== "ETIMEDOUT";
 };
 
+type Rows = Map<number, Proc> | undefined;
+
+/**
+ * Combine cold hellos received in the same poll cycle. At most one ps runs
+ * at a time and the next batch collects while it runs.
+ */
+function batchHelloRows(read: (pids: number[]) => Promise<Rows>) {
+  let pending = new Set<number>();
+  let waiters: ((rows: Rows) => void)[] = [];
+  let running = false;
+  const flush = async () => {
+    const ids = [...pending];
+    const batch = waiters;
+    pending = new Set();
+    waiters = [];
+    let rows: Rows;
+    try {
+      rows = await read(ids);
+    } catch {
+      // Unknown process identity refuses the whole batch. Never reuse old rows.
+    }
+    for (const resolve of batch) resolve(rows);
+    if (waiters.length) setImmediate(flush);
+    else running = false;
+  };
+  return (pid: number, parent: number) =>
+    new Promise<Rows>((resolve) => {
+      pending.add(pid).add(parent);
+      waiters.push(resolve);
+      if (!running) {
+        running = true;
+        setImmediate(flush);
+      }
+    });
+}
+
+const psArgs = (pids: number[]) => [
+  "-o",
+  "pid=,ppid=,lstart=,comm=",
+  "-p",
+  pids.join(","),
+];
+const psOptions = (platform = process.platform) => ({
+  encoding: "utf8" as const,
+  env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+  timeout: platform === "darwin" ? 8000 : 2000,
+});
+
+export function psRowsAsync(
+  pids: number[],
+  platform = process.platform,
+): Promise<Rows> {
+  return new Promise((resolve) => {
+    execFile(
+      systemTool("ps"),
+      psArgs(pids),
+      psOptions(platform),
+      (err, text) => {
+        // Unlike execFileSync, execFile reports the exit status in code.
+        if (err && (err.code !== 1 || err.signal || err.killed))
+          return resolve(undefined);
+        resolve(parsePsRows(text));
+      },
+    );
+  });
+}
+
 /**
  * `ps` once for every pid: `pid ppid lstart comm`, in UTC and the C locale.
  * lstart is five fields; comm is the rest (it may hold spaces).
@@ -1440,24 +1653,37 @@ const exitedOne = (e: unknown): boolean => {
 export function psRows(pids: number[]): Map<number, Proc> | undefined {
   const out = new Map<number, Proc>();
   if (!pids.length) return out;
+  if (process.platform === "win32") {
+    const snap = winProcessSnapshot();
+    if (!snap) return undefined;
+    for (const pid of pids) {
+      const info = snap.get(pid);
+      if (!info || !info.creationDate) continue;
+      out.set(pid, {
+        ppid: info.ppid,
+        start: info.creationDate,
+        comm: info.executablePath ?? info.name,
+      });
+    }
+    return out;
+  }
   let text: string;
   try {
-    text = execFileSync(
-      systemTool("ps"),
-      ["-o", "pid=,ppid=,lstart=,comm=", "-p", pids.join(",")],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
-        timeout: 2000,
-      },
-    );
+    text = execFileSync(systemTool("ps"), psArgs(pids), {
+      ...psOptions(),
+      stdio: ["ignore", "pipe", "ignore"],
+    });
   } catch (e) {
     // ps exits 1 when some pid is gone, and still prints the others.
     // Any other failure (timeout, spawn error, signal) is unknown, not "gone".
     if (!exitedOne(e)) return undefined;
     text = String((e as { stdout?: unknown }).stdout ?? "");
   }
+  return parsePsRows(text);
+}
+
+function parsePsRows(text: string): Map<number, Proc> {
+  const out = new Map<number, Proc>();
   for (const row of text.split("\n")) {
     const f = row.trim().split(/\s+/);
     if (f.length < 8) continue;
@@ -1474,12 +1700,96 @@ export function psRows(pids: number[]): Map<number, Proc> | undefined {
 }
 
 /**
- * Which (pid, file) pairs hold: one `lsof -F pn` over every file (macOS), or
- * one /proc/locks read (Linux). lsof names files by their real path.
+ * #3192: syncs between liveness lock checks, by platform. A Codex TUI that
+ * exits while its thread is loaded keeps reading live until the lock check
+ * runs again: its process is gone, but a shared app-server can hold the
+ * thread's lock for up to a minute before it unloads it. On Linux the check
+ * spawns nothing (one /proc/locks read and one stat per live thread), so it
+ * runs every sync and an exit reads away within one 2 s sync. Elsewhere it is
+ * one lsof for every thread (about 50-100 ms each), so it keeps the 15-sync
+ * (30 s) cadence. This is the *liveness* cadence only: discovery, wakeAway and
+ * reviving a dropped thread keep their own, slower tick (`relockEvery`).
  */
-export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
+export const lockEveryFor = (platform: NodeJS.Platform): number =>
+  platform === "linux" ? 1 : 15;
+
+/**
+ * Parses `lsof -F pfnl` output into a map from file path to the set of PIDs
+ * holding an advisory lock on that file. Open fds without a lock (`l` field
+ * absent or blank) are ignored so open-without-lock never masquerades as a
+ * lock holder.
+ */
+export function parseLsofLockedHolders(
+  out: string,
+  allowFlockFlag?: ReadonlySet<string>,
+): Map<string, Set<number>> {
+  const holders = new Map<string, Set<number>>();
+  let pid = 0;
+  let fdName = "";
+  let fdLocked = false;
+  let flockFlag = false;
+  const flushFd = () => {
+    if (
+      pid > 0 &&
+      fdName &&
+      (fdLocked || (flockFlag && allowFlockFlag?.has(fdName)))
+    ) {
+      const set = holders.get(fdName) ?? new Set<number>();
+      set.add(pid);
+      holders.set(fdName, set);
+    }
+    fdName = "";
+    fdLocked = false;
+    flockFlag = false;
+  };
+  for (const l of out.split("\n")) {
+    if (l.startsWith("p")) {
+      flushFd();
+      pid = Number(l.slice(1));
+    } else if (l.startsWith("f")) {
+      flushFd();
+    } else if (l.startsWith("l")) {
+      if (l.slice(1).trim().length > 0) fdLocked = true;
+    } else if (l.startsWith("G")) {
+      // Apple's libproc lsof leaves l blank even on a locked flock fd.
+      // LCK can persist after LOCK_UN. The caller must opt in per file
+      // and corroborate this flag before treating it as ownership.
+      flockFlag =
+        l.slice(1).split(";", 1)[0]?.split(",").includes("LCK") ?? false;
+    } else if (l.startsWith("n")) {
+      fdName = l.slice(1);
+    }
+  }
+  flushFd();
+  return holders;
+}
+
+/**
+ * Which (pid, file) pairs hold a lock: one `lsof` over every file
+ * (macOS), or one /proc/locks read (Linux). lsof names files by their real path.
+ */
+export function holdingFiles(
+  pairs: Hold[],
+  continuing: string[] = [],
+): boolean[] | undefined {
   if (!pairs.length) return [];
   if (process.platform === "linux") return holdingLinux(pairs);
+  const files = [...new Set(pairs.map((p) => p.file))];
+  const pids = [...new Set(pairs.map((p) => p.pid))];
+  if (process.platform === "darwin") {
+    // A cold or mixed batch needs every candidate. Filtering by the claimed
+    // PID could credit its stale LCK when a different writer holds the lock.
+    // Keep the cheaper PID scan for uninterrupted, already pinned writers.
+    const live = new Set(continuing);
+    const args = files.every((file) => live.has(file))
+      ? ["-a", "-p", pids.join(","), ...files]
+      : files;
+    const writers = parseLsofHolders(args, files, true);
+    return (
+      writers &&
+      pairs.map(({ pid, file }) => writers.get(file)?.includes(pid) ?? false)
+    );
+  }
   const real = (f: string) => {
     try {
       return realpathSync(f);
@@ -1487,31 +1797,24 @@ export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
       return undefined;
     }
   };
-  const files = [...new Set(pairs.map((p) => p.file))];
   let out: string;
   try {
-    out = execFileSync(systemTool("lsof"), ["-F", "pn", ...files], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      // It blocks the daemon, and the adapter waits 5 s for its hello.
-      timeout: 2000,
-    });
+    out = execFileSync(
+      systemTool("lsof"),
+      ["-nP", "-a", "-p", pids.join(","), "-F", "pfnl", ...files],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 2000,
+      },
+    );
   } catch (e) {
     // lsof exits 1 when some file has no holder, and still lists the others.
     // Any other failure (timeout, spawn error, signal) is unknown.
     if (!exitedOne(e)) return undefined;
     out = String((e as { stdout?: unknown }).stdout ?? "");
   }
-  const holders = new Map<string, Set<number>>();
-  let pid = 0;
-  for (const l of out.split("\n")) {
-    if (l.startsWith("p")) pid = Number(l.slice(1));
-    else if (l.startsWith("n") && pid > 0) {
-      const set = holders.get(l.slice(1)) ?? new Set<number>();
-      set.add(pid);
-      holders.set(l.slice(1), set);
-    }
-  }
+  const holders = parseLsofLockedHolders(out);
   return pairs.map(({ pid, file }) => {
     const r = real(file);
     return r !== undefined && (holders.get(r)?.has(pid) ?? false);
@@ -1521,8 +1824,9 @@ export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
 /** Every pid `lsof` lists for each file, by the file's real path; undefined when lsof could not run. */
 export function lsofHolders(
   files: string[],
+  darwinLocks = false,
 ): Map<string, number[]> | undefined {
-  return parseLsofHolders(["-F", "pn", ...files], files);
+  return parseLsofHolders(files, files, darwinLocks);
 }
 
 /**
@@ -1533,25 +1837,77 @@ export function lsofHolders(
 export function lsofDirHolders(
   dir: string,
   files: string[],
+  darwinLocks = false,
 ): Map<string, number[]> | undefined {
-  return parseLsofHolders(["-F", "pn", "+d", dir], files);
+  return parseLsofHolders(["+d", dir], files, darwinLocks);
+}
+
+// Darwin open(2) O_SHLOCK (sys/fcntl.h). An exclusive writer will
+// prevent this read-only nonblocking shared lock. Fail closed on other errors.
+function writerPresent(path: string): boolean {
+  const O_SHLOCK = 0x10;
+  try {
+    const fd = openSync(
+      path,
+      constants.O_RDONLY |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK |
+        O_SHLOCK,
+    );
+    closeSync(fd);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EAGAIN";
+  }
+}
+
+// A plain open fd never suffices. LCK can survive LOCK_UN, so it only
+// counts when a unique candidate and actual lock contention agree.
+export function darwinWriters(
+  out: string,
+  files: string[],
+  contended = writerPresent,
+) {
+  const confirmed = parseLsofLockedHolders(out);
+  const real = new Map<string, string>();
+  for (const file of files) {
+    try {
+      real.set(realpathSync(file), file);
+    } catch {}
+  }
+  const candidates = parseLsofLockedHolders(out, new Set(real.keys()));
+  const result = new Map<string, number[]>();
+  for (const [path, pids] of candidates) {
+    const file = real.get(path);
+    if (!file) continue;
+    const locked = confirmed.get(path);
+    if (locked) result.set(file, [...locked]);
+    else if (pids.size === 1 && contended(file)) result.set(file, [...pids]);
+  }
+  return result;
 }
 
 function parseLsofHolders(
   args: string[],
   files: string[],
+  darwinLocks: boolean,
 ): Map<string, number[]> | undefined {
+  const darwin = darwinLocks && process.platform === "darwin";
   let out: string;
   try {
-    out = execFileSync(systemTool("lsof"), args, {
+    // lsof's command name can differ from ps's executable (e.g. a symlink).
+    // Establish uniqueness before checking the executable and start via ps.
+    const filter = darwin ? ["-F", "pfnlG", "+fg"] : ["-F", "pn"];
+    out = execFileSync(systemTool("lsof"), ["-nP", ...filter, ...args], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
+      timeout: process.platform === "darwin" ? 6000 : 2000,
     });
   } catch (e) {
     if (!exitedOne(e)) return undefined;
     out = String((e as { stdout?: unknown }).stdout ?? "");
   }
+  if (darwin) return darwinWriters(out, files);
   const byReal = new Map<string, number[]>();
   let pid = 0;
   for (const l of out.split("\n")) {
@@ -1608,6 +1964,87 @@ export function codexConfigHome(dir: string = codexHome()): string | null {
   }
 }
 
+function isArtifactsProxyEntry(entry: Record<string, unknown>): boolean {
+  if (entry.enabled === false) return false;
+  if (typeof entry.command !== "string" || !Array.isArray(entry.args))
+    return false;
+  const args: string[] = [];
+  for (const a of entry.args) {
+    if (typeof a !== "string") return false;
+    args.push(a);
+  }
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "mcp-artifacts") return true;
+    if (args[i] === "mcp" && args[i + 1] === "open-artifacts") return true;
+  }
+  return false;
+}
+
+/**
+ * #3995: extracts the Codex tool namespaces (`mcp__<entry>`) for every enabled
+ * `[mcp_servers.<name>]` entry in `$CODEX_HOME/config.toml` that invokes
+ * `oa-bus mcp-artifacts` (or `oa-bus mcp open-artifacts`). When `expectedBusHome`
+ * is provided, only entries whose `env.OA_BUS_HOME` (or default `busHome()`)
+ * matches `expectedBusHome` are returned.
+ */
+export function parseCodexArtifactsProxyNamespaces(
+  text: string,
+  expectedBusHome?: string,
+): string[] {
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  let doc: Record<string, unknown>;
+  try {
+    doc = parseToml(body) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  const servers = record(doc.mcp_servers);
+  if (!servers) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const [name, raw] of Object.entries(servers)) {
+    if (!name || name.length > 128 || out.length >= OA_ENTRIES_MAX) continue;
+    const entry = record(raw);
+    if (!entry || !isArtifactsProxyEntry(entry)) continue;
+    if (expectedBusHome !== undefined) {
+      const env = record(entry.env);
+      const rawHome = env?.OA_BUS_HOME;
+      const entryHome = busHome(
+        typeof rawHome === "string" && rawHome !== ""
+          ? { OA_BUS_HOME: rawHome }
+          : {},
+      );
+      if (entryHome !== expectedBusHome) continue;
+    }
+    const ns = codexEntryNamespace(name);
+    if (ns === CODEX_TOOL_NAMESPACE || seen.has(ns)) continue;
+    seen.add(ns);
+    out.push(ns);
+  }
+  return out;
+}
+
+/**
+ * #3995: reads `$CODEX_HOME/config.toml` (refusing symlinks) and returns the
+ * Codex tool namespaces for any enabled `oa-bus mcp-artifacts` MCP server
+ * entries belonging to `expectedBusHome`. Never throws.
+ */
+export function codexArtifactsProxyNamespaces(
+  dir: string = codexHome(),
+  expectedBusHome?: string,
+): string[] {
+  const path = join(dir, "config.toml");
+  if (!plainFile(path)) return [];
+  try {
+    return parseCodexArtifactsProxyNamespaces(
+      readFileSync(path, "utf8"),
+      expectedBusHome,
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** A Linux st_dev split as /proc/locks prints it (glibc's major/minor). */
 export function devParts(dev: bigint): { major: bigint; minor: bigint } {
   return {
@@ -1616,64 +2053,120 @@ export function devParts(dev: bigint): { major: bigint; minor: bigint } {
   };
 }
 
-/**
- * Linux: /proc/locks has a lock on the file (`MAJ:MIN:INODE`, major and minor
- * in hex) and one of P's fds is that file. /proc/locks' pid is the locker,
- * which may be a forked child, so the fd decides who holds it. One read of
- * /proc/locks, and of each pid's fds, for all pairs.
- */
-export function holdingLinux(pairs: Hold[], procRoot = "/proc"): boolean[] {
-  let locks: Set<string>;
+type LinuxLock = { owners: Set<number>; writer?: number };
+
+function linuxFileKey(st: { dev: bigint; ino: bigint }): string {
+  const { major, minor } = devParts(st.dev);
+  return `${major}:${minor}:${st.ino}`;
+}
+
+/** One kernel snapshot per batch. A blocked request has "->" in column 2. */
+function linuxLocks(procRoot: string): Map<string, LinuxLock> {
+  const locks = new Map<string, LinuxLock>();
   try {
-    locks = new Set(
-      readFileSync(join(procRoot, "locks"), "utf8")
-        .split("\n")
-        .flatMap((l) => {
-          // `1: FLOCK  ADVISORY  WRITE 1234 08:01:131074 0 EOF`
-          const [maj, min, ino] = (l.trim().split(/\s+/)[5] ?? "").split(":");
-          if (!maj || !min || !ino) return [];
-          if (!/^[0-9a-f]+$/i.test(maj + min) || !/^\d+$/.test(ino)) return [];
-          return [`${BigInt(`0x${maj}`)}:${BigInt(`0x${min}`)}:${ino}`];
-        }),
+    for (const l of readFileSync(join(procRoot, "locks"), "utf8").split("\n")) {
+      // `1: FLOCK  ADVISORY  WRITE 1234 08:01:131074 0 EOF`
+      const f = l.trim().split(/\s+/);
+      if (!REAL_LOCKS.has(f[1] ?? "")) continue;
+      const pid = Number(f[4]);
+      if (!Number.isInteger(pid)) continue;
+      const [maj, min, ino] = (f[5] ?? "").split(":");
+      if (!maj || !min || !ino) continue;
+      if (!/^[0-9a-f]+$/i.test(maj + min) || !/^\d+$/.test(ino)) continue;
+      const key = `${BigInt(`0x${maj}`)}:${BigInt(`0x${min}`)}:${ino}`;
+      const lock: LinuxLock = locks.get(key) ?? { owners: new Set() };
+      lock.owners.add(pid);
+      if (
+        pid > 1 &&
+        f[1] === "FLOCK" &&
+        f[2] === "ADVISORY" &&
+        f[3] === "WRITE" &&
+        f[6] === "0" &&
+        f[7] === "EOF"
+      )
+        lock.writer = pid;
+      locks.set(key, lock);
+    }
+  } catch {
+    locks.clear();
+  }
+  return locks;
+}
+
+// #4753: non-dumpable Codex processes deny even their own user access to
+// /proc/PID/fd. Only that denial permits the kernel's direct writer proof.
+// A missing directory, an empty listing or an unreadable fdinfo never does.
+function linuxFds(procRoot: string, pid: number): string[] | null {
+  try {
+    return readdirSync(join(procRoot, String(pid), "fd"));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "EACCES" || code === "EPERM" ? null : [];
+  }
+}
+
+function protectedCodex(procRoot: string, pid: number): boolean {
+  const dir = join(procRoot, String(pid));
+  try {
+    return (
+      statSync(dir).uid === process.getuid?.() &&
+      readFileSync(join(dir, "comm"), "utf8").trimEnd() === "codex"
     );
   } catch {
-    return pairs.map(() => false);
+    return false;
   }
-  const fdsOf = new Map<number, Set<string>>();
+}
+
+/** A direct owner with the file open, or an inherited lock proven by fdinfo. */
+export function holdingLinux(pairs: Hold[], procRoot = "/proc"): boolean[] {
+  return checkLinuxLocks(pairs, procRoot, linuxLocks(procRoot));
+}
+
+function checkLinuxLocks(
+  pairs: Hold[],
+  procRoot: string,
+  locks: Map<string, LinuxLock>,
+): boolean[] {
+  const fdsOf = new Map<number, Map<string, string[]> | null>();
   const openBy = (pid: number) => {
-    let set = fdsOf.get(pid);
-    if (set) return set;
-    set = new Set();
+    const cached = fdsOf.get(pid);
+    if (cached !== undefined) return cached;
+    const fds = linuxFds(procRoot, pid);
+    if (!fds) {
+      fdsOf.set(pid, null);
+      return null;
+    }
+    const map = new Map<string, string[]>();
     const dir = join(procRoot, String(pid), "fd");
-    try {
-      for (const fd of readdirSync(dir))
-        try {
-          const f = statSync(join(dir, fd), { bigint: true });
-          set.add(`${f.dev}:${f.ino}`);
-        } catch {}
-    } catch {}
-    fdsOf.set(pid, set);
-    return set;
+    for (const fd of fds)
+      try {
+        const f = statSync(join(dir, fd), { bigint: true });
+        const k = `${f.dev}:${f.ino}`;
+        const list = map.get(k) ?? [];
+        list.push(fd);
+        map.set(k, list);
+      } catch {}
+    fdsOf.set(pid, map);
+    return map;
   };
   return pairs.map(({ pid, file }) => {
     try {
       const st = statSync(file, { bigint: true });
-      const { major, minor } = devParts(st.dev);
-      return (
-        locks.has(`${major}:${minor}:${st.ino}`) &&
-        openBy(pid).has(`${st.dev}:${st.ino}`)
-      );
+      const lock = locks.get(linuxFileKey(st));
+      if (!lock) return false;
+      const open = openBy(pid);
+      if (!open) return lock.writer === pid && protectedCodex(procRoot, pid);
+      const fds = open.get(`${st.dev}:${st.ino}`);
+      if (!fds?.length) return false;
+      if (lock.owners.has(pid)) return true;
+      return fds.some((fd) => fdHoldsLock(procRoot, pid, fd, st));
     } catch {
       return false;
     }
   });
 }
 
-/**
- * Linux, no lsof (#2079): every pid with one of `files` open that also holds
- * its lock (the same /proc/locks check admission uses), by file path. An open
- * file without a lock is not a holder. undefined when /proc cannot be read.
- */
+/** Discover holders without lsof, including inherited locks (#2158). */
 export function lockHoldersLinux(
   files: string[],
   procRoot = "/proc",
@@ -1695,14 +2188,14 @@ export function lockHoldersLinux(
     } catch {}
   }
   const pairs: Hold[] = [];
+  const denied = new Set<number>();
   for (const pid of pids) {
-    const dir = join(procRoot, String(pid), "fd");
-    let fds: string[];
-    try {
-      fds = readdirSync(dir);
-    } catch {
+    const fds = linuxFds(procRoot, pid);
+    if (!fds) {
+      denied.add(pid);
       continue;
     }
+    const dir = join(procRoot, String(pid), "fd");
     const seen = new Set<string>();
     for (const fd of fds)
       try {
@@ -1715,7 +2208,19 @@ export function lockHoldersLinux(
           }
       } catch {}
   }
-  const locked = holdingLinux(pairs, procRoot);
+  // Take the kernel snapshot *after* the fd walk. A denied directory adds
+  // only the exact writer as a candidate, subject to the same checks as a hello.
+  const locks = linuxLocks(procRoot);
+  if (denied.size) {
+    for (const file of files) {
+      try {
+        const st = statSync(file, { bigint: true });
+        const pid = locks.get(linuxFileKey(st))?.writer;
+        if (pid && denied.has(pid)) pairs.push({ pid, file });
+      } catch {}
+    }
+  }
+  const locked = checkLinuxLocks(pairs, procRoot, locks);
   const out = new Map<string, number[]>(files.map((f) => [f, []]));
   pairs.forEach((p, i) => {
     if (locked[i]) out.get(p.file)?.push(p.pid);
@@ -1738,8 +2243,7 @@ function fdHoldsLock(
   st: { dev: bigint; ino: bigint },
 ): boolean {
   try {
-    const { major, minor } = devParts(st.dev);
-    const want = `${major}:${minor}:${st.ino}`;
+    const want = linuxFileKey(st);
     return readFileSync(join(procRoot, String(pid), "fdinfo", fd), "utf8")
       .split("\n")
       .some((l) => {

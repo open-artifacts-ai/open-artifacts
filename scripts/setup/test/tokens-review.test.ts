@@ -130,6 +130,10 @@ describe("M2: required permissions come from the calls setup makes", () => {
     // a dry-run build uploads nothing and needs no permission
     [/^deploy --dry-run\b/, []],
     [/^d1 (create|execute|migrations apply)\b/, ["d1:edit"]],
+    [
+      /^vectorize (list|get|create|list-metadata-index|create-metadata-index)\b/,
+      ["vectorize:edit"],
+    ],
     [/^kv namespace create\b/, ["workers_kv_storage:edit"]],
     [/^r2 bucket create\b/, ["workers_r2:edit"]],
     [/^secret (list|put|delete)\b/, ["workers_scripts:edit"]],
@@ -236,7 +240,7 @@ describe("L5: Billing: Read is optional", () => {
     });
     expect(
       tokenById("deploy").permissions.filter((p) => p.required === false),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
   it("its absence is a note marked optional, not a lack", async () => {
     const w = world();

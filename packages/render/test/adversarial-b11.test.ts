@@ -68,7 +68,20 @@ describe("B11 adversarial: pdf", () => {
         height: 100 * scale,
       }),
       render: () => ({ promise: Promise.resolve(), cancel() {} }),
-      getTextContent: async () => ({ items: [{ str: "hi", hasEOL: false }] }),
+      streamTextContent: () => {
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue({ items: [{ str: "first", hasEOL: true }] });
+            controller.enqueue({
+              items: [{ type: "endMarkedContent" }, { str: "second" }],
+            });
+            controller.close();
+          },
+        });
+        return Object.defineProperty(stream, Symbol.asyncIterator, {
+          value: undefined,
+        });
+      },
       cleanup() {},
     };
     const doc = { numPages: 1, getPage: vi.fn(async () => page) };
@@ -84,6 +97,14 @@ describe("B11 adversarial: pdf", () => {
     HTMLCanvasElement.prototype.toDataURL = () => "data:image/webp;base64,AAAA";
     return doc;
   }
+
+  it("extracts PDF text across chunks without async stream iteration", async () => {
+    setup();
+    const result = renderPdf("/a/v1/x.pdf", document.body);
+    await loading();
+    releaseDoc();
+    expect(await result).toEqual({ text: "first\nsecond" });
+  });
 
   // FE11: the shell sends thumb.request right after `hello`; boot() sends hello before pdf.js/fetch/parse finish.
   it("answers a thumb.request that arrives while the PDF is still loading", async () => {

@@ -1,12 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import {
   canonicalAddress,
+  folderHomeLookup,
   listInstances,
   readFolders,
   resolveNamespace,
 } from "@oa/bus-daemon";
 import { type StatusReply, stripTerminalControls } from "@oa/bus-ipc";
 import { semverGte } from "@oa/bus-protocol";
+import { HARNESSES } from "@oa/shared/harness-skills";
 import { hostSlug } from "@oa/shared/secrets";
 import {
   type Ctx,
@@ -18,7 +20,7 @@ import {
 } from "../context.ts";
 import { HARNESS_LABEL } from "../copy.ts";
 import { originOf, readMachine } from "../machine.ts";
-import type { Harness } from "../steps/adapters.ts";
+import { memorySetupHint } from "../steps/machine-proxy.ts";
 import { savedSkill, skillVersion } from "../steps/skill.ts";
 import {
   type AttentionItem,
@@ -39,6 +41,7 @@ import {
   type StatusNamespaceBlock,
   shortNamespace,
   terminalWidth,
+  unmappedFolderHint,
   type Verdict,
 } from "./status-view.ts";
 
@@ -124,11 +127,19 @@ const core = (v: string): string | undefined => {
 };
 
 const UPDATE_PROBE_MS = 1500;
+export const MEMORY_HINT_HEADERS = { "X-OA-Bus-Capabilities": "memory" };
 // Control, format and line-separator characters: never shown.
 const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 
 /** What `/healthz` says: the hub's version and, when it has one, a problem. */
-export type Healthz = { version?: string; problem?: string };
+export type Healthz = {
+  version?: string;
+  problem?: string;
+  /** Positive opt-in from this instance only. Missing on older servers. */
+  memory?: true;
+  /** "hybrid" (by meaning and keywords) or "keyword"; absent on an instance that predates recall. */
+  recall?: "hybrid" | "keyword";
+};
 
 /** The fields of a `/healthz` body, reading at most 4 KB; empty when it has none. */
 export const healthzBody = async (res: Response): Promise<Healthz> => {
@@ -144,10 +155,17 @@ export const healthzBody = async (res: Response): Promise<Healthz> => {
     }
     await reader.cancel().catch(() => {});
     const body = JSON.parse(text.slice(0, 4096)) as {
+      ok?: unknown;
+      memory?: unknown;
       version?: unknown;
       problem?: unknown;
+      recall?: unknown;
     };
     return {
+      ...(body.ok === true && body.memory === true ? { memory: true } : {}),
+      ...(body.recall === "hybrid" || body.recall === "keyword"
+        ? { recall: body.recall }
+        : {}),
       ...(typeof body.version === "string" ? { version: body.version } : {}),
       ...(typeof body.problem === "string" && body.problem !== ""
         ? { problem: stripTerminalControls(body.problem) }
@@ -159,11 +177,19 @@ export const healthzBody = async (res: Response): Promise<Healthz> => {
 };
 
 /** The hub's `/healthz` within a short bound, no redirects; empty on any failure. */
-const probeHealthz = async (ctx: Ctx, hub: string): Promise<Healthz> => {
+export const probeHealthz = async (
+  ctx: Ctx,
+  hub: string,
+  {
+    hints,
+    timeoutMs = UPDATE_PROBE_MS,
+  }: { hints: boolean; timeoutMs?: number },
+): Promise<Healthz> => {
   try {
     const res = await ctx.fetch(`${hub.replace(/\/+$/, "")}/healthz`, {
+      ...(hints ? { headers: MEMORY_HINT_HEADERS } : {}),
       redirect: "error",
-      signal: AbortSignal.timeout(UPDATE_PROBE_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return res.ok ? await healthzBody(res) : {};
   } catch {
@@ -229,8 +255,9 @@ export function instanceBlocks(
           : "not connected";
       const addr = clean(canonicalAddress(i.hub) ?? "(address unreadable)");
       const n = r?.agents ?? 0;
+      const name = clean(i.name);
       return [
-        `  ${clean(i.name)}${i.main ? " (main)" : ""}  ${addr}  ${state}  ${n} ${n === 1 ? "agent" : "agents"}`,
+        `  ${name}${i.main && name !== "main" ? " (main)" : ""}  ${addr}  ${state}  ${n} ${n === 1 ? "agent" : "agents"}`,
         // #2793 S3b: sessions homed elsewhere that used this instance's tools.
         ...(r?.guests ?? []).map((g) => `    guest session: ${clean(g.name)}`),
       ];
@@ -320,17 +347,6 @@ function currentNamespace(ctx: Ctx, st: StatusReply): string | undefined {
   return st.namespaces[0]?.namespace;
 }
 
-const SKILL_HARNESSES: readonly Harness[] = [
-  "claude",
-  "codex",
-  "opencode",
-  "pi",
-  "omp",
-  "hermes",
-  "openclaw",
-  "antigravity",
-];
-
 function outdatedSkills(
   ctx: Ctx,
   hubHost: string,
@@ -341,7 +357,7 @@ function outdatedSkills(
   const folder = `open-artifacts-${hostSlug(hubHost)}`;
   const seenFiles = new Set<string>();
   const items: AttentionItem[] = [];
-  for (const h of SKILL_HARNESSES) {
+  for (const h of HARNESSES) {
     const file = savedSkill({ home: ctx.userHome, env: ctx.env }, h, folder);
     if (!file || seenFiles.has(file)) continue;
     seenFiles.add(file);
@@ -636,6 +652,13 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     return 1;
   }
   const agentsPageUrl = `${originOf(m.hub)}/settings/agents`;
+  // #3714: the hubs can be healthy while this folder has nowhere to join.
+  // Use the daemon's lookup (including worktree inheritance), without changing
+  // the machine-wide verdict or the status --json contract.
+  const folderHint =
+    !opts.json && "unmapped" in folderHomeLookup(ctx.home)(ctx.cwd)
+      ? unmappedFolderHint(ctx.style, tilde(ctx, ctx.cwd), ctx.busCmd, width)
+      : undefined;
   if (m.revoked) {
     const instances = buildInstances(ctx, m.hub, true);
     const instanceDetails = buildInstanceDetails(ctx, m.hub, true);
@@ -675,6 +698,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
         verdict: "down",
         machine: m.label,
         instances,
+        folderHint,
         attention,
         busCmd: ctx.busCmd,
         now: ctx.now(),
@@ -685,7 +709,9 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     return 1;
   }
   // Started now so it overlaps the daemon probe; awaited only once daemon answers.
-  const health = probeHealthz(ctx, m.hub);
+  const anyDetail =
+    opts.agents || opts.messages || opts.instances || opts.links;
+  const health = probeHealthz(ctx, m.hub, { hints: !opts.json && !anyDetail });
   const probe = await probeDaemon(ctx, { timeoutMs: 3000 });
   if (probe.state !== "up") {
     const startCmd = ctx.service.kind
@@ -729,7 +755,12 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     if (opts.instances) {
       say(
         ctx,
-        renderInstancesDetail(ctx.style, instanceDetails, sortedFolders),
+        renderInstancesDetail(
+          ctx.style,
+          instanceDetails,
+          sortedFolders,
+          folderHint,
+        ),
       );
       return 1;
     }
@@ -740,6 +771,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
         verdict: "down",
         machine: m.label,
         instances: buildInstances(ctx, m.hub, false),
+        folderHint,
         attention,
         busCmd: ctx.busCmd,
         now: ctx.now(),
@@ -805,8 +837,6 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     return verdict === "working" ? 0 : 1;
   }
 
-  const anyDetail =
-    opts.agents || opts.messages || opts.instances || opts.links;
   if (anyDetail) {
     const sections: string[][] = [];
     if (opts.agents) {
@@ -819,7 +849,12 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     }
     if (opts.instances) {
       sections.push(
-        renderInstancesDetail(ctx.style, instanceDetails, sortedFolders),
+        renderInstancesDetail(
+          ctx.style,
+          instanceDetails,
+          sortedFolders,
+          folderHint,
+        ),
       );
     }
     if (opts.links) {
@@ -839,6 +874,11 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
       verdict,
       machine: m.label || st.label,
       instances,
+      folderHint,
+      memoryHint:
+        hz.memory && !hz.problem && st.hub === "connected"
+          ? memorySetupHint(m.hub, width - 2)
+          : undefined,
       attention,
       ...(anyUp
         ? { project: { agents: nsData.agents, others: nsData.others } }

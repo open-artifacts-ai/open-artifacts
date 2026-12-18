@@ -242,7 +242,7 @@ describe("layout behaviour", () => {
     ] as const) {
       mount(
         async () => meAs(role),
-        role === "guest" ? "/shared" : "/settings/profile",
+        role === "guest" ? "/shared" : "/settings/members",
       );
       if (role === "guest")
         await screen.findAllByRole("link", { name: "Shared with you" });

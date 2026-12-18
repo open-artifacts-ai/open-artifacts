@@ -8,6 +8,7 @@ import type { Member as OaMember } from "@oa/shared";
 import { R } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
+import { createPat } from "../../src/auth/pat.js";
 import {
   AUTHZ_AT_HEADER,
   BusHub,
@@ -207,11 +208,48 @@ describe("revocation closes bus sockets", () => {
     expect((await upgrade(a.token)).status).toBe(401);
   });
 
-  it("any live-access revocation (a space change) closes bus sockets; the daemon reconnects after the skew", async () => {
+  it("any live-access revocation (a space change) closes bus sockets with 1012 (not 4403); the daemon reconnects after the skew", async () => {
     const u = await member();
     const a = await connected(u);
     await revokeUserLive(env, u.userId, "space role lowered");
-    expect((await a.d.closed).code).toBe(4403);
+    expect((await a.d.closed).code).toBe(1012);
+  });
+
+  it("PAT revocation (token_revoked) closes connected bus daemons with 1012 (not 4403) and leaves machines valid (#4833)", async () => {
+    const u = await member();
+    const a = await connected(u, "cli-box");
+    const pat = await createPat(env, u.userId, "ephemeral-pat");
+    const del = await api(app, `/api/v1/tokens/${pat.id}`, u.cookie, {
+      method: "DELETE",
+    });
+    expect(del.status).toBe(204);
+    expect((await a.d.closed).code).toBe(1012);
+    expect(await revokedAt(a.id)).toBeNull();
+    // Machine token stays valid: immediate reconnect may hit skew (429), never 401.
+    const immediate = await upgrade(a.token);
+    expect([101, 429]).toContain(immediate.status);
+    if (immediate.webSocket) {
+      immediate.webSocket.accept();
+      trackSocket(immediate.webSocket);
+      immediate.webSocket.close();
+    }
+    // Past the skew window, the hub accepts the upgrade cleanly.
+    const hub = await hubOf(u.userId);
+    const afterSkew = await hub.fetch(
+      new Request(`https://bus.internal${CONNECT_DO_PATH}`, {
+        headers: {
+          Upgrade: "websocket",
+          [MACHINE_ID_HEADER]: a.id,
+          [MACHINE_LABEL_HEADER]: "cli-box",
+          [AUTHZ_AT_HEADER]: String(Date.now() + SKEW_MS + 1000),
+        },
+      }),
+    );
+    expect(afterSkew.status).toBe(101);
+    const lws = afterSkew.webSocket as WebSocket;
+    lws.accept();
+    trackSocket(lws);
+    lws.close();
   });
 
   it("an upgrade authorized before closeAll (within the skew) is refused 429, later ones pass", async () => {

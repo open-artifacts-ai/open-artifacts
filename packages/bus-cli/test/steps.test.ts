@@ -85,22 +85,32 @@ describe("checkAdapters", () => {
     expect(checkAdapters({ home: h, which: all })).toEqual({
       claude: "missing",
       opencode: "missing",
+      cyberstrike: "absent",
       pi: "missing",
       omp: "missing",
       codex: "missing",
       hermes: "absent",
       openclaw: "absent",
       antigravity: "absent",
+      freehand: "absent",
+      t3code: "absent",
+      "kimi-work": "absent",
+      "gemini-cli": "absent",
     });
     expect(checkAdapters({ home: h, which: () => false })).toEqual({
       claude: "absent",
       opencode: "absent",
+      cyberstrike: "absent",
       pi: "absent",
       omp: "absent",
       codex: "absent",
       hermes: "absent",
       openclaw: "absent",
       antigravity: "absent",
+      freehand: "absent",
+      t3code: "absent",
+      "kimi-work": "absent",
+      "gemini-cli": "absent",
     });
     writeFileSync(join(h, ".claude.json"), "{ not json");
     expect(checkAdapters({ home: h, which: all }).claude).toBe("missing");
@@ -122,12 +132,17 @@ describe("checkAdapters", () => {
     expect(checkAdapters({ home: h, which: all })).toEqual({
       claude: "configured",
       opencode: "configured",
+      cyberstrike: "absent",
       pi: "configured",
       omp: "configured",
       codex: "configured",
       hermes: "absent",
       openclaw: "absent",
       antigravity: "absent",
+      freehand: "absent",
+      t3code: "absent",
+      "kimi-work": "absent",
+      "gemini-cli": "absent",
     });
   });
 });

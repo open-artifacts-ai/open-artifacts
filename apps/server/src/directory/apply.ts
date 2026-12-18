@@ -6,8 +6,15 @@ import type { Env } from "../env.js";
 import { logInfo, logWarn } from "../log.js";
 import { revokeUserLive, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
-import { moveUserEmail } from "../services/email-move.js";
 import {
+  moveUserEmail,
+  type RecycledAddress,
+  sameGoogleHolderSql,
+} from "../services/email-move.js";
+import { inBackground } from "../services/follows.js";
+import { deliverGroupMentions } from "../services/inbox-items.js";
+import {
+  blockRecycledOwnerEmail,
   placeholder,
   reviveFromSync,
   SYSTEM_ACTOR,
@@ -30,10 +37,9 @@ import type { GoogleUser } from "./google.js";
 // - applyUsers: a page of directory users (listing, Reports re-read or
 //   sign-in): deletion, suspension, unsuspension, the revival of a row sync
 //   removed (same directory id, active again), a new primary address (shares follow the person), and a recycled
-//   address (a new directory id
-//   behind an address an old row still holds: that row gets the deletion
-//   treatment first, then the new row is created), except a row whose link
-//   an admin reset (google_relink): it is relinked by email instead.
+//   address. A confirmed deletion releases the address only after removing
+//   the previous user's access. Protected owners keep their subject and
+//   block the recycled mailbox. Admin resets (google_relink) relink by email.
 
 /** Throws when a reset landed since the caller started (DirectorySync). */
 export type Guard = () => void;
@@ -162,6 +168,8 @@ export async function applyGroupDiff(
     narrowed.push(...out.narrowed);
     capped.push(...out.capped);
   }
+  if (added.length)
+    await inBackground(o.ctx, deliverGroupMentions(env, groupId));
   return { narrowed, capped };
 }
 
@@ -245,7 +253,7 @@ async function applyChunk(
  * a pure invite (active, never signed in, no identity of any provider).
  */
 const ROWS = `select json_extract(j.value, '$.id') as sub,
-    u.id as uid, u.email, u.status, u.role = 'owner' as owner,
+    u.id as uid, u.email, u.status, u.email_recycled as recycled,
     h.id as hid, h.role = 'owner' as howner, h.status as hstatus,
     (select hi.subject from identities hi where hi.provider = 'google' and hi.user_id = h.id) as hsub,
     h.google_relink as hrelink,
@@ -260,13 +268,21 @@ const ROWS = `select json_extract(j.value, '$.id') as sub,
 // owner): the shares the user holds, their memberships, then the address.
 // Shares are keyed by address only, and every address change re-keys them
 // (services/email-move.ts), so the shares a user holds are exactly those on
-// their current address.
-const GONE =
-  "exists (select 1 from users where id = ?1 and status = 'removed' and role <> 'owner')";
+// their current address. Recheck the holder here too: a stale directory
+// lookup must not erase the shares of a different, manually removed account.
+const GONE = `exists (select 1 from users where id = ?1 and status = 'removed' and role <> 'owner'
+  and (?2 is null or ${sameGoogleHolderSql("?2", "?3")}))`;
 const DROP_SHARES = `delete from shares where ${GONE}
   and email = (select email from users where id = ?1)`;
+// #1499: and their email grants on folders, so the freed address inherits none.
+const DROP_ROWS = `delete from share_rows where ${GONE}
+  and grantee_kind = 'email'
+  and grantee_id = (select lower(trim(email)) from users where id = ?1)`;
 const DROP_MEMBERSHIPS = `delete from space_members where user_id = ?1 and ${GONE}`;
-const PLACEHOLDER = `update users set email = ?2 where id = ?1 and email <> ?2 and ${GONE}`;
+const PLACEHOLDER = `update users set email = ?4, email_recycled = 0 where id = ?1 and email <> ?4 and ${GONE}`;
+const RECLAIMED = `update users set email_recycled = 0
+  where id = ?1 and email = ?2 and status = 'active' and email_recycled = 1
+    and exists (select 1 from identities where provider = 'google' and user_id = ?1 and subject = ?3)`;
 /**
  * An admin reset the link of the row at the address (?5): that same row
  * takes the directory user's id (?2). As LINK_BY_EMAIL, never onto a row
@@ -276,7 +292,7 @@ const RELINK = `insert or ignore into identities
   (provider, subject, tenant, user_id, created_at, directory_bound)
   select 'google', ?2, ?3, ?1, ?4, 1
   where exists (select 1 from users where id = ?1 and email = ?5
-      and google_relink = 1 and status <> 'removed')
+      and google_relink = 1 and status <> 'removed' and role <> 'owner' and email_recycled = 0)
     and not exists (select 1 from identities
       where provider = 'google' and user_id = ?1)`;
 /** The relink consumed: only once the row holds that identity. */
@@ -287,7 +303,7 @@ const LINK_INVITE = `insert or ignore into identities
   (provider, subject, tenant, user_id, created_at, directory_bound)
   select 'google', ?2, ?3, ?1, ?4, 1
   where exists (select 1 from users where id = ?1 and email = ?5
-      and status = 'active' and last_seen_at is null)
+      and status = 'active' and role <> 'owner' and email_recycled = 0 and last_seen_at is null)
     and not exists (select 1 from identities where user_id = ?1)`;
 
 export type ApplyUsersOpts = {
@@ -308,7 +324,7 @@ type Row = {
   uid: string | null;
   email: string | null;
   status: string | null;
-  owner: number | null;
+  recycled: number | null;
   hid: string | null;
   howner: number | null;
   hsub: string | null;
@@ -353,28 +369,62 @@ export async function applyUsers(
   for (const { u, email } of list) {
     const r = bySub.get(u.id);
     if (!r) continue;
+    const holder = r.hid;
+    const collision =
+      !!email &&
+      !!holder &&
+      holder !== r.uid &&
+      r.hsub !== u.id &&
+      !u.deleted &&
+      !u.suspended &&
+      domains.has(email.slice(email.lastIndexOf("@") + 1));
+    // A replacement may be a new user or an existing member whose primary
+    // address changed. Resolve an owner collision before following that move.
+    if (collision && r.hsub && (!r.uid || r.howner)) {
+      if (!o.lookup) continue;
+      const old = await o.lookup(r.hsub);
+      if (old && old.id !== r.hsub) continue;
+      const recycled = { email, subject: r.hsub };
+      if (old && !old.deleted && r.hstatus !== "removed") {
+        const oldEmail = normalizeEmail(old.primaryEmail);
+        // A contradictory or malformed listing is not a deletion.
+        if (!oldEmail || oldEmail === email) continue;
+        const moved = await changeEmail(env, holder, email, oldEmail, guard);
+        if (!moved && r.howner) {
+          guard();
+          await env.DB.batch(blockRecycledOwnerEmail(env, holder, recycled));
+        }
+      } else {
+        await deleteUser(
+          env,
+          holder,
+          "directory_new_id",
+          guard,
+          o.ctx,
+          recycled,
+        );
+      }
+    }
     if (r.uid) {
       await applyLinked(env, u, email, r as Row & { uid: string }, guard, o);
       continue;
     }
-    // Unknown id behind an address another row holds (a free address is
-    // created by bindPage in the listings).
-    if (!email || u.deleted || u.suspended || !r.hid) continue;
-    if (r.hsub === u.id) continue;
-    if (!domains.has(email.slice(email.lastIndexOf("@") + 1))) continue;
-    if (r.howner) {
-      logWarn("directory_recycled_owner_address");
-      continue;
-    }
+    if (!collision) continue;
     let readmit: { sub: string; previousUserId: string } | undefined;
     if (!r.hsub) {
+      // No previous subject to verify. Never relink or evict an owner
+      // solely because a directory entry has their address.
+      if (r.howner) {
+        logWarn("directory_unlinked_owner_address");
+        continue;
+      }
       // No Google link. An admin reset it (google_relink): the same person,
       // relinked by email, keeping their id, shares and spaces.
       if (r.hrelink && r.hstatus !== "removed") {
         guard();
         await env.DB.batch([
-          stmt(env.DB, RELINK).bind(r.hid, u.id, o.tenant, Date.now(), email),
-          stmt(env.DB, RELINKED).bind(r.hid, u.id),
+          stmt(env.DB, RELINK).bind(holder, u.id, o.tenant, Date.now(), email),
+          stmt(env.DB, RELINKED).bind(holder, u.id),
         ]);
         logInfo("directory_relinked_after_reset");
         continue;
@@ -385,31 +435,18 @@ export async function applyUsers(
       if (r.hinvite) {
         guard();
         await stmt(env.DB, LINK_INVITE)
-          .bind(r.hid, u.id, o.tenant, Date.now(), email)
+          .bind(holder, u.id, o.tenant, Date.now(), email)
           .run();
         continue;
       }
-      await deleteUser(env, r.hid, "directory_new_id", guard, o.ctx);
+      await deleteUser(env, holder, "directory_new_id", guard, o.ctx);
       // A removed person's address (an admin removal sync can't match by
       // id): the fresh row below is their re-admission, audited (#1146).
       if (r.hstatus === "removed")
-        readmit = { sub: u.id, previousUserId: r.hid };
-    } else {
-      // A new directory id behind an address an old Google-linked row holds:
-      // the old user renamed (their row and shares follow them), or gone
-      // (deletion treatment, which also cuts that address's shares and
-      // memberships: decision 2). Without users.get (no lookup) nothing is
-      // removed on this signal.
-      if (!o.lookup) continue;
-      const old = await o.lookup(r.hsub);
-      const oldEmail =
-        old && !old.deleted ? normalizeEmail(old.primaryEmail) : null;
-      if (oldEmail && oldEmail !== email && r.hstatus !== "removed")
-        await changeEmail(env, r.hid, email, oldEmail, guard);
-      else await deleteUser(env, r.hid, "directory_new_id", guard, o.ctx);
+        readmit = { sub: u.id, previousUserId: holder };
     }
-    // The address is free now: T12's bindPage creates the row (in domain,
-    // active) and its identity; its personal space comes from the trigger.
+    // T12's bindPage creates a fresh member and identity only if the
+    // address was released. A protected owner's row still holds it.
     guard();
     await bindPage(env, [u], {
       tenant: o.tenant,
@@ -430,7 +467,6 @@ async function applyLinked(
   o: ApplyUsersOpts,
 ) {
   if (u.deleted) {
-    if (r.owner) return;
     if (r.status !== "removed" || r.email !== placeholder(r.uid))
       await deleteUser(env, r.uid, "directory_delete", guard, o.ctx);
     return;
@@ -491,14 +527,18 @@ async function applyLinked(
   }
   if (email && r.email && r.email !== email)
     await changeEmail(env, r.uid, r.email, email, guard);
+  else if (r.recycled && !u.suspended && email) {
+    // The original subject has reclaimed its mailbox.
+    guard();
+    await stmt(env.DB, RECLAIMED).bind(r.uid, email, u.id).run();
+  }
 }
 
 /**
  * The deletion treatment: removed (setUserStatus), then in one batch the
  * shares the user holds (their current address's), every space membership
  * (sync and manual) and the address itself (a placeholder), then the
- * sockets close. Never the owner (setUserStatus and every statement exclude
- * that row).
+ * sockets close. The guarded write preserves exempt owners, and cleanup skips them.
  */
 export async function deleteUser(
   env: Env,
@@ -506,16 +546,21 @@ export async function deleteUser(
   why: AuditReason,
   guard: Guard,
   ctx?: Ctx,
+  recycled?: RecycledAddress,
 ): Promise<void> {
   guard();
-  await setUserStatus(env, uid, "removed", why, SYSTEM_ACTOR, ctx);
-  // Not re-guarded: the removal committed, and deletions are never held.
-  await env.DB.batch([
-    stmt(env.DB, DROP_SHARES).bind(uid),
-    stmt(env.DB, DROP_MEMBERSHIPS).bind(uid),
-    stmt(env.DB, PLACEHOLDER).bind(uid, placeholder(uid)),
+  await setUserStatus(env, uid, "removed", why, SYSTEM_ACTOR, ctx, {
+    recycled,
+  });
+  const holder = [uid, recycled?.email ?? null, recycled?.subject ?? null];
+  const [, , , released] = await env.DB.batch([
+    stmt(env.DB, DROP_SHARES).bind(...holder),
+    stmt(env.DB, DROP_ROWS).bind(...holder),
+    stmt(env.DB, DROP_MEMBERSHIPS).bind(...holder),
+    stmt(env.DB, PLACEHOLDER).bind(...holder, placeholder(uid)),
   ]);
-  await revokeUserLive(env, uid, "directory delete", ctx);
+  if (released?.meta.changes)
+    await revokeUserLive(env, uid, "directory delete", ctx);
 }
 
 /** A new primary address: the shared move (shares follow the person). */
@@ -525,10 +570,11 @@ async function changeEmail(
   from: string,
   to: string,
   guard: Guard,
-): Promise<void> {
+): Promise<boolean> {
   guard();
-  if (!(await moveUserEmail(env, uid, from, to)))
-    logWarn("directory_email_taken");
+  if (await moveUserEmail(env, uid, from, to)) return true;
+  logWarn("directory_email_taken");
+  return false;
 }
 
 /**

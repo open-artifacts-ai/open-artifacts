@@ -18,7 +18,6 @@ export interface CurrentSpace {
  * no lookup request. Nothing is resolved while the `spaces` feature is off.
  *
  * Only on the library's routes: elsewhere `?space=` belongs to that page
- * (/settings/spaces?space=<id> names spaces the caller may have no role in),
  * and the header search, mounted everywhere, must leave it alone.
  */
 const LIBRARY = new Set(["/", "/mine", "/shared", "/team", "/search"]);

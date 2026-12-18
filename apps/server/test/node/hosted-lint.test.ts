@@ -12,6 +12,9 @@ const SRC = join(import.meta.dirname, "../../src");
 
 /** `file: enclosing function` → why this read only tightens or reports. */
 const READS: Record<string, string> = {
+  "multitenant/env.ts: (module)": "type only, the dispatcher cannot set HOSTED",
+  "multitenant/env.ts: withTenantEnv":
+    "forces hosted restrictions on the shared entrypoint",
   "auth/broker-transport.ts: brokerFetch":
     "fail closed: a hosted install never reaches a broker over HTTPS (no binding, no props: broker_unavailable)",
   "auth/broker-transport.ts: brokerTransportKind":
@@ -22,8 +25,28 @@ const READS: Record<string, string> = {
     "fail closed: hosted installs admit by invite only, never by domain",
   "auth/config.ts: googleConfig":
     "fail closed: hosted Google login requires the broker transport",
+  "auth/config.ts: directProviderConfig":
+    "fail closed: hosted Microsoft/GitHub login requires the broker transport (#3087)",
+  "auth/config.ts: appleConfig":
+    "fail closed: hosted Apple login requires the broker transport (#3087)",
+  "index.ts: fetch":
+    "fail closed: the platform migration prop is honored only on hosted installs. Self-hosted workers reject it.",
+  "mcp/gateway-entry.ts: isGatewayCall":
+    "tightens (#849 Slice 3): the MCP gateway's verified identity (ctx.props.mcpGateway) is honoured only on a hosted install, at /mcp; self-host ignores the props",
+  "content/xshare.ts: authorizeHost":
+    "fail closed: remote frames require a hosted install and a distinct, valid content origin",
+  "services/xshare-transport.ts: sharingEnabled":
+    "fail closed: cross-instance sharing requires a hosted install, private gate, broker key and enabled flag",
+  "services/member-index.ts: memberIndexReady":
+    "reports (#849 Slice 3): only a hosted install with the login gate and its keys tells the platform's membership index which people it has; self-host never calls it",
   "services/hosted-optout.ts: hostedOptoutOn":
     "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
+  "services/user-word-recall.ts: recallEnabled":
+    "fail closed (#4992): hosted installs also require the semantic recall rollout flag before using either binding",
+  "services/user-word-recall.ts: recallAccess":
+    "tightens (#4992): hosted installs also reserve a daily embedding budget in their own database",
+  "auth/config.ts: codesAvailable":
+    "fail closed: hosted code login requires Turnstile, so email sign-in is not usable without it (#3087)",
   "services/login.ts: loginEditable":
     "tightens (#2520, #2802): only a hosted install whose invocation carries the platform's LOGIN gate and LOGIN_EDITABLE prop may change its login domains; self-host sets them in setup, hosted without the gate (prod, until it is bound) changes nothing",
   "services/shares.ts: emailShare":
@@ -38,6 +61,7 @@ const READS: Record<string, string> = {
     "tightens: no guest share notice on hosted (guests there were always capped)",
   "auth/sign-in.ts: authProviders":
     "reports: AuthProviders.hosted (review item 36c)",
+  "auth/sign-in.ts: authProvidersLive": "reports: AuthProviders.hosted (#3087)",
   "cron.ts: run":
     "no access change: hosted's nightly call doesn't mark the day for RECOVERY_CRON, which a hosted install never gets (O1)",
   "cron.ts: daily":
@@ -76,6 +100,10 @@ const READS: Record<string, string> = {
     "fail closed: hosted installs do not run self-hosted GitHub App manifest setup or hold an App private key (#2619)",
   "services/github-app.ts: githubReadsConfigured":
     "type only + fails closed via githubAppSelfHostOnly: hosted installs do not mint self-hosted App tokens (#2619)",
+  "flags/index.ts: buildFlagContexts":
+    "reports: the install.hosted attribute of the Quonfig evaluation context (#3947); the flag evaluator never enables a feature or loosens a check from it",
+  "hosted-env.ts: validateHostedEnv":
+    "fail closed: enforces hosted cross-field env invariants (opt-out platform, Google broker, directory broker) only when HOSTED=1",
 };
 
 function files(dir: string): string[] {

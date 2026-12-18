@@ -5,7 +5,7 @@ import {
   rmdirSync,
   rmSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   type AdapterDeps,
   agentDirEnv,
@@ -15,6 +15,7 @@ import {
 import { codexHome } from "./codex.ts";
 import { hermesHome } from "./hermes.ts";
 import { skillDir } from "./skill.ts";
+import { stdioPaths } from "./stdio-harness.ts";
 import { readInstallFile, updateInstallFile } from "./step.ts";
 
 type Deps = Pick<AdapterDeps, "home" | "env" | "busHome">;
@@ -30,6 +31,8 @@ export function leftoverTargets(deps: Deps): {
 } {
   const env = deps.env ?? {};
   const p = paths(deps as AdapterDeps);
+  const kimi = stdioPaths(deps, "kimi-work");
+  const gemini = stdioPaths(deps, "gemini-cli");
   const piDir = agentDirEnv(deps.home, env) ?? join(deps.home, ".pi/agent");
   const skill = (h: Parameters<typeof skillDir>[1]) =>
     skillDir({ home: deps.home, env }, h);
@@ -40,6 +43,8 @@ export function leftoverTargets(deps: Deps): {
       ...p.opencodeConfigs,
       p.opencodeCli,
       p.agyMcp,
+      ...(kimi.valid ? [kimi.config] : []),
+      ...(gemini.valid ? [gemini.config] : []),
     ],
     dirs: [
       skill("claude"),
@@ -50,10 +55,35 @@ export function leftoverTargets(deps: Deps): {
       join(ompAgentDir(deps.home, env), "extensions"),
       join(piDir, "extensions"),
       skill("opencode"),
+      join(
+        env.OPENCODE_CONFIG_DIR ??
+          join(env.XDG_CONFIG_HOME ?? join(deps.home, ".config"), "opencode"),
+        "plugins",
+      ),
+      skill("cyberstrike"),
+      join(
+        env.CYBERSTRIKE_CONFIG_DIR ??
+          join(
+            env.XDG_CONFIG_HOME ?? join(deps.home, ".config"),
+            "cyberstrike",
+          ),
+        "plugins",
+      ),
       skill("openclaw"),
       // agy's config folders, when install made them for its mcp_config.json,
       // the oa-bus plugin (agy S2) and the skill (agy S4).
       skill("antigravity"),
+      skill("freehand"),
+      skill("t3code"),
+      ...(kimi.valid
+        ? [
+            kimi.skills,
+            dirname(kimi.config),
+            join(kimi.dir, "runtime/kimi-code"),
+            join(kimi.dir, "runtime"),
+          ]
+        : []),
+      ...(gemini.valid ? [gemini.skills, gemini.dir] : []),
       join(deps.home, ".gemini", "config", "plugins"),
       join(deps.home, ".gemini", "config"),
       join(deps.home, ".gemini"),

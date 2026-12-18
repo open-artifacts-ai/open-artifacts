@@ -35,6 +35,7 @@ import { userActor } from "../src/services/audit.js";
 import { SYNC_DO_NAME } from "../src/services/directory.js";
 import { type TestHoldIo, testHold } from "../src/test-hooks/held.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
+import { backgroundWork } from "./drain.js";
 import { login } from "./helpers.js";
 
 // P2 Task 14: test hooks for P5's cross-tenant suite.
@@ -135,7 +136,7 @@ async function call(
     headers?: Record<string, string>;
   } = {},
 ) {
-  const waits: Promise<unknown>[] = [];
+  const work = backgroundWork();
   const r = await worker.fetch(
     new Request(
       `${init.scheme ?? "http"}://${init.host ?? "app.localhost"}${path}`,
@@ -152,11 +153,11 @@ async function call(
     ) as never,
     e,
     {
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
+      waitUntil: work.ctx.waitUntil,
       passThroughOnException() {},
     } as never,
   );
-  await Promise.all(waits);
+  await work.drain();
   return r;
 }
 /** test_otps rows holding `code` (0 when the table doesn't exist). */
@@ -720,6 +721,79 @@ describe("hooks", () => {
     )?.id;
     await revokeAllGrants(e, uid as string);
     expect((await mcp(accessToken)).status).toBe(401);
+  });
+
+  it("oauth-client: { resource } picks the endpoint; {} and no body give a main token; bad input and disabled memory are refused", async () => {
+    const off = on();
+    await refused404(
+      await hook(off, TEST_HOOKS.oauthClient, { resource: "/memory/mcp" }),
+      "bad_input",
+    );
+    const e = on({ FLAG_OVERRIDES: "memory.enabled=1" });
+    const at = (path: string, t: string) =>
+      call(e, path, {
+        scheme: "https",
+        body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        headers: {
+          authorization: `Bearer ${t}`,
+          accept: "application/json, text/event-stream",
+        },
+      });
+    const mint = async (body?: unknown) =>
+      OAuthClientHookResultSchema.parse(
+        await (
+          await call(e, TEST_HOOKS.oauthClient, { body, key: KEY })
+        ).json(),
+      ).accessToken;
+    const memory = await mint({ resource: "/memory/mcp" });
+    expect((await at("/memory/mcp", memory)).status).toBe(200);
+    expect((await at("/mcp", memory)).status).toBe(401);
+    for (const body of [undefined, {}, { resource: "/mcp" }]) {
+      const main = await mint(body);
+      expect((await at("/mcp", main)).status).toBe(200);
+      expect((await at("/memory/mcp", main)).status).toBe(401);
+    }
+    for (const bad of [
+      { resource: "/elsewhere" },
+      { resource: "https://app.localhost/memory/mcp" },
+      { resource: 1 },
+      { other: true },
+      { resource: "/mcp", extra: 1 },
+    ])
+      await refused404(await hook(e, TEST_HOOKS.oauthClient, bad), "bad_input");
+  });
+
+  it("oauth-client { resource: /memory/mcp } with OAUTH_STORE=d1 and no OAUTH_KV binding works at /memory/mcp", async () => {
+    const raw = on({
+      OAUTH_STORE: "d1",
+      FLAG_OVERRIDES: "memory.enabled=1",
+    }) as unknown as Record<string, unknown>;
+    delete raw.OAUTH_KV;
+    const e = raw as unknown as Env;
+    await env.DB.prepare(
+      "insert into settings (key, value) values (?, '1') on conflict(key) do nothing",
+    )
+      .bind(BACKFILLED_KEY)
+      .run();
+    const r = await hook(e, TEST_HOOKS.oauthClient, {
+      resource: "/memory/mcp",
+    });
+    expect(r.status).toBe(200);
+    const { accessToken } = OAuthClientHookResultSchema.parse(await r.json());
+    const at = (path: string) =>
+      call(e, path, {
+        scheme: "https",
+        body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          accept: "application/json, text/event-stream",
+        },
+      });
+    expect((await at("/memory/mcp")).status).toBe(200);
+    expect((await at("/mcp")).status).toBe(401);
+    await env.DB.prepare("delete from settings where key = ?")
+      .bind(KV_WRITES_OFF_KEY)
+      .run();
   });
 
   it("oauth-client with OAUTH_STORE=d1 and no OAUTH_KV binding: the grant lives in D1", async () => {

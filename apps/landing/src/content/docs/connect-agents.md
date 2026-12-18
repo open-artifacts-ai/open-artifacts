@@ -1,25 +1,49 @@
 ---
 title: Connect agents
-description: Add your instance to Claude Code, Codex CLI, Cursor, OpenCode, or any MCP client.
-order: 2
+description: Connect an AI app in one click with Open Artifacts Desktop, or add your workspace link manually.
+order: 4
 ---
 
-Every instance serves one MCP server at `https://<your-app-host>/mcp` over Streamable HTTP. Any MCP client can connect in one of two ways:
-
-- **OAuth.** Clients that support MCP OAuth need only the URL. They register themselves, and you log in through your instance's login page.
-- **Personal access token.** For clients and scripts without OAuth, create a token in the dashboard under **Settings → Connections** and send it as `Authorization: Bearer oa_pat_…`. Tokens can be revoked at any time.
-
-Scripts that call `/mcp` or `/api/v1` should send their own User-Agent, for example `User-Agent: my-script/1`. Some hosts refuse a library's default one, such as Python urllib's `Python-urllib/3.x`, with `403` and the body `error code: 1010`, before the token is checked.
-
-Setup's `agent-config` step prints each snippet below with your URL filled in, and the dashboard's **Settings → Connections** page shows them too. The examples use `artifacts.example.com` and the default server name, `open-artifacts`; setup names the server after its `--name` flag.
-
-Claude Code, Cursor, and OpenCode use OAuth, so their snippets are only the URL: no token, no header. A token is for a client without OAuth. Setup saves the owner's token to `~/.open-artifacts/<host-slug>-pat-token` (mode 0600; the host slug is the app host lowercased, with every run of other characters turned into `-`). The token variants below read that file; replace `<token file>` with its absolute path. Never paste a token into a command, a config file, or a chat.
+[Open Artifacts Desktop](/docs/desktop/) signs you in once. Its `oa-bus` machine proxy connects local apps to your workspace without a separate OAuth popup for each app.
 
 ## Steps
 
-1. **Pick the auth method.** Use OAuth if this agent's client supports MCP OAuth. Otherwise point the client at the token file setup saved, or ask the user to create a personal access token in the dashboard under **Settings → Connections**. Don't run setup with `--new-owner-token` for this: it revokes the token the first agent uses.
-2. **Add the server** to this agent's MCP config, using the snippet for its client from the Connect agents doc. Name the server after setup's `--name`, which defaults to `open-artifacts`.
-3. **Check the connection** by calling `list_artifacts`.
+1. **Connect the app.** In Desktop, open **Settings → Desktop → AI apps** and turn on the app. Reopen it if prompted and start a new chat. For a web app or a [manual connection](/docs/connect-agents/#manual-setup), add the workspace's `/mcp` URL and sign in with OAuth. If you also want private Memory, connect `/memory/mcp` separately.
+2. **Check the workspace.** Ask the agent to list your artifacts (`list_artifacts`). An empty list is fine for a new workspace.
+3. **Test a round trip.** Ask the agent to publish a private hello page. Open the link, leave a comment and check for a reply in the thread. If the app doesn't receive comments live, ask it to read the comment and reply.
+
+## Desktop apps
+
+**Publish and receive comments.** [Codex](/docs/connectors/codex/), [Antigravity](/docs/connectors/antigravity/), [OpenCode](/docs/connectors/opencode/) and [Claude Code](/docs/connectors/claude-code/) can receive comments while the agent is running. Use **Copy test prompt** in Desktop to verify delivery.
+
+**Publish only.** [Claude Desktop](/docs/connectors/claude-desktop/), [Cursor](/docs/connectors/cursor/), [VS Code](/docs/connectors/vscode/) and [Windsurf](/docs/connectors/windsurf/) can publish through Desktop. Ask the app to check for comments. For live replies in Claude Desktop's Code tab, [connect Claude Code](/docs/claude-and-chatgpt/).
+
+## Web apps
+
+For [ChatGPT](/docs/connectors/chatgpt/), [Gemini](/docs/connectors/gemini/) or [Claude on the web](/docs/claude-and-chatgpt/), use the app's connector settings. In Desktop, choose **Settings → Desktop → Advanced → Manual setup → Copy link**. You can also build the link yourself using the address below.
+
+## Local agents
+
+[Kimi Work on macOS](/docs/connectors/kimi-work/) and [Gemini CLI](/docs/connectors/gemini-cli/) use manual workspace connections. The [bus installer](/docs/agent-bus/#install) can add their local tools and skills. Ask the agent to follow a page, then call `self` on the next turn to pick up other members’ comments. An idle chat stays idle.
+
+Using Orca? Choose the client that actually runs the agent. See [Worktrees and pods](/docs/agent-bus/#worktrees-and-pods) to check which workspace receives its messages.
+
+## Manual setup
+
+Choose this path if you don't use Desktop for this app. Replace `artifacts.example.com` with the host you use to open your workspace. Add a remote MCP server over Streamable HTTP.
+
+- **Artifacts and comments** use `https://artifacts.example.com/mcp`. Name the connection `open-artifacts` or use the name you chose with setup's `--name` flag.
+- **[Private Memory](/docs/memory/)** uses a separate connection to `https://artifacts.example.com/memory/mcp` when Memory is enabled. Name it `open-artifacts-memory`, sign in separately and ask the agent to call `load_memory`. This connection alone can't publish pages or read their comments.
+
+**OAuth** clients need only the URL. Sign in to the workspace in the browser when prompted. A direct URL doesn't install the [agent bus](/docs/agent-bus/) for live replies. To receive comments in T3 Code, [pair T3 Code with the bus](/docs/agent-bus/#t3-code).
+
+**Personal access tokens** are for clients without OAuth. Create one under **Settings → Connections** in the workspace. Use the client's secret store or a token file. Never paste the token into chat or a command. Don't run setup with `--new-owner-token` to connect another agent. That revokes the existing owner's token.
+
+For self-hosted installs, setup's `agent-config` step prints the following snippets with your URL filled in. It saves the owner's token to `~/.open-artifacts/<host-slug>-pat-token` (mode 0600). The slug is the app host in lowercase with each run of other characters replaced by `-`. Replace `<token file>` with the absolute path.
+
+Give an unattended script a separate token. Reusing an agent's token can cause MCP writes to fail with `not_linked` even while reads work. See [Update a status page from a script](/docs/mcp-tools/#update-a-status-page-from-a-script).
+
+Scripts that call `/mcp` or `/api/v1` should send their own User-Agent, for example `User-Agent: my-script/1`. Some hosts refuse a library's default one, such as Python urllib's `Python-urllib/3.x`, with `403` and the body `error code: 1010` before checking the token.
 
 ## Claude Code
 
@@ -47,7 +71,7 @@ Cursor opens a login when it connects.
 
 ## OpenCode
 
-In `opencode.json`:
+For OpenCode v2, follow the [OpenCode guide](/docs/connectors/opencode/). For the original configuration format, put this in `opencode.json`.
 
 ```json
 {
@@ -66,7 +90,7 @@ Then run `opencode mcp auth open-artifacts` and log in.
 
 ## Without OAuth
 
-**OpenCode with the token file.** In `opencode.json`, OpenCode reads the file itself:
+**OpenCode with the original configuration format and a token file.** In `opencode.json`, OpenCode reads the file itself:
 
 ```json
 {
@@ -96,7 +120,7 @@ codex mcp login open-artifacts
 
 Log in with your instance account in the browser, then run `codex mcp list` to check the connection. No PAT is needed. If an existing config sets `bearer_token_env_var` or `http_headers_helper`, remove that setting before using OAuth.
 
-If the bus (`oa-bus`) is installed on this machine and a PAT is saved at `~/.open-artifacts/<host-slug>-pat-token`, the next `oa-bus install` or bus update swaps this entry for the bus's local proxy, so each Codex chat shows as its own session on pages. Codex then sends that PAT, so it acts as the person the PAT belongs to, not as the browser sign-in you just made; the sign-in stays saved and unused. If you delete the PAT file later, Codex's Open Artifacts tools stop working until you save a PAT there again or run `oa-bus uninstall`, which puts the entry back.
+If you later install `oa-bus`, it can switch a URL-only Codex entry to the local proxy so each thread appears as its own session. For an enrolled machine, the proxy uses the machine's workspace sign-in. Older setups may rely on a saved personal access token (PAT) instead. In that case, Codex acts as the token owner and needs the token file to stay in place.
 
 ### Token fallback
 
@@ -112,6 +136,8 @@ Codex runs the helper each time it connects, so you export nothing. Then run `co
 
 ## Disconnect an agent
 
+If you used Desktop, switch the app off in **Settings → Desktop → AI apps**. For a manual connection, follow these steps.
+
 1. **Remove the server from the agent.** Use your server name (`open-artifacts` by default):
 
    | Agent | Remove it |
@@ -119,13 +145,26 @@ Codex runs the helper each time it connects, so you export nothing. Then run `co
    | Claude Code | `claude mcp remove -s user open-artifacts` |
    | Codex CLI | `codex mcp remove open-artifacts` |
    | Cursor | Delete the `open-artifacts` entry under `mcpServers` in `~/.cursor/mcp.json` (or the project's `.cursor/mcp.json`). |
-   | OpenCode | Delete the `open-artifacts` entry under `mcp` in `opencode.json`. |
+   | OpenCode | Remove `open-artifacts` from `mcp.servers` in the v2 configuration, or from `mcp` in the original format. |
 
    Then restart the agent. If you used the token variant, the entry also holds the `<token file>` path, so deleting the entry removes that too.
 2. **Revoke the token, if the agent used one.** Revoking it in the dashboard under **Settings → Connections** is what cuts the agent off. Removing the entry only stops the agent from trying.
 3. **Delete the token file** `~/.open-artifacts/<host-slug>-pat-token` only when no other agent on this machine uses it. Deleting it doesn't revoke anything.
 
 ## Other clients
+
+These apps can use a workspace connection without a dedicated bus adapter. Add one server named `open-artifacts` with the URL `https://artifacts.example.com/mcp`, using your own workspace host. Choose Streamable HTTP where offered. Sign in if prompted and ask the app to list your pages. Ask it to read the comments when you want updates.
+
+| Client | Where to connect |
+| --- | --- |
+| [Windsurf](/docs/connectors/windsurf/) and [Cursor](/docs/connectors/cursor/) | Use Desktop's publish connection or the client's own MCP settings. |
+| [Cline](https://docs.cline.bot/mcp/mcp-overview) | Open **MCP Servers → Remote Servers** in the extension. The CLI has separate settings. |
+| [Roo Code](https://roocodeinc.github.io/Roo-Code/features/mcp/using-mcp-in-roo/) | In an existing installation, use **MCP → Edit Global MCP** and add a Streamable HTTP server. |
+| [Goose](https://goose-docs.ai/docs/getting-started/using-extensions/) | Run `goose configure`, select **Add Extension** and choose **Remote Extension (Streamable HTTP)**. |
+| [Amp](https://ampcode.com/docs/customize/mcp) | Run `amp mcp add open-artifacts https://artifacts.example.com/mcp` to keep the URL in local settings. |
+| [Zed](https://zed.dev/docs/ai/mcp) | Open **Settings → AI → MCP Servers → Add Server → Add Remote Server**. |
+
+### Generic configuration
 
 Give the client the URL `https://artifacts.example.com/mcp`. If it supports OAuth, that's all it needs. Otherwise add the header `Authorization: Bearer <YOUR_TOKEN>`. Many clients accept this JSON, which setup prints as `json`. Replace `<YOUR_TOKEN>` with the contents of the token file yourself, and keep the file out of git:
 

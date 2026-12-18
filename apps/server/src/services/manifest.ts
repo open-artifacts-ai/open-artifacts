@@ -13,7 +13,10 @@ import {
   LIMITS,
   newId,
   normalizePath,
+  type PresenterNotes,
   type PublishInput,
+  SLIDES_MANIFEST_PATH,
+  type SlidesManifest,
   SNIFF_BYTES,
   textHead,
   UNSUPPORTED_FORMAT_MESSAGE,
@@ -23,6 +26,17 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { decodeBase64 } from "../util/base64.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
+import {
+  badFile as bad,
+  digestOf,
+  type InlineSource,
+  fileTooLarge as tooLarge,
+} from "./publish-file.js";
+import {
+  checkSlidesManifestSize,
+  consumeSlidesManifest,
+  parseSlidesManifest,
+} from "./slides.js";
 
 /** One file of a version, as stored in versions.manifest (JSON). */
 export type ManifestEntry = {
@@ -38,23 +52,8 @@ export type ManifestEntry = {
   digest?: string;
 };
 
-/** SHA-256 hex of an inline file's bytes. */
-async function digestOf(s: InlineSource): Promise<string> {
-  const bytes = "text" in s ? utf8Encoder.encode(s.text) : s.bytes;
-  const h = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", bytes as BufferSource),
-  );
-  return Array.from(h, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-/**
- * Inline files are sized once, here, so their size is exact before any write.
- * Well-formed text stays a string (R2 encodes it natively; `size` is its UTF-8
- * length): no 2× copy of the content in an encoded buffer per publish.
- */
-type InlineSource = { bytes: Uint8Array } | { text: string; size: number };
 export type PlannedSource =
-  | { bytes: Uint8Array }
-  | { text: string; size: number }
+  | InlineSource
   | { uploadId: string }
   /** A file of the current version, reused as is (edits, #1540): same R2 object, nothing written. */
   | { keep: ManifestEntry };
@@ -64,50 +63,13 @@ export type Plan = {
   format: Format;
   language: string | null;
   /**
-   * No `format` and the entry's name implies none: the bytes decide. Text is
-   * `code` (language "text"); anything else is unsupported_format. An
-   * uploaded entry is checked in materialize.
+   * Neither the caller nor the entry name specifies a format. Text defaults
+   * to code until an existing artifact can supply its text format. Other
+   * bytes are unsupported_format, including uploads checked in materialize.
    */
   byBytes?: true;
 };
 
-/** What each bad_request reason says to do next (#1540); others fall back to a generic fix. */
-const REASON_TEXT: Record<string, string> = {
-  invalid_upload:
-    "This upload was already used or has expired. Create a new one with create_upload.",
-  upload_incomplete:
-    "The bytes for this upload have not arrived. PUT the file to the upload url, then publish again.",
-  reserved_name:
-    "That file name is reserved. Rename the file and publish again.",
-  duplicate: "Two files have the same path. Give each file its own path.",
-  case_collision:
-    "Two paths differ only by letter case. Rename one so they differ by more than case.",
-  empty: "No files were given. Pass at least one file in files.",
-  invalid_base64:
-    "The base64 is not valid. Re-encode the file as standard base64 and publish again.",
-  not_reserved:
-    "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
-};
-const bad = (path: string, reason: string, message?: string) =>
-  new ApiError(
-    "bad_request",
-    message ??
-      REASON_TEXT[reason] ??
-      `Invalid file "${path}" (${reason}). Fix that file and publish again.`,
-    {
-      path,
-      reason,
-    },
-  );
-const tooLarge = (path: string, limit: number) =>
-  new ApiError(
-    "too_large",
-    `"${path}" exceeds the ${limit}-byte limit. Split it, or publish a smaller file.`,
-    {
-      path,
-      reason: "too_large",
-    },
-  );
 /** Inline bytes over LIMITS.inlineBytes: 413 with the create_upload hint (C3). */
 const inlineTooLarge = (path: string) =>
   new ApiError("too_large", INLINE_TOO_LARGE_MESSAGE, {
@@ -226,10 +188,44 @@ function defaultEntry(format: Format, language: string | null): string {
  * PublishInputSchema): every error is an ApiError with details {path, reason};
  * inline bytes (UTF-8 text, decoded base64) total ≤ LIMITS.inlineBytes (413).
  */
-export function planFiles(input: PublishInput): Plan {
-  let budget: number = LIMITS.inlineBytes;
+export type PublishPlanInput = Omit<PublishInput, "format"> & {
+  format?: Format;
+};
+
+export function planFiles(input: PublishPlanInput): Plan {
+  return planInlineFiles(input, LIMITS.inlineBytes, inlineTooLarge);
+}
+
+// Server-rendered Design files can repeat escaped text in the canvas and
+// individual artboards. This budget never applies to caller-supplied files.
+const DESIGN_RENDER_BYTES = 256 * 1024;
+export function planDesignFiles(
+  entry: string,
+  files: Record<string, string>,
+  retainedRenderBytes = 0,
+  /** HTML Artboard bytes in the source: stored in the source and again as served files (#4246). */
+  htmlBytes = 0,
+  /** Content-addressed HTML files written with this plan, bounded by the HTML caps instead of the render budget. */
+  blobBytes = 0,
+): Plan {
+  return planInlineFiles(
+    { entry, files, format: "design" },
+    DESIGN_RENDER_BYTES - retainedRenderBytes + 3 * htmlBytes + blobBytes,
+    (path) =>
+      new ApiError("too_large", "Rendered Design exceeds 256 KiB.", {
+        path,
+        reason: "design_render_too_large",
+      }),
+  );
+}
+
+function planInlineFiles(
+  input: PublishPlanInput,
+  budget: number,
+  tooLarge: (path: string) => ApiError,
+): Plan {
   const take = (path: string, size: number) => {
-    if (size > budget) throw inlineTooLarge(path);
+    if (size > budget) throw tooLarge(path);
     budget -= size;
   };
   /** Text as TextEncoder would store it: lone surrogates become U+FFFD bytes. */
@@ -244,6 +240,25 @@ export function planFiles(input: PublishInput): Plan {
     return { text: v, size };
   };
   const { content, files } = input as { content?: unknown; files?: unknown };
+
+  if (input.format === "slides") {
+    if (content !== undefined || input.entry === undefined)
+      throw bad(
+        "entry",
+        "slides_entry_required",
+        "Slides require files and an explicit .html entry. Include slides.json and all deck assets in files.",
+      );
+    if (
+      !files ||
+      typeof files !== "object" ||
+      !Object.hasOwn(files, SLIDES_MANIFEST_PATH)
+    )
+      throw bad(
+        SLIDES_MANIFEST_PATH,
+        "missing_slides_manifest",
+        "Include slides.json at the bundle root with the deck’s slide text and relative assets.",
+      );
+  }
 
   if (content !== undefined) {
     if (typeof content !== "string") throw bad("content", "invalid");
@@ -269,7 +284,7 @@ export function planFiles(input: PublishInput): Plan {
       (format === "code" ? (entryIn ? inferLanguage(entryIn) : "text") : null);
     const entry = entryIn ?? defaultEntry(format, language);
     // UTF-8 is ≥ 1 byte per UTF-16 unit: reject before encoding when obviously too big.
-    if (content.length > budget) throw inlineTooLarge(entry);
+    if (content.length > budget) throw tooLarge(entry);
     const source = textSource(entry, content);
     checkInline(entry, format, source, byBytes);
     return {
@@ -277,6 +292,7 @@ export function planFiles(input: PublishInput): Plan {
       entry,
       format,
       language,
+      ...(byBytes ? { byBytes: true as const } : {}),
     };
   }
 
@@ -298,6 +314,12 @@ export function planFiles(input: PublishInput): Plan {
   const byPath = new Map<string, string>(); // normalized → original key
   for (const key of keys) {
     if (RESERVED_KEYS.has(key)) throw bad(key, "reserved_name");
+    if (input.format === "slides" && /^[a-z][a-z\d+.-]*:/i.test(key))
+      throw bad(
+        key,
+        "absolute",
+        "Use a relative bundle path for each Slides file.",
+      );
     const p = norm(key);
     if (byPath.has(p)) throw bad(key, "duplicate");
     byPath.set(p, key);
@@ -337,13 +359,12 @@ export function planFiles(input: PublishInput): Plan {
   for (const [path, key] of byPath) {
     const v = record[key];
     if (typeof v === "string") {
-      if (v.length > budget) throw inlineTooLarge(key);
+      if (v.length > budget) throw tooLarge(key);
       out.push({ path, source: textSource(key, v) });
     } else if (v && typeof v === "object" && "base64" in v) {
       const b64 = (v as { base64: unknown }).base64;
       if (typeof b64 !== "string") throw bad(key, "invalid_base64");
-      if (b64.length > Math.ceil((budget * 4) / 3) + 3)
-        throw inlineTooLarge(key);
+      if (b64.length > Math.ceil((budget * 4) / 3) + 3) throw tooLarge(key);
       const bytes = decodeBase64(b64);
       if (!bytes) throw bad(key, "invalid_base64");
       take(key, bytes.length);
@@ -491,9 +512,7 @@ export async function planEdits(
   };
 }
 
-const inlineSize = (
-  s: { bytes: Uint8Array } | { text: string; size: number },
-) => ("text" in s ? s.size : s.bytes.length);
+const inlineSize = (s: InlineSource) => ("text" in s ? s.size : s.bytes.length);
 
 type UploadRow = {
   id: string;
@@ -506,35 +525,87 @@ type UploadRow = {
   consumed: number;
   received_at: number | null;
   digest: string | null;
+  expected_sha256: string | null;
 };
 
 /**
- * An uploaded entry's first SNIFF_BYTES (one R2 range read, the entry only)
- * against the plan's format: 400 binary_entry (unsupported_format when the
- * format came from the bytes). Runs before anything is written or consumed.
+ * Validate stored publish inputs after materialize checked every upload's
+ * artifact, owner, path and completion. Entry sniffing reads only SNIFF_BYTES;
+ * a Slides manifest is read in full within its separate 64 KiB bound. Kept
+ * files originate in the current version's authorized edit plan, never raw
+ * client keys. Runs before anything is written or consumed.
  */
 async function checkUploadedEntry(
   env: Env,
   plan: Plan,
   rows: Map<string, UploadRow>,
-): Promise<void> {
+): Promise<SlidesManifest | undefined> {
   const f = plan.files.find((x) => x.path === plan.entry);
-  if (!f || !("uploadId" in f.source)) return;
-  const row = rows.get(f.source.uploadId) as UploadRow;
-  const obj = await env.FILES.get(row.r2_key, {
-    range: { offset: 0, length: SNIFF_BYTES },
-  });
-  if (!obj) throw bad(f.path, "upload_incomplete");
-  const head = new Uint8Array(await obj.arrayBuffer());
-  if (isHeic(f.path, head)) throw heic(f.path);
-  const r = checkEntry(
-    f.path,
-    plan.format,
-    head,
-    row.size > head.length,
-    row.content_type,
-  );
-  if (r) throw plan.byBytes ? noViewer(f.path) : refuse(f.path, r);
+  const row = f && "uploadId" in f.source ? rows.get(f.source.uploadId) : null;
+  const source =
+    plan.format === "slides"
+      ? plan.files.find((file) => file.path === SLIDES_MANIFEST_PATH)?.source
+      : undefined;
+  let manifest: SlidesManifest | undefined;
+  if (source && !("uploadId" in source) && !("keep" in source)) {
+    checkSlidesManifestSize(inlineSize(source));
+    manifest = parseSlidesManifest(
+      "text" in source ? source.text : source.bytes,
+    );
+  }
+  const stored =
+    source && "uploadId" in source
+      ? rows.get(source.uploadId)
+      : source && "keep" in source
+        ? source.keep
+        : null;
+  const inputs = [
+    ...(row && f
+      ? [
+          {
+            path: f.path,
+            key: row.r2_key,
+            size: row.size,
+            contentType: row.content_type,
+            entry: true,
+          },
+        ]
+      : []),
+    ...(stored
+      ? [
+          {
+            path: SLIDES_MANIFEST_PATH,
+            key: "r2_key" in stored ? stored.r2_key : stored.key,
+            size: stored.size,
+            contentType: "application/json",
+            entry: false,
+          },
+        ]
+      : []),
+  ];
+  for (const input of inputs) {
+    if (!input.entry) checkSlidesManifestSize(input.size);
+    const obj = await env.FILES.get(
+      input.key,
+      input.entry ? { range: { offset: 0, length: SNIFF_BYTES } } : undefined,
+    );
+    if (!obj) throw bad(input.path, "upload_incomplete");
+    if (!input.entry) {
+      manifest = await consumeSlidesManifest(obj);
+      continue;
+    }
+    const head = new Uint8Array(await obj.arrayBuffer());
+    if (isHeic(input.path, head)) throw heic(input.path);
+    const r = checkEntry(
+      input.path,
+      plan.format,
+      head,
+      input.size > head.length,
+      input.contentType,
+    );
+    if (r) throw plan.byBytes ? noViewer(input.path) : refuse(input.path, r);
+  }
+  return manifest;
 }
 
 /**
@@ -549,7 +620,7 @@ export async function materialize(
   userId: string,
   plan: Plan,
   /** Record each inline file's digest (hosted: the free storage cap). */
-  o: { digest?: boolean } = {},
+  o: { digest?: boolean; presenterNotes?: PresenterNotes } = {},
 ): Promise<{
   manifest: ManifestEntry[];
   written: string[];
@@ -592,7 +663,11 @@ export async function materialize(
     total += row.size;
   }
   if (total > LIMITS.publishBytes) throw tooLarge("files", LIMITS.publishBytes);
-  await checkUploadedEntry(env, plan, rows);
+  if (plan.format === "design")
+    throw new Error("native capture is module-private");
+  const slidesManifest = await checkUploadedEntry(env, plan, rows);
+  if (plan.format === "slides")
+    checkSlidesBundle(plan, slidesManifest, o.presenterNotes);
 
   const written: string[] = [];
   const manifest: ManifestEntry[] = [];
@@ -608,7 +683,11 @@ export async function materialize(
         path: f.path,
         key: row.r2_key,
         size: row.size,
-        contentType: row.content_type,
+        contentType:
+          plan.format === "slides" &&
+          (f.path === plan.entry || f.path === SLIDES_MANIFEST_PATH)
+            ? contentTypeFor(f.path)
+            : row.content_type,
         ...(row.digest ? { digest: row.digest } : {}),
       });
       continue;
@@ -639,4 +718,36 @@ export async function materialize(
     throw (failed as PromiseRejectedResult).reason;
   }
   return { manifest, written, uploadIds: ids };
+}
+
+function checkSlidesBundle(
+  plan: Plan,
+  manifest: SlidesManifest | undefined,
+  presenterNotes?: PresenterNotes,
+): void {
+  const files = new Map(plan.files.map((file) => [file.path, file.source]));
+  if (!manifest)
+    throw bad(
+      SLIDES_MANIFEST_PATH,
+      "missing_slides_manifest",
+      "Include slides.json at the bundle root.",
+    );
+  for (const path of manifest.assets) {
+    if (!files.has(path))
+      throw bad(
+        path,
+        "missing_slides_asset",
+        `slides.json lists "${path}", but files does not include it. Upload that asset or fix slides.json.`,
+      );
+  }
+  if (presenterNotes) {
+    const ids = new Set(manifest.slides.map((slide) => slide.id));
+    for (const id of Object.keys(presenterNotes))
+      if (!ids.has(id))
+        throw bad(
+          "presenterNotes",
+          "unknown_slide",
+          `Speaker note "${id}" has no matching slide ID in slides.json.`,
+        );
+  }
 }

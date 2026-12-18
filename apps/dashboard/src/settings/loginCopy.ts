@@ -8,20 +8,31 @@ export const LOGIN = {
   methodsTitle: "How people log in",
   /** Names only the methods that are on (Design). */
   methodsSub: (instance: string, m: Methods) =>
-    `${
-      m.google && m.email
-        ? "Everyone who can get in may use either."
-        : m.google
-          ? "Everyone who can get in uses Google."
-          : "Everyone who can get in uses an email code."
-    } These were set when ${instance} was created.`,
+    m.google && m.email
+      ? `Everyone who can get in may use either. These were set when ${instance} was created.`
+      : m.google
+        ? `Everyone who can get in uses Google. These were set when ${instance} was created.`
+        : m.email
+          ? `Everyone who can get in uses an email code. These were set when ${instance} was created.`
+          : `Everyone who can get in uses the enabled sign-in methods for ${instance}.`,
   google: "Google",
   googleLine: '"Continue with Google", with a work or personal Google account.',
+  microsoft: "Microsoft",
+  microsoftLine:
+    '"Continue with Microsoft", with a work, school, or personal Microsoft account.',
+  github: "GitHub",
+  githubLine: '"Continue with GitHub", with a GitHub account.',
+  apple: "Apple",
+  appleLine: '"Continue with Apple", with an Apple Account.',
   email: "Email code",
   emailLine:
     "A six-digit code sent to their address. For people without a Google account.",
   methodsNote:
     "Shown so you know what your people will see. They can't be changed here yet.",
+  methodsNoteEditable:
+    "Google and email codes are set at setup. Configured additional providers can be turned on or off here.",
+  notConfigured: "Not configured on this instance.",
+  lastMethodNote: "At least one sign-in method must stay on.",
 
   whoTitle: "Who can get in",
   whoSub: "Two ways in. They work together.",
@@ -31,7 +42,9 @@ export const LOGIN = {
       ? "Any address, at any company. Only that exact address gets in, with its own Google account or an email code. Remove them in Members and both stop working."
       : m.google
         ? "Any address, at any company. Only that exact address gets in, with its own Google account. Remove them in Members and it stops working."
-        : "Any address, at any company. Only that exact address gets in, with an email code sent to it. Remove them in Members and it stops working.",
+        : m.email
+          ? "Any address, at any company. Only that exact address gets in, with an email code sent to it. Remove them in Members and it stops working."
+          : "Any address, at any company. Only that exact address gets in, with an enabled sign-in method. Remove them in Members and it stops working.",
   domain: "Anyone at your domain",
   domainLine:
     "Anyone who logs in with Google from your domain joins as a member, with no invite.",
@@ -48,13 +61,14 @@ export const LOGIN = {
   rolesTitle: "Members and guests",
   member: "Member",
   memberLine:
-    "Part of the team. Sees its spaces and can publish. Joins by your domain, or by an invite.",
+    "Part of the team. Can access shared folders and publish. Joins by your domain, or by an invite.",
   guest: "Guest",
   guestLine:
     "Sees only the pages shared with them, and can comment there. Free. Becomes a guest when you share a page with their address.",
 
   pillOn: "on",
   pillOff: "off",
+  pillNotConfigured: "not configured",
   pillAlways: "always on",
   pillSetup: "set at setup",
 } as const;
@@ -71,6 +85,31 @@ export const DOMAIN_ON = {
   again: "You will log in again to confirm it is you.",
   confirm: "Log in again and turn on",
 } as const;
+
+/** #2580: the domain join's seat limit (OA Product's words on #2580). */
+export const SEAT_LIMIT = {
+  label: "Seat limit for people who join by themselves",
+  /** `price`: "$10" on Team, "$25" on Business. */
+  help: (price: string) =>
+    `When this many members is reached, new people from your domains have to be invited. Each member adds ${price} a month.`,
+  /** Under the field: how many members there are now. */
+  now: (n: number) => (n === 1 ? "1 member now." : `${n} members now.`),
+  /** After the limit, for an admin. */
+  ownerOnly: "Only the owner can change it.",
+  /** No limit saved (the join was on before #2580): for the owner, above the suggested number. */
+  unset:
+    "No seat limit is set, so anyone at these domains can join. Save a limit to cap it.",
+  /** The admin's line when no limit is saved. */
+  unsetAdmin: "No seat limit is set, so anyone at these domains can join.",
+  save: "Save limit",
+  saved: "Saved.",
+  failed: "Couldn't save the limit. Try again.",
+  invalid: "Enter a whole number of 1 or more.",
+} as const;
+
+/** #2580: the price a member adds, by plan. */
+export const seatPrice = (tier: string | null | undefined) =>
+  tier === "business" ? "$25" : "$10";
 
 /** The domains as one phrase: "acme.com", "acme.com and acme.io". */
 export const domainList = (domains: readonly string[]) => domains.join(" and ");
@@ -154,6 +193,9 @@ export const WORKSPACE_ONLY_LINE =
 /** A codes-only instance: the address logs in with an email code. */
 export const EMAIL_CODE_LINE = "Logs in with an email code.";
 
+/** An Access install (#4256): Cloudflare Access lets them in, not Google. */
+export const ACCESS_LINE = "Logs in through Cloudflare Access.";
+
 const GMAIL = new Set(["gmail.com", "googlemail.com"]);
 
 /**
@@ -182,6 +224,7 @@ export const reachLine = (email: string, ways: readonly LoginWay[]) => {
       ? "Outside your domain. Logs in with their own Google account or an email code."
       : WORKSPACE_ONLY_LINE;
   if (code) return EMAIL_CODE_LINE;
+  if (ways.includes("access")) return ACCESS_LINE;
   return null;
 };
 

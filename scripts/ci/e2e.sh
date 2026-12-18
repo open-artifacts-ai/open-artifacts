@@ -4,14 +4,15 @@
 #   e2e.sh install  -> checks the Playwright image matches the pinned version, then
 #                      Chromium and WebKit (a no-op: the image has them and their OS deps)
 #   e2e.sh hosts    -> app.localhost and content.localhost resolve to 127.0.0.1
-#   e2e.sh mock|real -> one suite, html report in playwright-report/<suite>; with
+#   e2e.sh mock|real|hosted -> one suite, html report in playwright-report/<suite>; with
 #                      E2E_SHARD=i/n (CI matrix) only that shard, as a blob report in
 #                      blob-report/<suite>/ for the e2e job's merge
+#                      hosted always runs just its Chromium @smoke selection
 #   e2e.sh spaces    -> the real-server suite with spaces on (its own server); with
 #                      E2E_SHARD set, whole, as a blob for the merge
 #   e2e.sh stage-blobs <src> -> validates every *.zip under <src> with unzip -tqq,
 #                      copies intact archives into blob-report/<suite>/, and clears <src>
-#   e2e.sh merge     -> validates and merges the shards' blob reports (mock, real, spaces)
+#   e2e.sh merge     -> validates and merges the shards' blob reports (mock, real, hosted, spaces)
 #                      into playwright-report/<suite>
 #   e2e.sh ui       -> @oa/ui real-browser checks (axe contrast, focus outlines)
 #   e2e.sh landing  -> landing real-browser checks (no horizontal overflow)
@@ -87,19 +88,24 @@ case "${1:-}" in
     grep -q "app.localhost content.localhost" "$hosts_file" ||
       echo "127.0.0.1 app.localhost content.localhost" | $sudo tee -a "$hosts_file" > /dev/null
     ;;
-  mock | real)
+  mock | real | hosted)
     suite=$1
     args=()
-    # The mock suite's pin-bubbles spec serves the built runtime in a stand-in
-    # frame (#2019): build it first, as the dist integration tests do.
-    [ "$suite" = mock ] && pnpm --filter @oa/shared --filter @oa/runtime build
-    [ "$suite" = real ] && args+=(-c playwright.real.config.ts)
-    if [ "$smoke" = true ]; then
+    if [ "$suite" = mock ]; then
+      # The mock suite's pin-bubbles spec serves the built runtime (#2019).
+      pnpm --filter @oa/shared --filter @oa/runtime build
+    else
+      # Real and hosted can run without the mock job. Both import @oa/shared
+      # during test discovery, before globalSetup builds the server.
+      pnpm --filter @oa/shared build
+      args+=(-c "playwright.$suite.config.ts")
+    fi
+    if [ "$smoke" = true ] || [ "$suite" = hosted ]; then
       args+=(--grep @smoke)
       # The real config also has a webkit project; the smoke runs Chromium only
       # (the mock config has no projects).
-      [ "$suite" = real ] && args+=(--project chromium)
-      echo "e2e $suite: smoke (@smoke only), pull request"
+      [ "$suite" != mock ] && args+=(--project chromium)
+      echo "e2e $suite: smoke (@smoke only)"
       # Counted without --shard and reporters: the run's own arguments only.
       require_smoke_tests ${args[@]+"${args[@]}"}
     fi
@@ -112,7 +118,7 @@ case "${1:-}" in
       PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/mock \
         pnpm --filter @oa/dashboard exec playwright test ${args[@]+"${args[@]}"} --reporter=list,html
     else
-      PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/real \
+      PLAYWRIGHT_HTML_OUTPUT_DIR="playwright-report/$suite" \
         pnpm --filter @oa/dashboard exec playwright test ${args[@]+"${args[@]}"}
     fi
     ;;
@@ -170,7 +176,7 @@ case "${1:-}" in
   merge)
     # Each suite's shards, from the e2e job's downloaded artifacts.
     # Only intact ZIPs reach playwright merge-reports (#3414).
-    for suite in mock real spaces; do
+    for suite in mock real hosted spaces; do
       dir="$blob_dir/$suite"
       [ -d "$dir" ] || continue
       stage="$(mktemp -d)"
@@ -213,7 +219,7 @@ case "${1:-}" in
     pnpm --filter @oa/landing test:browser
     ;;
   *)
-    echo "usage: e2e.sh version|install|hosts|mock|real|spaces|stage-blobs|merge|ui|landing" >&2
+    echo "usage: e2e.sh version|install|hosts|mock|real|hosted|spaces|stage-blobs|merge|ui|landing" >&2
     exit 2
     ;;
 esac

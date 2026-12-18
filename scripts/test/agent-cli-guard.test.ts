@@ -256,6 +256,7 @@ describe("agent CLI guard (#2168)", () => {
       "apps/directory-broker/vitest.config.ts": "workerd pool",
       "apps/server/vitest.config.ts": "workerd pool",
       "apps/server/vitest.authz.config.ts": "workerd pool",
+      "apps/server/vitest.multitenant.config.ts": "workerd pool",
       "apps/server/vitest.cpu.config.ts": "workerd pool",
       "packages/provisioning-contract/vitest.workerd.config.ts": "workerd pool",
       "apps/server/vitest.bench.config.ts": "CPU bench",

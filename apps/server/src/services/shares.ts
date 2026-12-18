@@ -17,6 +17,7 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
+import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { capOf, isCommenterRole } from "../auth/policy.js";
 import { isTeammateRow } from "../auth/teammates.js";
 import { requireTeamPlan } from "../billing/plan.js";
@@ -45,6 +46,11 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
+import {
+  enqueueXShare,
+  inheritedShares,
+  listInheritedShares,
+} from "../page-reads/index.js";
 import { closeRuntimeSockets, revokeUserLive } from "../runtime/revoke.js";
 import { audit, userActor } from "./audit.js";
 import { apiFormat } from "./doc-format.js";
@@ -57,11 +63,14 @@ import {
   optoutPlatform,
   platformUnsubscribeUrl,
 } from "./hosted-optout.js";
-import { recordShareItem } from "./inbox-items.js";
+import { deliverSharedMentions, recordShareItem } from "./inbox-items.js";
 import { getSettings } from "./members.js";
 import { outsideAddress, outsideSharingOn } from "./outside.js";
 import { guestRecipients, shareReach } from "./reach.js";
 import { memberIdOfEmail } from "./teammates.js";
+import { shownEffectiveName } from "./users.js";
+import { deliveryStates, drainSharing } from "./xshare-out.js";
+import { sharingEnabled } from "./xshare-transport.js";
 
 export const MAX_SHARES = 200;
 
@@ -94,12 +103,15 @@ const ownerOnly = (
   action: "share" | "unshare" = "share",
 ) => authorize(env, callerOf(user), id, action).then((r) => r.artifact);
 
+export { inheritedShares, listInheritedShares };
+
 export async function listShares(
   env: Env,
   user: Member,
   id: string,
 ): Promise<Share[]> {
   await ownerOnly(env, user, id);
+  // page-read-ok: after-authorize after ownerOnly (authorize share); lists the page's own rows
   const rows = await getDb(env)
     .select({
       email: shares.email,
@@ -110,6 +122,9 @@ export async function listShares(
       ustatus: users.status,
       rm: users.restrictedManual,
       rs: users.restrictedSync,
+      uname: users.name,
+      udisplayName: users.displayName,
+      uhandle: users.handle,
     })
     .from(shares)
     .leftJoin(users, eq(users.email, shares.email))
@@ -131,9 +146,11 @@ export async function listShares(
       },
       cfg,
     ) !== null;
-  return Promise.all(
+  const delivery = await deliveryStates(env, user, id);
+  const directShares = await Promise.all(
     rows.map(async (r) => ({
       ...toShare(r),
+      ...(delivery.has(r.email) ? { delivery: delivery.get(r.email) } : {}),
       ...((await isGuest(r.email, r.orgRole)) ? { guest: true } : {}),
       ...(viewOnly(r) && !isCommenterRole(r.role) ? { viewOnly: true } : {}),
       // #2577: the id of an existing team member; none for an outsider or a guest.
@@ -147,8 +164,19 @@ export async function listShares(
         })
           ? r.uid
           : null,
+      // #4281: effective display name and @handle for known users.
+      name:
+        r.uid !== null
+          ? shownEffectiveName({
+              name: r.uname ?? "",
+              displayName: r.udisplayName ?? null,
+              email: r.email,
+            })
+          : null,
+      handle: r.uhandle ?? null,
     })),
   );
+  return directShares;
 }
 
 /**
@@ -178,6 +206,7 @@ const shareAudit = (
     },
   );
 
+// page-read-ok: writer putShare's no-change test on the page's own row, after authorize(share)
 const SAME_SHARE = `SELECT email, ${SHARE_ROLE_CASE} AS role, created_at AS createdAt FROM shares WHERE artifact_id = ? AND email = ? AND role = ? AND can_comment = ?`;
 const OPTED_OUT =
   "select 1 as x from email_optouts where address_hash in (?1, ?2)";
@@ -188,7 +217,7 @@ const IS_USER = "select 1 as x from users where email = ? limit 1";
 // Only a lapsed guest (removed by the last-share cleanup): an admin or
 // directory removal clears guest_lapsed and stays removed (P3 T6).
 const REACTIVATE_GUEST =
-  "update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2 where email = ?1 and role = 'guest' and status = 'removed' and guest_lapsed = 1";
+  "update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2 where email = ?1 and role = 'guest' and status = 'removed' and guest_lapsed = 1 and erase_claimed_at is null";
 
 /**
  * user.status for a guest lapsing (last share gone) or coming back (a new
@@ -200,12 +229,18 @@ const lapseAudit = (
   env: Env,
   guestId: string,
   status: "removed" | "active",
-  actorId: string,
+  actorId: string | null,
 ) =>
-  audit(env, "user.status", { type: "user", id: guestId }, userActor(actorId), {
-    detail: { status, cause: status === "removed" ? "last_share" : "share" },
-    when: { sql: "changes() > 0", args: [] },
-  });
+  audit(
+    env,
+    "user.status",
+    { type: "user", id: guestId },
+    actorId === null ? { kind: "system", id: null } : userActor(actorId),
+    {
+      detail: { status, cause: status === "removed" ? "last_share" : "share" },
+      when: { sql: "changes() > 0", args: [] },
+    },
+  );
 
 /**
  * Upsert (owner-only). Sharing only ever adds access; see accessLevel.
@@ -240,14 +275,18 @@ export async function putShare(
   )
     throw new ApiError(
       "outside_sharing_off",
-      "Sharing with people outside is off. An owner can turn it on in Settings, Sharing.",
+      "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
     );
+  const crossInstance =
+    outsideAddress(env, email) && (await sharingEnabled(env, user));
+  const grant = newId();
   const now = Date.now();
   // One atomic statement: a new email is inserted only while under the cap;
   // updating an existing share bypasses it, and the same role is a no-op.
   // The audit row rides in the same batch, written only when the upsert
   // changed a row (a share refused at the cap, or a re-share at the same
   // role, writes none).
+  // page-read-ok: writer writes the page's own share row after authorize(share)
   const [, res] = await env.DB.batch<{
     email: string;
     role: string;
@@ -279,7 +318,7 @@ export async function putShare(
       now,
       MAX_SHARES,
       stored.canComment,
-      newId(),
+      grant,
     ),
     shareAudit(
       env,
@@ -302,6 +341,9 @@ export async function putShare(
     env.DB.prepare(
       "DELETE FROM legacy_viewer_comments WHERE artifact_id = ? AND email = ?",
     ).bind(id, email),
+    ...(crossInstance
+      ? [enqueueXShare(env, grant, id, email, user.email, now)]
+      : []),
   ]);
   // No row back: unchanged (already at this role) or refused at the cap.
   const row =
@@ -316,11 +358,13 @@ export async function putShare(
     );
   // An update keeps the original created_at, so this is a new share.
   const created = row.createdAt === now;
-  // A changed share at viewer is a downgrade from editor: the sockets opened
-  // as editor close, and the artifact's DO refuses accepts authorized before
-  // it (P3 T7). Not the person's presence: their other artifacts are unaffected.
+  // A changed share at viewer/commenter is a downgrade: await socket closure
+  // synchronously before returning so already-connected sockets stop receiving
+  // broadcastComments immediately (#4201).
   if (res?.results[0] && !created && role !== "editor")
-    await closeRuntimeSockets(env, [id], "share narrowed", ctx);
+    await closeRuntimeSockets(env, [id], "share narrowed");
+  if (crossInstance && res?.results[0])
+    await inBackground(ctx, drainSharing(env));
   // A guest deactivated when their last share went comes back on a new one
   // (same row: their history and name are intact). After the insert, so a
   // concurrent cleanup either sees this share or is undone here.
@@ -348,11 +392,14 @@ export async function putShare(
         createdAt: row.createdAt,
       }),
     );
+  const memberId = await memberIdOfEmail(env, row.email);
+  if (memberId)
+    await inBackground(ctx, deliverSharedMentions(env, id, memberId));
   // Review item 37: whether they can sign in at all (an in-domain
   // non-member on an invite-only install can't); the share stands either way.
   return {
     ...toShare(row),
-    memberId: await memberIdOfEmail(env, row.email),
+    memberId,
     ...(guest ? { guest: true } : {}),
     ...(await emailed(created, () =>
       emailShare(env, user, artifact, email, role, reach),
@@ -404,6 +451,8 @@ async function emailShare(
     title: string;
     format: string;
     doc: number;
+    nativeDesign: number;
+    slides: number;
   },
   email: string,
   role: ShareRole,
@@ -558,7 +607,12 @@ async function emailShare(
               appHost: env.APP_HOST,
               title: artifact.title,
               path: viewerPath(artifact.id),
-              format: apiFormat(artifact.format, artifact.doc),
+              format: apiFormat(
+                artifact.format,
+                artifact.doc,
+                artifact.nativeDesign,
+                artifact.slides,
+              ),
               role,
               signIn: reach.methods,
               cantSignIn: reach.recipient?.reason,
@@ -665,7 +719,8 @@ export async function deleteShare(
   // Closes the artifact's sockets and records the change in its DO, so a
   // socket authorized before it is refused on accept (P3 T7). Not the
   // person's presence: their sockets on other artifacts are unaffected.
-  await closeRuntimeSockets(env, [id], "share revoked", ctx);
+  await closeRuntimeSockets(env, [id], "share revoked");
+  await inBackground(ctx, drainSharing(env));
   // Best effort: the share is already gone, and that is what the caller asked.
   // A guest left with no share is deactivated, which revokes their presence.
   const log = { artifactId: id, actorId: user.id };
@@ -682,8 +737,7 @@ export async function deleteShare(
 // putShare or space grant. A guest who holds a space role (the API or
 // directory sync added them) keeps their account when their last share goes
 // (review item 18).
-const UNSHARED_GUEST =
-  "email = ?1 AND role = 'guest' AND invited_at IS NULL AND NOT EXISTS (SELECT 1 FROM shares WHERE email = ?1) AND NOT EXISTS (SELECT 1 FROM space_members sm WHERE sm.user_id = users.id)";
+const UNSHARED_GUEST = `email = ?1 AND role = 'guest' AND invited_at IS NULL AND NOT ${holdsLiveGrantRaw("?1", { trashedPages: true })} AND NOT EXISTS (SELECT 1 FROM space_members sm WHERE sm.user_id = users.id)`;
 const GUEST_ID = "select id from users where email = ? and role = 'guest'";
 const DEACTIVATE_GUEST = `UPDATE users SET status = 'removed', guest_lapsed = 1, status_changed_at = ?2,
    session_epoch = session_epoch + 1
@@ -697,13 +751,16 @@ const DELETE_GUEST_TOKENS = `DELETE FROM tokens WHERE user_id IN
  * OAuth grants revoked). The row stays, so the versions they authored and
  * their display name are kept; a new share reactivates it (putShare).
  *
- * Follow-up: purge's cascading share deletes, and a guest whose only shares
- * are on trashed artifacts, should run this same cleanup.
+ * Also run by a folder's trash and purge for the addresses that lost a row
+ * (services/folders.ts); `actorId` null is the system (the cron's purge).
+ *
+ * Follow-up: a guest whose only shares are on trashed artifacts should run
+ * this same cleanup.
  */
 export async function removeGuestIfUnshared(
   env: Env,
   email: string,
-  log: { artifactId: string; actorId: string },
+  log: { artifactId?: string; folderId?: string; actorId: string | null },
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<void> {
   const guest = await stmt(env.DB, GUEST_ID)

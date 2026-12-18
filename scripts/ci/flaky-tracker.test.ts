@@ -25,6 +25,7 @@ import {
   parsePlaywright,
   parseStore,
   parseVitest,
+  pendingComment,
   progressComment,
   QUIET_DAYS,
   RECONCILE_CALLS,
@@ -218,30 +219,39 @@ describe("the workflow", () => {
     for (const s of steps) if (s.run) expect(s.run).not.toContain("${{");
   });
 
-  it("reconciles after every CI completion and on dispatch, never on a clock, through the same script", () => {
-    // cloud #264: event-only. A dropped tracker event is caught by the next
-    // CI completion's reconcile.
+  it("records only passing reruns and reconciles only daily or on dispatch", () => {
     expect(wf.on).toEqual({
       workflow_run: { workflows: ["CI"], types: ["completed"] },
-      workflow_dispatch: null,
+      schedule: [{ cron: "15 4 * * *" }],
+      workflow_dispatch: {
+        inputs: {
+          full_sweep: {
+            type: "boolean",
+            default: false,
+            description: expect.any(String),
+          },
+        },
+      },
     });
-    expect(wf.on.schedule).toBeUndefined();
-    expect(String(wf.jobs.track.if).replace(/\s+/g, " ").trim()).toBe(
-      "github.repository == 'open-artifacts-ai/open-artifacts' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.path == '.github/workflows/ci.yml' && github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.conclusion != 'skipped'))",
+    expect(wf.jobs.track.if.trim()).toBe(
+      "github.repository == 'open-artifacts-ai/open-artifacts' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/ci.yml' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.run_attempt > 1))",
     );
-    const steps = wf.jobs.track.steps as { if?: string; run?: string }[];
-    const event = steps.find((s) => s.run?.includes("--run-id"));
+    const steps = wf.jobs.track.steps as {
+      if?: string;
+      run?: string;
+      env?: Record<string, string>;
+    }[];
+    expect(steps.find((s) => s.run?.includes("--run-id"))?.if).toBe(
+      "github.event_name == 'workflow_run'",
+    );
     const recon = steps.find((s) => s.run?.includes("--reconcile"));
-    // The event's own run only when it passed on attempt 2 or later.
-    expect(String(event?.if).replace(/\s+/g, " ").trim()).toBe(
-      "github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.run_attempt > 1",
+    expect(recon?.if).toBe(
+      "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
     );
-    // No condition: every tracker run reconciles, right after the record step.
-    expect(recon?.if).toBeUndefined();
-    expect(steps.indexOf(recon as (typeof steps)[number])).toBe(
-      steps.indexOf(event as (typeof steps)[number]) + 1,
+    expect(recon?.env?.FULL_SWEEP).toContain(
+      "github.event_name == 'workflow_dispatch' && inputs.full_sweep",
     );
-    expect(recon?.run).toContain("scripts/ci/flaky-tracker.ts");
+    expect(recon?.run).toContain("--full");
   });
 });
 
@@ -1089,13 +1099,45 @@ describe("reconcile", () => {
     const jq = list[0]?.[list[0].indexOf("--jq") + 1] ?? "";
     expect(jq).toContain("total_count");
     expect(jq).not.toContain("head_repository");
-    // Nothing to do: the store is read for its pending list, nothing written.
-    expect(
-      g.calls.some(
-        (c) => c[0] === "issue" && c[1] !== "list" && c[1] !== "view",
-      ),
-    ).toBe(false);
-    expect(g.comments).toEqual([]);
+    expect(g.pendings).toHaveLength(1);
+    expect(parseMarks(g.pendings[0]?.body ?? "").pendingAt).toBe(
+      "2026-11-26T12:00:00Z",
+    );
+  });
+
+  it("advances an empty scan's checkpoint and honors a manual full sweep", () => {
+    const g = fakeGh({ log: ONE_FAIL });
+    for (const [days, full] of [
+      [0, false],
+      [1, false],
+      [2, false],
+      [3, true],
+    ] as const) {
+      g.clock.now = NOW + days * DAY;
+      reconcile({ exec: g.exec, repo: REPO, nowMs: g.clock.now, full });
+    }
+    expect(ranges(g.calls)).toEqual([
+      "2026-09-26T10:00:00Z..2026-11-26T12:00:00Z",
+      "2026-11-25T10:00:00Z..2026-11-27T12:00:00Z",
+      "2026-11-26T10:00:00Z..2026-11-28T12:00:00Z",
+      "2026-09-29T10:00:00Z..2026-11-29T12:00:00Z",
+    ]);
+  });
+
+  it("retries saved runs outside the incremental listing", () => {
+    const g = fakeGh({
+      log: ONE_FAIL,
+      runs: [rerun(900, { created: 5 * DAY })],
+      issues: [STORE],
+      storeComments: [
+        { user: BOT, body: pendingComment(["900/2"], NOW - DAY) },
+      ],
+    });
+    const results = reconcile({ exec: g.exec, repo: REPO, nowMs: NOW });
+    expect(ranges(g.calls)).toEqual([
+      "2026-11-24T10:00:00Z..2026-11-26T12:00:00Z",
+    ]);
+    expect(results.map((r) => [r.runId, r.result])).toEqual([[900, "tracked"]]);
   });
 
   it("finds every run created in the range that passed on a rerun, however long ago it passed", () => {
@@ -1246,14 +1288,15 @@ describe("reconcile", () => {
       [800, "recorded already"],
       [900, "recorded already"],
     ]);
-    expect(writes(g)).toBe(before);
+    expect(writes(g)).toBe(before + 1);
+    expect(g.pendings).toHaveLength(1);
     // Neither run's attempts or logs are read again.
     expect(
       g.calls.slice(reads).some((c) => c.some((a) => a.includes("/attempts/"))),
     ).toBe(false);
   });
 
-  it("a run whose event was dropped is tracked when the next CI completion comes 3 days later", () => {
+  it("a first sweep recovers a missed rerun from three days ago", () => {
     // Run 901 passed on a rerun 72 hours ago and its tracker event was
     // dropped; no CI run completed since. Run 800 was recorded 20 days ago,
     // past the 7-day sightings window: its mark still hides it.
@@ -1286,10 +1329,7 @@ describe("reconcile", () => {
       repo: REPO,
       nowMs: NOW + 30 * HOUR,
     });
-    expect(again.map((x) => x.result)).toEqual([
-      "recorded already",
-      "recorded already",
-    ]);
+    expect(again).toEqual([]);
     expect(g.comments).toHaveLength(before);
   });
 
@@ -1331,6 +1371,7 @@ describe("reconcile", () => {
       exec: g.exec,
       repo: REPO,
       nowMs: NOW + 5 * DAY,
+      full: true,
     });
     expect(second?.result).toBe("recorded already");
     expect(
@@ -1564,7 +1605,7 @@ describe("a backlog larger than one reconcile drains over the next events", () =
     );
     expect(marks(g)).toEqual(["1000/2", "1001/2", "1002/2"]);
     expect(reconcileLines(r).at(-1)).toBe(
-      "backlog: 9 new, 0 to retry (the next CI completion's reconcile carries on)",
+      "backlog: 9 new, 0 to retry (the next reconcile carries on)",
     );
   });
 
@@ -1679,7 +1720,7 @@ describe("a backlog run that leaves the listing's range while it waits", () => {
     });
     expect(first.filter((x) => x.result === "tracked")).toHaveLength(10);
     expect(reconcileLines(first).at(-1)).toBe(
-      "backlog: 22 new, 0 to retry (the next CI completion's reconcile carries on)",
+      "backlog: 22 new, 0 to retry (the next reconcile carries on)",
     );
     const list = g.pendings.at(-1)?.body ?? "";
     expect(parseMarks(list).pending).toEqual(
@@ -1843,7 +1884,7 @@ describe("a pending list while daily events go on", () => {
     expect(marks(g)).toEqual([]);
     // All 32 failed and are saved to retry: the backlog says so.
     expect(reconcileLines(last).at(-1)).toBe(
-      "backlog: 0 new, 32 to retry (the next CI completion's reconcile carries on)",
+      "backlog: 0 new, 32 to retry (the next reconcile carries on)",
     );
     broken = false;
     const t = day(g, 63);

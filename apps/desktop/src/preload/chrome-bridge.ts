@@ -1,0 +1,329 @@
+import type {
+  ConnectorAction,
+  ConnectorDocsId,
+  ConnectorId,
+  DesktopIpcChannel,
+  WorkspaceAction,
+} from "@oa/desktop-core";
+
+export type ChromeInvokeFn = (
+  channel: DesktopIpcChannel,
+  payload: Record<string, unknown>,
+) => Promise<unknown>;
+
+import type { SettingsAction } from "../main/ipc-router.ts";
+export type ChromePushChannel = "app:quit-guard" | "app:state-changed";
+
+export type ChromeSubscribeFn = (
+  channel: ChromePushChannel,
+  listener: (payload: unknown) => void,
+) => () => void;
+
+export interface ContextBridgeLike {
+  exposeInMainWorld(apiKey: string, api: unknown): void;
+}
+
+export interface IpcRendererLike {
+  invoke(channel: string, payload: unknown): Promise<unknown>;
+  on?(
+    channel: string,
+    listener: (event: unknown, payload: unknown) => void,
+  ): void;
+  removeListener?(
+    channel: string,
+    listener: (event: unknown, payload: unknown) => void,
+  ): void;
+}
+
+export type QuitDecisionAction = "cancel" | "quit-anyway" | "wait-and-save";
+
+export interface CachedDoc {
+  artifactId: string;
+  name: string;
+  folder: string;
+}
+export interface ChromeDesktopApi {
+  readonly tabs: {
+    readonly list: () => Promise<unknown>;
+    readonly open: (url: string) => Promise<unknown>;
+    readonly close: (tabId: string) => Promise<unknown>;
+    readonly openExternally?: (tabId: string) => Promise<unknown>;
+    readonly retry?: (tabId: string) => Promise<unknown>;
+    readonly goBack?: () => Promise<unknown>;
+    readonly goForward?: () => Promise<unknown>;
+    readonly activate: (tabId: string) => Promise<unknown>;
+  };
+  readonly auth: {
+    readonly startSignIn: (instanceOrigin: string) => Promise<unknown>;
+    readonly retry?: () => Promise<unknown>;
+    readonly cancelSignIn?: () => Promise<unknown>;
+    readonly signOut: () => Promise<unknown>;
+    readonly status: () => Promise<unknown>;
+  };
+  readonly connectors: {
+    readonly detect: (refresh?: boolean) => Promise<unknown>;
+    readonly copy?: (connectorId?: ConnectorId) => Promise<unknown>;
+    readonly download?: (connectorId: ConnectorId) => Promise<unknown>;
+    readonly disconnect?: (connectorId: ConnectorId) => Promise<unknown>;
+    readonly recover?: (
+      connectorId: ConnectorId,
+      action: ConnectorAction,
+    ) => Promise<unknown>;
+    readonly connect: (connectorId: ConnectorId) => Promise<unknown>;
+    readonly updateAll: () => Promise<unknown>;
+    readonly openDocs?: (connectorId: ConnectorDocsId) => Promise<unknown>;
+    readonly restartApp?: (connectorId: ConnectorId) => Promise<unknown>;
+  };
+  readonly folders: {
+    readonly pickAndAdd: () => Promise<unknown>;
+    readonly list: () => Promise<unknown>;
+    readonly remove: (folderId: string) => Promise<unknown>;
+    readonly reveal?: (folderId: string) => Promise<unknown>;
+    readonly pause?: (folderId: string) => Promise<unknown>;
+    readonly resume?: (folderId: string) => Promise<unknown>;
+    readonly thumbnail?: (
+      folderId: string,
+      artifactId: string,
+    ) => Promise<string | null>;
+    readonly newDoc?: (folderId: string) => Promise<unknown>;
+    readonly locate?: (folderId: string) => Promise<unknown>;
+    readonly retry?: (folderId: string) => Promise<unknown>;
+  };
+  readonly app: {
+    readonly workspace?: (request: WorkspaceAction) => Promise<unknown>;
+    readonly cachedDocs?: () => Promise<CachedDoc[]>;
+    readonly readCachedDoc?: (artifactId: string) => Promise<string | null>;
+    readonly quit?: () => Promise<unknown>;
+    readonly status: () => Promise<unknown>;
+    readonly settings?: (action: SettingsAction) => Promise<unknown>;
+    readonly checkUpdates: () => Promise<unknown>;
+    readonly restartToUpdate: () => Promise<unknown>;
+    readonly submitQuitDecision?: (
+      decision: QuitDecisionAction,
+    ) => Promise<unknown>;
+    readonly setViewVisible?: (
+      visible: boolean,
+      tabBackdrop?: boolean,
+    ) => Promise<unknown>;
+  };
+  readonly window?: {
+    readonly minimize: () => Promise<unknown>;
+    readonly maximize: () => Promise<unknown>;
+    readonly close: () => Promise<unknown>;
+  };
+  readonly events?: {
+    readonly onQuitGuard: (listener: (payload: unknown) => void) => () => void;
+    readonly onStateChanged: (
+      listener: (payload: unknown) => void,
+    ) => () => void;
+  };
+}
+
+const MAX_URL_LEN = 4096;
+const MAX_ORIGIN_LEN = 2048;
+const MAX_ID_LEN = 64;
+
+function clampString(value: unknown, maxLen: number): string {
+  return String(value).slice(0, maxLen);
+}
+
+const NOOP_SUBSCRIBE: ChromeSubscribeFn = () => () => {};
+
+/**
+ * Builds the strictly frozen, verb-only `window.oaDesktop` API exposed to the signed
+ * `app://desktop` chrome renderer. Strips any unexpected caller arguments, clamps string
+ * lengths at the bridge boundary, strips Electron event objects on push subscriptions,
+ * and never exposes raw `ipcRenderer` or arbitrary invoke.
+ */
+export function createChromeBridge(
+  invoke: ChromeInvokeFn,
+  subscribe: ChromeSubscribeFn = NOOP_SUBSCRIBE,
+): Required<ChromeDesktopApi> & {
+  readonly tabs: Required<ChromeDesktopApi["tabs"]>;
+  readonly auth: Required<ChromeDesktopApi["auth"]>;
+  readonly connectors: Required<ChromeDesktopApi["connectors"]>;
+  readonly folders: Required<ChromeDesktopApi["folders"]>;
+  readonly app: Required<ChromeDesktopApi["app"]>;
+} {
+  return Object.freeze({
+    tabs: Object.freeze({
+      goBack: () => invoke("tabs:go-back", {}),
+      goForward: () => invoke("tabs:go-forward", {}),
+      list: () => invoke("tabs:list", {}),
+      open: (url: string) =>
+        invoke("tabs:open", { url: clampString(url, MAX_URL_LEN) }),
+      close: (tabId: string) =>
+        invoke("tabs:close", { tabId: clampString(tabId, MAX_ID_LEN) }),
+      openExternally: (tabId: string) =>
+        invoke("tabs:open-externally", {
+          tabId: clampString(tabId, MAX_ID_LEN),
+        }),
+      retry: (tabId: string) =>
+        invoke("tabs:retry", { tabId: clampString(tabId, MAX_ID_LEN) }),
+      activate: (tabId: string) =>
+        invoke("tabs:activate", { tabId: clampString(tabId, MAX_ID_LEN) }),
+    }),
+    auth: Object.freeze({
+      startSignIn: (instanceOrigin: string) =>
+        invoke("auth:start-sign-in", {
+          instanceOrigin: clampString(instanceOrigin, MAX_ORIGIN_LEN),
+        }),
+      cancelSignIn: () => invoke("auth:cancel-sign-in", {}),
+      signOut: () => invoke("auth:sign-out", {}),
+      status: () => invoke("auth:status", {}),
+      retry: () => invoke("auth:retry", {}),
+    }),
+    connectors: Object.freeze({
+      detect: (refresh?: boolean) =>
+        invoke("connectors:detect", refresh ? { refresh: true } : {}),
+      copy: (connectorId?: ConnectorId) =>
+        invoke(
+          "connectors:copy",
+          connectorId === undefined
+            ? {}
+            : { connectorId: clampString(connectorId, MAX_ID_LEN) },
+        ),
+      download: (connectorId: ConnectorId) =>
+        invoke("connectors:download", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
+      disconnect: (connectorId: ConnectorId) =>
+        invoke("connectors:disconnect", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
+      recover: (connectorId: ConnectorId, action: ConnectorAction) =>
+        invoke("connectors:recover", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+          action,
+        }),
+      connect: (connectorId: ConnectorId) =>
+        invoke("connectors:connect", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
+      updateAll: () => invoke("connectors:update-all", {}),
+      openDocs: (connectorId: ConnectorDocsId) =>
+        invoke("connectors:open-docs", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
+      restartApp: (connectorId: ConnectorId) =>
+        invoke("connectors:restart-app", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
+    }),
+    folders: Object.freeze({
+      pickAndAdd: () => invoke("folders:pick-and-add", {}),
+      list: () => invoke("folders:list", {}),
+      remove: (folderId: string) =>
+        invoke("folders:remove", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      reveal: (folderId: string) =>
+        invoke("folders:reveal", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      pause: (folderId: string) =>
+        invoke("folders:pause", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      resume: (folderId: string) =>
+        invoke("folders:resume", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      thumbnail: (folderId: string, artifactId: string) =>
+        invoke("folders:thumbnail", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+          artifactId: clampString(artifactId, MAX_ID_LEN),
+        }) as Promise<string | null>,
+      newDoc: (folderId: string) =>
+        invoke("folders:newDoc", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      locate: (folderId: string) =>
+        invoke("folders:locate", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      retry: (folderId: string) =>
+        invoke("folders:retry", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+    }),
+    app: Object.freeze({
+      workspace: (request: WorkspaceAction) =>
+        invoke("app:workspace-action", request),
+      cachedDocs: () => invoke("app:cached-docs", {}) as Promise<CachedDoc[]>,
+      readCachedDoc: (artifactId: string) =>
+        invoke("app:read-cached-doc", {
+          artifactId: clampString(artifactId, MAX_ID_LEN),
+        }) as Promise<string | null>,
+      status: () => invoke("app:status", {}),
+      quit: () => invoke("app:quit", {}),
+      settings: (action: SettingsAction) => invoke("app:settings", { action }),
+      checkUpdates: () => invoke("app:check-updates", {}),
+      restartToUpdate: () => invoke("app:restart-to-update", {}),
+      submitQuitDecision: (decision: QuitDecisionAction) =>
+        invoke("app:quit-decision", {
+          decision: clampString(decision, MAX_ID_LEN),
+        }),
+      setViewVisible: (visible: boolean, tabBackdrop?: boolean) =>
+        invoke("app:set-view-visible", {
+          visible: Boolean(visible),
+          ...(tabBackdrop ? { tabBackdrop: true } : {}),
+        }),
+    }),
+    window: Object.freeze({
+      minimize: () => invoke("window:minimize", {}),
+      maximize: () => invoke("window:maximize", {}),
+      close: () => invoke("window:close", {}),
+    }),
+    events: Object.freeze({
+      onQuitGuard: (listener: (payload: unknown) => void) =>
+        subscribe("app:quit-guard", listener),
+      onStateChanged: (listener: (payload: unknown) => void) =>
+        subscribe("app:state-changed", listener),
+    }),
+  });
+}
+
+// Only the isolated chrome preload can translate a genuine OS drop into paths.
+export function deliverDrop(
+  ipc: IpcRendererLike,
+  event: DragEvent,
+  pathFor: (file: File) => string,
+) {
+  if (!event.isTrusted || !event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  const paths = Array.from(event.dataTransfer.files, pathFor).filter(Boolean);
+  if (paths.length)
+    void ipc.invoke("app:drop", { paths }).catch(() => undefined);
+}
+
+/**
+ * Exposes the frozen `oaDesktop` bridge onto `window.oaDesktop` in the sandboxed chrome preload.
+ */
+export function exposeChromeBridge(
+  contextBridge: ContextBridgeLike,
+  ipcRenderer: IpcRendererLike,
+): ReturnType<typeof createChromeBridge> {
+  const subscribe: ChromeSubscribeFn = (channel, listener) => {
+    if (
+      typeof ipcRenderer.on !== "function" ||
+      typeof ipcRenderer.removeListener !== "function"
+    ) {
+      return () => {};
+    }
+    const wrapped = (_event: unknown, payload: unknown) => {
+      listener(payload);
+    };
+    ipcRenderer.on(channel, wrapped);
+    return () => {
+      ipcRenderer.removeListener?.(channel, wrapped);
+    };
+  };
+
+  const api = createChromeBridge(
+    (channel, payload) => ipcRenderer.invoke(channel, payload),
+    subscribe,
+  );
+  contextBridge.exposeInMainWorld("oaDesktop", api);
+  return api;
+}

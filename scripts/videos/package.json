@@ -1,0 +1,22 @@
+{
+  "name": "@oa/videos",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "prepare-scenes": "pnpm --filter @oa/shared build && pnpm --filter @oa/server build && pnpm --filter @oa/server run version:emit && pnpm --filter @oa/desktop exec vite build && pnpm --filter @oa/landing exec astro build",
+    "capture": "pnpm run prepare-scenes && playwright test",
+    "review": "node --experimental-strip-types review.ts"
+  },
+  "devDependencies": {
+    "@oa/dashboard": "workspace:*",
+    "@oa/desktop": "workspace:*",
+    "@oa/landing": "workspace:*",
+    "@oa/server": "workspace:*",
+    "@oa/shared": "workspace:*",
+    "@playwright/test": "1.64.1"
+  }
+}

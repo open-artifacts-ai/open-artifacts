@@ -96,7 +96,10 @@ describe("share panel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add" }));
       await screen.findByRole("alert");
     }
-    const puts = seen.filter((u) => u.pathname === R.shares(OWNED));
+    // folders.enabled (GA) also GETs the inherited shares (?inherited=1).
+    const puts = seen.filter(
+      (u) => u.pathname === R.shares(OWNED) && !u.searchParams.has("inherited"),
+    );
     // Only the initial GET of the list.
     expect(puts).toHaveLength(1);
   });
@@ -139,44 +142,7 @@ describe("share panel", () => {
     );
   });
 
-  it.each([["editor", "Editor", "Editor once they join the team"]])(
-    "a guest's row with stored %s: email, caption, then the select and Remove",
-    async (role, shown, caption) => {
-      const guest = "gus@elsewhere.test";
-      server.use(
-        http.get("*/api/v1/artifacts/:id/shares", () =>
-          HttpResponse.json([
-            {
-              email: guest,
-              role,
-              createdAt: "2026-10-01T00:00:00.000Z",
-              guest: true,
-            },
-          ]),
-        ),
-      );
-      mount(panel(OWNED));
-      const email = await screen.findByTitle(guest);
-      const label = screen.getByText(caption);
-      // Two lines: the email alone, then the caption with the controls.
-      expect(email).not.toHaveClass("truncate");
-      expect(email.nextElementSibling).toBeNull();
-      expect(label).toHaveClass("whitespace-nowrap");
-      const select = screen.getByRole("combobox", {
-        name: `Role for ${guest}`,
-      });
-      expect(select).toHaveTextContent(shown);
-
-      const follows = (a: Element, b: Element) =>
-        a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
-      expect(follows(label, select)).toBeTruthy();
-
-      expect(label.parentElement).not.toBe(email.parentElement);
-      expect(label.parentElement).toContainElement(select);
-    },
-  );
-
-  describe("a member who can only view (viewOnly)", () => {
+  describe("view-only shares", () => {
     const rows = (list: object[]) =>
       server.use(
         http.get("*/api/v1/artifacts/:id/shares", () =>
@@ -187,20 +153,30 @@ describe("share panel", () => {
       );
     const NOW = "Can only view for now";
 
-    it("an editor share: the stored role, and the caption line with the controls", async () => {
-      rows([{ email: "dan@example.com", role: "editor", viewOnly: true }]);
-      mount(panel(OWNED));
-      const email = await screen.findByTitle("dan@example.com");
-      const caption = screen.getByText(NOW);
-      expect(email.nextElementSibling).toBeNull();
-      const select = screen.getByRole("combobox", {
-        name: "Role for dan@example.com",
-      });
-      expect(select).toHaveTextContent("Editor");
-      expect(caption.parentElement).toContainElement(select);
-      // #2509: "Restricted" now names the general access; the row itself has no restricted chip.
-      expect(email.closest("li")).not.toHaveTextContent(/restrict/i);
-    });
+    it.each([
+      {
+        email: "gus@elsewhere.test",
+        guest: true,
+        caption: "Editor once they join the team",
+      },
+      { email: "dan@example.com", viewOnly: true, caption: NOW },
+    ])(
+      "keeps the full address, stored role and caption together for $email",
+      async ({ caption, ...share }) => {
+        rows([{ ...share, role: "editor" }]);
+        mount(panel(OWNED));
+        const address = await screen.findByTitle(share.email);
+        expect(address).toHaveTextContent(share.email);
+        const row = address.closest("li") as HTMLElement;
+        const select = within(row).getByRole("combobox", {
+          name: `Role for ${share.email}`,
+        });
+        expect(select).toHaveTextContent("Editor");
+        expect(within(row).getByText(caption)).toBeVisible();
+        // #2509: "Restricted" now names the general access; the row itself has no restricted chip.
+        expect(row).not.toHaveTextContent(/restrict/i);
+      },
+    );
 
     it("a viewer share: no line", async () => {
       rows([{ email: "dan@example.com", role: "viewer", viewOnly: true }]);
@@ -748,7 +724,9 @@ describe("details review fixes", () => {
     const bodies = patches();
     mount(panel(OWNED, "details"));
     await screen.findByRole("textbox", { name: "Title" });
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      document.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const inline = await waitFor(
       () => document.querySelector("input.oa-vt-input") as HTMLInputElement,
     );

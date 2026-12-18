@@ -1,15 +1,26 @@
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import {
   BUS_CMD,
+  BUS_RECOVERY,
+  CAP_COPY,
   cleanStatusLabel,
   type DaemonClient,
+  type DaemonFrame,
   earlierStatusText,
   excerptOf,
+  FOLLOW_COPY,
   FOLLOW_DAEMON_BAD_FRAME,
   FOLLOW_OLD_DAEMON,
   followingText,
   followText,
+  LEGACY_UNMAPPED,
   linkedLiveNamespace,
   movedName,
+  REACH_COPY,
   REACH_OLD_DAEMON,
   ReplaceKeySchema,
   reachNamespacesOf,
@@ -23,7 +34,9 @@ import {
   statusSetText,
   suggestNames,
   unfollowText,
+  unmappedFolderText,
 } from "@oa/bus-ipc";
+import { daemonFailure } from "./connect.ts";
 
 /** LIMITS.maxLabelChars: a status label's limit, in code points. */
 const MAX_LABEL_CHARS = 64;
@@ -52,7 +65,8 @@ export const TOOLS = [
   },
   {
     name: "send_message",
-    description: "Send a message to another agent by name.",
+    description:
+      "Use the bus by default for peer coordination, including handoffs, holds, reviews and CI, never for acknowledgments. After send_message, refer to the peer by plain Name in comments and pages. Use @Name only to wake a peer and subscribe them to future human replies in that thread. After a mention, message only a different, unmentioned agent with work to do or a recipient whose mentions[].delivery is gone in add_comment.",
     inputSchema: {
       type: "object",
       properties: {
@@ -92,7 +106,7 @@ export const TOOLS = [
   {
     name: "set_status",
     description:
-      "Tell the user what you are doing: working, idle, blocked, or waiting_on_owner (waiting on the user), with an optional short label. The user sees it labelled as your own report.",
+      "Report progress without waking peers (working, idle, blocked or waiting_on_owner for user input) with an optional short label. The user sees it labelled as your own report.",
     inputSchema: {
       type: "object",
       properties: {
@@ -171,9 +185,48 @@ const text = (t: string, isError?: boolean): ToolResult => ({
   ...(isError === undefined ? {} : { isError }),
 });
 
-/** Older daemons send only `live`. */
-const queued = (a: { live: boolean; state?: "live" | "queued" | "away" }) =>
-  (a.state ?? (a.live ? "live" : "queued")) === "queued";
+/** Each stdio adapter attests its own session. The connection, errors and
+ * cancellation belong to one tool call, even when the server is shared. */
+export async function callWithDaemon(
+  connect: () => Promise<DaemonClient | string>,
+  name: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  home?: string,
+): Promise<ToolResult> {
+  try {
+    const client = await connect();
+    if (typeof client === "string") return text(client, true);
+    try {
+      return await callTool(name, args, client, signal, home);
+    } finally {
+      client.close();
+    }
+  } catch (e) {
+    return text(daemonFailure(e, home), true);
+  }
+}
+
+export function registerBusTools(
+  server: Server,
+  connect: (
+    meta: Record<string, unknown> | undefined,
+  ) => Promise<DaemonClient | string>,
+  home?: () => string | undefined,
+): void {
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [...TOOLS],
+  }));
+  server.setRequestHandler(CallToolRequestSchema, (req, extra) =>
+    callWithDaemon(
+      () => connect(req.params._meta),
+      req.params.name,
+      req.params.arguments ?? {},
+      extra.signal,
+      home?.(),
+    ),
+  );
+}
 
 /**
  * The sender is the connection's attested session; a `from` argument is never
@@ -186,6 +239,7 @@ export async function callTool(
   client: DaemonClient,
   /** Aborted when the harness cancels the call: closing the connection makes the daemon tell its outcome as a notice. */
   signal?: AbortSignal,
+  home?: string,
 ): Promise<ToolResult> {
   if (signal?.aborted) {
     client.close();
@@ -198,7 +252,7 @@ export async function callTool(
     if (r.type !== "status" && "late" in r && r.late) late.push(...r.late);
     return r;
   };
-  const out = await run(name, args, request);
+  const out = await run(name, args, request, home);
   if (!late.length) return out;
   const [first, ...rest] = out.content;
   return {
@@ -216,6 +270,7 @@ async function run(
   name: string,
   args: Record<string, unknown>,
   request: Request,
+  home?: string,
 ): Promise<ToolResult> {
   try {
     if (name === "set_status") return await statusTool(args, request);
@@ -224,7 +279,7 @@ async function run(
     if (name === "propose_reach") return await reachTool(args, request);
     if (name === "list_agents") {
       const r = await request({ type: "list" });
-      if (r.type !== "roster") return failed(r);
+      if (r.type !== "roster") return failed(r, name);
       const now = Date.now();
       return text(rosterText(r.agents, now, args.all === true));
     }
@@ -255,7 +310,7 @@ async function run(
         ...(namespace ? { namespace } : {}),
         ...(replaceKey ? { replace_key: replaceKey } : {}),
       });
-      if (r.type !== "receipt") return failed(r);
+      if (r.type !== "receipt") return failed(r, name);
       // The daemon's copy for a send it gave up on (C16): verbatim, not an error.
       if (r.text) return text(r.text, false);
       const n =
@@ -282,11 +337,12 @@ async function run(
         type: "fetch",
         msg_id: String(args.msg_id ?? ""),
       });
-      return r.type === "body" ? text(r.body, false) : failed(r);
+      return r.type === "body" ? text(r.body, false) : failed(r, name);
     }
     if (name === "self") {
       const r = await request({ type: "self", row: true });
-      if (r.type !== "agent") return failed(r);
+      if (r.type !== "agent") return failed(r, name);
+      if (!r.agent) return text(BUS_RECOVERY.unregistered, true);
       const entry = selfText(r.agent);
       return text(
         r.agent?.kind === "codex"
@@ -295,16 +351,19 @@ async function run(
           : entry,
       );
     }
-    return text(`oa-bus: unknown tool ${name}`, true);
+    return text(
+      "Unknown bus tool. Check the names returned by tools/list.",
+      true,
+    );
   } catch (e) {
     // A daemon that is down must not take the MCP server with it.
-    return text(`oa-bus: ${e instanceof Error ? e.message : String(e)}`, true);
+    return text(daemonFailure(e, home), true);
   }
 }
 
 /**
  * set_status. Arguments are checked with the daemon's own schema first.
- * Refusals are the daemon's copy, as-is.
+ * Earlier failures use the same safe text as immediate failures.
  */
 async function statusTool(
   args: Record<string, unknown>,
@@ -336,17 +395,16 @@ async function statusTool(
   if (r.type === "status_set") {
     const done = statusSetText(f.state, f.label);
     return text(
-      r.earlier ? `${done}\n\n${earlierStatusText(r.earlier.message)}` : done,
+      r.earlier
+        ? `${done}\n\n${earlierStatusText(failureText(r.earlier, "set_status"))}`
+        : done,
       false,
     );
   }
-  if (r.type !== "error") return failed(r);
-  if (r.code === "bad_frame" && r.message !== STATUS_COPY.bad_frame)
-    return text(STATUS_COPY.bad_frame, true);
-  return text(r.message, true);
+  return failed(r, "set_status");
 }
 
-/** follow, unfollow and following (#1317). Refusals are the hub's or daemon's copy, as-is. */
+/** follow, unfollow and following (#1317). */
 async function followTool(
   name: "follow" | "unfollow" | "following",
   args: Record<string, unknown>,
@@ -369,21 +427,26 @@ async function followTool(
   if (r.type === "followed") return text(followText(r.url));
   if (r.type === "unfollowed") return text(unfollowText(r.removed, artifact));
   if (r.type === "follows") return text(followingText(r.follows));
-  // Only a daemon that does not know the frame; its own refusals say what they are.
-  if (
-    r.type === "error" &&
-    r.code === "bad_frame" &&
-    r.message !== FOLLOW_DAEMON_BAD_FRAME.noCap &&
-    r.message !== FOLLOW_DAEMON_BAD_FRAME.wire
-  )
+  // Distinguish the daemon's two local refusals from a pre-follow daemon.
+  if (r.type === "error" && r.code === "bad_frame") {
+    if (r.message === FOLLOW_DAEMON_BAD_FRAME.noCap)
+      return text(
+        "This connection does not support follows. Run `oa-bus doctor` to check the adapter.",
+        true,
+      );
+    if (r.message === FOLLOW_DAEMON_BAD_FRAME.wire)
+      return text(
+        "Invalid follow target. Use an artifact ID, artifact link, or GitHub PR or repository link.",
+        true,
+      );
     return text(FOLLOW_OLD_DAEMON, true);
-  return failed(r);
+  }
+  return failed(r, name);
 }
 
 /**
  * propose_reach (#1346). The frame carries the namespaces only: the daemon
- * knows the session, so a caller cannot name another agent's. Refusals are
- * the daemon's copy, as-is.
+ * knows the session, so a caller cannot name another agent's.
  */
 async function reachTool(
   args: Record<string, unknown>,
@@ -401,7 +464,7 @@ async function reachTool(
     );
   if (r.type === "error" && r.code === "bad_frame")
     return text(REACH_OLD_DAEMON, true);
-  return failed(r);
+  return failed(r, "propose_reach");
 }
 
 /** How many namespaces hold `name`; undefined when the roster is unavailable. */
@@ -473,6 +536,71 @@ async function suggestAgents(
   }
 }
 
-function failed(r: { type: string; message?: string }): ToolResult {
-  return text(`oa-bus: ${r.type === "error" ? r.message : r.type}`, true);
+function failed(r: DaemonFrame, tool: string): ToolResult {
+  return text(
+    r.type === "error" ? failureText(r, tool) : BUS_RECOVERY.invalid,
+    true,
+  );
+}
+
+/** Socket and hub messages can quote paths, credentials or request bodies.
+ * Use codes and locally known copy, never arbitrary upstream error text. */
+function failureText(
+  r: Pick<
+    Extract<DaemonFrame, { type: "error" }>,
+    "code" | "message" | "unmapped"
+  >,
+  tool: string,
+): string {
+  switch (r.code) {
+    case "hub_unavailable":
+      if (r.unmapped || r.message === LEGACY_UNMAPPED)
+        return unmappedFolderText(r.unmapped);
+      return BUS_RECOVERY.instance;
+    case "timeout":
+      return BUS_RECOVERY.instance;
+    case "revoked":
+    case "machine_revoked":
+      return BUS_RECOVERY.revoked;
+    case "instance_revoked":
+      return BUS_RECOVERY.secondaryRevoked;
+    case "unauthorized":
+      if (tool === "propose_reach" && r.message === REACH_COPY.unauthorized)
+        return REACH_COPY.unauthorized;
+      return BUS_RECOVERY.unregistered;
+    case "not_registered":
+    case "unknown_agent":
+      return BUS_RECOVERY.unregistered;
+    case "not_found":
+      return tool === "fetch"
+        ? "Message not found. Check the msg_id from the bus notice."
+        : "Target not found. Check the artifact ID or GitHub link and your access.";
+    case "follow_limit":
+      return "Follow limit reached. Use following to list targets and unfollow one first.";
+    case "too_large":
+      return "The request is too large. Send a shorter message.";
+    case "bad_frame":
+      if (tool === "set_status") return STATUS_COPY.bad_frame;
+      if (tool === "fetch")
+        return "Invalid message ID. Use the msg_id from the bus notice.";
+      return BUS_RECOVERY.invalid;
+    case "rate_limited":
+      if (r.message === CAP_COPY.machine || r.message === CAP_COPY.member)
+        return r.message;
+      if (tool === "set_status") return STATUS_COPY.rate_limited;
+      if (tool === "propose_reach") return REACH_COPY.rate_limited;
+      return "Too many bus requests. Wait a minute and try again.";
+    case "internal":
+      return "The bus could not complete this request. Run `oa-bus doctor` to check the connection.";
+    case "unsupported":
+      if (tool === "set_status") return STATUS_COPY.bad_frame;
+      if (tool === "propose_reach") return REACH_COPY.old_hub;
+      if (tool === "follow" || tool === "unfollow" || tool === "following")
+        return FOLLOW_COPY.old_hub;
+      return BUS_RECOVERY.invalid;
+    default:
+      if (tool === "propose_reach" && Object.hasOwn(REACH_COPY, r.code))
+        return `oa-bus: ${REACH_COPY[r.code as keyof typeof REACH_COPY]}`;
+      return BUS_RECOVERY.invalid;
+  }
 }

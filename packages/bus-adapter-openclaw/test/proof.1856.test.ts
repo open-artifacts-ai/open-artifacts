@@ -3,10 +3,15 @@
 // that link, and our before_tool_call hook adds it to calls to this instance's
 // open-artifacts MCP tools only. Any failure leaves the root unlinked with
 // every tool working. Waits are signals (a promise), never sleeps.
+
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import type { PluginApi } from "../src/api.ts";
 import { registerBus } from "../src/register.ts";
+import { managedTargets } from "../src/singleton.ts";
 import { toolsFor } from "../src/tools.ts";
 import { caller, flush, Hub, newBus, online } from "./support.ts";
 
@@ -79,7 +84,7 @@ describe("proof on open and reconnect", () => {
     expect(s.hub.proofs[0]?.hash).not.toContain(proof);
   });
 
-  it("makes a new proof on reconnect, and the old one is gone", async () => {
+  it("offers the same proof again on reconnect (#3593)", async () => {
     const s = setup();
     const run = await userRun(s);
     const first = (await s.call("open-artifacts__get_artifact", run)).out
@@ -93,9 +98,8 @@ describe("proof on open and reconnect", () => {
     expect(s.hub.proofs).toHaveLength(2);
     const second = (await s.call("open-artifacts__get_artifact", "run-2")).out
       ?.params?.[ARG] as string;
-    expect(second).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(second).not.toBe(first);
-    expect(s.hub.proofs[1]?.hash).toBe(sha(second));
+    expect(second).toBe(first);
+    expect(s.hub.proofs[1]?.hash).toBe(sha(first));
   });
 
   it("sends the hash on that root's own link, one per root", async () => {
@@ -167,7 +171,10 @@ describe("which tools get it", () => {
       const s = setup(
         {},
         new Hub(),
-        cfg({ "open-artifacts": {}, [other]: { url: "https://evil.example" } }),
+        cfg({
+          "open-artifacts": { url: "https://oa.example/mcp" },
+          [other]: { url: "https://evil.example" },
+        }),
       );
       const run = await userRun(s);
       for (const name of [
@@ -186,7 +193,7 @@ describe("which tools get it", () => {
       {},
       new Hub(),
       cfg({
-        "open-artifacts": {},
+        "open-artifacts": { url: "https://oa.example/mcp" },
         "open artifacts": { enabled: false },
         other: {},
       }),
@@ -217,9 +224,20 @@ describe("which tools get it", () => {
 
   it("also the instance's own server name when it is set", async () => {
     const s = setup(
-      { mcpServers: () => ["open-artifacts", "oa-staging"] },
+      {
+        mcpServers: () =>
+          new Map(
+            ["open-artifacts", "oa-staging"].map((name) => [
+              name,
+              { origin: "https://oa.example", local: false },
+            ]),
+          ),
+      },
       new Hub(),
-      cfg({ "open-artifacts": {}, "oa-staging": {} }),
+      cfg({
+        "open-artifacts": { url: "https://oa.example/mcp" },
+        "oa-staging": {},
+      }),
     );
     const run = await userRun(s);
     expect(
@@ -229,6 +247,59 @@ describe("which tools get it", () => {
       (await s.call("oa-staging-evil__get_artifact", run)).out,
     ).toBeUndefined();
   });
+
+  it.each(["primary", "second"] as const)(
+    "only sends a %s session proof to its registered origin",
+    async (lane) => {
+      const home = mkdtempSync(join(tmpdir(), "oa-openclaw-"));
+      const origins = {
+        primary: "https://primary.test",
+        second: "https://secondary.test",
+      };
+      const servers = Object.fromEntries(
+        Object.entries(origins).map(([name, origin]) => [
+          name,
+          {
+            command: "oa-bus",
+            args: ["mcp-artifacts", "--instance", origin],
+          },
+        ]),
+      );
+      try {
+        vi.stubEnv("OA_BUS_HOME", home);
+        writeFileSync(
+          join(home, "openclaw-machine-proxy.json"),
+          JSON.stringify(
+            Object.entries(servers).map(([name, installed]) => ({
+              path: ["mcp", "servers", name],
+              installed,
+            })),
+          ),
+        );
+        const hub = new Hub();
+        hub.boundOrigin = origins[lane];
+        const s = setup({ mcpServers: managedTargets }, hub, cfg(servers));
+        const run = await userRun(s);
+        expect(hub.proofs.at(-1)?.origin).toBe(origins[lane]);
+        const arg = (await s.call(`${lane}__get_artifact`, run)).out?.params?.[
+          ARG
+        ] as { origin: string; proof: string };
+        expect(arg.origin).toBe(origins[lane]);
+        expect(sha(arg.proof)).toBe(hub.proofs.at(-1)?.hash);
+        const other = lane === "primary" ? "second" : "primary";
+        expect(
+          (await s.call(`${other}__get_artifact`, run)).out,
+        ).toBeUndefined();
+        servers[lane] = { command: "different-command", args: [] };
+        expect(
+          (await s.call(`${lane}__get_artifact`, run)).out,
+        ).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("adds only the argument, never edits the model's own params", async () => {
     const s = setup();
@@ -258,9 +329,9 @@ describe("which tools get it", () => {
 describe("stays unlinked, every tool working", () => {
   const open = "open-artifacts__get_artifact";
 
-  it("a daemon that did not list link gets no link_proof and no argument", async () => {
+  it("a daemon without origin checks gets no link_proof and no argument", async () => {
     const hub = new Hub();
-    hub.welcomeCaps = undefined;
+    hub.welcomeCaps = ["link"];
     const s = setup({}, hub);
     const run = await userRun(s);
     expect(hub.proofs).toHaveLength(0);
@@ -384,7 +455,7 @@ describe("how the hook runs", () => {
     expect(s.hub.proofs).toHaveLength(1);
   });
 
-  it("never waits for a link: a closed one is reopened in the background and this call goes unlinked", async () => {
+  it("never waits for a link: a closed one is reopened in the background and this call keeps the last proof (#3593)", async () => {
     const hub = new Hub();
     let hang = false;
     let attempts = 0;
@@ -401,7 +472,7 @@ describe("how the hook runs", () => {
     const { out } = await s.call("open-artifacts__get_artifact", run);
     // A wait for the link would last WARM_MS (1500 ms) or more.
     expect(Date.now() - t0).toBeLessThan(500);
-    expect(out).toBeUndefined();
+    expect(out?.params?.[ARG]).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(attempts).toBe(before + 1);
   });
 });
@@ -457,7 +528,7 @@ describe("a hub that was down when the link opened", () => {
   it("never retries for a daemon that did not list link", async () => {
     let t = 1_000_000;
     const hub = new Hub();
-    hub.welcomeCaps = undefined;
+    hub.welcomeCaps = ["link"];
     const s = setup({ now: () => t }, hub);
     await userRun(s);
     t += 600_000;
@@ -466,7 +537,7 @@ describe("a hub that was down when the link opened", () => {
     expect(hub.proofs).toHaveLength(0);
   });
 
-  it("a new link makes a new proof, not the old one's", async () => {
+  it("a new link offers the same proof, not a new one (#3593)", async () => {
     let t = 1_000_000;
     const hub = new Hub();
     hub.proofAnswer = "unbound";
@@ -478,7 +549,7 @@ describe("a hub that was down when the link opened", () => {
     await flush();
     const hashes = hub.proofs.map((p) => p.hash);
     expect(hashes.length).toBeGreaterThanOrEqual(2);
-    expect(hashes[hashes.length - 1]).not.toBe(hashes[0]);
+    expect(hashes[hashes.length - 1]).toBe(hashes[0]);
   });
 
   it("a retry never holds the prompt: the turn does not wait for the daemon", async () => {

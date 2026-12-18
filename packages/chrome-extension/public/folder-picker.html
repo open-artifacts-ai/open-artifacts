@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Publish Local Folder — Open Artifacts</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>Publish Local Folder</h1>
+      <p id="instance-info" class="muted"></p>
+    </header>
+
+    <section class="card">
+      <div class="form">
+        <div class="field">
+          <label for="artifact-title">Artifact Title (optional)</label>
+          <input id="artifact-title" type="text" placeholder="Defaults to selected folder name">
+        </div>
+        <p class="muted">
+          Select a local folder containing an <code>index.html</code> at its root.
+          All files will be validated and published as a private multi-file HTML artifact.
+        </p>
+        <button id="pick-folder-btn" type="button" class="primary">Choose Local Folder…</button>
+      </div>
+      <div id="status" class="feedback" hidden style="margin-top: 12px;"></div>
+    </section>
+  </main>
+  <script type="module" src="folder-picker.js"></script>
+</body>
+</html>

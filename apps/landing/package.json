@@ -9,14 +9,16 @@
   "scripts": {
     "dev": "astro dev",
     "build": "pnpm --filter @oa/server run gen && astro build",
+    "build:v10": "pnpm --filter @oa/server run gen && node scripts/build-v10.mjs",
     "preview": "astro preview",
     "typecheck": "pnpm --filter @oa/server run gen && node scripts/astro-check.mjs",
     "test": "pnpm run build && vitest run",
-    "test:browser": "pnpm run build && vitest run -c vitest.browser.config.ts"
+    "test:browser": "pnpm run build && vitest run -c vitest.browser.config.ts --exclude test-browser/landing-v10.test.ts && pnpm run build:v10 && vitest run -c vitest.browser.config.ts test-browser/landing-v10.test.ts"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.10",
     "@oa/dashboard": "workspace:*",
+    "@oa/desktop-core": "workspace:*",
     "@oa/server": "workspace:*",
     "@oa/setup": "workspace:*",
     "playwright": "1.64.1",

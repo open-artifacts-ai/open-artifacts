@@ -34,6 +34,10 @@ const one = <T extends Row>(
 const RETAIN_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
 
+// Only the Worker can pass an id. A string is always the hash of the
+// original one-time link, never an id supplied by a machine or a browser.
+export type ProposalKey = string | { id: string };
+
 export type LinkProposalAction = "link" | "unlink";
 
 /** What a decided or viewed proposal shows: the pair (sorted) and its action. */
@@ -74,12 +78,26 @@ const SELECT = `select p.id, p.action, p.ns_a as a, p.ns_b as b, p.expires_at as
     p.created_at as createdAt, m.label as machineLabel, p.status, p.reason
   from link_proposals p left join machines m on m.org_id = p.org_id and m.id = p.machine_id`;
 
-const byHash = (sql: SqlStorage, orgId: string, hash: string) =>
+/** Bounded by BUS_LINK_PROPOSALS_PENDING_MAX. Never return the link's hash. */
+export function pendingLinkProposals(
+  sql: SqlStorage,
+  orgId: string,
+  now: number,
+) {
+  return all<LinkProposalView>(
+    sql,
+    `${SELECT} where p.org_id = ? and p.status='pending' and p.expires_at > ?`,
+    orgId,
+    now,
+  );
+}
+
+const byKey = (sql: SqlStorage, orgId: string, key: ProposalKey) =>
   one<LinkProposalView>(
     sql,
-    `${SELECT} where p.org_id = ? and p.token_hash = ?`,
+    `${SELECT} where p.org_id = ? and ${typeof key === "string" ? "p.token_hash" : "p.id"} = ?`,
     orgId,
-    hash,
+    typeof key === "string" ? key : key.id,
   );
 
 /** Marks overdue pending proposals expired and drops decided ones past retention. */
@@ -184,7 +202,7 @@ export function proposeLink(
     now,
     now + BUS_LINK_PROPOSAL_TTL_MS,
   );
-  const row = byHash(sql, orgId, tokenHash);
+  const row = byKey(sql, orgId, tokenHash);
   if (row === null) throw new Error("link proposal row missing after write");
   return { ok: true, proposal: row };
 }
@@ -197,11 +215,11 @@ const isNoop = (sql: SqlStorage, orgId: string, p: LinkProposalView) =>
 export function viewLinkProposal(
   sql: SqlStorage,
   orgId: string,
-  tokenHash: string,
+  tokenHash: ProposalKey,
   now: number,
 ): LinkViewResult {
   expireLinkProposals(sql, orgId, now);
-  const p = byHash(sql, orgId, tokenHash);
+  const p = byKey(sql, orgId, tokenHash);
   if (p === null) return { ok: false, reason: "unknown", proposal: null };
   if (p.status !== "pending")
     return {
@@ -221,7 +239,7 @@ export function viewLinkProposal(
 export function decideLinkProposal(
   sql: SqlStorage,
   orgId: string,
-  tokenHash: string,
+  tokenHash: ProposalKey,
   decision: "confirm" | "reject",
   now: number,
   newId: () => string,
@@ -229,7 +247,7 @@ export function decideLinkProposal(
   perNamespace = BUS_LINKS_PER_NAMESPACE,
 ): LinkDecideResult & { changed?: { a: string; b: string } } {
   expireLinkProposals(sql, orgId, now);
-  const p = byHash(sql, orgId, tokenHash);
+  const p = byKey(sql, orgId, tokenHash);
   if (p === null) return { ok: false, reason: "unknown", proposal: null };
   if (p.status !== "pending")
     return {
@@ -245,7 +263,7 @@ export function decideLinkProposal(
       now,
       p.id,
     );
-    return byHash(sql, orgId, tokenHash) ?? p;
+    return byKey(sql, orgId, tokenHash) ?? p;
   };
   const refuse = (reason: LinkRefusalReason): LinkDecideResult => ({
     ok: false,

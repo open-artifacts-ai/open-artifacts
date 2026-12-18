@@ -1,7 +1,8 @@
 import { AUTH } from "@oa/shared";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { jwtVerify } from "jose";
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin } from "../../http/errors.js";
+import { providerKeys } from "../jwks.js";
 import { cookieKeys } from "../keys.js";
 import { fail, safeEqual, tag } from "../oidc.js";
 import type { OidcProvider, VerifiedIdentity } from "./types.js";
@@ -9,6 +10,22 @@ import type { OidcProvider, VerifiedIdentity } from "./types.js";
 // Cloudflare Access for SaaS (OIDC): today's default sign-in.
 
 const CLOCK_TOLERANCE_S = 60;
+
+function requireAccessConfig(env: Env): {
+  teamDomain: string;
+  clientId: string;
+} {
+  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_CLIENT_ID) {
+    throw new ApiError(
+      "internal",
+      "Cloudflare Access sign-in is not configured",
+    );
+  }
+  return {
+    teamDomain: env.ACCESS_TEAM_DOMAIN,
+    clientId: env.ACCESS_CLIENT_ID,
+  };
+}
 
 export function accessIssuer(env: Env): string {
   return `https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/sso/oidc/${env.ACCESS_CLIENT_ID}`;
@@ -57,24 +74,15 @@ async function tokenErrorInfo(
   return {};
 }
 
-const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
-function jwks(issuer: string) {
-  let s = jwksCache.get(issuer);
-  if (!s) {
-    s = createRemoteJWKSet(new URL(`${issuer}/jwks`));
-    jwksCache.set(issuer, s);
-  }
-  return s;
-}
-
 export const accessProvider: OidcProvider = {
   id: "access",
   callbackPath: AUTH.callback,
 
   authorizeUrl(env, a) {
+    const { clientId } = requireAccessConfig(env);
     const u = new URL(`${accessIssuer(env)}/authorization`);
     u.search = new URLSearchParams({
-      client_id: env.ACCESS_CLIENT_ID,
+      client_id: clientId,
       response_type: "code",
       scope: "openid email profile",
       redirect_uri: redirectUri(env),
@@ -90,6 +98,7 @@ export const accessProvider: OidcProvider = {
   },
 
   async redeem(env, a): Promise<VerifiedIdentity> {
+    const { clientId } = requireAccessConfig(env);
     const issuer = accessIssuer(env);
     let idToken: unknown;
     try {
@@ -103,7 +112,7 @@ export const accessProvider: OidcProvider = {
           grant_type: "authorization_code",
           code: a.code,
           redirect_uri: redirectUri(env),
-          client_id: env.ACCESS_CLIENT_ID,
+          client_id: clientId,
           client_secret: env.ACCESS_CLIENT_SECRET,
           code_verifier: a.verifier,
         }),
@@ -126,13 +135,17 @@ export const accessProvider: OidcProvider = {
 
     let claims: Record<string, unknown>;
     try {
-      ({ payload: claims } = await jwtVerify(idToken as string, jwks(issuer), {
-        issuer,
-        audience: env.ACCESS_CLIENT_ID,
-        algorithms: ["RS256"],
-        clockTolerance: CLOCK_TOLERANCE_S,
-        requiredClaims: ["exp", "nonce"],
-      }));
+      ({ payload: claims } = await jwtVerify(
+        idToken as string,
+        providerKeys(env, `${issuer}/jwks`),
+        {
+          issuer,
+          audience: clientId,
+          algorithms: ["RS256"],
+          clockTolerance: CLOCK_TOLERANCE_S,
+          requiredClaims: ["exp", "nonce"],
+        },
+      ));
     } catch (e) {
       const err = e as { code?: unknown; claim?: unknown };
       return fail("jwt_verify", {
@@ -145,10 +158,7 @@ export const accessProvider: OidcProvider = {
     }
     // Access sets aud to the client id; reject multi-audience tokens outright.
     const aud = claims.aud;
-    if (
-      Array.isArray(aud) &&
-      (aud.length !== 1 || aud[0] !== env.ACCESS_CLIENT_ID)
-    )
+    if (Array.isArray(aud) && (aud.length !== 1 || aud[0] !== clientId))
       return fail("aud");
     if (
       typeof claims.nonce !== "string" ||
@@ -173,6 +183,8 @@ export const accessProvider: OidcProvider = {
       provider: "access",
       subject: typeof claims.sub === "string" ? claims.sub : "",
       email: email.trim(),
+      // Access vouches for the address (an explicit false is refused above).
+      emailVerified: true,
       name,
       tenant: null,
     };

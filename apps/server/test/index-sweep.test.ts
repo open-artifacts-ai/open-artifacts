@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type Member, newId } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { callerOf } from "../src/auth/authz.js";
+import { callerOf, callerOf as memberCaller } from "../src/auth/authz.js";
 import { DIRECTORY_SYNC_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
@@ -19,7 +19,12 @@ import {
 } from "../src/services/artifacts.js";
 import { putExtractedText } from "../src/services/search.js";
 import { getUser } from "../src/services/users.js";
-import { login, runIndex } from "./helpers.js";
+import { backgroundWork } from "./drain.js";
+import {
+  login,
+  requestCallerFor as mintTestCaller,
+  runIndex,
+} from "./helpers.js";
 
 // Publish, restore and undelete enqueue indexing in waitUntil (the artifact
 // DO's RPC is slow on hosted installs); sweepLostIndexJobs recovers a lost one.
@@ -75,12 +80,8 @@ const gate = () => {
   return { p, open };
 };
 const ctxOf = () => {
-  const pending: Promise<unknown>[] = [];
-  return {
-    pending,
-    ctx: { waitUntil: (p: Promise<unknown>) => void pending.push(p) },
-    drain: () => Promise.all(pending),
-  };
+  const work = backgroundWork();
+  return { ctx: work.ctx, drain: work.drain, pending: work.jobs };
 };
 const inDo = <T>(
   id: string,
@@ -136,7 +137,14 @@ describe("enqueue after the response", () => {
     // return and the test would time out.
     const r = await publish(slow, owner, input(), null, c.ctx);
     expect(r.version).toBe(1);
-    const back = await restoreVersion(slow, owner, r.id, 1, null, c.ctx);
+    const back = await restoreVersion(
+      slow,
+      mintTestCaller(memberCaller(owner)),
+      r.id,
+      1,
+      null,
+      c.ctx,
+    );
     expect(back.version).toBe(2);
     expect(c.pending).toHaveLength(2);
     expect(await pending(r.id)).toBeNull();
@@ -313,8 +321,9 @@ describe("sweepLostIndexJobs", () => {
         c.ctx as unknown as ExecutionContext,
       ),
     ).resolves.toBeUndefined();
-    // The sweep and run-version fan-out each register one task.
-    expect(c.pending).toHaveLength(2);
+    // The sweep, word embedding, membership index tick (#849) and run-version
+    // fan-out each register one task.
+    expect(c.pending).toHaveLength(4);
     await c.drain();
     expect(sweepLog(spy)).toMatchObject([{ mode: "tick" }]);
     expect(await pending(id)).toMatchObject({ version: 1 });

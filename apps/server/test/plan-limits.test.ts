@@ -4,6 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   dataDocTooLargeMessage,
+  dataLimits,
   LIMITS,
   type Member,
   mcpTooLargeMessage,
@@ -19,7 +20,7 @@ import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import { VERSION } from "../src/version.gen.js";
-import { errOf, fetchAndWait, login } from "./helpers.js";
+import { api, errOf, fetchAndWait, login } from "./helpers.js";
 import { callWorker, connect, E, MCP_URL } from "./mcp-helpers.js";
 
 const app = createApp();
@@ -469,6 +470,32 @@ describe("DATA_DOC_BYTES override", () => {
   });
 });
 
+describe("Worker plan parity (#4825)", () => {
+  it.each([
+    [undefined, undefined, "free"],
+    ["0", undefined, "free"],
+    [undefined, " Paid ", "paid"],
+    ["1", undefined, "paid"],
+    ["1", "free", "paid"],
+  ] as const)(
+    "HOSTED=%s PLAN=%s uses %s for health, me and data limits",
+    async (HOSTED, PLAN, plan) => {
+      const instance = E({ HOSTED, PLAN });
+      const health = await api(app, "/healthz", null, {}, instance);
+      expect(health.status).toBe(200);
+      expect(await health.json()).toMatchObject({ plan });
+      const me = await api(app, R.me, owner.cookie, {}, instance);
+      expect(me.status).toBe(200);
+      expect(await me.json()).toMatchObject({
+        instance: { hosted: HOSTED === "1", plan },
+      });
+      expect(dataLimits(instance)).toEqual(
+        dataLimits(plan === "paid" ? PAID : FREE),
+      );
+    },
+  );
+});
+
 describe("/healthz", () => {
   it("reports the plan, public and cheap", async () => {
     for (const [e, plan] of [
@@ -488,6 +515,7 @@ describe("/healthz", () => {
         plan,
         version: VERSION,
         oauthStore: { mode: "kv", backfilled: false, kvWritesOffSince: null },
+        recall: "keyword",
       });
     }
   });

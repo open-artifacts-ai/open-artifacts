@@ -10,11 +10,13 @@ import { daemonLinkProof } from "@oa/bus-ipc";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HUB_HELLO_CAPS } from "../src/hub.ts";
+import { PROC_START_TTL_MS } from "../src/liveness/claude.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
 afterEach(async () => {
   os.start = "t0";
   await stopAll();
+  vi.useRealTimers();
 });
 
 const write = (
@@ -49,7 +51,7 @@ const upFor = async (h: Harness, ref: string) => {
 };
 
 /** What the OS reports as every pid's start time. */
-const os = { start: "t0" };
+const os: { start: string | null } = { start: "t0" };
 
 /** A daemon whose hub speaks mailbox, with no session file yet; admits go through `attest` as pid 4242. */
 async function bare() {
@@ -127,6 +129,25 @@ describe("/clear handover in the daemon", () => {
       replaces: "s-old",
       proposed_name: "npm-test",
     });
+  });
+
+  it("defers the first announcement of a clear while the OS cannot verify its process start", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const { h, d } = await start([BUS_CAPS.ids, BUS_CAPS.mailbox]);
+    await h.barrier();
+    // Age the cached process start without running the sync interval.
+    vi.setSystemTime(Date.now() + 2 * PROC_START_TTL_MS);
+    os.start = null;
+    write(d, 4242, "s-new", "fresh-name");
+    await vi.advanceTimersByTimeAsync(20);
+    await h.barrier();
+    expect(h.of("sessions").some((f) => f.closed.includes("s-old"))).toBe(true);
+    expect(h.of("agent_up").some((f) => f.agent_ref === "s-new")).toBe(false);
+
+    os.start = "t0";
+    await vi.advanceTimersByTimeAsync(20);
+    const up = await upFor(h, "s-new");
+    expect(up).toMatchObject({ replaces: "s-old", proposed_name: "npm-test" });
   });
 
   it("a different pid is another agent: no replaces", async () => {

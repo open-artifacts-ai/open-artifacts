@@ -83,6 +83,10 @@ const idToken = (claims: Record<string, unknown>) =>
     "sig",
   ].join(".");
 const ID_TOKEN = idToken({ sub: "g1", hd: "a.com" });
+// Raw token fixtures contain non-base64url characters ("!", ".") so random
+// ciphertext can never match them by chance.
+const REFRESH_TOKEN = "rt.1!";
+const ACCESS_TOKEN = "at.1!";
 
 const call = (path: string, init?: RequestInit, e: Env = E()) =>
   broker.fetch(new Request(`${ORIGIN}${path}`, init) as never, e);
@@ -141,8 +145,8 @@ beforeEach(async () => {
   tokenCalls = [];
   tokenReply = () =>
     Response.json({
-      refresh_token: "rt-1",
-      access_token: "at-1",
+      refresh_token: REFRESH_TOKEN,
+      access_token: ACCESS_TOKEN,
       scope: GOOGLE_DIRECTORY_SCOPES.join(" "),
       id_token: ID_TOKEN,
       expires_in: 3599,
@@ -283,7 +287,7 @@ describe("POST /google/directory/token", () => {
     const { r, box, kid } = await signed(await codeBody());
     expect(r.status).toBe(200);
     const text = await r.text();
-    for (const raw of ["rt-1", "at-1", ID_TOKEN])
+    for (const raw of [REFRESH_TOKEN, ACCESS_TOKEN, ID_TOKEN])
       expect(text).not.toContain(raw);
     const out = JSON.parse(text) as { box: never };
     // Nothing but the box: the scope is sealed with the tokens.
@@ -293,12 +297,12 @@ describe("POST /google/directory/token", () => {
     ) as Record<string, string>;
     expect(tokens).toEqual({
       refresh_token: expect.stringMatching(/^v1\./),
-      access_token: "at-1",
+      access_token: ACCESS_TOKEN,
       id_token: ID_TOKEN,
       scope: GOOGLE_DIRECTORY_SCOPES.join(" "),
     });
     // Google's refresh token never leaves raw, even inside the box.
-    expect(tokens.refresh_token).not.toContain("rt-1");
+    expect(tokens.refresh_token).not.toContain(REFRESH_TOKEN);
     // Another install id or another key pair can't open it.
     await expect(openFromBroker(box, "inst-b", kid, out.box)).rejects.toThrow();
     await expect(
@@ -338,10 +342,10 @@ describe("POST /google/directory/token", () => {
     const out = (await r.json()) as { box: never };
     expect(
       JSON.parse(await openFromBroker(box, "inst-a", kid, out.box)),
-    ).toEqual({ access_token: "at-1", expires_in: 3599 });
+    ).toEqual({ access_token: ACCESS_TOKEN, expires_in: 3599 });
     expect(tokenCalls[0]?.get("grant_type")).toBe("refresh_token");
     // Google sees its own token, unwrapped by the broker.
-    expect(tokenCalls[0]?.get("refresh_token")).toBe("rt-1");
+    expect(tokenCalls[0]?.get("refresh_token")).toBe(REFRESH_TOKEN);
     tokenReply = () =>
       Response.json({ error: "invalid_grant" }, { status: 400 });
     const bad = (await signed({ ...body, ts: Date.now() })).r;
@@ -361,7 +365,7 @@ describe("POST /google/directory/token", () => {
     // Install B, with B's own valid assertion, presents A's blob.
     expect((await signed(refresh("inst-b", aBlob), KEY_B)).r.status).toBe(401);
     // Google's raw refresh token.
-    expect((await signed(refresh("inst-a", "rt-1"))).r.status).toBe(401);
+    expect((await signed(refresh("inst-a", REFRESH_TOKEN))).r.status).toBe(401);
     // A tampered blob.
     expect((await signed(refresh("inst-a", `${aBlob}A`))).r.status).toBe(401);
     expect(tokenCalls).toHaveLength(0);
@@ -396,7 +400,7 @@ describe("POST /google/directory/token", () => {
   it("revoke: the asserting install's own blob is revoked at Google", async () => {
     const aBlob = await blobFor("inst-a", KEY_A);
     expect((await revokeCall("inst-a", aBlob)).status).toBe(204);
-    expect(revoked).toEqual(["rt-1"]);
+    expect(revoked).toEqual([REFRESH_TOKEN]);
     // Already revoked at Google: still done.
     revokeReply = () =>
       Response.json({ error: "invalid_token" }, { status: 400 });
@@ -408,7 +412,7 @@ describe("POST /google/directory/token", () => {
   it("revoke: install B can't revoke A's blob; a raw token, a token-route signature or a stale ts is refused", async () => {
     const aBlob = await blobFor("inst-a", KEY_A);
     expect((await revokeCall("inst-b", aBlob, KEY_B)).status).toBe(401);
-    expect((await revokeCall("inst-a", "rt-1")).status).toBe(401);
+    expect((await revokeCall("inst-a", REFRESH_TOKEN)).status).toBe(401);
     // Signed for /token, sent to /revoke.
     const text = JSON.stringify({
       install: "inst-a",
@@ -453,8 +457,8 @@ describe("POST /google/directory/token", () => {
     const code = async (install: string, key: string, hd: string) => {
       tokenReply = () =>
         Response.json({
-          refresh_token: "rt-1",
-          access_token: "at-1",
+          refresh_token: REFRESH_TOKEN,
+          access_token: ACCESS_TOKEN,
           scope: GOOGLE_DIRECTORY_SCOPES.join(" "),
           id_token: idToken({ sub: "g1", hd }),
         });
@@ -560,13 +564,13 @@ describe("POST /google/directory/token", () => {
       install: "inst-a",
       ts: Date.now(),
       grant: "refresh",
-      refresh_token: "rt-1",
+      refresh_token: REFRESH_TOKEN,
     };
     expect(await body((await signed(raw)).r)).toEqual({
       status: 401,
       error: "bad_flow",
     });
-    expect(await body(await revokeCall("inst-a", "rt-1"))).toEqual({
+    expect(await body(await revokeCall("inst-a", REFRESH_TOKEN))).toEqual({
       status: 401,
       error: "bad_flow",
     });
@@ -595,8 +599,8 @@ describe("POST /google/directory/token", () => {
     const all = lines.join("\n");
     for (const bad of [
       "secret-code",
-      "rt-1",
-      "at-1",
+      REFRESH_TOKEN,
+      ACCESS_TOKEN,
       body.bstate as string,
       VERIFIER,
     ])

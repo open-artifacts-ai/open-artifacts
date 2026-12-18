@@ -1,4 +1,12 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import {
+  type BigIntStats,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+} from "node:fs";
 import { join } from "node:path";
 import { type GroupCheck, ownGroup } from "./own-file.ts";
 
@@ -18,18 +26,28 @@ export type CodexThreadName = { name: string; chosen: boolean };
  * The file is opened as own-file.ts does: never through a symlink, never
  * blocking (a FIFO cannot hang the daemon). It must be a regular file owned
  * by us, not world-writable, and group-writable only in our private group
- * (#1527). Any refusal is no names, never an error.
+ * (#1527; POSIX mode bits skipped on win32). Any refusal is no names, never an error.
  */
 export const codexThreadNames = (
   home: string,
-  opts: { uid?: number | undefined; group?: GroupCheck } = {},
+  opts: {
+    uid?: number | undefined;
+    group?: GroupCheck;
+    platform?: string;
+  } = {},
 ): Map<string, CodexThreadName> => {
+  const isWin = (opts.platform ?? process.platform).startsWith("win32");
   const uid = "uid" in opts ? opts.uid : process.getuid?.();
   const names = new Map<string, CodexThreadName>();
+  const file = join(home, "session_index.jsonl");
+  let lsBefore: BigIntStats;
   let fd: number;
   try {
+    lsBefore = lstatSync(file, { bigint: true });
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0n)
+      return names;
     fd = openSync(
-      join(home, "session_index.jsonl"),
+      file,
       constants.O_RDONLY |
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
@@ -39,25 +57,53 @@ export const codexThreadNames = (
   }
   let text: string;
   try {
-    const st = fstatSync(fd);
-    if (!st.isFile()) return names;
-    if (uid !== undefined && st.uid !== uid) return names;
-    if (st.mode & 0o002) return names;
-    if (st.mode & 0o020) {
-      const g = opts.group ?? ownGroup();
-      if (st.gid !== g.gid || !g.isPrivate(st.gid)) return names;
+    const st = fstatSync(fd, { bigint: true });
+    if (
+      !st.isFile() ||
+      st.ino === 0n ||
+      st.dev !== lsBefore.dev ||
+      st.ino !== lsBefore.ino
+    )
+      return names;
+    const lsAfter = lstatSync(file, { bigint: true });
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
+    )
+      return names;
+    if (!isWin) {
+      if (uid !== undefined && st.uid !== BigInt(uid)) return names;
+      if ((st.mode & 0o002n) !== 0n) return names;
+      if ((st.mode & 0o020n) !== 0n) {
+        const g = opts.group ?? ownGroup();
+        if (
+          g.gid === undefined ||
+          st.gid !== BigInt(g.gid) ||
+          !g.isPrivate(Number(st.gid))
+        )
+          return names;
+      }
     }
-    const len = Math.min(st.size, CODEX_INDEX_MAX_BYTES);
+    const maxBig = BigInt(CODEX_INDEX_MAX_BYTES);
+    const len = Number(st.size < maxBig ? st.size : maxBig);
     const buf = Buffer.alloc(len);
     let got = 0;
     while (got < len) {
-      const n = readSync(fd, buf, got, len - got, st.size - len + got);
+      const n = readSync(
+        fd,
+        buf,
+        got,
+        len - got,
+        st.size - BigInt(len) + BigInt(got),
+      );
       if (n <= 0) break;
       got += n;
     }
     text = buf.subarray(0, got).toString("utf8");
     // A read that began mid-file starts in the middle of a line: drop it.
-    if (st.size > len) text = text.slice(text.indexOf("\n") + 1);
+    if (st.size > BigInt(len)) text = text.slice(text.indexOf("\n") + 1);
   } catch {
     return names;
   } finally {

@@ -1,0 +1,406 @@
+import type { ConnectorAction } from "@oa/desktop-core";
+import {
+  type ConnectorDocsId,
+  type ConnectorId,
+  DESKTOP_IPC_CHANNELS,
+  type DesktopAuthIssue,
+  type DesktopAuthStatus,
+  type DesktopIpcChannel,
+  type DesktopLoadError,
+  IpcValidationError,
+  validateIpcRequest,
+  type WorkspaceAction,
+} from "@oa/desktop-core";
+import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
+
+export interface IpcSenderFrameLike {
+  readonly url: string;
+  readonly isMainFrame?: boolean;
+  readonly parent?: unknown;
+}
+
+export interface IpcInvokeEvent {
+  readonly sender?: unknown;
+  readonly senderFrame: IpcSenderFrameLike | null | undefined;
+}
+
+export interface IpcMainAdapter {
+  handle(
+    channel: string,
+    listener: (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>,
+  ): void;
+}
+
+export interface OpenDialogAdapter {
+  showOpenDialog(opts: {
+    properties: readonly string[];
+    title?: string;
+  }): Promise<{ canceled: boolean; filePaths: readonly string[] }>;
+}
+
+export interface SafeStorageAdapter {
+  isEncryptionAvailable(): boolean | Promise<boolean>;
+  encryptString(plainText: string): Buffer | Promise<Buffer>;
+  decryptString(encrypted: Buffer): string | Promise<string>;
+}
+
+export interface EncryptedTokenStore {
+  get(key: string): Buffer | null;
+  set(key: string, value: Buffer): void;
+  delete(key: string): void;
+}
+
+export type SettingsAction =
+  | "read"
+  | "login"
+  | "logs"
+  | "install"
+  | "restart"
+  | "recheck"
+  | "tray"
+  | "profile"
+  | "members"
+  | "desktop"
+  | "dismiss"
+  | "return";
+export interface DesktopIpcHandlers {
+  readonly tabs: {
+    list(): unknown;
+    open(url: string): unknown;
+    close(tabId: string): unknown;
+    navigateHistory(direction: "back" | "forward"): boolean;
+    activate(tabId: string): unknown;
+    openExternally(tabId: string): boolean;
+    retry(tabId: string): Promise<boolean>;
+  };
+  readonly auth: {
+    startSignIn(instanceOrigin: string): Promise<unknown>;
+    cancelSignIn?(): Promise<void> | void;
+    retry(): Promise<boolean>;
+    getLoadError?(): DesktopLoadError | undefined;
+    getIssue?(): DesktopAuthIssue | undefined;
+    isSignedIn(): Promise<boolean> | boolean;
+    getInstanceOrigin(): string | null;
+    getSavedInstanceOrigin?(): string | null;
+    onSignOut?(): Promise<void> | void;
+  };
+  readonly connectors: {
+    detect(refresh?: boolean): Promise<unknown>;
+    copy?(connectorId?: ConnectorId): void;
+    download?(connectorId: ConnectorId): unknown;
+    disconnect?(connectorId: ConnectorId): Promise<unknown>;
+    recover?(id: ConnectorId, action: ConnectorAction): Promise<unknown>;
+    connect(connectorId: ConnectorId): Promise<unknown>;
+    updateAll(): Promise<unknown>;
+    openDocs(connectorId: ConnectorDocsId): Promise<unknown> | unknown;
+    restartApp(connectorId: ConnectorId): Promise<unknown>;
+  };
+  readonly folders: {
+    addPickedFolder(pickedPath: string): Promise<unknown>;
+    list(): unknown;
+    remove(folderId: string): unknown;
+    reveal(folderId: string): Promise<unknown> | unknown;
+    pause(folderId: string): Promise<unknown> | unknown;
+    resume(folderId: string): Promise<unknown> | unknown;
+    thumbnail?(folderId: string, artifactId: string): Promise<string | null>;
+    newDoc(folderId: string): Promise<unknown>;
+    locate(folderId: string): Promise<unknown>;
+    retry(folderId: string): Promise<unknown> | unknown;
+  };
+  readonly app: {
+    workspace?(request: WorkspaceAction): Promise<unknown>;
+    drop?(paths: string[]): Promise<unknown>;
+    cachedDocs?(): unknown;
+    readCachedDoc?(artifactId: string): unknown;
+    status(): unknown;
+    settings?(action: SettingsAction): Promise<unknown>;
+    quit(): Promise<unknown>;
+    checkUpdates(): Promise<unknown>;
+    restartToUpdate(): Promise<unknown>;
+    submitQuitDecision(
+      decision: QuitDecisionAction,
+    ): Promise<unknown> | unknown;
+    setViewVisible(
+      visible: boolean,
+      tabBackdrop?: boolean,
+    ): Promise<unknown> | unknown;
+  };
+  readonly window: {
+    minimize(): unknown;
+    maximize(): unknown;
+    close(): unknown;
+  };
+}
+
+export interface RegisterDesktopIpcOptions extends DesktopIpcHandlers {
+  ipcMain: IpcMainAdapter;
+  expectedSender?: unknown;
+  allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
+  allowDevHttp?: boolean;
+  dialog: OpenDialogAdapter;
+  tokenStore: EncryptedTokenStore;
+  tokenKey?: string;
+}
+
+const DEFAULT_TOKEN_KEY = "session_token";
+
+/**
+ * Registers every channel in `DESKTOP_IPC_CHANNELS` on Electron's `ipcMain`, enforcing
+ * pinned `app://desktop` main-frame sender verification and strict Zod payload validation
+ * before dispatching. Only the isolated preload's trusted drop listener submits paths.
+ * Never return decrypted tokens over IPC.
+ */
+export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
+  const tokenKey = opts.tokenKey ?? DEFAULT_TOKEN_KEY;
+
+  const dispatch = async (
+    channel: DesktopIpcChannel,
+    validated: unknown,
+  ): Promise<unknown> => {
+    switch (channel) {
+      case "tabs:go-back":
+        return opts.tabs.navigateHistory("back");
+      case "tabs:go-forward":
+        return opts.tabs.navigateHistory("forward");
+      case "tabs:list":
+        return opts.tabs.list();
+      case "tabs:open":
+        return opts.tabs.open((validated as { url: string }).url);
+      case "tabs:close":
+        return opts.tabs.close((validated as { tabId: string }).tabId);
+      case "tabs:open-externally":
+        return {
+          ok: opts.tabs.openExternally((validated as { tabId: string }).tabId),
+        };
+      case "tabs:retry":
+        return {
+          ok: await opts.tabs.retry((validated as { tabId: string }).tabId),
+        };
+      case "auth:retry": {
+        const ok = await opts.auth.retry();
+        return !ok && opts.auth.getIssue?.() === "keychain_unavailable"
+          ? { ok, needsRelaunch: true }
+          : { ok };
+      }
+      case "tabs:activate":
+        return opts.tabs.activate((validated as { tabId: string }).tabId);
+      case "auth:start-sign-in":
+        return opts.auth.startSignIn(
+          (validated as { instanceOrigin: string }).instanceOrigin,
+        );
+      case "auth:cancel-sign-in":
+        await opts.auth.cancelSignIn?.();
+        return { ok: true };
+      case "auth:sign-out":
+        // Let the host capture the encrypted session before deleting it.
+        {
+          const cleanup = opts.auth.onSignOut?.();
+          opts.tokenStore.delete(tokenKey);
+          await cleanup;
+        }
+        return { ok: true };
+      case "auth:status": {
+        const signedIn = await opts.auth.isSignedIn();
+        const issue = opts.auth.getIssue?.();
+        return {
+          signedIn: signedIn && !issue,
+          ...(issue ? { issue } : {}),
+          ...(issue === "unreachable"
+            ? { loadError: opts.auth.getLoadError?.() }
+            : {}),
+          instanceOrigin: signedIn
+            ? opts.auth.getInstanceOrigin()
+            : (opts.auth.getSavedInstanceOrigin?.() ?? null),
+        } satisfies DesktopAuthStatus;
+      }
+      case "connectors:detect":
+        return opts.connectors.detect(
+          (validated as { refresh?: boolean }).refresh,
+        );
+      case "connectors:copy":
+        if (!opts.connectors.copy) throw new Error("Copy unavailable");
+        return opts.connectors.copy(
+          (validated as { connectorId?: ConnectorId }).connectorId,
+        );
+      case "connectors:download":
+        return opts.connectors.download?.(
+          (validated as { connectorId: ConnectorId }).connectorId,
+        );
+      case "connectors:disconnect":
+        if (!opts.connectors.disconnect)
+          throw new Error("Disconnect unavailable");
+        return opts.connectors.disconnect(
+          (validated as { connectorId: ConnectorId }).connectorId,
+        );
+      case "connectors:recover": {
+        const { connectorId, action } = validated as {
+          connectorId: ConnectorId;
+          action: ConnectorAction;
+        };
+        return opts.connectors.recover?.(connectorId, action);
+      }
+      case "connectors:connect":
+        return opts.connectors.connect(
+          (validated as { connectorId: ConnectorId }).connectorId,
+        );
+      case "connectors:restart-app":
+        return opts.connectors.restartApp(
+          (validated as { connectorId: ConnectorId }).connectorId,
+        );
+      case "connectors:update-all":
+        return opts.connectors.updateAll();
+      case "connectors:open-docs":
+        return opts.connectors.openDocs(
+          (validated as { connectorId: ConnectorDocsId }).connectorId,
+        );
+      case "folders:pick-and-add": {
+        const picked = await opts.dialog.showOpenDialog({
+          title: "Choose a folder to sync with Open Artifacts",
+          properties: ["openDirectory", "createDirectory"],
+        });
+        if (picked.canceled || picked.filePaths.length === 0) {
+          return { canceled: true };
+        }
+        const result = await opts.folders.addPickedFolder(
+          picked.filePaths[0] as string,
+        );
+        if (
+          result &&
+          typeof result === "object" &&
+          (result as Record<string, unknown>).duplicate === true
+        ) {
+          return {
+            canceled: false,
+            ...(result as Record<string, unknown>),
+          };
+        }
+        return { canceled: false, folder: result };
+      }
+      case "folders:list":
+        return opts.folders.list();
+      case "folders:remove":
+        return opts.folders.remove(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:reveal":
+        return opts.folders.reveal(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:pause":
+        return opts.folders.pause((validated as { folderId: string }).folderId);
+      case "folders:resume":
+        return opts.folders.resume(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:thumbnail": {
+        const { folderId, artifactId } = validated as {
+          folderId: string;
+          artifactId: string;
+        };
+        return opts.folders.thumbnail?.(folderId, artifactId) ?? null;
+      }
+      case "folders:newDoc":
+        return opts.folders.newDoc(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:locate":
+        return opts.folders.locate(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:retry":
+        return opts.folders.retry((validated as { folderId: string }).folderId);
+      case "app:quit":
+        return opts.app.quit();
+      case "app:cached-docs":
+        return opts.app.cachedDocs?.() ?? [];
+      case "app:read-cached-doc":
+        return (
+          opts.app.readCachedDoc?.(
+            (validated as { artifactId: string }).artifactId,
+          ) ?? null
+        );
+      case "app:workspace-action":
+        return opts.app.workspace?.(validated as WorkspaceAction);
+      case "app:drop":
+        return opts.app.drop?.((validated as { paths: string[] }).paths);
+      case "app:settings":
+        if (!opts.app.settings) throw new Error("Settings unavailable");
+        return opts.app.settings(
+          (validated as { action: SettingsAction }).action,
+        );
+      case "app:status":
+        return opts.app.status();
+      case "app:check-updates":
+        return opts.app.checkUpdates();
+      case "app:restart-to-update":
+        return opts.app.restartToUpdate();
+      case "app:quit-decision":
+        return opts.app.submitQuitDecision(
+          (validated as { decision: QuitDecisionAction }).decision,
+        );
+      case "app:set-view-visible":
+        return opts.app.setViewVisible(
+          (validated as { visible: boolean }).visible,
+          (validated as { tabBackdrop?: boolean }).tabBackdrop,
+        );
+      case "window:minimize":
+        return opts.window.minimize();
+      case "window:maximize":
+        return opts.window.maximize();
+      case "window:close":
+        return opts.window.close();
+      default: {
+        const _exhaustive: never = channel;
+        throw new IpcValidationError(
+          String(_exhaustive),
+          `Unimplemented IPC channel: ${String(_exhaustive)}`,
+        );
+      }
+    }
+  };
+
+  for (const channel of DESKTOP_IPC_CHANNELS) {
+    opts.ipcMain.handle(channel, async (event, payload) => {
+      if (
+        opts.expectedSender !== undefined &&
+        event?.sender !== opts.expectedSender
+      ) {
+        throw new IpcValidationError(
+          channel,
+          "IPC sender does not match privileged chrome webContents",
+        );
+      }
+      if (!event?.senderFrame) {
+        throw new IpcValidationError(channel, "Missing IPC senderFrame");
+      }
+      const frame = event.senderFrame;
+      const senderMainFrame =
+        event.sender &&
+        typeof event.sender === "object" &&
+        "mainFrame" in event.sender
+          ? (event.sender as { mainFrame?: unknown }).mainFrame
+          : undefined;
+      const isMainFrame =
+        typeof frame.isMainFrame === "boolean"
+          ? frame.isMainFrame
+          : senderMainFrame !== undefined
+            ? frame === senderMainFrame && frame.parent === null
+            : "parent" in frame
+              ? frame.parent === null
+              : false;
+      const allowedOrigins =
+        typeof opts.allowedInstanceOrigins === "function"
+          ? opts.allowedInstanceOrigins()
+          : opts.allowedInstanceOrigins;
+      const validated = validateIpcRequest(channel, payload, {
+        sender: {
+          url: frame.url,
+          isMainFrame,
+        },
+        allowedInstanceOrigins: allowedOrigins,
+        allowDevHttp: opts.allowDevHttp,
+      });
+      return dispatch(channel, validated);
+    });
+  }
+}

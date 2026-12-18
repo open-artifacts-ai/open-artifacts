@@ -116,6 +116,20 @@ export async function rules(
   deps: RulesDeps = {},
 ): Promise<number> {
   if (socketDirProblem(ctx.home)) return 0;
+  // Share one deadline across stdin and IPC. The CLI exits on resolution,
+  // even if an input stream or a daemon request never settles.
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(""), CODEX_HOOK_TIMEOUT_MS);
+  });
+  const line = await Promise.race([deadline, hookLine(ctx.home, deps)]).finally(
+    () => clearTimeout(timer),
+  );
+  if (line) ctx.stdout.write(`${line}\n`);
+  return 0;
+}
+
+async function hookLine(home: string, deps: RulesDeps): Promise<string> {
   let codexThread: string | undefined;
   try {
     codexThread = parseCodexHookThread(
@@ -125,13 +139,11 @@ export async function rules(
     codexThread = undefined;
   }
   const ask = deps.habits ?? daemonHabits;
-  const line = await codexHookOutput(() =>
+  return codexHookOutput(() =>
     ask({
-      path: daemonSocketPath(ctx.home),
+      path: daemonSocketPath(home),
       timeoutMs: CODEX_HOOK_TIMEOUT_MS,
       ...(codexThread ? { codexThread } : {}),
     }),
   );
-  if (line) ctx.stdout.write(`${line}\n`);
-  return 0;
 }

@@ -14,6 +14,7 @@ import {
 } from "@oa/shared";
 import { accessLevel, callerOf } from "../auth/authz.js";
 import { isGuestRole, isInstanceOwner } from "../auth/policy.js";
+import { notSealedRaw } from "../auth/sealed.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
@@ -58,9 +59,6 @@ export const teamStepKey = (userId: string) => `onboarding:teamstep:${userId}`;
 /** The id of whoever added the person (invite); absent for seeded and pre-existing members. */
 export const invitedByKey = (userId: string) =>
   `onboarding:invited-by:${userId}`;
-/** The inbox line for `memberId` being set up, held by `recipientId`. */
-export const setUpNoticeKey = (recipientId: string, memberId: string) =>
-  `inbox:member_set_up:${recipientId}:${memberId}`;
 /**
  * The provisioner's create self-test page (a private markdown artifact
  * the owner holds, #2422). It is not the user's work: it never makes an
@@ -90,6 +88,7 @@ const SET = `insert into settings (key, value) values (?1, ?2)
 export async function getOnboarding(
   env: Env,
   user: Pick<Member, "id" | "role">,
+  opts?: { excludeMemory?: boolean },
 ): Promise<Onboarding> {
   const userId = user.id;
   // The owner's rows from before #2632 are install-wide: read as theirs.
@@ -116,7 +115,7 @@ export async function getOnboarding(
     stmt(
       env.DB,
       `select 1 as x from artifacts where owner_id = ?1 and deleted_at is null and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}
+       and ${NOT_A_WELCOME} ${opts?.excludeMemory ? `and ${notSealedRaw()}` : ""}
        limit 1`,
     ).bind(userId),
     // An agent is connected: an OAuth grant it used, or a token that was used.
@@ -130,7 +129,7 @@ export async function getOnboarding(
       env.DB,
       `select id, title from artifacts where owner_id = ?1 and deleted_at is null
        and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}
+       and ${NOT_A_WELCOME} ${opts?.excludeMemory ? `and ${notSealedRaw()}` : ""}
        order by created_at, id limit 1`,
     ).bind(userId),
     // #2478: the first times of the three new steps, and of the first mention.
@@ -196,6 +195,7 @@ export async function getOnboarding(
       env,
       userId,
       parseFirstComment(val(commentedKey(userId))),
+      opts?.excludeMemory,
     ),
     agentNamed,
     agentName: agentNamed && !completed ? await agentName(env, userId) : null,
@@ -225,13 +225,15 @@ async function firstCommentOf(
   env: Env,
   userId: string,
   fc: { artifactId: string; at: number } | null,
+  excludeMemory?: boolean,
 ): Promise<{ artifactId: string; title: string } | null> {
   if (!fc) return null;
   try {
     const me = await getUser(env, userId);
     if (!me) return { ...FIRST_COMMENT_KEPT };
     const access = await accessLevel(env, callerOf(me), fc.artifactId);
-    if (!access) return { ...FIRST_COMMENT_KEPT };
+    if (!access || (excludeMemory && access.sealed))
+      return { ...FIRST_COMMENT_KEPT };
     return { artifactId: access.artifact.id, title: access.artifact.title };
   } catch (e) {
     logWarn("onboarding_first_comment_read_failed", {
@@ -480,6 +482,7 @@ export async function setOnboarding(
   env: Env,
   user: Pick<Member, "id" | "role">,
   patch: OnboardingPatch,
+  opts?: { excludeMemory?: boolean },
 ): Promise<Onboarding> {
   const userId = user.id;
   const now = String(Date.now());
@@ -512,7 +515,7 @@ export async function setOnboarding(
   ].filter((s) => s !== null);
   if (writes.length) await env.DB.batch(writes);
   if (patch.completed) await markCompleted(env, user, now);
-  return getOnboarding(env, user);
+  return getOnboarding(env, user, opts);
 }
 
 /** Writes the person's `completed` once; the call that wrote it tells their inviter (or the owner). */
@@ -531,29 +534,9 @@ async function markCompleted(
       return;
     }
   }
-  const r = await stmt(env.DB, SET).bind(completedKey(user.id), now).run();
-  if (!r.meta.changes) return;
-  try {
-    // To whoever added them while they are still an active member, else the owner.
-    await stmt(
-      env.DB,
-      `insert into settings (key, value)
-       select 'inbox:member_set_up:' || r.id || ':' || ?1, ?2
-       from (select coalesce(
-               (select u.id from settings s join users u on u.id = s.value
-                  where s.key = ?3 and u.status = 'active' and u.role <> 'guest'),
-               (select id from users where role = 'owner' and status = 'active'
-                  order by created_at, id limit 1)) as id) r
-       where r.id is not null and r.id <> ?1
-       on conflict (key) do nothing`,
-    )
-      .bind(user.id, now, invitedByKey(user.id))
-      .run();
-  } catch (e) {
-    logWarn("member_set_up_notice_failed", {
-      code: e instanceof Error ? e.name : "error",
-    });
-  }
+  // #3024 step 5: no inbox line is written for it. The For you list shows
+  // activity on pages, not a member's own set-up.
+  await stmt(env.DB, SET).bind(completedKey(user.id), now).run();
 }
 
 /**
@@ -616,7 +599,7 @@ export async function memberSetups(
     stmt(
       env.DB,
       `select distinct owner_id as id from artifacts where deleted_at is null and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}`,
+       and ${NOT_A_WELCOME} and ${notSealedRaw()}`,
     ),
     // #2890: who ever connected the bus (the same fact as hasConnectedMachine).
     stmt(

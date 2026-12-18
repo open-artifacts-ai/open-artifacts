@@ -1,16 +1,24 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
-  statSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
   busHome,
   daemonSocketPath,
   ensureSocketDir,
+  isNamedPipePath,
   MAX_SOCKET_PATH,
   claudeReturnDir as sharedReturnDir,
   shortSocketDir,
@@ -68,6 +76,7 @@ export function prepareSocketDir(
   returnDir: string,
   h = home(),
 ): void {
+  if (isNamedPipePath(listenPath) || process.platform === "win32") return;
   if (Buffer.byteLength(listenPath) > MAX_SOCKET_PATH)
     throw new StartError(
       "SOCKET_PATH",
@@ -89,6 +98,10 @@ export function prepareSocketDir(
  * another user recreated one, since the daemon started. Null when safe.
  */
 export function prepareReturnDir(dir: string, h = home()): string | null {
+  if (process.platform === "win32") {
+    mkdirSync(dir, { recursive: true });
+    return null;
+  }
   const short = shortSocketDir(h);
   if (dir.startsWith(`${short}/`)) {
     const why = ensureSocketDir(short) ?? ensureSocketDir(dir);
@@ -169,6 +182,24 @@ export const tokenHash = (token: string): string =>
 export const revokedMarker = (token: string, at = new Date()): string =>
   `${JSON.stringify({ at: at.toISOString(), token_sha256: tokenHash(token) })}\n`;
 
+/** A reader treats an empty marker as revoking every token, even one
+ * Desktop just obtained. Publish the entire marker in one rename. */
+export function writeRevokedMarker(file: string, token: string): void {
+  const tmp = `${file}.${randomBytes(12).toString("hex")}.tmp`;
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, revokedMarker(token));
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, file);
+  } catch (error) {
+    unlinkSync(tmp);
+    throw error;
+  }
+}
+
 /**
  * Whether `h`'s revoked marker holds for `token`. A marker for another token
  * is stale: `login` saved a newer one since. One that names no token (an
@@ -191,10 +222,99 @@ export function markerHolds(file: string, token: string): boolean {
   return true;
 }
 
+/**
+ * Reads `machine.json` via a checked descriptor that never follows symlinks or
+ * blocks on FIFOs and binds `fstatSync(fd)` `(dev, ino)` to pre- and post-open
+ * `lstatSync` checks (works on both POSIX and Windows).
+ */
+export function readMachineFileText(
+  h: string = home(),
+  opts: { checkMode?: boolean } = {},
+): string {
+  const file = join(h, "machine.json");
+  const isWin = process.platform === "win32";
+  const checkMode = Boolean(opts.checkMode) && !isWin;
+  let fd: number | undefined;
+  try {
+    const lsBefore = lstatSync(file, { bigint: true });
+    if (
+      lsBefore.isSymbolicLink() ||
+      !lsBefore.isFile() ||
+      lsBefore.ino === 0n
+    ) {
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} must be a regular file, not a link`,
+      );
+    }
+    if (checkMode && (lsBefore.mode & 0o077n) !== 0n) {
+      throw new StartError(
+        "CREDENTIALS_OPEN",
+        `${file} is readable by other users: run \`chmod 600 ${file}\``,
+      );
+    }
+    fd = openSync(
+      file,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
+    const st = fstatSync(fd, { bigint: true });
+    if (
+      !st.isFile() ||
+      st.ino === 0n ||
+      st.dev !== lsBefore.dev ||
+      st.ino !== lsBefore.ino
+    ) {
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} changed while it was being read`,
+      );
+    }
+    if (checkMode && (st.mode & 0o077n) !== 0n) {
+      throw new StartError(
+        "CREDENTIALS_OPEN",
+        `${file} is readable by other users: run \`chmod 600 ${file}\``,
+      );
+    }
+    const lsAfter = lstatSync(file, { bigint: true });
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
+    ) {
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} changed while it was being read`,
+      );
+    }
+    return readFileSync(fd, "utf8");
+  } catch (e) {
+    if (e instanceof StartError) throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") throw notLoggedIn();
+    if (code === "ELOOP")
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} must be a regular file, not a link`,
+      );
+    // Owned by another user (a `sudo oa-bus`): no restart fixes it.
+    if (code === "EACCES" || code === "EPERM")
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `cannot read ${file} (${code}): it must belong to you`,
+      );
+    throw e;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /** machine.json's token as saved now, or undefined when there is none to read. */
 export function savedToken(h = home()): string | undefined {
   try {
-    const r = JSON.parse(readFileSync(join(h, "machine.json"), "utf8")) as {
+    const r = JSON.parse(readMachineFileText(h, { checkMode: true })) as {
       machine_token?: unknown;
     };
     return typeof r.machine_token === "string" ? r.machine_token : undefined;
@@ -204,27 +324,7 @@ export function savedToken(h = home()): string | undefined {
 }
 
 export function readConfig(h: string = home()): Config {
-  const file = join(h, "machine.json");
-  let text: string;
-  try {
-    if (process.platform !== "win32" && statSync(file).mode & 0o077) {
-      throw new StartError(
-        "CREDENTIALS_OPEN",
-        `${file} is readable by other users: run \`chmod 600 ${file}\``,
-      );
-    }
-    text = readFileSync(file, "utf8");
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") throw notLoggedIn();
-    // Owned by another user (a `sudo npx @open-artifacts/bus`): no restart fixes it.
-    if (code === "EACCES" || code === "EPERM")
-      throw new StartError(
-        "CREDENTIALS_UNREADABLE",
-        `cannot read ${file} (${code}): it must belong to you`,
-      );
-    throw e;
-  }
+  const text = readMachineFileText(h, { checkMode: true });
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -239,7 +339,7 @@ export function readConfig(h: string = home()): Config {
   // A token with no hub of its own never goes to whatever OA_BUS_INSTANCE names.
   if (typeof r.hub !== "string" || !r.hub || r.machine_token === undefined)
     throw notLoggedIn();
-  // The hub refused this token; `npx @open-artifacts/bus install` approves it again and clears the marker.
+  // The hub refused this token; `oa-bus install` approves it again and clears the marker.
   if (revokedFor(String(r.machine_token), h))
     throw new StartError(
       "REVOKED",

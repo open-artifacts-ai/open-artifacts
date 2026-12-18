@@ -1,0 +1,129 @@
+import XCTest
+
+@MainActor
+final class NativeReaderTests: XCTestCase {
+  private func launch(_ screen: String = "reader") -> XCUIApplication {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                           "-OADemoMode", "YES", "-OAStudioProof", "YES", "-OADemoScreen", "m1-" + screen]
+    app.launch()
+    XCTAssertTrue(app.windows["studio-web-ready"].waitForExistence(timeout: 20))
+    return app
+  }
+
+  private func shot(_ app: XCUIApplication, _ name: String) {
+    let image = XCTAttachment(screenshot: app.screenshot())
+    image.name = "M1-" + name
+    image.lifetime = .keepAlways
+    add(image)
+  }
+
+  private func wait(_ element: XCUIElement) {
+    XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing \(element)")
+  }
+
+  private func selectPassage(in app: XCUIApplication) {
+    let passage = app.webViews.firstMatch.staticTexts["Net retention reached 124%."]
+    wait(passage)
+    let word = passage.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: 0.5))
+    word.press(forDuration: 1)
+    // WebKit can leave selection handles without presenting the edit menu.
+    // Clear and reselect once, but never retry a menu missing a custom action.
+    if !app.menuItems.firstMatch.waitForExistence(timeout: 3) {
+      passage.coordinate(withNormalizedOffset: .init(dx: 0.85, dy: 0.5)).tap()
+      word.press(forDuration: 1)
+    }
+    wait(app.menuItems["Comment"])
+    wait(app.menuItems["Voice"])
+  }
+
+  func testHighlight() {
+    let app = launch()
+    wait(app.buttons["Comments (3)"])
+    shot(app, "reader")
+    selectPassage(in: app)
+    shot(app, "select")
+    app.menuItems["Comment"].tap()
+    wait(app.staticTexts["New comment"])
+    wait(app.keyboards.firstMatch)
+    shot(app, "compose")
+    app.buttons["Mention"].tap()
+    let design = app.buttons["mention-role:design"]
+    wait(design)
+    shot(app, "mention")
+    design.tap()
+    app.textViews.firstMatch.typeText("Please update the chart.")
+    shot(app, "chosen")
+    app.buttons["Send"].tap()
+    wait(app.buttons["Add comment"])
+    let created = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "@Design Please update the chart.")).firstMatch
+    wait(created)
+    created.tap()
+    wait(app.buttons["Reply"])
+    shot(app, "anchored")
+  }
+
+  func testConversation() {
+    let app = launch()
+    app.buttons["1 ask open"].tap()
+    wait(app.buttons["Send answer"])
+    app.buttons["Use $4.2M"].tap()
+    shot(app, "ask")
+    app.buttons["Done"].tap()
+    let thread = app.buttons["thread-renewal"]
+    wait(thread)
+    shot(app, "comments")
+    thread.tap()
+    wait(app.buttons["Reply"])
+    shot(app, "thread")
+    app.buttons["Reply"].tap()
+    wait(app.keyboards.firstMatch)
+    if app.keyboards.buttons["Continue"].exists { app.keyboards.buttons["Continue"].tap() }
+    app.textViews.firstMatch.typeText("I’ll check the cohort chart.")
+    shot(app, "reply")
+    app.buttons["Send"].tap()
+    wait(app.staticTexts["I’ll check the cohort chart."])
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+    shot(app, "sent")
+    app.buttons["Resolve"].tap()
+    wait(app.buttons["Reopen"])
+    shot(app, "resolved")
+    app.buttons["Reopen"].tap()
+    wait(app.buttons["Resolve"])
+    shot(app, "reopened")
+  }
+
+  func testVoice() {
+    let app = launch()
+    selectPassage(in: app)
+    app.menuItems["Voice"].tap()
+    let chip = app.buttons["mention-role:design"]
+    wait(chip)
+    wait(app.buttons["Stop & edit"])
+    chip.tap()
+    shot(app, "voice")
+    app.buttons["Stop & edit"].tap()
+    wait(app.buttons["Send comment"])
+    XCTAssertTrue((app.textViews.firstMatch.value as? String)?.hasPrefix("@Design ") == true)
+    shot(app, "review")
+    app.buttons["Send comment"].tap()
+    wait(app.buttons["Add comment"])
+  }
+
+  func testFallbacks() {
+    for (name, label) in [("blank", "Start the conversation"), ("long", "mention-role:design"),
+                          ("mentionfail", "Can’t load people and agents. Retry"),
+                          ("nomatch", "No matches in Acme. Try another name."), ("voicefail", "Type instead")] {
+      let app = launch(name)
+      wait(app.descendants(matching: .any)[label])
+      shot(app, name)
+      if name == "voicefail" {
+        app.buttons["Type instead"].tap()
+        wait(app.textViews.firstMatch)
+        XCTAssertTrue((app.textViews.firstMatch.value as? String)?.contains("December cohort") == true)
+      }
+      app.terminate()
+    }
+  }
+}

@@ -2,6 +2,7 @@ import {
   AgentRequestsSwitchBodySchema,
   AllowBodySchema,
   AllowChallengeBodySchema,
+  AllowResultSchema,
   ListenAddBodySchema,
   ListenShortenBodySchema,
   R,
@@ -10,7 +11,8 @@ import type { Context } from "hono";
 import { interactiveSession, requireUser } from "../auth/authz.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, requestCaller } from "../http/middleware.js";
+import { listensFor, readHeldAskStates } from "../page-reads/index.js";
 import {
   addListens,
   agentRequestsOn,
@@ -18,13 +20,15 @@ import {
   allowChallenge,
   askHistory,
   listHeld,
-  listListens,
+  NO_HELD,
   notNow,
   phonePushOn,
   removeListen,
   setAgentRequests,
   shortenListen,
 } from "../services/agent-requests.js";
+import { heldBinding, systemAsksOn } from "../services/system-ask-bindings.js";
+import { answerSystemAsk } from "../services/system-asks.js";
 import type { AppType } from "./index.js";
 
 // #2577: the receiver's side of asking someone else's agent. A browser session
@@ -55,6 +59,12 @@ const idOf = (c: Context<AppEnv>) => {
   return id;
 };
 
+async function heldCard(c: Context<AppEnv>, userId: string, id: string) {
+  const [current] = await readHeldAskStates(c.env, userId, id);
+  if (!current) throw new ApiError("not_found", NO_HELD);
+  return heldBinding(userId, current);
+}
+
 export function mountAgentRequests(app: AppType): void {
   app.get(R.agentAskHeld, async (c) => {
     const user = member(c);
@@ -65,6 +75,19 @@ export function mountAgentRequests(app: AppType): void {
     const user = member(c);
     const id = idOf(c);
     const body = await jsonBody(c, AllowBodySchema);
+    if (await systemAsksOn(c.env, user)) {
+      const source = await heldCard(c, user.id, id);
+      const { result } = await answerSystemAsk(
+        c,
+        source.id,
+        { optionId: "allow", allow: body },
+        { source },
+      );
+      const { entryId, ...counts } = AllowResultSchema.parse(result);
+      return c.json(
+        wantsDetails(c) && entryId ? { ...counts, entryId } : counts,
+      );
+    }
     return c.json(
       await allow(c.env, user.id, id, body, Date.now(), wantsDetails(c)),
     );
@@ -81,7 +104,11 @@ export function mountAgentRequests(app: AppType): void {
 
   app.post(`${R.agentAskHeld}/:id/not-now`, async (c) => {
     const user = member(c);
-    await notNow(c.env, user.id, idOf(c));
+    const id = idOf(c);
+    if (await systemAsksOn(c.env, user)) {
+      const source = await heldCard(c, user.id, id);
+      await answerSystemAsk(c, source.id, { optionId: "not_now" }, { source });
+    } else await notNow(c.env, user.id, id);
     return c.body(null, 204);
   });
 
@@ -108,8 +135,8 @@ export function mountAgentRequests(app: AppType): void {
 
   // #2577 S2: the "listens to" list.
   app.get(R.agentListens, async (c) => {
-    const user = member(c);
-    return c.json(await listListens(c.env, user.id));
+    member(c);
+    return c.json(await listensFor(c.env, requestCaller(c)));
   });
   app.post(R.agentListens, async (c) => {
     const user = member(c);
@@ -121,9 +148,11 @@ export function mountAgentRequests(app: AppType): void {
     return c.json(await askHistory(c.env, user.id));
   });
   app.patch(`${R.agentListens}/:id`, async (c) => {
-    const user = member(c);
+    member(c);
     const body = await jsonBody(c, ListenShortenBodySchema);
-    return c.json(await shortenListen(c.env, user.id, idOf(c), body.until));
+    return c.json(
+      await shortenListen(c.env, requestCaller(c), idOf(c), body.until),
+    );
   });
   app.delete(`${R.agentListens}/:id`, async (c) => {
     const user = member(c);

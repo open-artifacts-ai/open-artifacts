@@ -53,6 +53,20 @@ type World = {
   r2?: { name: string }[];
   kv?: { id: string; title: string }[];
   answers?: string[];
+  /** Vectorize indexes already on the account, with their metadata indexes (property to type). */
+  vectorize?: {
+    name: string;
+    meta?: Record<string, string>;
+    /** The index config; default 256 dimensions, cosine. */
+    dimensions?: number;
+    metric?: string;
+    /** The get answer carries no config object. */
+    noConfig?: boolean;
+  }[];
+  /** Every `wrangler vectorize` call fails with this stderr (a token without Vectorize permission). */
+  vectorizeFails?: string;
+  /** create-metadata-index answers 'already exists' and changes nothing. */
+  metaAlreadyExists?: boolean;
   /** Access organization: 403s for the wrangler token, or none at all. */
   org?: "forbidden" | "none" | "404";
   policies?: Obj[];
@@ -169,7 +183,12 @@ type World = {
   /** The live deployment splits traffic 50/50 across two versions. */
   splitDeployment?: boolean;
   /** Extra bindings on the live Worker's settings (send_email, browser, secret_text with a text canary). */
-  workerBindings?: { type: string; name: string; text?: string }[];
+  workerBindings?: {
+    type: string;
+    name: string;
+    text?: string;
+    index_name?: string;
+  }[];
   /** GET deployments answers 403 (a token without Workers Scripts Read). */
   deploymentsForbidden?: boolean;
   /** GET deployments answers 500. */
@@ -248,6 +267,15 @@ export function world(w: World = {}) {
     kv: [],
     ...w,
   };
+  const vec = (w.vectorize ?? []).map((v) => ({
+    name: v.name,
+    meta: { ...v.meta },
+    dimensions: v.dimensions ?? 256,
+    metric: v.metric ?? "cosine",
+    noConfig: v.noConfig ?? false,
+  }));
+  /** Every vectorize create, in order (not in `creates`, which counts the required resources). */
+  const vectorizeOps: string[] = [];
   const dns: Dns[] = [...(w.dns ?? [])];
   let subscriptions = w.subscriptions;
   const policies: Obj[] = [...(w.policies ?? [])];
@@ -523,7 +551,74 @@ export function world(w: World = {}) {
         /^rollback (\S+) --name [\w-]+ --message oa:setup --rollback -y$/,
       );
       const mig = a.match(/^d1 migrations apply ([\w-]+) --remote$/);
-      if (a.startsWith("secret list ")) {
+      if (a.startsWith("vectorize ")) {
+        if (w.vectorizeFails)
+          return { code: 1, stdout: "", stderr: w.vectorizeFails };
+        const vc = a.match(
+          /^vectorize create ([\w-]+) --dimensions=(\d+) --metric=(\w+)$/,
+        );
+        const vm = a.match(
+          /^vectorize create-metadata-index ([\w-]+) --property-name=(\w+) --type=(\w+)$/,
+        );
+        const vl = a.match(/^vectorize list-metadata-index ([\w-]+) --json$/);
+        const vg = a.match(/^vectorize get ([\w-]+) --json$/);
+        if (vg) {
+          const idx = vec.find((v) => v.name === vg[1]);
+          if (!idx) return { code: 1, stdout: "", stderr: "no such index" };
+          // Real wrangler 4.151.1 (cli.js src/vectorize/get.ts:358709): --json prints the index object.
+          stdout = JSON.stringify(
+            {
+              name: idx.name,
+              ...(idx.noConfig
+                ? {}
+                : {
+                    config: { dimensions: idx.dimensions, metric: idx.metric },
+                  }),
+            },
+            null,
+            2,
+          );
+        } else if (a === "vectorize list --json")
+          // Real wrangler 4.151.1 (cli.js src/vectorize/list.ts): --json has no banner and prints a bare array.
+          stdout = JSON.stringify(
+            vec.map((v) => ({ name: v.name })),
+            null,
+            2,
+          );
+        else if (vc) {
+          vectorizeOps.push(a);
+          vec.push({
+            name: vc[1] as string,
+            meta: {},
+            noConfig: false,
+            dimensions: Number(vc[2]),
+            metric: vc[3] as string,
+          });
+        } else if (vm && w.metaAlreadyExists) {
+          return {
+            code: 1,
+            stdout: "",
+            stderr: "vectorize.metadata_index.already_exists: already exists",
+          };
+        } else if (vm) {
+          vectorizeOps.push(a);
+          const idx = vec.find((v) => v.name === vm[1]);
+          if (!idx) return { code: 1, stdout: "", stderr: "no such index" };
+          idx.meta[vm[2] as string] = vm[3] as string;
+        } else if (vl) {
+          const idx = vec.find((v) => v.name === vl[1]);
+          if (!idx) return { code: 1, stdout: "", stderr: "no such index" };
+          // Real wrangler: --json prints [{ propertyName, indexType }] with no banner.
+          stdout = JSON.stringify(
+            Object.entries(idx.meta).map(([k, t]) => ({
+              propertyName: k,
+              indexType: t,
+            })),
+            null,
+            2,
+          );
+        } else return { code: 1, stdout: "", stderr: `unknown: ${a}` };
+      } else if (a.startsWith("secret list ")) {
         if (!secrets)
           return { code: 1, stdout: "", stderr: 'Worker "x" not found.' };
         stdout = `wrangler 4.151.1 [x]\n${JSON.stringify(secrets.filter((n) => !w.hideSecrets?.includes(n)).map((name) => ({ name })))}`;
@@ -978,6 +1073,8 @@ export function world(w: World = {}) {
     deployed: () => deployedConfig,
     auths,
     creates,
+    vectorizeOps,
+    vectorize: vec,
     zoneQueries,
     dns,
     setSubscriptions: (x: Obj[] | undefined) => {

@@ -20,10 +20,9 @@ const server = path.join(import.meta.dirname, "..");
 const out = mkdtempSync(path.join(tmpdir(), "oa-worker-"));
 try {
   execFileSync(
-    "pnpm",
+    process.execPath,
     [
-      "exec",
-      "wrangler",
+      path.join(server, "node_modules/wrangler/bin/wrangler.js"),
       "deploy",
       "--dry-run",
       "--outdir",

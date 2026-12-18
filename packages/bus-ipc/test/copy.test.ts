@@ -16,7 +16,7 @@ const Q = "Can you regenerate the API reference pag…";
 const TRANSCRIPT = readFileSync(
   new URL("../../bus-cli/design/transcript.md", import.meta.url),
   "utf8",
-);
+).replace(/\r\n/g, "\n");
 
 /** The transcript's Receipts code blocks, colour tags removed, one string per notice. */
 function transcriptNotices(): string[] {

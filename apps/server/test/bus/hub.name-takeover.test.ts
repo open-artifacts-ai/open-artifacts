@@ -1,18 +1,13 @@
-// #3132 (Leo, 2026-11-26: "The name is the role, automatically"): a second
-// session asking a chosen name another session holds (live, or away under its
-// kept reservation) never gets it and never makes a -2 role. It gets a suffixed
-// session name, `pendingRole`, and one pending repoint proposal for the role of
-// that name (created for the holder). The holder is told how to hand it over;
-// the newcomer is told it waits. Nothing moves until the holder hands over or
-// the member decides. A true resume (the same agent_ref) is silent. Real hub,
-// real daemon sockets; time is BusHub.setTestClock, waits are signals.
+// #3933: a session name is never a role. A second session asking a chosen
+// name another session holds (live, or away under its kept reservation) never
+// gets it and never makes a role: it gets a suffixed session name, no
+// `pendingRole`, and no takeover proposal, because no role was made for the
+// holder. Only an explicitly created role (Agents, `oa-bus start --role`, or a
+// confirmed agent proposal) can be asked to hand over. A true resume (the
+// same agent_ref) is silent. Real hub, real daemon sockets; time is
+// BusHub.setTestClock, waits are signals.
 import { runInDurableObject } from "cloudflare:test";
-import {
-  BUS_CAPS,
-  type ClientFrame,
-  LIMITS,
-  type ServerFrame,
-} from "@oa/bus-protocol";
+import { BUS_CAPS, type ClientFrame, type ServerFrame } from "@oa/bus-protocol";
 import { type BusNotice, NOTICE_SENDER, newId } from "@oa/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { BusHub } from "../../src/bus/hub.js";
@@ -168,131 +163,73 @@ async function scene(
   return { d, m, n, name, holderRef };
 }
 
-describe("a held chosen name asks to take over its role (#3132)", () => {
-  it("the first person-chosen name holds its role before any other session asks", async () => {
+describe("a person-chosen session name is never a role (#3933)", () => {
+  it("the first person-chosen name holds no role", async () => {
     const s = await scene();
-    expect(await roleOf(s.n, s.name)).toEqual([{ ref: s.holderRef }]);
+    expect(await roleOf(s.n, s.name)).toEqual([]);
+    expect(await roleCount(s.n)).toBe(0);
     expect(await asks(s.holderRef)).toEqual([]);
     s.d.close();
   });
 
-  it("live holder: suffixed bus_name, pendingRole, one repoint proposal, the role made for the holder, both told", async () => {
+  it("a second session asking the held name gets a suffix, no role, no proposal, no pendingRole, and is not told it waits", async () => {
     const s = await scene();
     const ref = uniq("new");
     const got = await reg(s.d, ref, s.name, s.n);
     expect(got).toBe(`${s.name}-2`);
-    // The role of the name exists, held by the holder (no -2 role).
-    expect(await roleOf(s.n, s.name)).toEqual([{ ref: s.holderRef }]);
+    expect(await roleOf(s.n, s.name)).toEqual([]);
     expect(await roleOf(s.n, got)).toEqual([]);
+    expect(await roleCount(s.n)).toBe(0);
+    expect(await asks(ref)).toEqual([]);
+    const snap = (await (await hubOf()).snapshot()).agents.filter(
+      (a) => a.namespace === s.n,
+    );
+    expect(snap.find((a) => a.name === got)?.pendingRole).toBeUndefined();
+    expect(snap.find((a) => a.name === s.name)?.pendingRole).toBeUndefined();
+    s.d.close();
+  });
+
+  it("a session asking an explicit role's name still proposes to take it over", async () => {
+    const s = await scene();
+    const hub = await hubOf();
+    const role = uniq("Manager");
+    expect(
+      (await hub.putRole(s.n, role, await agentIdOf(s.holderRef))).ok,
+    ).toBe(true);
+    const ref = uniq("new");
+    const got = await reg(s.d, ref, role, s.n);
+    expect(got).toBe(`${role}-2`);
+    expect(await roleOf(s.n, role)).toEqual([{ ref: s.holderRef }]);
     expect(await roleCount(s.n)).toBe(1);
-    // One pending proposal: the newcomer takes the role over, no credential.
     expect(await asks(ref)).toEqual([
-      { name: s.name, action: "repoint", credential: null },
+      { name: role, action: "repoint", credential: null },
     ]);
     const snap = (await (await hubOf()).snapshot()).agents.filter(
       (a) => a.namespace === s.n,
     );
-    expect(snap.find((a) => a.name === got)?.pendingRole).toBe(s.name);
-    expect(snap.find((a) => a.name === s.name)?.pendingRole).toBeUndefined();
-    // Both are told.
+    expect(snap.find((a) => a.name === got)?.pendingRole).toBe(role);
+    expect(snap.find((a) => a.name === role)?.pendingRole).toBeUndefined();
     await eventually(() => {
       expect(
         said(s.d, s.holderRef).some((t) =>
-          t.includes(`${got} asks to take over your role "${s.name}"`),
+          t.includes(`${got} asks to take over your role "${role}"`),
         ),
       ).toBe(true);
       expect(
         said(s.d, ref).some((t) =>
-          t.includes(`"${s.name}" is another session's role`),
+          t.includes(`"${role}" is another session's role`),
         ),
       ).toBe(true);
     });
     s.d.close();
   });
 
-  it.each([
-    { method: "rename", handover: false },
-    { method: "agent_up", handover: false },
-    { method: "rename", handover: true },
-    { method: "agent_up", handover: true },
-  ])(
-    "$method keeps the role ID and expires the old address after grace (handover: $handover)",
-    async ({ method, handover }) => {
-      const s = await scene();
-      const successor = uniq("successor");
-      expect(await reg(s.d, successor, s.name, s.n)).toBe(`${s.name}-2`);
-      const observer = uniq("observer");
-      await reg(s.d, observer, uniq("watch"), s.n);
-      const hub = await hubOf();
-      const original = (await hub.listRoles()).find((r) => r.name === s.name)!;
-      const holder = handover ? successor : s.holderRef;
-      const holderId = await agentIdOf(holder);
-      if (handover)
-        expect((await hub.putRole(s.n, s.name, holderId)).ok).toBe(true);
-      const next = uniq("Research");
-      const at = base();
-      await setClock(at);
-      expect(
-        await (method === "rename"
-          ? rename(s.d, holder, next)
-          : reg(s.d, holder, next, s.n)),
-      ).toBe(next);
-      const roles = (await hub.listRoles()).filter(
-        (r) => r.id === original.id || r.name === next,
-      );
-      expect(roles).toMatchObject([
-        { id: original.id, name: next, agentId: holderId },
-      ]);
-      const send = async (to: string) => {
-        s.d.send({
-          v: 1,
-          id: id("s"),
-          type: "send",
-          from_ref: observer,
-          to_name: to,
-          body: "rename check",
-        } as ClientFrame);
-        return waitFor(s.d, "receipt");
-      };
-      await setClock(at + LIMITS.formerNameGraceMs - 1);
-      const inGrace = await send(s.name);
-      expect(inGrace.state).toBe("pending");
-      await fence(s.d);
-      expect(framesSeen(s.d)).toContainEqual(
-        expect.objectContaining({
-          type: "deliver",
-          msg_id: inGrace.msg_id,
-          to_ref: holder,
-        }),
-      );
-      await setClock(at + LIMITS.formerNameGraceMs);
-      expect(await send(s.name)).toMatchObject({
-        state: "refused",
-        reason: "unknown_agent",
-      });
-      expect(
-        await hub.deliverNotice({
-          id: newId(),
-          kind: "comment",
-          from: NOTICE_SENDER,
-          artifactId: "doc",
-          version: 1,
-          url: "https://app.test/a/doc",
-          to: { namespace: s.n, name: s.name },
-          text: "Fresh notice",
-          coalesceKey: "new",
-        }),
-      ).toBe("dropped");
-      expect((await send(next)).state).toBe("pending");
-      s.d.close();
-    },
-  );
-
   it.each([false, true])(
     "keeps personal asks with the predecessor and role-era asks with the successor (predecessor takes a new role: %s)",
     async (takesNewRole) => {
       const s = await scene({ selfPicked: true });
       const hub = await hubOf();
+      const role = uniq("Manager");
       const identity = newId();
       await sqlOf(
         "update agents set identity_id = ? where id = ?",
@@ -301,27 +238,26 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
       );
       const beforeRole = base();
       await setClock(beforeRole);
-      expect(await roleOf(s.n, s.name)).toEqual([]);
+      expect(await roleOf(s.n, role)).toEqual([]);
       const heldFrom = beforeRole + 1;
       await setClock(heldFrom);
-      await rename(s.d, s.holderRef, s.name);
-      expect(await roleOf(s.n, s.name)).toEqual([{ ref: s.holderRef }]);
+      expect(
+        (await hub.putRole(s.n, role, await agentIdOf(s.holderRef))).ok,
+      ).toBe(true);
+      expect(await roleOf(s.n, role)).toEqual([{ ref: s.holderRef }]);
       const successor = uniq("successor");
-      await reg(s.d, successor, s.name, s.n);
+      await reg(s.d, successor, role, s.n);
       const handoverAt = heldFrom + 1;
       await setClock(handoverAt);
       expect(
-        (await hub.putRole(s.n, s.name, await agentIdOf(successor))).ok,
+        (await hub.putRole(s.n, role, await agentIdOf(successor))).ok,
       ).toBe(true);
-      const retiredAt = handoverAt + 1;
-      await setClock(retiredAt);
-      const research = uniq("Research");
-      await rename(s.d, successor, research);
-
       if (takesNewRole) {
-        await setClock(retiredAt + 1);
+        await setClock(handoverAt + 1);
         const newRole = uniq("Editor");
-        await rename(s.d, s.holderRef, newRole);
+        expect(
+          (await hub.putRole(s.n, newRole, await agentIdOf(s.holderRef))).ok,
+        ).toBe(true);
         expect(await roleOf(s.n, newRole)).toEqual([{ ref: s.holderRef }]);
       }
 
@@ -332,7 +268,7 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
         artifactId: "doc",
         version: 1,
         url: "https://app.test/a/doc",
-        to: { namespace: s.n, name: s.name },
+        to: { namespace: s.n, name: role },
         toIdentity: identity,
         originAt,
         text,
@@ -351,10 +287,8 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
           toIdentity: newId(),
         }),
       ).toBe("dropped");
-      expect(
-        await hub.deliverNotice(answer(retiredAt + 1, "After retirement")),
-      ).toBe("dropped");
-      expect((await hub.putRole(s.n, research, null)).ok).toBe(true);
+      // A vacated role refuses (role_vacant): nothing is delivered to anyone.
+      expect((await hub.putRole(s.n, role, null)).ok).toBe(true);
       expect(await hub.deliverNotice(answer(heldFrom, "Vacant role"))).toBe(
         "dropped",
       );
@@ -369,33 +303,93 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
     },
   );
 
-  it("a second agent_up of the newcomer files no second proposal", async () => {
+  it("replayed agent_up sends one confirmation address to each session for one proposal", async () => {
     const s = await scene();
+    const hub = await hubOf();
+    const role = uniq("Manager");
+    expect(
+      (await hub.putRole(s.n, role, await agentIdOf(s.holderRef))).ok,
+    ).toBe(true);
     const ref = uniq("new");
-    expect(await reg(s.d, ref, s.name, s.n)).toBe(`${s.name}-2`);
-    expect(await reg(s.d, ref, s.name, s.n)).toBe(`${s.name}-2`);
+    expect(await reg(s.d, ref, role, s.n)).toBe(`${role}-2`);
+    expect(await reg(s.d, ref, role, s.n)).toBe(`${role}-2`);
     await fence(s.d);
-    expect(await asks(ref)).toHaveLength(1);
+    const pending = (await hub.listRoleProposals()).proposals.filter(
+      (p) => p.name === role && p.status === "pending",
+    );
+    expect(pending).toHaveLength(1);
+    const url = `http://app.localhost/agents/roles?proposal=${pending[0]?.id}`;
+    for (const to of [ref, s.holderRef])
+      expect(said(s.d, to)).toEqual([expect.stringContaining(url)]);
     expect(await roleCount(s.n)).toBe(1);
     s.d.close();
   });
 
+  it.each(["expired", "rejected"] as const)(
+    "re-registration after a proposal is %s stays silent until the session explicitly asks again",
+    async (outcome) => {
+      const s = await scene();
+      const hub = await hubOf();
+      const role = uniq("Manager");
+      expect(
+        (await hub.putRole(s.n, role, await agentIdOf(s.holderRef))).ok,
+      ).toBe(true);
+      const ref = uniq("new");
+      const route = await reg(s.d, ref, role, s.n);
+      const initial = (await hub.listRoleProposals()).proposals.find(
+        (p) => p.name === role,
+      );
+      if (!initial) throw new Error("Missing role proposal");
+      if (outcome === "expired") {
+        await setClock(Date.parse(initial.expiresAt));
+        expect(
+          (await hub.listRoleProposals()).expired.map((p) => p.proposalId),
+        ).toContain(initial.id);
+      } else {
+        expect(
+          await hub.decideRoleProposalById(initial.id, "reject"),
+        ).toMatchObject({
+          reason: "rejected",
+        });
+      }
+      expect(await reg(s.d, ref, role, s.n)).toBe(route);
+      expect(await asks(ref)).toHaveLength(0);
+      for (const to of [ref, s.holderRef])
+        expect(said(s.d, to)).toHaveLength(1);
+      expect(await rename(s.d, ref, role)).toBe(route);
+      await fence(s.d);
+      expect(await asks(ref)).toHaveLength(1);
+      for (const to of [ref, s.holderRef]) {
+        const notices = said(s.d, to);
+        expect(notices).toHaveLength(2);
+        expect(notices[1]).not.toBe(notices[0]);
+      }
+      s.d.close();
+    },
+  );
+
   it("away holder: the same pending flow, no reclaim; its mail and role stay", async () => {
-    const s = await scene({ holderAway: true });
+    const s = await scene();
+    const hub = await hubOf();
+    const role = uniq("Manager");
+    expect(
+      (await hub.putRole(s.n, role, await agentIdOf(s.holderRef))).ok,
+    ).toBe(true);
+    await close(s.d, s.holderRef);
     const snd = uniq("snd");
     await reg(s.d, snd, uniq("Snd"), s.n);
     const ref = uniq("new");
-    const got = await reg(s.d, ref, s.name, s.n);
-    expect(got).toBe(`${s.name}-2`);
-    expect(await roleOf(s.n, s.name)).toEqual([{ ref: s.holderRef }]);
+    const got = await reg(s.d, ref, role, s.n);
+    expect(got).toBe(`${role}-2`);
+    expect(await roleOf(s.n, role)).toEqual([{ ref: s.holderRef }]);
     expect(await asks(ref)).toEqual([
-      { name: s.name, action: "repoint", credential: null },
+      { name: role, action: "repoint", credential: null },
     ]);
     // The away row still holds its reservation: nothing was released.
     expect(
       await sqlOf<{ ref: string }>(
         "select a.native_ref as ref from former_names f join agents a on a.id = f.agent_id where f.kind = 'away' and f.lname = ?",
-        s.name.toLowerCase(),
+        role.toLowerCase(),
       ),
     ).toEqual([{ ref: s.holderRef }]);
     // A gone holder cannot be told; the newcomer is.
@@ -408,23 +402,22 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
     s.d.close();
   });
 
-  it("the member confirming moves the role, clears pendingRole, and renames the newcomer to the role", async () => {
-    const s = await scene({ holderAway: true });
-    const ref = uniq("new");
-    const got = await reg(s.d, ref, s.name, s.n);
-    expect(got).toBe(`${s.name}-2`);
+  it("the member confirming moves the role and clears pendingRole", async () => {
+    const s = await scene();
     const hub = await hubOf();
-    const put = await hub.putRole(s.n, s.name, await agentIdOf(ref));
+    const role = uniq("Manager");
+    expect(
+      (await hub.putRole(s.n, role, await agentIdOf(s.holderRef))).ok,
+    ).toBe(true);
+    await close(s.d, s.holderRef);
+    const ref = uniq("new");
+    const got = await reg(s.d, ref, role, s.n);
+    expect(got).toBe(`${role}-2`);
+    const put = await hub.putRole(s.n, role, await agentIdOf(ref));
     expect(put.ok).toBe(true);
-    expect(await roleOf(s.n, s.name)).toEqual([{ ref }]);
-    const row = (await hub.snapshot()).agents.find((a) => a.name === s.name);
-    expect(row).toMatchObject({ role: s.name });
-    expect(row?.privateSessionName).toBeUndefined();
-    const roleRow = (await hub.listRoles()).find(
-      (r) => r.namespace === s.n && r.name === s.name,
-    );
-    expect(roleRow).toMatchObject({ holderName: s.name });
-    expect(roleRow?.privateSessionName).toBeUndefined();
+    expect(await roleOf(s.n, role)).toEqual([{ ref }]);
+    const row = (await hub.snapshot()).agents.find((a) => a.name === role);
+    expect(row).toMatchObject({ role });
     expect(row?.pendingRole).toBeUndefined();
     // The ask the move answered is settled: no card is left for it.
     expect(await asks(ref)).toEqual([]);
@@ -432,9 +425,15 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
   });
 
   it("deciding the proposal by its token confirms it the same way", async () => {
-    const s = await scene({ holderAway: true });
+    const s = await scene();
+    const hub = await hubOf();
+    const role = uniq("Manager");
+    expect(
+      (await hub.putRole(s.n, role, await agentIdOf(s.holderRef))).ok,
+    ).toBe(true);
+    await close(s.d, s.holderRef);
     const ref = uniq("new");
-    await reg(s.d, ref, s.name, s.n);
+    await reg(s.d, ref, role, s.n);
     const hash = (
       await sqlOf<{ h: string }>(
         "select p.token_hash as h from role_proposals p join agents a on a.id = p.agent_id where a.native_ref = ? and p.status = 'pending'",
@@ -443,21 +442,19 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
     )[0]?.h as string;
     const r = await (await hubOf()).decideRoleProposal(hash, "confirm");
     expect(r.ok).toBe(true);
-    expect(await roleOf(s.n, s.name)).toEqual([{ ref }]);
+    expect(await roleOf(s.n, role)).toEqual([{ ref }]);
     expect(await asks(ref)).toEqual([]);
     s.d.close();
   });
 
-  it("a rename into a held chosen name takes the same pending path", async () => {
+  it("a rename into a held chosen name is a plain suffix, no role, no proposal", async () => {
     const s = await scene();
     const ref = uniq("other");
     expect(await reg(s.d, ref, uniq("Plain"), s.n)).not.toContain("-2");
     const got = await rename(s.d, ref, s.name);
     expect(got).toBe(`${s.name}-2`);
-    expect(await roleOf(s.n, s.name)).toEqual([{ ref: s.holderRef }]);
-    expect(await asks(ref)).toEqual([
-      { name: s.name, action: "repoint", credential: null },
-    ]);
+    expect(await roleOf(s.n, s.name)).toEqual([]);
+    expect(await asks(ref)).toEqual([]);
     s.d.close();
   });
 
@@ -488,13 +485,8 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
       const s = await scene({ global });
       const hub = await hubOf();
       const prior = await agentIdOf(s.holderRef);
-      const role = away ? s.name : uniq("Manager");
-      if (role === s.name) {
-        await reg(s.d, uniq("contender"), role, s.n);
-        expect(await roleOf(s.n, role)).toEqual([{ ref: s.holderRef }]);
-      } else {
-        expect((await hub.putRole(s.n, role, prior)).ok).toBe(true);
-      }
+      const role = uniq("Manager");
+      expect((await hub.putRole(s.n, role, prior)).ok).toBe(true);
       if (away) await close(s.d, s.holderRef);
       const ref = uniq("clear");
       const replace = () =>
@@ -521,7 +513,7 @@ describe("a held chosen name asks to take over its role (#3132)", () => {
     const s = await scene({ holderAway: true });
     expect(await reg(s.d, s.holderRef, s.name, s.n)).toBe(s.name);
     await fence(s.d);
-    expect(await roleOf(s.n, s.name)).toEqual([{ ref: s.holderRef }]);
+    expect(await roleOf(s.n, s.name)).toEqual([]);
     expect(
       await sqlOf("select 1 as x from role_proposals where namespace = ?", s.n),
     ).toEqual([]);

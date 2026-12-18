@@ -123,6 +123,8 @@ describe("hello caps", () => {
       codexCheck: "codex_check",
       waitingPermission: "waiting_permission",
       deliveryMeta: "delivery_meta",
+      sessionName: "session_name",
+      rosterNameChosen: "roster_name_chosen",
     });
     expect(hasCap({ caps: ["x", "rename"] }, BUS_CAPS.rename)).toBe(true);
     expect(hasCap({ caps: ["x"] }, BUS_CAPS.rename)).toBe(false);

@@ -44,9 +44,7 @@ docs/ops/redline-signin.md
 # Hosted workflows
 .github/workflows/deploy-hosted-platform.yml
 .github/workflows/hosted-floor.yml
-.github/workflows/hosted-publish.yml
 .github/workflows/prod-inspect.yml
-.github/workflows/prod-release-chain.yml
 .github/workflows/prodclean-monitor.yml
 .github/workflows/provapi-staging-spikes.yml
 .github/workflows/redline-nightly.yml
@@ -59,8 +57,6 @@ docs/ops/redline-signin.md
 # scripts/ci: hosted release, signing, publish and gates, with their tests
 scripts/ci/assemble-release.mjs
 scripts/ci/build-hosted-release.ts
-scripts/ci/chain-dispatch.test.ts
-scripts/ci/chain-dispatch.ts
 scripts/ci/check-hosted-release.ts
 scripts/ci/deploy-hosted-platform-workflow.test.ts
 scripts/ci/deploy-token-expiry.sh
@@ -72,9 +68,6 @@ scripts/ci/hosted-ci-lookups.test.ts
 scripts/ci/hosted-constants.sh
 scripts/ci/hosted-constants.test.ts
 scripts/ci/hosted-floor-fetch.sh
-scripts/ci/hosted-publish-resolve.sh
-scripts/ci/hosted-publish-workflow.test.ts
-scripts/ci/hosted-publish.test.ts
 scripts/ci/hosted-r2-key.sh
 scripts/ci/hosted-release.test.ts
 scripts/ci/hosted-workflow-rules.test.ts
@@ -85,8 +78,6 @@ scripts/ci/platform-tags.test.ts
 scripts/ci/prod-inspect-workflow.test.ts
 scripts/ci/prod-inspect.sh
 scripts/ci/prod-inspect.test.ts
-scripts/ci/prod-release-chain.test.ts
-scripts/ci/prod-release-chain.ts
 scripts/ci/provapi-spikes.sh
 scripts/ci/provapi-spikes.test.ts
 scripts/ci/provapi-token-verify.sh
@@ -94,13 +85,14 @@ scripts/ci/redline-nightly.test.ts
 scripts/ci/redline-nightly.ts
 scripts/ci/redline-staging.test.ts
 scripts/ci/release-artifact.mjs
+scripts/ci/release-gate.test.ts
+scripts/ci/release-gate.ts
 scripts/ci/release-pubkeys.mjs
+scripts/ci/require-newer.ts
 scripts/ci/sign-floor.mjs
 scripts/ci/sign-release.mjs
 scripts/ci/staging-first-gate.sh
 scripts/ci/staging-first-gate.test.ts
-scripts/ci/staging-smoke-gate.sh
-scripts/ci/staging-smoke-gate.test.ts
 scripts/ci/strict-signature-call-sites.test.ts
 scripts/ci/tag-passed-checks.sh
 scripts/ci/tag-passed-checks.test.ts

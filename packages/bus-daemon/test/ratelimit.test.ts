@@ -59,6 +59,11 @@ describe("agent cap copy", () => {
       code: "rate_limited",
       message: copy,
     });
+    expect(await a.request({ type: "self", row: true })).toMatchObject({
+      code: "rate_limited",
+      message: copy,
+    });
+    expect((await a.request({ type: "self" })).type).toBe("agent");
   });
 });
 

@@ -5,13 +5,14 @@ import { ApiClientError } from "./client";
 /** The UI's own copy for the hosted error codes (Design's final strings, 2026-10-21). */
 const COPY: Partial<Record<ErrorCode, string>> = {
   space_forbidden:
-    "You can't publish to this space. Ask a space manager to make you an editor.",
-  space_personal: "Personal spaces can't be used here. Pick a shared space.",
+    "You can't publish to this shared folder. Ask a folder manager to make you an editor.",
+  space_personal: "Choose a shared folder instead of Personal.",
   space_not_empty:
-    "This space still has artifacts. Move or delete them first. Deleted ones stay in Trash for 30 days.",
+    "This shared folder still has artifacts. Move or delete them first. Deleted ones stay in Trash for 30 days.",
   public_links_off:
-    "Sharing by link is off for this space. A space manager can turn it on.",
-  use_move: "This artifact already exists. Use Move to change its space.",
+    "Sharing by link is off for this shared folder. A folder manager can turn it on.",
+  use_move:
+    "This artifact already exists. Use Move to change its shared folder.",
   invalid_successor: "Pick an active member who isn't a guest or restricted.",
   member_active:
     "This person is active again, so their artifacts stay with them. Nothing was moved.",
@@ -20,19 +21,21 @@ const COPY: Partial<Record<ErrorCode, string>> = {
   turnstile_required: "Finish the check above, then send the code again.",
   turnstile_failed: "The check didn't go through. Try it again.",
   directory_mapping_off:
-    "An admin has turned off group mapping by space managers. Ask an admin to add or change groups.",
+    "An admin has turned off group mapping by folder managers. Ask an admin to add or change groups.",
   restrict_admin:
     "Owners and admins can't be restricted. Make them a member first.",
   unsupported_format: `This type of file can't be opened yet. Upload ${KINDS}.`,
   binary_entry:
     "This file isn't text, so it can't open as a web page, Markdown or code. Check that its file extension matches what it is.",
+  erase_in_progress:
+    "Erasing this account isn't finished yet. Erase again to continue.",
   reauth_required:
     "For your security, log in with Google again to manage the directory.",
 };
 
 /** Billing's wording; `owner` swaps "ask your instance owner" for the action. */
 const ASK = "Ask your instance owner";
-const TEAM_FEATURE = "Spaces are a team feature";
+const TEAM_FEATURE = "Shared folders are a team feature";
 /** What a refused invite is called (#1838); the refusal itself names no feature. */
 const INVITE_FEATURE = "Inviting people is a team feature";
 const STILL_WORKS = "Reading and sharing still work. Nothing has been deleted.";
@@ -151,6 +154,8 @@ export type ErrorContext = {
   refused?: "invite" | "spaces";
   /** The error shows on the Directory page itself. */
   onDirectoryPage?: boolean;
+  /** Settings > Directory is hidden behind `settings.directory` (Refs #4838). */
+  directoryHidden?: boolean;
 };
 
 /**
@@ -237,6 +242,37 @@ export const planLinks = (
     : [plans];
 };
 
+export const INSTANCE_SETTINGS = "/settings/instance";
+
+/** Who can turn outside sharing on: the owner, uncapped (Settings → Instance's own rule). */
+export const canManageOutsideSharing = (me: Me | null | undefined) =>
+  me?.user.role === "owner" &&
+  (me.auth?.cap ?? null) === null &&
+  me.auth?.readOnly !== true;
+
+/**
+ * A share refused with `outside_sharing_off` (#4272): what to say, and for
+ * someone who can turn it on, a link to Settings → Instance. Null for any
+ * other error. The copy is the dashboard's own, so an older server's wording
+ * never shows.
+ */
+export const outsideSharingOff = (
+  e: unknown,
+  me: Me | null | undefined,
+): { text: string; link: { label: string; to: string } | null } | null => {
+  if (!(e instanceof ApiClientError) || e.code !== "outside_sharing_off")
+    return null;
+  return canManageOutsideSharing(me)
+    ? {
+        text: "Sharing with people outside is off. Turn it on in Settings → Instance.",
+        link: { label: "Open instance settings", to: INSTANCE_SETTINGS },
+      }
+    : {
+        text: "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
+        link: null,
+      };
+};
+
 /** A link to show with the copy: off the Directory page, `directory_sync_off` points there. */
 export const errorLink = (
   e: unknown,
@@ -244,6 +280,7 @@ export const errorLink = (
 ): { label: string; to: string } | null =>
   e instanceof ApiClientError &&
   e.code === "directory_sync_off" &&
-  !ctx?.onDirectoryPage
+  !ctx?.onDirectoryPage &&
+  !ctx?.directoryHidden
     ? { label: "Open directory settings", to: DIRECTORY_SETTINGS }
     : null;

@@ -1,0 +1,1626 @@
+import type {
+  ConnectorId,
+  DesktopAuthIssue,
+  DesktopLoadError,
+} from "@oa/desktop-core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
+import type { ImportState } from "../main/workspace-files.ts";
+import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
+import { ImportDialog } from "./components/ImportDialog.tsx";
+import {
+  type Section,
+  SettingsView,
+  useSettingsPortal,
+} from "./components/SettingsView.tsx";
+import {
+  applyConnectorOutcomes,
+  type ConnectorOutcome,
+  type ConnectorOutcomes,
+  outcomeFromConnectError,
+  outcomeFromConnectResult,
+  outcomeFromRestartResult,
+  reconcileRepairs,
+} from "./connector-outcomes.ts";
+import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
+import { useDialogFocusTrap } from "./hooks/useDialogFocusTrap.ts";
+import { detectNativeChrome } from "./native-chrome.ts";
+import type {
+  BusState,
+  ConnectorItemState,
+  ConnectorUiStatus,
+  DesktopOs,
+  DesktopTheme,
+  FolderArtifact,
+  QuickOpenItem,
+  SignInMode,
+  SkippedFileEntry,
+  SoloRecovery,
+  SyncedFolderState,
+  UpdateBannerState,
+} from "./types.ts";
+import { formatSavedWorkspaceInput } from "./workspace-address.ts";
+
+const DEFAULT_ORIGIN = "https://open-artifacts.app";
+
+const EMPTY_TAB_SNAPSHOT: TabBarSnapshot = {
+  homeTab: {
+    id: "tab_home",
+    url: `${DEFAULT_ORIGIN}/`,
+    title: "Home",
+    zone: "server",
+    pinned: true,
+    dirty: false,
+  },
+  visibleTabs: [],
+  overflowTabs: [],
+  activeTabId: "tab_home",
+  dirtyTabIds: [],
+};
+
+const VALID_CONNECTOR_STATUSES = new Set<ConnectorUiStatus>([
+  "settings_added",
+  "auth",
+  "wrong",
+  "timeout",
+  "checking",
+  "unreadable",
+  "connected",
+  "not_installed",
+  "installed",
+  "config_error",
+  "needs_reconnect",
+  "update_available",
+  "restart_needed",
+  "failed",
+  "remote_only",
+]);
+
+const VALID_FOLDER_STATUSES = new Set<SyncedFolderState["status"]>([
+  "synced",
+  "syncing",
+  "paused",
+  "error",
+]);
+
+function detectOs(): DesktopOs {
+  if (typeof navigator !== "undefined" && /Win/i.test(navigator.platform)) {
+    return "win";
+  }
+  return "mac";
+}
+
+function detectTheme(): DesktopTheme {
+  if (
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: dark)").matches
+  ) {
+    return "dark";
+  }
+  return "light";
+}
+
+function parseWorkspaceOriginOrUndefined(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (!parsed.hostname) return undefined;
+    if (parsed.protocol === "https:") return parsed.origin;
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "[::1]")
+    ) {
+      return parsed.origin;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const AUTH_ISSUES = new Set<DesktopAuthIssue>([
+  "expired",
+  "keychain_unavailable",
+  "unreachable",
+]);
+
+function parseAuthStatus(raw: unknown): {
+  signedIn: boolean;
+  instanceOrigin?: string;
+  issue?: DesktopAuthIssue;
+  loadError?: DesktopLoadError;
+} {
+  if (!raw || typeof raw !== "object") {
+    return { signedIn: false };
+  }
+  const obj = raw as Record<string, unknown>;
+  const issue = AUTH_ISSUES.has(obj.issue as DesktopAuthIssue)
+    ? (obj.issue as DesktopAuthIssue)
+    : undefined;
+  return {
+    signedIn: obj.signedIn === true,
+    instanceOrigin: parseWorkspaceOriginOrUndefined(obj.instanceOrigin),
+    issue,
+    // The main process sends it only while the workspace is unreachable.
+    loadError:
+      issue === "unreachable" ? parseLoadError(obj.loadError) : undefined,
+  };
+}
+
+/** Reads `{ ok }` from a tab retry; anything else counts as a failed retry. */
+function parseOk(raw: unknown): boolean {
+  return (
+    !!raw && typeof raw === "object" && (raw as { ok?: unknown }).ok === true
+  );
+}
+
+/**
+ * Reads `{ ok, needsRelaunch }` from `auth.retry()`. `needsRelaunch` means the
+ * keychain will not answer until the app is reopened: the retry failed, and
+ * the Keychain card's banner and its "quit and reopen" line say what to do.
+ */
+function parseAuthRetry(raw: unknown): { ok: boolean; needsRelaunch: boolean } {
+  const needsRelaunch =
+    !!raw &&
+    typeof raw === "object" &&
+    (raw as { needsRelaunch?: unknown }).needsRelaunch === true;
+  return { ok: parseOk(raw) && !needsRelaunch, needsRelaunch };
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * Reads `loadError: { url, code }`: the address that failed to load and the
+ * network error. A part that is missing is left empty and is not drawn.
+ */
+function parseLoadError(raw: unknown): DesktopLoadError | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const url = nonEmptyString(obj.url) ?? "";
+  const code = nonEmptyString(obj.code) ?? "";
+  return url || code ? { url, code } : undefined;
+}
+
+function parseTabSummary(raw: unknown): DesktopTabSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.id !== "string" ||
+    typeof obj.url !== "string" ||
+    typeof obj.title !== "string"
+  ) {
+    return null;
+  }
+  return {
+    id: obj.id,
+    url: obj.url,
+    title: obj.title,
+    zone: obj.zone === "local-page" ? "local-page" : "server",
+    canGoBack: obj.canGoBack === true,
+    canGoForward: obj.canGoForward === true,
+    pinned: obj.pinned === true,
+    dirty: obj.dirty === true,
+    ...(obj.loadFailed === true
+      ? { loadFailed: true as const, loadError: parseLoadError(obj.loadError) }
+      : {}),
+  };
+}
+
+function parseTabBarSnapshot(raw: unknown): TabBarSnapshot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const homeTab = parseTabSummary(obj.homeTab);
+  if (!homeTab || typeof obj.activeTabId !== "string") return null;
+  const visibleTabs = Array.isArray(obj.visibleTabs)
+    ? obj.visibleTabs
+        .map(parseTabSummary)
+        .filter((t): t is DesktopTabSummary => t !== null)
+    : [];
+  const overflowTabs = Array.isArray(obj.overflowTabs)
+    ? obj.overflowTabs
+        .map(parseTabSummary)
+        .filter((t): t is DesktopTabSummary => t !== null)
+    : [];
+  const dirtyTabIds = Array.isArray(obj.dirtyTabIds)
+    ? obj.dirtyTabIds.filter((id): id is string => typeof id === "string")
+    : [];
+  return {
+    homeTab,
+    visibleTabs,
+    overflowTabs,
+    activeTabId: obj.activeTabId,
+    dirtyTabIds,
+  };
+}
+
+function parseConnectors(raw: unknown): ConnectorItemState[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ConnectorItemState[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.id !== "string" || typeof obj.displayName !== "string") {
+      continue;
+    }
+    const status: ConnectorUiStatus =
+      typeof obj.status === "string" &&
+      VALID_CONNECTOR_STATUSES.has(obj.status as ConnectorUiStatus)
+        ? (obj.status as ConnectorUiStatus)
+        : "not_installed";
+    out.push({
+      id: obj.id as ConnectorItemState["id"],
+      displayName: obj.displayName,
+      subtitle: typeof obj.subtitle === "string" ? obj.subtitle : undefined,
+      workspaceHost:
+        typeof obj.workspaceHost === "string" ? obj.workspaceHost : undefined,
+      configPath: typeof obj.configPath === "string" ? obj.configPath : null,
+      detected: obj.detected === true,
+      backup: obj.backup === true,
+      configured: obj.configured === true,
+      localVerified: obj.localVerified === true,
+      memoryFailed: obj.memoryFailed === true,
+      error: typeof obj.error === "string" ? obj.error : undefined,
+      proof:
+        item.proof && typeof item.proof.delivered === "boolean"
+          ? {
+              artifactId:
+                typeof item.proof.artifactId === "string"
+                  ? item.proof.artifactId
+                  : undefined,
+              delivered: item.proof.delivered,
+            }
+          : undefined,
+      status,
+      note: typeof obj.note === "string" ? obj.note : undefined,
+      manualSnippet:
+        typeof obj.manualSnippet === "string" ? obj.manualSnippet : undefined,
+    });
+  }
+  return out;
+}
+
+function parseSkippedFiles(raw: unknown): SkippedFileEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SkippedFileEntry[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.path === "string" && typeof obj.reason === "string") {
+      out.push({ path: obj.path, reason: obj.reason });
+    }
+  }
+  return out;
+}
+
+function parseArtifacts(raw: unknown): FolderArtifact[] {
+  if (!Array.isArray(raw)) return [];
+  const cards: FolderArtifact[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const { artifactId, relPath, format, version, state, syncedAt } = entry;
+    if (
+      typeof artifactId !== "string" ||
+      !/^[\w-]+$/.test(artifactId) ||
+      typeof relPath !== "string" ||
+      !["doc", "pdf", "image", "html", "docx", "text"].includes(format) ||
+      !["synced", "offline", "pending", "error"].includes(state)
+    )
+      continue;
+    cards.push({
+      artifactId,
+      relPath,
+      format,
+      state,
+      version: Number.isSafeInteger(version) && version > 0 ? version : null,
+      syncedAt:
+        state === "synced" && Number.isFinite(syncedAt) && syncedAt > 0
+          ? syncedAt
+          : null,
+    });
+  }
+  return cards;
+}
+
+function parseFolders(raw: unknown): SyncedFolderState[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SyncedFolderState[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (
+      typeof obj.id !== "string" ||
+      typeof obj.name !== "string" ||
+      typeof obj.localPath !== "string"
+    ) {
+      continue;
+    }
+    const status: SyncedFolderState["status"] =
+      typeof obj.status === "string" &&
+      VALID_FOLDER_STATUSES.has(obj.status as SyncedFolderState["status"])
+        ? (obj.status as SyncedFolderState["status"])
+        : "synced";
+    const syncedCount =
+      typeof obj.syncedCount === "number" && Number.isFinite(obj.syncedCount)
+        ? Math.max(0, Math.floor(obj.syncedCount))
+        : 0;
+    const nextRetryAt =
+      typeof obj.nextRetryAt === "number" && Number.isFinite(obj.nextRetryAt)
+        ? obj.nextRetryAt
+        : undefined;
+    const queuedEditCount =
+      typeof obj.queuedEditCount === "number" &&
+      Number.isSafeInteger(obj.queuedEditCount)
+        ? Math.max(0, obj.queuedEditCount)
+        : 0;
+    let serverUnreachable: SyncedFolderState["serverUnreachable"];
+    if (obj.serverUnreachable === true) {
+      serverUnreachable = {
+        retryInSeconds: nextRetryAt
+          ? Math.max(0, Math.ceil((nextRetryAt - Date.now()) / 1000))
+          : 0,
+        queuedEdits: queuedEditCount,
+      };
+    }
+    if (obj.serverUnreachable && typeof obj.serverUnreachable === "object") {
+      const su = obj.serverUnreachable as Record<string, unknown>;
+      if (
+        typeof su.retryInSeconds === "number" &&
+        Number.isFinite(su.retryInSeconds) &&
+        typeof su.queuedEdits === "number" &&
+        Number.isFinite(su.queuedEdits)
+      ) {
+        serverUnreachable = {
+          retryInSeconds: Math.max(0, Math.floor(su.retryInSeconds)),
+          queuedEdits: Math.max(0, Math.floor(su.queuedEdits)),
+        };
+      }
+    }
+    out.push({
+      id: obj.id,
+      name: obj.name,
+      localPath: obj.localPath,
+      syncedCount,
+      status,
+      skippedFiles: parseSkippedFiles(obj.skippedFiles),
+      artifacts: parseArtifacts(obj.artifacts),
+      syncOff: obj.syncOff === true,
+      errorMessage:
+        typeof obj.errorMessage === "string" ? obj.errorMessage : undefined,
+      nextRetryAt,
+      queuedEditCount,
+      serverUnreachable,
+    });
+  }
+  return out;
+}
+
+function parseUpdateState(raw: unknown): UpdateBannerState {
+  if (!raw || typeof raw !== "object") return { status: "idle" };
+  const obj = raw as Record<string, unknown>;
+  if (obj.status === "downloading" && typeof obj.version === "string") {
+    const percent =
+      typeof obj.percent === "number" && Number.isFinite(obj.percent)
+        ? Math.max(0, Math.min(100, obj.percent))
+        : 0;
+    return { status: "downloading", version: obj.version, percent };
+  }
+  if (obj.status === "ready" && typeof obj.version === "string") {
+    const releaseNotes = Array.isArray(obj.releaseNotes)
+      ? obj.releaseNotes.filter((n): n is string => typeof n === "string")
+      : [];
+    return { status: "ready", version: obj.version, releaseNotes };
+  }
+  return { status: "idle" };
+}
+
+function clearPaused(outcomes: ConnectorOutcomes) {
+  if (!Object.values(outcomes).some((o) => o.status === "stopped"))
+    return outcomes;
+  return Object.fromEntries(
+    Object.entries(outcomes).filter(([, o]) => o.status !== "stopped"),
+  );
+}
+function readBusStatus(raw: unknown): BusState | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const value = raw as Record<string, unknown>;
+  switch (value.state) {
+    case "running":
+      return value.hubConnected === true ? "running" : "offline";
+    case "starting":
+      return value.restarts ? "restarting" : "starting";
+    case "error":
+    case "stopped":
+      return value.state;
+    default:
+      return;
+  }
+}
+
+function parseAppStatus(raw: unknown): {
+  localSyncEnabled?: boolean;
+  busState?: BusState;
+  offline?: boolean;
+  liveAgentCount?: number;
+  update?: UpdateBannerState;
+} {
+  if (!raw || typeof raw !== "object") return {};
+  const obj = raw as Record<string, unknown>;
+  return {
+    localSyncEnabled: obj.localSyncEnabled === true,
+    busState: readBusStatus(obj.busStatus),
+    offline: typeof obj.offline === "boolean" ? obj.offline : undefined,
+    liveAgentCount:
+      typeof obj.liveAgentCount === "number" &&
+      Number.isFinite(obj.liveAgentCount)
+        ? Math.max(0, Math.floor(obj.liveAgentCount))
+        : undefined,
+    update: obj.update !== undefined ? parseUpdateState(obj.update) : undefined,
+  };
+}
+
+export interface DesktopAppProps {
+  bridge?: ChromeDesktopApi;
+}
+
+/**
+ * Production top-level Chrome application that detects OS & theme, starts cleanly on
+ * Sign-In when unauthenticated, and hydrates real state from the sandboxed
+ * `window.oaDesktop` preload bridge when running inside Electron.
+ */
+export function DesktopApp({ bridge }: DesktopAppProps) {
+  const [os] = useState<DesktopOs>(detectOs);
+  const [nativeChrome] = useState(() => detectNativeChrome(os));
+  const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
+  const [requestedSection, setRequestedSection] = useState<Section>();
+  const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
+  const exitSettings = useCallback(() => setScreen("workspace"), []);
+  const [importState, setImportState] = useState<ImportState | null>(null);
+  const [command, setCommand] = useState("");
+  const [closingTab, setClosingTab] = useState(false);
+  const commandDialog = useRef<HTMLDivElement>(null);
+  const closeCommand = useCallback(() => setCommand(""), []);
+  const [quickOpenRequest, requestQuickOpen] = useState(0);
+  const [signInMode, setSignInMode] = useState<SignInMode>("input");
+  const [workspaceOrigin, setWorkspaceOrigin] = useState("");
+  const [signInWorkspaceInput, setSignInWorkspaceInput] = useState("");
+  const [signInWaitingOrigin, setSignInWaitingOrigin] = useState<string | null>(
+    null,
+  );
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const [authIssue, setAuthIssue] = useState<DesktopAuthIssue | null>(null);
+  // "Sign in again" leaves the Session Expired card for the browser sign-in.
+  const [leftExpiredCard, setLeftExpiredCard] = useState(false);
+  // The issue whose last "Try again" failed; its card shows the banner.
+  const [authRetryFailedFor, setAuthRetryFailedFor] =
+    useState<DesktopAuthIssue | null>(null);
+  const [retryFailedTabId, setRetryFailedTabId] = useState<string | null>(null);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState<
+    DesktopLoadError | undefined
+  >(undefined);
+  const authRetryInFlightRef = useRef(false);
+  const tabRetryInFlightRef = useRef(new Set<string>());
+  const hasEditedWorkspaceInputRef = useRef(false);
+  const signInAttemptRef = useRef<symbol | null>(null);
+  const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
+  const [busState, setBusState] = useState<BusState>();
+  const [offline, setOffline] = useState(false);
+  const [liveAgentCount, setLiveAgentCount] = useState(0);
+  const [tabSnapshot, setTabSnapshot] =
+    useState<TabBarSnapshot>(EMPTY_TAB_SNAPSHOT);
+  const [checkingApps, setCheckingApps] = useState(false);
+  const [connectors, setConnectors] = useState<ConnectorItemState[]>([]);
+  const [connectorOutcomes, setConnectorOutcomes] = useState<ConnectorOutcomes>(
+    {},
+  );
+  const acceptDetection = useCallback((raw: unknown) => {
+    if (!Array.isArray(raw)) return;
+    const detected = parseConnectors(raw);
+    setConnectors(detected);
+    setConnectorOutcomes((previous) => reconcileRepairs(detected, previous));
+  }, []);
+  const shownConnectors = useMemo(
+    () => applyConnectorOutcomes(connectors, connectorOutcomes),
+    [connectors, connectorOutcomes],
+  );
+  const rememberOutcome = useCallback(
+    (id: ConnectorId, outcome: ConnectorOutcome | null) => {
+      setConnectorOutcomes((prev) => {
+        const next = { ...prev };
+        if (outcome) next[id] = outcome;
+        else delete next[id];
+        return next;
+      });
+    },
+    [],
+  );
+  const [duplicateId, setDuplicateId] = useState<string>();
+  const [selectedFolderId, setSelectedFolderId] = useState<string>();
+  const [folders, setFolders] = useState<SyncedFolderState[]>([]);
+  const [updateState, setUpdateState] = useState<UpdateBannerState>({
+    status: "idle",
+  });
+  // Menu events can arrive in the same tick, before React commits the dialog.
+  const modal = useRef({ importing: false, guarding: false });
+  const [quitGuardDirtyTabs, updateDirtyTabs] = useState<DesktopTabSummary[]>(
+    [],
+  );
+
+  const setQuitGuardDirtyTabs = useCallback((tabs: DesktopTabSummary[]) => {
+    modal.current.guarding = tabs.length > 0;
+    updateDirtyTabs(tabs);
+  }, []);
+
+  useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mq || typeof mq.addEventListener !== "function") return;
+    const onChange = (e: MediaQueryListEvent) => {
+      setTheme(e.matches ? "dark" : "light");
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const refreshState = useCallback(
+    async (targetAfterSignIn: DesktopChromeScreen = "workspace") => {
+      if (!bridge) return;
+      try {
+        const auth = parseAuthStatus(await bridge.auth.status());
+
+        if (auth.instanceOrigin) {
+          setWorkspaceOrigin(auth.instanceOrigin);
+          if (!hasEditedWorkspaceInputRef.current) {
+            const formatted = formatSavedWorkspaceInput(auth.instanceOrigin);
+            if (formatted) {
+              setSignInWorkspaceInput(formatted);
+            }
+          }
+        }
+
+        setAuthIssue(auth.issue ?? null);
+        setWorkspaceLoadError(auth.loadError);
+        if (auth.issue !== "expired") setLeftExpiredCard(false);
+        if (!auth.issue) setAuthRetryFailedFor(null);
+
+        // An unreachable workspace keeps its session: stay in the shell,
+        // where the Home tab shows Launch Offline, and off Sign In.
+        if (!auth.signedIn && auth.issue !== "unreachable") {
+          setQuitGuardDirtyTabs([]);
+          setImportState(null);
+          modal.current.importing = false;
+          setCommand("");
+          setFolders([]);
+          setDuplicateId(undefined);
+          setSelectedFolderId(undefined);
+          setLocalSyncEnabled(false);
+          setScreen("signin");
+          return;
+        }
+
+        // The sync flag can resolve while the initial connector scan is still
+        // pending. Apply it in IPC reply order, even during interactive sign-in.
+        const appStatusPromise = bridge.app
+          .status()
+          .catch(() => null)
+          .then((raw) => {
+            const status = parseAppStatus(raw);
+            setLocalSyncEnabled(status.localSyncEnabled === true);
+            return status;
+          });
+
+        // Main pushes signed-in state before startSignIn replies. Let the
+        // interactive attempt load setup once, without flashing the workspace.
+        // Auth errors above (including a locked keychain) still reach the UI.
+        if (signInAttemptRef.current && targetAfterSignIn === "workspace")
+          return;
+
+        const [tabsRaw, connectorsRaw, foldersRaw, appStatus] =
+          await Promise.all([
+            bridge.tabs.list().catch(() => null),
+            bridge.connectors.detect().catch(() => null),
+            bridge.folders.list().catch(() => null),
+            appStatusPromise,
+          ]);
+
+        const parsedTabs = parseTabBarSnapshot(tabsRaw);
+        if (parsedTabs) {
+          setTabSnapshot(parsedTabs);
+          const failedIds = new Set(
+            [...parsedTabs.visibleTabs, ...parsedTabs.overflowTabs]
+              .filter((tab) => tab.loadFailed)
+              .map((tab) => tab.id),
+          );
+          setRetryFailedTabId((prev) =>
+            prev && failedIds.has(prev) ? prev : null,
+          );
+        }
+        acceptDetection(connectorsRaw);
+        setFolders(parseFolders(foldersRaw));
+
+        setBusState(appStatus.busState);
+        if (appStatus.busState === "running") setConnectorOutcomes(clearPaused);
+        if (appStatus.offline !== undefined) setOffline(appStatus.offline);
+        if (appStatus.liveAgentCount !== undefined) {
+          setLiveAgentCount(appStatus.liveAgentCount);
+        }
+        if (appStatus.update !== undefined) {
+          setUpdateState(appStatus.update);
+        }
+
+        setScreen((prev) =>
+          prev === "signin" ||
+          (prev === "switch" && targetAfterSignIn === "onboarding")
+            ? targetAfterSignIn
+            : prev,
+        );
+      } catch {
+        setScreen("signin");
+      }
+    },
+    [bridge, acceptDetection, setQuitGuardDirtyTabs],
+  );
+
+  useEffect(() => {
+    void refreshState();
+  }, [refreshState]);
+
+  useEffect(() => {
+    if (!bridge?.events) return;
+    const unsubQuit = bridge.events.onQuitGuard((payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const rawTabs = (payload as Record<string, unknown>).dirtyTabs;
+      if (!Array.isArray(rawTabs)) return;
+      const parsed = rawTabs
+        .map(parseTabSummary)
+        .filter((t): t is DesktopTabSummary => t !== null);
+      if (parsed.length > 0) {
+        setClosingTab("reason" in payload && payload.reason === "tab");
+        setCommand("");
+        setQuitGuardDirtyTabs(parsed);
+      }
+    });
+    const unsubState = bridge.events.onStateChanged((payload) => {
+      if (payload && typeof payload === "object") {
+        if ("importState" in payload) {
+          modal.current.importing = !!payload.importState;
+          setImportState(payload.importState as ImportState | null);
+          setCommand("");
+          return;
+        }
+        if ("command" in payload && typeof payload.command === "string") {
+          if (!modal.current.importing && !modal.current.guarding)
+            setCommand(payload.command);
+          return;
+        }
+        if (
+          "connector" in payload &&
+          typeof payload.connector === "string" &&
+          "phase" in payload
+        ) {
+          const phase = payload.phase;
+          if (
+            phase === "starting" ||
+            phase === "retrying" ||
+            phase === "repairing"
+          )
+            rememberOutcome(payload.connector as ConnectorId, {
+              status: phase,
+            });
+          return;
+        }
+        if ("settingsClosed" in payload && payload.settingsClosed) {
+          setScreen((prev) =>
+            prev === "settings" || prev === "connectors" ? "workspace" : prev,
+          );
+          return;
+        }
+        if ("tabs" in payload) {
+          const tabs = parseTabBarSnapshot(payload.tabs);
+          if (tabs) setTabSnapshot(tabs);
+          return;
+        }
+        if (
+          "liveAgentCount" in payload &&
+          typeof payload.liveAgentCount === "number"
+        ) {
+          setLiveAgentCount(payload.liveAgentCount);
+          return;
+        }
+        if ("screen" in payload && payload.screen === "quick-open") {
+          if (modal.current.importing || modal.current.guarding) return;
+          setScreen("workspace");
+          requestQuickOpen((n) => n + 1);
+        }
+        if (
+          "screen" in payload &&
+          (payload.screen === "connectors" ||
+            payload.screen === "folder" ||
+            payload.screen === "settings" ||
+            payload.screen === "workspace")
+        ) {
+          setDuplicateId(
+            "duplicate" in payload &&
+              payload.duplicate === true &&
+              "folderId" in payload &&
+              typeof payload.folderId === "string"
+              ? payload.folderId
+              : undefined,
+          );
+          setSelectedFolderId(
+            "folderId" in payload && typeof payload.folderId === "string"
+              ? payload.folderId
+              : undefined,
+          );
+          const manage =
+            payload.screen === "folder" &&
+            !("folderId" in payload && payload.folderId);
+          setRequestedSection(
+            manage
+              ? "folders"
+              : payload.screen === "connectors"
+                ? "apps"
+                : undefined,
+          );
+          setScreen(manage ? "settings" : payload.screen);
+        }
+      }
+      void refreshState();
+    });
+    return () => {
+      unsubQuit();
+      unsubState();
+    };
+  }, [bridge, refreshState, rememberOutcome, setQuitGuardDirtyTabs]);
+
+  const workspaceHost = (() => {
+    if (!workspaceOrigin) return "";
+    try {
+      return new URL(workspaceOrigin).host;
+    } catch {
+      return "";
+    }
+  })();
+
+  const handleStartSignIn = (origin: string) => {
+    const attemptId = Symbol();
+    signInAttemptRef.current = attemptId;
+    setSignInError(null);
+    setSignInWaitingOrigin(origin);
+    setSignInMode("waiting");
+    if (!bridge) return;
+    void bridge.auth
+      .startSignIn(origin)
+      .then(() => {
+        if (signInAttemptRef.current !== attemptId) return;
+        setConnectorOutcomes({});
+        setSelectedFolderId(undefined);
+        setSignInWaitingOrigin(null);
+        setSignInMode("opening");
+        return refreshState("onboarding").finally(() => {
+          if (signInAttemptRef.current === attemptId) setSignInMode("input");
+        });
+      })
+      .catch((err: unknown) => {
+        if (signInAttemptRef.current !== attemptId) return;
+        const msg = err instanceof Error ? err.message : String(err ?? "");
+        if (/\bexpired\b/i.test(msg)) {
+          setSignInMode("expired");
+        } else if (/\b(cancelled|canceled|timeout|timed out)\b/i.test(msg)) {
+          setSignInMode("cancelled");
+          setSignInError(null);
+        } else {
+          setSignInMode("error");
+          setSignInError(null);
+        }
+      })
+      .finally(() => {
+        if (signInAttemptRef.current === attemptId)
+          signInAttemptRef.current = null;
+      });
+  };
+
+  const handlePickFolder = useCallback(() => {
+    if (!bridge) return;
+    void bridge.folders
+      .pickAndAdd()
+      .then((response) => {
+        if (response && typeof response === "object") {
+          const picked = response as {
+            duplicate?: boolean;
+            folderId?: string;
+            folder?: { id?: string };
+          };
+          const id = picked.duplicate ? picked.folderId : picked.folder?.id;
+          if (typeof id === "string") {
+            setSelectedFolderId(id);
+            setDuplicateId(picked.duplicate ? id : undefined);
+            if (picked.duplicate || screen !== "onboarding")
+              setScreen("folder");
+          }
+        }
+        return refreshState();
+      })
+      .catch(() => undefined);
+  }, [bridge, refreshState, screen]);
+
+  const handleRetryAuth = useCallback(() => {
+    if (!bridge?.auth.retry || authRetryInFlightRef.current) return;
+    const issue = authIssue;
+    authRetryInFlightRef.current = true;
+    void bridge.auth
+      .retry()
+      .then(parseAuthRetry, () => ({ ok: false, needsRelaunch: false }))
+      .then((result) => {
+        setAuthRetryFailedFor(result.ok ? null : issue);
+        return refreshState();
+      })
+      .finally(() => {
+        authRetryInFlightRef.current = false;
+      });
+  }, [bridge, authIssue, refreshState]);
+
+  const handleRetryTab = useCallback(
+    (tabId: string) => {
+      const inFlight = tabRetryInFlightRef.current;
+      if (!bridge?.tabs.retry || inFlight.has(tabId)) return;
+      inFlight.add(tabId);
+      void bridge.tabs
+        .retry(tabId)
+        .then(parseOk, () => false)
+        .then((ok) => {
+          setRetryFailedTabId((prev) =>
+            ok ? (prev === tabId ? null : prev) : tabId,
+          );
+          return refreshState();
+        })
+        .finally(() => {
+          inFlight.delete(tabId);
+        });
+    },
+    [bridge, refreshState],
+  );
+
+  const handleActivateTab = useCallback(
+    (tabId: string) => {
+      setScreen("workspace");
+      setRetryFailedTabId(null);
+      if (!bridge) return;
+      void bridge.tabs
+        .activate(tabId)
+        .then(() => refreshState())
+        .catch(() => undefined);
+    },
+    [bridge, refreshState],
+  );
+
+  const quickOpenItems = useMemo<QuickOpenItem[]>(() => {
+    const allTabs = [
+      tabSnapshot.homeTab,
+      ...tabSnapshot.visibleTabs,
+      ...tabSnapshot.overflowTabs,
+    ];
+    const tabItems: QuickOpenItem[] = allTabs.map((tab) => ({
+      id: `tab:${tab.id}`,
+      title: tab.title,
+      subtitle: tab.pinned ? "Home" : "Open tab",
+      kind: "tab",
+      badge: tab.id === tabSnapshot.activeTabId ? "Active" : undefined,
+    }));
+    const navItems: QuickOpenItem[] = [
+      {
+        id: "cmd:import",
+        title: "Import Files from This Computer...",
+        subtitle: "Choose files or a folder",
+        kind: "action",
+      },
+      {
+        id: "nav:workspace",
+        title: "Workspace",
+        subtitle: "Open tabs",
+        kind: "action",
+        badge: "View",
+      },
+      {
+        id: "nav:settings",
+        title: "Desktop Settings",
+        subtitle: "Workspace and developer tools",
+        kind: "action",
+      },
+      {
+        id: "nav:onboarding",
+        title: "1-Click Connect Setup",
+        subtitle: "Connect AI apps & folders",
+        kind: "action",
+        badge: "View",
+      },
+      {
+        id: "nav:connectors",
+        title: "Agents & Connections",
+        subtitle: "1-click MCP setup",
+        kind: "action",
+        badge: "View",
+      },
+      ...folders.map(
+        (folder): QuickOpenItem => ({
+          id: `folder:${folder.id}`,
+          title: folder.name,
+          subtitle: folder.localPath,
+          kind: "folder",
+          badge: folder.syncOff
+            ? "Sync off"
+            : folder.serverUnreachable
+              ? "Offline"
+              : folder.status[0].toUpperCase() + folder.status.slice(1),
+        }),
+      ),
+      {
+        id: "cmd:pick-folder",
+        title: "Sync a local folder...",
+        subtitle: "Choose a folder on disk",
+        kind: "action",
+        badge: "Folder",
+      },
+    ];
+    if (
+      allTabs.some(
+        (tab) =>
+          tab.id === tabSnapshot.activeTabId &&
+          tab.zone === "server" &&
+          !tab.loadFailed,
+      )
+    ) {
+      navItems.unshift({
+        id: "cmd:export",
+        title: "Export current page as PDF",
+        subtitle: "Save to this computer",
+        kind: "export",
+        badge: "PDF",
+      });
+    }
+    return [...tabItems, ...navItems];
+  }, [tabSnapshot, folders]);
+
+  const handleSelectQuickOpen = useCallback(
+    (id: string) => {
+      if (id === "cmd:import" || id === "cmd:export") {
+        void bridge?.app
+          .workspace?.({ action: id === "cmd:import" ? "import" : "export" })
+          .catch(() => undefined);
+        return;
+      }
+      if (id.startsWith("artifact:")) {
+        void bridge?.app
+          .workspace?.({ action: "open", id: id.slice(9) })
+          .catch(() => undefined);
+        return;
+      }
+      if (id === "nav:workspace") {
+        setScreen("workspace");
+        return;
+      }
+      if (id === "nav:settings") {
+        setRequestedSection(undefined);
+        setScreen("settings");
+        return;
+      }
+      if (id === "nav:onboarding") {
+        setScreen("onboarding");
+        return;
+      }
+      if (id === "nav:connectors") {
+        setRequestedSection("apps");
+        setScreen("connectors");
+        return;
+      }
+      if (id.startsWith("folder:")) {
+        setSelectedFolderId(id.slice("folder:".length));
+        setDuplicateId(undefined);
+        setScreen("folder");
+        return;
+      }
+      if (id === "cmd:pick-folder") {
+        handlePickFolder();
+        return;
+      }
+      if (id.startsWith("tab:")) {
+        handleActivateTab(id.slice(4));
+        return;
+      }
+      handleActivateTab(id);
+    },
+    [handleActivateTab, handlePickFolder, bridge],
+  );
+
+  // Opens Sign In with the saved workspace address in the field.
+  const handleUseCustomServer = useCallback(() => {
+    setConnectorOutcomes({});
+    setSignInError(null);
+    setSignInWaitingOrigin(null);
+    setSignInMode("input");
+    const formatted = formatSavedWorkspaceInput(workspaceOrigin);
+    if (formatted) {
+      hasEditedWorkspaceInputRef.current = true;
+      setSignInWorkspaceInput(formatted);
+    }
+    setScreen("signin");
+  }, [workspaceOrigin]);
+
+  // "Switch workspace" (DoR v11 #7): signs out of this workspace and opens
+  // Sign In, its address still in the field, with no confirm step.
+  const handleSwitchWorkspace = useCallback(() => {
+    if (!bridge) return;
+    void bridge.auth
+      .signOut()
+      .then(() => {
+        handleUseCustomServer();
+        return refreshState();
+      })
+      .catch(() => undefined);
+  }, [bridge, handleUseCustomServer, refreshState]);
+
+  function openSwitch() {
+    setSignInError(null);
+    setSignInMode("input");
+    setScreen("switch");
+  }
+  function cancelSwitch() {
+    if (signInAttemptRef.current) {
+      signInAttemptRef.current = null;
+      void bridge?.auth.cancelSignIn?.().catch(() => undefined);
+    }
+    setSignInWaitingOrigin(null);
+    setSignInMode("input");
+    setSignInError(null);
+    setScreen("settings");
+  }
+  const selectedFolder = folders.find((f) => f.id === selectedFolderId);
+  const soloRecovery: SoloRecovery | null =
+    authIssue === "keychain_unavailable"
+      ? "keychain_unavailable"
+      : authIssue === "expired" && workspaceOrigin && !leftExpiredCard
+        ? "expired"
+        : null;
+
+  const handleViewVisibleChange = useCallback(
+    async (visible: boolean, tabBackdrop: boolean) => {
+      if (!bridge?.app.setViewVisible) return;
+      const result = await (tabBackdrop
+        ? bridge.app.setViewVisible(false, true)
+        : bridge.app.setViewVisible(visible)
+      ).catch(() => undefined);
+      if (
+        result &&
+        typeof result === "object" &&
+        "backdrop" in result &&
+        typeof result.backdrop === "string"
+      )
+        return result.backdrop;
+    },
+    [bridge],
+  );
+
+  const search = useCallback(
+    async (query: string) => {
+      const items = await bridge?.app.workspace?.({ action: "search", query });
+      return Array.isArray(items) ? (items as QuickOpenItem[]) : [];
+    },
+    [bridge],
+  );
+  useEffect(() => {
+    if (!command || command === "find" || command === "commands") return;
+    if (command === "pick-folder") handlePickFolder();
+    else {
+      const folder =
+        selectedFolder ??
+        (command === "skipped"
+          ? folders.find((f) => f.skippedFiles?.length)
+          : undefined) ??
+        folders[0];
+      if (!folder) handlePickFolder();
+      else if (command === "reveal")
+        void bridge?.folders.reveal?.(folder.id).catch(() => undefined);
+      else {
+        setSelectedFolderId(folder.id);
+        setScreen("folder");
+      }
+    }
+    setCommand("");
+  }, [command, selectedFolder, folders, handlePickFolder, bridge]);
+  const dialogOpen =
+    !importState &&
+    !quitGuardDirtyTabs.length &&
+    (command === "find" || command === "commands");
+  useDialogFocusTrap(commandDialog, dialogOpen, closeCommand);
+  const mod = os === "mac" ? "⌘" : "Ctrl+";
+  const portal = useSettingsPortal(
+    bridge?.app.settings,
+    screen === "settings" || screen === "connectors",
+    theme,
+  );
+  const shell = (
+    <DesktopShell
+      dockedSettings={portal !== null}
+      overlayOpen={!!importState || dialogOpen}
+      search={search}
+      closingTab={closingTab}
+      os={os}
+      theme={theme}
+      nativeChrome={nativeChrome}
+      screen={screen}
+      quickOpenRequest={quickOpenRequest}
+      onAdvanced={() => {
+        setRequestedSection("advanced");
+        setScreen("settings");
+      }}
+      onCheckHelper={async () => {
+        if (!bridge?.app.settings) return;
+        setBusState("starting");
+        try {
+          const status = parseAppStatus(await bridge.app.status());
+          const current = status.busState;
+          if (
+            current !== "running" &&
+            current !== "starting" &&
+            current !== "restarting"
+          )
+            await bridge.app.settings(
+              !status.offline &&
+                authIssue !== "unreachable" &&
+                (current === "stopped" || current === "error")
+                ? "restart"
+                : "recheck",
+            );
+          await refreshState();
+        } catch {
+          setBusState("error");
+        }
+      }}
+      settingsView={(apps, reviewHelper) =>
+        bridge && workspaceOrigin ? (
+          <SettingsView
+            portal={portal ?? undefined}
+            os={os}
+            theme={theme}
+            origin={workspaceOrigin}
+            section={requestedSection}
+            select={setRequestedSection}
+            apps={apps}
+            onHelper={reviewHelper}
+            folders={folders}
+            localSync={localSyncEnabled}
+            onPickFolder={handlePickFolder}
+            onRefresh={() => refreshState()}
+            offline={offline || authIssue === "unreachable"}
+            bridge={bridge}
+            switching={screen === "switch"}
+            waiting={signInMode === "waiting"}
+            error={
+              signInMode === "error"
+                ? (signInError ?? "Sign-in failed. Try again.")
+                : signInMode === "cancelled"
+                  ? "Sign-in cancelled."
+                  : signInMode === "expired"
+                    ? "This link has expired. Sign in again."
+                    : null
+            }
+            onSwitch={openSwitch}
+            onCancel={cancelSwitch}
+            onStart={handleStartSignIn}
+            onExit={exitSettings}
+            onSignOut={handleSwitchWorkspace}
+            onWindowMinimize={() => void bridge.window?.minimize()}
+            onWindowMaximize={() => void bridge.window?.maximize()}
+            onWindowClose={() => void bridge.window?.close()}
+          />
+        ) : null
+      }
+      signInMode={signInMode}
+      signInServerError={signInError}
+      signInWorkspaceInput={signInWorkspaceInput}
+      signInWaitingOrigin={signInWaitingOrigin}
+      workspaceHost={workspaceHost}
+      workspaceOrigin={workspaceOrigin}
+      soloRecovery={soloRecovery}
+      workspaceUnreachable={authIssue === "unreachable"}
+      workspaceLoadError={workspaceLoadError}
+      authRetryFailed={
+        authRetryFailedFor !== null && authRetryFailedFor === authIssue
+      }
+      retryFailedTabId={retryFailedTabId}
+      mcpUrl={
+        workspaceOrigin ? `${workspaceOrigin.replace(/\/$/, "")}/mcp` : ""
+      }
+      selectedFolderPath={selectedFolder?.localPath ?? null}
+      offline={offline}
+      localSyncEnabled={localSyncEnabled}
+      busState={busState}
+      liveAgentCount={liveAgentCount}
+      folderStatuses={folders.map((folder) => folder.status)}
+      tabSnapshot={tabSnapshot}
+      updateState={updateState}
+      quickOpenItems={quickOpenItems}
+      quitGuardDirtyTabs={quitGuardDirtyTabs}
+      checkingApps={checkingApps}
+      connectors={shownConnectors}
+      activeFolder={selectedFolder}
+      duplicateFolder={!!duplicateId && selectedFolderId === duplicateId}
+      onDismissDuplicate={() => setDuplicateId(undefined)}
+      readDoc={bridge?.app.readCachedDoc}
+      thumbnail={localSyncEnabled ? bridge?.folders.thumbnail : undefined}
+      onOpenArtifact={(id) => {
+        if (
+          !bridge ||
+          !workspaceOrigin ||
+          !selectedFolder?.artifacts?.some((card) => card.artifactId === id)
+        )
+          return;
+        void bridge.tabs
+          .open(`${workspaceOrigin}/a/${encodeURIComponent(id)}`)
+          .then(() => {
+            setScreen("workspace");
+            return refreshState();
+          })
+          .catch(() => undefined);
+      }}
+      onNewDocInFolder={localSyncEnabled ? bridge?.folders.newDoc : undefined}
+      onPauseFolder={
+        bridge?.folders.pause
+          ? (id) => {
+              void bridge.folders
+                .pause?.(id)
+                .then(() => refreshState())
+                .catch(() => undefined);
+            }
+          : undefined
+      }
+      onLocateFolder={bridge?.folders.locate}
+      onStartSignIn={handleStartSignIn}
+      onReopenBrowser={handleStartSignIn}
+      onCancelSignIn={() => {
+        signInAttemptRef.current = null;
+        setSignInError(null);
+        setSignInMode("cancelled");
+        void bridge?.auth.cancelSignIn?.().catch(() => undefined);
+      }}
+      onSignInWorkspaceInputChange={(value) => {
+        hasEditedWorkspaceInputRef.current = true;
+        setSignInWorkspaceInput(value);
+      }}
+      onSignInModeChange={(nextMode) => {
+        setSignInMode(nextMode);
+      }}
+      onClearSignInError={() => setSignInError(null)}
+      onUseCustomServer={
+        screen === "onboarding" ? openSwitch : handleUseCustomServer
+      }
+      onCopyConnector={bridge?.connectors.copy}
+      onDownloadConnector={
+        bridge?.connectors.download
+          ? (id) => void bridge.connectors.download?.(id).catch(() => {})
+          : undefined
+      }
+      onDisconnectConnector={
+        bridge?.connectors.disconnect
+          ? async (id) => {
+              rememberOutcome(id, { status: "disconnecting" });
+              const result = (await bridge.connectors
+                .disconnect?.(id)
+                .catch(() => null)) as { ok?: boolean } | null;
+              await refreshState();
+              rememberOutcome(
+                id,
+                result?.ok
+                  ? null
+                  : {
+                      status: "disconnect_failed",
+                      note: "Could not disconnect. Check the file’s permissions and try again.",
+                    },
+              );
+            }
+          : undefined
+      }
+      onConnectConnector={(id, action) => {
+        if (!bridge) return;
+        if (action === "prove" || action === "open-proof") {
+          return bridge.connectors
+            .recover?.(id, action)
+            .then(async (reply) => {
+              if (!(reply as { ok?: boolean } | null)?.ok) return false;
+              if (action === "open-proof") setScreen("workspace");
+              await refreshState();
+              return true;
+            })
+            .catch(() => false);
+        }
+        // Buttons disappear during progress. Retain the keyboard position
+        // on this row until the confirmation moves focus to Cancel.
+        const row = (
+          portal?.ownerDocument ?? document
+        ).activeElement?.closest<HTMLElement>("[data-setup-row]");
+        if (row?.dataset.setupRow === id && action !== "show-backup")
+          row.focus({ preventScroll: true });
+        const item = connectors.find((c) => c.id === id) ?? {
+          id,
+          displayName: id,
+        };
+        if (action === "retry") {
+          rememberOutcome(id, null);
+          void refreshState();
+          return;
+        }
+        if (
+          action !== "show-backup" &&
+          action !== "review" &&
+          action !== "cancel"
+        )
+          rememberOutcome(id, {
+            status:
+              action === "repair"
+                ? "backup"
+                : action === "check"
+                  ? "checking_request"
+                  : "connecting",
+          });
+        const request = action
+          ? bridge.connectors.recover?.(id, action)
+          : bridge.connectors.connect(id);
+        void request
+          ?.then(async (res) => {
+            if (action === "show-backup") return;
+            await refreshState();
+            rememberOutcome(id, outcomeFromConnectResult(res, item));
+          })
+          .catch(() => rememberOutcome(id, outcomeFromConnectError(item)));
+      }}
+      onRestartApp={
+        bridge?.connectors.restartApp
+          ? (id: ConnectorId) => {
+              const item = connectors.find((c) => c.id === id) ?? {
+                id,
+                displayName: id,
+              };
+              void bridge.connectors
+                .restartApp?.(id)
+                .then(
+                  (res) =>
+                    rememberOutcome(id, outcomeFromRestartResult(res, item)),
+                  () =>
+                    rememberOutcome(id, outcomeFromRestartResult(null, item)),
+                )
+                .then(() => refreshState())
+                .catch(() => undefined);
+            }
+          : undefined
+      }
+      onRedetectConnectors={() => {
+        if (!bridge || checkingApps) return;
+        setCheckingApps(true);
+        void bridge.connectors
+          .detect(true)
+          .then(acceptDetection)
+          .catch(() => undefined)
+          .finally(() => setCheckingApps(false));
+      }}
+      onPickFolder={handlePickFolder}
+      onRevealFolder={
+        bridge?.folders.reveal
+          ? (folderId) => {
+              void bridge.folders.reveal?.(folderId).catch(() => undefined);
+            }
+          : undefined
+      }
+      onResumeFolder={
+        bridge?.folders.resume
+          ? (folderId) => {
+              void bridge.folders
+                .resume?.(folderId)
+                .then(() => refreshState())
+                .catch(() => undefined);
+            }
+          : undefined
+      }
+      onRetryFolder={
+        bridge?.folders.retry
+          ? (folderId) => {
+              void bridge.folders
+                .retry?.(folderId)
+                .then(() => refreshState())
+                .catch(() => undefined);
+            }
+          : undefined
+      }
+      onConfirmUnlink={(folderId) => {
+        if (!bridge) return;
+        void bridge.folders
+          .remove(folderId)
+          .then(() => {
+            setScreen("workspace");
+            return refreshState();
+          })
+          .catch(() => undefined);
+      }}
+      onHistory={(direction) => {
+        const action =
+          direction === "back" ? bridge?.tabs.goBack : bridge?.tabs.goForward;
+        void action?.().catch(() => undefined);
+      }}
+      onActivateTab={handleActivateTab}
+      onCloseTab={(tabId) => {
+        if (!bridge) return;
+        void bridge.tabs
+          .close(tabId)
+          .then(() => refreshState())
+          .catch(() => undefined);
+      }}
+      onRetryAuth={bridge?.auth.retry ? handleRetryAuth : undefined}
+      onRetryTab={bridge?.tabs.retry ? handleRetryTab : undefined}
+      onSignInAgain={
+        workspaceOrigin
+          ? () => {
+              setLeftExpiredCard(true);
+              handleStartSignIn(workspaceOrigin);
+            }
+          : undefined
+      }
+      onSwitchWorkspace={bridge ? handleSwitchWorkspace : undefined}
+      onSelectQuickOpen={handleSelectQuickOpen}
+      onRestartToUpdate={() => {
+        if (!bridge) return;
+        void bridge.app.restartToUpdate().catch(() => undefined);
+      }}
+      onCancelQuitGuard={() => {
+        setQuitGuardDirtyTabs([]);
+        void bridge?.app.submitQuitDecision?.("cancel").catch(() => undefined);
+      }}
+      onQuitAnyway={() => {
+        setQuitGuardDirtyTabs([]);
+        void bridge?.app
+          .submitQuitDecision?.("quit-anyway")
+          .catch(() => undefined);
+      }}
+      onWaitAndSave={() => {
+        void bridge?.app
+          .submitQuitDecision?.("wait-and-save")
+          .then((result) => {
+            if (
+              result &&
+              typeof result === "object" &&
+              "ok" in result &&
+              result.ok
+            )
+              setQuitGuardDirtyTabs([]);
+          })
+          .catch(() => undefined);
+      }}
+      onWindowMinimize={
+        bridge?.window
+          ? () => {
+              void bridge.window?.minimize().catch(() => undefined);
+            }
+          : undefined
+      }
+      onWindowMaximize={
+        bridge?.window
+          ? () => {
+              void bridge.window?.maximize().catch(() => undefined);
+            }
+          : undefined
+      }
+      onWindowClose={
+        bridge?.window
+          ? () => {
+              void bridge.window?.close().catch(() => undefined);
+            }
+          : undefined
+      }
+      onViewVisibleChange={handleViewVisibleChange}
+    />
+  );
+  return (
+    <>
+      {shell}
+      <div data-theme={theme}>
+        {importState && bridge?.app.workspace && !quitGuardDirtyTabs.length && (
+          <ImportDialog
+            key={importState.stage}
+            state={importState}
+            run={bridge.app.workspace}
+            migration={() => {
+              void bridge.app
+                .workspace?.({ action: "cancel" })
+                .then(() =>
+                  bridge.tabs.open(`${workspaceOrigin}/skill/import.md`),
+                )
+                .then(() => setScreen("workspace"))
+                .catch(() => undefined);
+            }}
+          />
+        )}
+        {dialogOpen && (
+          <div className="oa-glass-scrim">
+            <div
+              ref={commandDialog}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="desktop-command"
+              className="oa-native-dialog"
+            >
+              <h2 id="desktop-command">
+                {command === "find" ? "Find in Page" : "Keyboard Shortcuts"}
+              </h2>
+              {command === "find" ? (
+                <form
+                  className="oa-dialog-actions"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const query = String(
+                      new FormData(event.currentTarget).get("query") ?? "",
+                    );
+                    closeCommand();
+                    void bridge?.app
+                      .workspace?.({ action: "find", query })
+                      .catch(() => undefined);
+                  }}
+                >
+                  <input
+                    aria-label="Find in Page"
+                    name="query"
+                    maxLength={200}
+                    style={{ minWidth: 0, flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    onClick={closeCommand}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="oa-btn accent sm">
+                    Find
+                  </button>
+                </form>
+              ) : (
+                <>
+                  {Object.entries({
+                    T: "New Tab",
+                    N: "New Doc",
+                    K: "Quick Open",
+                    F: "Find in Page",
+                    W: "Close Tab",
+                    ",": "Settings",
+                    "Shift+I": "Import Files",
+                    "Shift+S": "Sync a Local Folder",
+                  }).map(([key, label]) => (
+                    <div
+                      key={key}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      {label}
+                      <kbd>
+                        {mod}
+                        {key}
+                      </kbd>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    onClick={closeCommand}
+                  >
+                    Done
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

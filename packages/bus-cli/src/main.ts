@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { openCodeLinkHello } from "@oa/bus-adapter-opencode";
 import { markLive } from "@oa/bus-daemon";
 import { copyFor, useBusCmd } from "./bus-cmd.ts";
 import { add } from "./commands/add.ts";
@@ -9,8 +10,10 @@ import { agyWatch } from "./commands/agy-watch.ts";
 import { autoUpdate } from "./commands/auto-update.ts";
 import { daemon } from "./commands/daemon.ts";
 import { doctor } from "./commands/doctor.ts";
+import { freehandHello } from "./commands/freehand-hello.ts";
 import { global } from "./commands/global.ts";
 import { install, loginStep } from "./commands/install.ts";
+import { keysCreate } from "./commands/keys.ts";
 import { leads } from "./commands/leads.ts";
 import { link } from "./commands/link.ts";
 import { logs } from "./commands/logs.ts";
@@ -23,6 +26,7 @@ import { rules } from "./commands/rules.ts";
 import { skill } from "./commands/skill.ts";
 import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
+import { stream } from "./commands/stream.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { installViaDaemon, update } from "./commands/update.ts";
 import { upgrade } from "./commands/upgrade.ts";
@@ -49,6 +53,8 @@ const TERMINAL = new Set([
   "upgrade",
   "restore",
   "start",
+  "stream",
+  "keys",
   "version",
   "help",
 ]);
@@ -83,7 +89,9 @@ export async function main(
   )
     markLive(fileURLToPath(import.meta.url), ctx.home);
   // A moved home no harness config points at gets `login --home` hints (#2425).
-  ctx.copy = copyFor(ctx);
+  // SessionStart prints only hook JSON. In a moved home copyFor would scan
+  // all installed adapters before the hook's timeout even starts.
+  if (cmd.cmd !== "rules") ctx.copy = copyFor(ctx);
   // Only commands whose text goes to a person's terminal print oa-bus. The
   // daemon writes daemon.log, and mcp, mcp-proxy and mcp-proof write to an
   // agent's MCP stderr, so they keep npx. An install prints npx until its shim
@@ -111,6 +119,8 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
           alongside: cmd.alongside,
           habits: cmd.habits,
           ...(cmd.menubar !== undefined ? { menubar: cmd.menubar } : {}),
+          ...(cmd.ssh ? { ssh: cmd.ssh } : {}),
+          ...(cmd.t3codeOauth ? { t3codeOauth: true } : {}),
           json: cmd.json,
         },
         ctx,
@@ -146,6 +156,30 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       // The adapter servers read OA_BUS_HOME themselves.
       if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
       return mcp(cmd.harness, ctx);
+    case "mcp-artifacts": {
+      if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
+      const { startArtifactsProxy } = await import(
+        "@oa/bus-adapter-claude-code/artifacts-proxy"
+      );
+      await startArtifactsProxy({
+        openCodeHello: openCodeLinkHello,
+        home: ctx.home,
+        ...(cmd.hub ? { instance: cmd.hub } : {}),
+      });
+      return undefined;
+    }
+    case "mcp-memory": {
+      if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
+      const { startMemoryProxy } = await import(
+        "@oa/bus-adapter-claude-code/artifacts-proxy"
+      );
+      await startMemoryProxy({
+        openCodeHello: openCodeLinkHello,
+        home: ctx.home,
+        ...(cmd.hub ? { instance: cmd.hub } : {}),
+      });
+      return undefined;
+    }
     case "rules":
       return rules(cmd, ctx);
     case "mcp-proof":
@@ -162,6 +196,9 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
     case "agy-hello":
       // agy S2: the oa-bus agy plugin's SessionStart hook; OA_BUS_HOME as the adapters read it.
       return agyHello(ctx);
+    case "freehand-hello":
+      // FreeHand on_session_start hook.
+      return freehandHello(ctx);
     case "agy-watch":
       // agy S3: the session's watcher, started once per agy process.
       return agyWatch(ctx);
@@ -242,6 +279,10 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
         },
         ctx,
       );
+    case "stream":
+      return stream(cmd, ctx);
+    case "keys":
+      return keysCreate(cmd, ctx);
     case "menubar":
       return menubarCommand({ sub: cmd.sub }, ctx);
     case "link":

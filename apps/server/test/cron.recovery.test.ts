@@ -1,5 +1,5 @@
 // O1: self-host's one cron trigger (RECOVERY_CRON, every 2 min) runs the
-// lost index and thumbnail sweep each tick and the daily work on the first
+// recovery tasks (except on Free's daily tick) and the daily work on the first
 // tick in the daily slot (03:17 up to 03:30 UTC) that claims the UTC day; an
 // install still on DAILY_CRON (alone or with the tick) claims the same day,
 // so the daily work runs once a day. Each run logs cron_daily_ran
@@ -50,9 +50,9 @@ const fire = async (cron: string, t: number, e: Env = env as Env) => {
   await c.drain();
   return c.pending.length;
 };
-// Sweep and run-version fan-out each register one task.
-const tickTasks = 2;
-const tick = (t: number) => fire(RECOVERY_CRON, t);
+// Sweep, word embedding and run-version fan-out each register one task.
+const tickTasks = 3;
+const tick = (t: number) => fire(RECOVERY_CRON, t, { ...env, PLAN: "paid" });
 const daily = (t: number, e?: Env) => fire(DAILY_CRON, t, e);
 
 /** The cron_daily_ran lines logged while `f` runs. */
@@ -189,7 +189,14 @@ describe("RECOVERY_CRON", () => {
     expect(n.q).toBe(3);
   });
 
-  it("the 03:16 tick runs no daily work; the 03:18 tick runs it once and logs it; 03:20 doesn't", async () => {
+  it("Free reserves only the winning tick for daily work, then resumes recovery", async () => {
+    const free = { ...env, PLAN: "free" };
+    expect(await fire(RECOVERY_CRON, at(7, 3, 18), free)).toBe(1);
+    expect(await ranDay()).toBe("2026-01-07");
+    expect(await fire(RECOVERY_CRON, at(7, 3, 20), free)).toBe(tickTasks);
+  });
+
+  it("Paid runs recovery alongside daily work at 03:18 and logs daily work only once", async () => {
     const logs = await dailyLogs(async () => {
       expect(await tick(at(7, 3, 16))).toBe(tickTasks);
       expect(await ranDay()).toBeNull();

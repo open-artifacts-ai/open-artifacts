@@ -1,13 +1,19 @@
 import { dirname, join } from "node:path";
-import { canonicalHome, daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import {
-  MIN_PROMPT_ID_VERSION,
+  canonicalHome,
+  daemonSocketPath,
+  isNamedPipePath,
+} from "@oa/bus-adapter-claude-code";
+import {
+  MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
+  supportsOpenCodeV1,
   supportsPromptId,
 } from "@oa/bus-adapter-opencode";
 import { codexBinFile } from "@oa/bus-daemon";
 import { BUS_CMD, type StatusReply } from "@oa/bus-ipc";
-import { useBusCmd } from "../bus-cmd.ts";
+import { verifiedInstallHint } from "@oa/bus-protocol";
+import { copyFor, installedForm, useBusCmd } from "../bus-cmd.ts";
 import {
   askDaemon,
   type Ctx,
@@ -31,9 +37,11 @@ import {
 import { installClaudeWaitingHooks } from "../steps/claude-hooks.ts";
 import { installClaudePlugins } from "../steps/claude-plugins.ts";
 import { readCodexVersion } from "../steps/codex.ts";
+import { codexMcpProblems } from "../steps/codex-check.ts";
 import { habitsOptedOut, removeHabitsBlocks } from "../steps/habits.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { noteMade, pruneMade } from "../steps/leftovers.ts";
+import { memorySetupHint } from "../steps/machine-proxy.ts";
 import {
   isMacPlatform,
   readMenubarSetting,
@@ -44,8 +52,11 @@ import { installShim } from "../steps/path-shim.ts";
 import { isDefaultHome } from "../steps/service.ts";
 import { fetchSkillText, installSkill } from "../steps/skill.ts";
 import { checkSteps, runSteps, type Step } from "../steps/step.ts";
+import { parseAddress } from "./add.ts";
 import { type HabitsMode, habitsCommand, removeOldHabits } from "./habits.ts";
-import { LoginFailed, login } from "./login.ts";
+import { DifferentMain, LoginFailed, login } from "./login.ts";
+import { provisionSshHosts, type SshExec } from "./ssh-install.ts";
+import { probeHealthz } from "./status.ts";
 
 /** Transcript state 6: four attempts, waiting 2, 4 and 8 s between them. */
 export const CODE_RETRY_MS = [2000, 4000, 8000];
@@ -69,6 +80,12 @@ export type InstallOpts = {
   habits?: HabitsMode;
   /** #3531: --menubar or --no-menubar: macOS menu-bar icon preference. */
   menubar?: boolean;
+  /** #3995: --ssh host1,host2: provision remote Linux/macOS hosts from this signed-in machine. */
+  ssh?: string[];
+  /** Test seam for SSH execution. */
+  sshExec?: SshExec;
+  /** --t3code-oauth: explicitly authorize T3 Code via interactive OAuth (for threads above approval-required). */
+  t3codeOauth?: boolean;
   /** The result as one JSON line on stdout; the human lines go to stderr. */
   json?: boolean;
 };
@@ -115,6 +132,7 @@ export async function loginStep(
     const result = await login({
       hub,
       home: ctx.home,
+      mainOnly: !opts.force,
       label: opts.label,
       exec: ctx.exec,
       noOpen: opts.noOpen,
@@ -153,7 +171,7 @@ export async function loginStep(
       ctx,
       c.approved(result.label),
       c.tokenSaved(
-        tilde(ctx, join(ctx.home, "machine.json")),
+        tilde(ctx, result.instanceFile ?? join(ctx.home, "machine.json")),
         result.machineToken,
       ),
       c.connected(originOf(result.hub)),
@@ -162,10 +180,21 @@ export async function loginStep(
     return true;
   } catch (e) {
     live.clear();
-    if (e instanceof LoginFailed) {
-      if (e.kind === "denied") sayErr(ctx, c.denied());
+    if (e instanceof DifferentMain) {
+      const parsed = parseAddress(hub);
+      sayErr(ctx, c.loginMismatch("hub" in parsed ? parsed.hub : undefined));
+    } else if (e instanceof LoginFailed) {
+      // On Windows (where path-shim.ts skips creating an `oa-bus` PATH shim),
+      // never tell a first-run user to run bare `oa-bus`: point to the
+      // verified install command from `/llms.txt` instead (#4260).
+      const retryOrigin =
+        ctx.platform.startsWith("win32") &&
+        !installedForm(ctx.home, ctx.platform)
+          ? originOf(hub)
+          : undefined;
+      if (e.kind === "denied") sayErr(ctx, c.denied(retryOrigin));
       else if (e.kind === "expired")
-        sayErr(ctx, c.expired(e.detail.userCode ?? ""));
+        sayErr(ctx, c.expired(e.detail.userCode ?? "", retryOrigin));
       else
         sayErr(
           ctx,
@@ -184,7 +213,7 @@ export async function loginStep(
 
 async function harnessesStep(
   ctx: Ctx,
-  hub: string | undefined,
+  { hub, noOpen, t3codeOauth, json }: InstallOpts,
 ): Promise<boolean> {
   const c = ctx.copy;
   const hubOrigin = hub ? originOf(hub) : machineOrigin(ctx);
@@ -197,22 +226,39 @@ async function harnessesStep(
     busBin: ctx.service.cli(),
     assets: readAssets(),
     which: ctx.which,
+    ...(ctx.findOnPath ? { findOnPath: ctx.findOnPath } : {}),
     exec: ctx.exec,
+    fetch: ctx.fetch,
+    ...((ctx.stdinIsTTY || t3codeOauth) && !noOpen
+      ? { openBrowser: ctx.openBrowser }
+      : {}),
+    ...(t3codeOauth ? { t3codeOauth: true } : {}),
+    print: (line: string) => say(ctx, line),
     codexApp: ctx.codexApp,
     isolated: isolated(ctx),
   });
+  if (out.t3codeAuthFailed) t3codeFailure.set(ctx, out.t3codeAuthFailed);
+  else t3codeFailure.delete(ctx);
   if (out.installed.length > 0) say(ctx, c.configured(out.installed));
   else if (out.skipped.length === 0) say(ctx, c.noHarness());
   if (out.sharedPiFile) say(ctx, c.sharedPiFile());
   if (out.codexNoWake) say(ctx, c.codexNoWake());
   if (out.hermesRestart) say(ctx, c.hermesRestart());
+  if (out.cyberstrikeRestart) say(ctx, c.cyberstrikeRestart());
   if (out.openclawRestart) say(ctx, c.openclawRestart());
   if (out.openclawNix) say(ctx, c.openclawNix());
   for (const n of unshownNotes(out.notes)) say(ctx, [n]);
-  for (const s of out.skipped)
+  if (out.installed.includes("codex"))
+    for (const { head, fixes } of await codexMcpProblems(ctx))
+      say(ctx, c.check("warn", head, fixes));
+  for (const s of out.skipped) {
+    // reportT3CodeFailure emits the full reason once, including in JSON mode.
+    if (s.harness === "t3code" && out.t3codeAuthFailed) continue;
     say(ctx, await skippedLines(ctx, s.harness, s.reason));
+  }
   if (out.installed.includes("opencode")) {
-    if (out.opencodeRestartByUser)
+    if (out.opencodeV1) say(ctx, c.opencodeV1Restart());
+    else if (out.opencodeRestartByUser)
       say(ctx, c.opencodeRestartYourself(out.opencodeIsolated));
     else if (out.opencodeRestarted) say(ctx, c.restarted());
     else if (
@@ -232,18 +278,36 @@ async function harnessesStep(
         app: ctx.codexApp,
       })
     : undefined;
+  // Use only the freshly fetched, redirect-free skill, never a possibly
+  // stale file on disk. A CLI-only install has no skill request to reuse.
+  let memory = false;
   const skill = await installSkill(
     {
       home: ctx.userHome,
       env: ctx.env,
       codexVersion,
-      fetchSkill: (url) => fetchSkillText(ctx.fetch, url),
+      fetchSkill: async (url) => {
+        const text = await fetchSkillText(ctx.fetch, url);
+        memory = text.includes(`\`${hubOrigin}/memory/mcp\``);
+        return text;
+      },
     },
-    hub ? originOf(hub) : machineOrigin(ctx),
+    hubOrigin,
     out.installed,
   );
   for (const n of skill.notes) say(ctx, [n]);
   if (skill.failedUrl) skillFailure.set(ctx, skill.failedUrl);
+  else if (!json && hubOrigin) {
+    const hint = memorySetupHint(hubOrigin);
+    if (hint && out.installed.length === 0) {
+      const health = await probeHealthz(ctx, hubOrigin, {
+        hints: true,
+        timeoutMs: 500,
+      });
+      memory = health.memory === true && !health.problem;
+    }
+    if (hint && memory) say(ctx, hint);
+  }
   // The Claude Code plugins (session shortcuts, output style), through Claude Code's own
   // marketplace commands. A failure here is a note, never a stop.
   try {
@@ -254,7 +318,7 @@ async function harnessesStep(
         env: ctx.env,
         exec: ctx.exec,
         version: ctx.version,
-        origin: hub ? originOf(hub) : machineOrigin(ctx),
+        origin: hubOrigin,
         copy: c,
       },
       out.installed,
@@ -286,15 +350,31 @@ async function harnessesStep(
 /** A skill fetch that failed, reported once the remaining steps have run. */
 const skillFailure = new WeakMap<Ctx, string>();
 
+/** A T3 Code auth failure recorded during harnesses setup; independent harnesses and daemon still run. */
+const t3codeFailure = new WeakMap<Ctx, string>();
+
 /** Prints the skill failure and its rerun line, when the harnesses step recorded one. */
 function reportSkillFailure(ctx: Ctx): boolean {
   const url = skillFailure.get(ctx);
   if (!url) return false;
+  const retry =
+    ctx.platform.startsWith("win32") && !installedForm(ctx.home, ctx.platform)
+      ? `Re-run ${verifiedInstallHint(originOf(url))} to write the skill.`
+      : `Rerun ${ctx.busCmd} install to write the skill.`;
   sayErr(ctx, [
     `Could not fetch the skill from ${url}.`,
-    `The bus tools are set up. Rerun ${ctx.busCmd} install to write the skill.`,
+    `The bus tools are set up. ${retry}`,
   ]);
   return true;
+}
+
+/** Prints the T3 Code auth failure on stderr when harnesses setup recorded one. */
+function reportT3CodeFailure(ctx: Ctx): string | undefined {
+  const reason = t3codeFailure.get(ctx);
+  if (!reason) return undefined;
+  t3codeFailure.delete(ctx);
+  sayErr(ctx, [`T3 Code setup failed: ${reason}`]);
+  return reason;
 }
 
 /** The approved machine's hub origin, or undefined when there is no machine. */
@@ -307,15 +387,16 @@ async function skippedLines(ctx: Ctx, h: Harness, reason: string) {
   if (h !== "opencode") return ctx.copy.skipped(h, tildeReason(ctx, h, reason));
   const v = await opencodeVersion(ctx.exec);
   if (v === undefined) return ctx.copy.opencodeUnknown();
-  if (!supportsPromptId(v))
-    return ctx.copy.opencodeTooOld(v, MIN_PROMPT_ID_VERSION);
+  if (!supportsPromptId(v) && !supportsOpenCodeV1(v))
+    return ctx.copy.opencodeTooOld(v, MIN_OPENCODE_V1_VERSION);
   // Not the version: a malformed config, a dangling link…
   return ctx.copy.skipped(h, reason);
 }
 
-/** The daemon socket as the user named its home (`~/.oa-bus/daemon.sock`), not canonical. */
+/** The daemon socket as the user named its home (`~/.oa-bus/daemon.sock` or Windows named pipe), not canonical. */
 function shownSocket(ctx: Ctx): string {
   const path = daemonSocketPath(ctx.home);
+  if (isNamedPipePath(path)) return path;
   const real = `${canonicalHome(ctx.home)}/`;
   return tilde(
     ctx,
@@ -434,7 +515,16 @@ async function daemonStep(
   const { st, gone } = await waitForDaemon(ctx);
   if (!st) {
     if (gone) {
-      sayErr(ctx, c.daemonTimeout(DAEMON_WAIT_MS / 1000));
+      const installed = installedForm(ctx.home, ctx.platform);
+      const isWin = ctx.platform.startsWith("win32");
+      const doctorCopy = isWin && installed ? copyFor(ctx, installed) : c;
+      sayErr(
+        ctx,
+        doctorCopy.daemonTimeout(
+          DAEMON_WAIT_MS / 1000,
+          isWin && !installed ? (machineOrigin(ctx) ?? "") : undefined,
+        ),
+      );
       return false;
     }
     // Alive but silent: a busy machine. Not a failure.
@@ -586,14 +676,14 @@ function harnessesStepDef(opts: InstallOpts, bus: string): Step<Ctx> {
       const states = await harnessStates(ctx);
       return Object.values(states).some((st) => BAD.has(st)) ? "todo" : "done";
     },
-    apply: (ctx) => harnessesStep(ctx, opts.hub),
+    apply: (ctx) => harnessesStep(ctx, opts),
   };
 }
 
 /** #1626: `oa-bus` on PATH. Never fails the install: a note at most. */
-function reportShim(ctx: Ctx): void {
+function reportShim(ctx: Ctx): ReturnType<typeof installShim> | undefined {
   const argv = ctx.service.argv?.();
-  if (!argv || argv.length !== 2) return;
+  if (!argv || argv.length !== 2) return undefined;
   try {
     const r = installShim({
       userHome: ctx.userHome,
@@ -610,10 +700,12 @@ function reportShim(ctx: Ctx): void {
       say(ctx, ctx.copy.shimOtherHome(tilde(ctx, r.path), tilde(ctx, r.home)));
     else if (r.kind === "foreign")
       say(ctx, ctx.copy.shimForeign(tilde(ctx, r.path)));
+    return r;
   } catch (e) {
     say(ctx, [
       `Could not add the oa-bus command: ${e instanceof Error ? e.message : String(e)}`,
     ]);
+    return undefined;
   }
 }
 
@@ -662,6 +754,20 @@ async function installRun(
     return 1;
   }
   if (opts.habits) return habitsCommand(opts.habits, realCtx);
+  if (opts.ssh && opts.ssh.length > 0) {
+    const json = Boolean(opts.json);
+    const ctx: Ctx = json ? { ...realCtx, stdout: realCtx.stderr } : realCtx;
+    say(ctx, ctx.copy.header(ctx.version), "");
+    const res = await provisionSshHosts(opts.ssh, ctx, {
+      ...(opts.hub ? { hub: opts.hub } : {}),
+      ...(opts.noOpen !== undefined ? { noOpen: opts.noOpen } : {}),
+      ...(opts.sshExec ? { sshExec: opts.sshExec } : {}),
+    });
+    if (json) {
+      realCtx.stdout.write(`${JSON.stringify(res)}\n`);
+    }
+    return res.ok ? 0 : 1;
+  }
   if (opts.menubar === true && !isMacPlatform(realCtx.platform)) {
     sayErr(realCtx, realCtx.copy.menubarMacOnly());
     return 1;
@@ -673,6 +779,7 @@ async function installRun(
   const steps = installSteps(opts, ctx.busCmd, second);
   if (opts.check) {
     const results = await checkSteps(steps, ctx);
+    let ok = results.every((r) => r.state === "done");
     for (const { step, state } of results) {
       // The harnesses line names each harness found here and how it is wired.
       const states = step.name === "harnesses" ? await harnessStates(ctx) : {};
@@ -681,8 +788,14 @@ async function installRun(
       );
       if (state === "done") say(ctx, c.checkOk(step.label, details));
       else sayErr(ctx, c.checkFailed(step.failed, step.action, details));
+      if (states.codex === "configured") {
+        for (const { head, fixes } of await codexMcpProblems(ctx)) {
+          sayErr(ctx, c.check("fail", head, fixes));
+          ok = false;
+        }
+      }
     }
-    return results.every((r) => r.state === "done") ? 0 : 1;
+    return ok ? 0 : 1;
   }
   // #3043: habits now come with the bus; remove any old managed blocks left by
   // earlier installs before runSteps restarts the daemon (which also removes
@@ -700,14 +813,21 @@ async function installRun(
   });
   if (ok && second) say(ctx, "", c.secondBus(ctx.home));
   else if (ok) {
-    reportShim(ctx);
-    // The shim now exists: what is printed from here on can name oa-bus.
-    useBusCmd(ctx);
+    const shim = reportShim(ctx);
+    // Switch printed hints to `oa-bus` (or the installed node+entry form) only
+    // when a PATH shim or installed binary actually exists (#4260).
+    if (
+      shim?.kind === "installed" ||
+      installedForm(ctx.home, ctx.platform) !== undefined
+    ) {
+      useBusCmd(ctx);
+    }
   }
   const skillFailed = reportSkillFailure(ctx);
+  const t3codeFailed = reportT3CodeFailure(ctx);
   // Print the moved line even if runSteps failed: the files were already changed.
   const removed = preRemoved ? removeOldHabits(ctx, preRemoved) : 0;
-  const code = ok && !skillFailed ? 0 : 1;
+  const code = ok && !skillFailed && !t3codeFailed ? 0 : 1;
   if (json)
     realCtx.stdout.write(
       `${JSON.stringify({
@@ -719,6 +839,7 @@ async function installRun(
                 removed,
               }
             : undefined,
+        ...(t3codeFailed ? { t3code_error: t3codeFailed } : {}),
         question: null,
       })}\n`,
     );

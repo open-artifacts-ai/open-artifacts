@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { installCli } from "../src/steps/service.ts";
+import { proveBundledProxies } from "./machine-proxy-stdio.ts";
 
 const root = join(import.meta.dirname, "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -65,6 +66,11 @@ afterAll(() => {
 });
 
 describe("the published oa-bus package", () => {
+  it(
+    "authenticates and binds primary and secondary stdio sessions on their own hubs",
+    async () => proveBundledProxies(entry),
+    30000,
+  );
   it("ships dist and assets only", () => {
     expect(files.sort()).toEqual([
       // agy S2: the oa-bus agy plugin's fixed files.
@@ -92,6 +98,7 @@ describe("the published oa-bus package", () => {
         (f) => `package/assets/openclaw/${f}`,
       ),
       "package/assets/opencode-tui/tui.js",
+      "package/assets/opencode-v1/oa-bus.js",
       "package/assets/output-styles/artifacts-teammate.md",
       "package/dist/index.js",
       "package/package.json",
@@ -156,8 +163,8 @@ describe("the published oa-bus package", () => {
     expect(dist.startsWith("#!/usr/bin/env node\n")).toBe(true);
     // A guard against an accidentally bundled dependency (an order of
     // magnitude bigger), not a copy budget: nothing is cut to fit it, so it
-    // leaves three MiB of room.
-    expect(dist.length).toBeLessThan(3 * 1024 * 1024);
+    // leaves 4 MiB of room.
+    expect(dist.length).toBeLessThan(4 * 1024 * 1024);
     // Real imports only: not in comments, nor in strings of generated code
     // (ajv's `'require("ajv/dist/runtime/uri")'`).
     const specifiers = dist
@@ -229,20 +236,34 @@ describe("the published oa-bus package", () => {
     expect(out).toMatch(/Pi uses the bus extension/);
   });
 
+  const sessionCheck =
+    "Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.";
   it.each([
-    // Neither has a session here, and each says so in its own words. No
-    // Claude Code is above this one (#1448 item 6): no install advice.
+    // Outside their own harness, no install could help these two (#1448).
     [
       "claude",
-      /^This MCP server is for Claude Code; use this harness's own bus tools\.$/,
+      "This MCP server is for Claude Code; use this harness's own bus tools.",
     ],
-    ["opencode", /did not send a session id/],
-    // No `_meta` here: no thread, so no hello.
-    ["codex", /did not send the thread's identity/],
-  ])(
+    [
+      "antigravity",
+      "This MCP server is for Antigravity (agy); use this harness's own bus tools.",
+    ],
+    // No session environment or call metadata. The packed servers must
+    // explain how to recover without making a hello or leaking a path.
+    ["opencode", `OpenCode did not send a session ID. ${sessionCheck}`],
+    ["codex", `Codex did not send a valid thread identity. ${sessionCheck}`],
+    [
+      "freehand",
+      `No active FreeHand session found via FREEHAND_SESSION. Start FreeHand. ${sessionCheck}`,
+    ],
+    [
+      "t3code",
+      `No active T3 Code thread found via T3CODE_THREAD_ID. Start a thread in T3 Code. ${sessionCheck}`,
+    ],
+  ] as const)(
     "mcp %s answers MCP over stdio as its own server",
     async (harness, says) => {
-      const child = spawn(process.execPath, [entry, "mcp", harness as string], {
+      const child = spawn(process.execPath, [entry, "mcp", harness], {
         env,
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -291,11 +312,14 @@ describe("the published oa-bus package", () => {
       };
       // Always listed: the Claude ancestor is checked at call time, not at startup.
       expect(listed.result.tools.length).toBeGreaterThan(0);
-      const res = (await call(2, "tools/call", {
+      const res = await call(2, "tools/call", {
         name: "list_agents",
         arguments: {},
-      })) as { result: { content: { text: string }[] } };
-      expect(res.result.content[0]?.text).toMatch(says);
+      });
+      expect(res.result).toEqual({
+        isError: true,
+        content: [{ type: "text", text: says }],
+      });
       child.kill();
     },
     30_000,
@@ -332,6 +356,9 @@ describe("the published oa-bus package", () => {
     expect(copied).toBe(join(copyHome, "bin/dist/index.js"));
     expect(existsSync(join(copyHome, "bin/assets/oa-bus.ts"))).toBe(true);
     expect(existsSync(join(copyHome, "bin/assets/opencode-tui/tui.js"))).toBe(
+      true,
+    );
+    expect(existsSync(join(copyHome, "bin/assets/opencode-v1/oa-bus.js"))).toBe(
       true,
     );
     expect(run([process.execPath, copied, "version"])).toBe(

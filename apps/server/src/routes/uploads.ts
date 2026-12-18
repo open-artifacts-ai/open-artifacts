@@ -1,6 +1,6 @@
 import { R, UploadCreateInputSchema } from "@oa/shared";
 import { requireUser } from "../auth/authz.js";
-import { jsonBody } from "../http/body.js";
+import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
 import { createUpload, putUpload } from "../services/uploads.js";
 import type { AppType } from "./index.js";
 
@@ -10,7 +10,7 @@ export const UPLOAD = "/api/v1/uploads/:uploadId";
 export function mountUploads(app: AppType): void {
   app.post(R.uploads, async (c) => {
     const user = requireUser(c);
-    const input = await jsonBody(c, UploadCreateInputSchema);
+    const input = await cappedJson(c, UploadCreateInputSchema, JSON_BODY_MAX);
     return c.json(await createUpload(c.env, user, input), 201);
   });
 

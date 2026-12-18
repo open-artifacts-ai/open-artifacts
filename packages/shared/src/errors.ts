@@ -3,6 +3,7 @@ import { z } from "zod";
 export const ERROR_CODES = [
   "bad_request",
   "unauthorized",
+  "insufficient_scope",
   "csrf",
   "not_found",
   "conflict",
@@ -17,6 +18,17 @@ export const ERROR_CODES = [
   "space_forbidden",
   "space_personal",
   "space_not_empty",
+  "sealed_folder",
+  "folder_name_taken",
+  "folder_add_owner_only",
+  "folder_too_deep",
+  "folder_cycle",
+  "folder_too_large",
+  "preview_stale",
+  "confirm_in_app",
+  "move_needs_share_right",
+  "parent_in_trash",
+  "in_folder",
   "public_links_off",
   "use_move",
   "invalid_successor",
@@ -32,6 +44,7 @@ export const ERROR_CODES = [
   "managed_by_org_mapping",
   "owner_only",
   "members_only",
+  "admins_only",
   "break_glass_required",
   // Publish format guard.
   "unsupported_format",
@@ -47,6 +60,7 @@ export const ERROR_CODES = [
   // Member erase (#1204).
   "member_owns_artifacts",
   "member_erased",
+  "erase_in_progress",
   // Runtime data query.
   "cursor_stale",
   "query_too_large",
@@ -57,12 +71,20 @@ export const ERROR_CODES = [
   "push_unavailable",
   "login_unavailable",
   "mutes_full",
+  // A must-link agent session sent a write with no link proof (#3593): retry.
+  "not_linked",
   // Self-serve billing (hosted/billing.ts).
   "plan_required",
   "plan_read_only",
   "plan_limit",
   "billing_unavailable",
   "no_billing_customer",
+  // Referral invites (open-artifacts-cloud#862 Slice 3).
+  "referrals_unavailable",
+  "invites_used",
+  "self_invite",
+  "already_invited",
+  "invite_not_pending",
   // Comments (#682).
   "invalid_anchor",
   "invalid_body",
@@ -84,6 +106,7 @@ export const ERROR_CODES = [
   "already_replaced",
   "replaced",
   "withdrawn",
+  "retract_window_expired",
   "slot_taken",
   // Publish with expectedVersion or edits (#1216, #1540).
   "version_conflict",
@@ -101,6 +124,18 @@ export const ERROR_CODES = [
   "apply_pending",
   // GitHub integration (#2619).
   "github_unavailable",
+  // Memory tools (#1218).
+  "memory_folder",
+  "similar_exists",
+  "project_unbound",
+  "memory_full",
+  // Server-side PDF export (#3996).
+  "not_configured",
+  // E-signing (#4005).
+  "human_session_required",
+  "esigning_unavailable",
+  // Library pins (#3929).
+  "pin_limit_reached",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -116,6 +151,8 @@ export type ApiError = z.infer<typeof ApiErrorSchema>;
 export const STATUS_FOR: Record<ErrorCode, number> = {
   bad_request: 400,
   unauthorized: 401,
+  /** A scoped API key (e.g. read-only PAT) attempted an operation outside its allowed scope (#3997). */
+  insufficient_scope: 403,
   csrf: 403,
   not_found: 404,
   conflict: 409,
@@ -127,12 +164,36 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   /** A data write by a caller below editor on an artifact whose dataWriters is "editors" (#681). */
   data_editors_only: 403,
   internal: 500,
+  /** #3593: a write by a session that linked before but sent no valid proof this time; nothing was written, retry. */
+  not_linked: 503,
   /** Publish or move into a space the caller may not publish to (also capped callers creating). */
   space_forbidden: 403,
   /** A personal space as a move or bulk-transfer target, or as a spaces-route target. */
   space_personal: 400,
   /** DELETE a space that still holds artifacts (trash included). */
   space_not_empty: 409,
+  /** #1499: a share, visibility change, move out, copy out or transfer of a sealed folder's page (memory, #1218). Sent only after the caller is shown to hold access. */
+  sealed_folder: 403,
+  /** #1499: a make, rename or restore of a folder whose name a live sibling already holds. */
+  folder_name_taken: 409,
+  /** #1499: a row-only caller who can open a My Artifacts folder may not change or add to it. */
+  folder_add_owner_only: 403,
+  /** #1499: a make or move that would put a folder more than 20 levels deep. */
+  folder_too_deep: 400,
+  /** #1499: a folder move into itself or one of its descendants. */
+  folder_cycle: 400,
+  /** A widening folder change exceeds its exact preview limit, including Trash. */
+  folder_too_large: 409,
+  /** #1499: state changed between preview and commit, or a concurrent write changed/removed a share row. */
+  preview_stale: 409,
+  /** #1499: a widening folder share or move commit requires an interactive browser session, not a PAT or OAuth token. */
+  confirm_in_app: 403,
+  /** #1499: moving a folder or a page into/out of a folder requires share authority (owner or space Manager) at both ends. */
+  move_needs_share_right: 403,
+  /** #1499: a restore or an undelete into a folder that is in the trash. */
+  parent_in_trash: 409,
+  /** #1499: the legacy page move (POST R.moveArtifact) of a page that sits in a folder. Moving out of a folder needs the folder move's destination authority and confirmation; until that move exists the page stays where it is. */
+  in_folder: 409,
   /** Make an artifact public (publish or PATCH visibility) in a space whose publicLinks is off. */
   public_links_off: 403,
   /** PublishInput.spaceId given with the id of an existing artifact: use R.moveArtifact. */
@@ -163,6 +224,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   owner_only: 403,
   /** GET or PUT R.onboarding by a guest: the first-run checklist is for members (#2632). */
   members_only: 403,
+  /** A member or guest on an Owner/Admin-only settings route they may know exists (Settings -> Early Access, #4308). */
+  admins_only: 403,
   /** GET R.me for the org owner refused by a directory customer_mismatch; details BreakGlassRequiredDetails { fresh }. */
   break_glass_required: 401,
   /** Publish with no `format` whose entry name implies none and whose bytes aren't text (details { path, reason: "no_viewer" }), or any HEIC/HEIF entry (details { path, reason: "heic" }, HEIC_MESSAGE). */
@@ -185,13 +248,15 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   member_owns_artifacts: 409,
   /** POST R.memberRestore(id) on an erased person (R.memberErase): invite them instead. */
   member_erased: 409,
+  /** POST R.memberErase(id) that purged a bounded batch of a removed person's Memory and has more to purge: call it again until 204. Also POST R.memberRestore(id) on a person whose erase has begun. Nothing recoverable is left to restore once it has. */
+  erase_in_progress: 409,
   /** db.query cursor whose anchor doc changed since the page was read (long sort values only): restart without a cursor. */
   cursor_stale: 409,
   /** db query() with where/orderBy on a collection over LIMITS.queryCollectionBytes; message QUERY_TOO_LARGE_MESSAGE. */
   query_too_large: 400,
   /** A bus follow() past FOLLOW_LIMIT follows for one member (#1292): unfollow first. */
   follow_limit: 409,
-  /** POST R.meInboxLater on an item already deferred once. */
+  /** Older servers refused a second deferral. */
   later_used: 409,
   /** GET R.mePushKey on a server with no push key configured. */
   push_unavailable: 404,
@@ -209,6 +274,16 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   billing_unavailable: 503,
   /** R.billingPortal on a plan with no Stripe customer (provisioned or comped): there is no portal to open. */
   no_billing_customer: 409,
+  /** R.referrals* while the platform can't be reached, answers something unknown, or has no invites for this instance. */
+  referrals_unavailable: 503,
+  /** POST R.referralInvites with all six invites used. */
+  invites_used: 409,
+  /** POST R.referralInvites to the owner's own address. */
+  self_invite: 400,
+  /** POST R.referralInvites to an address with a live invite already. */
+  already_invited: 409,
+  /** POST R.referralRevoke on an invite someone already signed up with, or one already revoked. */
+  invite_not_pending: 409,
   /** Comments (#682). */
   invalid_anchor: 400,
   invalid_body: 400,
@@ -241,6 +316,7 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   replaced: 409,
   /** #2511: the ask was withdrawn, so it takes no more picks. */
   withdrawn: 409,
+  retract_window_expired: 409,
   /** #2536: the requested ask slot key is already occupied on this page. */
   slot_taken: 409,
   /** Publish with an expectedVersion that is no longer current, or an edits publish whose base version was replaced first (#1216, #1540); details { currentVersion }. Nothing is published. */
@@ -261,6 +337,22 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   apply_pending: 409,
   /** GitHub shared reads or App setup unavailable (credentials unset, permissions invalid/missing, or GitHub API unreachable; #2619). */
   github_unavailable: 503,
+  /** Memory (#1218): a memory item may not be moved or shared out of its memory folder. */
+  memory_folder: 403,
+  /** Memory (#1218): a close match already exists; update it or save with a different title. */
+  similar_exists: 409,
+  /** Memory (#1218): a project item with no project given or bound for this connection. */
+  project_unbound: 400,
+  /** Memory (#1218): the scope is at its size cap; merge or forget the items named. */
+  memory_full: 409,
+  /** Server-side PDF export (#3996): headless browser rendering is not configured on this instance. */
+  not_configured: 503,
+  /** E-signing (#4005): signing or declining requires an interactive human browser session, never a PAT, OAuth token, or agent. */
+  human_session_required: 403,
+  /** E-signing (#4005): signing keys are not configured for this environment. */
+  esigning_unavailable: 503,
+  /** Library pins (#3929): MAX_PINS_PER_FOLDER pins already in this folder (or the Library root); details PinLimitDetails. */
+  pin_limit_reached: 409,
 };
 
 /**

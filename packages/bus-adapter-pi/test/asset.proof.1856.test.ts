@@ -273,7 +273,7 @@ describe("pi session proof on /mcp (#1856)", () => {
     expect(p.regs[0].config).toEqual(ENTRY.config);
   });
 
-  it("a link loss keeps the last header (no Pi reconnect), and the next bind replaces it", async () => {
+  it("a link loss keeps the last header (no Pi reconnect), and the next bind offers the same proof (#3593)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     writeEntry();
     const d = await daemon(["link"]);
@@ -282,17 +282,15 @@ describe("pi session proof on /mcp (#1856)", () => {
     await vi.waitFor(() => expect(p.regs.some(proofOf)).toBe(true));
     const first = p.regs.map(proofOf).find(Boolean) as string;
     d.drop();
-    // The link comes back after the retry delay (3 s) with a new proof.
-    await advanceUntil(() => p.regs.map(proofOf).filter(Boolean).length === 2);
-    const second = p.regs.map(proofOf).filter(Boolean)[1] as string;
-    expect(second).not.toBe(first);
+    // The link comes back after the retry delay (3 s) with the same proof.
+    await advanceUntil(() => d.proofFrames().length === 2);
     expect(d.proofFrames().map((f) => f.hash)).toEqual([
       sha(first),
-      sha(second),
+      sha(first),
     ]);
-    // Never a plain registration in between: that would reconnect the MCP server.
-    const seq = p.regs.map((r) => proofOf(r) ?? "-");
-    expect(seq.slice(seq.indexOf(first))).toEqual([first, second]);
+    // Never a plain or different registration: that would reconnect the MCP server.
+    for (const r of p.regs.slice(p.regs.findIndex(proofOf)))
+      expect(proofOf(r)).toBe(first);
   });
 
   it("two sessions in one process get different proofs, each hashed to its own link", async () => {

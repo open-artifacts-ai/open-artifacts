@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Artifacts — Extension Options</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>Open Artifacts Extension Options</h1>
+      <p class="muted">
+        Configure one or more Open Artifacts instances (hosted or self-hosted).
+        Sign in with OAuth 2.1 + PKCE (scoped <code>publish</code> token) or an optional Personal Access Token.
+      </p>
+    </header>
+
+    <div id="feedback" class="feedback" hidden></div>
+
+    <section class="card">
+      <h2>Add Instance</h2>
+      <form id="add-instance-form" class="form">
+        <div class="field">
+          <label for="instance-label">Label</label>
+          <input id="instance-label" type="text" placeholder="e.g. Work, Personal, Local Dev">
+        </div>
+        <div class="field">
+          <label for="instance-url">Instance URL</label>
+          <input id="instance-url" type="url" required placeholder="https://artifacts.example.com">
+          <small class="muted">Must use <code>https://</code> (or <code>http://localhost</code> / <code>http://127.0.0.1</code> for local dev).</small>
+        </div>
+        <div class="field">
+          <label for="instance-pat">Personal Access Token (optional fallback)</label>
+          <input id="instance-pat" type="password" autocomplete="off" placeholder="Leave blank to sign in with OAuth 2.1">
+        </div>
+        <button type="submit" class="primary">Save Instance</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Saved Instances</h2>
+      <div id="instances-list" class="instances-list"></div>
+    </section>
+
+    <section class="card">
+      <h2>Capture History</h2>
+      <p class="muted">
+        Re-capturing a previously published URL updates it as the next version (v2+) by default.
+      </p>
+      <button id="clear-history-btn" type="button">Clear URL-to-Artifact History</button>
+    </section>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

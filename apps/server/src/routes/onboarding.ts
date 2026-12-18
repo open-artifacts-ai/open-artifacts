@@ -1,6 +1,11 @@
 import { OnboardingPatchSchema, R } from "@oa/shared";
 import type { Context } from "hono";
-import { caller, capOfCaller, requireUser } from "../auth/authz.js";
+import {
+  caller,
+  capOfCaller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
@@ -30,12 +35,20 @@ export function mountOnboarding(app: AppType): void {
     const user = member(c);
     // The Welcome is seeded after sign-in: a first read waits for it (#2632).
     await ensureWelcome(c.env, user, capOfCaller(caller(c)) !== null);
-    return c.json(await getOnboarding(c.env, user));
+    return c.json(
+      await getOnboarding(c.env, user, {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   app.put(R.onboarding, async (c) => {
     const user = member(c);
     const patch = await jsonBody(c, OnboardingPatchSchema);
-    return c.json(await setOnboarding(c.env, user, patch));
+    return c.json(
+      await setOnboarding(c.env, user, patch, {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 }

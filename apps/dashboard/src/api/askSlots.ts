@@ -1,11 +1,21 @@
 // The contract is the artifact jp3RtzkygV1sijvM, section 2: the asks this
 // viewer may see in the page's `[data-oa-ask]` slots, filtered by the server.
-import { type AskSlot, AskSlotListSchema, AskSlotSchema, R } from "@oa/shared";
+import {
+  type AskSlot,
+  AskSlotListSchema,
+  AskSlotSchema,
+  LIVE_ASK_SEEN_MAX,
+  LiveAskListPageSchema,
+  R,
+} from "@oa/shared";
 import {
   type QueryClient,
+  useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useRef } from "react";
+import { overlayPendingAsksOnSlotList, slotBaselineId } from "./askOptimistic";
 import { ApiClientError, api } from "./client";
 
 export { type AskSlot, AskSlotSchema };
@@ -13,6 +23,83 @@ export { type AskSlot, AskSlotSchema };
 /** Every page's slot list; invalidated by the comments event stream and by an answer. */
 export const ASK_SLOTS_KEY = ["ask-slots"] as const;
 export const askSlotsKey = (id: string) => [...ASK_SLOTS_KEY, id] as const;
+
+type LiveAskPage = {
+  items: AskSlot[];
+  olderCount: number;
+  next: unknown;
+};
+
+type LiveAskInfiniteData = {
+  pages: LiveAskPage[];
+  pageParams: unknown[];
+};
+
+const isLiveAskInfiniteData = (d: unknown): d is LiveAskInfiniteData =>
+  typeof d === "object" &&
+  d !== null &&
+  "pages" in d &&
+  Array.isArray((d as { pages?: unknown }).pages);
+
+/** Visit every cached AskSlot (standard and live ask surfaces) matching `match`, with its per-cache entry id. */
+export function forEachAskSlotInCaches(
+  qc: QueryClient,
+  match: (slot: AskSlot) => boolean,
+  visit: (slot: AskSlot, entryId: string) => void,
+): void {
+  for (const [queryKey, data] of qc.getQueriesData<unknown>({
+    queryKey: ASK_SLOTS_KEY,
+  })) {
+    if (Array.isArray(data)) {
+      for (const slot of data as AskSlot[]) {
+        if (match(slot)) visit(slot, slotBaselineId(queryKey, slot));
+      }
+    } else if (isLiveAskInfiniteData(data)) {
+      for (const page of data.pages) {
+        for (const slot of page.items) {
+          if (match(slot)) visit(slot, slotBaselineId(queryKey, slot));
+        }
+      }
+    }
+  }
+}
+
+/** Surgically patch every cached AskSlot (standard and live ask surfaces) matching `match`. */
+export function mapAskSlotCaches(
+  qc: QueryClient,
+  match: (slot: AskSlot) => boolean,
+  update: (slot: AskSlot, entryId: string) => AskSlot,
+): void {
+  for (const [queryKey, data] of qc.getQueriesData<unknown>({
+    queryKey: ASK_SLOTS_KEY,
+  })) {
+    if (Array.isArray(data)) {
+      let changed = false;
+      const next = (data as AskSlot[]).map((slot) => {
+        if (!match(slot)) return slot;
+        const updated = update(slot, slotBaselineId(queryKey, slot));
+        if (updated !== slot) changed = true;
+        return updated;
+      });
+      if (changed) qc.setQueryData(queryKey, next);
+    } else if (isLiveAskInfiniteData(data)) {
+      let changed = false;
+      const pages = data.pages.map((page) => {
+        let pageChanged = false;
+        const items = page.items.map((slot) => {
+          if (!match(slot)) return slot;
+          const updated = update(slot, slotBaselineId(queryKey, slot));
+          if (updated !== slot) pageChanged = true;
+          return updated;
+        });
+        if (!pageChanged) return page;
+        changed = true;
+        return { ...page, items };
+      });
+      if (changed) qc.setQueryData(queryKey, { ...data, pages });
+    }
+  }
+}
 
 /**
  * #3504: per-QueryClient refresh generation incremented when a comment/ask
@@ -79,7 +166,7 @@ export const useAskSlots = (artifactId: string, enabled = true) => {
             : undefined,
         );
         recordSeen();
-        return out;
+        return overlayPendingAsksOnSlotList(qc, out, askSlotsKey(artifactId));
       } catch (e) {
         if (e instanceof ApiClientError && e.status === 404) {
           recordSeen();
@@ -90,3 +177,117 @@ export const useAskSlots = (artifactId: string, enabled = true) => {
     },
   });
 };
+
+export function useLiveAsks(
+  artifactId: string,
+  marker: import("../viewer/bridge").ReportedAskSlot,
+  visit: string,
+  requestGroups: number,
+  seen: { current: string[] },
+) {
+  const qc = useQueryClient();
+  const list = marker.kind === "list";
+  const cutoff = useRef<string | null>(null);
+  type Cursor = { older: number | null; newer: number | null; asOf?: string };
+  const first: Cursor = { older: 0, newer: 0 };
+  return useInfiniteQuery({
+    queryKey: [
+      ...askSlotsKey(artifactId),
+      list ? "list" : "references",
+      list ? visit : null,
+      marker.agent,
+      marker.page,
+      marker.person,
+      marker.pins,
+    ],
+    retry: false,
+    gcTime: 0,
+    initialPageParam: first,
+
+    queryFn: async ({
+      signal,
+      pageParam,
+      queryKey,
+    }): Promise<{
+      items: AskSlot[];
+      olderCount: number;
+      next: Cursor | undefined;
+    }> => {
+      const params = new URLSearchParams({
+        view: list ? "list" : "references",
+      });
+      if (list) {
+        if (marker.pins?.length) params.set("pins", marker.pins.join(","));
+        if (marker.agent) params.set("agent", marker.agent);
+        if (marker.page) params.set("page", marker.page);
+        if (marker.person) params.set("person", marker.person);
+        if (seen.current.length)
+          params.set(
+            "seen",
+            seen.current.slice(0, LIVE_ASK_SEEN_MAX).join(","),
+          );
+        const read = () =>
+          api.get(
+            `${R.askSlots(artifactId)}?${params}`,
+            LiveAskListPageSchema,
+            signal,
+            { cache: "no-store" },
+          );
+        // Read at most one older and one newer batch per loaded page. Both
+        // cursors survive Show more, even when arrivals outpace polling.
+        const items: AskSlot[] = [];
+        let older: number | null = null;
+        let newer: number | null = null;
+        let asOf = pageParam.asOf;
+        const before = cutoff.current;
+        if (pageParam.older !== null) {
+          params.set("offset", String(pageParam.older));
+          if (before) params.set("before", before);
+          const page = await read();
+          items.push(...page.items);
+          older = page.nextOffset;
+          cutoff.current ??= page.asOf ?? null;
+        }
+        const olderCount = items.length;
+        if (before && pageParam.newer !== null) {
+          params.delete("before");
+          if (asOf) params.set("before", asOf);
+          params.set("after", before);
+          params.set("offset", String(pageParam.newer));
+          const delta = await read();
+          items.push(...delta.items);
+          newer = delta.nextOffset;
+          asOf ??= delta.asOf;
+        }
+        return {
+          items: overlayPendingAsksOnSlotList(qc, items, queryKey),
+          olderCount,
+          next:
+            older !== null || newer !== null
+              ? { older, newer, asOf }
+              : undefined,
+        };
+      }
+      const items = await api.get(
+        `${R.askSlots(artifactId)}?${params}`,
+        AskSlotListSchema,
+        signal,
+        { cache: "no-store" },
+      );
+      return {
+        items: overlayPendingAsksOnSlotList(qc, items, queryKey),
+        olderCount: items.length,
+        next: undefined,
+      };
+    },
+    getNextPageParam: (last) => last.next,
+    refetchInterval: (q) =>
+      Math.max(
+        5000,
+        3000 *
+          requestGroups *
+          (q.state.data?.pages.length ?? 1) *
+          (list && cutoff.current ? 2 : 1),
+      ),
+  });
+}

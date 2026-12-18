@@ -12,39 +12,11 @@ import {
   putBytes,
   requestUpload,
 } from "../../../api/commentPictures";
+import { decodePictureHeic } from "../../../upload/heic";
 import { TXT } from "../../ui";
 import { isHeic, isPictureType, sha256, shrink } from "./shrink";
-
-export const PICTURE_WORDS = {
-  add: "Add a picture",
-  drop: "Drop to attach",
-  uploading: (i: number, n: number) => `Uploading ${i} of ${n}…`,
-  didntUpload: "Didn't upload",
-  /** OA Product: "Try again" is the button inside it. */
-  failed: (n: number) =>
-    n === 1
-      ? (["1 picture didn't upload. ", ", or remove it to send."] as const)
-      : ([
-          `${n} pictures didn't upload. `,
-          ", or remove them to send.",
-        ] as const),
-  tryAgain: "Try again",
-  notPicture: "Only pictures can go in a comment: PNG, JPEG, GIF or WebP.",
-  tooBig: (name: string, mb: number) =>
-    `"${name}" is ${mb} MB. The limit is 10 MB a picture.`,
-  tooMany: "4 pictures is the most one comment holds. The fifth wasn't added.",
-  heic: "iPhone photos saved as HEIC can't be attached yet. Send a screenshot, or save it as JPEG.",
-  needWords: "Say what you want done; the picture alone isn't a request",
-  gone: "This picture is no longer available.",
-  openOriginal: "Open original",
-  close: "Close",
-  /** PLACEHOLDER (#2508, for OA Product): names for controls with no words in the design. */
-  remove: (name?: string) =>
-    name ? `Remove picture ${name}` : "Remove picture",
-  open: (i: number, n: number) => `Picture ${i} of ${n}`,
-  previous: "Previous picture",
-  next: "Next picture",
-} as const;
+import { Lightbox } from "./view";
+import { PICTURE_WORDS } from "./words";
 
 export type Attached = {
   key: string;
@@ -139,21 +111,17 @@ export function usePictureDrawer(artifactId: string) {
   const add = useCallback(
     async (files: Iterable<File>) => {
       const next: string[] = [];
+      const unsupported = PICTURE_WORDS.notPicture;
+      const tooMany = PICTURE_WORDS.tooMany;
       let room = PICTURES_MAX - count.current;
       for (const f of files) {
-        if (isHeic(f)) {
-          if (!next.includes(PICTURE_WORDS.heic)) next.push(PICTURE_WORDS.heic);
-          continue;
-        }
         // OA Product: never ignored silently.
-        if (!isPictureType(f.type)) {
-          if (!next.includes(PICTURE_WORDS.notPicture))
-            next.push(PICTURE_WORDS.notPicture);
+        if (!isPictureType(f.type) && !isHeic(f)) {
+          if (!next.includes(unsupported)) next.push(unsupported);
           continue;
         }
         if (room <= 0) {
-          if (!next.includes(PICTURE_WORDS.tooMany))
-            next.push(PICTURE_WORDS.tooMany);
+          if (!next.includes(tooMany)) next.push(tooMany);
           continue;
         }
         room--;
@@ -169,7 +137,18 @@ export function usePictureDrawer(artifactId: string) {
         void (async () => {
           let s: Awaited<ReturnType<typeof shrink>>;
           try {
-            s = await shrink(f);
+            let file = f;
+            if (isHeic(f)) {
+              const jpeg = await decodePictureHeic(f);
+              if (!jpeg) {
+                refuse(key, PICTURE_WORDS.heic);
+                return;
+              }
+              file = jpeg;
+              URL.revokeObjectURL(preview);
+              patch(key, { preview: URL.createObjectURL(file) });
+            }
+            s = await shrink(file);
           } catch {
             patch(key, { status: "failed" });
             return;
@@ -239,55 +218,79 @@ export const filesOf = (dt: DataTransfer | null): File[] =>
 export const hasFiles = (dt: DataTransfer | null) =>
   !!dt && [...dt.types].includes("Files");
 
-/** The 56px thumbnails in the box, each with remove; progress and failure on the tile. */
-export function AttachedThumbs({ d }: { d: PictureDrawer }) {
+type DrawerProps = {
+  d: PictureDrawer;
+  disabled?: boolean;
+};
+/** Track the selected file by key: another upload can be refused during preview. */
+export function AttachedThumbs({ d, disabled }: DrawerProps) {
+  const [open, setOpen] = useState<string | null>(null);
   if (d.items.length === 0) return null;
+  const at = d.items.findIndex((x) => x.key === open);
   return (
-    <ul className="m-0 flex list-none flex-wrap gap-2 p-0" data-attached="">
-      {d.items.map((x, i) => (
-        <li
-          key={x.key}
-          data-attached-picture={x.status}
-          className={`relative size-14 flex-none overflow-hidden rounded-lg border ${
-            x.status === "failed"
-              ? "border-destructive bg-[var(--oa-danger-soft,transparent)]"
-              : "border-border"
-          }`}
-        >
-          <img
-            src={x.preview}
-            alt={PICTURE_WORDS.open(i + 1, d.items.length)}
-            className={`size-full object-cover ${x.status === "uploading" ? "opacity-70" : ""} ${x.status === "failed" ? "opacity-30" : ""}`}
-          />
-          {x.status === "uploading" && (
-            <span
-              aria-hidden="true"
-              className="absolute bottom-0 left-0 h-1 bg-[var(--oa-accent)]"
-              style={{
-                width: `${Math.round(Math.max(0.08, x.progress) * 100)}%`,
-              }}
-            />
-          )}
-          {x.status === "failed" && (
-            // Design: an icon on the tile; the red line below has the words.
-            <span className="absolute inset-0 grid place-items-center text-destructive">
-              <TriangleAlert className="size-5" aria-hidden="true" />
-              <span className="sr-only">{PICTURE_WORDS.didntUpload}</span>
-            </span>
-          )}
-          <button
-            type="button"
-            aria-label={PICTURE_WORDS.remove(x.name)}
-            onClick={() => d.remove(x.key)}
-            className="absolute top-0 right-0 grid size-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0"
+    <>
+      <ul className="m-0 flex list-none flex-wrap gap-2 p-0" data-attached="">
+        {d.items.map((x, i) => (
+          <li
+            key={x.key}
+            data-attached-picture={x.status}
+            className={`relative size-14 flex-none overflow-hidden rounded-lg border ${
+              x.status === "failed"
+                ? "border-destructive bg-[var(--oa-danger-soft,transparent)]"
+                : "border-border"
+            }`}
           >
-            <span className="grid size-[18px] place-items-center rounded-full bg-black/70 text-white">
-              <X className="size-3" aria-hidden="true" />
-            </span>
-          </button>
-        </li>
-      ))}
-    </ul>
+            <button
+              type="button"
+              className="block size-full cursor-zoom-in border-0 bg-transparent p-0 focus-visible:-outline-offset-2"
+              onClick={() => setOpen(x.key)}
+            >
+              <img
+                src={x.preview}
+                alt={PICTURE_WORDS.open(i + 1, d.items.length)}
+                className={`size-full object-cover ${x.status === "uploading" ? "opacity-70" : ""} ${x.status === "failed" ? "opacity-30" : ""}`}
+              />
+            </button>
+            {x.status === "uploading" && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-0 left-0 h-1 bg-[var(--oa-accent)]"
+                style={{
+                  width: `${Math.round(Math.max(0.08, x.progress) * 100)}%`,
+                }}
+              />
+            )}
+            {x.status === "failed" && (
+              // Design: an icon on the tile; the red line below has the words.
+              <span className="pointer-events-none absolute inset-0 grid place-items-center text-destructive">
+                <TriangleAlert className="size-5" aria-hidden="true" />
+                <span className="sr-only">{PICTURE_WORDS.didntUpload}</span>
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={disabled}
+              aria-label={PICTURE_WORDS.remove(x.name)}
+              onClick={() => d.remove(x.key)}
+              className="absolute top-0 right-0 grid size-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0"
+            >
+              <span className="grid size-[18px] place-items-center rounded-full bg-black/70 text-white">
+                <X className="size-3" aria-hidden="true" />
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {at >= 0 && (
+        <Lightbox
+          pics={d.items.map((x) => ({ src: x.preview, alt: x.name }))}
+          at={at}
+          who={{ name: "Draft", when: "Attached pictures" }}
+          onAt={(i) => setOpen(d.items[i]?.key ?? null)}
+          onClose={() => setOpen(null)}
+        />
+      )}
+    </>
   );
 }
 
@@ -295,8 +298,7 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
 export function PictureNotes({
   d,
   needWords,
-}: {
-  d: PictureDrawer;
+}: DrawerProps & {
   needWords: boolean;
 }) {
   if (d.notes.length === 0 && d.failed === 0 && !needWords) return null;
@@ -344,7 +346,7 @@ export function PictureNotes({
 }
 
 /** The picture button: opens the system chooser (photo library, camera or files on a phone). */
-export function AttachButton({ d }: { d: PictureDrawer }) {
+export function AttachButton({ d, disabled }: DrawerProps) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
@@ -353,8 +355,9 @@ export function AttachButton({ d }: { d: PictureDrawer }) {
         aria-label={PICTURE_WORDS.add}
         title={PICTURE_WORDS.add}
         data-attach-picture=""
+        disabled={disabled}
         onClick={() => input.current?.click()}
-        className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:text-foreground max-[600px]:before:absolute max-[600px]:before:-inset-[7px] max-[600px]:relative"
+        className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:text-foreground max-[601px]:before:absolute max-[601px]:before:-inset-[7px] max-[601px]:relative"
       >
         <svg
           viewBox="0 0 24 24"
@@ -375,7 +378,7 @@ export function AttachButton({ d }: { d: PictureDrawer }) {
       <input
         ref={input}
         type="file"
-        accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif"
+        accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif,.heic,.heif"
         multiple
         hidden
         data-attach-input=""

@@ -19,6 +19,12 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { appOrigin } from "../src/http/errors.js";
 import {
+  deleteGithubRepo,
+  handleGithubWebhook,
+  patchGithubRepo,
+  putGithubRepo,
+} from "../src/services/github.js";
+import {
   checkGithubAppPermissions,
   clearGithubAppCaches,
 } from "../src/services/github-app.js";
@@ -120,6 +126,177 @@ async function verifyRs256Jwt(
     payload: JSON.parse(new TextDecoder().decode(b64urlDecode(p))),
   };
 }
+
+it.each([
+  "writable",
+  "updated",
+  "reconnect",
+  "patch",
+  "recreate",
+  "webhook",
+  "legacy-webhook",
+] as const)(
+  "deferred verifier preserves newer repository state and applies completed refusals: %s",
+  async (scenario) => {
+    const owner = await login(`gh-verifier-${scenario}-${tag}@x.com`, "owner");
+    const { pkcs8Pem } = await makeRsaPems();
+    const configured = {
+      ...E,
+      GITHUB_APP_ID: APP_ID,
+      GITHUB_APP_PRIVATE_KEY: pkcs8Pem,
+    };
+    const at = Date.now();
+    const actor = (await getUser(E, owner.userId))!;
+    const target = "review/repo-300";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+    for (const [name, id] of [
+      ["repo-300", 300],
+      ["sibling", 300],
+      ["repo-301", 301],
+    ] as const) {
+      await E.DB.prepare(
+        "insert into github_repos (repo, visibility, installation_id, created_at, updated_at) values (?, 'private', ?, ?, ?)",
+      )
+        .bind(`review/${name}`, id, at, at)
+        .run();
+    }
+    const follow = (repo = "review/repo-300") =>
+      E.DB.prepare(
+        "insert into github_follows (user_id, repo, target_kind, pr_number, target_id, namespace, agent_name, created_at) values (?, ?, 'pr', 1, 'pr1', 'probe', 'agent', 1)",
+      )
+        .bind(owner.userId, repo)
+        .run();
+    await follow();
+    await follow("review/sibling");
+    const checks: string[] = [];
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const path = toUrl(input).pathname;
+        checks.push(path);
+        if (path === "/app")
+          return Response.json({
+            slug: "review",
+            permissions: GITHUB_APP_READ_PERMISSIONS,
+          });
+        if (path === "/app/installations/300")
+          return new Response(null, { status: 404 });
+        if (path === "/app/installations/301") {
+          if (scenario === "writable")
+            return Response.json({ permissions: { contents: "write" } });
+          // Mutate the first repository during the second network lookup.
+          // Reconnect, patch and recreation share the original wall clock.
+          if (scenario === "reconnect" || scenario === "recreate") {
+            if (scenario === "recreate")
+              expect(await deleteGithubRepo(E, target, actor)).toBe(true);
+            const saved = await putGithubRepo(E, actor, {
+              repo: target,
+              visibility: scenario === "recreate" ? "private" : "public",
+              installationId: 300,
+            });
+            expect(saved.installationId).toBe(300);
+          } else if (scenario === "patch") {
+            const saved = await patchGithubRepo(E, actor, target, {
+              insiderLogins: ["review-bot"],
+            });
+            expect(saved.insiderLogins).toEqual(["review-bot"]);
+          } else if (scenario === "legacy-webhook") {
+            // Exact released unsuspend SQL: no generation or monotonic timestamp.
+            await E.DB.prepare(
+              "update github_repos set suspended_at = null, updated_at = ?2 where installation_id = ?1",
+            )
+              .bind(300, at)
+              .run();
+          } else if (scenario === "webhook") {
+            const body = new TextEncoder().encode(
+              JSON.stringify({
+                action: "unsuspend",
+                installation: { id: 300 },
+              }),
+            );
+            const secret = "fixture-webhook-secret";
+            const key = await crypto.subtle.importKey(
+              "raw",
+              new TextEncoder().encode(secret),
+              { name: "HMAC", hash: "SHA-256" },
+              false,
+              ["sign"],
+            );
+            const digest = new Uint8Array(
+              await crypto.subtle.sign("HMAC", key, body),
+            );
+            const signature256 = `sha256=${[...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+            const result = await handleGithubWebhook(
+              { ...E, GITHUB_WEBHOOK_SECRET: secret },
+              body,
+              { signature256, event: "installation", deliveryId: newId() },
+              at,
+            );
+            expect(result.status).toBe(200);
+          } else {
+            await E.DB.prepare(
+              "update github_repos set suspended_at = null, updated_at = ? where repo = ?",
+            )
+              .bind(at + 1, target)
+              .run();
+          }
+          await E.DB.prepare(
+            "delete from github_follows where repo = 'review/repo-300'",
+          ).run();
+          await follow();
+          return Response.json({ permissions: GITHUB_APP_READ_PERMISSIONS });
+        }
+        throw Error(path);
+      });
+    try {
+      await checkGithubAppPermissions(configured, at);
+      expect(checks).toEqual([
+        "/app",
+        "/app/installations/300",
+        "/app/installations/301",
+      ]);
+      expect(
+        await E.DB.prepare(`select suspended_at as suspended,
+        (select count(*) from github_follows where repo = 'review/sibling') as follows
+        from github_repos where repo = 'review/sibling'`).first(),
+      ).toEqual({
+        suspended: scenario.endsWith("webhook") ? null : at,
+        follows: scenario.endsWith("webhook") ? 1 : 0,
+      });
+      const state =
+        await E.DB.prepare(`select suspended_at as suspended, updated_at as updated,
+      (select count(*) from github_follows where repo = 'review/repo-300') as follows,
+      (select permissions_error from github_app_config where id = 'default') as error
+      from github_repos where repo = 'review/repo-300'`).first();
+      if (scenario === "writable") {
+        expect(state).toEqual({
+          suspended: at,
+          updated: at + 1,
+          follows: 0,
+          error: "writable_permissions",
+        });
+      } else {
+        expect(state).toEqual({
+          suspended: null,
+          updated:
+            scenario === "updated" || scenario === "webhook" ? at + 1 : at,
+          follows: 1,
+          error: null,
+        });
+      }
+    } finally {
+      clock.mockRestore();
+      fetch.mockRestore();
+      clearGithubAppCaches();
+      await E.DB.prepare(
+        "delete from github_repos where repo like 'review/%'",
+      ).run();
+      await E.DB.prepare(
+        "delete from github_app_config where id = 'default'",
+      ).run();
+    }
+  },
+);
 
 describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached shared reads", () => {
   let owner: { cookie: string; userId: string };

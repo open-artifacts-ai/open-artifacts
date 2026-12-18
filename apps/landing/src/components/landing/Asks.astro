@@ -1,0 +1,55 @@
+<section class="tile t-dark" id="asks" aria-labelledby="steer">
+  <div class="askIntro">
+    <h2 id="steer">Steer the work where it happens.</h2>
+    <p>Point to a chart to ask for a change. When an agent needs a decision, answer in your inbox. Every answer goes into Memory.</p>
+    <button id="takeOver" type="button" aria-controls="inbox">Answer an ask <span>↘</span></button>
+    <a class="jump" id="latest" href="#memory">See what your agents remember <span>↓</span></a>
+  </div>
+  <div class="reel">
+    <div id="film" aria-hidden="true">
+      <div id="camera">
+        <div class="screen">
+          <div class="wintop"><i></i><i></i><i></i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/></svg><span>Inbox</span><em>Team offsite</em><em>Q3 board update</em><b>+</b></div>
+          <div class="queue">
+            <div class="queue-head"><b>Inbox</b><span>Needs you <b id="pending">3</b></span><span>Updates</span><span>✓ Done</span></div>
+            <div id="filmRows"></div>
+            <div id="probe"><svg viewBox="0 0 24 26" fill="#fff" stroke="#17181a" stroke-width="1.25" stroke-linejoin="round"><path d="M2 1L4 23 10 16 15 25 19 23 14 14 23 13Z"/></svg></div>
+          </div>
+          <div class="preview"><div>Library &nbsp; / &nbsp; Team offsite</div><h3>Venue agreement</h3><span>Harbor House &nbsp; · &nbsp; September 15 to 17</span><p>Acme team offsite</p><div class="figs">Guests <b id="demoCount">Pending</b></div><div class="figs">Room block <b>Main hall</b></div><div class="figs">Deposit <b id="demoDue">Pending</b></div></div>
+        </div>
+      </div>
+      <div class="lens near"></div><div class="lens far"></div><div class="glassFx"></div><div class="subpixels"></div>
+    </div>
+    <div id="hands" hidden>
+      <div class="plane" id="inbox">
+        <div class="inbox-h">Needs you <span class="count" id="askCount">3</span></div>
+        <article class="arow">
+          <span class="ag panda"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.25 17.25h1.5L12 18z"/><path d="m15 12 2 2"/><path d="M17.902 6.599a8 8 0 0 0-.5-.5"/><path d="M2 14.5C2 19.47 6.48 22 12 22s10-2.53 10-7.5a10 10 0 0 0-1.3-4.83 4.5 4.5 0 1 0-7.05-5.5 8 8 0 0 0-3.3 0 4.5 4.5 0 1 0-7.04 5.5A10 10 0 0 0 2 14.5"/><path d="M6.099 6.599a8 8 0 0 1 .5-.5"/><path d="m9 12-2 2"/></svg></span>
+          <span class="from"><b>Planner</b> on Team offsite</span>
+          <p class="qq">Book the venue for 40 people or 60?</p>
+          <div class="oo"><button>40 people</button><button>60 people</button></div>
+          <div class="picked"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span></span></div>
+        </article>
+        <article class="arow">
+          <span class="ag bird"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 7h.01"/><path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"/><path d="m20 7 2 .5-2 .5"/><path d="M10 18v3"/><path d="M14 17.75V21"/><path d="M7 18a6 6 0 0 0 3.84-10.61"/></svg></span>
+          <span class="from"><b>Writer</b> on October newsletter</span>
+          <p class="qq">Lead with the price change or the new feature?</p>
+          <div class="oo"><button>Price change</button><button>New feature</button></div>
+          <div class="picked"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span></span></div>
+        </article>
+        <article class="arow">
+          <span class="ag rabbit"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 16a3 3 0 0 1 2.24 5"/><path d="M18 12h.01"/><path d="M18 21h-8a4 4 0 0 1-4-4 7 7 0 0 1 7-7h.2L9.6 6.4a1 1 0 1 1 2.8-2.8L15.8 7h.2c3.3 0 6 2.7 6 6v1a2 2 0 0 1-2 2h-1a3 3 0 0 0-3 3"/><path d="M20 8.54V4a2 2 0 1 0-4 0v3"/><path d="M7.612 12.524a3 3 0 1 0-1.6 4.3"/></svg></span>
+          <span class="from"><b>Analyst</b> on Q3 board update</span>
+          <p class="qq">Send to the board today?</p>
+          <div class="oo"><button>Send today</button><button>Hold until Friday</button></div>
+          <div class="picked"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span></span></div>
+        </article>
+        <div class="clear" id="clear"><span>All clear. Your agents are back at work.</span><button id="again">Ask me again</button></div><a href="#memcard" id="receipt" aria-live="polite" hidden></a>
+        <div class="inbox-h sub">Working</div>
+        <article class="arow idle"><span class="ag cat"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7 1.39-.58 4.72.23 6.5 2.23A9.04 9.04 0 0 1 12 5Z"/><path d="M8 14v.5"/><path d="M16 14v.5"/><path d="M11.25 16.25h1.5L12 17l-.75-.75Z"/></svg></span><span class="from"><b>Recruiter</b> on Hiring plan</span><p class="qq">Drafting the interview loop</p></article>
+        <article class="arow idle"><span class="ag turtle"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 10 2 4v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3a8 8 0 1 0-16 0v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3l2-4h4Z"/><path d="M4.82 7.9 8 10"/><path d="M15.18 7.9 12 10"/><path d="M16.93 10H20a2 2 0 0 1 0 4H2"/></svg></span><span class="from"><b>Bookkeeper</b> on June close</span><p class="qq">Matching 212 invoices</p></article>
+      </div>
+    </div>
+    <button type="button" id="reelPlay" aria-label="Pause inbox demo" title="Pause inbox demo"><svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor"><path d="M5 4h3.5v12H5zM12 4h3.5v12H12z"/></svg></button>
+  </div>
+</section>

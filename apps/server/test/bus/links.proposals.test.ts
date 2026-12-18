@@ -11,6 +11,7 @@ import {
   BUS_LINK_PROPOSALS_PENDING_MAX,
   BUS_LINK_PROPOSALS_PER_MACHINE_HOUR,
   type BusLinkProposed,
+  InboxSchema,
   R,
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
@@ -75,6 +76,7 @@ const propose = (
   auth: string | null,
   body: unknown,
   headers: Record<string, string> = {},
+  e: unknown = env,
 ) =>
   fetchAndWait(
     app,
@@ -87,7 +89,7 @@ const propose = (
       },
       body: JSON.stringify(body),
     }),
-    env,
+    e,
   );
 
 const proposed = async (r: Response) => {
@@ -700,4 +702,123 @@ describe("link proposals: the secret rides in the URL fragment (#1426)", () => {
     expect(html).not.toContain(p.secret);
     expect(hop.headers.get("location")).toBeNull();
   });
+});
+
+describe("namespace link system Asks (#4730)", () => {
+  const on = {
+    ...env,
+    FLAG_OVERRIDES: "asks.system=true,inbox.search_v2=true",
+  };
+  it.each(["fragment", "inbox", "api"])(
+    "shares the %s decision and keeps the secret out of the card",
+    async (entry) => {
+      const { machineToken, userId, cookie, d } = await withBus();
+      const [a, b] = [ns("sys1"), ns("sys2")];
+      const p = await proposed(
+        await propose(
+          machineToken,
+          { action: "link", a, b },
+          {},
+          entry === "fragment" ? env : on,
+        ),
+      );
+      const page = InboxSchema.parse(
+        await (await api(app, R.meInbox, cookie, {}, on)).json(),
+      );
+      const item = page.needsYou[0];
+      const card = item?.systemAsk;
+      if (!card || !item) throw new Error("Missing link Ask");
+      expect(item.href).toBe(`${BASE}#system:${card.id}`);
+      expect(card.kind).toBe("bus_reach_link");
+      expect(card.ask.question).toContain(a);
+      expect(card.ask.question).toContain(b);
+      const row = await env.DB.prepare("select * from ask_effects where id=?")
+        .bind(card.id)
+        .first();
+      expect(JSON.stringify({ page, row })).not.toContain(p.secret);
+      expect(JSON.stringify({ page, row })).not.toContain(
+        await sha256Hex(p.secret),
+      );
+      const option = { method: "POST", body: { optionId: "confirm" } };
+      const path = R.systemAskAnswer(card.id);
+      const other = (await member()).cookie;
+      expect((await api(app, path, other, option, on)).status).toBe(404);
+      const stale = await sessionAt(userId, Date.now());
+      const read = R.systemAsk(card.id);
+      expect((await api(app, read, stale, {}, on)).status).toBe(401);
+      expect((await api(app, read, cookie, {}, on)).status).toBe(200);
+      for (const list of [R.meInbox, `${R.inboxSearch}?scope=needs_you`]) {
+        const summary = await api(app, list, stale, {}, on);
+        const text = await summary.text();
+        expect(summary.status).toBe(200);
+        expect(text).toContain(item.href);
+        expect(text).toContain("Confirm a link change");
+        expect(text).not.toContain(a);
+        expect(text).not.toContain(b);
+      }
+      expect((await api(app, path, stale, option, on)).status).toBe(401);
+      expect(await links(userId)).toHaveLength(0);
+      if (entry === "api") {
+        const snooze = await api(
+          app,
+          R.meInboxLater(item.id),
+          stale,
+          {
+            method: "POST",
+            body: { until: "hour" },
+          },
+          on,
+        );
+        const text = await snooze.text();
+        expect(snooze.status).toBe(200);
+        expect(text).toContain("Confirm a link change");
+        expect(text).not.toContain(a);
+        expect(text).not.toContain(b);
+      }
+      if (entry !== "api") {
+        const key = entry === "inbox" ? item.id : p.secret;
+        expect((await browser.get(item.id, { cookie }, env)).status).toBe(404);
+        const view = await browser.get(key, { cookie }, on);
+        expect(view.status, await view.clone().text()).toBe(200);
+        const token = csrfOf(await view.text());
+        const submit = (secret: string) =>
+          browser.post(
+            secret,
+            { cookie },
+            [
+              ["csrf", token],
+              ["decision", "confirm"],
+            ],
+            on,
+          );
+        expect(
+          (await submit(key === p.secret ? item.id : p.secret)).status,
+        ).toBe(403);
+        const done = await submit(key);
+        expect(done.status, await done.clone().text()).toBe(200);
+      }
+      const result = await api(app, path, cookie, option, on);
+      expect(result.status, await result.clone().text()).toBe(200);
+      expect((await api(app, read, stale, {}, on)).status).toBe(401);
+      expect((await api(app, path, stale, option, on)).status).toBe(401);
+      expect(await result.json()).toMatchObject({
+        result: { noop: false },
+        systemAsk: { ask: { closed: true } },
+      });
+      expect(await links(userId)).toHaveLength(1);
+      expect((await get(p.secret, { cookie })).status).toBe(410);
+      expect(
+        (
+          await api(
+            app,
+            path,
+            cookie,
+            { method: "POST", body: { optionId: "reject" } },
+            on,
+          )
+        ).status,
+      ).toBe(409);
+      d.close();
+    },
+  );
 });

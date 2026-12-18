@@ -3,9 +3,8 @@
  * a dropdown panel on desktop, a full screen on a phone (≤600px). The bell
  * reads Me.inbox; the list is R.meInbox, sorted by the server.
  */
-import type { Me } from "@oa/shared";
+
 import {
-  Button,
   Dialog,
   DialogContent,
   DialogTitle,
@@ -31,24 +30,22 @@ import {
 } from "react";
 import { useHeld } from "../api/agentAsks";
 import { useThreads } from "../api/comments";
+import { useMarkRead } from "../api/inbox-read";
 import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
-import { AskBlock, asksForMe, showsAskBody } from "../viewer/comments/asks";
+import { isSendingAsk } from "../viewer/comments/askState";
+import { AskBlock, asksForMe } from "../viewer/comments/asks";
 import { Markdown } from "../viewer/comments/Markdown";
 import {
-  browserTimeZone,
   failedToast,
   useDropItem,
   useInbox,
   useInboxCounts,
   useLater,
-  useMarkRead,
   useMute,
-  usePrefs,
   useReadAll,
-  useSavePrefs,
   useUnmute,
 } from "./api";
 import type { List as Inbox, Item as InboxItem } from "./contract";
@@ -56,12 +53,14 @@ import { HeldCard } from "./HeldNotice";
 import { heldRequestId } from "./held";
 import {
   askComment,
+  askQuestion,
   backText,
   bellName,
   bellState,
   canLater,
   contextLine,
   safePath,
+  serverReview,
   unread,
   waitMs,
 } from "./model";
@@ -72,19 +71,14 @@ import {
   iosNeedsHomeScreen,
   NOTIF_WORDS,
   nudgeDismissed,
-  PermissionRefused,
   PUSH_WORDS,
-  permission,
   pushSupported,
-  thisBrowser,
-  turnOn,
   useDropForeignSubscription,
   useMeId,
   useNotificationOpen,
   usePushKey,
   usePushSubscriptions,
   useThisBrowserOn,
-  waitedFor,
 } from "./push";
 import { WaitMark } from "./waiting";
 
@@ -107,7 +101,7 @@ const useMedia = (q: string) =>
 export function NotificationOpen() {
   const navigate = useNavigate();
   const go = useCallback(
-    (path: string) => void navigate({ to: path as string }),
+    (path: string) => void navigate(serverReview(path) ?? { to: path }),
     [navigate],
   );
   useNotificationOpen(go);
@@ -124,7 +118,7 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const [open, setOpen] = useState(false);
-  const list = useInbox(open && !!me?.inbox);
+  const list = useInbox(open && !!me?.inbox, { unreadOnly: true });
   // Focus and every minute while visible (#2512); Me.inbox also follows every list fetch and change here.
   useInboxCounts(!!me?.inbox);
   const phone = useMedia(PHONE);
@@ -288,7 +282,7 @@ function useGo(close: () => void) {
       return;
     e.preventDefault();
     close();
-    void navigate({ href: to });
+    void navigate(serverReview(to) ?? { href: to });
   };
 }
 
@@ -421,6 +415,25 @@ function ForYouPanel({
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [showLater, setShowLater] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const reportAskError = useCallback((msg: string | null) => {
+    if (msg === null) {
+      if (mountedRef.current) setAskError(null);
+      return;
+    }
+    if (mountedRef.current) {
+      setAskError(msg);
+    } else {
+      toast({ title: msg, tone: "danger" });
+    }
+  }, []);
   const readAll = useReadAll();
   const opened = [...data.needsYou, ...data.updates, ...data.later].find(
     (x) => x.id === openId && (askComment(x) || heldRequestId(x)),
@@ -460,6 +473,7 @@ function ForYouPanel({
     next?.focus();
   });
   const openRow = (id: string) => {
+    setAskError(null);
     const rows = [
       ...(root.current?.querySelectorAll("[data-for-you-item]") ?? []),
     ];
@@ -472,6 +486,7 @@ function ForYouPanel({
   };
   /** Back from the card; `gone`: it was answered (or went away), so its row won't be there. */
   const closeCard = (gone: boolean) => {
+    if (!gone) setAskError(null);
     if (restore.current) restore.current.gone = gone;
     setOpenId(null);
   };
@@ -479,11 +494,18 @@ function ForYouPanel({
     return heldRequestId(opened) ? (
       <HeldView item={opened} phone={phone} close={close} back={closeCard} />
     ) : (
-      <AskView item={opened} phone={phone} close={close} back={closeCard} />
+      <AskView
+        item={opened}
+        phone={phone}
+        close={close}
+        back={closeCard}
+        onAnswerError={reportAskError}
+      />
     );
   const { needsYou, later } = data;
-  // A read "While you were away" has done its job: the updates are listed.
-  const updates = data.updates.filter((x) => x.kind !== "away" || !x.readAt);
+  // The bell popover's Updates section lists unread updates only: once marked
+  // read (or viewed on the page), rows clear here (full history lives on /inbox).
+  const updates = data.updates.filter((x) => !x.readAt);
   const anyUnread = updates.some(unread);
   const firstBack = later[0]?.later;
   const header = (
@@ -492,10 +514,28 @@ function ForYouPanel({
       <SettingsLink close={close} />
     </Header>
   );
+  const askErrorAlert = askError ? (
+    <div
+      role="alert"
+      data-for-you-ask-error=""
+      className="mx-3 my-2 flex items-start gap-2 rounded-[10px] border border-destructive/30 bg-destructive/10 px-3 py-2 text-[13px] text-destructive"
+    >
+      <span className="min-w-0 flex-1">{askError}</span>
+      <button
+        type="button"
+        aria-label="Dismiss"
+        onClick={() => setAskError(null)}
+        className="flex-none cursor-pointer border-0 bg-transparent p-0 text-[15px] leading-none text-current opacity-70 hover:opacity-100"
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    </div>
+  ) : null;
   if (needsYou.length + later.length + updates.length === 0)
     return (
       <div data-for-you-panel="" ref={root}>
         {header}
+        {askErrorAlert}
         <div className="px-[18px] py-7 text-center text-[var(--oa-text-2)]">
           <b className="mb-0.5 block text-[15.5px] text-[var(--oa-text)]">
             You're all caught up.
@@ -519,6 +559,7 @@ function ForYouPanel({
   return (
     <div data-for-you-panel="" ref={root}>
       {header}
+      {askErrorAlert}
       {!phone && <PushNudge needsYou={needsYou} />}
       <IosNote needsYou={needsYou} />
       <section aria-labelledby="oa-fy-needs">
@@ -636,85 +677,30 @@ function IosNote({ needsYou }: { needsYou: InboxItem[] }) {
 }
 
 /**
- * #2512 slice 3, Design's screen 3: asked in the inbox, once something has
- * waited on you, never on a phone (no push there in v1). "Turn on" is the click
- * the browser's own prompt needs; "Not now" hides it for good.
+ * #3024: a one-line link to Settings, shown while something waits on the person
+ * and this device is off. Turning it on, and every state that stops it, lives
+ * on the Settings page, where the banner says what to do. Never on a phone.
  */
 function PushNudge({ needsYou }: { needsYou: InboxItem[] }) {
   const userId = useMeId();
-  const key = usePushKey(
-    pushSupported() && needsYou.length > 0 && !nudgeDismissed(),
-  );
-  const prefs = usePrefs(!!key.data);
-  const savePrefs = useSavePrefs();
-  const [gone, setGone] = useState(nudgeDismissed);
-  const [busy, setBusy] = useState(false);
+  const key = usePushKey(pushSupported() && needsYou.length > 0);
   const subs = usePushSubscriptions(!!key.data && pushSupported());
   const [on] = useThisBrowserOn(
     key.isError ? null : key.data,
     subs.isError ? [] : subs.data?.items,
     userId,
   );
-  const waits = needsYou
-    .map((x) => waitMs(x))
-    .filter((w): w is number => w !== undefined);
-  if (
-    gone ||
-    !key.data ||
-    on !== false ||
-    permission() !== "default" ||
-    waits.length === 0
-  )
-    return null;
-  const d = waitedFor(Math.max(...waits));
-  const turn = async () => {
-    setBusy(true);
-    try {
-      await turnOn(key.data as string, thisBrowser(), userId);
-      // As the Settings switch does: Needs you reaches the browser now.
-      const p = prefs.data;
-      if (p && !p.needsYou.browser)
-        await savePrefs.mutateAsync({
-          ...p,
-          needsYou: { ...p.needsYou, browser: true },
-          timeZone: browserTimeZone(),
-        });
-      setGone(true);
-    } catch (e) {
-      // A refusal ends the ask here; Settings says how to unblock.
-      if (e instanceof PermissionRefused) setGone(true);
-      else toast({ title: PUSH_WORDS.failed, tone: "danger" });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const go = useGo(() => {});
+  if (!key.data || on !== false || needsYou.length === 0) return null;
   return (
-    <div
+    <a
       data-push-nudge=""
-      className="mx-3 my-2.5 flex items-center gap-2.5 rounded-[10px] bg-[var(--oa-accent-soft)] px-3 py-2.5 text-[13.5px]"
+      href={FOR_YOU_SETTINGS}
+      onClick={(e) => go(e, FOR_YOU_SETTINGS)}
+      className="mx-3 my-2.5 flex items-center gap-2.5 rounded-[10px] bg-[var(--oa-accent-soft)] px-3 py-2.5 text-[13.5px] text-[var(--oa-accent-fg)] no-underline"
     >
-      <span className="min-w-0 flex-1">
-        {d ? PUSH_WORDS.waited(d) : PUSH_WORDS.ask}
-      </span>
-      <Button
-        size="sm"
-        className="flex-none"
-        disabled={busy}
-        onClick={() => void turn()}
-      >
-        {PUSH_WORDS.turnOn}
-      </Button>
-      <button
-        type="button"
-        className="flex-none cursor-pointer border-0 bg-transparent p-0 text-[13px] text-[var(--oa-accent-fg)] underline"
-        onClick={() => {
-          dismissNudge();
-          setGone(true);
-        }}
-      >
-        {PUSH_WORDS.notNow}
-      </button>
-    </div>
+      Get notified when something needs you · Settings
+    </a>
   );
 }
 
@@ -814,7 +800,7 @@ function Row({
     "cursor-pointer border-0 bg-transparent p-0 text-left text-inherit no-underline outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-[var(--oa-focus)] focus-visible:after:ring-inset";
   const title = (
     <>
-      {x.text}
+      {x.kind === "ask" ? askQuestion(x) : x.text}
       {isUnread && !away && (
         <>
           <span
@@ -827,13 +813,8 @@ function Row({
       )}
     </>
   );
-  const follow = (e: MouseEvent) => {
-    if (isUnread) markRead.mutate([x.id]);
-    go(e, x.href);
-  };
   const urgency = needs && waitMs(x) !== undefined;
-  const acts =
-    !put && needs && (urgency || x.backFromLater || x.kind === "mention");
+  const acts = !put && needs && (urgency || canLater(x));
   return (
     <li
       data-for-you-item={x.id}
@@ -841,7 +822,9 @@ function Row({
       className={`relative grid grid-cols-[24px_1fr] gap-[9px] border-t border-[var(--oa-divider)] px-3.5 py-2.5 text-[14px] hover:bg-[var(--oa-sunken)] ${phone ? "min-h-14" : ""} ${put ? "text-[var(--oa-text-muted)]" : ""}`}
       style={
         needs && !put
-          ? { boxShadow: "inset 3px 0 0 var(--oa-for-you-gold)" }
+          ? {
+              boxShadow: "inset 3px 0 0 var(--oa-for-you-gold)",
+            }
           : undefined
       }
     >
@@ -858,7 +841,13 @@ function Row({
         </div>
       ) : (
         <div className={`min-w-0 ${x.level === "update" ? "pr-7" : ""}`}>
-          <b className="block leading-[1.35] font-semibold">
+          <div
+            className={`block leading-[1.35] ${
+              needs || isUnread
+                ? "font-semibold"
+                : "font-normal text-[var(--oa-text-2)]"
+            }`}
+          >
             {isAsk && !put ? (
               <button
                 type="button"
@@ -873,14 +862,14 @@ function Row({
                 href={href}
                 data-row-target=""
                 className={stretch}
-                onClick={follow}
+                onClick={(e) => go(e, x.href)}
               >
                 {title}
               </a>
             ) : (
               title
             )}
-          </b>
+          </div>
           <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
             {contextLine(x)}
             {away && isUnread && (
@@ -906,16 +895,6 @@ function Row({
                 >
                   Back from later
                 </span>
-              )}
-              {/* A mention's one action: open it where it was said. */}
-              {x.kind === "mention" && href && (
-                <a
-                  href={href}
-                  onClick={follow}
-                  className={`${BTN} border-[var(--oa-accent)] bg-[var(--oa-accent)] text-[var(--oa-accent-text)] no-underline`}
-                >
-                  Open
-                </a>
               )}
               {canLater(x) && (
                 <DropdownMenu>
@@ -1003,12 +982,14 @@ function AskView({
   phone,
   close,
   back,
+  onAnswerError,
 }: {
   item: InboxItem;
   phone: boolean;
   close: () => void;
   /** `gone`: answered here or no longer there. */
   back: (gone: boolean) => void;
+  onAnswerError: (message: string | null) => void;
 }) {
   const page = item.artifact?.id ?? "";
   const cid = askComment(item);
@@ -1022,16 +1003,17 @@ function AskView({
   );
   const c = thread?.comments.find((x) => x.id === cid);
   const waits = thread ? asksForMe([thread]).length > 0 : null;
+  const sending = isSendingAsk(c?.ask);
   const waited = useRef(false);
   const gone = threads.isSuccess && !c;
-  // Answered here (the server's record, not the pick on its way), or gone: the row goes, back to the list.
+  // Answered here (once the server confirms, so a refusal stays on screen to show its error), or gone: the row goes, back to the list.
   useEffect(() => {
     if (waits) waited.current = true;
-    if ((waited.current && waits === false) || gone) {
+    if ((waited.current && waits === false && !sending) || gone) {
       drop(item.id);
       back(true);
     }
-  }, [waits, gone, drop, item.id, back]);
+  }, [waits, sending, gone, drop, item.id, back]);
   useEffect(() => backRef.current?.focus(), []);
   const href = safePath(item.href);
   // #2860: mute the asking agent right where its ask is.
@@ -1081,18 +1063,8 @@ function AskView({
             artifactId={page}
             thread={thread}
             c={c}
-            face={
-              c.author.kind === "agent" ? (
-                <AuthorFace a={c.author} />
-              ) : undefined
-            }
-            body={
-              c.ask && showsAskBody(c.body, c.ask.question) ? (
-                <div className="text-[13.5px] break-words text-[var(--oa-text-2)]">
-                  <Markdown body={c.body} />
-                </div>
-              ) : undefined
-            }
+            body={<Markdown body={c.body} />}
+            onAnswerError={onAnswerError}
           />
         ) : threads.isError ? (
           // 403, 404 or comments off: say so; "Open the page" stays above.

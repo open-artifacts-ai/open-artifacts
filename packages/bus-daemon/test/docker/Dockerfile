@@ -18,6 +18,7 @@ ENV HOME=/home/tester
 # Fetch from the lockfile alone, so editing sources does not redo the download
 # and orphan a large image layer.
 COPY --chown=tester:tester package.json pnpm-lock.yaml pnpm-workspace.yaml /repo/
+COPY --chown=tester:tester patches/ /repo/patches/
 RUN pnpm fetch
 COPY --chown=tester:tester . /repo
 RUN pnpm install --frozen-lockfile --offline

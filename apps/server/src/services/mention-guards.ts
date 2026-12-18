@@ -13,6 +13,24 @@ export const MENTIONS_PER_SENDER_PER_HOUR = 10;
 /** Mentions (or asks) of one person's agents, from anyone, per hour. */
 export const MENTIONS_PER_RECEIVER_PER_HOUR = 40;
 
+// #4732: both directions and every alias spend the same thread budget.
+// The atomic counter resets on the next UTC minute and the daily sweep
+// removes old notice counters. Failure to charge suppresses the wake only.
+export const SIBLING_MENTIONS_PER_MINUTE = 5;
+export async function takeSiblingMention(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+): Promise<boolean> {
+  const minute = new Date().toISOString().slice(0, 16);
+  const cap: Cap = [
+    `notice:mention:thread:${artifactId}:${threadId}`,
+    SIBLING_MENTIONS_PER_MINUTE,
+    minute,
+  ];
+  return (await takeAll(env, [cap]).catch(() => 0)) === -1;
+}
+
 /** Refusal for an outside member who names another person's agent. */
 export const OWN_AGENTS_ONLY = "You can mention only your own agents here.";
 /** Non-fatal notice on the response when a mention is over the limit. */
@@ -20,7 +38,9 @@ export const TOO_MANY_MENTIONS =
   "That's a lot of mentions. Try again in a few minutes.";
 
 /** The guest role, or a guest cap (not a restricted or plan cap). */
-const guestLike = (user: Awaited<ReturnType<typeof getUser>>): boolean =>
+export const isGuestUser = (
+  user: Awaited<ReturnType<typeof getUser>>,
+): boolean =>
   !!user && (isGuestRole(user.role) || capOfCaller(callerOf(user)) === "guest");
 
 /**
@@ -32,7 +52,7 @@ export async function isGuestMember(
   env: Env,
   userId: string,
 ): Promise<boolean> {
-  return guestLike(await getUser(env, userId));
+  return isGuestUser(await getUser(env, userId));
 }
 
 /**
@@ -44,7 +64,7 @@ export function isOutsideUser(
   env: Env,
   user: NonNullable<Awaited<ReturnType<typeof getUser>>>,
 ): boolean {
-  if (guestLike(user)) return true;
+  if (isGuestUser(user)) return true;
   const domains = authConfig(env).domains;
   if (domains.length === 0 || isInstanceOwner(user) || isOrgAdmin(user.role))
     return false;

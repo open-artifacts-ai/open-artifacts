@@ -12,7 +12,7 @@
 // client as it connects (a doc already at its limit).
 // Wire spec frames (artifact UkN5r8hpoXu9DYxG): --hello role[:reason[:bytes]]
 // sends the hello frame first (read:room_full, read:access:1950000, edit);
-// --close <code> closes every connection with that code, --close-first <code>
+// --image adds one captioned inline image (#4400). --close <code> closes every connection with that code, --close-first <code>
 // only the first live one (--revoke: 4403, then refuse every upgrade), i.e. one that has sent a frame and is still open and the newest (4401 4403 4404 1007 1013). It logs "conn n" for
 // each connection and "closing <code>" for each close it makes, each with a
 // millisecond timestamp. --saved n[:name[:auto]] and
@@ -52,6 +52,7 @@ export function startDocRoom({
   tooLarge = false,
   blank = false,
   full = false,
+  image = false,
   hello = null,
   close = null,
   closeFirst = null,
@@ -65,7 +66,14 @@ export function startDocRoom({
   let closedFirst = false;
   const ydoc = new Y.Doc();
   if (!blank) {
-    const { doc } = markdownToDoc(SAMPLE);
+    // --image (#4400): one captioned inline image after the intro.
+    const md = image
+      ? SAMPLE.replace(
+          "\n## Checklist",
+          "\n![Launch traffic chart](oa-doc-image://img_e2e_chart)\n*Traffic in the week before launch*\n\n## Checklist",
+        )
+      : SAMPLE;
+    const { doc } = markdownToDoc(md);
     docToYXmlFragment(doc, ydoc.getXmlFragment("default"));
   }
   const awareness = new awarenessProtocol.Awareness(ydoc);
@@ -392,6 +400,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const tooLarge = process.argv.includes("--too-large");
   const blank = process.argv.includes("--blank");
   const full = process.argv.includes("--full");
+  const image = process.argv.includes("--image");
   const arg = (name) => {
     const i = process.argv.indexOf(name);
     return i >= 0 ? process.argv[i + 1] : null;
@@ -402,6 +411,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     tooLarge,
     blank,
     full,
+    image,
     // The real room always says hello first (#2490); --hello none: no hello.
     hello: ((h) => (h === "none" ? null : h))(arg("--hello") ?? "edit"),
     close: arg("--close"),

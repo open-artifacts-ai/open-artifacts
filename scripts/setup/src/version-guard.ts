@@ -3,13 +3,11 @@ import type { State } from "./state.ts";
 import type { Ctx } from "./step.ts";
 
 /**
- * The oldest deployed version this checkout upgrades from. 0.109.0 is the
- * first release with Durable Object tag v4, which adds BusHub unbound; from
- * #1315 the template binds BUS_HUB. An install below it takes 0.109.0 (or any
- * later release before the bind) first, so the class never ships in the same
- * deploy that binds it. Raise this when a release binds a class added since.
+ * v0.372.3 shipped the v6 StreamHub migration unbound. Older installs
+ * must upgrade through that bridge before deploying a release that binds
+ * STREAM_HUB (#1315). Raise this when binding a newly introduced class.
  */
-export const MIN_UPGRADE_FROM = "0.109.0";
+export const MIN_UPGRADE_FROM = "0.372.3";
 
 export type VersionInfo = {
   repoVersion: string;

@@ -8,13 +8,14 @@ import {
 } from "@oa/shared";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { installCache } from "../install-cache.js";
 
 // Agent identity cards: what a grant or token is, where it was approved, and
 // how it is used. Approval facts live in the grant's KV metadata (written
 // once by completeAuthorization); usage lives in D1 (agent_grants, tokens).
 
-/** The grant or token a request authenticated with. */
-export type Via = { kind: "grant" | "token"; id: string };
+/** The grant, token, or bus machine a request authenticated with. */
+export type Via = { kind: "grant" | "token" | "machine"; id: string };
 
 /** #1822: the bus session a request's proof resolved to, in the credential owner's own hub. */
 export type AgentIdentity = {
@@ -22,7 +23,13 @@ export type AgentIdentity = {
   namespace: string;
   name: string;
   kind: string;
+  /** Short machine name at proof time. Never infer it from a later session. */
+  machine?: string;
 };
+
+/** The short machine name: a host label loses its domain ("laptop.tail.ts.net" is "laptop"). */
+export const shortMachine = (label: string): string | null =>
+  label.split(".")[0]?.trim() || null;
 
 /** #1889: most identity ids one names lookup reads on a member's hub. */
 export const NAMES_OF_MAX = 100;
@@ -39,6 +46,10 @@ export type AgentAttr = AgentRef & {
   identity?: AgentIdentity;
   /** Why this call carried no link (#2688): a fixed word, never an id or a hash. Server-internal; only a tool result's note reads it. */
   unlinked?: UnlinkedWhy;
+  /** #3593: this credential has linked before, so a proof-less write is refused (not_linked). Server-internal. */
+  mustLink?: boolean;
+  /** #3593: the hub could not say whether this credential is must-link: an unproven write is refused as retryable. */
+  linkUnknown?: boolean;
 };
 
 /** Why an MCP call is unlinked: the proof lookup's miss reasons (#2810, #2826), plus no_proof (none sent). */
@@ -59,8 +70,9 @@ export type UnlinkedWhy =
   | "daemon_offline"
   | "error";
 
-/** `versions.agent_via` for a publish: `g:<grantId>` or `t:<tokenId>` (a scrubbed row: SCRUBBED_VIA). */
-export const viaKey = (v: Via) => `${v.kind === "grant" ? "g" : "t"}:${v.id}`;
+/** `versions.agent_via` for a publish: `g:<grantId>`, `t:<tokenId>`, or `m:<machineId>` (a scrubbed row: SCRUBBED_VIA). */
+export const viaKey = (v: Via) =>
+  `${v.kind === "grant" ? "g" : v.kind === "token" ? "t" : "m"}:${v.id}`;
 
 export const USE_WRITE_MS = 60_000;
 
@@ -143,11 +155,13 @@ const TOUCH_GRANT = `insert into agent_grants (grant_id, user_id, last_used_at, 
  * Per isolate: when the last touch was sent per grant (so most requests skip
  * D1 entirely) and the latest version seen since, sent with the next write.
  */
-const touched = new Map<string, { at: number; version: string | null }>();
+const touchedFor = installCache(
+  () => new Map<string, { at: number; version: string | null }>(),
+);
 const TOUCHED_MAX = 1000;
 
 /** Forget the per-isolate memo (tests). */
-export const resetTouchMemo = () => touched.clear();
+export const resetTouchMemo = () => touchedFor().clear();
 
 /**
  * Records a grant's use: nothing when this isolate already sent one within
@@ -162,6 +176,7 @@ export async function touchGrant(
   clientVersion: string | null,
   now = Date.now(),
 ): Promise<number> {
+  const touched = touchedFor(env);
   const seen = touched.get(grantId);
   const version = clientVersion ?? seen?.version ?? null;
   if (seen && seen.at > now - USE_WRITE_MS) {
@@ -195,30 +210,36 @@ export const clientVersionOf = (v: unknown): string | null => {
  */
 export function countVersionStmt(
   db: D1Database,
-  via: Via,
+  via: Via | undefined,
   userId: string,
   artifactId: string,
   now: number,
-): D1PreparedStatement {
-  const wrote = `exists (select 1 from versions v join artifacts a
+  nativeAllocation = false,
+): D1PreparedStatement[] {
+  if (!via || via.kind === "machine") return [];
+  const wrote = `${nativeAllocation ? "changes() > 0 and " : ""}exists (select 1 from versions v join artifacts a
       on v.artifact_id = a.id and v.version = a.current_version
     where a.id = ? and v.agent_via = ? and v.created_at = ?)`;
   if (via.kind === "token")
-    return db
-      .prepare(
-        `update tokens set versions_published = versions_published + 1
+    return [
+      db
+        .prepare(
+          `update tokens set versions_published = versions_published + 1
          where id = ? and user_id = ? and ${wrote}`,
-      )
-      .bind(via.id, userId, artifactId, viaKey(via), now);
-  return db
-    .prepare(
-      `insert into agent_grants (grant_id, user_id, versions_published)
+        )
+        .bind(via.id, userId, artifactId, viaKey(via), now),
+    ];
+  return [
+    db
+      .prepare(
+        `insert into agent_grants (grant_id, user_id, versions_published)
        select ?, ?, 1 where ${wrote}
        on conflict (grant_id) do update set
          versions_published = agent_grants.versions_published + 1
        where agent_grants.user_id = excluded.user_id`,
-    )
-    .bind(via.id, userId, artifactId, viaKey(via), now);
+      )
+      .bind(via.id, userId, artifactId, viaKey(via), now),
+  ];
 }
 
 // -------------------------------------------------------------- list reads

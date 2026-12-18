@@ -1,0 +1,134 @@
+name: OpenArtifacts
+options:
+  bundleIdPrefix: app.openartifacts
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  OpenArtifacts:
+    type: application
+    platform: iOS
+    sources:
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: App
+      # Debug demo screens draw the share sheet in the app for screenshots.
+      - path: ShareExtension/ShareSheetView.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.openartifacts.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/OpenArtifacts.entitlements
+    dependencies:
+      - package: OpenArtifactsCore
+      - target: OpenArtifactsShare
+    entitlements:
+      path: App/OpenArtifacts.entitlements
+      properties:
+        aps-environment: development
+        com.apple.security.application-groups:
+          - group.app.openartifacts.ios
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)app.openartifacts.shared
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              - open-artifacts
+        CFBundleDisplayName: Open Artifacts
+        CFBundleName: Open Artifacts
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: en
+        LSRequiresIPhoneOS: true
+        AppIdentifierPrefix: $(AppIdentifierPrefix)
+        NSCameraUsageDescription: Open Artifacts uses the camera when you take a photo or scan a document to upload.
+        NSMicrophoneUsageDescription: Open Artifacts uses the microphone when you dictate a comment.
+        NSSpeechRecognitionUsageDescription: Open Artifacts turns your dictated comments into text, on your iPhone when it can.
+        UIDesignRequiresCompatibility: true
+        UILaunchScreen:
+          UIColorName: ""
+        UIRequiredDeviceCapabilities:
+          - arm64
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+  OpenArtifactsShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: ShareExtension
+      - path: App/Theme.swift
+      - path: App/Components.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.openartifacts.ios.share
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/OpenArtifactsShare.entitlements
+    dependencies:
+      - package: OpenArtifactsCore
+    entitlements:
+      path: ShareExtension/OpenArtifactsShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.app.openartifacts.ios
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)app.openartifacts.shared
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Open Artifacts
+        CFBundleName: Open Artifacts
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: en
+        AppIdentifierPrefix: $(AppIdentifierPrefix)
+        UIDesignRequiresCompatibility: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsImageWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 1
+  OpenArtifactsTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: OpenArtifacts
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.openartifacts.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+  OpenArtifactsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: OpenArtifacts
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.openartifacts.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  OpenArtifacts:
+    build:
+      targets:
+        OpenArtifacts: all
+    test:
+      targets:
+        - OpenArtifactsTests
+        - OpenArtifactsUITests
+packages:
+  OpenArtifactsCore:
+    path: Packages/OpenArtifactsCore

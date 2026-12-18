@@ -77,3 +77,68 @@ describe("comments: no highlight surface (#1473)", () => {
     expect(positions.length).toBeGreaterThan(0);
   });
 });
+
+describe("comments: highlight resolve & smooth focus (#3999)", () => {
+  it("immediately clears inline highlights from CSS.highlights when a thread resolves with zero scroll jump", () => {
+    const map = new Map<string, Set<Range>>();
+    class FakeHighlight extends Set<Range> {
+      constructor(...ranges: Range[]) {
+        super(ranges);
+      }
+    }
+    vi.stubGlobal("Highlight", FakeHighlight);
+    vi.stubGlobal("CSS", { highlights: map });
+    const scrollSpy = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+
+    const b = bridge();
+    const comments = createComments(b, ctl.signal);
+    b.emit({ oa: 1, type: "comments.mode", mode: "select" });
+    b.emit({ oa: 1, type: "comments.set", threads: [THREAD] });
+    comments.flush();
+    expect(map.get("oa-comment")?.size).toBe(1);
+
+    // Resolving immediately clears the inline highlight ranges and does not scroll.
+    b.emit({
+      oa: 1,
+      type: "comments.set",
+      threads: [{ ...THREAD, resolved: true }],
+    });
+    comments.flush();
+    expect(map.get("oa-comment")?.size ?? 0).toBe(0);
+    expect(map.get("oa-comment-active")?.size ?? 0).toBe(0);
+    expect(scrollSpy).not.toHaveBeenCalled();
+  });
+
+  it("scrolls smoothly to the anchored passage on comments.focus", () => {
+    const scrollSpy = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    // Give the paragraph a concrete bounding rect so the thread has a top.
+    const p = document.querySelector("p") as HTMLParagraphElement;
+    p.getBoundingClientRect = () =>
+      ({
+        top: 600,
+        bottom: 620,
+        left: 0,
+        right: 200,
+        width: 200,
+        height: 20,
+        x: 0,
+        y: 600,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    Range.prototype.getBoundingClientRect = () => p.getBoundingClientRect();
+    Range.prototype.getClientRects = () =>
+      [p.getBoundingClientRect()] as unknown as DOMRectList;
+
+    const b = bridge();
+    const comments = createComments(b, ctl.signal);
+    b.emit({ oa: 1, type: "comments.mode", mode: "select" });
+    b.emit({ oa: 1, type: "comments.set", threads: [THREAD] });
+    comments.flush();
+
+    b.emit({ oa: 1, type: "comments.focus", id: "t1" });
+    expect(scrollSpy).toHaveBeenCalledWith({
+      top: expect.any(Number),
+      behavior: "smooth",
+    });
+  });
+});

@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/Users/sam/Documents"
+      ]
+    }
+  },
+  "preferences": {
+    "quickEntryShortcut": "off"
+  }
+}

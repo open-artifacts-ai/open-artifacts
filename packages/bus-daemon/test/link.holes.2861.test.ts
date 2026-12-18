@@ -68,8 +68,10 @@ describe("saved proof hashes are not lost (#2861)", () => {
     const h = await boot(d, linksFile);
     await h.next("agent_up");
     agentOk(h, "s-a");
+    await h.quiet();
     await daemonLinkProof({ path: h.socketPath, pid: 4242, hash: X });
-    await vi.waitFor(() => expect(h.of("link_bind")).toHaveLength(1));
+    await h.quiet();
+    expect(h.of("link_bind")).toHaveLength(1);
     // One missed read closes the record; the file is then unreadable for a
     // moment (a rewrite) when the hello reopens it, so its lookup misses.
     rmSync(join(d, "4242.json"));
@@ -104,6 +106,7 @@ describe("saved proof hashes are not lost (#2861)", () => {
     await h.adapter("s-a", { kind: "claude-code", pid: 4242, cwd: "/repo" });
     await h.next("agent_up");
     agentOk(h, "s-a");
+    await h.quiet();
     expect(h.of("link_bind")).toHaveLength(0);
     writeFileSync(join(d, "4242.json"), body(4242, "s-a"));
     await vi.waitFor(() =>
@@ -119,8 +122,10 @@ describe("saved proof hashes are not lost (#2861)", () => {
     const one = await boot(d, linksFile);
     await one.next("agent_up");
     agentOk(one, "s-a");
+    await one.quiet();
     await daemonLinkProof({ path: one.socketPath, pid: 4242, hash: X });
-    await vi.waitFor(() => expect(one.of("link_bind")).toHaveLength(1));
+    await one.quiet();
+    expect(one.of("link_bind")).toHaveLength(1);
     rmSync(join(d, "4242.json"));
     await vi.waitFor(() =>
       expect(one.daemon.agents.byRef("s-a")?.live).toBe(false),
@@ -133,8 +138,7 @@ describe("saved proof hashes are not lost (#2861)", () => {
     const two = await boot(d, linksFile);
     await two.next("agent_up");
     agentOk(two, "s-a");
-    await vi.waitFor(() =>
-      expect(two.of("link_bind").map((f) => f.hash)).toEqual([X]),
-    );
+    await two.quiet();
+    expect(two.of("link_bind").map((f) => f.hash)).toEqual([X]);
   });
 });

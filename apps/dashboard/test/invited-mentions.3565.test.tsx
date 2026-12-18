@@ -1,6 +1,5 @@
-// #3565 Slice 1: invited people in @-mentions (Full address + Invited badge,
-// dashed avatar, subtitles, amber composer/comment pills, composer note, and
-// hover/focus/tap detail popover).
+// #3565, #3718: the authorized picker and profile identify pending invitees.
+// Neither the draft nor the posted token should contain their address.
 
 import {
   type CommentAuthor,
@@ -19,7 +18,6 @@ import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthorFace, initials } from "../src/viewer/comments/AuthorFace";
 import {
-  MentionChips,
   MentionedText,
   MentionMenu,
   mentionQuery,
@@ -118,18 +116,18 @@ describe("mentionQuery, mentionSpans & removeMention with email addresses", () =
     expect(mentionQuery("hi @Bob's")).toBeNull();
   });
 
-  it("matches and removes @pablo.reyes@mit.edu spans cleanly", () => {
+  it("matches and removes the selected public label", () => {
     const entry = personAsAgent(PABLO);
-    const text = "Can you check the numbers, @pablo.reyes@mit.edu?";
+    const text = "Can you check the numbers, @Member?";
     const spans = mentionSpans(text, [entry]);
-    expect(spans).toEqual([{ key: entry.key, start: 27, end: 47 }]);
+    expect(spans).toEqual([{ key: entry.key, start: 27, end: 34 }]);
     expect(removeMention(text, entry.name, [entry])).toBe(
       "Can you check the numbers,?",
     );
   });
 });
 
-describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
+describe("MentionMenu and MentionMirror for invited people", () => {
   it("shows Invited badge, dashed avatar, and email/access subtitles in MentionMenu", () => {
     const matches = [PABLO, PAULA, SAM_ORTIZ].map(personAsAgent);
     render(
@@ -141,9 +139,6 @@ describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
     // Unnamed invitee (can read)
     expect(options[0]).toHaveTextContent("pablo.reyes@mit.edu");
     expect(
-      within(options[0] as HTMLElement).getByText("Invited"),
-    ).toBeVisible();
-    expect(
       within(options[0] as HTMLElement).getByText(
         "Hasn't signed in · gets an email",
       ),
@@ -154,14 +149,12 @@ describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
 
     // Active signed-in member
     expect(options[1]).toHaveTextContent("Paula Andrade");
-    expect(within(options[1] as HTMLElement).queryByText("Invited")).toBeNull();
-    expect(within(options[1] as HTMLElement).getByText("Person")).toBeVisible();
+    expect(
+      within(options[1] as HTMLElement).queryByText("Hasn't signed in"),
+    ).toBeNull();
 
     // Named invitee (can't see this page)
     expect(options[2]).toHaveTextContent("Sam Ortiz");
-    expect(
-      within(options[2] as HTMLElement).getByText("Invited"),
-    ).toBeVisible();
     expect(
       within(options[2] as HTMLElement).getByText(
         "Hasn't signed in · can't see this page",
@@ -169,11 +162,11 @@ describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
     ).toBeVisible();
   });
 
-  it("renders amber composer pill in MentionMirror and amber dashed-dot chip in MentionChips", () => {
+  it("marks the invited token without copying the address", () => {
     const ta = document.createElement("textarea");
     document.body.append(ta);
     const pool = [PABLO, PAULA].map(personAsAgent);
-    const text = "Check with @pablo.reyes@mit.edu and @Paula Andrade";
+    const text = "Check with @Member and @Paula Andrade";
 
     const { container: mirrorDom } = render(
       <MentionMirror field={{ current: ta }} text={text} agents={pool} />,
@@ -183,42 +176,17 @@ describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
     ];
     expect(pills).toHaveLength(2);
     expect(pills[0]?.dataset.oaPill).toBe("invited");
-    expect(pills[0]?.textContent).toBe("@pablo.reyes@mit.edu");
+    expect(pills[0]?.textContent).toBe("@Member");
     expect(pills[1]?.dataset.oaPill).toBe("");
     expect(pills[1]?.textContent).toBe("@Paula Andrade");
 
-    const { container: chipsDom } = render(
-      <MentionChips text={text} agents={pool} onRemove={vi.fn()} />,
-    );
-    const pabloChip = chipsDom.querySelector<HTMLElement>(
-      `[data-chip="${pool[0]?.key}"]`,
-    );
-    expect(pabloChip?.dataset.invited).toBe("true");
-    expect(pabloChip?.querySelector("[data-invited-dot]")).not.toBeNull();
-    const paulaChip = chipsDom.querySelector<HTMLElement>(
-      `[data-chip="${pool[1]?.key}"]`,
-    );
-    expect(paulaChip?.dataset.invited).toBeUndefined();
-    // "Will notify" lists signed-in people only; invitees have their own note.
-    expect(chipsDom.textContent).toContain("Will notify Paula Andrade");
-    expect(chipsDom.textContent).not.toContain(
-      "Will notify pablo.reyes@mit.edu",
-    );
-
-    const { container: inviteeOnlyDom } = render(
-      <MentionChips
-        text="Check with @pablo.reyes@mit.edu"
-        agents={pool}
-        onRemove={vi.fn()}
-      />,
-    );
-    expect(inviteeOnlyDom.textContent).not.toContain("Will notify");
+    expect(mirrorDom).not.toHaveTextContent(PABLO.name);
     ta.remove();
   });
 });
 
 describe("MentionedText posted invited pill & hover card", () => {
-  it("renders amber pill with dashed dot and opens hover/focus/tap popover with Escape close", async () => {
+  it("renders dashed token and opens the profile card with the invited note", async () => {
     const people: CommentAuthor[] = [
       {
         kind: "user",
@@ -235,18 +203,18 @@ describe("MentionedText posted invited pill & hover card", () => {
         mentions={mentions}
       />,
     );
-    const chip = screen.getByRole("button", { name: "@pablo.reyes@mit.edu" });
+    // Even legacy bodies containing the address use the public token.
+    const chip = screen.getByRole("button", { name: "@Member" });
+    expect(document.body).not.toHaveTextContent(PABLO.name);
     expect(chip).toHaveAttribute("data-invited", "true");
-    expect(chip).toHaveAccessibleDescription(
-      "pablo.reyes@mit.edu: Invited, hasn't signed in yet. Sent by email.",
-    );
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(chip).toHaveAttribute("data-dashed", "");
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Hover opens the detail card; Escape on window (even unfocused) closes it.
+    // Hover opens the profile card; Escape on window (even unfocused) closes it.
     fireEvent.mouseEnter(chip);
-    const tip = screen.getByRole("tooltip");
-    expect(tip).toHaveTextContent("pablo.reyes@mit.edu");
-    expect(tip).toHaveTextContent(
+    const card = screen.getByRole("dialog");
+    expect(card).toHaveTextContent("pablo.reyes@mit.edu");
+    expect(card).toHaveTextContent(
       "Invited, hasn't signed in yet. Sent by email.",
     );
 
@@ -257,17 +225,17 @@ describe("MentionedText posted invited pill & hover card", () => {
     });
     window.dispatchEvent(esc);
     expect(esc.defaultPrevented).toBe(true);
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // Focus opens it, and Escape on chip closes it.
     fireEvent.focus(chip);
-    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("dialog")).toBeVisible();
     fireEvent.keyDown(chip, { key: "Escape" });
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     // Click/tap toggles it open.
     fireEvent.click(chip);
-    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("dialog")).toBeVisible();
   });
 
   it("never renders invited pill or tooltip for guests", () => {
@@ -289,6 +257,8 @@ describe("MentionedText posted invited pill & hover card", () => {
       />,
     );
     expect(screen.queryByRole("button")).toBeNull();
+    expect(container).toHaveTextContent("Hi @Member");
+    expect(container.innerHTML).not.toContain(PABLO.name);
     expect(
       container
         .querySelector("[data-mention-chip]")
@@ -347,7 +317,6 @@ describe("Composer end-to-end invited mention flow", () => {
     fireEvent.change(box, { target: { value: "@sam" } });
 
     const opt = await screen.findByRole("option", { name: /Sam Ortiz/i });
-    expect(within(opt).getByText("Invited")).toBeVisible();
     expect(
       within(opt).getByText("Hasn't signed in · can't see this page"),
     ).toBeVisible();
@@ -391,24 +360,24 @@ describe("Composer end-to-end invited mention flow", () => {
     const opt = await screen.findByRole("option", {
       name: /pablo\.reyes@mit\.edu/i,
     });
-    expect(within(opt).getByText("Invited")).toBeVisible();
     expect(
       within(opt).getByText("Hasn't signed in · gets an email"),
     ).toBeVisible();
 
     fireEvent.mouseDown(opt);
-    await waitFor(() => expect(box).toHaveValue("Check @pablo.reyes@mit.edu "));
+    await waitFor(() => expect(box).toHaveValue("Check @Member "));
 
     const note = col.querySelector("[data-invited-note]");
     expect(note).not.toBeNull();
     expect(note).toHaveTextContent(
-      "pablo.reyes@mit.edu hasn't signed in yet. They'll get this by email and can read it once they sign in.",
+      "Member hasn't signed in yet. They'll get this by email and can read it once they sign in.",
     );
     expect(
       within(note as HTMLElement).queryByRole("button", {
         name: "Share it",
       }),
     ).toBeNull();
-    expect(col.textContent).not.toContain("Will notify pablo.reyes@mit.edu");
+    expect(col).not.toHaveTextContent(PABLO.name);
+    expect(col).not.toHaveTextContent(/Notifying|Will notify/);
   });
 });

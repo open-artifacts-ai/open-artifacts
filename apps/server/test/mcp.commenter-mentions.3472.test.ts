@@ -89,11 +89,11 @@ const inboxMentionRows = async (artifactId: string, userId: string) => {
   return results;
 };
 
-const needsYouMentions = async (cookie: string, artifactId: string) => {
+const updateMentions = async (cookie: string, artifactId: string) => {
   const res = await api(app, R.meInbox, cookie);
   expect(res.status).toBe(200);
   const inbox = (await res.json()) as Inbox;
-  return inbox.needsYou.filter(
+  return inbox.updates.filter(
     (item) => item.kind === "mention" && item.artifact?.id === artifactId,
   );
 };
@@ -142,11 +142,11 @@ async function mkPrivatePage(
 }
 
 describe("#3472: agent @handle mentions as a commenter", () => {
-  it("commenter's agent (member and admin) mentions a reader by @handle on thread and reply; owner sees it in Needs you", async () => {
+  it("commenter's agent (member and admin) mentions a reader by @handle on thread and reply; owner sees it in Updates", async () => {
     const id = await mkPrivatePage([
       { user: commenter, role: "commenter" },
       { user: adminCommenter, role: "commenter" },
-      { user: viewer, role: "viewer" },
+      { user: viewer, role: "commenter" },
     ]);
 
     // 1. Member commenter's agent mentions page owner on a new thread.
@@ -169,16 +169,16 @@ describe("#3472: agent @handle mentions as a commenter", () => {
     ]);
     await settle(commenter.client);
 
-    // Owner gets a Needs-you mention item (both DB row and GET /api/v1/inbox).
+    // Owner gets a mention in Updates (both DB row and GET /api/v1/inbox).
     expect(await inboxMentionRows(id, pageOwner.userId)).toMatchObject([
       {
         kind: "mention",
-        level: "needs_you",
+        level: "update",
         comment_id: started.commentId,
       },
     ]);
-    const ownerNeeds = await needsYouMentions(pageOwner.cookie, id);
-    expect(ownerNeeds.length).toBeGreaterThanOrEqual(1);
+    const ownerUpdates = await updateMentions(pageOwner.cookie, id);
+    expect(ownerUpdates.length).toBeGreaterThanOrEqual(1);
 
     // Web GET /comments sees the person mention, matching the web app.
     const webComments = (await (
@@ -212,9 +212,9 @@ describe("#3472: agent @handle mentions as a commenter", () => {
     await settle(adminCommenter.client);
 
     expect(await inboxMentionRows(id, viewer.userId)).toMatchObject([
-      { kind: "mention", level: "needs_you", comment_id: replied.comment.id },
+      { kind: "mention", level: "update", comment_id: replied.comment.id },
     ]);
-    expect(await needsYouMentions(viewer.cookie, id)).toHaveLength(1);
+    expect(await updateMentions(viewer.cookie, id)).toHaveLength(1);
 
     // list_comments also surfaces the mentions.
     const listed = sc<CommentList>(

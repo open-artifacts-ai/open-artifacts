@@ -121,11 +121,12 @@ export function fitItemsToBudget<T, S = T>(
   wrapperBytes: number,
   budgetBytes: number = MCP_DEFAULT_JSON_BUDGET_BYTES,
   summarizeOversized?: (item: T) => S,
+  itemBytes = (item: T) => utf8Bytes(JSON.stringify(item)),
 ): { items: (T | S)[]; trimmed: boolean; oversized: boolean } {
   if (items.length === 0) {
     return { items: [], trimmed: false, oversized: false };
   }
-  const firstBytes = utf8Bytes(JSON.stringify(items[0]));
+  const firstBytes = itemBytes(items[0] as T);
   if (wrapperBytes + firstBytes > budgetBytes) {
     const first = summarizeOversized
       ? summarizeOversized(items[0] as T)
@@ -139,7 +140,7 @@ export function fitItemsToBudget<T, S = T>(
   let used = wrapperBytes + firstBytes;
   let kept = 1;
   for (let i = 1; i < items.length; i++) {
-    const next = 1 + utf8Bytes(JSON.stringify(items[i])); // "," + item JSON
+    const next = 1 + itemBytes(items[i] as T); // "," + item JSON
     if (used + next > budgetBytes) break;
     used += next;
     kept++;

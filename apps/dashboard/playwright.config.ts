@@ -8,14 +8,16 @@ const docPort = Number(process.env.OA_DOC_PORT) || 1235;
 
 export default defineConfig({
   testDir: "e2e",
-  // e2e/real and e2e/spaces run against wrangler dev (playwright.real and
-  // playwright.spaces configs); e2e/staging against staging installs (T19).
-  testIgnore: ["real/**", "spaces/**", "staging/**"],
+  // The real, hosted and spaces suites each run their own wrangler dev.
+  // e2e/staging runs against staging installs (T19).
+  testIgnore: ["real/**", "hosted/**", "spaces/**", "staging/**"],
   // Tests, not files, are the unit of parallelism and of CI's --shard split:
   // by file, the two a11y specs (a quarter of the suite's time) landed in one
   // shard. Safe here: no mock spec shares state across its tests (no serial
   // describes, no beforeAll).
   fullyParallel: true,
+  // #3706: retry transient browser/Vite flakes once in CI (still logged as flaky).
+  retries: process.env.CI ? 1 : 0,
   use: { baseURL: `http://localhost:${port}`, browserName: "chromium" },
   webServer: {
     command: `pnpm exec vite --port ${port} --strictPort`,

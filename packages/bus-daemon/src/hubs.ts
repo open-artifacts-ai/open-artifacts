@@ -18,6 +18,7 @@ export class Lane {
   ids = false;
   mailbox = false;
   nameChosen = false;
+  sessionName = false;
   follow = false;
   link = false;
   linkArg = false;
@@ -43,6 +44,8 @@ export class Lane {
   readonly upIds = new Map<string, { ref: string; kind: string }>();
   /** rename ids awaiting the hub's answer, to their agent_ref; cleared with the link. */
   readonly renameIds = new Map<string, { ref: string; prevSent?: string }>();
+  /** #3938: the id of the last `sessions` frame sent; an error on it is logged, never dropped silently. */
+  sessionsId?: string;
 
   constructor(
     readonly name: string,
@@ -60,6 +63,7 @@ export class Lane {
     this.ids = has(BUS_CAPS.ids);
     this.mailbox = has(BUS_CAPS.mailbox);
     this.nameChosen = has(BUS_CAPS.nameChosen);
+    this.sessionName = has(BUS_CAPS.sessionName);
     this.follow = has(BUS_CAPS.follow);
     this.waiting = has(BUS_CAPS.waiting);
     this.waitingQuery = has(BUS_CAPS.waitingQuery);
@@ -79,11 +83,13 @@ export class Lane {
   resetLink(): void {
     this.upIds.clear();
     this.renameIds.clear();
+    this.sessionsId = undefined;
     this.version = undefined;
     this.ids = false;
     // A replay before the next hello_ok must not carry `replaces`.
     this.mailbox = false;
     this.nameChosen = false;
+    this.sessionName = false;
     this.follow = false;
     this.link = false;
     this.linkArg = false;
@@ -99,7 +105,7 @@ export class Lane {
   }
 }
 
-/** Every link of this daemon. Fixed once the daemon has started. */
+/** Every link of this daemon, including newly enrolled Desktop instances. */
 export class Lanes {
   readonly #by = new Map<string, Lane>();
   add(lane: Lane): void {
@@ -147,8 +153,14 @@ type ResendOpts = ConstructorParameters<typeof Resends>[0];
  */
 export class ResendSet {
   readonly #by = new Map<string, Resends>();
+  readonly #options: (lane: Lane) => ResendOpts;
   constructor(mk: (lane: Lane) => ResendOpts, lanes: Lane[]) {
-    for (const l of lanes) this.#by.set(l.name, new Resends(mk(l)));
+    this.#options = mk;
+    for (const l of lanes) this.add(l);
+  }
+  add(lane: Lane): void {
+    this.#by.get(lane.name)?.stop();
+    this.#by.set(lane.name, new Resends(this.#options(lane)));
   }
   #of(lane: Lane): Resends {
     return this.#by.get(lane.name) as Resends;

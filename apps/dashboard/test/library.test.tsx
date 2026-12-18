@@ -2,7 +2,7 @@ import type { ArtifactSummary, OAuthClient, Token } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   arts,
   calls,
@@ -16,9 +16,39 @@ import {
 
 installHarness();
 
+// This file covers the legacy Library header (kill-switch: library.header_v2
+// off); the v2 header is covered in library-header-v2.test.tsx.
+const legacyFlags = {
+  ...fixtures.me.flags,
+  "library.header_v2": false,
+  "library.dnd_context_menu": false,
+};
+beforeEach(() => {
+  server.use(
+    http.get("*/api/v1/me", () =>
+      HttpResponse.json({ ...fixtures.me, flags: legacyFlags }),
+    ),
+  );
+});
+
 const link = (name: string) => screen.findByRole("link", { name });
 
 describe("Library", () => {
+  it("a load error shows the legacy Couldn't load the library alert", async () => {
+    server.use(
+      http.get("*/api/v1/artifacts", () =>
+        HttpResponse.json(
+          { error: { code: "internal", message: "boom" } },
+          { status: 500 },
+        ),
+      ),
+    );
+    mount("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't load the library.",
+    );
+  });
+
   it("renders one card per artifact", async () => {
     mount("/");
     for (const a of arts)
@@ -43,6 +73,7 @@ describe("Library", () => {
       if (!first) throw new Error("Expected an owned artifact");
       fireEvent.click(first);
       expect(screen.getByText("1 selected")).toBeVisible();
+      expect(first.closest("article")).not.toHaveAttribute("data-selected");
       expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
       expect(router.state.location.pathname).toBe("/");
       const last = allowed.at(-1);
@@ -56,6 +87,32 @@ describe("Library", () => {
     },
   );
 
+  it.each(["list", "grid"])(
+    "root Library %s selection does not set data-selected or hijack title links",
+    async (view) => {
+      const router = mount(`/?view=${view}`);
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      const checkboxes = (await screen.findAllByRole(
+        "checkbox",
+      )) as HTMLInputElement[];
+      const first = checkboxes.find((box) => !box.disabled);
+      if (!first) throw new Error("Expected an owned artifact");
+      const article = first.closest("article");
+      expect(article).not.toBeNull();
+      fireEvent.click(first);
+      expect(screen.getByText("1 selected")).toBeVisible();
+      expect(article).not.toHaveAttribute("data-selected");
+
+      // Title link still navigates to the artifact instead of toggling selection.
+      const titleLink = article?.querySelector("a");
+      if (!titleLink) throw new Error("Expected artifact title link");
+      fireEvent.click(titleLink);
+      await waitFor(() =>
+        expect(router.state.location.pathname).toMatch(/^\/a\//),
+      );
+    },
+  );
+
   it("opens the sharing panel from an owned row menu", async () => {
     const router = mount("/?view=list");
     const menu = await screen.findByRole("button", {
@@ -64,9 +121,10 @@ describe("Library", () => {
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     await screen.findByRole("menuitem", { name: "Share…" });
     expect(screen.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+    // folders.enabled is on by default (GA), so owned rows offer a move.
     expect(
-      screen.queryByRole("menuitem", { name: "Move to folder…" }),
-    ).toBeNull();
+      screen.getByRole("menuitem", { name: "Move to folder…" }),
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("menuitem", { name: "Share…" }));
     await screen.findByRole("combobox", { name: "Invite role" });
     expect(router.state.location.search).toMatchObject({
@@ -194,6 +252,61 @@ describe("Library", () => {
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: "Landing page" })).toBeNull(),
     );
+  });
+
+  it("hides the Slides filter and card/row badge when its runtime flag is off", async () => {
+    const deck = {
+      ...arts[0],
+      title: "Flag-off deck",
+      format: "slides",
+    } as ArtifactSummary;
+    server.use(
+      http.get("*/api/v1/artifacts", () =>
+        page([deck, ...arts.slice(1)], null),
+      ),
+    );
+    mount("/");
+    const card = (await link("Flag-off deck")).closest("article");
+    expect(card).not.toBeNull();
+    expect(card).not.toHaveTextContent("Slides");
+    expect(screen.queryByRole("radio", { name: "Slides" })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    const row = (await link("Flag-off deck")).closest("article");
+    expect(row).not.toBeNull();
+    expect(row).not.toHaveTextContent("Slides");
+  });
+
+  it("offers a Slides filter and labels the matching deck", async () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...legacyFlags, "slides.enabled": true },
+        }),
+      ),
+    );
+    const deck = {
+      ...arts[0],
+      title: "Demo deck",
+      format: "slides",
+    } as ArtifactSummary;
+    server.use(
+      http.get("*/api/v1/artifacts", ({ request }) => {
+        const format = new URL(request.url).searchParams.get("format");
+        return page(
+          format === "slides" ? [deck] : [deck, ...arts.slice(1)],
+          null,
+        );
+      }),
+    );
+    const router = mount("/");
+    fireEvent.click(await screen.findByRole("radio", { name: "Slides" }));
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({ format: "slides" }),
+    );
+    const card = (await link("Demo deck")).closest("article");
+    expect(card).toHaveTextContent("Slides");
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
   });
 
   it("loads the next page when the sentinel is reached", async () => {

@@ -1,3 +1,4 @@
+import { R } from "@oa/shared";
 import { artifactFrame, expect, publishViaApi, test, uniq } from "./fixtures";
 
 // The image format against the real server: the entry decodes as one <img>
@@ -52,4 +53,48 @@ test("an SVG opens through <img> only: never inlined, its script never runs", as
     0,
   );
   expect(ran).not.toContain("svg-ran");
+});
+
+test.describe("touch image comments (#4987)", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("a tap opens the sheet and posts the pin at the tapped point", async ({
+    page,
+    member,
+  }) => {
+    const { id } = await publishViaApi(member.pat, {
+      title: `Image ${uniq()}`,
+      format: "image",
+      files: { "chart.svg": SVG },
+      entry: "chart.svg",
+      comments: "signed-in",
+    });
+    await page.goto(`/a/${id}`);
+    await expect(page.getByText(/where you want to comment/)).toBeVisible();
+    // A real tap exercises WebKit's click synthesis in the image frame.
+    await artifactFrame(page)
+      .locator("html[data-oa-rendered] .oa-image img")
+      .tap();
+    const sheet = page.locator("[data-sheet-height]");
+    const field = sheet.getByRole("textbox", { name: "Add a comment" });
+    await expect(field).toBeFocused();
+    await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
+    await field.fill("Check the center");
+    const saved = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === R.comments(id) &&
+        r.request().method() === "POST",
+    );
+    await sheet.getByRole("button", { name: "Comment", exact: true }).tap();
+    const response = await saved;
+    expect(response.status()).toBe(201);
+    const { anchor } = await response.json();
+    expect(anchor.kind).toBe("pin");
+    expect(anchor.x).toBeCloseTo(0.5, 1);
+    expect(anchor.y).toBeCloseTo(0.5, 1);
+  });
 });

@@ -40,8 +40,7 @@ async function unwire(ctx: Ctx): Promise<void> {
     home: ctx.userHome,
     busHome: ctx.home,
     env: ctx.env,
-    // Removing an entry never names the bin.
-    busBin: [],
+    busBin: ctx.service.argv?.() ?? [],
     assets: readAssets(),
     which: ctx.which,
     exec: ctx.exec,

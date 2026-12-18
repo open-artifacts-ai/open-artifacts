@@ -1,9 +1,15 @@
 import { z } from "zod";
+import { AllowBodySchema } from "./agent-asks.js";
 import {
   type RoleTransferCounts,
   RoleTransferCountsSchema,
 } from "./bus-notices.js";
-import { CommentAuthorSchema } from "./comments.js";
+import {
+  AnswerBodySchema,
+  CommentAskSchema,
+  CommentAuthorSchema,
+} from "./comments.js";
+import { TokenLabelSchema } from "./schemas.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
 const SameOriginPath = z
@@ -58,6 +64,9 @@ export const RoleCardSchema = z.object({
 });
 export type RoleCard = z.infer<typeof RoleCardSchema>;
 
+export const roleCardPath = (proposalId: string): string =>
+  `/agents/roles?proposal=${encodeURIComponent(proposalId)}`;
+
 /** #3314: plain-English summary of what moves to the successor on handover. */
 export function roleTransferText(t: RoleTransferCounts): string {
   const plural = (n: number, one: string, many: string) =>
@@ -100,6 +109,59 @@ export function roleCardText(c: RoleCard, now = Date.now()): string {
   return `${target} wants to take over ${c.name} from ${prior}${state}.`;
 }
 
+/**
+ * The kinds the For you list shows (#2512, #3024 step 5). An item of any other
+ * kind is not shown, so it is not counted either: the bell's red dot is what
+ * the list can hold. The server filters both by this list.
+ */
+export const SHOWN_INBOX_KINDS = [
+  "ask",
+  "mention",
+  "reply",
+  "comment",
+  "share",
+  "decision",
+  "machine_update",
+  "away",
+  // #2577: someone asked one of your agents; held for you.
+  "request",
+  // #3132: an agent asks to take over a role; the handover card.
+  "role",
+] as const;
+export type ShownInboxKind = (typeof SHOWN_INBOX_KINDS)[number];
+/** Whether the For you list shows an item of this kind (and so counts it). */
+export const isShownInboxKind = (kind: string): boolean =>
+  (SHOWN_INBOX_KINDS as readonly string[]).includes(kind);
+
+/** #4730. System cards have the page Ask contract, without invented page,
+ * thread or comment coordinates. The server alone creates and binds them. */
+export const SystemAskSchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  artifactId: z.null(),
+  kind: z.enum([
+    "stream_key_mint",
+    "bus_role_handover",
+    "bus_reach_link",
+    "held_agent_request",
+  ]),
+  createdAt: Iso,
+  ask: CommentAskSchema.safeExtend({
+    irreversible: z.literal(true),
+    decider: CommentAuthorSchema,
+    expiresAt: Iso,
+  }),
+});
+export type SystemAsk = z.infer<typeof SystemAskSchema>;
+
+/** The effect and its target are always server-owned. The selected words
+ * for held requests and optional stream key label are the only extra input. */
+export const SystemAskAnswerBodySchema = z.strictObject({
+  optionId: AnswerBodySchema.shape.optionId.unwrap(),
+  allow: AllowBodySchema.optional(),
+  label: TokenLabelSchema.optional(),
+});
+export type SystemAskAnswerBody = z.infer<typeof SystemAskAnswerBodySchema>;
+
 export const InboxItemSchema = z
   .object({
     id: z.string(),
@@ -111,9 +173,7 @@ export const InboxItemSchema = z
       "comment",
       "share",
       "decision",
-      "proposal",
       "away",
-      "member_set_up",
       "machine_update",
       // #2577: someone asked one of your agents and it is held for you.
       "request",
@@ -122,9 +182,13 @@ export const InboxItemSchema = z
     ]),
     urgency: z.enum(["waiting", "approval", "plain"]).optional(),
     waitingSince: Iso.optional(),
-    /** Null only for kind "proposal", "role", "away" and "member_set_up"; every other kind has its page. */
+    /** Optional on existing role and held-request rows during the transition. */
+    systemAsk: SystemAskSchema.optional(),
+    /** A standalone Ask, role, away summary or machine update has no page. */
     artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
     actor: CommentAuthorSchema.nullable(),
+    /** Machine that failed its self-check, when this is a machine_update. */
+    machineLabel: z.string().optional(),
     /** The agent's bus identity id, used by Mute agent. */
     agentKey: z.string().optional(),
     proposal: z
@@ -144,22 +208,38 @@ export const InboxItemSchema = z
       })
       .optional(),
     text: z.string(),
-    /** A mention, reply or comment: the comment's plain text, at most 120 characters. In-app only, never in a push. */
-    excerpt: z.string().max(120).optional(),
+    /**
+     * A mention, reply or comment: the comment's plain text, at most 120
+     * characters (code points). In-app; a push never carries this field. One
+     * later exception (#2781, #2798): a person's @-mention of the member is
+     * in Updates and still pushes. With opt-in lock-screen detail on,
+     * that push shows these words (by default it says only that someone
+     * mentioned you; a bundle shows counts only).
+     */
+    excerpt: z
+      .string()
+      // Characters as the server counts them (code points), so an emoji never pushes a quote over.
+      .refine((s) => [...s].length <= 120, "At most 120 characters")
+      .optional(),
     href: SameOriginPath,
     createdAt: Iso,
     readAt: Iso.nullable(),
+    /** Stored Updates are active until Done, independently of opening them. */
+    doneAt: Iso.nullable().optional(),
     later: z.object({ until: Iso, used: z.literal(true) }).optional(),
     backFromLater: z.literal(true).optional(),
   })
   .superRefine((item, ctx) => {
     if (
       item.artifact === null &&
-      item.kind !== "proposal" &&
+      !(
+        item.kind === "ask" &&
+        item.systemAsk &&
+        item.id === `system:${item.systemAsk.id}`
+      ) &&
       item.kind !== "role" &&
       item.kind !== "away" &&
-      item.kind !== "machine_update" &&
-      item.kind !== "member_set_up"
+      item.kind !== "machine_update"
     )
       ctx.addIssue({
         code: "custom",
@@ -181,10 +261,100 @@ export const InboxSchema = z.object({
 });
 export type Inbox = z.infer<typeof InboxSchema>;
 
-export const InboxReadBodySchema = z.object({
-  ids: z.array(z.string()).max(200),
+/** #4270: the most items one desktop feed answer holds. */
+export const DESKTOP_FEED_MAX = 400;
+/** #4270: the longest `since` cursor the desktop feed takes. */
+export const DESKTOP_FEED_CURSOR_MAX = 8192;
+
+/**
+ * #4270: one item of the desktop app's feed (GET R.desktopFeed), read with the
+ * app's own token. It follows the For you inbox's rules and adds none:
+ * - `ask`: an open Ask card addressed to the caller. `actor` is who asked (an
+ *   agent, or a person) and `text` is the question.
+ * - `reply`: an agent replied in a thread the caller typed in, still unread.
+ *   `text` is the reply's words, at most 120 characters.
+ * - `mention`: an agent @-mentioned the caller, in a new thread or a reply,
+ *   still unread. `text` is the comment's words, at most 120 characters. This
+ *   is how the caller's own agent reaches them: its plain reply makes no item.
+ * `id` is the inbox item's id (an ask's is `ask:<comment id>`), so an item
+ * keeps one id for as long as it is in the feed.
+ */
+export const DesktopFeedItemSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["ask", "reply", "mention"]),
+  artifact: z.object({ id: z.string(), title: z.string() }),
+  actor: CommentAuthorSchema,
+  text: z.string(),
+  href: SameOriginPath,
+  createdAt: Iso,
 });
+export type DesktopFeedItem = z.infer<typeof DesktopFeedItemSchema>;
+
+/**
+ * #4270: the desktop feed. Without `since`, `items` is what waits now: every
+ * open ask (not put off) and the newest unread agent replies and mentions.
+ * With `since` (the `cursor` of the answer before), only items not sent
+ * before. Oldest first. `counts.asks` is always every open ask that waits.
+ */
+export const DesktopFeedSchema = z.object({
+  items: z.array(DesktopFeedItemSchema).max(DESKTOP_FEED_MAX),
+  /** Opaque: pass it back as `since`. */
+  cursor: z.string().max(DESKTOP_FEED_CURSOR_MAX),
+  counts: z.object({
+    asks: z.number().int().min(0),
+    /** Gold badge, including held requests and role approvals. Absent on older servers. */
+    needsYou: z.number().int().min(0).optional(),
+  }),
+});
+export type DesktopFeed = z.infer<typeof DesktopFeedSchema>;
+
+export const DesktopFeedQuerySchema = z.object({
+  since: z.string().min(1).max(DESKTOP_FEED_CURSOR_MAX).optional(),
+});
+export type DesktopFeedQuery = z.infer<typeof DesktopFeedQuerySchema>;
+
+/** Matches COMMENTS_MAX_THREADS so viewing a busy page never truncates threads. */
+export const INBOX_READ_MAX_THREADS = 500;
+
+export const InboxReadBodySchema = z.union([
+  z.object({
+    ids: z.array(z.string()).max(200),
+  }),
+  z
+    .object({
+      /** No threads means page-open shares only. Threads clear conversation notices only. */
+      artifactId: z.string().min(1).max(64),
+      threadId: z.string().min(1).max(64).optional(),
+      threadIds: z
+        .array(z.string().min(1).max(64))
+        .min(1)
+        .max(INBOX_READ_MAX_THREADS)
+        .optional(),
+      /**
+       * Watermark of the latest rendered comment/decision timestamp.
+       * Prevents marking a brand-new reply arriving between render and POST as read.
+       */
+      seenThrough: Iso.optional(),
+    })
+    .refine(
+      (b) => {
+        if (!b.threadId || !b.threadIds) return true;
+        const combined = new Set(b.threadIds);
+        combined.add(b.threadId);
+        return combined.size <= INBOX_READ_MAX_THREADS;
+      },
+      {
+        path: ["threadIds"],
+        message: `At most ${INBOX_READ_MAX_THREADS} distinct thread IDs allowed`,
+      },
+    ),
+]);
 export type InboxReadBody = z.infer<typeof InboxReadBodySchema>;
+
+export const InboxReadResultSchema = z.object({
+  read: z.number().int().min(0),
+});
+export type InboxReadResult = z.infer<typeof InboxReadResultSchema>;
 
 /** An IANA zone name the runtime knows ("Europe/Paris"). */
 const validZone = (z: string): boolean => {
@@ -209,6 +379,15 @@ export const InboxLaterBodySchema = z.object({
 export type InboxLaterBody = z.infer<typeof InboxLaterBodySchema>;
 
 export const NotificationPrefsSchema = z.object({
+  /**
+   * #3024 step 3: what interrupts this account. "mentions" is asks and
+   * @-mentions (the default); "everything" adds replies in my threads and
+   * shares; "none" interrupts for nothing. Optional on a write (an older client
+   * sends none) and always returned.
+   */
+  interrupt: z.enum(["mentions", "everything", "none"]).optional(),
+  /** Pause: nothing interrupts until this time. Null is not paused. Optional on a write, always returned. */
+  pausedUntil: Iso.nullable().optional(),
   /** The browser preference is shared by every enrolled device. */
   needsYou: z.object({ inApp: z.literal(true), browser: z.boolean() }),
   /** Updates appear in For you. The server always returns browser false. */
@@ -222,6 +401,15 @@ export type NotificationPrefs = z.infer<typeof NotificationPrefsSchema>;
 
 export const PushKeySchema = z.object({ publicKey: Base64Url });
 export type PushKey = z.infer<typeof PushKeySchema>;
+
+/** #3024 step 3: the answer to "Send a test". */
+export const PushTestResultSchema = z.object({
+  /** Devices the push service accepted it for. */
+  sent: z.number().int().min(0),
+  /** Devices enrolled when the test was sent. */
+  devices: z.number().int().min(0),
+});
+export type PushTestResult = z.infer<typeof PushTestResultSchema>;
 
 export const PushSubscribeBodySchema = z.object({
   endpoint: z
@@ -268,6 +456,49 @@ export const PushSubscriptionPatchBodySchema = z
     (b) => b.needsYou !== undefined || b.updates !== undefined,
     "send needsYou or updates",
   );
+/**
+ * #4453 Slice 2: an iPhone's Apple Push registration (POST R.meApnsDevices).
+ * The token is the hex string iOS hands the app (64 to 200 hex characters,
+ * which covers today's 32-byte tokens and Apple's longer ones). The bundle id
+ * must be a reverse-DNS name and equal the server's APNS_BUNDLE_ID (the route
+ * answers 400 otherwise). Unknown keys are refused.
+ */
+export const ApnsRegisterBodySchema = z.strictObject({
+  deviceToken: z
+    .string()
+    .regex(
+      /^[0-9a-fA-F]{64,200}$/,
+      "deviceToken must be 64 to 200 hex characters",
+    )
+    .transform((t) => t.toLowerCase()),
+  environment: z.enum(["sandbox", "production"]),
+  bundleId: z
+    .string()
+    .max(155)
+    .regex(
+      /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/,
+      "bundleId must be a reverse-DNS name",
+    ),
+  label: z.string().max(80).optional(),
+  installationId: z.uuid().optional(),
+});
+export type ApnsRegisterBody = z.infer<typeof ApnsRegisterBodySchema>;
+
+export const ApnsDevicesSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string().nullable(),
+      environment: z.enum(["sandbox", "production"]),
+      createdAt: Iso,
+      lastSentAt: Iso.nullable(),
+      lastProviderStatus: z.number().int().nullable().optional(),
+      lastProviderReason: z.string().max(200).nullable().optional(),
+    }),
+  ),
+});
+export type ApnsDevices = z.infer<typeof ApnsDevicesSchema>;
+
 export type PushSubscriptionPatchBody = z.infer<
   typeof PushSubscriptionPatchBodySchema
 >;
@@ -282,19 +513,41 @@ export const PushPayloadSchema = z.object({
 });
 export type PushPayload = z.infer<typeof PushPayloadSchema>;
 
-export const InboxMuteBodySchema = z.object({
-  kind: z.enum(["agent", "page"]),
-  id: z.string(),
-});
+export const InboxMuteKindSchema = z.enum(["agent", "page"]);
+export type InboxMuteKind = z.infer<typeof InboxMuteKindSchema>;
+
+/**
+ * POST R.meInboxMutes. One of:
+ * - `{ kind, id }`: a page id, or an agent id as For you gives it (`InboxItem.agentKey`).
+ * - `{ kind: "agent", artifactId, threadId, agentKey }` (#2921): one of the caller's own agents
+ *   in a thread's agents list (ThreadAgent `canMute`). The server resolves it; no identity id is
+ *   ever sent to a page reader.
+ * - `{ kind: "agent", grantId }` (#2921): one of the caller's own connections (Settings, Agents).
+ */
+export const InboxMuteBodySchema = z.union([
+  z.strictObject({ kind: InboxMuteKindSchema, id: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal("agent"),
+    artifactId: z.string().min(1).max(64),
+    threadId: z.string().min(1).max(64),
+    agentKey: z.string().min(1).max(128),
+  }),
+  z.strictObject({
+    kind: z.literal("agent"),
+    grantId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  }),
+]);
 export type InboxMuteBody = z.infer<typeof InboxMuteBodySchema>;
 
+export const InboxMuteSchema = z.object({
+  kind: InboxMuteKindSchema,
+  /** What R.meInboxMute(kind, id) takes to unmute it. */
+  id: z.string(),
+  name: z.string(),
+});
+export type InboxMute = z.infer<typeof InboxMuteSchema>;
+
 export const InboxMutesSchema = z.object({
-  items: z.array(
-    z.object({
-      kind: z.enum(["agent", "page"]),
-      id: z.string(),
-      name: z.string(),
-    }),
-  ),
+  items: z.array(InboxMuteSchema),
 });
 export type InboxMutes = z.infer<typeof InboxMutesSchema>;

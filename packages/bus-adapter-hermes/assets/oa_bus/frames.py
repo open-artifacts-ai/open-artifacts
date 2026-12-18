@@ -224,7 +224,8 @@ def check_adapter_frame(frame):
             lambda v: isinstance(v, str) and _PROOF_HASH.fullmatch(v) is not None,
             "a sha256 hex",
         )
-        extra = set(frame) - {"v", "id", "type", "hash"}
+        _opt(frame, "origin", lambda v: _is_str(v, 1, 256), "an origin")
+        extra = set(frame) - {"v", "id", "type", "hash", "origin"}
         if extra:
             _fail(f"link_proof: unexpected {sorted(extra)[0]}")
     elif t == "self":

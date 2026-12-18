@@ -1,0 +1,203 @@
+import { REPO_URL } from "@oa/shared";
+import { describe, expect, it, vi } from "vitest";
+import { desktopPlatform } from "../src/lib/desktop-platform";
+import {
+  desktopRelease,
+  parseDesktopRelease,
+} from "../src/lib/desktop-release";
+import { signedDesktopRelease } from "../src/lib/landing";
+
+const releases = `${REPO_URL}/releases`;
+const asset = (suffix: string, version = "1.2.3") => {
+  const name = `Open-Artifacts-${version}-${suffix}`;
+  return {
+    name,
+    state: "uploaded",
+    size: 12345,
+    digest: `sha256:${"f".repeat(64)}`,
+    browser_download_url: `${releases}/download/desktop-stable/${name}`,
+  };
+};
+const arm = asset("mac-arm64.dmg");
+const intel = asset("mac-x64.dmg");
+const windows = asset("win-x64-setup.exe");
+const release = {
+  draft: false,
+  prerelease: false,
+  tag_name: "desktop-stable",
+  assets: [arm, intel, windows],
+};
+
+describe("Desktop stable channel", () => {
+  it("uses the dedicated release, packager names and GitHub asset digests", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        ...release,
+        assets: [
+          windows,
+          asset("win-x64.zip"),
+          intel,
+          arm,
+          asset("mac-arm64.dmg.sha256"),
+        ],
+      }),
+    );
+    const result = await desktopRelease(request);
+    expect(request).toHaveBeenCalledWith(
+      "https://api.github.com/repos/open-artifacts-ai/open-artifacts/releases/tags/desktop-stable",
+      expect.objectContaining({
+        redirect: "error",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(result?.version).toBe("1.2.3");
+    expect(result?.notes).toBe(`${releases}/tag/desktop-stable`);
+    for (const [id, file] of [
+      ["mac-arm64", arm],
+      ["mac-x64", intel],
+      ["win-x64", windows],
+    ] as const)
+      expect(result?.downloads.get(id)).toEqual({
+        url: file.browser_download_url,
+        sha256: file.digest.slice(7),
+      });
+  });
+
+  it.each([
+    { draft: true },
+    { prerelease: true },
+    { tag_name: "desktop-canary" },
+    { tag_name: "v1.2.3" },
+    { assets: null },
+    { assets: [] },
+    { assets: [arm, intel, asset("win-x64.zip")] },
+    { assets: [arm, windows, intel, intel] },
+    { assets: [arm, intel, asset("win-x64-setup.exe", "1.2.4")] },
+    { assets: [arm, intel, asset("win-x64-setup.exe", "1.2.3-rc.1")] },
+  ])("rejects unpublished, ambiguous or incomplete releases %#", (change) => {
+    expect(parseDesktopRelease({ ...release, ...change })).toBeNull();
+  });
+
+  it.each([
+    { state: "starter" },
+    { size: 0 },
+    { digest: null },
+    { digest: "sha256:abc" },
+    { browser_download_url: "https://other.example/file.exe" },
+    { browser_download_url: arm.browser_download_url },
+    {
+      browser_download_url: windows.browser_download_url.replace(
+        "desktop-stable",
+        "desktop-canary",
+      ),
+    },
+  ])("never advertises a mismatched or unfinished asset %#", (change) => {
+    expect(
+      parseDesktopRelease({
+        ...release,
+        assets: [arm, intel, { ...windows, ...change }],
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps the static build usable before launch and on network or JSON failure", async () => {
+    for (const status of [404, 403, 503, 200])
+      expect(
+        await desktopRelease(
+          async () => new Response("unavailable", { status }),
+        ),
+      ).toBeNull();
+    expect(
+      await desktopRelease(async () => {
+        throw new Error("offline");
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("Desktop installer detection", () => {
+  const mac = {
+    platform: "MacIntel",
+    userAgent: "Macintosh; Intel Mac OS X 10_15_7",
+    maxTouchPoints: 0,
+  };
+  const windows = {
+    platform: "Win32",
+    userAgent: "Windows NT 10.0; Win64; x64",
+    maxTouchPoints: 0,
+  };
+  it.each([
+    [mac, "macOS", "arm", "64", "mac-arm64"],
+    [mac, "macOS", "x86", "64", "mac-x64"],
+    [windows, "Windows", "x86", "64", "win-x64"],
+    [windows, "Windows", "x86", "32", null],
+    [windows, "Windows", "arm", "64", null],
+    [mac, "Linux", "x86", "64", null],
+  ] as const)(
+    "uses the reported platform and chip %#",
+    async (browser, platform, architecture, bitness, expected) => {
+      expect(
+        await desktopPlatform({
+          ...browser,
+          userAgentData: {
+            platform,
+            getHighEntropyValues: async () => ({ architecture, bitness }),
+          },
+        }),
+      ).toBe(expected);
+    },
+  );
+  it("avoids guessing from MacIntel or selecting a Mac installer on iPad", async () => {
+    expect(await desktopPlatform(mac)).toBeNull();
+    expect(
+      await desktopPlatform({
+        ...mac,
+        userAgentData: {
+          platform: "macOS",
+          getHighEntropyValues: async () => {
+            throw new Error("denied");
+          },
+        },
+      }),
+    ).toBeNull();
+    expect(
+      await desktopPlatform({
+        ...mac,
+        maxTouchPoints: 5,
+        userAgent: "Macintosh arm64",
+      }),
+    ).toBeNull();
+    expect(
+      await desktopPlatform({ ...mac, userAgent: "Macintosh arm64" }),
+    ).toBe("mac-arm64");
+    expect(
+      await desktopPlatform({ ...mac, userAgent: "Macintosh x86_64" }),
+    ).toBe("mac-x64");
+    expect(await desktopPlatform(windows)).toBe("win-x64");
+  });
+});
+
+it("only promotes a Windows installer matching the signed build digest", () => {
+  const stable = parseDesktopRelease(release);
+  const macs = new Map([
+    [
+      "mac-arm64",
+      { url: arm.browser_download_url, sha256: arm.digest.slice(7) },
+    ],
+    [
+      "mac-x64",
+      { url: intel.browser_download_url, sha256: intel.digest.slice(7) },
+    ],
+  ]);
+  expect(signedDesktopRelease(null)).toBeNull();
+  expect(signedDesktopRelease(stable)?.downloads).toEqual(macs);
+  expect(signedDesktopRelease(stable, "0".repeat(64))?.downloads).toEqual(macs);
+  expect(
+    signedDesktopRelease(stable, windows.digest.slice(7))?.downloads.get(
+      "win-x64",
+    ),
+  ).toEqual({
+    url: windows.browser_download_url,
+    sha256: windows.digest.slice(7),
+  });
+});

@@ -1,7 +1,10 @@
+import { inDomains } from "@oa/auth-core";
 import type { DirectoryMode, Member } from "@oa/shared";
 import { brokerTransportKind } from "../auth/broker-transport.js";
+import { authConfig } from "../auth/config.js";
 import { scopedPlan } from "../billing/features.js";
 import { billingActive, directoryPlanError } from "../billing/plan.js";
+import { stmt } from "../db/stmt.js";
 import { directoryClient } from "../directory/client.js";
 import { directorySignIn, SignInRefused } from "../directory/signin.js";
 import { readBinding } from "../directory/store.js";
@@ -21,13 +24,50 @@ import { directoryMode } from "./spaces.js";
  * lets the sign-in proceed (fail static, decided inside directorySignIn);
  * anything unexpected that escapes it is a refusal (fail closed).
  */
-export async function onGoogleSignIn(env: Env, user: Member): Promise<void> {
+export async function checkDirectorySignIn(
+  env: Env,
+  user: Member,
+): Promise<void> {
   try {
     await directorySignIn(env, user);
   } catch (e) {
     if (e instanceof SignInRefused) throw e;
     logWarn("directory_signin", e);
     throw new SignInRefused("unverified");
+  }
+}
+
+/** Linked methods inherit the tenant of the stored Google directory identity. */
+export async function directoryTenantAllowsSession(
+  env: Env,
+  userId: string,
+): Promise<boolean> {
+  const { domains } = authConfig(env);
+  if (!domains.length) return true;
+  const bound = await stmt(
+    env.DB,
+    "select tenant from identities where user_id=?1 and provider='google' and directory_bound=1",
+  )
+    .bind(userId)
+    .first<{ tenant: string }>();
+  if (!bound) return true;
+  // Legacy rows bound by MARK_BOUND before tenant backfill have tenant = '';
+  // fall back to the active directory binding's domain (fail closed if absent).
+  const tenant = bound.tenant || (await readBinding(env)).binding?.domain;
+  return inDomains(domains, tenant);
+}
+
+export async function directoryAllowsLinkedSignIn(
+  env: Env,
+  user: Member,
+): Promise<boolean> {
+  if (!(await directoryTenantAllowsSession(env, user.id))) return false;
+  try {
+    await checkDirectorySignIn(env, user);
+    return true;
+  } catch (e) {
+    if (e instanceof SignInRefused) return false;
+    throw e;
   }
 }
 

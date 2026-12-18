@@ -2,6 +2,7 @@
 // - OA draws the card over `[data-oa-ask]` (never inside the iframe) with home
 //   page title, "See it in context" link, placer note, and decided state
 // - unreadable/unknown slots omitted by the server collapse to 0px (no placeholder)
+// #4373: sticky/fixed bars inside the iframe clip overlaid ask cards
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { type CommentThread, PROTOCOL_VERSION, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
 const HOME_ID = "HomePage00000001";
@@ -20,14 +21,12 @@ test.use({
   launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] },
 });
 
-test("cross-page ask slot renders over frame, decided state shows, and unknown slot collapses", async ({
-  page,
-}) => {
+async function openPlacedAsk(page: Page, query = "") {
   const manifest = JSON.parse(
     readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
   );
   const schemas = manifest["src/schemas.ts"].file as string;
-  const html = `<!doctype html><meta name="oa-format" content="html"><body style="margin:0;padding:24px;font:16px system-ui">
+  const html = `<!doctype html><meta name="oa-format" content="html"><body style="margin:0;padding:24px;min-height:200vh;font:16px system-ui">
     <h1>Release tracker</h1>
     <div data-oa-ask="lead-pick" style="margin:16px 0"></div>
     <div data-oa-ask="hidden-pick" style="margin:16px 0"></div>
@@ -93,8 +92,75 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
     { id: ID, homeId: HOME_ID },
   );
 
-  await page.goto(`/a/${ID}?mock=agents`);
+  await page.goto(`/a/${ID}?mock=agents${query}`);
+}
 
+for (const [width, flat] of [
+  [390, true],
+  [390, false],
+  [959, false],
+  [1280, true],
+  [1280, false],
+] as const) {
+  test(`side panel stays clickable over embedded asks (${width}px, ${flat ? "flat" : "classic"})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    // Classic phones show Comments in a separate dialog. Exercise their Details tab.
+    const details = !flat && width === 390;
+    await openPlacedAsk(
+      page,
+      `&panel=open&tab=${details ? "details" : "comments"}&flags=viewer.top_nav_v2=${flat}`,
+    );
+    const panel = page.getByRole("complementary", { name: "Side panel" });
+    await expect(
+      panel
+        .getByRole("tablist")
+        .first()
+        .getByRole("tab", {
+          name: details ? "Details" : /^Comments/,
+          selected: true,
+        }),
+    ).toBeVisible();
+    const link = page.locator(
+      '[data-ask-slot="lead-pick"] [data-ask-slot-context]',
+    );
+    await expect(link).toBeInViewport();
+    // Hit-test a real link, which would take the click if the card painted on top.
+    if (width < 960) {
+      const sheet = flat && width === 390;
+      const hitAtLink = () =>
+        link.evaluate((el) => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          const top = document.elementFromPoint(x + width / 2, y + height / 2);
+          return {
+            panel: !!top?.closest('aside[aria-label="Side panel"]'),
+            backdrop: !!top?.closest("[data-sheet-backdrop]"),
+          };
+        });
+      if (sheet) {
+        // Half-height phone Comments sheet shields the page behind its backdrop,
+        // and expanding it covers the embedded ask directly with the sheet.
+        expect((await hitAtLink()).backdrop).toBe(true);
+        await panel.locator("[data-sheet-handle]").click();
+        await expect(panel).toHaveAttribute("data-sheet-height", "full");
+        await expect.poll(async () => (await hitAtLink()).panel).toBe(true);
+      } else {
+        expect((await hitAtLink()).panel).toBe(true);
+      }
+    } else {
+      await link.click({ trial: true });
+    }
+    await panel.getByRole("button", { name: "Close panel" }).click();
+    await expect(panel).toBeHidden();
+    await link.click({ trial: true });
+  });
+}
+
+test("cross-page ask slot renders over frame, decided state shows, and unknown slot collapses", async ({
+  page,
+}) => {
+  await openPlacedAsk(page);
   // OA draws the overlay card in parent DOM (not inside the sandboxed iframe)
   const card = page.locator('[data-ask-slot="lead-pick"]');
   await expect(card).toBeVisible();
@@ -122,6 +188,214 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
     )
     .toBe(0);
 });
+
+test("wheel over a placed card scrolls its iframe and tracks every reported position", async ({
+  page,
+}) => {
+  await openPlacedAsk(page);
+  const card = page.locator('[data-ask-slot="lead-pick"]');
+  const slot = page
+    .frameLocator("iframe.oa-vframe")
+    .locator('[data-oa-ask="lead-pick"]');
+  await expect(card).toBeVisible();
+  await expect(slot).toHaveAttribute("data-oa-ask-sized", /^[1-9]\d*$/);
+  const reports = await card.evaluateHandle((el) => {
+    const samples: Array<{ y: number; offset: number }> = [];
+    // The viewer bridge is already mounted. Sample the committed DOM in the
+    // same message dispatch to catch an extra layout or React frame of lag.
+    const overlay = el.closest("[data-ask-slots]");
+    if (!overlay) throw new Error("Missing ask overlay");
+    window.addEventListener("message", (e) => {
+      if (
+        e.source !==
+          document.querySelector<HTMLIFrameElement>("iframe.oa-vframe")
+            ?.contentWindow ||
+        e.data?.type !== "ask.slots"
+      )
+        return;
+      const marker = e.data.slots.find(
+        (s: { key: string }) => s.key === "lead-pick",
+      );
+      if (marker) {
+        const y = marker.rect.y;
+        samples.push({
+          y,
+          offset:
+            el.getBoundingClientRect().top -
+            overlay.getBoundingClientRect().top -
+            y,
+        });
+      }
+    });
+    return samples;
+  });
+
+  for (const delta of [32, 24, -16]) {
+    const before = await slot.evaluate(() => window.scrollY);
+    await card.hover();
+    await page.mouse.wheel(0, delta);
+    await expect
+      .poll(() => slot.evaluate(() => window.scrollY))
+      .toBe(before + delta);
+    const y = await slot.evaluate((el) => el.getBoundingClientRect().y);
+    await expect
+      .poll(() => reports.evaluate((samples) => samples.at(-1)?.y))
+      .toBe(y);
+  }
+  const offsets = await reports.evaluate((samples) =>
+    samples.map((s) => Math.abs(s.offset)),
+  );
+  expect(Math.max(...offsets)).toBeLessThanOrEqual(1);
+});
+
+for (const width of [1100, 390]) {
+  for (const scheme of ["light", "dark"] as const) {
+    test(`live reference and list answer at home and clear on revoked access (${width}, ${scheme})`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: 850 });
+      await page.emulateMedia({ colorScheme: scheme });
+      const manifest = JSON.parse(
+        readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
+      );
+      const schemas = manifest["src/schemas.ts"].file as string;
+      const html = `<!doctype html><meta name="oa-format" content="html"><body style="margin:0;padding:24px;font:16px system-ui">
+    <style>:root{color-scheme:light dark}body{background:Canvas;color:CanvasText}</style><h1>Platform status</h1>
+    <p>Sign-up page: built and checked. Blocked on <a href="#oa-ask-release">an ask</a></p>
+    <div data-oa-ask-list="team"></div>
+    <script>window.__nonce=new URLSearchParams(location.hash.slice(1)).get("oa")</script>
+    <script src="/_oa/runtime.js"></script>
+    <script>import("/_oa/${schemas}").then(()=>queueMicrotask(()=>parent.postMessage({oa:1,type:"hello",protocol:${PROTOCOL_VERSION},kind:"html",nonce:window.__nonce},"*")))</script>
+  </body>`;
+
+      await page
+        .context()
+        .route("https://content.example.com/**", async (r) => {
+          const u = new URL(r.request().url());
+          if (u.pathname.startsWith("/_oa/")) {
+            const name = u.pathname.endsWith("/runtime.js")
+              ? manifest["src/index.ts"].file
+              : u.pathname.split("/").pop();
+            return r.fulfill({
+              contentType: "text/javascript",
+              body: readFileSync(join(DIST, name ?? ""), "utf8"),
+            });
+          }
+          return r.fulfill({ contentType: "text/html", body: html });
+        });
+
+      const me = structuredClone(fixtures.me);
+      me.flags["asks.phase2"] = true;
+      await page.addInitScript(
+        ({ me, id, home }) => {
+          let answered = false;
+          const real = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const req = new Request(input, init);
+            const url = new URL(req.url);
+            if (url.pathname === "/api/v1/me") return Response.json(me);
+            if (
+              url.pathname ===
+                `/api/v1/artifacts/${home}/comments/thread/comments/home-answer/answer` &&
+              req.method === "POST"
+            ) {
+              answered = true;
+              return Response.json({
+                id: "home-answer",
+                body: "Release the sign-up page?",
+                author: { kind: "agent", name: "OA Platform", me: false },
+                createdAt: "2026-12-01T10:00:00Z",
+                editedAt: null,
+                typed: false,
+                can: { edit: false, delete: false },
+              });
+            }
+            if (url.pathname === `/api/v1/artifacts/${id}/ask-slots`) {
+              const reply = (items: unknown[]) =>
+                Response.json(
+                  url.searchParams.get("view") === "list"
+                    ? { items, nextOffset: null }
+                    : items,
+                );
+              if (sessionStorage.getItem("revoked")) return reply([]);
+              const user = { kind: "user", id: "me", me: true, name: "Leo" };
+              return reply([
+                {
+                  key: "release",
+                  home: { artifactId: home, title: "Opening runbook" },
+                  threadId: "thread",
+                  commentId: "home-answer",
+                  author: { kind: "agent", name: "OA Platform", me: false },
+                  ask: {
+                    question: "Release the sign-up page?",
+                    options: [
+                      { id: "yes", label: "Ready to build" },
+                      { id: "no", label: "Wait" },
+                    ],
+                    to: [user],
+                    closed: answered,
+                    ...(answered && {
+                      answer: {
+                        optionId: "yes",
+                        by: user,
+                        at: "2026-12-01T10:00:00Z",
+                        typed: true,
+                        yes: true,
+                      },
+                    }),
+                  },
+                },
+              ]);
+            }
+            return real(input, init);
+          };
+        },
+        { me, id: ID, home: HOME_ID },
+      );
+      await page.goto(`/a/${ID}?mock=agents`);
+      const chip = page.getByRole("button", { name: "◷ Ask · waiting on Leo" });
+      const list = page.getByRole("region", { name: "Live asks" });
+      await expect(chip).toBeVisible();
+      await expect(list).toContainText("Release the sign-up page?");
+      const shot = info.outputPath("live-chips-and-list.png");
+      await page.screenshot({ path: shot });
+      await info.attach("live-chips-and-list", {
+        path: shot,
+        contentType: "image/png",
+      });
+      await chip.click();
+      const details = page.getByRole("dialog", { name: "Ask details" });
+      await expect(details).toBeVisible();
+      const close = details.getByRole("button", { name: "Close" });
+      await expect(close).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(chip).toBeFocused();
+      await chip.click();
+      await page
+        .locator('[data-slot="dialog-overlay"]')
+        .click({ position: { x: 4, y: 4 } });
+      await expect(details).toHaveCount(0);
+      await expect(chip).toBeFocused();
+      await chip.click();
+      await details.getByRole("button", { name: "Ready to build" }).click();
+      await expect(details).toContainText("Decided: Ready to build");
+      await close.click();
+      const answeredChip = page.getByTitle("✓ Decided: Ready to build");
+      await expect(answeredChip).toBeFocused();
+      await expect(list).toContainText("Decided: Ready to build");
+      await answeredChip.click();
+      await page.evaluate(() => sessionStorage.setItem("revoked", "1"));
+      await expect(
+        page.getByRole("button", { name: "An ask you can't open" }),
+      ).toBeDisabled({ timeout: 12000 });
+      await expect(details).toHaveCount(0);
+      await expect(list).toContainText("Nothing is waiting on you.");
+      await expect(
+        page.frameLocator("iframe.oa-vframe").locator("body"),
+      ).not.toContainText("Ready to build");
+    });
+  }
+}
 
 // Resolve `localhost` to the literal loopback IP (`::1` or `127.0.0.1`) that
 // Vite actually bound, bypassing glibc `AI_ADDRCONFIG`. In Linux containers
@@ -343,7 +617,13 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
       res.end(JSON.stringify(body));
     };
 
-    if (req.method === "GET" && path === R.me) return json(fixtures.me);
+    // The pre-phase2 placed card ("Open the thread to answer."): asks.phase2
+    // is GA, so this test's /me pins it off.
+    if (req.method === "GET" && path === R.me)
+      return json({
+        ...fixtures.me,
+        flags: { ...fixtures.me.flags, "asks.phase2": false },
+      });
     if (req.method === "GET" && path === R.artifact(ID)) return json(landing);
     if (req.method === "GET" && path === R.versions(ID)) return json(versions);
     if (req.method === "GET" && path === R.artifactAgents(ID)) return json([]);
@@ -647,11 +927,15 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     await runbookThread.getByRole("button", { name: /^Edit$/ }).click();
     await runbookThread
       .getByRole("textbox")
-      .fill("Use the new opening runbook? (revised)");
+      .fill("Revised: start the new runbook on Monday.");
     await runbookThread.getByRole("button", { name: /^Save$/ }).click();
     await editRefetch;
-    await expect(runbookThread).toContainText(
-      "Use the new opening runbook? (revised)",
+    // #3776: check the settled card, not a frame mid-save. The edit box closes
+    // once the PATCH settles. The ask card hides a body that repeats the
+    // question (#3752), so the edit is new context that must show below it.
+    await expect(runbookThread.getByRole("textbox")).toHaveCount(0);
+    await expect(runbookThread.locator("[data-ask-body]")).toContainText(
+      "Revised: start the new runbook on Monday.",
     );
 
     // 3. Withdraw eligible unanswered slotted ask "runbook" via the real
@@ -710,4 +994,96 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     proxy.closeAllConnections();
     await new Promise<void>((resolve) => proxy.close(() => resolve()));
   }
+});
+
+test("sticky header inside iframe clips the overlaid ask card (#4373)", async ({
+  page,
+}) => {
+  const manifest = JSON.parse(
+    readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
+  );
+  const schemas = manifest["src/schemas.ts"].file as string;
+  const html = `<!doctype html><meta name="oa-format" content="html"><body style="margin:0;min-height:300vh;font:16px system-ui">
+    <header style="position:sticky;top:0;height:60px;background:#333;z-index:10">Nav</header>
+    <div style="padding:24px">
+      <div data-oa-ask="clipped-slot" style="margin:0 0 16px"></div>
+      <p style="height:2000px">Long content</p>
+    </div>
+    <script>window.__nonce=new URLSearchParams(location.hash.slice(1)).get("oa")</script>
+    <script src="/_oa/runtime.js"></script>
+    <script>import("/_oa/${schemas}").then(()=>queueMicrotask(()=>parent.postMessage({oa:1,type:"hello",protocol:${PROTOCOL_VERSION},kind:"html",nonce:window.__nonce},"*")))</script>
+  </body>`;
+
+  await page.context().route("https://content.example.com/**", async (r) => {
+    const u = new URL(r.request().url());
+    if (u.pathname.startsWith("/_oa/")) {
+      const name = u.pathname.endsWith("/runtime.js")
+        ? manifest["src/index.ts"].file
+        : u.pathname.split("/").pop();
+      return r.fulfill({
+        contentType: "text/javascript",
+        body: readFileSync(join(DIST, name ?? ""), "utf8"),
+      });
+    }
+    return r.fulfill({ contentType: "text/html", body: html });
+  });
+
+  await page.addInitScript(
+    ({ id, homeId }) => {
+      const real = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = new Request(input, init).url;
+        if (url.includes(`/api/v1/artifacts/${id}/ask-slots`))
+          return Response.json([
+            {
+              key: "clipped-slot",
+              home: { artifactId: homeId, title: "Clip test" },
+              threadId: "t-clip-1",
+              commentId: "c-clip-1",
+              author: { kind: "agent", name: "Bot", me: false },
+              ask: {
+                question: "Approve?",
+                options: [
+                  { id: "y", label: "Yes" },
+                  { id: "n", label: "No" },
+                ],
+                to: [{ kind: "user", id: "me", name: "Me", me: true }],
+                closed: false,
+              },
+            },
+          ]);
+        return real(input, init);
+      };
+    },
+    { id: ID, homeId: HOME_ID },
+  );
+
+  await page.goto(`/a/${ID}?mock=agents`);
+  const card = page.locator('[data-ask-slot="clipped-slot"]');
+  await expect(card).toBeVisible();
+
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const slot = frame.locator('[data-oa-ask="clipped-slot"]');
+  await expect(slot).toHaveAttribute("data-oa-ask-sized", /^[1-9]\d*$/);
+
+  // Scroll the iframe so the ask slot moves behind the sticky header
+  await card.hover();
+  await page.mouse.wheel(0, 200);
+  await expect
+    .poll(() => slot.evaluate(() => window.scrollY))
+    .toBeGreaterThan(50);
+
+  // The card should now have a clip-path that trims from the top
+  await expect
+    .poll(() =>
+      card.evaluate((el) => {
+        const cp = el.style.clipPath;
+        if (!cp?.startsWith("inset(")) return null;
+        const top = Number.parseFloat(
+          cp.match(/inset\(([0-9.]+)px/)?.[1] ?? "0",
+        );
+        return top > 0 ? top : null;
+      }),
+    )
+    .not.toBeNull();
 });

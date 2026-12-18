@@ -11,7 +11,9 @@ import { deriveKey } from "../auth/keys.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { installCache } from "../install-cache.js";
 import { logInfo, logWarn } from "../log.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import {
   b64urlDecode,
   b64urlEncode,
@@ -171,11 +173,10 @@ function pemToPkcs8(pemRaw: string): Uint8Array<ArrayBuffer> | null {
   return null;
 }
 
-const importedAppKeys = new Map<string, Promise<CryptoKey>>();
-const installationTokens = new Map<
-  string,
-  { token: string; expiresAt: number }
->();
+const importedAppKeys = new BoundedMemo<CryptoKey>();
+const installationTokensFor = installCache(
+  () => new Map<string, { token: string; expiresAt: number }>(),
+);
 
 export type PrivateReadMemoryEntry = {
   repo: string;
@@ -184,18 +185,23 @@ export type PrivateReadMemoryEntry = {
   expiresAt: number;
 };
 
-const privateReadMemory = new Map<string, PrivateReadMemoryEntry>();
+const privateReadMemoryFor = installCache(
+  () => new Map<string, PrivateReadMemoryEntry>(),
+);
 
 export function getPrivateReadMemory(
   key: string,
+  env?: Env,
 ): PrivateReadMemoryEntry | undefined {
-  return privateReadMemory.get(key);
+  return privateReadMemoryFor(env).get(key);
 }
 
 export function setPrivateReadMemory(
   key: string,
   entry: PrivateReadMemoryEntry,
+  env?: Env,
 ): void {
+  const privateReadMemory = privateReadMemoryFor(env);
   privateReadMemory.delete(key);
   while (privateReadMemory.size >= PRIVATE_READ_CACHE_MAX) {
     const oldest = privateReadMemory.keys().next().value;
@@ -205,7 +211,8 @@ export function setPrivateReadMemory(
   privateReadMemory.set(key, entry);
 }
 
-export function clearPrivateReadCache(repo?: string): void {
+export function clearPrivateReadCache(repo?: string, env?: Env): void {
+  const privateReadMemory = privateReadMemoryFor(env);
   if (!repo) {
     privateReadMemory.clear();
     return;
@@ -215,36 +222,32 @@ export function clearPrivateReadCache(repo?: string): void {
   }
 }
 
-export function clearGithubAppCaches(): void {
-  installationTokens.clear();
-  privateReadMemory.clear();
+export function clearGithubAppCaches(env?: Env): void {
+  installationTokensFor(env).clear();
+  privateReadMemoryFor(env).clear();
 }
 
 async function importAppSigningKey(pem: string): Promise<CryptoKey> {
   const cacheKey = await sha256Hex(pem);
-  let k = importedAppKeys.get(cacheKey);
-  if (!k) {
-    k = (async () => {
-      const der = pemToPkcs8(pem);
-      if (!der)
-        throw new ApiError("github_unavailable", "GitHub App key invalid");
-      try {
-        return await crypto.subtle.importKey(
-          "pkcs8",
-          der,
-          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-          false,
-          ["sign"],
-        );
-      } catch {
-        throw new ApiError("github_unavailable", "GitHub App key invalid");
-      } finally {
-        der.fill(0);
-      }
-    })();
-    k.catch(() => importedAppKeys.delete(cacheKey));
-    importedAppKeys.set(cacheKey, k);
+  const hit = importedAppKeys.get(cacheKey);
+  if (hit) return hit;
+  const der = pemToPkcs8(pem);
+  if (!der) throw new ApiError("github_unavailable", "GitHub App key invalid");
+  let k: CryptoKey;
+  try {
+    k = await crypto.subtle.importKey(
+      "pkcs8",
+      der,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+  } catch {
+    throw new ApiError("github_unavailable", "GitHub App key invalid");
+  } finally {
+    der.fill(0);
   }
+  importedAppKeys.set(cacheKey, k);
   return k;
 }
 
@@ -645,7 +648,7 @@ export async function finishGithubAppManifest(
     )
       .bind(GITHUB_APP_ROW_ID, appId, slug, now, actor.id)
       .run();
-    clearGithubAppCaches();
+    clearGithubAppCaches(env);
     logWarn("github_app_writable_permissions_refused", undefined, { slug });
     await audit(
       env,
@@ -698,6 +701,15 @@ export async function verifyGithubAppPermissions(
   actor?: Member,
   now = Date.now(),
 ): Promise<GithubAppView> {
+  await persistGithubAppPermissions(env, actor, now);
+  return getGithubAppStatus(env);
+}
+
+async function persistGithubAppPermissions(
+  env: Env,
+  actor: Member | undefined,
+  now: number,
+): Promise<void> {
   if (!githubReadsConfigured(env)) {
     throw new ApiError(
       "github_unavailable",
@@ -733,69 +745,88 @@ export async function verifyGithubAppPermissions(
     : "writable_permissions";
 
   if (permissionsOk) {
-    const { results: instRows } = await stmt(
+    const { results: repos } = await stmt(
       env.DB,
-      `select distinct installation_id as installationId
-       from github_repos
-       where installation_id is not null and suspended_at is null
-       limit 25`,
-    ).all<{ installationId: number }>();
+      `with installations as (
+         select distinct installation_id from github_repos
+         where installation_id is not null and suspended_at is null
+         order by installation_id limit 25
+       )
+       select r.repo, r.installation_id as installationId,
+         r.verification_generation as generation
+       from github_repos r join installations i using (installation_id)
+       where r.suspended_at is null order by r.installation_id, r.repo`,
+    ).all<{
+      repo: string;
+      installationId: number;
+      generation: string | null;
+    }>();
 
-    for (const row of instRows) {
-      let instRes: Response;
-      try {
-        instRes = await fetchWithAppJwt(
-          env,
-          `/app/installations/${row.installationId}`,
+    const suspended = new Set<number>();
+    try {
+      for (const installationId of new Set(
+        repos.map((repo) => repo.installationId),
+      )) {
+        let instRes: Response;
+        try {
+          instRes = await fetchWithAppJwt(
+            env,
+            `/app/installations/${installationId}`,
+          );
+        } catch {
+          permissionsOk = false;
+          permissionsError = "verification_failed";
+          break;
+        }
+        if (instRes.status === 404) {
+          await instRes.body?.cancel().catch(() => {});
+          suspended.add(installationId);
+          continue;
+        }
+        if (!instRes.ok) {
+          await instRes.body?.cancel().catch(() => {});
+          permissionsOk = false;
+          permissionsError = "verification_failed";
+          break;
+        }
+        const instBody = (await instRes.json()) as {
+          permissions?: unknown;
+          suspended_at?: unknown;
+        };
+        if (!hasOnlyReadPermissions(instBody.permissions)) {
+          permissionsOk = false;
+          permissionsError = "writable_permissions";
+          break;
+        }
+        if (instBody.suspended_at != null) {
+          clearGithubAppCaches(env);
+          suspended.add(installationId);
+        }
+      }
+    } finally {
+      // Preserve suspensions discovered before an error or permission refusal.
+      // The full installation window costs the same two writes as one repo.
+      if (suspended.size > 0) {
+        const snapshot = JSON.stringify(
+          repos.filter(({ installationId }) => suspended.has(installationId)),
         );
-      } catch {
-        permissionsOk = false;
-        permissionsError = "verification_failed";
-        break;
-      }
-      if (instRes.status === 404) {
-        await instRes.body?.cancel().catch(() => {});
+        const eligible = `select r.repo from github_repos r join json_each(?1) j
+          on r.repo = json_extract(j.value, '$.repo')
+         where r.installation_id = json_extract(j.value, '$.installationId')
+           and r.verification_generation is json_extract(j.value, '$.generation')
+           and r.suspended_at is null`;
+        // D1 runs the batch atomically. Delete against the same pre-update
+        // predicate so an unsuspend or relink protects its newer follows.
         await env.DB.batch([
           stmt(
             env.DB,
-            "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1 and suspended_at is null",
-          ).bind(row.installationId, now),
+            `delete from github_follows where repo in (${eligible})`,
+          ).bind(snapshot),
           stmt(
             env.DB,
-            "delete from github_follows where repo in (select repo from github_repos where installation_id = ?1)",
-          ).bind(row.installationId),
-        ]);
-        continue;
-      }
-      if (!instRes.ok) {
-        await instRes.body?.cancel().catch(() => {});
-        permissionsOk = false;
-        permissionsError = "verification_failed";
-        break;
-      }
-      const instBody = (await instRes.json()) as {
-        permissions?: unknown;
-        suspended_at?: unknown;
-      };
-      if (!hasOnlyReadPermissions(instBody.permissions)) {
-        permissionsOk = false;
-        permissionsError = "writable_permissions";
-        break;
-      }
-      if (
-        instBody.suspended_at !== null &&
-        instBody.suspended_at !== undefined
-      ) {
-        clearGithubAppCaches();
-        await env.DB.batch([
-          stmt(
-            env.DB,
-            "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1 and suspended_at is null",
-          ).bind(row.installationId, now),
-          stmt(
-            env.DB,
-            "delete from github_follows where repo in (select repo from github_repos where installation_id = ?1)",
-          ).bind(row.installationId),
+            `update github_repos set suspended_at = ?2,
+            updated_at = max(updated_at + 1, ?2) where repo in (${eligible})`,
+          ).bind(snapshot, now),
         ]);
       }
     }
@@ -826,7 +857,7 @@ export async function verifyGithubAppPermissions(
     .run();
 
   if (!permissionsOk) {
-    clearGithubAppCaches();
+    clearGithubAppCaches(env);
     logWarn("github_app_permissions_invalid", undefined, {
       reason: permissionsError,
     });
@@ -841,7 +872,6 @@ export async function verifyGithubAppPermissions(
       { detail: { permissionsOk, slug } },
     ).run();
   }
-  return getGithubAppStatus(env);
 }
 
 /** Cron timer helper: no-op unless App credentials are configured; catches failures cleanly. */
@@ -851,7 +881,7 @@ export async function checkGithubAppPermissions(
 ): Promise<void> {
   if (!githubReadsConfigured(env)) return;
   try {
-    await verifyGithubAppPermissions(env, undefined, now);
+    await persistGithubAppPermissions(env, undefined, now);
   } catch (e) {
     logWarn("github_app_cron_verify_failed", e);
   }
@@ -862,7 +892,7 @@ export async function disconnectGithubApp(
   env: Env,
   actor: Member,
 ): Promise<void> {
-  clearGithubAppCaches();
+  clearGithubAppCaches(env);
   await env.DB.batch([
     stmt(env.DB, "delete from github_app_config where id = ?1").bind(
       GITHUB_APP_ROW_ID,
@@ -907,7 +937,7 @@ export async function assertGithubReadsEnabled(
     appRow = await getGithubAppRow(env);
   }
   if (!appRow || appRow.appId !== appId || appRow.permissionsOk !== 1) {
-    clearGithubAppCaches();
+    clearGithubAppCaches(env);
     throw new ApiError(
       "forbidden",
       "GitHub App shared reads disabled: App permissions are missing or writable",
@@ -930,6 +960,7 @@ export async function getRepoInstallationToken(
   const { appId } = await assertGithubReadsEnabled(env, now);
 
   const cacheKey = `${appId}:${installationId}:${repoFullName}`;
+  const installationTokens = installationTokensFor(env);
   const cached = installationTokens.get(cacheKey);
   if (cached && cached.expiresAt - INST_TOKEN_REFRESH_MARGIN_MS > now) {
     return cached.token;

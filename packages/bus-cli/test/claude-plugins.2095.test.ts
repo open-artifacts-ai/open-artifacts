@@ -16,6 +16,7 @@ import {
   claudePluginsState,
   installClaudePlugins,
   marketplaceSource,
+  mcpNamespace,
   SHORTCUTS_PLUGIN,
   STYLE_PLUGIN,
   uninstallClaudePlugins,
@@ -1160,5 +1161,17 @@ describe("review fixes", () => {
     const out = await f.exec("claude", ["plugin", "list", "--json"]);
     expect(out.stdout.trim().split("\n").length).toBeGreaterThan(3);
     expect((await run(f, w)).ok).toBe(true);
+  });
+});
+
+it("recognizes Claude's stdio proxy only for its configured instance", async () => {
+  const exec = async () => ({
+    code: 0,
+    stderr: "",
+    stdout: `open-artifacts:\n  Type: stdio\n  Command: /usr/bin/node\n  Args: /opt/oa-bus.js mcp-artifacts --instance ${ORIGIN}\n`,
+  });
+  expect(await mcpNamespace(exec, ORIGIN)).toEqual({ name: "open-artifacts" });
+  expect(await mcpNamespace(exec, "https://other.example")).toEqual({
+    why: "none",
   });
 });

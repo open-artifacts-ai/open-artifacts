@@ -1,4 +1,9 @@
-import type { MockOptions } from "@oa/shared/mocks";
+import {
+  type MockOptions,
+  REFERRALS_EMPTY,
+  REFERRALS_MAXED,
+  REFERRALS_PARTIAL,
+} from "@oa/shared/mocks";
 
 export type HostedMockOptions = Exclude<
   NonNullable<MockOptions["hosted"]>,
@@ -17,6 +22,11 @@ const TOKENS: Record<string, HostedMockOptions> = {
   "scope-missing": { unhealthy: true, unhealthyState: "scope_missing" },
   "customer-mismatch": { unhealthy: true, unhealthyState: "customer_mismatch" },
   trial: { tier: "trial" },
+  // cloud#862 Slice 3 (with &flags=billing.referral_invites): the owner's invites.
+  referrals: { referrals: REFERRALS_PARTIAL },
+  "referrals-empty": { referrals: REFERRALS_EMPTY },
+  "referrals-max": { referrals: REFERRALS_MAXED },
+  "referrals-down": { referrals: "down" },
   // Solo: in its 30-day trial, and unpaid (view-only, the owner included).
   solo: {
     billing: {

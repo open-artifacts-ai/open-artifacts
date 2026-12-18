@@ -2,7 +2,14 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, join } from "node:path";
-import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import {
+  claudeSessionsDir,
+  daemonSocketPath,
+  detectT3CodeThread,
+  readSessionFile,
+  T3CODE_THREAD_ENV,
+  t3codeHello,
+} from "@oa/bus-adapter-claude-code";
 import {
   claudePendingDir,
   claudeProcStartOf,
@@ -12,10 +19,19 @@ import {
   writePendingProof,
 } from "@oa/bus-daemon";
 import {
+  ADAPTER_CAPS,
+  connectDaemon,
+  type DaemonClient,
   daemonLinkProofResult,
+  type Hello,
+  HelloRefused,
   type LinkProofReply,
   systemTool,
+  winBasename,
+  winProcessInfo,
+  winProcessSnapshot,
 } from "@oa/bus-ipc";
+import { PS_TIMEOUT_MS } from "@oa/bus-ipc/process-start";
 import { LINK_PROOF_HEADER, LINK_WHY_HEADER } from "@oa/bus-protocol";
 import { type Ctx, say } from "../context.ts";
 import { UNBOUND_EVENT } from "../steps/claude-sessions.ts";
@@ -24,6 +40,10 @@ import { UNBOUND_EVENT } from "../steps/claude-sessions.ts";
 const LOG_WAIT_MS = 300;
 /** #3289: synchronous attempts to read the Claude ancestor's start time before IPC. */
 const PROC_START_ATTEMPTS = 3;
+/** #2688: tight timeouts for T3 Code hello-based link_proof within Claude headersHelper budget. */
+const T3CODE_HELLO_TIMEOUT_MS = 2_000;
+const T3CODE_LINK_TIMEOUT_MS = 2_000;
+const T3CODE_LINK_CAPS = [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin];
 
 /** What the helper reads from the process table and the daemon; tests bring their own. */
 export type ProofDeps = {
@@ -35,6 +55,18 @@ export type ProofDeps = {
     hash: string,
     instance?: string,
   ) => Promise<boolean | LinkProofReply>;
+  /** #2688: connects to the daemon with a hello frame to bind a T3 Code thread's proof. */
+  connectT3Code?: (hello: Hello) => Promise<DaemonClient>;
+  /** #2688: tells the daemon a T3 Code thread's proof hash over a hello'd connection. */
+  linkT3Code?: (
+    hello: Hello,
+    hash: string,
+    instance?: string,
+  ) => Promise<boolean | LinkProofReply>;
+  /** Current working directory for hello-based binding (default: `ctx.cwd || process.cwd()`). */
+  cwd?: () => string;
+  /** Current helper PID for hello-based binding (default: `process.pid`). */
+  pid?: number;
   /** Start time of `pid` for PID-reuse verification when spooling a retry. */
   procStart?: (pid: number) => string | null;
   /** Whether a bus is installed in `ctx.home` (default: `machine.json` exists). */
@@ -47,9 +79,10 @@ export type ProofDeps = {
   currentPpid?: () => number;
 };
 
-/** Claude's process: its name is `claude` (the native build's file is named by version). */
+/** Claude's process: its name is `claude` (or `claude.exe`, or the native build's versions file). */
 const isClaude = (name: string) =>
-  name === "claude" || /\/claude\/versions\/[^/]+$/.test(name);
+  /^claude(?:\.exe)?$/i.test(name) ||
+  /[\\/]claude[\\/]versions[\\/][^\\/]+$/i.test(name);
 
 /** One `ps -o ppid=,comm=` line. The full path is kept when it is Claude's versions file. */
 export function parsePs(out: string): { ppid: number; name: string } | null {
@@ -59,8 +92,147 @@ export function parsePs(out: string): { ppid: number; name: string } | null {
   return { ppid: Number(m[1]), name: isClaude(comm) ? comm : basename(comm) };
 }
 
-/** `/proc` on Linux; `ps` elsewhere. */
+/** One row of the process table: parent, executable name, and start time as Claude writes procStart. */
+export type PsRow = { ppid: number; name: string; start: string };
+
+/**
+ * `ps -A -o pid=,ppid=,lstart=,comm=` output, one row per process. lstart is
+ * always five fields (`Wed Dec  3 10:00:00 2026`) and keeps its own spacing,
+ * the form Claude writes as procStart. Lines that do not parse are skipped.
+ */
+export function parsePsSnapshot(out: string): Map<number, PsRow> {
+  const rows = new Map<number, PsRow>();
+  for (const line of out.split("\n")) {
+    const m =
+      /^\s*(\d+)\s+(\d+)\s+(\S{3} \S{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.+)$/.exec(
+        line,
+      );
+    if (!m) continue;
+    const comm = (m[4] as string).trim();
+    rows.set(Number(m[1]), {
+      ppid: Number(m[2]),
+      name: isClaude(comm) ? comm : basename(comm),
+      start: m[3] as string,
+    });
+  }
+  return rows;
+}
+
+/**
+ * #3593: the whole process table from ONE `ps` (macOS and other non-Linux
+ * systems), bounded by PS_TIMEOUT_MS. Null when ps fails or times out. The
+ * helper used to fork `ps` once per ancestor and again per check (8 to 20
+ * forks), which a loaded Mac could not finish inside Claude's wait.
+ */
+function psSnapshot(): Map<number, PsRow> | null {
+  if (process.platform === "win32") {
+    const snap = winProcessSnapshot();
+    if (!snap) return null;
+    const rows = new Map<number, PsRow>();
+    for (const [pid, info] of snap) {
+      const comm = info.executablePath ?? info.name;
+      rows.set(pid, {
+        ppid: info.ppid,
+        name: isClaude(comm) ? comm : winBasename(comm, true),
+        start: info.creationDate ?? "",
+      });
+    }
+    return rows.size > 0 ? rows : null;
+  }
+  try {
+    const out = execFileSync(
+      systemTool("ps"),
+      ["-A", "-o", "pid=,ppid=,lstart=,comm="],
+      {
+        encoding: "utf8",
+        timeout: PS_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+        // Claude writes procStart as `TZ=UTC LC_ALL=C ps -o lstart=`.
+        env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+      },
+    );
+    const rows = parsePsSnapshot(out);
+    return rows.size > 0 ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The procStart Claude wrote in its own `<pid>.json` (#3593 fallback: no fork). */
+export function sessionFileStart(
+  pid: number,
+  dir: string = claudeSessionsDir(),
+): string | null {
+  const f = readSessionFile(dir, pid);
+  if (f.state !== "ok") return null;
+  const start = f.rec.procStart;
+  return typeof start === "string" && start.length > 0 ? start : null;
+}
+
+/**
+ * #3593: the helper's process reads. Linux reads /proc (no fork). Elsewhere
+ * the first read takes one `ps` snapshot that every later read in this run
+ * uses; only when that snapshot fails does a read fall back to one `ps` for
+ * that pid. A start time falls back to the session file Claude wrote.
+ */
+export function processReads(
+  opts: {
+    linux?: boolean;
+    snapshot?: () => Map<number, PsRow> | null;
+    readProc?: (pid: number) => { ppid: number; name: string } | null;
+    procStart?: (pid: number) => string | null;
+    sessionStart?: (pid: number) => string | null;
+  } = {},
+): {
+  proc: ProofDeps["proc"];
+  procStart: (pid: number) => string | null;
+} {
+  const linux = opts.linux ?? process.platform === "linux";
+  const read = opts.readProc ?? readProc;
+  const liveStart = opts.procStart ?? claudeProcStartOf;
+  const fileStart =
+    opts.sessionStart ?? ((pid: number) => sessionFileStart(pid));
+  let snap: Map<number, PsRow> | null | undefined;
+  const table = () => {
+    if (snap === undefined) snap = (opts.snapshot ?? psSnapshot)();
+    return snap;
+  };
+  return {
+    proc: (pid) => {
+      if (linux) return read(pid);
+      const t = table();
+      if (!t) return read(pid);
+      const row = t.get(pid);
+      return row ? { ppid: row.ppid, name: row.name } : null;
+    },
+    procStart: (pid) => {
+      let start: string | null = null;
+      if (linux) {
+        try {
+          start = liveStart(pid);
+        } catch {}
+      } else {
+        start = table()?.get(pid)?.start ?? null;
+      }
+      return start ?? fileStart(pid);
+    },
+  };
+}
+
+/** `/proc` on Linux; Windows CIM on win32; `ps` elsewhere. */
 function readProc(pid: number): { ppid: number; name: string } | null {
+  if (process.platform === "win32") {
+    const info = winProcessInfo(pid);
+    if (!info) return null;
+    const comm = info.executablePath ?? info.name;
+    return comm
+      ? {
+          ppid: info.ppid,
+          name: isClaude(comm) ? comm : winBasename(comm, true),
+        }
+      : null;
+  }
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const ppid = Number(stat.slice(stat.lastIndexOf(")") + 1).split(/\s+/)[2]);
@@ -75,7 +247,11 @@ function readProc(pid: number): { ppid: number; name: string } | null {
     const out = execFileSync(
       systemTool("ps"),
       ["-o", "ppid=,comm=", "-p", String(pid)],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+      {
+        encoding: "utf8",
+        timeout: PS_TIMEOUT_MS,
+        stdio: ["ignore", "pipe", "ignore"],
+      },
     ).trim();
     return parsePs(out);
   } catch {
@@ -109,6 +285,49 @@ function tokenOf(file: string | undefined): string | undefined {
 }
 
 /**
+ * #2688: binds a proof hash for a Claude Code session running inside T3 Code
+ * over a hello'd `t3code` daemon connection, enforcing `instance` so a proof
+ * never binds on another instance's hub. Always closes the client.
+ */
+async function linkT3CodeProof(
+  socketPath: string,
+  hello: Hello,
+  hash: string,
+  instance: string | undefined,
+  connectFn?: (hello: Hello) => Promise<DaemonClient>,
+): Promise<LinkProofReply> {
+  const client = await (connectFn
+    ? connectFn(hello)
+    : connectDaemon({
+        path: socketPath,
+        hello,
+        timeoutMs: T3CODE_HELLO_TIMEOUT_MS,
+        requestTimeoutMs: T3CODE_LINK_TIMEOUT_MS,
+        unref: true,
+      }));
+  try {
+    const caps = client.welcome.caps;
+    if (!Array.isArray(caps) || !caps.includes(ADAPTER_CAPS.link)) {
+      return { bound: false, reason: "link_unsupported" };
+    }
+    const reply = await client.request({
+      type: "link_proof",
+      hash,
+      instance: instance ?? MAIN_INSTANCE,
+    });
+    if (reply.type === "link_proofed") {
+      return {
+        bound: reply.bound,
+        ...(reply.reason === undefined ? {} : { reason: reply.reason }),
+      };
+    }
+    return { bound: false };
+  } finally {
+    client.close();
+  }
+}
+
+/**
  * The `headersHelper` of the instance's Claude entry (#1822). Claude runs it
  * at each connection and on a 401, and sends the JSON it prints as headers.
  * It makes a new proof, tells the daemon which Claude process it belongs to,
@@ -123,8 +342,7 @@ export async function mcpProof(
   opts: { tokenFile?: string; instance?: string },
   ctx: Ctx,
   deps: ProofDeps = {
-    proc: readProc,
-    procStart: claudeProcStartOf,
+    ...processReads(),
     link: (pid, hash, instance) =>
       daemonLinkProofResult({
         path: daemonSocketPath(ctx.home),
@@ -152,14 +370,84 @@ export async function mcpProof(
       : opts.instance;
   const badInstance =
     instance !== undefined && nameProblem(instance) !== undefined;
-  if (badInstance) why = "bad_instance";
-  else
+  const rawT3Thread = ctx.env[T3CODE_THREAD_ENV];
+  const hasT3ThreadEnv =
+    typeof rawT3Thread === "string" && rawT3Thread.trim().length > 0;
+  if (badInstance) {
+    why = "bad_instance";
+  } else if (hasT3ThreadEnv) {
+    // #2688: inside T3 Code, Claude Code joins the bus as `kind: "t3code"`
+    // (`agent_ref: "t3code:<threadId>"`), not `kind: "claude-code"`, so bind
+    // the proof over a hello'd `t3code` connection rather than Claude PID IPC.
+    const t3 = detectT3CodeThread(ctx.env);
+    if (!t3) {
+      why = "invalid_t3code_thread";
+    } else {
+      const cwd = deps.cwd?.() ?? (ctx.cwd || process.cwd());
+      const hello = t3codeHello({
+        threadId: t3.threadId,
+        pid: deps.pid ?? process.pid,
+        cwd,
+        provider: "claude-code",
+        caps: T3CODE_LINK_CAPS,
+      });
+      if (!hello) {
+        why = "invalid_t3code_thread";
+      } else {
+        const proof = deps.random().toString("base64url");
+        const hash = createHash("sha256").update(proof).digest("hex");
+        try {
+          const reply = deps.linkT3Code
+            ? await (instance === undefined
+                ? deps.linkT3Code(hello, hash)
+                : deps.linkT3Code(hello, hash, instance))
+            : await linkT3CodeProof(
+                daemonSocketPath(ctx.home),
+                hello,
+                hash,
+                instance,
+                deps.connectT3Code,
+              );
+          const bound = typeof reply === "boolean" ? reply : reply.bound;
+          const reason = typeof reply === "boolean" ? undefined : reply.reason;
+          if (bound) {
+            headers[LINK_PROOF_HEADER] = proof;
+          } else if (reason === "not_added" || reason === "revoked") {
+            headers[LINK_WHY_HEADER] = reason;
+            why = reason;
+          } else if (reason === "wrong_instance") {
+            why = "wrong_instance";
+          } else if (reason === "link_unsupported") {
+            why = "link_unsupported";
+          } else {
+            why = "t3code_not_bound";
+          }
+        } catch (e) {
+          if (e instanceof HelloRefused) {
+            why = "t3code_hello_refused";
+          } else {
+            why = "daemon_unreachable";
+            // The class only (never a message or a path): why the daemon was not reached.
+            const code = (e as { code?: unknown })?.code;
+            const msg = e instanceof Error ? e.message : "";
+            detail =
+              code === "ENOENT" || code === "ECONNREFUSED"
+                ? code
+                : /did not answer|time/i.test(msg)
+                  ? "timeout"
+                  : "other";
+          }
+        }
+      }
+    }
+  } else {
     try {
       claude = findClaude(deps.ppid, deps.proc);
       if (claude === undefined) why = "no_claude_ancestor";
     } catch {
       why = "process_table_error";
     }
+  }
   if (claude !== undefined) {
     const proof = deps.random().toString("base64url");
     const hash = createHash("sha256").update(proof).digest("hex");

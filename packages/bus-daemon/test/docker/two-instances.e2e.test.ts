@@ -28,7 +28,7 @@ const FUTURE = "2999-01-01T07:00:00Z";
 afterEach(stopAll);
 
 async function fakeHub() {
-  const { wss, url } = await wsServer();
+  const { wss, url, rejectUpgrades } = await wsServer();
   const upgrades: (string | undefined)[] = [];
   const raw: string[] = [];
   let sock: WebSocket | undefined;
@@ -51,6 +51,10 @@ async function fakeHub() {
     send: (f: object) =>
       (sock as WebSocket).send(JSON.stringify({ v: 1, ...f })),
     close: (code: number) => (sock as WebSocket).close(code),
+    revoke: (code = 4403) => {
+      rejectUpgrades(401);
+      (sock as WebSocket).close(code);
+    },
     everything: () => [...upgrades, ...raw].join("\n"),
   };
 }
@@ -194,7 +198,7 @@ describe("two instances, one bus (#2793)", () => {
 
   it("revoking on B leaves A connected and delivering", async () => {
     const { h, hubB, home } = await setup();
-    hubB.close(4403);
+    hubB.revoke();
     await vi.waitFor(() =>
       expect(existsSync(join(home, "instances", "b.revoked"))).toBe(true),
     );
@@ -264,7 +268,9 @@ describe("two instances, one bus (#2793)", () => {
     expect(me).toMatchObject({
       type: "error",
       code: "hub_unavailable",
-      message: expect.stringContaining("not connected to a bus instance"),
+      message: expect.stringContaining(
+        "not mapped to an Open Artifacts instance",
+      ),
     });
   });
 });

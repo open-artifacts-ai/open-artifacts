@@ -1,6 +1,7 @@
 import {
   brokerNonce,
   GOOGLE_AUTHORIZE_URL,
+  GOOGLE_JWKS_URL,
   GOOGLE_TOKEN_URL,
   GoogleTokenError,
   googleEvidenceStrong,
@@ -19,6 +20,7 @@ import {
   brokerFetch,
 } from "../broker-transport.js";
 import { authConfig, type GoogleTransport } from "../config.js";
+import { providerKeys } from "../jwks.js";
 import { fail } from "../oidc.js";
 import type { OidcProvider, VerifiedIdentity } from "./types.js";
 
@@ -178,7 +180,7 @@ export const googleProvider: OidcProvider = {
       // address (an ex-employee's, a lapsed domain), so the email only
       // counts for a Gmail address, or when hd equals the email's domain.
       const id = await verifyGoogleIdTokenAnyDomain(
-        { clientId: g.clientId },
+        { clientId: g.clientId, jwks: providerKeys(env, GOOGLE_JWKS_URL) },
         idToken,
         expectNonce,
       );
@@ -191,6 +193,8 @@ export const googleProvider: OidcProvider = {
           provider: "google",
           subject: id.sub,
           email: id.email,
+          // The verifier refuses a token without email_verified: true.
+          emailVerified: true,
           name: id.name,
           tenant: null,
           hd: id.hd,
@@ -211,6 +215,7 @@ export const googleProvider: OidcProvider = {
         provider: "google",
         subject: id.sub,
         email: id.email,
+        emailVerified: true,
         name: id.name,
         tenant: inList ? id.hd : null,
         hd: id.hd,

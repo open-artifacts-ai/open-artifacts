@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  daemonFailure,
   daemonSocketPath,
   socketDirProblem,
 } from "@oa/bus-adapter-claude-code";
@@ -12,6 +13,7 @@ import {
   type DaemonClient,
   type Hello,
 } from "@oa/bus-ipc";
+import { procStartOf } from "@oa/bus-ipc/process-start";
 import type { Root } from "./roots.ts";
 
 /** What a Link is: the bus-ipc client. Replaced in tests. */
@@ -27,8 +29,15 @@ export class LinkError extends Error {
   }
 }
 
-/** `TZ=UTC LC_ALL=C ps -o lstart=`: the form the daemon re-reads to attest this process. */
+/** Process start time matching what bus-daemon re-reads to attest this process. */
 export function procStart(pid: number = process.pid): string | undefined {
+  if (process.platform === "win32") {
+    try {
+      return procStartOf(pid) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
   try {
     return (
       execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
@@ -57,7 +66,10 @@ export function realConnect(
   return async (root) => {
     const home = resolve(env.OA_BUS_HOME || join(homedir(), ".oa-bus"));
     const problem = socketDirProblem(home);
-    if (problem) throw new LinkError(problem);
+    if (problem)
+      throw new LinkError(
+        "The bus socket folder is unsafe. Run `oa-bus doctor`.",
+      );
     const hello: Hello = {
       v: 1,
       id: "hello",
@@ -68,7 +80,13 @@ export function realConnect(
       pid: process.pid,
       cwd: root.cwd,
       proposed_name: root.proposedName,
-      caps: ["mailbox", "pending", "follow", ADAPTER_CAPS.link],
+      caps: [
+        "mailbox",
+        "pending",
+        "follow",
+        ADAPTER_CAPS.link,
+        ADAPTER_CAPS.linkOrigin,
+      ],
       ...(tokens.has(root.ref) ? { bind_token: tokens.get(root.ref) } : {}),
       attest: start ? { proc_start: start } : {},
     };
@@ -85,7 +103,7 @@ export function realConnect(
       return client;
     } catch (e) {
       const refused = typeof e === "object" && e !== null && "frame" in e;
-      throw new LinkError(e instanceof Error ? e.message : String(e), refused);
+      throw new LinkError(daemonFailure(e, home), refused);
     }
   };
 }

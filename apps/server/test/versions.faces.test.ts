@@ -7,7 +7,7 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { listVersions, publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor as mintTestCaller } from "./helpers.js";
 import { connect, textOf, tool } from "./mcp-helpers.js";
 
 // #2118 item 11: a version's agent carries linked, product and animal for a
@@ -153,13 +153,17 @@ describe("version faces (REST)", () => {
     ] as const) {
       const u = await mk(`vf-svc-${role}-${cap}`, role);
       const caller = { kind: "user" as const, user: u.member, cap };
-      const l = await listVersions(E, caller, id);
+      const l = await listVersions(E, mintTestCaller(caller), id);
       expect(l.length).toBeGreaterThan(0);
       expect(JSON.stringify(l)).not.toContain("animal");
       expect(JSON.stringify(l)).not.toContain("linked");
     }
     // Control: the same service call uncapped keeps the face.
-    const l = await listVersions(E, { kind: "user", user: memberV.member }, id);
+    const l = await listVersions(
+      E,
+      mintTestCaller({ kind: "user", user: memberV.member }),
+      id,
+    );
     expect(byV(l, 3)?.agent?.animal).toBeDefined();
   });
 });

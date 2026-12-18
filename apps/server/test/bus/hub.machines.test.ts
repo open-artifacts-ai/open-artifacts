@@ -7,7 +7,7 @@
 
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { newId } from "@oa/bus-protocol";
+import { newId, WORKING_STATUS_TTL_MS } from "@oa/bus-protocol";
 import { describe, expect, it } from "vitest";
 import {
   AUTHZ_AT_HEADER,
@@ -84,6 +84,7 @@ const RPC_ALLOWLIST = [
   "awaitProofLink",
   // #3425: read-only; returns live connected agent ids/roles/names and working start times.
   "busyOf",
+  "clearedRolesAcknowledged",
   "closeAll",
   "codexCallCheck",
   "codexCallDecision",
@@ -96,24 +97,35 @@ const RPC_ALLOWLIST = [
   "deleteLink",
   "deleteReach",
   "deleteRole",
+  "deliverAlert",
   "deliverNotice",
+  "dismissClearedRole",
   "expireLinkProposalsOf",
   "expireRoleProposalsOf",
+  "exportMigrationSnapshot",
   // #3132: the holder hands its role on (only from MCP bus_role_propose by the linked holder).
   "handOverRole",
   "identityOf",
+  "importMigrationSnapshot",
   // #2552: a fieldless frame to one machine of the member; the named version changed.
   "installNow",
+  "linkReport",
+  "linkVerdict",
+  "listClearedRoles",
   "listLinks",
   "listReach",
   "listRoleProposals",
   "listRoles",
+  "nameReservations",
   "namesOf",
   "observeRelease",
   "ownerAwayChanged",
+  "pendingNamespaceProposals",
   "pendingProposalSources",
   "pendingRoleMoveAudits",
   "ping",
+  // #4904: read-only session and role presence for the member's Inbox.
+  "presenceOf",
   "proofMissReason",
   "proofSeen",
   "proposeLink",
@@ -122,12 +134,15 @@ const RPC_ALLOWLIST = [
   "putLink",
   "putReach",
   "putRole",
+  "restoreClearedRole",
   "revokeMachine",
   // #3132: read-only; the live holder a moved role names, as an address.
+  "roleAskOwner",
   "roleHolderFor",
   // #3335: read-only; current role name and holder for role-keyed comment views.
   "rolesOf",
   "runVersionChanged",
+  "setClearedRolesAcknowledged",
   "settleRoleMoveAudits",
   "snapshot",
   "viewLinkProposal",
@@ -294,7 +309,7 @@ describe("hub machines", () => {
     await closed;
   });
 
-  it("busyOf (#3425): returns live connected agents with working since, never away or offline", async () => {
+  it("busyOf (#3425, #4138): only fresh work on a live session has a start and expiry", async () => {
     const h = freshHub();
     const onlineId = newId();
     const offlineId = newId();
@@ -308,14 +323,16 @@ describe("hub machines", () => {
     const busyAt = now - 25 * 60_000;
     await inHub(h, (_, s) => {
       const sql = s.storage.sql;
-      // 1. Live + connected + working (identity lookup)
+      // 1. Live + connected + working (identity lookup); refreshed just now
+      // (#4138), so 25 min of work is still live and keeps its since.
       sql.exec(
-        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at)
-         values ('a-work', ?, 'ns', 'OA Agy Link', 'codex', ?, 'r1', 0, 1, ?, 'id-work', 'working', ?)`,
+        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at, status_seen_at)
+         values ('a-work', ?, 'ns', 'OA Agy Link', 'codex', ?, 'r1', 0, 1, ?, 'id-work', 'working', ?, ?)`,
         OWNER_ORG_ID,
         onlineId,
         now,
         busyAt,
+        now,
       );
       // 2. Live + connected + idle (no busySince)
       sql.exec(
@@ -328,12 +345,13 @@ describe("hub machines", () => {
       );
       // 3. Closed / away (live = 0) on connected machine
       sql.exec(
-        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at)
-         values ('a-away', ?, 'ns', 'Away Agent', 'codex', ?, 'r3', 0, 0, ?, 'id-away', 'working', ?)`,
+        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at, away_since)
+         values ('a-away', ?, 'ns', 'Away Agent', 'codex', ?, 'r3', 0, 0, ?, 'id-away', 'working', ?, ?)`,
         OWNER_ORG_ID,
         onlineId,
         now,
         busyAt,
+        now,
       );
       // 4. Live row on disconnected machine (offline)
       sql.exec(
@@ -358,13 +376,36 @@ describe("hub machines", () => {
       roles: ["role-work"],
       names: ["OA Agy Link", "Away Agent", "Offline Agent"],
     });
-    expect(res.identities).toEqual([
-      { id: "id-work", since: busyAt },
-      { id: "id-idle" },
-    ]);
-    expect(res.roles).toEqual([{ id: "role-work", since: busyAt }]);
-    expect(res.names).toEqual([{ name: "oa agy link", since: busyAt }]);
+    const work = { since: busyAt, until: now + WORKING_STATUS_TTL_MS };
+    expect(res.identities).toEqual(
+      expect.arrayContaining([
+        { id: "id-work", ...work },
+        { id: "id-idle" },
+        { id: "id-away", offline: true },
+        { id: "id-off", offline: true },
+      ]),
+    );
+    expect(res.roles).toEqual([{ id: "role-work", ...work }]);
+    expect(res.names).toEqual(
+      expect.arrayContaining([
+        { name: "oa agy link", ...work },
+        { name: "away agent", offline: true },
+        { name: "offline agent", offline: true },
+      ]),
+    );
 
+    await inHub(h, (i) => BusHub.setTestClock(i, now + WORKING_STATUS_TTL_MS));
+    const expired = await h.busyOf({
+      identities: ["id-work"],
+      roles: ["role-work"],
+      names: ["OA Agy Link"],
+    });
+    expect(expired).toEqual({
+      identities: [{ id: "id-work" }],
+      roles: [{ id: "role-work" }],
+      names: [{ name: "oa agy link" }],
+    });
+    await inHub(h, (i) => BusHub.setTestClock(i, null));
     const closed = closedOf(ws);
     ws.close(1000, "done");
     await closed;

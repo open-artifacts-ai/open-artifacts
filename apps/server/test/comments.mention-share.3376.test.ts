@@ -185,13 +185,15 @@ describe("#3376 part 2: Google Docs-style mentions and share-on-mention", () => 
     expect((await api(app, R.artifact(id), nonReaderB.cookie)).status).toBe(
       200,
     );
-    // Viewer cannot comment on private page.
+    // Viewer cannot read or post comments on a private page (#4201), and receives no comment mention in inbox.
+    const blockedRead = await api(app, R.comments(id), nonReaderB.cookie);
+    expect(blockedRead.status).toBe(404);
     const blockedComment = await api(app, R.comments(id), nonReaderB.cookie, {
       method: "POST",
       body: { anchor: { kind: "note" }, body: "trying to comment" },
     });
     expect(blockedComment.status).toBe(404);
-    expect((await inboxMentions(id, nonReaderB)).length).toBe(1);
+    expect((await inboxMentions(id, nonReaderB)).length).toBe(0);
   });
 
   it("mention without sharing posts without notifying or granting access", async () => {

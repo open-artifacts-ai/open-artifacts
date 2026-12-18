@@ -1,0 +1,429 @@
+/* #4656 · knxfctpi8hf1gaWU v1. Keep the prototype palette scoped to the handoff. */
+.oa-handoff {
+  font: 400 13.5px / 1.45 var(--oa-font-sans);
+  color: var(--oa-text);
+  -webkit-font-smoothing: antialiased;
+  --oa-font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter,
+    sans-serif;
+  --oa-bg: #f3f5f8;
+  --oa-chrome: #f7f8fa;
+  --oa-sunken: #e9ecf1;
+  --oa-shadow-1: 0 1px 3px rgba(15, 18, 26, 0.06);
+  --oa-surface: #ffffff;
+  --oa-surface-2: #f4f6f9;
+  --oa-divider: #e1e5ec;
+  --oa-border: #ccd3de;
+  --oa-border-strong: #9aa3b2;
+  --oa-text: #15181c;
+  --oa-text-2: #464e59;
+  --oa-text-muted: #66707d;
+  --oa-accent: #2350d0;
+  --oa-accent-fg: #1d45b8;
+  --oa-accent-soft: #e7eefc;
+  --oa-accent-text: #ffffff;
+  --oa-danger: #be2f1c;
+  --oa-danger-soft: #fbe7e3;
+  --oa-shadow-2: 0 14px 36px rgba(15, 18, 26, 0.14), 0 0 0 1px var(--oa-border);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-handoff {
+    --oa-bg: #0f1116;
+    --oa-chrome: #14171d;
+    --oa-sunken: #12151b;
+    --oa-shadow-1: 0 1px 3px rgba(0, 0, 0, 0.36);
+    --oa-surface: #191d25;
+    --oa-surface-2: #202530;
+    --oa-divider: #262c37;
+    --oa-border: #333b49;
+    --oa-border-strong: #535e72;
+    --oa-text: #edf0f6;
+    --oa-text-2: #b4bdcc;
+    --oa-text-muted: #848f9f;
+    --oa-accent: #7f9cff;
+    --oa-accent-fg: #a4b9ff;
+    --oa-accent-soft: rgba(127, 156, 255, 0.16);
+    --oa-accent-text: #10131a;
+    --oa-danger: #ff7f6b;
+    --oa-danger-soft: rgba(255, 127, 107, 0.15);
+    --oa-shadow-2: 0 18px 46px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--oa-border);
+  }
+}
+:root[data-theme="dark"] .oa-handoff {
+  --oa-bg: #0f1116;
+  --oa-chrome: #14171d;
+  --oa-sunken: #12151b;
+  --oa-shadow-1: 0 1px 3px rgba(0, 0, 0, 0.36);
+  --oa-surface: #191d25;
+  --oa-surface-2: #202530;
+  --oa-divider: #262c37;
+  --oa-border: #333b49;
+  --oa-border-strong: #535e72;
+  --oa-text: #edf0f6;
+  --oa-text-2: #b4bdcc;
+  --oa-text-muted: #848f9f;
+  --oa-accent: #7f9cff;
+  --oa-accent-fg: #a4b9ff;
+  --oa-accent-soft: rgba(127, 156, 255, 0.16);
+  --oa-accent-text: #10131a;
+  --oa-danger: #ff7f6b;
+  --oa-danger-soft: rgba(255, 127, 107, 0.15);
+  --oa-shadow-2: 0 18px 46px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--oa-border);
+}
+
+.oa-handoff button,
+button.oa-handoff {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: none;
+  padding: 0;
+  border: none;
+}
+.oa-handoff svg {
+  flex: none;
+  vertical-align: middle;
+  display: inline;
+}
+.oa-handoff p,
+.oa-handoff small {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.oa-handoff h2,
+.oa-handoff h3 {
+  margin: 0;
+  font-weight: 700;
+}
+.oa-handoff h2 {
+  font-size: 1.5em;
+}
+.oa-handoff h3 {
+  font-size: 1.17em;
+}
+.oa-handoff small {
+  font-size: smaller;
+}
+.oa-handoff .link {
+  color: var(--oa-accent-fg);
+  text-decoration: none;
+}
+.oa-handoff .link:hover {
+  text-decoration: underline;
+}
+.oa-handoff :is(.action, .target, .pref, .identity),
+.oa-handoff.launch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.oa-handoff .pref {
+  justify-content: space-between;
+}
+.oa-handoff-separator {
+  width: 1px;
+  height: 18px;
+  background: var(--oa-divider);
+  margin: 0 3px;
+  flex: none;
+}
+.oa-handoff.overlay {
+  position: fixed;
+  max-height: none;
+  max-width: none;
+  width: 100%;
+  height: 100dvh;
+  border: 0;
+  margin: 0;
+}
+.oa-handoff.overlay:not([open]) {
+  display: none;
+}
+.oa-handoff.overlay::backdrop {
+  background: transparent;
+}
+
+.oa-handoff.setting {
+  display: grid;
+  align-content: start;
+  gap: 15px;
+  max-width: 586px;
+}
+.oa-handoff .note {
+  color: var(--oa-text-muted);
+  font-size: 12.5px;
+}
+.oa-handoff.launch {
+  font-family: var(--oa-font-sans);
+  line-height: 1.45;
+  font-size: 12px;
+  font-weight: 550;
+  flex: none;
+  padding: 0 10px;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  border-radius: 30px;
+  height: 30px;
+  gap: 4px;
+  position: relative;
+}
+.oa-handoff.launch:before {
+  content: "";
+  position: absolute;
+  inset: -7px 0;
+}
+/* Self-hosted Safari keeps its touch target even in landscape. */
+@media (min-width: 880px) {
+  .oa-handoff.launch:where(:not([data-ios])) {
+    background: none;
+    color: var(--oa-text-2);
+    height: 28px;
+    gap: 6px;
+    border-radius: 7px;
+  }
+  .oa-handoff.launch:where(:not([data-ios])):before {
+    content: none;
+  }
+}
+.oa-handoff.launch:hover,
+.oa-handoff.launch[aria-expanded="true"] {
+  color: var(--oa-accent-fg);
+  background: var(--oa-accent-soft);
+}
+.oa-handoff.launch svg {
+  margin-top: -1px;
+}
+.oa-handoff .action {
+  justify-content: center;
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 580;
+  border: 1px solid var(--oa-border);
+  border-radius: 8px;
+  padding: 7px 15px;
+  color: var(--oa-text);
+  background: var(--oa-surface);
+}
+.oa-handoff .primary {
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  border-color: transparent;
+}
+.oa-handoff .action:hover {
+  filter: brightness(0.94);
+}
+#oa-main.oa-handoff.launchpad {
+  display: grid;
+  place-items: center;
+  background: var(--oa-bg);
+  min-height: 100svh;
+  padding: max(24px, env(safe-area-inset-top, 0px)) 16px
+    max(24px, env(safe-area-inset-bottom, 0px));
+}
+.oa-handoff .box {
+  display: grid;
+  gap: 18px;
+  width: 100%;
+  max-width: 434px;
+  min-width: 0;
+  padding: 27px;
+  border-radius: 16px;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  box-shadow: 0 10px 24px #1723400b;
+}
+.oa-handoff .box h2 {
+  font-size: 21px;
+  letter-spacing: -0.65px;
+  line-height: 1.25;
+}
+.oa-handoff .box .copy {
+  display: grid;
+  gap: 7px;
+}
+.oa-handoff .box p,
+.oa-handoff .pref small {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--oa-text-2);
+}
+.oa-handoff .box .note {
+  font-size: 12px;
+}
+.oa-handoff .target {
+  padding: 12px;
+  border: 1px solid var(--oa-divider);
+  border-radius: 10px;
+  background: var(--oa-surface-2);
+  gap: 10px;
+  min-width: 0;
+}
+.oa-handoff .target > div,
+.oa-handoff .box > * {
+  min-width: 0;
+}
+.oa-handoff .target b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.oa-handoff .target svg {
+  color: var(--oa-accent-fg);
+}
+.oa-handoff .target small {
+  color: var(--oa-text-muted);
+}
+.oa-handoff .pref {
+  border-top: 1px solid var(--oa-divider);
+  padding-top: 16px;
+  gap: 20px;
+  text-align: left;
+  width: 100%;
+  font-size: 13px;
+  font-weight: 550;
+}
+.oa-handoff .pref small {
+  display: block;
+  color: var(--oa-text-muted);
+  font-weight: 400;
+  margin-top: 3px;
+}
+.oa-handoff .switch {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  width: 36px;
+  height: 21px;
+  border-radius: 20px;
+  background: var(--oa-border-strong);
+  flex: none;
+}
+.oa-handoff .switch:after {
+  content: "";
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0003;
+}
+.oa-handoff .pref[aria-checked="true"] .switch {
+  background: var(--oa-accent);
+  justify-content: flex-end;
+}
+.oa-handoff .box .link {
+  min-height: 28px;
+  font-size: 13px;
+  font-weight: 530;
+}
+.oa-handoff .actions {
+  display: grid;
+  gap: 7px;
+}
+.oa-handoff .launch-ring {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--oa-accent-soft);
+  border-top-color: var(--oa-accent);
+  border-radius: 50%;
+  animation: oa-handoff-spin 1s linear infinite;
+}
+.oa-handoff .identity {
+  font-weight: 620;
+}
+.oa-handoff .identity .launch-ring {
+  margin-left: auto;
+}
+.oa-handoff.overlay {
+  inset: 0;
+  z-index: 32;
+  background: #0e18293b;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 41px 62px 0 0;
+}
+.oa-handoff.overlay .box {
+  max-height: calc(100dvh - 50px);
+  overflow-y: auto;
+}
+.oa-handoff.overlay .box {
+  max-width: 356px;
+  padding: 20px;
+  box-shadow: var(--oa-shadow-2);
+  border: none;
+  gap: 14px;
+}
+.oa-handoff.overlay h2 {
+  font-size: 18px;
+}
+.oa-handoff .error {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+  font-size: 13px;
+}
+.oa-handoff.setting .pref {
+  background: var(--oa-surface);
+  padding: 19px;
+  border-radius: 11px;
+  border: 1px solid var(--oa-divider);
+  font-size: 14px;
+}
+.oa-handoff.checking .identity {
+  height: 36px;
+  padding: 0 16px;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+  background: var(--oa-chrome);
+  border-bottom: 1px solid var(--oa-divider);
+}
+@media (max-width: 879px) {
+  .oa-handoff.checking .identity {
+    padding: 0 10px;
+    height: 44px;
+  }
+  #oa-main.oa-handoff.launchpad {
+    padding-bottom: max(52px, env(safe-area-inset-bottom, 0px));
+  }
+  .oa-handoff-separator {
+    display: none;
+  }
+  .oa-handoff .box {
+    padding: 20px;
+    gap: 15px;
+  }
+  .oa-handoff.overlay .box {
+    max-height: 100dvh;
+  }
+  .oa-handoff .action {
+    width: 100%;
+    min-height: 44px;
+  }
+  .oa-handoff.overlay {
+    padding: 0;
+    align-items: flex-end;
+  }
+  .oa-handoff.overlay .box {
+    border-radius: 18px 18px 0 0;
+    max-width: none;
+    padding-bottom: 24px;
+  }
+  .oa-handoff .box .link {
+    min-height: 42px;
+  }
+}
+@keyframes oa-handoff-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oa-handoff .launch-ring {
+    animation: none;
+  }
+}

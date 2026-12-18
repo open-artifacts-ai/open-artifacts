@@ -1,0 +1,258 @@
+.ask-undo-actions {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  button {
+    min-height: 26px;
+    font-size: 13px;
+    text-underline-offset: 2px;
+  }
+  [data-change-answer] {
+    min-width: 60px;
+    justify-content: flex-start;
+  }
+  @media (max-width: 850px) {
+    gap: 5px;
+    button {
+      min-height: 40px;
+    }
+  }
+}
+
+.ask-undo-editor {
+  flex-basis: 100%;
+  display: grid;
+  gap: 5px;
+  textarea {
+    font: inherit;
+    color: var(--oa-text);
+    background: var(--oa-surface);
+    border: 1px solid var(--oa-border);
+    border-radius: 7px;
+    min-height: 72px;
+    padding: 8px;
+    resize: vertical;
+  }
+  button {
+    height: auto;
+    font-weight: 550;
+    border: 1px solid var(--oa-border);
+    border-radius: 8px;
+    padding: 7px 12px;
+    color: var(--oa-text);
+    background: var(--oa-surface);
+    &:hover {
+      background: var(--oa-sunken);
+    }
+    &[type="submit"] {
+      color: var(--oa-accent-text);
+      border-color: var(--oa-accent);
+      background: var(--oa-accent);
+    }
+  }
+}
+
+.ask-undo {
+  display: grid;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--oa-text-2);
+  container-type: inline-size;
+  &:empty {
+    display: none;
+  }
+  .count {
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    gap: 6px;
+    min-height: 30px;
+    padding: 3px 9px;
+    border: 1px solid var(--oa-divider);
+    border-radius: 30px;
+    background: var(--oa-surface);
+    font-size: 12px;
+    font-weight: 450;
+    font-variant-numeric: tabular-nums;
+  }
+  .dial {
+    display: inline-flex;
+    flex: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: conic-gradient(
+      var(--oa-accent) var(--progress),
+      var(--oa-border-strong) 0
+    );
+    mask: radial-gradient(circle, transparent 4px, #000 4.5px);
+  }
+  .feedback {
+    padding: 9px 10px;
+    border-radius: 7px;
+    background: var(--oa-surface-2);
+    font-size: 13px;
+    color: var(--oa-text-2);
+    line-height: 1.5;
+  }
+  .feedback.warn {
+    background: var(--oa-warning-soft);
+    color: var(--oa-warning);
+  }
+  .feedback.fail {
+    background: var(--oa-danger-soft);
+    color: var(--oa-danger);
+  }
+  .snack {
+    display: flex;
+    align-items: center;
+    font-weight: 500;
+  }
+  .snack > :first-child {
+    margin-right: auto;
+  }
+  .snack button {
+    color: inherit;
+    min-height: 40px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+    font-size: 13px;
+    white-space: nowrap;
+    font-weight: 550;
+  }
+  .snack .recall {
+    color: var(--oa-accent-fg);
+  }
+  .snack button:focus-visible {
+    outline-color: var(--oa-accent-fg);
+    outline-offset: 1px;
+  }
+  /* Compact countdown (#4800). The shelf can be narrow even on desktop. */
+  .snack:not(.sent) {
+    flex-wrap: wrap;
+    gap: 4px;
+    min-height: 40px;
+    line-height: 1.35;
+    button:hover {
+      background: var(--oa-accent-soft);
+    }
+    .recall {
+      background: var(--oa-accent-soft);
+      border-radius: 22px;
+      min-height: 32px;
+      padding: 0 10px;
+      font-weight: 600;
+    }
+    @media (max-width: 480px) {
+      button {
+        min-height: 42px;
+        padding: 0 5px;
+      }
+    }
+    /* The 350px mock leaves 296px inside the card. */
+    @container (max-width: 296px) {
+      padding: 0 2px;
+      gap: 2px;
+      justify-content: flex-end;
+      .count {
+        font-size: 11.5px;
+        gap: 4px;
+        padding: 0 3px;
+      }
+      button,
+      .recall {
+        font-size: 12px;
+        padding: 0 3px;
+      }
+    }
+    @container (max-width: 230px) {
+      .count {
+        width: 100%;
+      }
+    }
+  }
+  .snack.sent {
+    gap: 6px;
+    min-height: 46px;
+    padding: 2px 6px 2px 0;
+    line-height: 1.4;
+    .recall {
+      padding: 0 8px;
+      width: 85px;
+      font-weight: 650;
+    }
+    button:hover {
+      background: var(--oa-sunken);
+    }
+    button:focus-visible {
+      outline-offset: -2px;
+    }
+    @media (max-width: 850px) {
+      gap: 2px;
+      padding-right: 3px;
+      .recall {
+        min-height: 44px;
+        padding: 0 5px;
+      }
+    }
+    @container (max-width: 310px) {
+      gap: 2px;
+      padding-right: 3px;
+      .recall {
+        padding: 0 5px;
+      }
+    }
+    @container (max-width: 285px) {
+      font-size: 12px;
+      .recall {
+        font-size: 12px;
+        width: 74px;
+      }
+    }
+    @container (max-width: 230px) {
+      flex-wrap: wrap;
+    }
+  }
+}
+
+/* Only paired links use the label width. Keep Change's 60px hit area. */
+[data-ask-decided-links]:has(.ask-undo-actions > .dot) {
+  container-type: inline-size;
+}
+.ask-undo-actions:has(> .dot) {
+  column-gap: 8px;
+  row-gap: 0;
+  .dot {
+    pointer-events: none;
+  }
+  button {
+    padding-inline: 0;
+  }
+  [data-change-answer] {
+    min-width: 0;
+    position: relative;
+    width: max-content;
+    padding: 0;
+    &::after {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      left: 50%;
+      width: 60px;
+      transform: translateX(-50%);
+    }
+  }
+  @container (max-width: 215px) {
+    flex-direction: column;
+    align-items: flex-start;
+    .dot {
+      display: none;
+    }
+  }
+}

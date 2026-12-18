@@ -7,6 +7,7 @@
 import type { Context } from "hono";
 import type { Env } from "../env.js";
 import type { AppEnv } from "../http/middleware.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import { VERSION } from "../version.gen.js";
 import { skillEnabled } from "./skill.js";
 import {
@@ -24,31 +25,29 @@ type UpgradeEnv = Pick<
   "APP_HOST" | "ENVIRONMENT" | "SKILL_MD" | "WORKER_NAME"
 >;
 
-const memo = new Map<string, Promise<string>>();
+const memo = new BoundedMemo<string>();
 
 /** The upgrade skill for this instance. */
-export function renderUpgrade(env: UpgradeEnv): Promise<string> {
+export async function renderUpgrade(env: UpgradeEnv): Promise<string> {
   const workerName = env.WORKER_NAME?.trim() || DEFAULT_INSTALL_NAME;
   const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${workerName}`;
-  let p = memo.get(key);
-  if (!p) {
-    p = skillName(env.APP_HOST, "-upgrade").then((name) => {
-      const v: Record<string, string> = {
-        origin: skillOrigin(env.APP_HOST),
-        host: env.APP_HOST,
-        name,
-        version: VERSION,
-        workerName,
-        hostSlug: hostSlug(env.APP_HOST),
-      };
-      return UPGRADE_TEMPLATE.replace(
-        /\{\{(\w+)\}\}/g,
-        (m, k: string) => v[k] ?? m,
-      );
-    });
-    memo.set(key, p);
-  }
-  return p;
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  const name = await skillName(env.APP_HOST, "-upgrade");
+  const v: Record<string, string> = {
+    origin: skillOrigin(env.APP_HOST),
+    host: env.APP_HOST,
+    name,
+    version: VERSION,
+    workerName,
+    hostSlug: hostSlug(env.APP_HOST),
+  };
+  const out = UPGRADE_TEMPLATE.replace(
+    /\{\{(\w+)\}\}/g,
+    (m, k: string) => v[k] ?? m,
+  );
+  memo.set(key, out);
+  return out;
 }
 
 /** ETag: the version and template hash (host and Worker name are fixed per deploy). */

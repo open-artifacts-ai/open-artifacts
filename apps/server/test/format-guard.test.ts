@@ -150,7 +150,7 @@ describe("inferred format", () => {
   });
 });
 
-/** The created artifact's format and its current version's language. */
+/** The artifact's format and its current version's language. */
 async function formatOf(r: Response) {
   const { id } = (await r.json()) as { id: string };
   const a = (await (await api(app, R.artifact(id), owner.cookie)).json()) as {
@@ -159,7 +159,7 @@ async function formatOf(r: Response) {
   const [v] = (await (await api(app, R.versions(id), owner.cookie)).json()) as {
     language: string | null;
   }[];
-  return { format: a.format, language: v?.language ?? null };
+  return { format: a.format, language: v?.language };
 }
 
 const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
@@ -169,10 +169,11 @@ async function uploaded(
   path: string,
   bytes: Uint8Array<ArrayBuffer>,
   contentType?: string,
+  artifactId?: string,
 ) {
   const r = await api(app, R.uploads, owner.cookie, {
     method: "POST",
-    body: { path, size: bytes.length, ...(contentType ? { contentType } : {}) },
+    body: { path, size: bytes.length, contentType, artifactId },
   });
   expect(r.status).toBe(201);
   const up = (await r.json()) as {
@@ -202,6 +203,83 @@ const consumed = async (id: string) =>
   )?.consumed;
 
 const text = (s: string) => new TextEncoder().encode(s);
+
+describe("ambiguous version entries (#4743)", () => {
+  async function create(format: "html" | "markdown" | "code") {
+    const r = await post({
+      title: "Plan",
+      format,
+      entry: "plan",
+      files: { plan: "v1" },
+    });
+    expect(r.status).toBe(201);
+    return ((await r.json()) as { id: string }).id;
+  }
+
+  const update = (id: string, body: unknown) =>
+    api(app, R.versions(id), owner.cookie, { method: "POST", body });
+
+  for (const format of ["html", "markdown", "code"] as const) {
+    it(`keeps ${format} for an extensionless inline file`, async () => {
+      const id = await create(format);
+      const r = await update(id, { entry: "plan", files: { plan: "v2" } });
+      expect(r.status).toBe(201);
+      expect(await formatOf(r)).toEqual({
+        format,
+        language: format === "code" ? "text" : null,
+      });
+    });
+  }
+
+  it("keeps HTML for an uploaded plan", async () => {
+    const id = await create("html");
+    const up = await uploaded("plan", text("<p>v2</p>"), "text/html", id);
+    const r = await update(id, {
+      entry: "plan",
+      files: { plan: { uploadId: up.uploadId } },
+    });
+    expect(r.status).toBe(201);
+    expect(await formatOf(r)).toEqual({ format: "html", language: null });
+    expect(await consumed(up.uploadId)).toBe(1);
+  });
+
+  it("keeps Markdown for content with an unknown suffix", async () => {
+    const id = await create("markdown");
+    const r = await update(id, { entry: "plan.foo", content: "# v2" });
+    expect(r.status).toBe(201);
+    expect(await formatOf(r)).toEqual({ format: "markdown", language: null });
+  });
+
+  it("allows explicit conversion to code", async () => {
+    const id = await create("html");
+    const r = await update(id, {
+      format: "code",
+      entry: "plan",
+      files: { plan: "v2" },
+    });
+    expect(r.status).toBe(201);
+    expect(await formatOf(r)).toEqual({ format: "code", language: "text" });
+  });
+
+  it("uses a recognized extension ahead of the current format", async () => {
+    const id = await create("html");
+    const r = await update(id, { files: { "plan.py": "print(2)" } });
+    expect(r.status).toBe(201);
+    expect(await formatOf(r)).toEqual({ format: "code", language: "py" });
+  });
+
+  it("rejects binary bytes even when the upload claims HTML", async () => {
+    const id = await create("html");
+    const up = await uploaded("plan", new Uint8Array(JPEG), "text/html", id);
+    const r = await update(id, {
+      entry: "plan",
+      files: { plan: { uploadId: up.uploadId } },
+    });
+    expect(r.status).toBe(400);
+    expect((await errOf(r)).code).toBe("unsupported_format");
+    expect(await consumed(up.uploadId)).toBe(0);
+  });
+});
 
 /** Publishes `up` as the entry; expects 400 binary_entry with `reason`, nothing written or consumed. */
 async function refusedUpload(

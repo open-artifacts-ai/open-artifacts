@@ -2,7 +2,7 @@
 // as the older note's timer fires, before React unmounts that note: the old
 // timer must not clear the new note (the row 52 e2e flake on WebKit).
 import { act, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NOTE_MS, TitleLive } from "../src/viewer/LiveChip";
 import { expireSwapped, type Swapped } from "../src/viewer/useLiveVersions";
@@ -48,4 +48,66 @@ it("expireSwapped clears only the note that expired", () => {
   expect(expireSwapped(v3, 2)).toBe(v3);
   expect(expireSwapped(v3, 3)).toBeNull();
   expect(expireSwapped(null, 3)).toBeNull();
+});
+
+it("keeps the live note while a menu or dialog is open, then resumes its remaining lifetime", async () => {
+  const view = render(
+    <div>
+      <Slot />
+    </div>,
+  );
+  act(() => vi.advanceTimersByTime(1_000));
+  await act(async () => {
+    view.rerender(
+      <div>
+        <Slot />
+        <div role="menu" />
+      </div>,
+    );
+  });
+  act(() => vi.advanceTimersByTime(NOTE_MS * 2));
+  expect(screen.getByText("Updated to v2")).toBeTruthy();
+  await act(async () => {
+    view.rerender(
+      <div>
+        <Slot />
+        <div role="dialog" />
+      </div>,
+    );
+  });
+  act(() => vi.advanceTimersByTime(NOTE_MS * 2));
+  expect(screen.getByText("Updated to v2")).toBeTruthy();
+  await act(async () => {
+    view.rerender(
+      <div>
+        <Slot />
+      </div>,
+    );
+  });
+  act(() => vi.advanceTimersByTime(NOTE_MS - 1_001));
+  expect(screen.getByText("Updated to v2")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.queryByText(/Updated to v/)).toBeNull();
+});
+
+it("balances an existing menu hold through StrictMode effect replay", async () => {
+  const view = render(
+    <StrictMode>
+      <Slot />
+      <div role="menu" />
+    </StrictMode>,
+  );
+  act(() => vi.advanceTimersByTime(NOTE_MS * 2));
+  expect(screen.getByText("Updated to v2")).toBeTruthy();
+  await act(async () => {
+    view.rerender(
+      <StrictMode>
+        <Slot />
+      </StrictMode>,
+    );
+  });
+  act(() => vi.advanceTimersByTime(NOTE_MS - 1));
+  expect(screen.getByText("Updated to v2")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.queryByText(/Updated to v/)).toBeNull();
 });

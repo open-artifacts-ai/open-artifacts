@@ -70,11 +70,9 @@ test("a member's first login lands on their own Welcome: 0 of 5, the sixth step"
   await expect(f.getByText("0 of 5 done")).toBeVisible();
   // The line to paste and Copy are inside step 1 (Design).
   const one = f.locator('[data-step="connect"]');
-  await expect(
-    one.getByText("Set up Open Artifacts for me: follow", {
-      exact: false,
-    }),
-  ).toBeVisible();
+  const setupLine = one.locator("#setup-line-pre");
+  await expect(setupLine).toBeVisible();
+  await expect(setupLine).toContainText("Set up Open Artifacts for me: follow");
   await expect(
     one.getByRole("button", { name: "Copy", exact: true }),
   ).toBeVisible();

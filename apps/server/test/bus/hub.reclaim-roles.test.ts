@@ -157,21 +157,14 @@ describe("a held name keeps its roles from a new session (#1816, #3132)", () => 
     shut(s);
   });
 
-  it("a second separately created role never stacks on a row that already holds one (#3389)", async () => {
+  it("assigning a second role frees the first instead of refusing holds_role (#3933)", async () => {
     const s = await scene();
     const [r1, r2] = [uniq("roleA"), uniq("roleB")];
     await holds(s.n, r1, s.oldRef);
-    expect(
-      await (await hubOf()).putRole(s.n, r2, await agentId(s.oldRef)),
-    ).toEqual({
-      ok: false,
-      reason: "holds_role",
-      currentRole: r1,
-    });
-    await close(s.d, s.oldRef);
-    const ref = uniq("new");
-    await reg(s.d, ref, r1, s.n);
-    expect(await holderRef(r1)).toBe(s.oldRef);
+    const put = await (await hubOf()).putRole(s.n, r2, await agentId(s.oldRef));
+    expect(put.ok).toBe(true);
+    expect(await holderRef(r2)).toBe(s.oldRef);
+    expect(await holderRef(r1)).toBeNull();
     shut(s);
   });
 
@@ -196,14 +189,16 @@ describe("a held name keeps its roles from a new session (#1816, #3132)", () => 
     shut(s);
   });
 
-  it("the name's role changes from the old row to the newcomer only when the member confirms it", async () => {
+  it("the role changes from the old row to the newcomer only when the member confirms it", async () => {
     const s = await scene();
+    const role = uniq("Manager");
+    await holds(s.n, role, s.oldRef);
     await close(s.d, s.oldRef);
     const ref = uniq("new");
-    await reg(s.d, ref, s.name, s.n);
-    expect(await holderRef(s.name)).toBe(s.oldRef);
-    await holds(s.n, s.name, ref);
-    expect(await holderRef(s.name)).toBe(ref);
+    await reg(s.d, ref, role, s.n);
+    expect(await holderRef(role)).toBe(s.oldRef);
+    await holds(s.n, role, ref);
+    expect(await holderRef(role)).toBe(ref);
     shut(s);
   });
 

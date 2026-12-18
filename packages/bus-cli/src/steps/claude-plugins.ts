@@ -190,6 +190,17 @@ export async function mcpNamespace(
   const m = /^\s*URL:\s*(\S+)/m.exec(r.stdout);
   if (m && originOf(m[1] as string) === origin)
     return { name: DEFAULT_MCP_SERVER };
+  const args = /^[ \t]*Args:[ \t]*(.*)$/m
+    .exec(r.stdout)?.[1]
+    ?.trim()
+    .split(/\s+/);
+  if (
+    /^[ \t]*Command:[ \t]*\S+/m.test(r.stdout) &&
+    args?.at(-3) === "mcp-artifacts" &&
+    args.at(-2) === "--instance" &&
+    args.at(-1) === origin
+  )
+    return { name: DEFAULT_MCP_SERVER };
   return { why: "none" };
 }
 

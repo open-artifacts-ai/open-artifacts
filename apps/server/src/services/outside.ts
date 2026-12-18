@@ -5,6 +5,7 @@
 // shares (putShare) and ends share-made guests' logins, on every path.
 import { inDomains } from "@oa/auth-core";
 import { authConfig } from "../auth/config.js";
+import { anyOutsideGrantRaw } from "../auth/grants.js";
 import type { EffectivePlan } from "../billing/plan.js";
 import { readPlan } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
@@ -45,11 +46,7 @@ export async function outsideSharingOn(env: Env): Promise<boolean> {
   // plan's default (turning it off is the owner's call).
   const on =
     outsideDefault(plan) ||
-    (await stmt(
-      env.DB,
-      `select 1 as x from shares
-        where lower(substr(email, instr(email, '@') + 1)) not in (select value from json_each(?1)) limit 1`,
-    )
+    (await stmt(env.DB, anyOutsideGrantRaw("?1"))
       .bind(JSON.stringify(authConfig(env).domains))
       .first()) !== null;
   await env.DB.batch([

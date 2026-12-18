@@ -4,14 +4,13 @@ import { tools } from "./tools";
 
 export const SITE = "https://open-artifacts.com";
 
-export const SUMMARY =
-  "Open Artifacts is an open-source, self-hosted place to keep, version, and share what AI agents make: HTML pages, Markdown docs, code, and PDFs. The user deploys it to their own Cloudflare account and domain, and any AI agent publishes to it. You, the agent, can do the whole setup; the only step for the user is the Cloudflare login. If the user asked you to install or set up this file, optionally 'at', 'on' or 'under' a hostname, they want Open Artifacts installed with that hostname as --app-host. Don't copy or host this file.";
+export const SUMMARY = `Open Artifacts is an open-source workspace for publishing, versioning and discussing the work people make with AI. Start with a hosted workspace and Desktop (see ${SITE}/docs/get-started.md). For an existing workspace, [connect an agent](${SITE}/docs/connect-agents.md). The Cloudflare setup steps are for self-hosting. If the user asked you to install or set up this file, optionally 'at', 'on' or 'under' a hostname, they want Open Artifacts installed with that hostname as --app-host. Don't copy or host this file.`;
 
 export type Doc = CollectionEntry<"docs">;
 
 export async function docs(): Promise<Doc[]> {
   return (await getCollection("docs")).sort(
-    (a, b) => a.data.order - b.data.order,
+    (a, b) => a.data.order - b.data.order || a.id.localeCompare(b.id),
   );
 }
 
@@ -19,7 +18,8 @@ export async function docs(): Promise<Doc[]> {
 export function agentMarkdown(body: string): string {
   return body
     .replace(/<!--[\s\S]*?-->\n*/g, "")
-    .replace(/\]\(\/docs\/([a-z-]+)\/\)/g, `](${SITE}/docs/$1.md)`)
+    .replaceAll("](/download/)", `](${SITE}/download/)`)
+    .replace(/\]\(\/docs\/([\w/-]+)\/(?=#|\))/g, `](${SITE}/docs/$1.md`)
     .trim();
 }
 
@@ -63,9 +63,12 @@ export async function llmsTxt(): Promise<string> {
     section(byId("upgrade"), "Steps"),
     "## Connect another agent",
     section(byId("connect-agents"), "Steps"),
-    `To let agents on your user's machines message each other, install the bus: see ${SITE}/docs/agent-bus.md`,
+    `For live agent messages without Desktop, see the [bus guide](${SITE}/docs/agent-bus.md). For T3 Code, follow the [pairing steps](${SITE}/docs/agent-bus.md#t3-code).`,
+    `To move your user's artifacts from their past Claude chats, read /skill/import.md on their instance (guide: ${SITE}/docs/move-from-claude.md).`,
     "## Tools",
+    "Check `tools/list` on the workspace connection (`/mcp`) for the tools available to this user.",
     tools.map((t) => `- \`${t.name}\`: ${t.description}`).join("\n"),
+    section(byId("mcp-tools"), "Shared memory"),
     section(byId("mcp-tools"), "Large files"),
     section(byId("mcp-tools"), "Search freshness"),
     "## Docs",

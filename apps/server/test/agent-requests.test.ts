@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import {
   type BusNotice,
   type Comment,
+  InboxSchema,
   type Member,
   newId,
   R,
@@ -61,7 +62,13 @@ import {
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { connectBusAgents } from "./bus/helpers.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import {
+  api,
+  fetchAndWait,
+  login,
+  requestCallerFor,
+  viewerProof,
+} from "./helpers.js";
 import { close, connect, tool } from "./mcp-helpers.js";
 import { png } from "./picture-fixtures.js";
 
@@ -189,7 +196,14 @@ const toOwnerAgent = (id: string) =>
 const held = async (id: string, u: U = owner) =>
   (await listHeld(E, u.userId)).requests.filter((r) => r.artifact.id === id);
 const listAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, id, "all", v)).threads;
+  (
+    await listComments(
+      E,
+      await viewerProof(E, v, id, "comments.read"),
+      "all",
+      v,
+    )
+  ).threads;
 
 describe("holding", () => {
   it("a mention of someone else's agent posts, sends nothing, and reads waiting to the asker", async () => {
@@ -814,6 +828,33 @@ describe("held on every path, and read nowhere (#2577)", () => {
     expect(viaSession).toContain("rest secret");
   });
 
+  it("a held ask carries no decider reason to the receiver's agent (#3801)", async () => {
+    const s = await setup();
+    await addThread(
+      E,
+      art(s.id),
+      typed(editor),
+      view(editor),
+      {
+        anchor: NOTE,
+        body: "ask",
+        ask: {
+          question: "q?",
+          options: [
+            { id: "a", label: "yes" },
+            { id: "b", label: "no" },
+          ],
+          to: [{ key: s.claude }],
+          decider: { key: owner.userId, reason: "secret reason words" },
+        },
+      },
+      { moderator: true },
+    );
+    const seen = (await listAs(s.id, asAgent(owner)))[0]?.comments[0];
+    expect(seen?.ask?.chosenReason).toBeUndefined();
+    expect(JSON.stringify(seen)).not.toContain("secret reason words");
+  });
+
   it("an ask held for the receiver is masked in its question and options, and out of the asks index until allowed", async () => {
     const s = await setup();
     const t = await addThread(
@@ -861,7 +902,9 @@ describe("held on every path, and read nowhere (#2577)", () => {
       question: null,
       asker: null,
     });
-    const me = callerOf(owner.member) as Parameters<typeof inboxOf>[1];
+    const me = requestCallerFor(callerOf(owner.member)) as Parameters<
+      typeof inboxOf
+    >[1];
     expect(
       (await inboxOf(E, me)).needsYou.filter(
         (i) => i.kind === "ask" && i.artifact?.id === s.id,
@@ -1326,7 +1369,9 @@ describe("review fixes (#2577, OA Axe W)", () => {
       );
     const [r] = await mine();
     expect(r?.items).toHaveLength(1);
-    const me = callerOf(editor.member) as Parameters<typeof inboxOf>[1];
+    const me = requestCallerFor(callerOf(editor.member)) as Parameters<
+      typeof inboxOf
+    >[1];
     const inboxItems = async () =>
       (await inboxOf(E, me)).needsYou.filter(
         (i) => i.kind === "request" && i.artifact?.id === s.id,
@@ -1448,6 +1493,54 @@ describe("review fixes (#2577, OA Axe W)", () => {
     ).rejects.toMatchObject({ code: "forbidden" });
   });
 
+  it("a decided ask held for the receiver's agent shows no answer and no delivery", async () => {
+    const s = await setup();
+    const t = await addThread(
+      E,
+      art(s.id),
+      typed(editor),
+      view(editor),
+      {
+        anchor: NOTE,
+        body: "Which?",
+        ask: {
+          question: "Which export?",
+          options: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+          to: [{ key: s.claude }],
+        },
+      },
+      { moderator: true },
+    );
+    const cid = t.comments[0]?.id as string;
+    await answerAsk(
+      E,
+      s.id,
+      t.id,
+      cid,
+      typed(owner),
+      view(owner),
+      "a",
+      undefined,
+      { interactive: true },
+      { canDecide: true, guest: false },
+    );
+    const key = "answer@2026-12-04T00:00:00.000Z";
+    const stub = runtimeStub(E, s.id);
+    await stub.commentsAnswerNotice({ commentId: cid, threadId: t.id, key });
+    await stub.commentsTargetSettle({
+      commentId: cid,
+      kind: "answer",
+      key,
+      state: "delivered",
+    });
+    const masked = (await listAs(s.id, asAgent(owner)))[0]?.comments[0]?.ask;
+    expect(masked?.answer).toBeUndefined();
+    expect(masked?.answerDelivery).toBeUndefined();
+  });
+
   it("a receiver slot taken for an allow that delivered nothing is given back", async () => {
     const hour = new Date().toISOString().slice(0, 13);
     const n = async () =>
@@ -1505,7 +1598,9 @@ describe("the inbox", () => {
     const s = await setup();
     await post(s.id, typed(editor), editor, "one", mention(s.claude));
     await post(s.id, typed(editor), editor, "two", mention(s.claude));
-    const me = callerOf(owner.member) as Parameters<typeof inboxOf>[1];
+    const me = requestCallerFor(callerOf(owner.member)) as Parameters<
+      typeof inboxOf
+    >[1];
     const mine = async () =>
       (await inboxOf(E, me)).needsYou.filter(
         (i) => i.kind === "request" && i.artifact?.id === s.id,
@@ -1520,7 +1615,7 @@ describe("the inbox", () => {
     expect(item?.text).toContain("wants to ask your agent");
     // The words are never in the item.
     expect(JSON.stringify(item)).not.toContain("one");
-    expect((await needsYouCount(E, me)) >= 1).toBe(true);
+    expect((await needsYouCount(E, me)).needsYou >= 1).toBe(true);
     const [r] = await held(s.id);
     await notNow(E, owner.userId, r?.id as string);
     expect(await mine()).toHaveLength(0);
@@ -1884,13 +1979,25 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     const s = await setup();
     await post(s.id, typed(editor), editor, "secret words", mention(s.claude));
     expect((await held(s.id))[0]?.items).toHaveLength(1);
-    const small = await listComments(E, s.id, "all", asAgent(owner), {
-      ...since,
-      compact: true,
-    });
+    const small = await listComments(
+      E,
+      await viewerProof(E, asAgent(owner), s.id, "comments.read"),
+      "all",
+      asAgent(owner),
+      {
+        ...since,
+        compact: true,
+      },
+    );
     expect(JSON.stringify(small)).not.toContain("secret words");
     expect(small).toEqual({ mentions: [], truncated: false });
-    const full = await listComments(E, s.id, "all", asAgent(owner), since);
+    const full = await listComments(
+      E,
+      await viewerProof(E, asAgent(owner), s.id, "comments.read"),
+      "all",
+      asAgent(owner),
+      since,
+    );
     expect(JSON.stringify(full)).not.toContain("secret words");
     expect(JSON.stringify(full)).toContain("is waiting for your person");
   });
@@ -1900,7 +2007,7 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     const g = await login(`ar-gm-${tag}@x.com`, "guest");
     await putShare(E, owner.member, s.id, {
       email: `ar-gm-${tag}@x.com`,
-      role: "viewer",
+      role: "commenter",
     });
     const agent = {
       kind: "user" as const,
@@ -1913,15 +2020,245 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     };
     await post(s.id, agent, editor, "hi guest", { people: [g.userId] });
     const gv: CommentViewer = { userId: g.userId, short: null, guest: true };
-    const plain = (await listComments(E, s.id, "all", gv)).threads
+    const plain = (
+      await listComments(
+        E,
+        await viewerProof(E, gv, s.id, "comments.read"),
+        "all",
+        gv,
+      )
+    ).threads
       .flatMap((t) => t.comments)
       .find((c) => c.body === "hi guest");
-    const small = (await listComments(E, s.id, "all", gv, {
-      ...since,
-      compact: true,
-    })) as { mentions?: { by: string; excerpt: string }[] };
+    const small = (await listComments(
+      E,
+      await viewerProof(E, gv, s.id, "comments.read"),
+      "all",
+      gv,
+      {
+        ...since,
+        compact: true,
+      },
+    )) as { mentions?: { by: string; excerpt: string }[] };
     expect(small.mentions).toHaveLength(1);
     expect(small.mentions?.[0]?.by).toBe(plain?.author.name);
     expect(small.mentions?.[0]?.by).not.toBe("Codex");
+  });
+});
+
+describe("held system Asks (#4730)", () => {
+  const on = { ...E, FLAG_OVERRIDES: "asks.system=true" };
+  const cardFor = async (id: string, user = owner) => {
+    const page = InboxSchema.parse(
+      await (await api(app, R.meInbox, user.cookie, {}, on)).json(),
+    );
+    return page.needsYou.find(
+      (item) => item.kind === "request" && item.artifact?.id === id,
+    );
+  };
+  const send = (id: string, body: unknown, user = owner) =>
+    api(app, R.systemAskAnswer(id), user.cookie, { method: "POST", body }, on);
+  const choice = (items: { commentId: string; wordsHash: string }[]) => ({
+    optionId: "allow",
+    allow: {
+      level: "once",
+      items: items.map(({ commentId, wordsHash }) => ({
+        commentId,
+        wordsHash,
+      })),
+    },
+  });
+
+  it("keeps the existing held id and system decision together in Later", async () => {
+    const s = await setup();
+    await post(s.id, typed(editor), editor, "please review", mention(s.claude));
+    const item = await cardFor(s.id);
+    if (!item?.systemAsk) throw new Error("Missing held system Ask");
+    const inbox = async () =>
+      InboxSchema.parse(
+        await (await api(app, R.meInbox, owner.cookie, {}, on)).json(),
+      );
+    const before = await inbox();
+    const later = await api(
+      app,
+      R.meInboxLater(item.id),
+      owner.cookie,
+      { method: "POST", body: { until: "hour" } },
+      on,
+    );
+    expect(await later.json()).toMatchObject({
+      id: item.id,
+      systemAsk: item.systemAsk,
+      later: { used: true },
+    });
+    const after = await inbox();
+    expect(after.needsYou.some((i) => i.id === item.id)).toBe(false);
+    expect(after.counts.needsYou).toBe(before.counts.needsYou - 1);
+    expect(after.later.find((i) => i.id === item.id)?.systemAsk).toEqual(
+      item.systemAsk,
+    );
+    expect((await held(s.id))[0]?.items).toHaveLength(1);
+  });
+
+  it("checks the exact words again, keeps changed ones pending and never copies them into the receipt", async () => {
+    const s = await setup();
+    const t = await post(
+      s.id,
+      typed(editor),
+      editor,
+      "sensitive message before",
+      mention(s.claude),
+    );
+    const [r] = await held(s.id);
+    const item = await cardFor(s.id);
+    const card = item?.systemAsk;
+    if (!r || !card || !t.comments[0]) throw new Error("Missing held request");
+    expect(item).toMatchObject({
+      id: `request:${r.id}`,
+      systemAsk: {
+        artifactId: null,
+        kind: "held_agent_request",
+        ask: { decider: { id: owner.userId } },
+      },
+    });
+    const before = choice(r.items);
+    expect((await send(card.id, before, editor)).status).toBe(404);
+    expect((await send(card.id, { optionId: "allow" })).status).toBe(400);
+    expect(
+      (
+        await send(
+          card.id,
+          choice([{ commentId: newId(), wordsHash: "0".repeat(64) }]),
+        )
+      ).status,
+    ).toBe(400);
+    await editComment(
+      E,
+      s.id,
+      t.id,
+      t.comments[0].id,
+      typed(editor),
+      view(editor),
+      "sensitive message after",
+    );
+    const changed = await send(card.id, before);
+    expect(changed.status, await changed.clone().text()).toBe(200);
+    expect(await changed.json()).toMatchObject({
+      result: { sent: 0, changed: 1 },
+      systemAsk: { ask: { closed: false } },
+    });
+    const staleGrant = await send(card.id, {
+      optionId: "allow",
+      allow: { ...before.allow, level: "page" },
+    });
+    expect(await staleGrant.json()).toMatchObject({
+      result: { sent: 0, changed: 1 },
+      systemAsk: { ask: { closed: false } },
+    });
+    expect(
+      await E.DB.prepare("select id from agent_listens where artifact_id=?")
+        .bind(s.id)
+        .first(),
+    ).toBeNull();
+    expect(toOwnerAgent(s.id)).toHaveLength(0);
+    const [again] = await held(s.id);
+    if (!again) throw new Error("Edited words must remain held");
+    const after = choice(again.items);
+    const result = await send(card.id, after);
+    expect(result.status, await result.clone().text()).toBe(200);
+    expect(await (await send(card.id, after)).json()).toEqual(
+      await result.json(),
+    );
+    expect((await send(card.id, before)).status).toBe(409);
+    expect(toOwnerAgent(s.id)).toHaveLength(1);
+    const stored = await E.DB.prepare("select * from ask_effects where id=?")
+      .bind(card.id)
+      .first();
+    expect(stored).toMatchObject({
+      status: "committed",
+      target_artifact_id: s.id,
+      ask_artifact_id: null,
+    });
+    expect(JSON.stringify({ stored, card })).not.toContain("sensitive message");
+    expect(await cardFor(s.id)).toBeUndefined();
+    await editComment(
+      E,
+      s.id,
+      t.id,
+      t.comments[0].id,
+      typed(editor),
+      view(editor),
+      "sensitive message reheld",
+    );
+    const reheld = (await cardFor(s.id))?.systemAsk;
+    expect(reheld?.ask.closed).toBe(false);
+    expect(reheld?.id).not.toBe(card.id);
+  });
+
+  it("rebinds the remaining selection, preserves the old response, and quiets without releasing", async () => {
+    const s = await setup();
+    await post(s.id, typed(editor), editor, "first", mention(s.claude));
+    const first = await cardFor(s.id);
+    await post(s.id, typed(editor), editor, "second", mention(s.claude));
+    const both = await cardFor(s.id);
+    const [r] = await held(s.id);
+    if (!first?.systemAsk || !both?.systemAsk || !r)
+      throw new Error("Missing held request");
+    expect(first.id).toBe(both.id);
+    expect(first.systemAsk.id).not.toBe(both.systemAsk.id);
+    const one = choice(r.items.slice(0, 1));
+    expect((await send(first.systemAsk.id, one)).status).toBe(409);
+    const legacy = await api(
+      app,
+      R.agentAskHeldAllow(r.id),
+      owner.cookie,
+      { method: "POST", body: one.allow },
+      on,
+    );
+    expect(legacy.status, await legacy.clone().text()).toBe(200);
+    expect(await legacy.json()).toEqual({ sent: 1, changed: 0, waiting: 0 });
+    expect(await (await send(both.systemAsk.id, one)).json()).toMatchObject({
+      result: { sent: 1 },
+    });
+    expect(toOwnerAgent(s.id)).toHaveLength(1);
+    const remaining = (await cardFor(s.id))?.systemAsk;
+    if (!remaining) throw new Error("Missing partial selection");
+    expect(remaining.id).not.toBe(both.systemAsk.id);
+    const later = await api(
+      app,
+      R.agentAskHeldNotNow(r.id),
+      owner.cookie,
+      { method: "POST" },
+      on,
+    );
+    expect(later.status, await later.clone().text()).toBe(204);
+    expect(await cardFor(s.id)).toBeUndefined();
+    expect((await send(remaining.id, { optionId: "not_now" })).status).toBe(
+      200,
+    );
+    expect((await held(s.id))[0]?.items).toHaveLength(1);
+    await E.DB.prepare("update held_requests set quiet_until=1 where id=?")
+      .bind(r.id)
+      .run();
+    const back = await cardFor(s.id);
+    expect(back?.systemAsk?.ask.closed).toBe(false);
+    expect(back?.systemAsk?.id).not.toBe(remaining.id);
+  });
+
+  it("rechecks the receiver's current page access before reads and writes", async () => {
+    const s = await setup();
+    await post(s.id, typed(owner), owner, "for your agent", mention(s.codex));
+    const card = (await cardFor(s.id, editor))?.systemAsk;
+    const [r] = await held(s.id, editor);
+    if (!card || !r) throw new Error("Missing held request");
+    await deleteShare(E, owner.member, s.id, editor.email);
+    expect(
+      (await api(app, R.systemAsk(card.id), editor.cookie, {}, on)).status,
+    ).toBe(404);
+    expect((await send(card.id, choice(r.items), editor)).status).toBe(404);
+    expect((await send(card.id, { optionId: "not_now" }, editor)).status).toBe(
+      404,
+    );
+    expect(await cardFor(s.id, editor)).toBeUndefined();
   });
 });

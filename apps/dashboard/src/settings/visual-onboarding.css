@@ -1,0 +1,730 @@
+/* Visual Onboarding Instructions (Design of Record v4: yjckoAdbUV3WXQaU).
+   Theme-adaptive Claude Desktop UI: warm alabaster in Light mode, warm charcoal
+   in Dark mode. Ported from the locked v4 mock. */
+
+:root {
+  --vo-ok-border: #9ad7b0;
+
+  /* Claude Desktop theme-adaptive tokens (Light: Warm Alabaster) */
+  --cd-canvas: #faf9f5;
+  --cd-sidebar: #f3f1ea;
+  --cd-card: #ffffff;
+  --cd-elevated: #eae7de;
+  --cd-border: #e3e0d6;
+  --cd-border-strong: #d0ccc0;
+  --cd-text: #1f1e1b;
+  --cd-text-2: #5b584f;
+  --cd-text-muted: #848075;
+  --cd-toggle-bg: #e9e6dc;
+  --cd-toggle-active: #ffffff;
+  --cd-terracotta: #d97757;
+  --cd-terracotta-soft: #faece6;
+  --cd-terracotta-border: #e6b39f;
+  --cd-shadow: 0 2px 10px rgba(31, 30, 27, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --vo-ok-border: #2b6442;
+
+    /* Claude Desktop Dark: Warm Charcoal */
+    --cd-canvas: #21211f;
+    --cd-sidebar: #1b1b19;
+    --cd-card: #2b2b28;
+    --cd-elevated: #343430;
+    --cd-border: #363632;
+    --cd-border-strong: #4a4a44;
+    --cd-text: #f0efe9;
+    --cd-text-2: #b8b6ad;
+    --cd-text-muted: #8b8980;
+    --cd-toggle-bg: #2a2a27;
+    --cd-toggle-active: #3d3d39;
+    --cd-terracotta: #e08263;
+    --cd-terracotta-soft: #3a261e;
+    --cd-terracotta-border: #7a4938;
+    --cd-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  }
+}
+
+:root[data-theme="dark"] {
+  --vo-ok-border: #2b6442;
+
+  --cd-canvas: #21211f;
+  --cd-sidebar: #1b1b19;
+  --cd-card: #2b2b28;
+  --cd-elevated: #343430;
+  --cd-border: #363632;
+  --cd-border-strong: #4a4a44;
+  --cd-text: #f0efe9;
+  --cd-text-2: #b8b6ad;
+  --cd-text-muted: #8b8980;
+  --cd-toggle-bg: #2a2a27;
+  --cd-toggle-active: #3d3d39;
+  --cd-terracotta: #e08263;
+  --cd-terracotta-soft: #3a261e;
+  --cd-terracotta-border: #7a4938;
+  --cd-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+/* Pills */
+.vo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+
+.vo-pill-ok {
+  background: var(--oa-success-soft);
+  color: var(--oa-success);
+  border: 1px solid var(--vo-ok-border);
+}
+
+.vo-pill-rec {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+.vo-pill-acc {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+
+.vo-pill-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.vo-pill-btn:hover {
+  border-color: var(--oa-accent);
+  filter: brightness(0.96);
+}
+
+.vo-pill-btn[aria-expanded="true"] {
+  border-color: var(--oa-accent);
+}
+
+.vo-pill-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.vo-pill-muted {
+  background: var(--oa-sunken);
+  color: var(--oa-text-2);
+  border: 1px solid var(--oa-divider);
+}
+
+/* Theme-Adaptive Realistic Claude Desktop macOS Window Frame */
+.vo-cd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.vo-shot-card {
+  border: 1px solid var(--cd-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--cd-canvas);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  box-shadow: var(--cd-shadow);
+}
+
+.vo-shot-hd {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--oa-text);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.vo-shot-hd code {
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+}
+
+.vo-step-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.vo-cd-win {
+  background: var(--cd-canvas);
+  color: var(--cd-text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  display: grid;
+  grid-template-columns: minmax(0, 212px) minmax(0, 1fr);
+  min-height: 196px;
+  flex: 1;
+}
+
+.vo-cd-side {
+  background: var(--cd-sidebar);
+  border-right: 1px solid var(--cd-border);
+  padding: 10px 10px 12px;
+  display: grid;
+  gap: 9px;
+  align-content: start;
+  min-width: 0;
+}
+
+.vo-cd-topbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vo-mac-lights {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.vo-mac-lights i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: block;
+}
+
+.vo-mac-lights .vo-r {
+  background: #ff5f57;
+}
+
+.vo-mac-lights .vo-y {
+  background: #febc2e;
+}
+
+.vo-mac-lights .vo-g {
+  background: #28c840;
+}
+
+.vo-cd-nav-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--cd-text-muted);
+  flex: none;
+}
+
+.vo-cd-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  background: var(--cd-toggle-bg);
+  border: 1px solid var(--cd-border-strong);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+  flex: none;
+}
+
+.vo-mini-cd-strip .vo-cd-toggle {
+  margin-left: 0;
+}
+
+.vo-cd-mode-btn {
+  width: 28px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--cd-text-muted);
+  position: relative;
+}
+
+.vo-cd-mode-btn.vo-dim {
+  opacity: 0.55;
+}
+
+.vo-cd-mode-btn.vo-active-code {
+  background: var(--cd-toggle-active);
+  color: var(--cd-text);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.1),
+    0 0 0 2px var(--cd-terracotta);
+}
+
+.vo-cd-new-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--cd-elevated);
+  color: var(--cd-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.vo-cd-side-links {
+  display: grid;
+  gap: 6px;
+  padding: 0 5px;
+  font-size: 11.5px;
+  color: var(--cd-text-2);
+}
+
+.vo-cd-side-links span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.vo-cd-side-links svg {
+  color: var(--cd-text-muted);
+}
+
+/* Theme-adaptive main pane with centered greeting */
+.vo-cd-main-pane {
+  padding: 14px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--cd-canvas);
+  min-width: 0;
+}
+
+.vo-cd-pointer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vo-cd-pointer-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--cd-terracotta-soft);
+  border: 1px solid var(--cd-terracotta-border);
+  color: var(--cd-terracotta);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.vo-cd-greeting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 8px 4px;
+}
+
+.vo-cd-greeting-title {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font-size: 14.5px;
+  font-weight: 400;
+  color: var(--cd-text);
+  letter-spacing: -0.01em;
+}
+
+.vo-cd-greeting-sub {
+  font-size: 11px;
+  color: var(--cd-text-muted);
+  line-height: 1.4;
+  max-width: 210px;
+}
+
+/* Step 2 Theme-Adaptive Claude Desktop Code Composer */
+.vo-cd-code-pane {
+  background: var(--cd-canvas);
+  color: var(--cd-text);
+  padding: 16px 14px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vo-cd-composer {
+  background: var(--cd-card);
+  border: 1px solid var(--cd-border-strong);
+  border-radius: 13px;
+  padding: 11px 12px 10px;
+  display: grid;
+  gap: 10px;
+  box-shadow: var(--cd-shadow);
+}
+
+.vo-cd-composer code {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--cd-text);
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.vo-cd-comp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cd-border);
+  flex-wrap: wrap;
+}
+
+.vo-cd-comp-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vo-cd-folder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--cd-elevated);
+  color: var(--cd-text);
+  border: 1px solid var(--cd-terracotta-border);
+  box-shadow: 0 0 0 1px var(--cd-terracotta-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.vo-cd-model-label {
+  font-size: 11px;
+  color: var(--cd-text-muted);
+  margin-right: 4px;
+}
+
+.vo-cd-send-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--cd-terracotta);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.vo-cd-subtext {
+  font-size: 11.5px;
+  color: var(--cd-text-muted);
+  text-align: center;
+}
+
+.vo-cd-subtext strong {
+  color: var(--cd-text);
+}
+
+/* Theme-Adaptive Compact Inline MiniStrip */
+.vo-mini-cd-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--cd-canvas);
+  border: 1px solid var(--cd-border-strong);
+  color: var(--cd-text);
+  box-shadow: var(--cd-shadow);
+  min-width: 0;
+}
+
+.vo-mini-cd-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vo-mini-cd-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cd-text);
+  flex: none;
+}
+
+.vo-mini-cd-text {
+  font-size: 12px;
+  color: var(--cd-text-2);
+  line-height: 1.4;
+}
+
+.vo-mini-cd-text strong {
+  color: var(--cd-text);
+}
+
+/* App Picker Tabs & Panel */
+.vo-picker {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vo-app-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vo-app-tab {
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.3;
+}
+
+.vo-app-tab:hover {
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+}
+
+.vo-app-tab[aria-selected="true"] {
+  background: var(--oa-accent-soft);
+  border-color: var(--oa-accent);
+  color: var(--oa-accent-fg);
+  font-weight: 600;
+}
+
+.vo-app-tab:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.vo-app-panel {
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  border-radius: 8px;
+  padding: 12px 13px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vo-app-panel ol {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+  list-style: decimal;
+}
+
+.vo-app-panel strong {
+  color: var(--oa-text);
+}
+
+/* Copy Box */
+.vo-copy-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  min-width: 0;
+}
+
+.vo-copy-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  resize: none;
+  overflow: hidden;
+  color: var(--oa-text);
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  field-sizing: content;
+  outline: none;
+}
+
+.vo-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.vo-copy-btn:hover:not(:disabled) {
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+}
+
+.vo-copy-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vo-note-line {
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+  padding-top: 6px;
+  border-top: 1px solid var(--oa-divider);
+  margin: 0;
+}
+
+.vo-toggle-visual {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--oa-accent-fg);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.vo-toggle-visual:hover {
+  text-decoration: underline;
+}
+
+/* Settings > Connections 2-card grid */
+.vo-conn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.vo-conn-card {
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border);
+  border-radius: 10px;
+  padding: 15px 16px;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+
+.vo-conn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vo-conn-head h2,
+.vo-conn-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.vo-conn-copy {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+  line-height: 1.48;
+}
+
+.vo-conn-copy strong {
+  color: var(--oa-text);
+}
+
+@media (max-width: 960px) {
+  .vo-cd-grid,
+  .vo-conn-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vo-cd-win {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vo-cd-side {
+    border-right: 0;
+    border-bottom: 1px solid var(--cd-border);
+  }
+}
+
+@media (max-width: 520px) {
+  .vo-app-tabs {
+    gap: 4px;
+  }
+  .vo-app-tab {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .vo-app-panel {
+    padding: 10px;
+  }
+  .vo-copy-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .vo-copy-btn {
+    width: 100%;
+    height: 29px;
+  }
+  .vo-cd-mode-btn {
+    width: 24px;
+    height: 20px;
+  }
+}

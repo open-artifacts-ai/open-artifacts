@@ -2,13 +2,12 @@
 // told of a new thread or reply, once per comment, with the most specific
 // reason (ask, mention, reply, new thread). Best effort and out of band:
 // callers run it in the background and a failure only logs.
-import { viewerPath } from "@oa/shared";
+import { askPictureSummary, viewerPath } from "@oa/shared";
 import {
+  accessCtx,
   accessLevel,
   callerOf,
-  canCtx,
   capOfCaller,
-  inheritedCommentAccess,
 } from "../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
@@ -28,6 +27,7 @@ import type { StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { noteTestCommentEmail } from "../test-hooks/comment-email.js";
 import { getSettings } from "./members.js";
+import { isOutsideUser } from "./mention-guards.js";
 import { getUser } from "./users.js";
 
 // `false` in release builds (build-flags.d.ts): no reference to test-hooks/.
@@ -52,6 +52,8 @@ type Job = {
   /** #3565: user ids newly granted share access alongside this comment. */
   shared?: ReadonlyMap<string, "commenter" | "viewer">;
   now?: number;
+  /** Deliver only this newly readable person mention after a share. */
+  deferredMention?: string;
 };
 
 const ORDER: CommentEmailReason[] = ["ask", "mention", "reply", "thread"];
@@ -66,6 +68,7 @@ async function recipients(
   j: Job,
 ): Promise<Map<string, CommentEmailReason>> {
   const c = j.comment;
+  if (j.deferredMention) return new Map([[j.deferredMention, "mention"]]);
   const by = new Map<CommentEmailReason, Set<string>>(
     ORDER.map((r) => [r, new Set<string>()]),
   );
@@ -77,6 +80,7 @@ async function recipients(
   if (c.author.kind !== "guest")
     for (const id of c.people ?? []) by.get("mention")?.add(id);
   if (j.reply) {
+    // page-read-ok: per-recipient who to email; each recipient gets accessLevel before any title or excerpt
     const t = await runtimeStub(env, j.artifactId).commentsGet(j.threadId);
     for (const x of t.comments)
       if (x.author.kind === "user" && !x.author.agent)
@@ -142,15 +146,17 @@ export async function emailCommentRecipients(
     const now = j.now ?? Date.now();
     const art = await stmt(
       env.DB,
-      "select title, comments from artifacts where id = ? and deleted_at is null",
+      "select comments from artifacts where id = ? and deleted_at is null",
     )
       .bind(j.artifactId)
-      .first<{ title: string; comments: number }>();
+      .first<{ comments: number }>();
     // Comments turned off on the page: nothing is sent.
     if (!art || art.comments === 0) return 0;
     const eligible: {
       id: string;
       email: string;
+      /** The page's title as this person's own access read it just now. */
+      title: string;
       reason: CommentEmailReason;
       invited: boolean;
       canReply: boolean;
@@ -163,6 +169,7 @@ export async function emailCommentRecipients(
       if (
         !user ||
         isGuestRole(user.role) ||
+        (reason === "mention" && isOutsideUser(env, user)) ||
         capsReads(capOfCaller(callerOf(user)))
       )
         continue;
@@ -180,22 +187,23 @@ export async function emailCommentRecipients(
       // Access now, not when the comment was posted.
       const caller = callerOf(user);
       const access = await accessLevel(env, caller, j.artifactId);
-      if (!access?.artifact) continue;
+      if (
+        !access?.artifact ||
+        access.artifact.comments === 0 ||
+        !can(access.level, "comments.read", accessCtx(caller, access))
+      )
+        continue;
       const invited = pref.invitedAt !== null && pref.lastSeenAt === null;
       const sharedRole = j.shared?.get(id);
-      const canReply = can(access.level, "comments.write", {
-        ...canCtx(caller, access.artifact),
-        personal: access.personal,
-        shareRole: access.shareRole,
-        inheritedCommentAccess: inheritedCommentAccess(
-          caller,
-          access.artifact.visibility,
-          access.spaceRank,
-        ),
-      });
+      const canReply = can(
+        access.level,
+        "comments.write",
+        accessCtx(caller, access),
+      );
       eligible.push({
         id,
         email: user.email,
+        title: access.artifact.title,
         reason,
         invited,
         canReply,
@@ -221,10 +229,33 @@ export async function emailCommentRecipients(
     const logoUrl = `${origin}/email/logo@2x.png`;
     const url = `${origin}${viewerPath(j.artifactId)}?thread=${encodeURIComponent(j.threadId)}`;
     const settingsUrl = `${origin}/settings/profile`;
-    const excerpt = excerptOf(j.comment.body);
+    const excerpt = [
+      excerptOf(j.comment.body),
+      askPictureSummary(j.comment.ask),
+    ]
+      .filter(Boolean)
+      .join(" · ");
     let sent = 0;
     for (const e of eligible) {
       if (!won.has(e.id)) continue;
+      // #4201: recheck live comments.read right before each send so a downgrade
+      // during earlier sends never leaks comments to a downgraded recipient.
+      const liveUser = await getUser(env, e.id);
+      const liveCaller = liveUser ? callerOf(liveUser) : null;
+      const liveAccess = liveCaller
+        ? await accessLevel(env, liveCaller, j.artifactId)
+        : null;
+      if (
+        !liveCaller ||
+        !liveAccess?.artifact ||
+        liveAccess.artifact.comments !== 1 ||
+        !can(
+          liveAccess.level,
+          "comments.read",
+          accessCtx(liveCaller, liveAccess),
+        )
+      )
+        continue;
       let ok = false;
       let leftOut = 0;
       const outcome: { limited?: boolean } = {};
@@ -239,7 +270,7 @@ export async function emailCommentRecipients(
           () =>
             commentEmail({
               author,
-              title: art.title,
+              title: e.title,
               reason: e.reason,
               excerpt,
               url,

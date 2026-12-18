@@ -2,6 +2,7 @@
 // do not serve `ownWords`).
 // ?mock=own-words (or &ownwords=1 beside another mock): a pick with { ownWords: { text } } (trimmed, 1 to 1000, no
 // optionId) is recorded, and the list then shows the answer with its words.
+import type { Comment } from "@oa/shared";
 import { getResponse, type HttpHandler, HttpResponse, http } from "msw";
 
 const bad = (reason: string) =>
@@ -18,26 +19,27 @@ const bad = (reason: string) =>
 
 /** `next` is every handler after these. */
 export function ownWordsHandlers(next: HttpHandler[]): HttpHandler[] {
-  const own = new Map<string, string>();
+  type Ask = NonNullable<Comment["ask"]>;
+  type Answer = NonNullable<Ask["answer"]>;
+  const own = new Map<string, Answer>();
   const A = "*/api/v1/artifacts/:id/comments";
-  type Ask = {
-    options: { id: string }[];
-    answer?: Record<string, unknown>;
-  };
   type Thread = { comments: { id: string; ask?: Ask }[] };
   const mark = (list: { threads: Thread[] }) => {
     for (const t of list.threads)
       for (const c of t.comments) {
         if (!c.ask) continue;
-        const text = own.get(c.id);
-        if (text)
-          c.ask.answer = {
-            by: { kind: "user", name: "You", me: true },
-            at: new Date().toISOString(),
-            typed: true,
-            yes: false,
-            ownWords: { text },
-          };
+        const recorded = own.get(c.id);
+        if (recorded) c.ask.answer = recorded;
+        const answer = c.ask.answer;
+        c.ask.canAddToAnswer =
+          !!answer?.by.me &&
+          answer.typed &&
+          c.ask.role !== "weigh" &&
+          !c.ask.closed &&
+          !c.ask.withdrawn &&
+          !c.ask.replacedBy &&
+          (!!answer.ownWords ||
+            (!c.ask.confirm && !c.ask.options.some((o) => o.action)));
       }
   };
   return [
@@ -53,9 +55,14 @@ export function ownWordsHandlers(next: HttpHandler[]): HttpHandler[] {
       async ({ request, params }) => {
         const body = (await request.clone().json()) as {
           optionId?: string;
+          addToAnswer?: string;
           ownWords?: { text?: string };
         };
-        if (body.ownWords === undefined) return getResponse(next, request);
+        if (body.ownWords === undefined) {
+          const res = await getResponse(next, request);
+          if (res?.ok) own.delete(String(params.comment));
+          return res;
+        }
         if (body.optionId !== undefined)
           return HttpResponse.json(
             { error: { code: "bad_request", message: "One or the other" } },
@@ -77,7 +84,36 @@ export function ownWordsHandlers(next: HttpHandler[]): HttpHandler[] {
           .flatMap((t) => t.comments)
           .find((x) => x.id === params.comment);
         if (!c?.ask) return bad("empty");
-        own.set(String(params.comment), text);
+        mark(list);
+        const prior = c.ask.answer;
+        if (
+          body.addToAnswer &&
+          (!c.ask.canAddToAnswer || body.addToAnswer !== prior?.at)
+        )
+          return HttpResponse.json(
+            { error: { code: "conflict", message: "This answer changed" } },
+            { status: 409 },
+          );
+        const words =
+          body.addToAnswer && prior?.ownWords
+            ? `${prior.ownWords.text}\n${text}`
+            : text;
+        if (words.length > 1000) return bad("too_long");
+        own.set(c.id, {
+          by: (body.addToAnswer && prior?.by) ||
+            c.ask.to.find((p) => p.kind === "user" && p.me) || {
+              kind: "user",
+              name: "You",
+              me: true,
+            },
+          at: new Date().toISOString(),
+          typed: true,
+          yes: false,
+          ownWords: { text: words },
+          startedFromOptionId: body.addToAnswer
+            ? (prior?.startedFromOptionId ?? prior?.optionId)
+            : undefined,
+        });
         mark(list);
         return HttpResponse.json(c);
       },

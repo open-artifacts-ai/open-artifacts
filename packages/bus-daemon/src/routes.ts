@@ -1,11 +1,16 @@
 import {
   ADAPTER_CAPS,
   type AdapterFrame,
+  type AgentCap,
   type AgentInfo,
+  BUS_RECOVERY,
+  CAP_COPY,
   type ConfigFile,
   type DaemonFrame,
+  FOLLOW_COPY,
   FOLLOW_DAEMON_BAD_FRAME,
   type Hello,
+  type LinkProofReply,
   type Unframed,
 } from "@oa/bus-ipc";
 import {
@@ -17,8 +22,8 @@ import {
   type ServerFrame,
 } from "@oa/bus-protocol";
 import type { z } from "zod";
-import type { AgentTable } from "./agents.ts";
-import { UNMAPPED_FOLDER_MESSAGE } from "./folders.ts";
+import type { AgentRecord, AgentTable } from "./agents.ts";
+import { isSocketOpenCodeHello } from "./attest.ts";
 import type { HubConnection } from "./hub.ts";
 import { REACH_COPY, type ReachResult } from "./reach.ts";
 import type { Timer } from "./sent.ts";
@@ -80,7 +85,7 @@ export class Pending {
     const stop = this.after(this.timeoutMs, () => {
       const instead = this.onTimeout?.(hubId);
       if (!instead || !this.reply(hubId, instead))
-        this.#fail(hubId, "timeout", "the hub did not answer");
+        this.#fail(hubId, "timeout", BUS_RECOVERY.instance);
     });
     this.#byHubId.set(hubId, { localId, reply, stop });
     return hubId;
@@ -106,7 +111,10 @@ export class Pending {
         id: w.localId,
         type: "error",
         code: frame.code,
-        message: frame.message,
+        message:
+          frame.code === "not_registered"
+            ? BUS_RECOVERY.unregistered
+            : frame.message,
       });
       return ok !== false;
     }
@@ -174,29 +182,20 @@ export class Pending {
   }
 }
 
-/** Draft copy (Design to confirm): what an agent the hub refused to register sees, per cap. */
-export const MACHINE_CAP_COPY =
-  "This machine has too many agents on the bus right now. Close a session you no longer need; this one retries in a few minutes.";
-export const MEMBER_CAP_COPY =
-  "Your bus has too many agents right now. Close a session you no longer need; this one retries in a few minutes.";
-
-/** What an agent sees when a follow cannot reach a hub that supports it. */
-export const FOLLOW_COPY = {
-  down: "The hub is not connected right now. Try again in a moment.",
-  old_hub:
-    "This Open Artifacts hub is too old to follow artifacts. Ask the user to update it.",
-} as const;
-
-export type AgentCap = "machine" | "member";
-export const CAP_COPY: Record<AgentCap, string> = {
-  machine: MACHINE_CAP_COPY,
-  member: MEMBER_CAP_COPY,
-};
+export {
+  type AgentCap,
+  CAP_COPY,
+  FOLLOW_COPY,
+  MACHINE_CAP_COPY,
+  MEMBER_CAP_COPY,
+} from "@oa/bus-ipc";
 
 /** Which cap a `rate_limited` agent_up message names; an unknown message counts as the machine's. */
 export function capOf(message: string): AgentCap {
   return message === AGENT_CAP_MESSAGES.member ? "member" : "machine";
 }
+
+type ToolError = Extract<Unframed, { type: "error" }>;
 
 export type RouteCtx = {
   agents: AgentTable;
@@ -230,7 +229,13 @@ export type RouteCtx = {
    * link_proof (#1856): the proof hash of the agent `ref`, taken from its own
    * hello'd connection. True when a live record took it.
    */
-  linked?: (ref: string, hash: string) => boolean;
+  /** #3593: a promise answers once the hub said `link_bound` (or refused, or did not answer in time). */
+  linked?: (
+    ref: string,
+    hash: string,
+    expectedOrigin?: string,
+    instance?: string,
+  ) => boolean | LinkProofReply | Promise<boolean | LinkProofReply>;
   /**
    * #3043: the habits a session is told at start: the one short text the bus
    * pushes, or null when this install opted out. Without it, the bundled text
@@ -239,7 +244,8 @@ export type RouteCtx = {
   habits?: () => string | null;
   /** rename (#1635): the session's new name, from an adapter that listed the cap. */
   renamed?: (ref: string, name: string, chosen: boolean) => void;
-  unmapped?: (cwd: string) => boolean;
+  /** A tool must use the attested session's own instance, even after a mapping change. */
+  instanceError?: (agent: AgentRecord) => ToolError | undefined;
   /** Config files refused or noted on this agent's folder chain, plus the allowlist, for `self` with `row` (#1527). */
   configFiles?: (cwd: string, pending?: boolean) => ConfigFile[];
   /**
@@ -257,10 +263,12 @@ export type RouteCtx = {
   linkIssue?: (ref: string) => { reason: string; action: string } | undefined;
   /**
    * The agent's own hub roster row, for `self` with `row`: its status.
-   * Undefined when the hub cannot be asked; resolves undefined when it does
-   * not answer.
+   * A disconnected instance or explicit registration refusal is an error.
+   * A missing row or a slow roster only omits the optional status.
    */
-  ownRow?: (ref: string) => Promise<StatusRow | undefined> | undefined;
+  ownRow?: (
+    ref: string,
+  ) => Promise<StatusRow | ToolError | undefined> | undefined;
 };
 
 /** The status fields of a roster row. */
@@ -323,19 +331,32 @@ export function routeLocal(
 ): Unframed | undefined {
   const agent = ctx.agents.byRef(hello.agent_ref);
   if (!agent)
-    return { type: "error", code: "unauthorized", message: "unknown agent" };
+    return {
+      type: "error",
+      code: "unauthorized",
+      message: BUS_RECOVERY.unregistered,
+    };
   const ref = agent.ref;
+
+  // Internal calls (especially a link proof for a guest) stay local. The
+  // public self tool asks for a row, unlike a local identity lookup.
+  const local =
+    frame.type === "ack" ||
+    frame.type === "agy_failed" ||
+    frame.type === "habits" ||
+    frame.type === "rename" ||
+    frame.type === "link_proof";
+  const instanceError = local ? undefined : ctx.instanceError?.(agent);
+  if (!local && (frame.type !== "self" || frame.row)) {
+    if (instanceError) return instanceError;
+    // The hub would answer not_registered. Tell the session which cap it hit.
+    const cap = ctx.limited?.(ref);
+    if (cap)
+      return { type: "error", code: "rate_limited", message: CAP_COPY[cap] };
+  }
 
   switch (frame.type) {
     case "self": {
-      const unmapped =
-        agent.instance === undefined && ctx.unmapped?.(agent.cwd);
-      if (frame.row && unmapped)
-        return {
-          type: "error",
-          code: "hub_unavailable",
-          message: UNMAPPED_FOLDER_MESSAGE,
-        };
       const files = frame.row
         ? (ctx.configFiles?.(
             agent.cwd,
@@ -357,7 +378,7 @@ export function routeLocal(
             ? { namespace_source: agent.namespaceSource }
             : {}),
           kind: agent.kind,
-          live: agent.live && !unmapped,
+          live: agent.live && !instanceError,
           global: agent.global,
           ...(files.length > 0 ? { config_files: files } : {}),
           ...(away === undefined ? {} : { owner_away_until: away }),
@@ -367,13 +388,15 @@ export function routeLocal(
       // The status is the hub's: asked for only by the self tool.
       const own = frame.row ? ctx.ownRow?.(ref) : undefined;
       if (!own) return { ...self, agent: { ...self.agent, ...localQueue() } };
-      const answer = (row: StatusRow | undefined) =>
-        reply({
+      const answer = (row: StatusRow | ToolError | undefined) => {
+        if (row && "type" in row) return reply({ ...row, v: 1, id: frame.id });
+        return reply({
           ...self,
           agent: { ...self.agent, ...statusOf(row), ...localQueue() },
           v: 1,
           id: frame.id,
         });
+      };
       own.then(answer, () => answer(undefined));
       return undefined;
     }
@@ -388,7 +411,10 @@ export function routeLocal(
     case "rename":
       // An adapter that did not list the cap was never told to send one.
       if (
-        (hello.kind !== "pi" && hello.kind !== "omp") ||
+        (hello.kind !== "pi" &&
+          hello.kind !== "omp" &&
+          hello.kind !== "cyberstrike" &&
+          !isSocketOpenCodeHello(hello)) ||
         !hello.caps?.includes(ADAPTER_CAPS.rename) ||
         !ctx.renamed
       )
@@ -397,11 +423,10 @@ export function routeLocal(
           code: "bad_frame",
           message: "rename is not supported on this connection",
         };
-      ctx.renamed(
-        ref,
-        frame.name,
-        hello.kind === "pi" && frame.name_chosen === true,
-      );
+      // #3652: the frame's own flag decides, for every adapter allowed to
+      // send one. Only pi used to be honoured, so a CyberStrike/OpenCode
+      // rename that said `name_chosen` was stored as a harness default.
+      ctx.renamed(ref, frame.name, frame.name_chosen === true);
       return undefined;
     case "link_proof":
       // Bound to the connection's own agent: the frame names none. An adapter
@@ -412,16 +437,29 @@ export function routeLocal(
           code: "bad_frame",
           message: "link_proof is not supported on this connection",
         };
-      return { type: "link_proofed", bound: ctx.linked(ref, frame.hash) };
+      {
+        const toProofed = (res: boolean | LinkProofReply) =>
+          typeof res === "boolean"
+            ? { type: "link_proofed" as const, bound: res }
+            : {
+                type: "link_proofed" as const,
+                bound: res.bound,
+                ...(res.reason === undefined ? {} : { reason: res.reason }),
+              };
+        const bound = ctx.linked(ref, frame.hash, frame.origin, frame.instance);
+        if (typeof bound === "boolean" || !("then" in bound))
+          return toProofed(bound);
+        const answer = (res: boolean | LinkProofReply) =>
+          reply({ ...toProofed(res), v: 1, id: frame.id });
+        bound.then(answer, () => answer(false));
+        return undefined;
+      }
     case "habits": {
       // Not `??`: null is the opt-out's answer, not a missing one.
       const rules = ctx.habits ? ctx.habits() : BRIEF_RULES;
       return { type: "habits", rules };
     }
     case "set_status": {
-      const cap = ctx.limited?.(ref);
-      if (cap)
-        return { type: "error", code: "rate_limited", message: CAP_COPY[cap] };
       if (!ctx.setStatus)
         return {
           type: "error",
@@ -442,9 +480,6 @@ export function routeLocal(
           code: "bad_frame",
           message: FOLLOW_DAEMON_BAD_FRAME.noCap,
         };
-      const cap = ctx.limited?.(ref);
-      if (cap)
-        return { type: "error", code: "rate_limited", message: CAP_COPY[cap] };
       const support = ctx.followSupport?.(ref) ?? "down";
       if (support !== "ok")
         return {
@@ -485,9 +520,6 @@ export function routeLocal(
           code: "bad_frame",
           message: "reach is not supported on this connection",
         };
-      const cap = ctx.limited?.(ref);
-      if (cap)
-        return { type: "error", code: "rate_limited", message: CAP_COPY[cap] };
       if (!ctx.proposeReach)
         return {
           type: "error",
@@ -519,14 +551,6 @@ export function routeLocal(
     case "list":
     case "send":
     case "fetch": {
-      // The hub would answer not_registered; say why instead.
-      const cap = ctx.limited?.(ref);
-      if (cap)
-        return {
-          type: "error",
-          code: "rate_limited",
-          message: CAP_COPY[cap],
-        };
       const build = (id: string): ClientFrame =>
         frame.type === "list"
           ? { v: 1, id, type: "list", from_ref: ref }
@@ -560,7 +584,7 @@ export function routeLocal(
       return {
         type: "error",
         code: "hub_unavailable",
-        message: "the hub is not connected",
+        message: BUS_RECOVERY.instance,
       };
     }
   }

@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { MEMORY_TOOL_NAMES } from "../../server/src/mcp/tool-defs";
 
-// mcp-tools.md must name exactly the tools the server's manifest lists.
+// The generated manifest covers /mcp. /memory/mcp has a separate registry.
 const manifest: { name: string }[] = JSON.parse(
   readFileSync(
     fileURLToPath(
@@ -16,12 +17,27 @@ const doc = readFileSync(
   "utf8",
 );
 
-describe("mcp-tools docs match the tool manifest", () => {
+const namedTools = (text: string) =>
+  new Set([...text.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map(([, n]) => n));
+
+describe("mcp-tools docs match both connections", () => {
   it("names every tool, and only those", () => {
-    const named = new Set(
-      [...doc.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map(([, n]) => n),
+    expect(namedTools(doc)).toEqual(
+      new Set([...manifest.map((t) => t.name), ...MEMORY_TOOL_NAMES]),
     );
-    expect(named).toEqual(new Set(manifest.map((t) => t.name)));
-    expect(manifest).toHaveLength(33);
+    expect(manifest).toHaveLength(60);
+  });
+
+  it("keeps the private Memory tools together in the agent index", () => {
+    const memory = doc.split("## Shared memory\n")[1]?.split("\n## ")[0] ?? "";
+    expect(namedTools(memory)).toEqual(new Set(MEMORY_TOOL_NAMES));
+    const index = readFileSync(
+      new URL("../dist/llms.txt", import.meta.url),
+      "utf8",
+    );
+    const tools = index.split("## Tools\n")[1]?.split("\n## ")[0] ?? "";
+    expect(tools).toContain("`/memory/mcp`");
+    for (const name of MEMORY_TOOL_NAMES)
+      expect(tools).toContain(`\`${name}\``);
   });
 });

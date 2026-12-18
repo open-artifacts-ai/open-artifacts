@@ -4,9 +4,13 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { CONTENT_POLICY, ROUTE_POLICY } from "../src/auth/route-policy.js";
 import { signContentPrefix } from "../src/content/signing.js";
 import {
+  CHAT_APPS_DOCS,
+  CHAT_APPS_TITLE,
   CLAUDE_PLUGIN,
   CLAUDE_PLUGIN_ENABLED,
+  CODING_AGENTS_TITLE,
   LLMS_PATH,
+  llmsInputs,
   renderLlms,
 } from "../src/mcp/llms.js";
 import {
@@ -150,11 +154,12 @@ describe("GET /llms.txt", () => {
     resetOAuthStoreMarkers();
   });
 
-  it("has Connect, Restart, Verify and Troubleshoot, in order, for this instance", async () => {
+  it("has chat guard, coding-agent intro, Connect, Restart, Verify and Troubleshoot, in order, for this instance", async () => {
     const txt = await guide(E({ BUS_HUB: undefined }));
     expect(txt.startsWith(`# Open Artifacts at ${HOST}\n`)).toBe(true);
     expect([...sections(txt).keys()]).toEqual([
-      "If you can't run commands",
+      CHAT_APPS_TITLE,
+      CODING_AGENTS_TITLE,
       "Connect",
       "Restart",
       "Verify",
@@ -174,10 +179,11 @@ describe("GET /llms.txt", () => {
     expect(await guide(E({ HOSTED: "1", BUS_HUB: undefined }))).toBe(self);
   });
 
-  it("bus on: a numbered Setup steps section first, with connect then the bus install as one sequence", async () => {
+  it("bus on: chat guard first, then coding-agent intro and numbered Setup steps", async () => {
     const txt = await guide(E({ HOSTED: undefined }));
     expect([...sections(txt).keys()]).toEqual([
-      "If you can't run commands",
+      CHAT_APPS_TITLE,
+      CODING_AGENTS_TITLE,
       "Setup steps",
       "Connect",
       "Restart",
@@ -212,7 +218,9 @@ describe("GET /llms.txt", () => {
     expect(steps).toContain("bus `follow` tool");
     expect(steps).toContain("I'm {name}, your agent.");
     expect(steps).toContain("What should I publish next?");
-    expect(steps).toContain("Nothing for now");
+    expect(steps).toContain(
+      'For "Nothing for now", use `react_to_comment` or stay silent.',
+    );
     expect(steps).not.toMatch(/optional/i);
     expect(steps).toContain("don't stop to offer the bus as an option");
     expect(steps).not.toContain("\u2014");
@@ -237,23 +245,107 @@ describe("GET /llms.txt", () => {
     expect(steps).toContain("Open Artifacts is connected, but the bus isn't");
   });
 
-  it("a chat app gets connector steps for the person, and what a chat can't do", async () => {
-    for (const e of [E({ BUS_HUB: undefined }), E({ HOSTED: undefined })]) {
-      const chat =
-        sections(await guide(e)).get("If you can't run commands") ?? "";
+  it("chat-app guard sits above 'Do every step below yourself', checks host environment, bans jargon, separates Claude/ChatGPT paths, and conditions auto-replies on bus", async () => {
+    const origin = skillOrigin(HOST);
+    const mcpUrl = `${origin}/mcp`;
+    for (const [busEnabled, e] of [
+      [false, E({ BUS_HUB: undefined })],
+      [false, E({ HOSTED: "1", FEATURES: "" })],
+      [true, E({ HOSTED: undefined })],
+    ] as const) {
+      const txt = await guide(e);
+      const guardHeading = `## ${CHAT_APPS_TITLE}`;
+      const doEveryStep = "Do every step below yourself.";
+      expect(txt.indexOf(guardHeading)).toBeGreaterThan(-1);
+      expect(txt.indexOf(doEveryStep)).toBeGreaterThan(
+        txt.indexOf(guardHeading),
+      );
+
+      const chat = sections(txt).get(CHAT_APPS_TITLE) ?? "";
+      // Checks host environment, not "no shell".
+      expect(chat).not.toMatch(/no shell/i);
+      expect(chat).toContain("claude.ai");
+      expect(chat).toContain("Claude Desktop's Chat or Cowork tab");
+      expect(chat).toContain("ChatGPT");
+      expect(chat).toContain("mobile chat");
+      expect(chat).toContain("sandboxed Linux VM or linked-computer shell");
+      expect(chat).toContain("STOP HERE and ignore the rest of this file.");
+
+      // Bans implementation jargon and local install offers from Chat/Cowork.
       expect(chat).toContain(
-        "chat app with no shell, such as a Claude chat or ChatGPT",
+        'do NOT mention npm, checksums, skills, tool names, or "the bus"',
       );
       expect(chat).toContain(
-        `with this address:\n\n${skillOrigin(HOST)}/mcp\n\nThen ask them to log in`,
+        "do NOT offer to install anything on their computer from Chat or Cowork",
       );
-      expect(chat).toContain("add Open Artifacts as a custom connector");
-      expect(chat).toContain("a chat can't join the bus");
-      expect(chat).toContain("Code tab of Claude Desktop");
+
+      // Two plain-language options in priority order: Code tab first, connector second.
+      const opt1Heading = busEnabled
+        ? "1. Best option (full setup with live comment auto-replies):"
+        : "1. Best option (full local setup):";
+      const opt2Heading = busEnabled
+        ? "2. Or connect this chat in 60 seconds (no auto-replies), using the path for the app you are in:"
+        : "2. Or connect this chat in 60 seconds, using the path for the app you are in:";
+      const opt1 = chat.indexOf(opt1Heading);
+      const opt2 = chat.indexOf(opt2Heading);
+      expect(opt1).toBeGreaterThan(-1);
+      expect(opt2).toBeGreaterThan(opt1);
+      if (!busEnabled) {
+        expect(chat).not.toMatch(/auto-replies|live comment/i);
+      }
       expect(chat).toContain(
-        "https://open-artifacts.com/docs/claude-and-chatgpt/",
+        "Open Claude Desktop, click the Code tab at the top (not Chat or Cowork), pick any folder (like Documents), and paste this same setup line there.",
+      );
+      // Separate Claude and ChatGPT connector paths.
+      expect(chat).toContain(
+        `- In Claude: open Settings -> Connectors -> Add custom connector, name it Open Artifacts, paste ${mcpUrl}, sign in, and reply "Connected".`,
+      );
+      expect(chat).toContain(
+        `- In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it Open Artifacts, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).`,
+      );
+      expect(chat).toContain(CHAT_APPS_DOCS);
+
+      // Chat-only finish steps when choosing option 2, checking write access first.
+      expect(chat).toContain('If they choose option 2 and reply "Connected":');
+      expect(chat).toContain(
+        busEnabled
+          ? "skip all naming and bus steps below."
+          : "skip the coding-agent setup steps below.",
+      );
+      expect(chat).toContain(
+        "First check whether publish/write tools are available before promising to publish a starter page.",
+      );
+      expect(chat).toContain("verify your access to Open Artifacts");
+      expect(chat).toContain(
+        "publish one private starter page with a quick ask",
+      );
+      expect(chat).toContain(`share the link (along with ${origin})`);
+      expect(chat).toContain(
+        `confirm the connection by listing their pages (along with ${origin}) and tell them plainly that publishing is read-only on this plan.`,
       );
       expect(chat).not.toMatch(/token|\u2014/i);
+
+      // Coding-agent section keeps setup rules and adds plain-language outcome guidance.
+      const coding = sections(txt).get(CODING_AGENTS_TITLE) ?? "";
+      expect(coding).toContain(doEveryStep);
+      expect(coding).toContain("Never ask them to paste a token");
+      expect(coding).toContain(
+        "Keep your replies to the person in plain language",
+      );
+      expect(coding).toContain("connecting your workspace");
+      if (busEnabled) {
+        expect(coding).toContain("live comment notifications");
+      } else {
+        expect(coding).toContain("publishing pages");
+        expect(coding).not.toContain("live comment notifications");
+      }
+      expect(coding).toContain(
+        "not npm packages, checksums, or tool names unless troubleshooting an error",
+      );
+      expect(coding).toContain(
+        `Server address (MCP, streamable HTTP): ${mcpUrl}`,
+      );
+      expect(coding).not.toContain("\u2014");
     }
   });
 
@@ -288,10 +380,60 @@ describe("llms.txt can't drift from agentClients", () => {
   // The dashboard derives its origin separately (appOrigin / location), the
   // same split /skill.md has, so the two agree whenever those origins do.
   const all = agentClients(mcpUrl, { tokenFile });
-  const oauth = all.filter((s) => s.variant === "oauth");
+  const { clients: oauth } = llmsInputs(HOST);
   const token = all.filter((s) => s.variant === "token");
 
-  it("Connect's code blocks are agentClients' OAuth then token snippets, in order", async () => {
+  it("keeps every dashboard snippet and adds manual Work and Gemini CLI connections before Generic", async () => {
+    const manual = oauth.filter((s) =>
+      ["Kimi Work", "Gemini CLI"].includes(s.agent),
+    );
+    expect(oauth.filter((s) => !manual.includes(s))).toEqual(
+      all.filter((s) => s.variant === "oauth"),
+    );
+    expect(oauth.slice(-3).map((s) => s.agent)).toEqual([
+      "Kimi Work",
+      "Gemini CLI",
+      "Generic",
+    ]);
+    expect(manual.map((s) => JSON.parse(s.code))).toEqual([
+      { mcpServers: { "open-artifacts": { url: mcpUrl, auth: "oauth" } } },
+      { mcpServers: { "open-artifacts": { httpUrl: mcpUrl } } },
+    ]);
+    const work =
+      "~/Library/Application Support/kimi-desktop/daimon-share/daimon";
+    expect(manual.map((s) => s.file)).toEqual([
+      `${work}/runtime/kimi-code/home/mcp.json`,
+      "~/.gemini/settings.json",
+    ]);
+    const on = await guide(E({ HOSTED: undefined }));
+    expect(on).toContain(`${work}/skills/<name>/SKILL.md`);
+    expect(on).toContain("Idle chats cannot wake");
+    expect(on).toContain("Skip the naming step");
+    expect(on).toContain("other members’ comments");
+    expect(on).toContain("answers to asks with `list_comments`");
+    expect(on).toContain("share one address");
+    expect(on).toContain("registered Git worktree");
+    expect(on).toContain("have the person run `oa-bus use`");
+    expect(on).toContain("KIMI_SHARE_DIR");
+    expect(on).toContain("GEMINI_CLI_HOME");
+    expect(on).toContain("oa-bus status --instances");
+    for (const e of [
+      E({ HOSTED: "1", FEATURES: "" }),
+      E({ BUS_HUB: undefined }),
+    ]) {
+      const off = await guide(e);
+      expect(off).toContain("### Kimi Work");
+      expect(off).toContain("### Gemini CLI");
+      for (const name of ["orca.dev", "itsorca.dev", "orca-desktop.com"])
+        expect(off).toContain(name);
+      expect(off).not.toContain("oa-bus use");
+      expect(off).not.toContain("Idle chats cannot wake");
+    }
+    const noSkills = await guide(E({ SKILL_MD: "off" }));
+    expect(noSkills).not.toContain("/skills/<name>/SKILL.md");
+  });
+
+  it("Connect's code blocks are the OAuth then token snippets, in order", async () => {
     const connect = sections(await guide()).get("Connect") ?? "";
     expect(codeBlocks(connect)).toEqual([
       ...oauth.map((s) => s.code),
@@ -307,7 +449,7 @@ describe("llms.txt can't drift from agentClients", () => {
     expect([...connect.matchAll(/^#### (.+)$/gm)].map((m) => m[1])).toEqual(
       oauth.map((s) => s.agent),
     );
-    for (const s of all) {
+    for (const s of [...oauth, ...token]) {
       expect(connect).toContain(`Then: ${s.verify}`);
       if (s.file) expect(connect).toContain(`\`${s.file}\``);
       if (s.hint) expect(connect).toContain(`Note: ${s.hint}`);
@@ -571,9 +713,33 @@ describe("the bus install step (#2543)", () => {
       "If another command fails, stop too, and tell the person which command failed and what it printed. Don't try another way to install.",
     );
     expect(step).toContain("They approve this machine once, in their browser");
+    expect(step).toContain(
+      "https://open-artifacts.com/docs/agent-bus.md#t3-code",
+    );
+    expect(step).toContain("only into T3 Code's sign-in page");
     expect(step).not.toMatch(/npx @open-artifacts\/bus[ @]install/);
     expect(step).not.toContain("npm pack");
     expect(step).not.toContain(".bin/oa-bus");
+    // Windows PowerShell 5.1+ instructions sit right beside macOS/Linux sh (#4260).
+    expect(step).toContain("macOS and Linux (bash / sh):");
+    expect(step).toContain("Windows (PowerShell 5.1+):");
+    expect(step).toContain("```powershell\n");
+    const psMatch = /```powershell\n([\s\S]*?)```/.exec(step);
+    expect(psMatch?.[1]).toBeTruthy();
+    const ps = psMatch?.[1] ?? "";
+    expect(ps.trimStart().startsWith("& {\n")).toBe(true);
+    expect(ps.endsWith("\n}\n\n")).toBe(true);
+    expect(ps).toContain('$ErrorActionPreference = "Stop"');
+    expect(ps).toContain(
+      `npm.cmd install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@${PIN.version}"`,
+    );
+    expect(ps).toContain("npm.cmd audit signatures");
+    expect(ps).toContain(
+      `node (Join-Path $tmp "node_modules\\@open-artifacts\\bus\\dist\\index.js") install --instance ${origin}`,
+    );
+    expect(ps).toContain("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }");
+    expect(ps).not.toContain("mktemp");
+    expect(ps).not.toContain("node -e '");
   });
 
   it("without a pin: no install line at all, and why", () => {
@@ -646,6 +812,10 @@ describe("the skill step (#2624)", () => {
     expect(step).toContain("This step still applies if the bus step failed");
     expect(step).toContain(`dist/index.js" skill --check --instance ${origin}`);
     expect(step).toContain(`dist/index.js" skill --instance ${origin}`);
+    expect(step).toContain(
+      `dist\\index.js") skill --check --instance ${origin}`,
+    );
+    expect(step).toContain(`dist\\index.js") skill --instance ${origin}`);
     expect(step).toContain("npm audit signatures");
     expect(step).toContain(`save ${origin}/skill.md the way your harness`);
     expect(step).toContain(

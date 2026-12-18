@@ -28,6 +28,11 @@ describe("secrets", () => {
     expect(secretFile("analytics", { installName: "acme" })).toBe(
       "~/.open-artifacts/acme-analytics-token",
     );
+    expect(secretFile("quonfig", { installName: "acme" })).toBe(
+      "~/.open-artifacts/acme-quonfig-token",
+    );
+    expect(SECRET_ENV_VARS.quonfig).toBe("QUONFIG_SDK_KEY");
+    expect(SECRET_LABELS.quonfig).toBe("Quonfig SDK key");
     expect(secretFile("pat", { hostSlug: hostSlug("Oa.Example.com") })).toBe(
       "~/.open-artifacts/oa-example-com-pat-token",
     );

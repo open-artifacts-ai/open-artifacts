@@ -36,7 +36,6 @@ export async function startProxy(opts: {
   tokenFile?: string;
 }): Promise<void> {
   const home = busHome();
-  const socket = daemonSocketPath(home);
   const proxy = new OpenCodeProxy({
     instance: opts.instance,
     token: () => readTokenFile(opts.tokenFile),
@@ -45,7 +44,7 @@ export async function startProxy(opts: {
       const problem = socketDirProblem(home);
       return problem
         ? Promise.reject(new Error(problem))
-        : connectDaemon({ path: socket, hello });
+        : connectDaemon({ path: daemonSocketPath(home), hello });
     },
     resolve: (id) => rootSession(id, { api: opencodeApi }),
   });

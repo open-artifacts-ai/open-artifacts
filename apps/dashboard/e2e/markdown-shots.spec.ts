@@ -81,6 +81,7 @@ for (const width of [1280])
         ),
       ).toBe(true);
       const card = page.locator("[data-ask]", { hasText: "Which" });
+      await card.getByRole("button", { name: "More" }).click();
       await expect(card.locator("[data-ask-body] ul li")).toHaveCount(2);
       await expect(card.locator("[data-ask-body] a")).toHaveCount(1);
       await expect(card.locator("button a")).toHaveCount(0);

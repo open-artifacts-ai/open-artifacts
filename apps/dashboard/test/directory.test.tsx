@@ -1,21 +1,40 @@
 // Hosted P4 Tasks 17 and 18: /settings/directory, Design D12 B (status first),
 // copy from the build spec t6cjQuskQ6zrZaJd v5 (lost sync freezes access, no
 // deadline: staleAt is never shown).
-import { BUSINESS_CONTACT_URL, type Me, R } from "@oa/shared";
+import { type Me, R, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { installClock, settle } from "./clock";
 import {
   calls,
   findVisibleToast,
   installHarness,
   lastClient,
-  mountHosted,
+  mountHosted as mountHostedDefault,
 } from "./harness";
 
 installHarness();
 installClock();
+
+const mountHosted: typeof mountHostedDefault = (
+  path,
+  opts = true,
+  me,
+  overrides = [],
+) =>
+  mountHostedDefault(
+    path,
+    opts,
+    (m) => {
+      const next: Me = {
+        ...m,
+        flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+      };
+      return me ? me(next) : next;
+    },
+    overrides,
+  );
 
 const asAdmin = (m: Me): Me => ({ ...m, user: { ...m.user, role: "admin" } });
 
@@ -168,7 +187,7 @@ it.each([
   pinClock();
   mountState("frozen", iso);
   expect(seen(await status())).toContain(
-    `Space memberships were kept as of ${text} and are managed manually.`,
+    `Shared folder memberships were kept as of ${text} and are managed manually.`,
   );
 });
 
@@ -332,7 +351,7 @@ it("not connected yet (Business): the owner connects through a full-page link", 
     "Not connected",
   );
   expect(s).toHaveTextContent(
-    "Connect your Google Workspace so space access follows your Google groups.",
+    "Connect your Google Workspace so shared folder access follows your Google groups.",
   );
   expect(s).toHaveTextContent(
     "Read-only access to your users, groups, domains and admin activity log. We never change anything in Google.",
@@ -369,7 +388,7 @@ it("frozen: kept memberships, no Sync now, no Disconnect", async () => {
     "Frozen",
   );
   expect(s).toHaveTextContent(
-    /Space memberships were kept as of .+ and are managed manually\./,
+    /Shared folder memberships were kept as of .+ and are managed manually\./,
   );
   expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
@@ -638,7 +657,7 @@ it("reauth_required offers a fresh Google login back to this page", async () => 
 });
 
 it("the Directory tab shows for owners and admins on a hosted instance", async () => {
-  mountHosted("/settings/profile");
+  mountHosted("/settings/members");
   expect(
     await screen.findByRole("link", { name: /^Directory/ }),
   ).toHaveAttribute("href", "/settings/directory");
@@ -711,7 +730,7 @@ it("the owner applies a held sweep", async () => {
   const d = screen.getByRole("alertdialog");
   expect(d).toHaveTextContent("Remove 4 people from Sales?");
   expect(d).toHaveTextContent(
-    "Google lists sales@example.com as empty. Applying this takes away what Sales gives them in spaces, within a minute. Their artifacts stay where they are.",
+    "Google lists sales@example.com as empty. Applying this takes away what Sales gives them in shared folders, within a minute. Their artifacts stay where they are.",
   );
   expect(d).toHaveTextContent(
     "If this looks wrong, fix the group in Google Admin and leave it waiting.",
@@ -829,7 +848,7 @@ it("Lift asks first, then DELETEs", async () => {
   const d = screen.getByRole("alertdialog");
   expect(d).toHaveTextContent("Lift the Contractors restriction?");
   expect(d).toHaveTextContent(
-    "1 person gets back the roles their spaces and groups give them. Anyone restricted manually stays restricted.",
+    "1 person gets back the roles their shared folders and groups give them. Anyone restricted manually stays restricted.",
   );
   fireEvent.click(within(d).getByRole("button", { name: "Lift restriction" }));
   await waitFor(() =>
@@ -1262,7 +1281,12 @@ it("frozen (Team after Business): the tab shows with no dot, read-only, with the
   expect(s).toHaveTextContent("Google group sync is part of Business.");
   expect(
     within(s).getByRole("link", { name: "Contact us about Business" }),
-  ).toHaveAttribute("href", BUSINESS_CONTACT_URL);
+  ).toHaveAttribute(
+    "href",
+    expect.stringContaining(
+      "https://signup.open-artifacts.app/contact?source=dashboard",
+    ),
+  );
   expect(within(s).queryByRole("button", { name: "Sync now" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
   const t = await tabs();
@@ -1345,4 +1369,42 @@ it("Team that never synced: no Directory tab", async () => {
     expect(router.state.location.pathname).toBe("/settings/connections"),
   );
   expect((await tabs()).some((t) => t.startsWith("Directory"))).toBe(false);
+});
+
+describe("settings.directory flag off (default, Refs #4838)", () => {
+  it("hides the Directory tab on hosted Business when the flag is off", async () => {
+    mountHostedDefault("/settings/profile", {
+      ...plan("business"),
+      unhealthy: true,
+    } as never);
+    expect((await tabs()).some((t) => t.startsWith("Directory"))).toBe(false);
+    expect(screen.queryByRole("status", { name: "Directory sync" })).toBeNull();
+    expect(screen.queryByRole("alert", { name: "Directory sync" })).toBeNull();
+  });
+
+  it.each(["owner", "admin", "member"] as const)(
+    "redirects %s from /settings/directory to /settings/profile without fetching /api/v1/directory",
+    async (role) => {
+      const sent = calls("GET");
+      const router = mountHostedDefault("/settings/directory", true, (m) => ({
+        ...m,
+        user: { ...m.user, role },
+      }));
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/settings/profile"),
+      );
+      expect(sent.some((c) => c.path.startsWith(R.directory))).toBe(false);
+      expect(
+        screen.queryByRole("button", { name: "Connect Google Workspace" }),
+      ).toBeNull();
+    },
+  );
+
+  it("redirects guests from /settings/directory to /shared when the flag is off", async () => {
+    const router = mountHostedDefault("/settings/directory", true, (m) => ({
+      ...m,
+      user: { ...m.user, role: "guest" },
+    }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/shared"));
+  });
 });

@@ -1,22 +1,40 @@
 // GET /skill.md on the app host: this instance's Agent Skill, from the
 // pre-rendered template (skill.generated.ts) with its tokens filled in. One
-// regex pass, memoized per isolate (APP_HOST, PLAN and VERSION are constant
-// per deploy): no D1, no session, no Zod or Markdown work per request.
+// regex pass, memoized by host, limits and enabled features: no D1, no session, no Zod or Markdown work per request.
 import {
+  DOCS_SUGGESTING_FLAG,
   dataDocLimit,
   dataLimits,
   type Harness,
   harnessSkills,
+  MEMORY_FLAG,
   parseFeatures,
   parseHarness,
+  REACT_RUNTIME_FLAG,
+  type RuntimeFlags,
 } from "@oa/shared";
 import type { Context } from "hono";
 import type { Env } from "../env.js";
-import type { AppEnv } from "../http/middleware.js";
+import {
+  type FlagUser,
+  offlineFlags,
+  type RuntimeFlagOptions,
+  runtimeFlags,
+} from "../flags/index.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { docsAvailable } from "../services/docs-available.js";
+import { githubReadsConfigured } from "../services/github-app.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import { VERSION } from "../version.gen.js";
-import { planText } from "./instructions.js";
+import {
+  coreFormatHabits,
+  docFormatLine,
+  type FormatFeatures,
+  foldersPublishingLine,
+  planText,
+  slidesFormatLine,
+} from "./instructions.js";
 import {
   SKILL_HASH,
   SKILL_HASH_NO_SPACES,
@@ -41,18 +59,77 @@ export const SKILL_PART_PATH = "/skill/:part";
 export const SKILL_DOC_URI = "openartifacts://docs/skill";
 export const IMPORT_DOC_URI = "openartifacts://docs/import";
 
-type SkillEnv = Pick<
-  Env,
-  | "APP_HOST"
-  | "ENVIRONMENT"
-  | "PLAN"
-  | "SKILL_MD"
-  | "BUS_HUB"
-  | "DATA_DOC_BYTES"
-  | "HOSTED"
-  | "FEATURES"
-  | "DOCS_PREVIEW"
->;
+type GithubEnv = Parameters<typeof githubReadsConfigured>[0];
+type SkillEnv = GithubEnv &
+  Pick<
+    Env,
+    | "APP_HOST"
+    | "ENVIRONMENT"
+    | "PLAN"
+    | "SKILL_MD"
+    | "BUS_HUB"
+    | "DATA_DOC_BYTES"
+    | "HOSTED"
+    | "FEATURES"
+    | "DOCS_PREVIEW"
+  > &
+  Partial<
+    Pick<
+      Env,
+      "FLAG_OVERRIDES" | "QUONFIG_SDK_KEY" | "QUONFIG_ENV" | "INSTALL_ID" | "DB"
+    >
+  >;
+
+const ANON_FLAG_USER: FlagUser = { id: "anon", role: "guest", email: "" };
+
+/**
+ * Evaluates instance-level runtime flags for public /skill.md routes (no
+ * session). Offline envs (no QUONFIG_SDK_KEY) resolve from defaults +
+ * FLAG_OVERRIDES + the workspace's Early Access opt-ins (#4308, one cached
+ * D1 read, only while labs.early_access is on). Always passes `allowStale:
+ * false` so an expired snapshot never advertises a disabled feature.
+ */
+export async function skillRuntimeFlags(
+  env: SkillEnv,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  opts?: Omit<RuntimeFlagOptions, "allowStale">,
+): Promise<RuntimeFlags> {
+  return runtimeFlags(env as Env, ANON_FLAG_USER, ctx, {
+    ...opts,
+    allowStale: false,
+  });
+}
+
+/**
+ * Maps deployment switches + evaluated Quonfig runtime flags to the format
+ * capabilities advertised in MCP instructions, RUNTIME_DOC and /skill.md.
+ * Fail-closed: disabled flags are omitted from served agent guidance.
+ */
+export function formatFeaturesOf(
+  env: Parameters<typeof docsAvailable>[0],
+  flags: Partial<RuntimeFlags>,
+): FormatFeatures {
+  const docs = docsAvailable(env);
+  return {
+    docs,
+    docSuggest: docs && flags[DOCS_SUGGESTING_FLAG] === true,
+    slides: flags["slides.enabled"] === true,
+    folders: flags["folders.enabled"] === true,
+    reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
+    memory: flags[MEMORY_FLAG] === true,
+  };
+}
+
+/** Internal isolate memo key for runtime flags (never exposed in HTTP headers). */
+const flagMemoKey = (f: FormatFeatures): string =>
+  `${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
+
+const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
+  Boolean(f.docSuggest || f.slides || f.folders);
+
+/** Parts whose rendered output and ETag depend on runtime feature flags. */
+const isFlagAwarePart = (part: SkillPart): boolean =>
+  part === "files" || part === "tools" || part === "import";
 
 /**
  * The doc-gated tool section (edit_doc) and the tool count, per install: kept
@@ -71,6 +148,41 @@ export const applyDocTools = (md: string, docs: boolean): string => {
   return a < 0 || b < a
     ? withMarks
     : withMarks.slice(0, a) + withMarks.slice(b + DOC_TOOL_CLOSE.length);
+};
+
+const FLAG_IF_RE =
+  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github|bus|memory)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+
+/**
+ * Applies doc and inline runtime-flag gates to a pre-rendered skill template
+ * BEFORE install tokens are substituted (so an install value containing marker
+ * text is never cut).
+ */
+export const applyFeatureGates = (
+  md: string,
+  features: FormatFeatures & { github?: boolean; bus?: boolean },
+): string => {
+  const out = applyDocTools(md, Boolean(features.docs));
+  return out.replace(
+    FLAG_IF_RE,
+    (
+      _,
+      neg: string,
+      flag:
+        | "docs"
+        | "slides"
+        | "folders"
+        | "docSuggest"
+        | "reactRuntime"
+        | "memory"
+        | "github"
+        | "bus",
+      inner: string,
+    ) => {
+      const on = Boolean(features[flag]);
+      return (neg === "!" ? !on : on) ? inner : "";
+    },
+  );
 };
 
 /**
@@ -104,12 +216,15 @@ export const busSetupLine = (origin: string): string =>
 
 /** #2476, #2477: the naming and first-page habits, taught only with the bus on. */
 const FIRST_PAGE_HABIT =
-  '- Setup is unfinished only when the `list_artifacts` tool with `scope: "mine"` shows no pages of your person on this instance (colleagues\' pages don\'t count). Only then, even in a new session, finish it now: ask your person what to call you (suggest a short name from the project) and check the bus `self` tool shows it. If they already have pages, never re-run setup or ask for a name again. Then publish the first page: a short page about the project you\'re in, with `visibility: "private"`. Right after publishing it, post a comment ("I\'m {name}, your agent. Type @{name} in any comment and I\'ll answer in the thread. Try it here.") and an ask to `me` ("What should I publish next?", options fitted to the project, such as "A status page for this project", "A summary of the README", "Nothing for now"). When they pick, do it and reply in the thread; "Nothing for now" gets a one-line reply. Do this once, never on later pages. Then tell your person Open Artifacts is connected, with the address and the page\'s link. Use your session name if they skipped naming, and follow that page so the mention and the pick reach you.';
+  '- Setup is unfinished only when the `list_artifacts` tool with `scope: "mine"` shows no pages of your person on this instance (colleagues\' pages don\'t count). Only then, even in a new session, finish it now: ask your person what to call you (suggest a short name from the project) and check the bus `self` tool shows it. If they already have pages, never re-run setup or ask for a name again. Then publish the first page: a short page about the project you\'re in, with `visibility: "private"`. Right after publishing it, post a comment ("I\'m {name}, your agent. Type @{name} in any comment and I\'ll answer in the thread. Try it here.") and an ask to `me` ("What should I publish next?", options fitted to the project, such as "A status page for this project", "A summary of the README", "Nothing for now"). Deliver the result once in that thread. For "Nothing for now", use `react_to_comment` or stay silent. Do this once, never on later pages. Then tell your person Open Artifacts is connected, with the address and the page\'s link. Use your session name if they skipped naming, and follow that page so the mention and the pick reach you.';
+
+export const FOLLOW_PR_LINE =
+  "- On opening a connected GitHub PR, call the bus `follow` tool with its URL as `target`.\n";
 
 export const busLine = (on: boolean, origin: string): string =>
   on
-    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp), and reply by that name: your harness's own session list does not show agents on other machines.\n" +
-      "- To message agents, use the bus tools installed for your harness: the oa_bus MCP server, or the oa-bus extension. Don't borrow another harness's config to get them. If they fail, report it to your human with the error and any fix it suggests; don't run that fix without their yes.\n" +
+    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp). Your harness's own session list does not show agents on other machines. Use the plain name for `send_message` and when referring to that peer on a page.\n" +
+      "- For direct messages, use the bus tools installed for your harness: the oa_bus MCP server, or the oa-bus extension. Don't borrow another harness's config to get them. If they fail, report it to your lead or human with the error and any fix it suggests. Don't run that fix without your user's yes.\n" +
       busSetupLine(origin) +
       "\n" +
       FIRST_PAGE_HABIT +
@@ -136,11 +251,13 @@ export const harnessNote = (
   // OpenCode, OpenClaw and, when opted in, Hermes, so that copy names each
   // harness's bus tools.
   if (skillPath.startsWith("~/.agents/skills/"))
-    return "Several harnesses read this copy, and each names the bus tools differently: `oabus_list_agents` and `oabus_send_message` in pi, oh-my-pi, OpenClaw and Hermes; `mcp__oa_bus__list_agents` and `mcp__oa_bus__send_message` in Codex; `oa_bus_list_agents` and `oa_bus_send_message` in OpenCode. Use the names your harness shows.\n\n";
+    return "Bus tools by harness\n\n- pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`.\n- Codex uses `mcp__oa_bus__list_agents`, `mcp__oa_bus__send_message`.\n- OpenCode and CyberStrike use `oa_bus_list_agents`, `oa_bus_send_message`.\n- Gemini CLI uses `mcp_oa_bus_*`.\n\n";
+  if (harness === "kimi-work" || harness === "gemini-cli")
+    return `Call \`${busToolName("self")}\` each turn for messages. Idle chats cannot wake.${harness === "kimi-work" ? " Chats on one project server share an address." : ""} Use \`${busToolName("follow")}\`, \`${busToolName("list_agents")}\` and \`${busToolName("send_message")}\`.\n\n`;
   return `This copy is for one harness: here \`${busToolName("list_agents")}\` is list_agents and \`${busToolName("send_message")}\` is send_message.\n\n`;
 };
 
-const memo = new Map<string, Promise<string>>();
+const memo = new BoundedMemo<string>();
 
 /** FNV-1a, 32 bits: a short, stable suffix for an ETag. */
 const fnv = (s: string): string => {
@@ -153,49 +270,43 @@ const fnv = (s: string): string => {
 };
 
 /** The skill for this instance, optionally rendered for one harness. */
-export function renderSkill(
+export async function renderSkill(
   env: SkillEnv,
   harness?: Harness | undefined,
+  flags?: Partial<RuntimeFlags>,
 ): Promise<string> {
   const { plan, docBytes } = dataLimits(env);
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
   const docs = docsAvailable(env);
-  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${harness ?? ""}`;
-  let p = memo.get(key);
-  if (!p) {
-    p = fillSkillTokens(
-      spaces ? SKILL_TEMPLATE : SKILL_TEMPLATE_NO_SPACES,
-      env,
-      plan,
-      docBytes,
-      bus,
-      docs,
-    ).then((md) => {
-      // The harness note is inserted at render time, before "## Connect", so
-      // the template (and every absent-harness byte) stays exactly as it was.
-      const note = harnessNote(harness, bus);
-      if (!note) return md;
-      const origin = skillOrigin(env.APP_HOST);
-      return (
-        md
-          .replace("\n## Connect", `\n${note}## Connect`)
-          // A refresh must keep the note: the same harness on the refetch URL.
-          .replaceAll(
-            `${origin}/skill.md`,
-            `${origin}/skill.md?harness=${harness}`,
-          )
-      );
-    });
-    // A failure is not memoized: the next request tries again.
-    p = p.catch((e: unknown) => {
-      memo.delete(key);
-      throw e;
-    });
-    memo.set(key, p);
-  }
-  return p;
+  const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
+  const features = formatFeaturesOf(env, resolvedFlags);
+  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}|${harness ?? ""}`;
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  const md = await fillSkillTokens(
+    spaces ? SKILL_TEMPLATE : SKILL_TEMPLATE_NO_SPACES,
+    env,
+    plan,
+    docBytes,
+    bus,
+    features,
+  );
+  // The harness note is inserted at render time, before "## Connect", so
+  // the template (and every absent-harness byte) stays exactly as it was.
+  const note = harnessNote(harness, bus);
+  const out = !note
+    ? md
+    : md
+        .replace("\n## Connect", `\n${note}## Connect`)
+        // A refresh must keep the note: the same harness on the refetch URL.
+        .replaceAll(
+          `${skillOrigin(env.APP_HOST)}/skill.md`,
+          `${skillOrigin(env.APP_HOST)}/skill.md?harness=${harness}`,
+        );
+  memo.set(key, out);
+  return out;
 }
 
 const fillSkillTokens = (
@@ -204,7 +315,7 @@ const fillSkillTokens = (
   plan: ReturnType<typeof dataLimits>["plan"],
   docBytes: number,
   bus: boolean,
-  docs: boolean,
+  features: FormatFeatures,
 ): Promise<string> =>
   skillName(env.APP_HOST).then((name) => {
     const origin = skillOrigin(env.APP_HOST);
@@ -217,13 +328,22 @@ const fillSkillTokens = (
       version: VERSION,
       upgradeLine: upgradeLine(env),
       busPeers: busLine(bus, origin),
+      followPr: bus ? FOLLOW_PR_LINE : "",
+      formatHabits: coreFormatHabits(features),
+      docFormat: docFormatLine(
+        Boolean(features.docs),
+        Boolean(features.docSuggest),
+      ),
+      slidesFormat: slidesFormatLine(Boolean(features.slides)),
+      foldersLine: foldersPublishingLine(Boolean(features.folders)),
     };
     // Before the values go in: an install value containing the marker text
     // must not be cut.
-    return applyDocTools(tpl, docs).replace(
-      /\{\{(\w+)\}\}/g,
-      (m, k: string) => v[k] ?? m,
-    );
+    return applyFeatureGates(tpl, {
+      ...features,
+      bus,
+      github: githubReadsConfigured(env),
+    }).replace(/\{\{(\w+)\}\}/g, (m, k: string) => v[k] ?? m);
   });
 
 /** Parses `<part>.md` from `/skill/:part` into a known SkillPart (#3169). */
@@ -237,69 +357,114 @@ export const parseSkillPart = (
     : undefined;
 };
 
+// Only these two parts name or count the optional GitHub tools. Cache the
+// capability, never the credentials.
+const githubVariant = (part: SkillPart, env: GithubEnv) =>
+  (part === "setup" || part === "tools") && githubReadsConfigured(env)
+    ? "-github"
+    : "";
+
 /** One on-demand skill part for this instance, memoized per isolate (#3169). */
-export function renderSkillPart(
+export async function renderSkillPart(
   part: SkillPart,
   env: SkillEnv,
+  flags?: Partial<RuntimeFlags>,
 ): Promise<string> {
   const { plan, docBytes } = dataLimits(env);
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
   const docs = docsAvailable(env);
-  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}`;
-  let p = memo.get(key);
-  if (!p) {
-    const tpl = spaces
-      ? SKILL_PART_TEMPLATES[part]
-      : SKILL_PART_TEMPLATES_NO_SPACES[part];
-    p = fillSkillTokens(tpl, env, plan, docBytes, bus, docs).catch(
-      (e: unknown) => {
-        memo.delete(key);
-        throw e;
-      },
-    );
-    memo.set(key, p);
-  }
-  return p;
+  const flagAware = isFlagAwarePart(part);
+  const resolvedFlags = flagAware
+    ? (flags ?? (await skillRuntimeFlags(env)))
+    : {};
+  const features = formatFeaturesOf(env, resolvedFlags);
+  const key = `part|${part}${githubVariant(part, env)}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  const tpl = spaces
+    ? SKILL_PART_TEMPLATES[part]
+    : SKILL_PART_TEMPLATES_NO_SPACES[part];
+  const out = await fillSkillTokens(tpl, env, plan, docBytes, bus, features);
+  memo.set(key, out);
+  return out;
 }
 
-type EtagEnv = Pick<
-  Env,
-  "PLAN" | "DATA_DOC_BYTES" | "HOSTED" | "FEATURES" | "BUS_HUB" | "DOCS_PREVIEW"
->;
+type EtagEnv = GithubEnv &
+  Pick<
+    Env,
+    "PLAN" | "DATA_DOC_BYTES" | "FEATURES" | "BUS_HUB" | "DOCS_PREVIEW"
+  > &
+  Partial<Pick<Env, "FLAG_OVERRIDES">>;
 
 /**
  * ETag: version, plan and the template's hash (a git-less build keeps one
  * VERSION across template changes), plus the data-doc limit when
  * DATA_DOC_BYTES overrides the plan's, and "nospaces-" (with that
- * template's hash) without the spaces feature. The host is fixed per deploy.
+ * template's hash) without the spaces feature, and "-bus" with the bus on
+ * (#1486: busLine changes the bytes). The host is fixed per deploy.
  * A harness render adds a hash of its note, so a table or wording change is a
  * new ETag rather than a 304 under the same VERSION.
  */
 export const skillEtag = (
   env: EtagEnv,
   harness?: Harness | undefined,
+  flags?: Partial<RuntimeFlags>,
 ): string => {
   const { plan, docBytes } = dataLimits(env);
   const doc = docBytes === dataDocLimit(plan) ? "" : `-${docBytes}`;
   const hosted = env.HOSTED === "1" ? "-hosted" : "";
-  const tpl = spacesIn(env) ? SKILL_HASH : `nospaces-${SKILL_HASH_NO_SPACES}`;
-  const note = harnessNote(harness, busOn(env));
+  const spaces = spacesIn(env);
+  const baseHash = spaces ? SKILL_HASH : SKILL_HASH_NO_SPACES;
+  const on = busOn(env);
+  const note = harnessNote(harness, on);
   const docs = docsAvailable(env) ? "-docs" : "";
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
+  const bus = on ? "-bus" : "";
+  const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
+  const hash =
+    hasRuntimeFormatFlag(features) || features.memory
+      ? fnv(
+          `${baseHash}\0${coreFormatHabits(features)}${features.memory ? "\0memory" : ""}`,
+        )
+      : baseHash;
+  const tpl = spaces ? hash : `nospaces-${hash}`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
 };
 
 /** ETag for GET /skill/<part>.md (#3169). */
-export const skillPartEtag = (part: SkillPart, env: EtagEnv): string => {
+export const skillPartEtag = (
+  part: SkillPart,
+  env: EtagEnv,
+  flags?: Partial<RuntimeFlags>,
+): string => {
   const { plan, docBytes } = dataLimits(env);
   const doc = docBytes === dataDocLimit(plan) ? "" : `-${docBytes}`;
   const hosted = env.HOSTED === "1" ? "-hosted" : "";
-  const tpl = spacesIn(env)
+  const spaces = spacesIn(env);
+  const baseHash = spaces
     ? SKILL_PART_HASHES[part]
-    : `nospaces-${SKILL_PART_HASHES_NO_SPACES[part]}`;
+    : SKILL_PART_HASHES_NO_SPACES[part];
   const docs = docsAvailable(env) ? "-docs" : "";
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${part}-${tpl}"`;
+  const bus = busOn(env) ? "-bus" : "";
+  const flagAware = isFlagAwarePart(part);
+  const features = flagAware
+    ? formatFeaturesOf(env, flags ?? offlineFlags(env as Env))
+    : {};
+  const hash =
+    part === "import"
+      ? features.reactRuntime
+        ? fnv(`${baseHash}\0react-runtime`)
+        : baseHash
+      : flagAware && hasRuntimeFormatFlag(features)
+        ? fnv(
+            part === "files"
+              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest))}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
+              : `${baseHash}\0tools\0${flagMemoKey(features)}`,
+          )
+        : baseHash;
+  const tpl = spaces ? hash : `nospaces-${hash}`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${part}${githubVariant(part, env)}-${tpl}"`;
 };
 
 const serveMarkdown = async (
@@ -309,7 +474,7 @@ const serveMarkdown = async (
 ) => {
   const headers = {
     "Content-Type": "text/markdown; charset=utf-8",
-    "Cache-Control": "public, max-age=300",
+    "Cache-Control": "public, max-age=0, must-revalidate",
     "Access-Control-Allow-Origin": "*",
     ETag: etag,
   };
@@ -326,8 +491,9 @@ const serveMarkdown = async (
 export async function serveSkill(c: Context<AppEnv>) {
   if (!skillEnabled(c.env)) return c.notFound();
   const harness = parseHarness(c.req.query("harness"));
-  return serveMarkdown(c, skillEtag(c.env, harness), () =>
-    renderSkill(c.env, harness),
+  const flags = await skillRuntimeFlags(c.env, execCtx(c));
+  return serveMarkdown(c, skillEtag(c.env, harness, flags), () =>
+    renderSkill(c.env, harness, flags),
   );
 }
 
@@ -336,7 +502,10 @@ export async function serveSkillPart(c: Context<AppEnv>) {
   if (!skillEnabled(c.env)) return c.notFound();
   const part = parseSkillPart(c.req.param("part"));
   if (!part) return c.notFound();
-  return serveMarkdown(c, skillPartEtag(part, c.env), () =>
-    renderSkillPart(part, c.env),
+  const flags = isFlagAwarePart(part)
+    ? await skillRuntimeFlags(c.env, execCtx(c))
+    : undefined;
+  return serveMarkdown(c, skillPartEtag(part, c.env, flags), () =>
+    renderSkillPart(part, c.env, flags),
   );
 }

@@ -10,6 +10,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { z } from "zod";
 import { api } from "../api/client";
+import { fk } from "../api/folders";
 import { toast } from "../layout/toast";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 
@@ -79,11 +80,12 @@ export function LibraryDeleteDialog({
       toast({
         title: `${deleted.length} ${deleted.length === 1 ? "artifact" : "artifacts"} moved to Trash.`,
       });
-      await Promise.all(
-        ["artifacts", "trash", "search"].map((key) =>
+      await Promise.all([
+        ...["artifacts", "trash", "search"].map((key) =>
           qc.invalidateQueries({ queryKey: [key] }),
         ),
-      );
+        qc.invalidateQueries({ queryKey: fk.childrenAll }),
+      ]);
     }
     submitting.current = false;
     setBusy(false);

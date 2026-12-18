@@ -5,9 +5,20 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type Member, newId } from "@oa/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { withCap } from "../src/auth/authz.js";
+import { withBrokerProps } from "../src/auth/broker-transport.js";
 import { authConfig } from "../src/auth/config.js";
+import { setProviderEnabled } from "../src/auth/provider-sessions.js";
+import { billingContactId } from "../src/billing/contact.js";
 import {
   applyGroupDiff,
   applyUsers,
@@ -19,19 +30,33 @@ import { SignInRefused } from "../src/directory/signin.js";
 import { SyncEngine } from "../src/directory/sync.js";
 import type { DirectorySync } from "../src/directory/sync-do.js";
 import type { Env } from "../src/env.js";
-import { onGoogleSignIn, SYNC_DO_NAME } from "../src/services/directory.js";
-import { admit, resetIdentity } from "../src/services/identity.js";
+import {
+  checkDirectorySignIn,
+  SYNC_DO_NAME,
+} from "../src/services/directory.js";
+import {
+  admit,
+  codeEligibility,
+  linkEligibility,
+  resetIdentity,
+} from "../src/services/identity.js";
 import {
   eraseMember,
   removeMember,
   SYSTEM_ACTOR,
   setUserStatus,
 } from "../src/services/members.js";
-import { getUser } from "../src/services/users.js";
+import {
+  getMismatchOwner,
+  getUser,
+  upsertOnLogin,
+} from "../src/services/users.js";
 import { direct, mailer, seedShare, seedUser, uniq } from "./auth-helpers.js";
 import {
   connect,
   directEnv,
+  hostedEnv,
+  hostedProps,
   registerInstall,
   resetDirectory,
 } from "./directory-helpers.js";
@@ -173,6 +198,9 @@ const restrict = (gid: string) =>
 beforeEach(async () => {
   await resetDirectory();
   await env.DB.batch([
+    // Each directory fixture starts with its own single active owner.
+    env.DB.prepare("update users set role = 'member' where role = 'owner'"),
+    env.DB.prepare("delete from settings where key = 'billing.contact_id'"),
     env.DB.prepare("delete from org_group_mappings"),
     env.DB.prepare("delete from group_mappings"),
     env.DB.prepare("delete from restricted_groups"),
@@ -367,6 +395,93 @@ describe("users by identity", () => {
     expect(await sharesFor(bob)).toEqual([]);
     expect(await spaceRolesOf(nb?.id as string)).toEqual([]);
     expect((await spaceRolesOf(oldBob)).map((r) => r.space_id)).toEqual([s]);
+  });
+
+  it.each(["removed", "suspended"] as const)(
+    "offboards a promoted directory owner (%s), audits it and alerts the remaining owners",
+    async (status) => {
+      const mail = mailer();
+      e = directEnv(mail.env);
+      const email = uniq("offboard-owner");
+      const second = uniq("another-owner");
+      await login(second, "owner");
+      const sub = `g-${crypto.randomUUID()}`;
+      g.addUser({ id: sub, primaryEmail: email });
+      const t0 = Date.now();
+      await connected(t0);
+      const id = (await userByIdentity(sub))?.id as string;
+      await env.DB.prepare("update users set role = 'owner' where id = ?")
+        .bind(id)
+        .run();
+      const deleted = status === "removed";
+      Object.assign(
+        g.users.get(sub) as object,
+        deleted ? { deleted: true } : { suspended: true },
+      );
+      g.activity("admin", deleted ? "DELETE_USER" : "SUSPEND_USER", {
+        USER_EMAIL: email,
+      });
+      await drain(t0 + 2 * MIN);
+      expect(
+        await one("select role, status from users where id = ?", id),
+      ).toEqual({ role: "member", status });
+      expect(
+        await one(
+          "select actor_kind, json_extract(detail, '$.reason') as reason from audit_events where target_id = ? and action = 'user.status'",
+          id,
+        ),
+      ).toEqual({
+        actor_kind: "sync",
+        reason: deleted ? "directory_delete" : "directory_suspend",
+      });
+      expect(
+        await one(
+          "select json_extract(detail, '$.from') as old, json_extract(detail, '$.to') as current from audit_events where target_id = ? and action = 'user.role'",
+          id,
+        ),
+      ).toEqual({ old: "owner", current: "member" });
+      const recipients = mail.sent
+        .filter((m) => m.text.includes("offboarded an instance owner"))
+        .map((m) => m.to)
+        .sort();
+      expect(recipients).toEqual([owner.email, second].sort());
+    },
+  );
+
+  it("concurrent directory suspensions preserve the last active owner", async () => {
+    const second = await login(uniq("concurrent-owner"), "owner");
+    const ids = [owner.userId, second.userId];
+    await Promise.all(
+      ids.map((id) =>
+        setUserStatus(e, id, "suspended", "directory_suspend", SYSTEM_ACTOR),
+      ),
+    );
+    expect((await Promise.all(ids.map(statusOf))).sort()).toEqual([
+      "active",
+      "suspended",
+    ]);
+  });
+
+  it("the hosted billing contact keeps ownership through directory suspension and deletion", async () => {
+    await login(uniq("remaining-owner"), "owner");
+    const hosted = { ...e, HOSTED: "1", OWNER_EMAIL: owner.email };
+    await setUserStatus(
+      hosted,
+      owner.userId,
+      "suspended",
+      "directory_suspend",
+      SYSTEM_ACTOR,
+    );
+    await setUserStatus(
+      hosted,
+      owner.userId,
+      "removed",
+      "directory_delete",
+      SYSTEM_ACTOR,
+    );
+    expect(
+      await one("select role, status from users where id = ?", owner.userId),
+    ).toEqual({ role: "owner", status: "active" });
   });
 
   it("DELETE_USER: removed, placeholder email, shares and memberships gone, never the owner", async () => {
@@ -592,7 +707,7 @@ describe("users by identity", () => {
   });
 });
 
-describe("onGoogleSignIn", () => {
+describe("checkDirectorySignIn", () => {
   async function signedUp(tag: string) {
     const email = uniq(tag);
     const sub = `g-${tag}-${crypto.randomUUID()}`;
@@ -641,7 +756,7 @@ describe("onGoogleSignIn", () => {
       .run();
     g.removeMember(gDrop, me.sub);
     g.removeMember(gDrop, other.sub);
-    await onGoogleSignIn(e, u);
+    await checkDirectorySignIn(e, u);
     expect(
       (
         await all<{ group_id: string }>(
@@ -662,16 +777,50 @@ describe("onGoogleSignIn", () => {
     ).toEqual([gAdd, gDrop].sort());
   });
 
-  it("asserts Google sub == directory user id; suspended in Google refuses", async () => {
-    const me = await signedUp("si-susp");
-    const t0 = Date.now();
-    await connected(t0);
+  it("checks the bound directory record on a returning GitHub sign-in", async () => {
+    await setProviderEnabled(e, "github", true, { kind: "system", id: null });
+    const me = await signedUp("linked-suspended");
+    await connected(Date.now());
     const u = await member(me.sub);
+    const subject = crypto.randomUUID();
+    await env.DB.prepare(
+      "insert into identities (provider, subject, tenant, user_id, created_at) values ('github', ?, '', ?, ?)",
+    )
+      .bind(subject, u.id, Date.now())
+      .run();
     (g.users.get(me.sub) as { suspended?: boolean }).suspended = true;
-    await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+    const result = await admit(e, authConfig(e), {
+      provider: "github",
+      subject,
+      email: u.email,
+      emailVerified: true,
+      tenant: null,
+      name: null,
+    });
+    expect(result.ok).toBe(false);
     expect(await statusOf(u.id)).toBe("suspended");
-    expect(g.adminCalls).toContain(`/users/${me.sub}`);
   });
+
+  it.each(["member", "owner"] as const)(
+    "a suspended directory %s is refused on sign-in and loses ownership",
+    async (role) => {
+      const me = await signedUp("si-susp");
+      const t0 = Date.now();
+      await connected(t0);
+      const u = await member(me.sub);
+      await env.DB.prepare("update users set role = ? where id = ?")
+        .bind(role, u.id)
+        .run();
+      (g.users.get(me.sub) as { suspended?: boolean }).suspended = true;
+      await expect(checkDirectorySignIn(e, u)).rejects.toBeInstanceOf(
+        SignInRefused,
+      );
+      expect(
+        await one("select role, status from users where id = ?", u.id),
+      ).toEqual({ role: "member", status: "suspended" });
+      expect(g.adminCalls).toContain(`/users/${me.sub}`);
+    },
+  );
 
   it("Google unreachable: proceeds (fail static), unless customer_mismatch", async () => {
     const me = await signedUp("si-down");
@@ -679,11 +828,13 @@ describe("onGoogleSignIn", () => {
     await connected(t0);
     const u = await member(me.sub);
     g.fail(new RegExp(`/users/${me.sub}`), 503, { times: 2 });
-    await expect(onGoogleSignIn(e, u)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(e, u)).resolves.toBeUndefined();
     await env.DB.prepare(
       "insert or replace into directory_state (key, value) values ('sync.state', 'customer_mismatch')",
     ).run();
-    await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+    await expect(checkDirectorySignIn(e, u)).rejects.toBeInstanceOf(
+      SignInRefused,
+    );
   });
   const setMismatch = () =>
     env.DB.prepare(
@@ -745,16 +896,71 @@ describe("onGoogleSignIn", () => {
     const m = await boundOwner();
     await env.DB.prepare("delete from directory_members").run();
     await setMismatch();
-    await expect(onGoogleSignIn(e, m)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(e, m)).resolves.toBeUndefined();
     expect(await groupsOf(owner.userId)).toEqual([]);
   });
+
+  it.each(["missing", "configured", "pinned", "last"] as const)(
+    "uses one hosted exemption for sign-in, recovery and status writes (%s contact)",
+    async (contact) => {
+      e = hostedEnv({
+        OWNER_EMAIL: contact === "configured" ? owner.email : uniq("missing"),
+      });
+      expect((await connect(e, owner.cookie, g, { sub: adminSub })).ok).toBe(
+        true,
+      );
+      const m = await boundOwner();
+      if (contact !== "last") await login(uniq("other"), "owner");
+      if (contact === "pinned")
+        await env.DB.prepare(
+          "insert into settings(key,value) values ('billing.contact_id', ?)",
+        )
+          .bind(m.id)
+          .run();
+      const protectedOwner = contact !== "missing";
+      expect(await billingContactId(e)).toBe(protectedOwner ? m.id : null);
+      if (contact === "missing") {
+        // The directory fallback must not loosen voluntary leave on hosted.
+        await expect(
+          removeMember(e, m.id, withCap(m, null), undefined, true),
+        ).rejects.toMatchObject({ code: "bad_request" });
+      }
+      await setMismatch();
+      const signIn = withBrokerProps({ props: hostedProps() }, () =>
+        checkDirectorySignIn(e, m),
+      );
+      if (protectedOwner) await expect(signIn).resolves.toBeUndefined();
+      else
+        await expect(signIn).rejects.toMatchObject({
+          why: "customer_mismatch",
+        });
+      // Outside a billing invocation the contact must still be protected.
+      expect((await getMismatchOwner(e, m.id))?.user.id).toBe(
+        protectedOwner ? m.id : undefined,
+      );
+      await setUserStatus(
+        e,
+        m.id,
+        "suspended",
+        "directory_suspend",
+        SYSTEM_ACTOR,
+      );
+      expect(
+        await one("select role, status from users where id = ?", m.id),
+      ).toEqual(
+        protectedOwner
+          ? { role: "owner", status: "active" }
+          : { role: "member", status: "suspended" },
+      );
+    },
+  );
 
   it("the owner gets in when Google answers for another customer, without a group diff", async () => {
     const t0 = Date.now();
     await connected(t0);
     const m = await boundOwner("C-other");
     await env.DB.prepare("delete from directory_members").run();
-    await expect(onGoogleSignIn(e, m)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(e, m)).resolves.toBeUndefined();
     expect(await groupsOf(owner.userId)).toEqual([]);
   });
 
@@ -765,7 +971,7 @@ describe("onGoogleSignIn", () => {
     const u = await member(me.sub);
     (g.users.get(me.sub) as { suspended?: boolean }).suspended = true;
     await expect(
-      onGoogleSignIn(brokenDb({ batch: true }), u),
+      checkDirectorySignIn(brokenDb({ batch: true }), u),
     ).rejects.toBeInstanceOf(SignInRefused);
     expect(await statusOf(u.id)).toBe("active");
   });
@@ -777,7 +983,9 @@ describe("onGoogleSignIn", () => {
     const u = await member(me.sub);
     await setMismatch();
     g.fail(/\/groups\?userKey/, 503);
-    await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+    await expect(checkDirectorySignIn(e, u)).rejects.toBeInstanceOf(
+      SignInRefused,
+    );
   });
 
   it("a D1 error reading the binding or state refuses a non-owner; the owner proceeds", async () => {
@@ -787,11 +995,13 @@ describe("onGoogleSignIn", () => {
     const u = await member(me.sub);
     const m = await boundOwner();
     const bad = brokenDb({ sql: /directory_state/ });
-    await expect(onGoogleSignIn(bad, u)).rejects.toBeInstanceOf(SignInRefused);
-    await expect(onGoogleSignIn(bad, m)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(bad, u)).rejects.toBeInstanceOf(
+      SignInRefused,
+    );
+    await expect(checkDirectorySignIn(bad, m)).resolves.toBeUndefined();
     // Reading who this is fails too: refused.
     await expect(
-      onGoogleSignIn(brokenDb({ sql: /from identities/ }), u),
+      checkDirectorySignIn(brokenDb({ sql: /from identities/ }), u),
     ).rejects.toBeInstanceOf(SignInRefused);
   });
 
@@ -802,7 +1012,9 @@ describe("onGoogleSignIn", () => {
     const u = await member(me.sub);
     Object.assign(g.users.get(me.sub) as object, { customerId: "C-other" });
     g.fail(/\/groups\?userKey/, 503);
-    await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+    await expect(checkDirectorySignIn(e, u)).rejects.toBeInstanceOf(
+      SignInRefused,
+    );
     expect(g.adminCalls).not.toContain("/groups");
   });
 
@@ -819,7 +1031,7 @@ describe("onGoogleSignIn", () => {
     expect(await groupsOf(u.id)).toEqual([gid]);
     g.removeMember(gid, me.sub);
     g.fail(/\/hasMember\//, 503);
-    await expect(onGoogleSignIn(e, u)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(e, u)).resolves.toBeUndefined();
     expect(await groupsOf(u.id)).toEqual([gid]);
     expect(await syncRole(s, u.id)).toBe("editor");
   });
@@ -840,6 +1052,296 @@ describe("T14 security review", () => {
     ...o,
   });
 
+  async function recycledOwner(kind: "co-owner" | "last" | "billing") {
+    const mail = mailer();
+    const email = owner.email;
+    const id = owner.userId;
+    const old = gu(`old-${newId()}`, email);
+    const fresh = gu(`new-${newId()}`, email);
+    const rest = uniq("remaining");
+    if (kind !== "last") await login(rest, "owner");
+    const hosted = kind === "billing";
+    e = directEnv({
+      ...mail.env,
+      OWNER_EMAIL: email,
+      HOSTED: hosted ? "1" : "0",
+    });
+    if (hosted)
+      await env.DB.prepare(
+        "insert into settings(key, value) values ('billing.contact_id', ?)",
+      )
+        .bind(id)
+        .run();
+    const start = Date.now();
+    if (kind === "co-owner") {
+      g.addUser({ id: old.id, primaryEmail: email });
+      await connected(start);
+    } else {
+      await bindPage(e, [old], { tenant: "a.com", allowEmail: true });
+    }
+    expect((await userByIdentity(old.id))?.id).toBe(id);
+    const art = await seedShare(email);
+    const space = await sharedSpace();
+    await env.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', 1)",
+    )
+      .bind(space, id)
+      .run();
+    const signIn = () =>
+      admit(e, authConfig(e), {
+        provider: "google",
+        subject: fresh.id,
+        email,
+        emailVerified: true,
+        tenant: "a.com",
+        name: null,
+      });
+    const refusal = { ok: false, reason: "identity_conflict" };
+    expect(await signIn()).toEqual(refusal);
+    return { id, email, old, fresh, rest, art, signIn, refusal, mail, start };
+  }
+
+  async function reassignmentAudits(id: string) {
+    const audits = await all<{ action: string; detail: string }>(
+      "select action, detail from audit_events where target_id = ? and actor_kind = 'sync' order by action",
+      id,
+    );
+    expect(audits.map((a) => JSON.parse(a.detail).reason)).toEqual(
+      audits.map(() => "directory_new_id"),
+    );
+    expect(JSON.stringify(audits)).not.toContain(owner.email);
+    return audits;
+  }
+
+  it("a new Google subject gets a fresh member after the previous co-owner disappears", async () => {
+    const { id, email, old, fresh, rest, signIn, mail, start } =
+      await recycledOwner("co-owner");
+    // No DELETE_USER event or deleted listing. Only users.get(old.id) returns 404.
+    g.users.delete(old.id);
+    g.addUser({ id: fresh.id, primaryEmail: email });
+    await drain(start + 61 * MIN);
+    await drain(start + 122 * MIN);
+    const audits = await reassignmentAudits(id);
+    expect(await getUser(e, id)).toBeNull();
+    expect(await userByIdentity(old.id)).toEqual({
+      id,
+      email: `removed+${id}@invalid`,
+      status: "removed",
+    });
+    expect(
+      await one(
+        "select role, session_epoch as epoch from users where id = ?",
+        id,
+      ),
+    ).toEqual({ role: "member", epoch: 1 });
+    const replacement = await userByIdentity(fresh.id);
+    assert(replacement);
+    expect(replacement).toMatchObject({ email, status: "active" });
+    expect(replacement.id).not.toBe(id);
+    expect(await signIn()).toMatchObject({
+      ok: true,
+      user: { id: replacement.id, role: "member" },
+    });
+    expect(await sharesFor(email)).toEqual([]);
+    expect(await spaceRolesOf(id)).toEqual([]);
+    expect(await spaceRolesOf(replacement.id)).toEqual([]);
+    expect(await revokedAt(id)).toBeGreaterThan(0);
+    expect(audits.map((a) => a.action)).toEqual(["user.role", "user.status"]);
+    expect(mail.sent.map((m) => m.to)).toEqual([rest]);
+  });
+
+  it.each(["last", "billing"] as const)(
+    "a recycled %s owner's address stays blocked until the original subject reclaims it",
+    async (kind) => {
+      const { id, email, old, fresh, art, signIn, refusal, mail } =
+        await recycledOwner(kind);
+      const lookup = vi.fn(async (_sub: string) => ({ ...old, deleted: true }));
+      for (let pass = 0; pass < 2; pass++)
+        await applyUsers(e, [fresh], { tenant: "a.com", lookup });
+      expect(lookup).toHaveBeenCalledWith(old.id);
+      const audits = await reassignmentAudits(id);
+      expect(await getUser(e, id)).toMatchObject({ email, role: "owner" });
+      expect(await userByIdentity(old.id)).toEqual({
+        id,
+        email,
+        status: "active",
+      });
+      expect(await userByIdentity(fresh.id)).toBeNull();
+      expect(await signIn()).toEqual(refusal);
+      expect(await codeEligibility(e, authConfig(e), email)).toMatchObject({
+        kind: "none",
+      });
+      expect(await linkEligibility(e, email, "github")).toMatchObject({
+        kind: "none",
+      });
+      expect(await upsertOnLogin(e, email, null)).toBeNull();
+      expect(await sharesFor(email)).toEqual([{ artifact_id: art }]);
+      expect(await spaceRolesOf(id)).toHaveLength(1);
+      expect(await revokedAt(id)).toBe(0);
+      expect(audits.map((a) => a.action)).toEqual(["directory.sync"]);
+      expect(JSON.parse(audits[0]?.detail ?? "{}")).toMatchObject({
+        skipped: "recycled_owner_address",
+      });
+      expect(mail.sent).toEqual([]);
+      // Only a new listing of the original active subject restores this mailbox.
+      await applyUsers(e, [old], { tenant: "a.com" });
+      expect(await codeEligibility(e, authConfig(e), email)).toMatchObject({
+        kind: "member",
+        userId: id,
+      });
+    },
+  );
+
+  it("protects the last owner at write time and rechecks protection on the next pass", async () => {
+    const { id, email, fresh, mail } = await recycledOwner("last");
+    const other = await login(uniq("leaving"), "owner");
+    await applyUsers(e, [fresh], {
+      tenant: "a.com",
+      lookup: async () => {
+        await env.DB.prepare("update users set role = 'member' where id = ?")
+          .bind(other.userId)
+          .run();
+        return null;
+      },
+    });
+    expect(await getUser(e, id)).toMatchObject({ role: "owner", email });
+    expect(await userByIdentity(fresh.id)).toBeNull();
+    expect(mail.sent).toEqual([]);
+    const remaining = uniq("successor");
+    await login(remaining, "owner");
+    await applyUsers(e, [fresh], { tenant: "a.com", lookup: async () => null });
+    expect(await statusOf(id)).toBe("removed");
+    const replacement = await userByIdentity(fresh.id);
+    assert(replacement);
+    expect(replacement.email).toBe(email);
+    expect(replacement.id).not.toBe(id);
+    expect((await reassignmentAudits(id)).map((a) => a.action)).toEqual([
+      "directory.sync",
+      "user.role",
+      "user.status",
+    ]);
+    expect(mail.sent.map((m) => m.to)).toEqual([remaining]);
+  });
+
+  it("rechecks the subject after lookup before demoting or auditing an owner", async () => {
+    const email = uniq("stale-owner");
+    const old = gu(`old-${newId()}`, email);
+    const fresh = gu(`new-${newId()}`, email);
+    const id = await seedUser(email, "owner", { googleSub: old.id });
+    const mail = mailer();
+    e = directEnv(mail.env);
+    await applyUsers(e, [fresh], {
+      tenant: "a.com",
+      lookup: async () => {
+        // A concurrent identity correction invalidates this lookup.
+        await env.DB.prepare(
+          "update identities set subject = ? where user_id = ?",
+        )
+          .bind(`corrected-${newId()}`, id)
+          .run();
+        return null;
+      },
+    });
+    expect(await getUser(e, id)).toMatchObject({ role: "owner", email });
+    expect(await userByIdentity(fresh.id)).toBeNull();
+    expect(await reassignmentAudits(id)).toEqual([]);
+    expect(await revokedAt(id)).toBe(0);
+    expect(mail.sent).toEqual([]);
+  });
+
+  it("a stale deletion cannot drop shares at an address changed during lookup", async () => {
+    const email = uniq("previous");
+    const changed = uniq("changed");
+    const id = await seedUser(email, "owner", { googleSub: newId() });
+    const art = await seedShare(changed);
+    await applyUsers(e, [gu(newId(), email)], {
+      tenant: "a.com",
+      lookup: async () => {
+        // A rename and a manual removal happened while Google answered.
+        // Manual removals retain shares and the address for restore.
+        await env.DB.prepare(
+          "update users set email = ?, role = 'member', status = 'removed' where id = ?",
+        )
+          .bind(changed, id)
+          .run();
+        return null;
+      },
+    });
+    expect(await one("select email from users where id = ?", id)).toEqual({
+      email: changed,
+    });
+    expect(await sharesFor(changed)).toEqual([{ artifact_id: art }]);
+    expect(await reassignmentAudits(id)).toEqual([]);
+  });
+
+  it("a replacement with its own Google link keeps its own membership when it takes the co-owner's address", async () => {
+    const email = uniq("reused");
+    const old = gu(`old-${newId()}`, email);
+    const fresh = gu(`new-${newId()}`, email);
+    const previous = await seedUser(email, "owner", { googleSub: old.id });
+    const member = await seedUser(uniq("existing"), "member", {
+      googleSub: fresh.id,
+    });
+    await seedShare(email);
+    await applyUsers(e, [fresh], { tenant: "a.com", lookup: async () => null });
+    expect(await statusOf(previous)).toBe("removed");
+    expect(await getUser(e, member)).toMatchObject({ role: "member", email });
+    expect(await sharesFor(email)).toEqual([]);
+  });
+
+  it("only a confirmed deletion can offboard a linked owner and a rename keeps their shares", async () => {
+    const email = uniq("renamed");
+    const old = gu(`old-${newId()}`, email);
+    const fresh = gu(`new-${newId()}`, email);
+    const id = await seedUser(email, "owner", { googleSub: old.id });
+    const art = await seedShare(email);
+    for (const result of [
+      undefined,
+      old,
+      fresh,
+      { ...old, primaryEmail: "" },
+    ]) {
+      await applyUsers(e, [fresh], {
+        tenant: "a.com",
+        lookup: result && (async () => result),
+      });
+      expect(await userByIdentity(fresh.id)).toBeNull();
+      expect(await getUser(e, id)).toMatchObject({ role: "owner", email });
+    }
+    // A verified rename to an occupied destination cannot release the old
+    // address yet. Mailbox proof is unsafe even while the move is blocked.
+    await applyUsers(e, [fresh], {
+      tenant: "a.com",
+      lookup: async () => ({ ...old, primaryEmail: owner.email }),
+    });
+    expect(await getUser(e, id)).toMatchObject({ role: "owner", email });
+    expect(await userByIdentity(fresh.id)).toBeNull();
+    expect(await codeEligibility(e, authConfig(e), email)).toMatchObject({
+      kind: "none",
+    });
+    const renamed = uniq("still-owner");
+    await applyUsers(e, [fresh], {
+      tenant: "a.com",
+      lookup: async () => ({ ...old, primaryEmail: renamed }),
+    });
+    expect(await getUser(e, id)).toMatchObject({
+      role: "owner",
+      email: renamed,
+    });
+    expect(await sharesFor(renamed)).toEqual([{ artifact_id: art }]);
+    expect(await codeEligibility(e, authConfig(e), renamed)).toMatchObject({
+      userId: id,
+    });
+    expect(await sharesFor(email)).toEqual([]);
+    expect(await userByIdentity(fresh.id)).toMatchObject({
+      email,
+      status: "active",
+    });
+    expect(
+      await getUser(e, (await userByIdentity(fresh.id))?.id as string),
+    ).toMatchObject({ role: "member" });
+  });
+
   it("login drift moves the shares: A drifts, then C gets A's old address with zero shares", async () => {
     const [a1, a2] = [uniq("drift-a"), uniq("drift-a2")];
     const sa = `g-drift-a-${crypto.randomUUID()}`;
@@ -848,6 +1350,7 @@ describe("T14 security review", () => {
     const cfg = authConfig(direct());
     const r = await admit(env, cfg, {
       provider: "google",
+      emailVerified: true,
       subject: sa,
       email: a2,
       name: null,
@@ -858,6 +1361,7 @@ describe("T14 security review", () => {
     expect(await sharesFor(a2)).toEqual([{ artifact_id: art }]);
     const c = await admit(env, cfg, {
       provider: "google",
+      emailVerified: true,
       subject: `g-drift-c-${crypto.randomUUID()}`,
       email: a1,
       name: null,

@@ -1,0 +1,719 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Site editor</title>
+    <style>
+      /* The in-app CMS for a Site Hub (design 3.3, mode 2). Shown on APP_HOST
+         (/a/<hub-id>); the custom domain never serves this file. */
+      :root {
+        color-scheme: light;
+        --bg: #eef0f3;
+        --surface: #ffffff;
+        --surface-2: #f6f7f9;
+        --border: #bec4cd;
+        --text: #15181c;
+        --text-2: #454c56;
+        --muted: #5f6670;
+        --accent: #2350d0;
+        --accent-text: #ffffff;
+        --danger: #be2f1c;
+        --success: #157a3a;
+        --font:
+          "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+          sans-serif;
+        --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+        --radius: 6px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          --bg: #131518;
+          --surface: #1c1f23;
+          --surface-2: #212429;
+          --border: #3b414a;
+          --text: #e9ebee;
+          --text-2: #b7bdc6;
+          --muted: #9097a1;
+          --accent: #7f9cff;
+          --accent-text: #131518;
+          --danger: #ff7f6b;
+          --success: #5bc77f;
+        }
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #eef0f3;
+        --surface: #ffffff;
+        --surface-2: #f6f7f9;
+        --border: #bec4cd;
+        --text: #15181c;
+        --text-2: #454c56;
+        --muted: #5f6670;
+        --accent: #2350d0;
+        --accent-text: #ffffff;
+        --danger: #be2f1c;
+        --success: #157a3a;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #131518;
+        --surface: #1c1f23;
+        --surface-2: #212429;
+        --border: #3b414a;
+        --text: #e9ebee;
+        --text-2: #b7bdc6;
+        --muted: #9097a1;
+        --accent: #7f9cff;
+        --accent-text: #131518;
+        --danger: #ff7f6b;
+        --success: #5bc77f;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 20px;
+        background: var(--bg);
+        color: var(--text);
+        font: 400 14px/1.55 var(--font);
+      }
+      main {
+        max-width: 960px;
+        margin: 0 auto;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 20px;
+        letter-spacing: -0.01em;
+      }
+      h2 {
+        margin: 0 0 10px;
+        font-size: 14px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+      p.lede {
+        margin: 0 0 18px;
+        color: var(--text-2);
+      }
+      section {
+        margin: 0 0 20px;
+        padding: 16px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      label {
+        display: block;
+        margin-bottom: 10px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      label > span {
+        display: block;
+        margin-bottom: 4px;
+      }
+      input,
+      select,
+      textarea,
+      button {
+        font: inherit;
+        color: inherit;
+      }
+      input,
+      select,
+      textarea {
+        width: 100%;
+        padding: 6px 8px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+      }
+      textarea {
+        min-height: 54px;
+        resize: vertical;
+      }
+      button {
+        padding: 6px 12px;
+        background: var(--accent);
+        color: var(--accent-text);
+        border: 0;
+        border-radius: var(--radius);
+        cursor: pointer;
+      }
+      button.ghost {
+        background: transparent;
+        color: var(--text-2);
+        border: 1px solid var(--border);
+      }
+      button.danger {
+        background: transparent;
+        color: var(--danger);
+        border: 1px solid var(--border);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 10px;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+      th,
+      td {
+        padding: 8px;
+        text-align: left;
+        vertical-align: top;
+        border-bottom: 1px solid var(--border);
+      }
+      th {
+        font-size: 12px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      code {
+        font-family: var(--mono);
+        font-size: 12.5px;
+      }
+      .ask {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .status[data-kind="error"] {
+        color: var(--danger);
+      }
+      .status[data-kind="ok"] {
+        color: var(--success);
+      }
+      .status[data-kind="muted"] {
+        color: var(--muted);
+      }
+      .status {
+        min-height: 20px;
+        margin: 0;
+      }
+      .hint {
+        margin: 0 0 12px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .hide {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Site editor</h1>
+      <p class="lede">
+        Pages listed here appear on the site's own address. Publish the page
+        first (public; Markdown, doc or HTML), then add its id below.
+      </p>
+
+      <section>
+        <h2>Site settings</h2>
+        <p class="hint">
+          The site uses these right away. The kind sets the layout: a blog lists
+          posts newest first; docs get a sidebar.
+        </p>
+        <div class="row">
+          <label
+            ><span>Title</span
+            ><input id="site-title" autocomplete="off" maxlength="200"
+          /></label>
+          <label
+            ><span>Tagline</span
+            ><input id="site-tagline" autocomplete="off" maxlength="200"
+          /></label>
+          <label
+            ><span>Kind</span>
+            <select id="site-kind">
+              <option value="docs">docs</option>
+              <option value="blog">blog</option>
+            </select>
+          </label>
+          <label
+            ><span>Home page slug</span
+            ><input id="site-home" autocomplete="off" placeholder="none"
+          /></label>
+        </div>
+        <div class="actions">
+          <button id="site-save" type="button">Save site settings</button>
+          <p id="site-status" class="status" role="status"></p>
+        </div>
+      </section>
+
+      <section>
+        <h2>Pages</h2>
+        <p class="hint">
+          The slug is the URL: <code>/slug</code> and <code>/slug.md</code>.
+          Lowercase letters, digits and dashes. A page serves the newest
+          version unless you pin one; a pinned page that is behind the newest
+          version is left out of the site's search until you publish latest.
+          Pinning only changes what the site shows. Newer versions stay public
+          at the page's own /a/ link.
+        </p>
+        <div id="pages-empty" class="hide">
+          <p class="status" data-kind="muted">
+            No pages yet. Add one below.
+          </p>
+        </div>
+        <table id="pages-table" class="hide">
+          <thead>
+            <tr>
+              <th>Slug</th>
+              <th>Title and summary</th>
+              <th id="col-group">Section</th>
+              <th>Order</th>
+              <th>Version</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="pages-body"></tbody>
+        </table>
+        <p id="pages-status" class="status" role="status"></p>
+      </section>
+
+      <section>
+        <h2>Add a page</h2>
+        <div class="row">
+          <label
+            ><span>Slug</span
+            ><input id="new-slug" autocomplete="off" placeholder="getting-started"
+          /></label>
+          <label
+            ><span>Artifact id</span
+            ><input id="new-artifact" autocomplete="off" placeholder="CkyAe3uSYRnYthKz"
+          /></label>
+          <label
+            ><span>Title</span
+            ><input id="new-title" autocomplete="off"
+          /></label>
+          <label
+            ><span>Summary</span
+            ><input id="new-summary" autocomplete="off"
+          /></label>
+        </div>
+        <div class="actions">
+          <button id="new-add" type="button">Add page</button>
+          <p id="new-status" class="status" role="status"></p>
+        </div>
+      </section>
+    </main>
+    <script>
+      // A Site Hub is created with capabilities { db: true, viewer: true } and
+      // dataWriters "editors", so only its editors (the owner and their agents)
+      // can change what the public site serves.
+      const oa = window.openArtifacts;
+      const $ = (id) => document.getElementById(id);
+      const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+      // Collections are created once the shell is known to exist: outside the
+      // viewer there is no live data at all.
+      let pages = null;
+      let config = null;
+      let kind = "docs";
+      let loaded = new Map();
+
+      function say(el, text, kindOf = "muted") {
+        el.textContent = text;
+        el.dataset.kind = kindOf;
+      }
+
+      if (!oa) {
+        document.body.innerHTML = "";
+        const p = document.createElement("p");
+        p.className = "status";
+        p.dataset.kind = "error";
+        p.textContent =
+          "This is a site's editor. Open it in Open Artifacts to make changes.";
+        document.body.append(p);
+      } else {
+        pages = oa.db.collection("pages");
+        config = oa.db.collection("config");
+        document.documentElement.dataset.theme = oa.theme;
+        oa.onTheme((t) => (document.documentElement.dataset.theme = t));
+        boot();
+      }
+
+      /** Every data error the shell can refuse a write with, said plainly. */
+      function describe(error) {
+        const code = error && (error.code || error.error);
+        switch (code) {
+          case "title":
+            return "A page needs a title before it can be served.";
+          case "exists":
+            return "That slug is already a page. Edit the existing row instead.";
+          case "version":
+            return "A pinned version is a whole number, 1 or more. Leave it blank to serve the newest.";
+          case "data_editors_only":
+            return "Only this site's editors can change it. Ask the owner for editor access.";
+          case "unauthorized":
+          case "forbidden":
+            return "You're not signed in with access to change this site. Sign in, then reload.";
+          case "capability_denied":
+            return "This site can't save changes: it was published without live data. Republish it with live data on.";
+          case "rate_limited":
+            return "Too many changes just now. Wait a moment and try again.";
+          case "quota_exceeded":
+            return "This instance is over its data quota. Nothing was saved.";
+          case "no_shell":
+            return "This editor isn't connected. Reload the page.";
+          default:
+            return "That didn't save. Check the connection and try again.";
+        }
+      }
+
+      async function guard(el, work, okText) {
+        try {
+          await work();
+          if (okText) say(el, okText, "ok");
+        } catch (error) {
+          say(el, describe(error), "error");
+        }
+      }
+
+      function pageRow(id, data) {
+        const tr = document.createElement("tr");
+        const key = document.createElement("td");
+        const code = document.createElement("code");
+        code.textContent = id;
+        key.append(code);
+
+        const meta = document.createElement("td");
+        const title = document.createElement("input");
+        title.value = data.title || "";
+        title.maxLength = 200;
+        title.setAttribute("aria-label", "Title");
+        const summary = document.createElement("textarea");
+        summary.value = data.summary || "";
+        summary.maxLength = 500;
+        summary.setAttribute("aria-label", "Summary");
+        meta.append(title, summary);
+
+        const group = document.createElement("td");
+        const groupInput = document.createElement("input");
+        groupInput.value =
+          (kind === "docs" ? data.section : data.author) || "";
+        groupInput.setAttribute(
+          "aria-label",
+          kind === "docs" ? "Section" : "Author",
+        );
+        group.append(groupInput);
+
+        const orderCell = document.createElement("td");
+        const order = document.createElement("input");
+        order.type = "number";
+        order.min = "0";
+        order.value = data.order === undefined ? "" : String(data.order);
+        order.setAttribute("aria-label", "Order");
+        orderCell.append(order);
+
+        const statusCell = document.createElement("td");
+        const status = document.createElement("select");
+        status.setAttribute("aria-label", "Status");
+        for (const value of ["published", "unlisted", "draft"]) {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = value;
+          status.append(option);
+        }
+        status.value = data.status || "draft";
+        statusCell.append(status);
+
+        const versionCell = document.createElement("td");
+        const pinned = document.createElement("input");
+        pinned.type = "number";
+        pinned.min = "1";
+        pinned.step = "1";
+        pinned.placeholder = "latest";
+        pinned.value =
+          data.pinnedVersion === undefined ? "" : String(data.pinnedVersion);
+        pinned.setAttribute("aria-label", "Pinned version (blank for latest)");
+        const versionHint = document.createElement("p");
+        versionHint.className = "status small";
+        versionHint.dataset.kind = "muted";
+        versionCell.append(pinned, versionHint);
+
+        const actions = document.createElement("td");
+        const rowStatus = document.createElement("p");
+        rowStatus.className = "status";
+
+        /**
+         * The page as it will be saved. `set` replaces the whole document, so a
+         * cleared pin really disappears: `update` with an undefined field would
+         * leave the old pin in place.
+         */
+        const nextDoc = (pinnedVersion) => {
+          const next = {
+            ...data,
+            title: title.value.trim(),
+            summary: summary.value.trim(),
+            status: status.value,
+          };
+          if (order.value === "") delete next.order;
+          else next.order = Number(order.value);
+          if (kind === "docs") next.section = groupInput.value.trim();
+          else next.author = groupInput.value.trim();
+          // The newest version the publisher recorded, so the row can say
+          // where a pin stands; the editor cannot read it itself.
+          if (Number.isInteger(Number(data.artifactVersion)))
+            next.artifactVersion = Number(data.artifactVersion);
+          else delete next.artifactVersion;
+          if (pinnedVersion === undefined) delete next.pinnedVersion;
+          else next.pinnedVersion = pinnedVersion;
+          return next;
+        };
+        const pinnedValue = () => {
+          const raw = pinned.value.trim();
+          if (raw === "") return undefined;
+          const n = Number(raw);
+          if (!Number.isInteger(n) || n < 1) throw { code: "version" };
+          return n;
+        };
+
+        const save = document.createElement("button");
+        save.type = "button";
+        save.textContent = "Save";
+        save.addEventListener("click", () =>
+          guard(
+            rowStatus,
+            async () => {
+              const next = nextDoc(pinnedValue());
+              if (!next.title) throw { code: "title" };
+              await pages.set(id, next);
+            },
+            "Saved.",
+          ),
+        );
+
+        // One click back to the newest version: the pin goes, and the page is
+        // served and searched like any other again.
+        const latest = document.createElement("button");
+        latest.type = "button";
+        latest.className = "ghost";
+        latest.textContent = "Publish latest";
+        latest.addEventListener("click", () =>
+          guard(
+            rowStatus,
+            async () => {
+              const next = nextDoc(undefined);
+              if (!next.title) throw { code: "title" };
+              await pages.set(id, next);
+              pinned.value = "";
+            },
+            "Serving the newest version again, and search sees it.",
+          ),
+        );
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "danger";
+        remove.textContent = "Remove from site";
+        remove.addEventListener("click", () => {
+          // Browser dialogs are blocked or unreliable in the viewer's sandboxed
+          // frame, so the destructive step is asked and answered inline.
+          const ask = document.createElement("span");
+          ask.className = "ask";
+          const question = document.createElement("span");
+          question.textContent = "Remove from site? The page itself stays.";
+          const yes = document.createElement("button");
+          yes.type = "button";
+          yes.className = "danger";
+          yes.textContent = "Remove";
+          yes.addEventListener("click", () =>
+            guard(rowStatus, () => pages.delete(id), "Removed from the site."),
+          );
+          const cancel = document.createElement("button");
+          cancel.type = "button";
+          cancel.className = "ghost";
+          cancel.textContent = "Cancel";
+          cancel.addEventListener("click", () => ask.replaceWith(remove));
+          ask.append(question, yes, cancel);
+          remove.replaceWith(ask);
+        });
+        // A pinned row says where it stands, where it would be fixed. The
+        // newest version is not readable from here: the editor runs in the
+        // viewer's sandboxed frame, which has no cookie and no /api. So the row
+        // uses `artifactVersion`, the newest version the publisher recorded on
+        // the page (the docs sync sets it), and says what it can when it is
+        // absent instead of guessing.
+        const showStanding = () => {
+          const raw = pinned.value.trim();
+          if (raw === "") {
+            versionHint.textContent = "";
+            return;
+          }
+          const n = Number(raw);
+          const newest = Number(data.artifactVersion);
+          versionHint.textContent =
+            raw !== "" && Number.isInteger(newest) && newest > 0
+              ? n < newest
+                ? `Behind: the newest recorded is v${newest}. Left out of site search.`
+                : n === newest
+                  ? `Pinned at v${newest}, the newest recorded at the last sync. A newer version published since would leave it out of site search.`
+                  : `Ahead of the newest recorded (v${newest}). The site serves it once v${newest + 1} is published.`
+              : `Pinned to v${n}. A page behind the newest version is left out of site search.`;
+        };
+        pinned.addEventListener("change", showStanding);
+        showStanding();
+
+        const line = document.createElement("div");
+        line.className = "actions";
+        line.append(save, latest, remove);
+        actions.append(line, rowStatus);
+        tr.append(key, meta, group, orderCell, versionCell, statusCell, actions);
+        return tr;
+      }
+
+      function render() {
+        const body = $("pages-body");
+        body.textContent = "";
+        const items = [...loaded.values()].sort(
+          (a, b) =>
+            (a.data.order ?? 9999) - (b.data.order ?? 9999) ||
+            a.id.localeCompare(b.id),
+        );
+        for (const doc of items) body.append(pageRow(doc.id, doc.data || {}));
+        $("pages-table").classList.toggle("hide", items.length === 0);
+        $("pages-empty").classList.toggle("hide", items.length !== 0);
+        $("col-group").textContent = kind === "docs" ? "Section" : "Author";
+      }
+
+      async function loadPages() {
+        const map = new Map();
+        let cursor;
+        do {
+          const page = await pages.list(cursor ? { cursor } : {});
+          for (const doc of page.items) map.set(doc.id, doc);
+          cursor = page.nextCursor;
+        } while (cursor);
+        loaded = map;
+        render();
+      }
+
+      async function loadSite() {
+        const doc = await config.get("site");
+        const site = doc?.data || {};
+        $("site-title").value = site.title || "";
+        $("site-tagline").value = site.tagline || "";
+        $("site-kind").value = site.kind === "blog" ? "blog" : "docs";
+        $("site-home").value = site.homeSlug || "";
+        kind = $("site-kind").value;
+        $("col-group").textContent = kind === "docs" ? "Section" : "Author";
+      }
+
+      /** Attach the editor to the DOM. Called only when the shell exists. */
+      function boot() {
+        $("site-kind").addEventListener("change", () => {
+          kind = $("site-kind").value;
+          render();
+        });
+
+      $("site-save").addEventListener("click", () =>
+        guard(
+          $("site-status"),
+          async () => {
+            await config.set("site", {
+              title: $("site-title").value.trim(),
+              tagline: $("site-tagline").value.trim(),
+              kind: $("site-kind").value,
+              ...($("site-home").value.trim()
+                ? { homeSlug: $("site-home").value.trim() }
+                : {}),
+            });
+            kind = $("site-kind").value;
+            render();
+          },
+          "Saved.",
+        ),
+      );
+
+      $("new-add").addEventListener("click", () => {
+        const slug = $("new-slug").value.trim();
+        const artifactId = $("new-artifact").value.trim();
+        const title = $("new-title").value.trim();
+        const summary = $("new-summary").value.trim();
+        const status = $("new-status");
+        if (!SLUG.test(slug))
+          return say(
+            status,
+            "The slug must be lowercase letters, digits and single dashes.",
+            "error",
+          );
+        if (!/^[A-Za-z0-9_-]{16}$/.test(artifactId))
+          return say(
+            status,
+            "That isn't a page id. It's the part after /a/ in the page's address.",
+            "error",
+          );
+        if (!title) return say(status, "A page needs a title.", "error");
+        guard(
+          status,
+          async () => {
+            const existing = await pages.get(slug);
+            if (existing) throw { code: "exists" };
+            const data = {
+              artifactId,
+              title,
+              summary,
+              status: "draft",
+              order: loaded.size + 1,
+            };
+            if (kind === "docs") data.section = "";
+            await pages.set(slug, data);
+            for (const id of ["new-slug", "new-artifact", "new-title", "new-summary"])
+              $(id).value = "";
+            await loadPages();
+          },
+          "Added as a draft. Set its status to published when it is ready.",
+        );
+      });
+
+      // Changes by other editors or agents show up here as they happen.
+      pages.subscribe(async (event) => {
+        if (event.offline)
+          return say(
+            $("pages-status"),
+            "Live updates paused. Reload to retry.",
+            "error",
+          );
+        if (event.resync) return loadPages();
+        for (const doc of event.docs) loaded.set(doc.id, doc);
+        for (const id of event.deleted) loaded.delete(id);
+        render();
+      });
+
+        (async () => {
+          say($("pages-status"), "Loading…");
+          try {
+            await oa.ready;
+            await Promise.all([loadSite(), loadPages()]);
+            say($("pages-status"), "");
+          } catch (error) {
+            say($("pages-status"), describe(error), "error");
+          }
+        })();
+      }
+    </script>
+  </body>
+</html>

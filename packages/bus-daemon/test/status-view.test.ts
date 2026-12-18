@@ -22,7 +22,8 @@ async function bus(name: string, silent = false, server_version = GATE) {
       agents: [
         {
           bus_name: "other",
-          kind: "pi",
+          kind: "claude-code",
+          name_chosen: false,
           namespace: "ns",
           global: false,
           state: "live",
@@ -56,6 +57,42 @@ async function bus(name: string, silent = false, server_version = GATE) {
 }
 
 describe("self with row", () => {
+  it("reports a disconnected instance while keeping local identity available (#4995)", async () => {
+    const h = await bus("A");
+    const client = await h.adapter("A");
+    h.daemon.hub.stop();
+    expect(await client.request({ type: "self", row: true })).toMatchObject({
+      type: "error",
+      code: "hub_unavailable",
+      message:
+        "The bus daemon cannot reach this Open Artifacts instance. Run `oa-bus doctor` to check the connection.",
+    });
+    expect(await client.request({ type: "self" })).toMatchObject({
+      type: "agent",
+      agent: { name: "A" },
+    });
+  });
+
+  it("reports an explicit registration failure without repeating the hub's diagnostics (#4995)", async () => {
+    const h = await bus("A", true);
+    const client = await h.adapter("A");
+    const pending = client.request({ type: "self", row: true });
+    const list = await h.next("list");
+    h.toDaemon({
+      id: list.id,
+      type: "error",
+      code: "not_registered",
+      message:
+        "from_ref is not registered on this socket /private/path oa_pat_SECRET",
+    });
+    expect(await pending).toMatchObject({
+      type: "error",
+      code: "not_registered",
+      message:
+        "The bus has not registered this session yet. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
+    });
+  });
+
   it("the agent's own row's status, from one hub list", async () => {
     const h = await bus("A");
     const a = await h.adapter("A", { client_version: GATE });
@@ -122,11 +159,16 @@ describe("status rows", () => {
 
   it("carry the status", async () => {
     const h = await bus("A");
-    await h.adapter("A", { client_version: GATE });
+    await h.adapter("A", {
+      kind: "claude-code",
+      name_chosen: true,
+      client_version: GATE,
+    });
     expect(rowsOf(await status(h.socketPath, GATE))).toEqual([
-      expect.objectContaining({ name: "other" }),
+      expect.objectContaining({ name: "other", name_chosen: false }),
       expect.objectContaining({
         name: "A",
+        name_chosen: true,
         status: "working",
         status_label: "writing tests",
         status_at: AT,

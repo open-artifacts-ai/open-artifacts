@@ -1,5 +1,6 @@
 import type {
   ArtifactSummary,
+  ArtifactToShell,
   CommentThread,
   SelectionAnchor,
 } from "@oa/shared";
@@ -14,10 +15,16 @@ import {
 } from "react";
 import { ApiClientError } from "../../api/client";
 import { isSending, useThreads } from "../../api/comments";
+import { useFlag } from "../../api/useFlag";
 import { isEmbed } from "../../embed";
 import type { createBridge } from "../bridge";
 import { asksForMe } from "./asks";
 import { type Decision, decisionsOf } from "./decisionsModel";
+import {
+  clearCommentDraft,
+  loadCommentDraft,
+  saveCommentDraft,
+} from "./draftStorage";
 import { type LiveReplies, useLiveReplies } from "./liveReplies";
 import { lostKey, putLost } from "./lostPosts";
 import {
@@ -41,15 +48,35 @@ export type Lost = {
 };
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export type PinPoint = { x: number; y: number; page?: number };
-/** A comment being started: on selected text, or on a placed pin (the server stamps the pin's contentHash). */
-export type Draft = { anchor: SelectionAnchor } | { pin: PinPoint } | null;
-/** Formats that take pins (#1490); the server refuses them on html. */
+export type PinPoint = Exclude<
+  Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+  { kind: "element" }
+> & {
+  /** #4540: a Design artboard pin; x and y are fractions of that board. */
+  artboardId?: string;
+};
+/** #4540: a pin placed on a Design artboard (fractions of the board). */
+export type BoardPin = { artboardId: string; x: number; y: number };
+export type PanelView = "comments" | "decisions";
+/** A piece of state the shell owns, so it outlives a version swap. */
+export type Held<T> = [T, (v: T) => void];
+
+/** Start a comment on selected text or a pin. The server stamps the pin's contentHash. */
+export type Draft =
+  | { anchor: SelectionAnchor; version?: number }
+  | { pin: PinPoint }
+  | null;
+/** Images and PDFs use coordinate pins. */
 export type PinFormat = "image" | "pdf";
 
 export type CommentsApi = {
   /** Comments are on for this artifact and this viewer isn't an embed. */
   enabled: boolean;
+  /** False while this layer is a hidden live-version preload (`ArtifactShell`). */
+  shown?: boolean;
+  viewerId?: string | null;
+  /** The signed-in viewer's display name (null when signed out). */
+  viewerName?: string | null;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
@@ -66,6 +93,8 @@ export type CommentsApi = {
    */
   outsider: boolean;
   artifactId: string;
+  /** Clean viewer URL for stable links. Absent outside the rollout. */
+  permalinkPath?: string;
   /** The version the viewer shows. */
   version: number;
   /** The shown version's format when it takes pins, else null. */
@@ -76,6 +105,8 @@ export type CommentsApi = {
   mode: "select" | "pin";
   /** The reader turned Pin on themselves (not the default an image opens in). */
   pinChosen: boolean;
+  /** #4375: image artifacts lock into pin mode — no Select/Pin toggle. */
+  imageAlwaysPin: boolean;
   setMode: (m: "select" | "pin") => void;
   /** Viewing a pinned older version: the composer says so. */
   older: boolean;
@@ -84,6 +115,8 @@ export type CommentsApi = {
   /** Open threads in the list shown here, and so the toolbar count (differs from `open` on a pinned older version). */
   listedOpen: number;
   loading: boolean;
+  /** True while the threads query is fetching (including stale-cache refreshes). */
+  fetching?: boolean;
   error: unknown;
   refetch: () => void;
   /** Threads shown here: all of them, or the ones made on a pinned older version. */
@@ -97,9 +130,14 @@ export type CommentsApi = {
   /** Select a card; `frame` also scrolls to and flashes its highlight. */
   select: (id: string | null, frame?: boolean) => void;
   /** Select, frame and bring the card into view and focus, even when it is already active. */
-  reveal: (id: string) => void;
+  reveal: (id: string, commentId?: string) => void;
+  /** Open the comments surface and reveal a thread (expanding resolved threads if needed). */
+  openThread?: (
+    id: string,
+    opts?: { returnFocusTo?: HTMLElement | null },
+  ) => void;
   /** The last reveal: its card scrolls and takes focus when `tick` changes. */
-  revealed: { id: string | null; tick: number };
+  revealed: { id: string | null; tick: number; commentId?: string };
   /** The last `revealed.tick` a card focused for: a remounted card must not focus again. */
   revealDone: { current: number };
   draft: Draft;
@@ -125,8 +163,8 @@ export type CommentsApi = {
   showResolved: boolean;
   setShowResolved: (v: boolean) => void;
   /** #2381: the pane shows the comments, or the decided asks. */
-  view: "comments" | "decisions";
-  setView: (v: "comments" | "decisions") => void;
+  view: PanelView;
+  setView: (v: PanelView) => void;
   /** Every decided ask of the artifact, newest decision first. */
   decisions: readonly Decision[];
   /** The decision whose thread is open in place (its "← Decisions" back row), if any. */
@@ -135,13 +173,15 @@ export type CommentsApi = {
   guestName: string;
   setGuestName: (v: string) => void;
   /** Bridge callbacks. Every argument is a hint from page code. */
-  onSelect: (a: SelectionAnchor) => void;
+  onSelect: (a: SelectionAnchor, version?: number) => void;
   onPositions: (
-    p: { id: string; state: FramePosition["state"]; top: number | null }[],
+    p: (FramePosition & { id: string })[],
     ghost?: { x: number; y: number },
   ) => void;
   onOpen: (id: string) => void;
   onPin: (p: PinPoint, at?: { x: number; y: number }) => void;
+  /** #4540: the Design Pin tool placed a pin on an artboard; opens its draft in the rail. */
+  onBoardPin: (p: BoardPin) => void;
   /** Esc in the frame: leaves pin mode (page code can send it; it only ever leaves). */
   onEscape: () => void;
   /** #1732: text is selected in the frame and the reader may comment on it (Select mode). */
@@ -191,6 +231,23 @@ export const guestsMayComment = (a: ArtifactSummary) =>
   a.visibility === "public" && a.commenters !== "signed-in";
 
 /**
+ * #4201: the server's can.readComments wins when present; on older servers
+ * without can.readComments (or without `can`), owners/managers/editors and
+ * commenters keep access while pure Viewers fail closed instead of defaulting
+ * to true.
+ */
+export const canReadComments = (a: ArtifactSummary) =>
+  a.can?.readComments ??
+  Boolean(
+    a.can?.comment ||
+      a.can?.edit ||
+      a.access === "owner" ||
+      a.access === "manager" ||
+      a.access === "editor" ||
+      (a.visibility === "public" && a.comments !== false),
+  );
+
+/**
  * The server's can.comment wins when present: it already weighs the caller's
  * cap, and lets a guest with a "Can comment" share comment while the rest of
  * their account stays read-only. `readOnly` (any cap) only decides when the
@@ -200,7 +257,9 @@ export const canComment = (
   a: ArtifactSummary,
   authed: boolean,
   readOnly = false,
-) => a.can?.comment ?? (!readOnly && (authed || guestsMayComment(a)));
+) =>
+  canReadComments(a) &&
+  (a.can?.comment ?? (!readOnly && (authed || guestsMayComment(a))));
 
 /** #2426: an unanswered ask for the viewer, on a quote or a pin (a whole-page ask stays in the list). */
 const isAskForMe = (t: CommentThread) =>
@@ -213,41 +272,72 @@ const isAskForMe = (t: CommentThread) =>
  */
 export function useCommentsController({
   artifact,
+  viewerPath,
   version,
   pinned,
   authed,
   readOnly = false,
-  pinFormat = null,
+  pinFormat: requestedFormat = null,
   contentHash = null,
+  notesOnly = false,
   getBridge,
   openSurface,
   besideOk = false,
   viewerName = null,
+  viewerId = null,
   outsider = false,
+  locateElement,
+  locateArtboard,
+  shown = true,
+  disabled = false,
+  suspendSelection = false,
+  activeState,
+  viewState,
 }: {
+  /** #4143: suspend text-selection comment triggers while inline editing is active. */
+  suspendSelection?: boolean;
+  /** A native host owns reading, composing and displaying comments. */
+  disabled?: boolean;
+  shown?: boolean;
+  activeState?: Held<string | null>;
+  viewState?: Held<PanelView>;
   /** #2590: the viewer is a signed-in guest (outside the team). */
   outsider?: boolean;
   /** #2019: the comment box may open beside the flag (not a phone sheet or full screen). */
   besideOk?: boolean;
   /** The signed-in viewer's name, for the initials on the flag being placed. */
   viewerName?: string | null;
+  viewerId?: string | null;
   pinFormat?: PinFormat | null;
   contentHash?: string | null;
   /** The address names this version (not following Current). */
   pinned: boolean;
   artifact: ArtifactSummary;
+  viewerPath?: string;
   version: number;
   authed: boolean;
   /** The caller is capped (Me.auth.readOnly): no comment writes. */
   readOnly?: boolean;
+  notesOnly?: boolean;
   getBridge: () => Bridge | null;
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
-  openSurface: () => void;
+  openSurface: (returnFocusTo?: HTMLElement | null) => void;
+  locateElement?: (id: string) => void;
+  /** #4540: bring a Design artboard into view (an artboard pin's card was picked). */
+  locateArtboard?: (id: string) => void;
 }): CommentsApi {
   const id = artifact.id;
+  // #4201: a Viewer without comments.read never fetches comments or
+  // asks, and receives no comment marks or panel.
+  const mayRead = canReadComments(artifact);
   // Absent `comments`: a server without them (older than #1496): nothing to show.
-  const wanted = artifact.comments === true && !isEmbed();
+  const wanted =
+    !disabled && artifact.comments === true && mayRead && !isEmbed();
   const q = useThreads(id, wanted, !authed);
+  const memberLinks = useFlag("comments.permalinks");
+  const permalinkPath = (authed ? memberLinks : q.data?.permalinks)
+    ? viewerPath
+    : undefined;
   // A 404 or comments_off from the list means comments are unavailable here:
   // no panel, no column, no badge and no error. The query stays enabled, so a
   // comments event, a refetch of the summary (comments: true again) or a focus
@@ -256,23 +346,27 @@ export function useCommentsController({
     q.error instanceof ApiClientError &&
     (q.error.status === 404 || q.error.code === "comments_off");
   const enabled = wanted && !unavailable;
-  const all = q.data?.threads;
+  // #4201: never return stale cached TanStack Query threads/counts once
+  // comments are disabled (e.g. after a live downgrade from Commenter to Viewer).
+  const all = enabled ? q.data?.threads : undefined;
+  const openCount = enabled ? (q.data?.open ?? 0) : 0;
   // Pinned to an older version by the address: not merely "behind" a current
   // version that a live event just raised before the swap.
   const older = pinned && version !== artifact.currentVersion;
   const threads = useMemo(
     () =>
-      older
-        ? (all ?? []).filter(
-            // A whole-page note isn't tied to a version: it shows on every one.
-            (t) => t.version === version || t.anchor.kind === "note",
-          )
-        : (all ?? []),
-    [all, older, version],
+      !notesOnly && !older
+        ? (all ?? [])
+        : (all ?? []).filter(
+            (t) =>
+              t.anchor.kind === "note" || (!notesOnly && t.version === version),
+          ),
+    [all, notesOnly, older, version],
   );
   const live = useLiveReplies(id, all, !q.isFetching);
   const [positions, setPositions] = useState<Positions>(new Map());
-  const [active, setActive] = useState<string | null>(null);
+  const ownActive = useState<string | null>(null);
+  const [active, setActive] = activeState ?? ownActive;
   const [draft, setDraft] = useState<Draft>(null);
   const [draftSeed, setDraftSeed] = useState<Lost | null>(null);
   const [pinAt, setPinAt] = useState<{ x: number; y: number } | null>(null);
@@ -281,22 +375,30 @@ export function useCommentsController({
   // without a frame in between. Cancel drops it at once.
   const [heldQuote, setHeldQuote] = useState<SelectionAnchor | null>(null);
   const [showResolved, setShowResolved] = useState(false);
-  const [view, setView] = useState<"comments" | "decisions">("comments");
+  const ownView = useState<PanelView>("comments");
+  const [selectedView, setView] = viewState ?? ownView;
+  const view = !enabled ? "comments" : selectedView;
   const [openDecision, setOpenDecision] = useState<string | null>(null);
   const decisions = useMemo(() => decisionsOf(all ?? []), [all]);
   const [guestName, setGuestName] = useState("");
   const [hello, setHello] = useState(0);
   const [selected, setSelected] = useState(false);
 
-  const mayComment = canComment(artifact, authed, readOnly);
+  const mayComment = !disabled && canComment(artifact, authed, readOnly);
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
   // reader's choice, once made, holds for this view.
+  // #4375: images are always-on pin — the toggle is hidden and pin mode
+  // cannot be left, so `wantPin` is ignored for images.
   const [wantPin, setWantPin] = useState<boolean | null>(null);
-  const pins = wantPin ?? pinFormat === "image";
+  const pinFormat = requestedFormat;
+  const imageAlwaysPin = pinFormat === "image";
+  const pins = imageAlwaysPin ? true : (wantPin ?? false);
   // #1698: a pin mode the reader turned on is theirs to keep and to leave with
   // Esc; the one an image opens in is only a default, so Esc goes on to close
   // what it was aimed at (full screen, the phone sheet).
-  const pinChosen = wantPin === true;
+  // #4375: for images, pin mode is always-on and not "chosen" (Esc does not
+  // leave it), so the reader never sees the Select/Pin toggle.
+  const pinChosen = !imageAlwaysPin && wantPin === true;
   const chosenRef = useRef(pinChosen);
   chosenRef.current = pinChosen;
   // Pin mode only where pins are offered and the viewer can comment.
@@ -333,17 +435,23 @@ export function useCommentsController({
     const b = getBridge();
     if (!b) return;
     // `?.`: older test doubles of the bridge have no comment methods.
-    b.setCommentsMode?.(enabled ? (mayComment ? mode : "view") : "off");
+    b.setCommentsMode?.(
+      enabled ? (mayComment && !suspendSelection ? mode : "view") : "off",
+    );
     // A pin being composed is drawn as a ghost until it posts or is cancelled.
-    const pin =
-      draft && "pin" in draft
-        ? {
-            ...draft.pin,
-            badge: draftBadge(
-              authed ? (viewerName ?? "") : guestName.trim() || "Guest",
-            ),
-          }
-        : undefined;
+    let pin: Parameters<Bridge["setComments"]>[1];
+    if (
+      draft &&
+      "pin" in draft &&
+      (pinFormat === "image" || pinFormat === "pdf")
+    ) {
+      pin = {
+        ...draft.pin,
+        badge: draftBadge(
+          authed ? (viewerName ?? "") : guestName.trim() || "Guest",
+        ),
+      };
+    }
     // #1834: the quote being written about stays highlighted while the
     // composer takes the page's selection away.
     const quote: SelectionAnchor | undefined =
@@ -354,7 +462,9 @@ export function useCommentsController({
           threads,
           active,
           contentHash,
-          pinFormat ? threadBadge(!authed || readOnly) : undefined,
+          pinFormat === "image" || pinFormat === "pdf"
+            ? threadBadge(!authed || readOnly)
+            : undefined,
           isAskForMe,
         ),
         pin,
@@ -363,6 +473,7 @@ export function useCommentsController({
   }, [
     enabled,
     mayComment,
+    suspendSelection,
     mode,
     threads,
     active,
@@ -403,6 +514,8 @@ export function useCommentsController({
     return () => clearTimeout(t);
   }, [all, heldQuote]);
 
+  const allRef = useRef<readonly CommentThread[]>(all ?? []);
+  allRef.current = all ?? [];
   const ids = useRef(new Set<string>());
   ids.current = new Set((all ?? []).map((t) => t.id));
   const gates = useRef({
@@ -415,12 +528,23 @@ export function useCommentsController({
   const dirty = useRef(false);
   // Typed text outlives the composer's unmount (the list closing): closing keeps such a draft.
   const typed = useRef(false);
-  const draftText = useRef("");
-  const setDraftText = useCallback((t: string) => {
-    draftText.current = t;
-  }, []);
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  const draftText = useRef(loadCommentDraft(id, "__new__", viewerId));
+  useEffect(() => {
+    if (shown) draftText.current = loadCommentDraft(id, "__new__", viewerId);
+  }, [id, viewerId, shown]);
+  const setDraftText = useCallback(
+    (t: string) => {
+      draftText.current = t;
+      if (shownRef.current) saveCommentDraft(id, "__new__", t, viewerId);
+    },
+    [id, viewerId],
+  );
   const mayRef = useRef(mayComment);
   mayRef.current = mayComment;
+  const pinFormatRef = useRef(pinFormat);
+  pinFormatRef.current = pinFormat;
   const draftRef = useRef<Draft>(null);
   draftRef.current = draft;
   const surface = useRef(openSurface);
@@ -429,60 +553,124 @@ export function useCommentsController({
   const select = useCallback(
     (tid: string | null, frame = false) => {
       setActive(tid);
-      if (tid && frame) getBridge()?.focusComment?.(tid);
+      if (!tid || !frame) return;
+      const anchor = threads.find((thread) => thread.id === tid)?.anchor;
+      if (anchor?.kind === "text" && anchor.elementId && locateElement)
+        locateElement(anchor.elementId);
+      else if (anchor?.kind === "pin" && anchor.artboardId && locateArtboard)
+        locateArtboard(anchor.artboardId);
+      else getBridge()?.focusComment?.(tid);
     },
-    [getBridge],
+    [getBridge, locateArtboard, locateElement, setActive, threads],
   );
-  const [revealed, setRevealed] = useState<{ id: string | null; tick: number }>(
-    { id: null, tick: 0 },
-  );
+  const [revealed, setRevealed] = useState<CommentsApi["revealed"]>({
+    id: null,
+    tick: 0,
+  });
+  const revealSeq = useRef(0);
   const revealDone = useRef(0);
+  const resolvedRevealDone = useRef(0);
   const reveal = useCallback(
-    (tid: string) => {
+    (tid: string, commentId?: string) => {
+      const target = allRef.current.find((t) => t.id === tid);
+      if (target?.status === "resolved") setShowResolved(true);
+      setOpenDecision(null);
+      setView("comments");
       select(tid, true);
-      setRevealed((r) => ({ id: tid, tick: r.tick + 1 }));
+      const tick = ++revealSeq.current;
+      if (target) resolvedRevealDone.current = tick;
+      setRevealed({ id: tid, tick, commentId });
     },
-    [select],
+    [select, setView],
   );
-  const onSelect = useCallback((anchor: SelectionAnchor) => {
-    // A pre-filled draft the reader must submit; page code can send this any time.
-    if (!gates.current.select()) return;
-    // A reader who can't comment is in the runtime's "view" mode and sends none; page code could still forge one.
-    if (!mayRef.current) return;
-    if (draftRef.current && (dirty.current || typed.current)) {
-      // Never swap the draft under typed words: show it, so it can be sent or discarded.
+  const openThread = useCallback(
+    (tid: string, opts?: { returnFocusTo?: HTMLElement | null }) => {
+      reveal(tid);
+      surface.current(opts?.returnFocusTo);
+    },
+    [reveal],
+  );
+  // If a thread was revealed before the thread list finished loading, expand
+  // resolved threads once that thread arrives (at most once per reveal tick).
+  useEffect(() => {
+    if (!revealed.id || revealed.tick <= resolvedRevealDone.current) return;
+    const target = all?.find((t) => t.id === revealed.id);
+    if (!target) return;
+    resolvedRevealDone.current = revealed.tick;
+    if (target.status === "resolved") setShowResolved(true);
+  }, [all, revealed.id, revealed.tick]);
+  const onSelect = useCallback(
+    (anchor: SelectionAnchor, version?: number) => {
+      // A pre-filled draft the reader must submit; page code can send this any time.
+      if (!gates.current.select()) return;
+      // A reader who can't comment is in the runtime's "view" mode and sends none; page code could still forge one.
+      if (!mayRef.current) return;
+      if (draftRef.current && (dirty.current || typed.current)) {
+        // Never swap the draft under typed words: show it, so it can be sent or discarded.
+        surface.current();
+        return;
+      }
+      dirty.current = false;
+      typed.current = false;
+      draftText.current = "";
+      if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      setView("comments");
+      setDraft({ anchor, version });
       surface.current();
-      return;
-    }
-    dirty.current = false;
-    typed.current = false;
-    draftText.current = "";
-    setDraft({ anchor });
-    surface.current();
-  }, []);
+    },
+    [id, viewerId, setView],
+  );
   const besideRef = useRef(besideOk);
   besideRef.current = besideOk;
-  const onPin = useCallback((pin: PinPoint, at?: { x: number; y: number }) => {
-    // Page code can send this any time: only a click in pin mode counts, and
-    // only for a viewer who can comment.
-    if (modeRef.current !== "pin" || !mayRef.current) return;
-    if (!gates.current.pin()) return;
-    if (draftRef.current && (dirty.current || typed.current)) {
-      // Never swap the draft under typed words: show it, so it can be sent or discarded.
+  const onPin = useCallback(
+    (pin: PinPoint, at?: { x: number; y: number }) => {
+      // Page code can send this any time: only a click in pin mode counts, and
+      // only for a viewer who can comment.
+      if (modeRef.current !== "pin" || !mayRef.current) return;
+      if (!gates.current.pin()) return;
+      if (draftRef.current && (dirty.current || typed.current)) {
+        // Never swap the draft under typed words: show it, so it can be sent or discarded.
+        surface.current();
+        return;
+      }
+      dirty.current = false;
+      typed.current = false;
+      draftText.current = "";
+      if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      setView("comments");
+      setDraft({ pin });
+      setPinAt(at ?? null);
+      // #1698: a chosen pin mode holds for the view, so the next pin is one
+      // click away; the default an image opens in falls back to Select.
+      // #4375: images are always-on pin — never fall back to Select.
+      if (!chosenRef.current && pinFormatRef.current !== "image")
+        setWantPin(false);
+      // #2019: beside the flag, the box needs no list; on a phone the sheet opens.
+      if (!(at && besideRef.current)) surface.current();
+    },
+    [id, viewerId, setView],
+  );
+  // #4540: the Design canvas has its own Pin tool (not the frame's pin mode).
+  const onBoardPin = useCallback(
+    (pin: BoardPin) => {
+      if (!mayRef.current) return;
+      if (!gates.current.pin()) return;
+      if (draftRef.current && (dirty.current || typed.current)) {
+        // Never swap the draft under typed words: show it, so it can be sent or discarded.
+        surface.current();
+        return;
+      }
+      dirty.current = false;
+      typed.current = false;
+      draftText.current = "";
+      if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      setView("comments");
+      setDraft({ pin });
+      setPinAt(null);
       surface.current();
-      return;
-    }
-    dirty.current = false;
-    typed.current = false;
-    draftText.current = "";
-    setDraft({ pin });
-    setPinAt(at ?? null);
-    // #1698: a chosen pin mode holds for the view, so the next pin is one
-    // click away; the default an image opens in falls back to Select.
-    if (!chosenRef.current) setWantPin(false);
-    // #2019: beside the flag, the box needs no list; on a phone the sheet opens.
-    if (!(at && besideRef.current)) surface.current();
-  }, []);
+    },
+    [id, viewerId, setView],
+  );
   const selectedRef = useRef(false);
   selectedRef.current = selected;
   const dropDraft = useCallback(
@@ -491,6 +679,7 @@ export function useCommentsController({
       if (had && !typed.current && !dirty.current) {
         typed.current = false;
         draftText.current = "";
+        if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
         setDraft(null);
       }
       // A typed draft keeps its anchor highlight (the shell paints it); only the live selection goes.
@@ -499,7 +688,7 @@ export function useCommentsController({
         setSelected(false);
       }
     },
-    [getBridge],
+    [getBridge, id, viewerId],
   );
   const onAway = useCallback(() => {
     if (gates.current.away()) {
@@ -552,12 +741,16 @@ export function useCommentsController({
     const next = new Map<string, FramePosition>();
     // Only ids in the shell's own list count.
     for (const p of list)
-      if (ids.current.has(p.id)) next.set(p.id, { state: p.state, top: p.top });
+      if (ids.current.has(p.id))
+        next.set(p.id, { state: p.state, top: p.top, x: p.x, y: p.y });
     setPositions((prev) =>
       prev.size === next.size &&
       [...next].every(
         ([k, v]) =>
-          prev.get(k)?.state === v.state && prev.get(k)?.top === v.top,
+          prev.get(k)?.state === v.state &&
+          prev.get(k)?.top === v.top &&
+          prev.get(k)?.x === v.x &&
+          prev.get(k)?.y === v.y,
       )
         ? prev
         : next,
@@ -565,11 +758,23 @@ export function useCommentsController({
   }, []);
   // #3048: a click on a mark, an amber chip or a pin opens the comments at that
   // thread: part A of #2426 used to float an ask card beside the mark instead.
-  const onOpen = useCallback((tid: string) => {
-    if (!gates.current.open() || !ids.current.has(tid)) return;
-    setActive(tid);
-    surface.current();
-  }, []);
+  // #3999: bump `revealed` so clicking an inline highlight or marker always
+  // scrolls smoothly to the exact thread, even if it was already active.
+  const onOpen = useCallback(
+    (tid: string) => {
+      if (!gates.current.open() || !ids.current.has(tid)) return;
+      const target = allRef.current.find((t) => t.id === tid);
+      if (target?.status === "resolved") setShowResolved(true);
+      setOpenDecision(null);
+      setView("comments");
+      setActive(tid);
+      const tick = ++revealSeq.current;
+      if (target) resolvedRevealDone.current = tick;
+      setRevealed({ id: tid, tick });
+      surface.current();
+    },
+    [setActive, setView],
+  );
 
   const { ordered, orphans } = useMemo(
     () => arrange(threads, positions),
@@ -579,27 +784,33 @@ export function useCommentsController({
   return useMemo(
     () => ({
       enabled,
+      shown,
+      viewerId,
+      viewerName,
       canComment: mayComment,
-      // #3376: any signed-in non-guest member who can comment may @-mention
-      // people and their own agents.
       canMention: authed && !readOnly && !outsider && mayComment,
       canShare: Boolean(artifact.can?.share ?? artifact.access === "owner"),
       capped: readOnly,
       guest: !authed,
       outsider,
       artifactId: id,
+      permalinkPath,
       version,
       pinFormat,
       contentHash,
       mode,
       pinChosen,
+      imageAlwaysPin,
       setMode: (m) => setWantPin(m === "pin"),
       older,
-      open: q.data?.open ?? 0,
-      listedOpen: older
-        ? threads.filter((t) => t.status === "open").length
-        : (q.data?.open ?? 0),
+      open: openCount,
+      listedOpen: enabled
+        ? older
+          ? threads.filter((t) => t.status === "open").length
+          : openCount
+        : 0,
       loading: q.isPending && enabled,
+      fetching: q.isFetching && enabled,
       error: q.error,
       refetch: () => void refetch(),
       threads,
@@ -610,6 +821,7 @@ export function useCommentsController({
       active,
       select,
       reveal,
+      openThread,
       revealed,
       revealDone,
       draft,
@@ -618,6 +830,7 @@ export function useCommentsController({
         dirty.current = false;
         typed.current = false;
         draftText.current = "";
+        if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
         if (posted && draft && "anchor" in draft) setHeldQuote(draft.anchor);
         setDraft(null);
         setDraftSeed(null);
@@ -655,6 +868,7 @@ export function useCommentsController({
       onPositions,
       onOpen,
       onPin,
+      onBoardPin,
       onEscape,
       hasSelection: selected,
       onSelection,
@@ -668,6 +882,9 @@ export function useCommentsController({
     }),
     [
       enabled,
+      shown,
+      viewerId,
+      viewerName,
       mayComment,
       readOnly,
       authed,
@@ -675,10 +892,12 @@ export function useCommentsController({
       artifact.can?.share,
       artifact.access,
       id,
+      permalinkPath,
       version,
       older,
-      q.data?.open,
+      openCount,
       q.isPending,
+      q.isFetching,
       q.error,
       refetch,
       threads,
@@ -689,6 +908,7 @@ export function useCommentsController({
       active,
       select,
       reveal,
+      openThread,
       revealed,
       draft,
       pinAt,
@@ -703,10 +923,12 @@ export function useCommentsController({
       contentHash,
       mode,
       pinChosen,
+      imageAlwaysPin,
       onSelect,
       onPositions,
       onOpen,
       onPin,
+      onBoardPin,
       onEscape,
       selected,
       onSelection,
@@ -714,6 +936,7 @@ export function useCommentsController({
       dropDraft,
       onAway,
       setDraftText,
+      setView,
     ],
   );
 }

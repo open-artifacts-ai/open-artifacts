@@ -1,0 +1,101 @@
+name: iOS build and launch
+
+on:
+  pull_request:
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+    inputs:
+      gallery:
+        description: Capture the Studio fixture gallery and test the Inbox swipe gesture
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: ${{ inputs.gallery && 45 || 35 }}
+    defaults:
+      run:
+        working-directory: apps/ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Test OpenArtifactsCore
+        run: swift test --package-path Packages/OpenArtifactsCore
+
+      - name: Include Studio captures only on request
+        if: inputs.gallery
+        run: cp StudioProof/PreviewTests.swift UITests/
+
+      - name: Generate the app, share extension and UI tests
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Choose an available iPhone
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -er '
+            [.devices | to_entries[] | select(.key | contains(".iOS-"))
+              | .value[] | select(.name | startswith("iPhone"))]
+            | (map(select(.name == "iPhone 16e" or .name == "iPhone 14")) + .)
+            | first.udid // error("No iPhone simulator installed")')
+          echo "IPHONE_ID=$device" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$device" -b
+
+      - name: Build Release including the share extension
+        run: |
+          xcodebuild -project OpenArtifacts.xcodeproj -scheme OpenArtifacts \
+            -configuration Release -destination "id=$IPHONE_ID" \
+            -derivedDataPath "$RUNNER_TEMP/ios" \
+            MARKETING_VERSION=1.2.3 CURRENT_PROJECT_VERSION=42 build
+          python3 check-bundles.py "$RUNNER_TEMP/ios/Build/Products/Release-iphonesimulator/OpenArtifacts.app" \
+            --version 1.2.3 --build 42
+
+      - name: Test fresh launches and Share recovery in both appearances
+        run: |
+          failed=0
+          for appearance in light dark; do
+            xcrun simctl ui "$IPHONE_ID" appearance "$appearance"
+            xcodebuild -project OpenArtifacts.xcodeproj -scheme OpenArtifacts \
+              -configuration Debug -destination "id=$IPHONE_ID" \
+              -derivedDataPath "$RUNNER_TEMP/ios" -parallel-testing-enabled NO \
+              -resultBundlePath "$RUNNER_TEMP/Launch-$appearance.xcresult" test || failed=1
+          done
+          exit "$failed"
+
+      - name: Check Release app icon appearances
+        run: |
+          app="$RUNNER_TEMP/ios/Build/Products/Release-iphonesimulator/OpenArtifacts.app"
+          test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon
+          test -s "$app/Assets.car"
+          xcrun assetutil --info "$app/Assets.car" | jq -e '
+            [.[] | select(.Name == "AppIcon" and .PixelWidth == 1024 and .PixelHeight == 1024)
+              | .Appearance // "default"] | unique
+              | contains(["default", "UIAppearanceDark", "ISAppearanceTintable"])'
+
+      - name: Keep launch screenshots and test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-launch
+          path: ${{ runner.temp }}/Launch-*.xcresult
+          if-no-files-found: warn
+          retention-days: 7

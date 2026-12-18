@@ -9,6 +9,7 @@ import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import type { RequestCaller } from "../page-reads/index.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { type CommentViewer, listThread } from "./comments.js";
 import { personName } from "./users.js";
@@ -16,7 +17,9 @@ import { personName } from "./users.js";
 export {
   ASK_SLOTS_CACHE_TTL_MS,
   assertSlotAvailable,
+  type CachedAskSlotEntry,
   getCachedAskSlots,
+  getCachedAskSlotsEntries,
   insertOwnAskSlot,
   invalidateAskSlotsCache,
   setCachedAskSlots,
@@ -138,7 +141,7 @@ export async function userDisplayNames(
  */
 export async function placeAskSlot(
   env: Env,
-  caller: Caller,
+  caller: RequestCaller,
   input: PlaceAskInput,
   placer: { userId: string; agent?: string | null },
 ): Promise<{
@@ -238,7 +241,7 @@ export async function placeAskSlot(
     )
     .run();
 
-  invalidateAskSlotsCache(input.id);
+  invalidateAskSlotsCache(input.id, env);
 
   return {
     id: input.id,
@@ -265,6 +268,6 @@ export async function removeAskSlot(
   )
     .bind(artifactId, key)
     .run();
-  invalidateAskSlotsCache(artifactId);
+  invalidateAskSlotsCache(artifactId, env);
   return { id: artifactId, key, removed: (r.meta?.changes ?? 0) > 0 };
 }

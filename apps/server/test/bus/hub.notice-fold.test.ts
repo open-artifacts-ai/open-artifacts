@@ -21,6 +21,7 @@ import {
   member,
   ns,
   hello as plainHello,
+  seedNoticeArtifact,
   up,
   waitFor,
 } from "./helpers.js";
@@ -104,8 +105,10 @@ const targetState = (art: string, commentId: string) =>
         .one().state as string,
   );
 
-const send = (s: S, art: string, c: string, fromYourUser = false) =>
-  notifyAgent(e, art, 1, "t1", c, "mention", s.to, fromYourUser);
+const send = async (s: S, art: string, c: string, fromYourUser = false) => {
+  await seedNoticeArtifact(art, s.m.userId);
+  return notifyAgent(e, art, 1, "t1", c, "mention", s.to, fromYourUser);
+};
 
 async function comeBack(s: S, caps: string[] = ACK) {
   const d = await daemon(s.mach.token);
@@ -127,7 +130,7 @@ describe("comment notice folding (#1752)", () => {
     const d = await comeBack(s);
     const f = await waitFor(d, "deliver");
     expect(f.body).toContain(
-      `2 more comments on artifact ${art}. Read them with list_comments.`,
+      `2 more comments on artifact ${art}. Read only a named thread.`,
     );
   });
 
@@ -138,7 +141,7 @@ describe("comment notice folding (#1752)", () => {
     await send(s, art, "c2");
     const f = await waitFor(await comeBack(s), "deliver");
     expect(f.body).toContain(
-      `\n1 more comment on artifact ${art}. Read them with list_comments.`,
+      `\n1 more comment on artifact ${art}. Read only a named thread.`,
     );
   });
 
@@ -231,7 +234,7 @@ describe("comment notice folding (#1752)", () => {
     expect(await s.hub.deliverNotice(mk("c2"))).toBe("held");
     const f = await waitFor(d, "deliver");
     expect(f.body).toContain(
-      `\n1 more comment on artifact ${art}. Read them with list_comments.`,
+      `\n1 more comment on artifact ${art}. Read only a named thread.`,
     );
     expect(await rows(s)).toEqual([]);
     expect(await targetState(art, "c1")).toBe("queued");

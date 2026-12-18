@@ -756,3 +756,75 @@ describe("snapshot", () => {
     expect(sent()).toEqual([]);
   });
 });
+
+describe("streams (#3998)", () => {
+  it("subscribes via stream.subscribe, delivers frames and status, and unsubscribes on last listener", async () => {
+    const oa = start();
+    const frames: unknown[] = [];
+    const statuses: string[] = [];
+    const onReady = vi.fn();
+
+    const off = oa.stream(
+      "build-metrics",
+      (f) => {
+        frames.push(f);
+      },
+      {
+        onStatus: (s) => statuses.push(s),
+        onReady,
+      },
+    );
+    await flush();
+    const subCalls = calls("stream.subscribe");
+    expect(subCalls).toHaveLength(1);
+    expect(subCalls[0]?.params).toEqual({ name: "build-metrics" });
+
+    reply(subCalls[0]?.id ?? "", null);
+    await flush();
+    expect(onReady).toHaveBeenCalledTimes(1);
+
+    fromShell({
+      oa: 1,
+      type: "event",
+      event: "stream.status",
+      name: "build-metrics",
+      status: "connected",
+    });
+    fromShell({
+      oa: 1,
+      type: "event",
+      event: "stream.frame",
+      name: "build-metrics",
+      frame: { seq: 1, ts: 1700000000000, data: { cpu: 42 } },
+    });
+    await flush();
+    expect(statuses).toEqual(["connected"]);
+    expect(frames).toEqual([{ seq: 1, ts: 1700000000000, data: { cpu: 42 } }]);
+
+    off();
+    await flush();
+    expect(calls("stream.unsubscribe")).toHaveLength(1);
+    expect(calls("stream.unsubscribe")[0]?.params).toEqual({
+      name: "build-metrics",
+    });
+  });
+
+  it("sends allowlisted actions via stream.action and rejects invalid action IDs locally", async () => {
+    const oa = start();
+    const pending = oa.streamAction("build-metrics", { action: "pause" });
+    await flush();
+    const actionCalls = calls("stream.action");
+    expect(actionCalls).toHaveLength(1);
+    expect(actionCalls[0]?.params).toEqual({
+      name: "build-metrics",
+      action: "pause",
+    });
+    reply(actionCalls[0]?.id ?? "", { ok: true });
+    await expect(pending).resolves.toEqual({ ok: true });
+
+    // Arbitrary shell string rejected before reaching shell.
+    await expect(
+      oa.streamAction("build-metrics", { action: "rm -rf /" }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+  });
+});

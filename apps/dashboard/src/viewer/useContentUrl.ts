@@ -54,13 +54,19 @@ function takeEarly(id: string, v: number): Promise<ContentUrl | null> | null {
  * one) is not and `refresh()` fetches a new one.
  * `notFound` stops retrying; other errors are in `error` (retried unless 4xx/quota).
  */
-export function useContentUrl(id: string, v: number, stopped = false) {
+export function useContentUrl(id: string, v: number, stopped = false, rev = 0) {
   const client = useQueryClient();
   // Gone (deleted or no access): keep the URL on screen, never fetch again.
   const halt = useRef(stopped);
   halt.current = stopped;
-  const [fresh, setFresh] = useState<ContentUrl | null>(null);
-  const [loaded, setLoaded] = useState<string | null>(null);
+  const requestKey = `${id}:${v}:${rev}`;
+  const [fresh, setFresh] = useState<{
+    key: string;
+    data: ContentUrl;
+  } | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; url: string } | null>(
+    null,
+  );
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -88,7 +94,7 @@ export function useContentUrl(id: string, v: number, stopped = false) {
     const fetchUrl = () => api.get(R.contentUrl(id, v), ContentUrlSchema);
     const load = (): Promise<string | null> => {
       if (halt.current) return Promise.resolve(null);
-      const first = takeEarly(id, v);
+      const first = rev === 0 ? takeEarly(id, v) : null;
       pending ??= (
         first ? first.then((c) => c ?? fetchUrl()) : fetchUrl()
       ).then(
@@ -105,7 +111,7 @@ export function useContentUrl(id: string, v: number, stopped = false) {
           // The same URL again keeps its first deadline: it was minted then.
           if (!deadlines.current.has(c.url))
             deadlines.current.set(c.url, fetchedAt + lifetime);
-          setFresh(c);
+          setFresh({ key: requestKey, data: c });
           setError(null);
           reportApiSuccess(client);
           if (Number.isFinite(lifetime)) schedule(lifetime);
@@ -141,12 +147,21 @@ export function useContentUrl(id: string, v: number, stopped = false) {
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("focus", wake);
     };
-  }, [id, v, client]);
+  }, [id, v, client, rev, requestKey]);
 
-  const url = loaded ?? fresh?.url ?? null;
+  const currentFresh = fresh?.key === requestKey ? fresh.data : null;
+  const currentLoaded = loaded?.key === requestKey ? loaded.url : null;
+  const url = currentLoaded ?? currentFresh?.url ?? null;
   const onLoad = useCallback(
-    () => setLoaded((l) => l ?? fresh?.url ?? null),
-    [fresh],
+    () =>
+      setLoaded((l) =>
+        l?.key === requestKey
+          ? l
+          : currentFresh
+            ? { key: requestKey, url: currentFresh.url }
+            : null,
+      ),
+    [requestKey, currentFresh],
   );
   const isFresh = useCallback(() => !!ctl.current && !ctl.current.stale(), []);
   /** Whether `url`, a URL this hook handed out, is past its lifetime (unknown: no). */
@@ -166,7 +181,8 @@ export function useContentUrl(id: string, v: number, stopped = false) {
   }, []);
   return {
     url,
-    current: fresh?.url ?? null,
+    current: currentFresh?.url ?? null,
+    currentVersion: currentFresh?.version,
     onLoad,
     notFound,
     error,

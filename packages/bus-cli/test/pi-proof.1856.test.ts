@@ -202,7 +202,10 @@ describe("oa-bus install and uninstall, Pi mcp.json entry (#1856)", () => {
 
   it("records the hub's origin with the entry, for the extension to check", async () => {
     const s = setup(doc({ "open-artifacts": OAUTH }));
-    await installAdapters(s.deps);
+    await installAdapters({
+      ...s.deps,
+      hub: "wss://oa.example.com/api/bus/ws",
+    });
     expect(JSON.parse(readFileSync(s.moved, "utf8")).origin).toBe(HUB);
   });
 

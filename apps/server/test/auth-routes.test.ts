@@ -22,12 +22,14 @@ import {
   trial,
   uniq,
 } from "./auth-helpers.js";
+import { backgroundWork } from "./drain.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
 import { login } from "./helpers.js";
 
 // P2 Task 6: providers endpoint, Google routes, Me sign-in fields.
 const app = createApp();
-const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
+let work = backgroundWork();
+let ctx = work.ctx as never;
 const APP = "http://app.localhost";
 const SESSION = sessionCookieName(env);
 const get = (path: string, e: Env = env, cookie?: string) =>
@@ -55,9 +57,17 @@ const cookieVal = (r: Response, name: string) =>
 
 let g: FakeGoogle;
 beforeEach(async () => {
+  work = backgroundWork();
+  ctx = work.ctx as never;
   g = await fakeGoogle();
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  try {
+    await work.drain();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 
 /** Starts a Google sign-in and mints a code; returns the callback path and cookie. */
 async function googleCallback(
@@ -241,7 +251,7 @@ describe("direct-mode login routes", () => {
     const set = r.headers
       .getSetCookie()
       .find((c) => c.startsWith(`${SESSION}=`));
-    expect(set).toContain("Max-Age=604800");
+    expect(set).toContain("Max-Age=2592000");
     expect(await readSession(e, cookieVal(r, SESSION))).toMatchObject({
       p: "google",
       t: "a.com",
@@ -326,8 +336,8 @@ describe("direct-mode login routes", () => {
     ).toBe(authorize);
   });
 
-  it("onGoogleSignIn runs once after admission, never on refusal; a failure doesn't block", async () => {
-    const spy = vi.spyOn(directory, "onGoogleSignIn").mockResolvedValue();
+  it("checkDirectorySignIn runs once after admission, never on refusal; a failure doesn't block", async () => {
+    const spy = vi.spyOn(directory, "checkDirectorySignIn").mockResolvedValue();
     const email = uniq("dir");
     await googleRoundTrip(direct(), { email, sub: `d-${email}` });
     expect(spy).toHaveBeenCalledOnce();
@@ -624,6 +634,33 @@ describe("Me login fields", () => {
 });
 
 describe("DELETE R.memberIdentity", () => {
+  it.each(["github", "microsoft", "apple"] as const)(
+    "an admin can reset the selected %s link",
+    async (provider) => {
+      const e = direct();
+      const admin = await login(uniq("manager"), "admin");
+      const id = await seedUser(uniq("target"), "member", {
+        googleSub: crypto.randomUUID(),
+      });
+      await env.DB.prepare(
+        "insert into identities (provider, subject, tenant, user_id, created_at) values (?, ?, '', ?, ?)",
+      )
+        .bind(provider, crypto.randomUUID(), id, Date.now())
+        .run();
+      expect(
+        (await del(R.memberIdentity(id, provider), e, admin.cookie)).status,
+      ).toBe(204);
+      expect(
+        (
+          await env.DB.prepare(
+            "select provider from identities where user_id=?",
+          )
+            .bind(id)
+            .all()
+        ).results,
+      ).toEqual([{ provider: "google" }]);
+    },
+  );
   it("owner or admin resets a member's link; members get 404; never the owner's", async () => {
     const e = direct();
     const admin = await login(uniq("adm"), "admin");

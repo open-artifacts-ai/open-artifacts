@@ -4,7 +4,11 @@
 // Worker exception (Cloudflare 1101). These two helpers make it a logged,
 // answered 500 and keep the bus link optional.
 
-import { LINK_PROOF_HEADER, LINK_WHY_HEADER } from "@oa/bus-protocol";
+import {
+  LINK_KIND_HEADER,
+  LINK_PROOF_HEADER,
+  LINK_WHY_HEADER,
+} from "@oa/bus-protocol";
 import type { Env } from "../env.js";
 import { ApiError, errorJson, toErrorResponse } from "../http/errors.js";
 import { logError, redact } from "../log.js";
@@ -61,10 +65,11 @@ export async function linkOrUnlinked(
     return await linkRequest(env, userId, req, ctx);
   } catch (e) {
     logError("mcp_link_failed", e);
-    // Never forward the proof or link-why headers, whatever the method.
+    // Never forward the proof, link-why, or link-kind headers, whatever the method.
     const headers = new Headers(req.headers);
     headers.delete(LINK_PROOF_HEADER);
     headers.delete(LINK_WHY_HEADER);
+    headers.delete(LINK_KIND_HEADER);
     if (req.method !== "POST") return { req: new Request(req, { headers }) };
     // Keep content-type and accept so the handler refuses the body properly
     // (not a vague 406/415).

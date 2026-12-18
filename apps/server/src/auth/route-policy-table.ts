@@ -1,4 +1,21 @@
-import type { ENV_FEATURE_FLAGS } from "@oa/shared";
+import {
+  ARTIFACT_ATTACHMENTS_FLAG,
+  DESKTOP_APP_FLAG,
+  DESKTOP_LOCAL_SYNC_FLAG,
+  DOCS_IMAGES_FLAG,
+  type ENV_FEATURE_FLAGS,
+  FOLDER_PROJECT_LINKS_FLAG,
+  INLINE_EDIT_FLAG,
+  LABS_EARLY_ACCESS_FLAG,
+  LIBRARY_PINS_FLAG,
+  MOBILE_APNS_PUSH_FLAG,
+  REACT_RUNTIME_FLAG,
+  REFERRAL_INVITES_FLAG,
+  RELINK_AGENT_FLAG,
+  type RuntimeFlagKey,
+  SLIDES_MANUAL_EDIT_FLAG,
+  SYSTEM_ASKS_FLAG,
+} from "@oa/shared";
 import type { OrgAction, PolicyAction } from "./policy.js";
 
 // The route, content and tool policy tables. No runtime imports, so Node
@@ -21,9 +38,14 @@ type EnvFlag = (typeof ENV_FEATURE_FLAGS)[number];
  * - `user`: any signed-in user (401); the handler scopes to the caller's own rows.
  * - `public` / `signed`: no session needed (signed: verified by the handler).
  */
+/** One or more Quonfig runtime flags that must all be enabled for a route (404 when any is off). */
+export type RequiredRuntimeFlags = RuntimeFlagKey | readonly RuntimeFlagKey[];
+
 export type Policy =
   | {
       artifact: PolicyAction;
+      /** Alternate floor for guest-capped callers. */
+      guestArtifact?: PolicyAction;
       signedIn?: true;
       allowDeleted?: true;
       /** Anonymous callers who can view get this 401 instead of 404 (the handler's order). */
@@ -32,50 +54,87 @@ export type Policy =
       ctx?: { firstThumbnail?: boolean };
       /** Sharing is free: the billing plan cap doesn't stop this route at the gate (the handler decides). */
       planSharing?: true;
+      /** Quonfig runtime flag(s) required for this route (404 when any is off, before authz). */
+      runtimeFlag?: RequiredRuntimeFlags;
     }
-  | { org: OrgAction; offWhen?: EnvFlag }
-  | { user: string }
-  | { public: string }
-  | { signed: string };
+  | {
+      org: OrgAction;
+      offWhen?: EnvFlag;
+      runtimeFlag?: RequiredRuntimeFlags;
+      /**
+       * A signed-in caller the org rule refuses gets this 403 instead of 404:
+       * for a settings page every member knows exists but only Owners and
+       * Admins may use (Settings -> Early Access, #4308).
+       */
+      refuse?: "admins_only";
+    }
+  | { user: string; runtimeFlag?: RequiredRuntimeFlags }
+  | { public: string; runtimeFlag?: RequiredRuntimeFlags }
+  | { signed: string; runtimeFlag?: RequiredRuntimeFlags };
 
 const art = (
   action: PolicyAction,
-  extra: {
-    signedIn?: true;
-    allowDeleted?: true;
-    anon401?: string;
-    ctx?: { firstThumbnail?: boolean };
-    /** Sharing is free: the billing plan cap doesn't stop this route at the gate (the handler decides). */
-    planSharing?: true;
-  } = {},
+  extra: Omit<Extract<Policy, { artifact: PolicyAction }>, "artifact"> = {},
 ): Policy => ({ artifact: action, ...extra });
 const SAVE = "Log in to save changes";
 const COMMENT = "Log in to comment";
 const ARTS = "/api/v1/artifacts/:id";
 const SPACES = "/api/v1/spaces/:id";
+const FOLDERS = "/api/v1/folders/:id";
+const FOLDERS_ROOT = FOLDERS.slice(0, -4);
 const signedIn = { signedIn: true } as const;
 
 /** App host routes, keyed `${method} ${path}` as Hono registers them. */
 export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /healthz": { public: "health probe" },
   "GET /robots.txt": { public: "robots" },
+  "GET /.well-known/apple-app-site-association": {
+    public: "iOS Universal Links association",
+  },
   "GET /skill.md": { public: "agent skill" },
   "GET /skill/:part": { public: "agent skill part" },
   "GET /upgrade.md": { public: "upgrade guide" },
   "GET /llms.txt": { public: "AI agent setup guide" },
+  // #4005: Ed25519 public signing keys (JWKS), gated behind artifacts.esigning.
+  "GET /.well-known/oa-signing.json": {
+    public: "Ed25519 public signing keys (JWKS)",
+    runtimeFlag: "artifacts.esigning",
+  },
   "ALL /healthz": { public: "405" },
   "ALL /robots.txt": { public: "405" },
+  "ALL /.well-known/apple-app-site-association": { public: "405" },
   "ALL /skill.md": { public: "405" },
   "ALL /skill/:part": { public: "405" },
   "ALL /upgrade.md": { public: "405" },
   "ALL /llms.txt": { public: "405" },
   "GET /auth/providers": {
-    public: "sign-in offering; config only, never D1",
+    public:
+      "sign-in offering; config only unless Microsoft/GitHub/Apple configured (reads D1 provider-generation settings)",
   },
   "GET /auth/login": { public: "sign-in start" },
   "GET /auth/callback": { public: "sign-in callback" },
   "GET /auth/login/google": { public: "sign-in start (Google)" },
   "GET /auth/callback/google": { public: "sign-in callback (Google)" },
+  "GET /auth/login/microsoft": { public: "sign-in start (Microsoft)" },
+  "GET /auth/callback/microsoft": { public: "sign-in callback (Microsoft)" },
+  "GET /auth/login/github": { public: "sign-in start (GitHub)" },
+  "GET /auth/callback/github": { public: "sign-in callback (GitHub)" },
+  "GET /auth/login/apple": { public: "sign-in start (Apple)" },
+  "POST /auth/callback/apple": { public: "sign-in callback (Apple form_post)" },
+  // #4270: Open Artifacts Desktop system-browser OAuth/PKCE sign-in (gated behind Quonfig desktop.app).
+  "GET /auth/desktop/authorize": {
+    public:
+      "desktop OAuth/PKCE consent page; redirects to sign-in, checks session",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
+  "POST /auth/desktop/authorize": {
+    public: "desktop OAuth/PKCE consent decision; checks session and CSRF",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
+  "POST /auth/desktop/token": {
+    public: "desktop OAuth/PKCE single-use code exchange; PKCE S256 verified",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
   // Emailed codes: no session yet; the login guard (X-OA-Request, JSON,
   // same-origin) and the pending code cookie carry the protection.
   "POST /auth/code/request": { public: "code request; login guard, Turnstile" },
@@ -119,8 +178,92 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "GET /api/v1/me/handle": { user: "the caller" },
   "GET /api/v1/me": { user: "the caller" },
+  // #3087 slice 7: the caller's own sign-in methods; DELETE browser sessions only (handler).
+  "GET /api/v1/me/sign-in-methods": { user: "the caller" },
+  "DELETE /api/v1/me/sign-in-methods/:provider": { user: "the caller" },
+  "POST /api/v1/xshare/home/confirm": {
+    user: "fresh interactive session on old home",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "GET /api/v1/xshare/inbox": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "GET /api/v1/xshare/network": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "DELETE /api/v1/xshare/network/:id": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "PUT /api/v1/xshare/inbox/:id/network": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/accept": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/block": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/hide": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/open": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
+  // #4145: ACL-scoped GitHub-style inbox search & facets (gated behind inbox.search_v2).
+  "GET /api/v1/inbox/search": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "GET /api/v1/inbox/facets": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  // #4145 Slice 2: per-user saved inbox filters and bulk triage (gated behind inbox.search_v2; mutations require browser session).
+  "GET /api/v1/me/inbox/filters": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "POST /api/v1/me/inbox/filters": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "PATCH /api/v1/me/inbox/filters/:id": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "DELETE /api/v1/me/inbox/filters/:id": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "POST /api/v1/me/inbox/bulk": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
+  "GET /api/v1/me/decisions": { user: "the caller" },
+  // #4270: the desktop app's feed: the caller's own open asks and unread agent replies and mentions (desktop.app gated).
+  "POST /api/v1/desktop/enroll-machine": {
+    user: "the caller's Desktop sign-in only",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
+  "POST /api/v1/desktop/connections": {
+    user: "the caller",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
+  "GET /api/v1/desktop/feed": {
+    user: "the caller",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
   "POST /api/v1/me/inbox/read": { user: "the caller" },
   "POST /api/v1/me/inbox/read-all": { user: "the caller" },
   // #2762: put one of the caller's own Needs-you items off (browser sessions only, handler).
@@ -131,14 +274,32 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #2512 S4: the caller's own mutes (push only); changes take a browser session (handler).
   "GET /api/v1/me/inbox/mutes": { user: "the caller" },
   "POST /api/v1/me/inbox/mutes": { user: "the caller" },
+  "DELETE /api/v1/me/inbox/mutes": { user: "the caller" },
   "DELETE /api/v1/me/inbox/mutes/:kind/:id": { user: "the caller" },
   "PUT /api/v1/me/notification-prefs": { user: "the caller" },
   // #2512 S5: the caller's own browsers; 404 push_unavailable with no VAPID key; changes need a browser session (handler).
   "GET /api/v1/me/push/key": { user: "the caller" },
+  "POST /api/v1/me/push/test": { user: "the caller" },
   "GET /api/v1/me/push/subscriptions": { user: "the caller" },
   "POST /api/v1/me/push/subscriptions": { user: "the caller" },
   "PATCH /api/v1/me/push/subscriptions/:id": { user: "the caller" },
   "DELETE /api/v1/me/push/subscriptions/:id": { user: "the caller" },
+  // #4453 Slice 2: the caller's own iPhones (Apple Push). 404 while mobile.apns_push is off.
+  // The handler also answers 404 without the APNS_* secrets, and takes only a
+  // signed-in browser session or a full-access personal token (never a
+  // read-only token, which the gate above refuses first).
+  "GET /api/v1/me/push/apns": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
+  "POST /api/v1/me/push/apns": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
+  "DELETE /api/v1/me/push/apns/:id": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
   "GET /api/v1/members": { org: "members.manage" },
   "POST /api/v1/members": { org: "members.manage" },
   "PATCH /api/v1/members/:id": { org: "members.manage" },
@@ -150,7 +311,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/members/:id/transfer": { org: "transfer.departed" },
   "POST /api/v1/members/:id/transfer": { org: "transfer.departed" },
   // The handler requires a manager and 404s for the owner's own link.
-  "DELETE /api/v1/members/:id/identities/google": { org: "members.manage" },
+  "DELETE /api/v1/members/:id/identities/:provider": { org: "members.manage" },
   "GET /api/v1/settings": { org: "settings.read" },
   // #2520: login for invited people. Reach and login settings: owner or admin;
   // changing them: the owner, and the handler needs a fresh login.
@@ -158,12 +319,71 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/settings/login": { org: "members.manage" },
   "POST /api/v1/settings/login/first-invite-seen": { org: "members.manage" },
   "PUT /api/v1/settings/login": { org: "login.manage" },
+  "PUT /api/v1/settings/login/seat-limit": { org: "login.manage" },
   // P3 T9 spaces API: 404 without the spaces feature. Space routes admit any
   // signed-in caller; the service applies the per-space rule (member, the
   // space's manager, or an org admin; 404 otherwise, never 403 except the
   // contract's space_forbidden and directory_mapping_off).
   "GET /api/v1/spaces": { user: "spaces the caller can see" },
   "POST /api/v1/spaces": { org: "space.create" },
+  // #1499: the services decide with the folder level (rule 9): 404 for a
+  // folder the caller cannot open, then the right the action needs.
+  "GET /api/v1/folders": { user: "top folders of a space the caller can open" },
+  "POST /api/v1/folders": {
+    user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  // #4591: owner-scoped (the caller's own links and folders; the service),
+  // 404 while folders.project_links is off; writes need a browser session.
+  "GET /api/v1/folder-project-links": {
+    user: "the caller's own project links",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "PUT /api/v1/folder-project-links": {
+    user: "owner of the folder (the service); browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "DELETE /api/v1/folder-project-links": {
+    user: "the caller's own link; browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "POST /api/v1/folder-project-links/backfill": {
+    user: "owner of the folder and pages (the service); browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  [`POST ${FOLDERS_ROOT}/suggest`]: {
+    user: "smart non-sealed folder suggestions (the service)",
+  },
+  [`POST ${FOLDERS_ROOT}/merge/undo`]: {
+    user: "signed undo token actor with merge authority (the service)",
+  },
+  [`GET ${FOLDERS}`]: { user: "folder level, row-only callers included" },
+  [`PATCH ${FOLDERS}`]: {
+    user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  [`GET ${FOLDERS}/children`]: {
+    user: "folder level; pages keep their own level",
+  },
+  [`POST ${FOLDERS}/trash`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`POST ${FOLDERS}/restore`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`POST ${FOLDERS}/move`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`POST ${FOLDERS}/merge`]: {
+    user: "personal owner, or Manager of the space (the service)",
+  },
+  [`GET ${FOLDERS}/shares`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`PUT ${FOLDERS}/shares`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`DELETE ${FOLDERS}/shares/:email`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
   [`GET ${SPACES}`]: { user: "member or org admin (the service)" },
   [`PATCH ${SPACES}`]: { user: "space manager or org admin (the service)" },
   [`DELETE ${SPACES}`]: { user: "org admin; personal 400 first (the service)" },
@@ -281,6 +501,18 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PUT /api/v1/members/:id/restricted": { org: "restricted.member" },
   "DELETE /api/v1/members/:id/restricted": { org: "restricted.member" },
   "PATCH /api/v1/settings": { org: "settings.manage" },
+  // #4308: Settings -> Early Access. Owner or admin (403 admins_only for
+  // members and guests); 404 for everyone while labs.early_access is off.
+  "GET /api/v1/settings/early-access": {
+    org: "settings.manage",
+    runtimeFlag: LABS_EARLY_ACCESS_FLAG,
+    refuse: "admins_only",
+  },
+  "PATCH /api/v1/settings/early-access": {
+    org: "settings.manage",
+    runtimeFlag: LABS_EARLY_ACCESS_FLAG,
+    refuse: "admins_only",
+  },
   "GET /api/v1/artifacts": { user: "list, filtered by listFilterSql" },
   "GET /api/v1/trash": {
     user: "trash, filtered by listTrash: own personal plus managed shared spaces",
@@ -288,6 +520,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/artifacts": {
     org: "artifact.create",
   },
+  "POST /api/v1/design": { org: "artifact.create" },
+  [`GET ${ARTS}/design`]: art("version.file"),
+  [`POST ${ARTS}/design`]: art("publish", signedIn),
+  [`POST ${ARTS}/design/undo`]: art("publish", signedIn),
   [`GET ${ARTS}`]: art("view"),
   // A plan-capped member may change visibility only (patch applies it).
   [`PATCH ${ARTS}`]: art("publish", { signedIn: true, planSharing: true }),
@@ -299,13 +535,69 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // P3 T10 (404 without the spaces feature); the service checks the target
   // space (publishTarget).
   [`POST ${ARTS}/move`]: art("move", signedIn),
+  // #4478: the owner's Always-on toggle on a memory row (service: the caller's own memory only).
+  [`POST ${ARTS}/memory-always-on`]: {
+    user: "owner of the memory (the service reads only the caller's own memory)",
+  },
+  // #1499: same-space page filing into/out of a folder (no plan/spaces gate in My Artifacts).
+  [`POST ${ARTS}/folder`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  // #3929 Library pins (404 while library.pins is off). Pinning: a page the
+  // caller can view, signed in; the handler then needs a person in a browser
+  // (403 human_session_required for any token) and a page in their lists.
+  [`POST ${ARTS}/pin`]: art("view", {
+    ...signedIn,
+    runtimeFlag: LIBRARY_PINS_FLAG,
+  }),
+  // Unpinning drops the caller's own row only, so it needs no page access (a
+  // pin can always go, even after the page did); a browser session as above.
+  [`DELETE ${ARTS}/pin`]: {
+    user: "the caller's own pin row; interactive browser session (the handler)",
+    runtimeFlag: LIBRARY_PINS_FLAG,
+  },
+  // #4363 attachments (404 while artifacts.attachments is off). Listing: any
+  // reader of the page (the handler shows only what each caller may open).
+  // Attaching and detaching: edit on the page; attaching also needs read on
+  // the attached page (share on an attachment-only one: the handler).
+  [`GET ${ARTS}/attachments`]: art("view", {
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
+  [`POST ${ARTS}/attachments`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
+  [`DELETE ${ARTS}/attachments/:attachedId`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
+  // #4286 Relink agent (404 while artifacts.relink_agent is off; owner/editor only).
+  [`PUT ${ARTS}/linked-agent`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: RELINK_AGENT_FLAG,
+  }),
+  // #4400: doc images (gated by docs.images). Upload: editor/owner (publish),
+  // or an explicit Commenter proposing an image with Suggesting on; the floor
+  // is view+signedIn and the handler runs authorizeDocEdit like doc/ops.
+  // Read: any reader of the page (view).
+  [`POST ${ARTS}/doc/images`]: art("view", {
+    ...signedIn,
+    runtimeFlag: DOCS_IMAGES_FLAG,
+  }),
+  [`GET ${ARTS}/doc/images/:imageId`]: art("view", {
+    runtimeFlag: DOCS_IMAGES_FLAG,
+  }),
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
   [`POST ${ARTS}/copy`]: art("copy", signedIn),
   [`GET ${ARTS}/content-url`]: art("content.mint"),
+  // #3996: server-side PDF export (gated by `artifacts.pdf_export` runtime flag).
+  [`POST ${ARTS}/pdf`]: art("view"),
+  [`GET ${ARTS}/pdf/download`]: { signed: "PDF export capability token" },
   [`GET ${ARTS}/versions`]: art("versions"),
   [`POST ${ARTS}/versions`]: art("publish", signedIn),
   [`GET ${ARTS}/versions/:v/files/*`]: art("version.file"),
+  [`GET ${ARTS}/versions/:v/presenter-notes`]: art("presenter.notes"),
   [`POST ${ARTS}/versions/:v/restore`]: art("restore", signedIn),
   [`PUT ${ARTS}/versions/:v/text`]: art("version.text", signedIn),
   [`GET ${ARTS}/thumbnail`]: art("thumbnail.read"),
@@ -328,6 +620,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`GET ${ARTS}/pictures/:pictureId`]: art("comments.read"),
   "POST /api/v1/uploads": { user: "authorizes the target artifact itself" },
   "PUT /api/v1/uploads/:uploadId": { signed: "upload URL signature" },
+  "GET /api/v1/search/owners": {
+    user: "owners of artifacts visible through listFilterSql",
+  },
   "GET /api/v1/search": { user: "search, filtered by listFilterSql" },
   // Runtime: the floor is read access; gate() applies the write, storage and
   // anonymous rules (401s and capability_denied) on top.
@@ -342,10 +637,58 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`PUT ${ARTS}/data`]: art("data.reset"),
   [`GET ${ARTS}/data-subscribe`]: art("subscribe"),
   [`GET ${ARTS}/events`]: art("events"),
+  // #3998: live telemetry streams (gated behind Quonfig artifacts.streams).
+  [`GET ${ARTS}/streams/:name`]: art("subscribe"),
+  // Floor is read access; handler strictly enforces editor/owner only (403 for viewer & anon).
+  [`POST ${ARTS}/streams/:name/action`]: art("view"),
+  "GET /api/v1/streams/:name/producer": {
+    public:
+      "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
+  },
+  // Settings list of the caller's own streams: flag 404, then session-only.
+  "GET /api/v1/streams": { user: "the caller's own streams (#3998)" },
+  "GET /api/v1/streams/:name/health": {
+    public:
+      "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
+  },
+  // #4143: surgical inline text editing (gated behind artifacts.inline_edit).
+  // Floor is view+signedIn so strangers get 404 (no oracle) while signed-in
+  // viewers/commenters/guests get 403 forbidden in authorizeInlineEdit.
+  [`POST ${ARTS}/inline-edit`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
+  [`POST ${ARTS}/inline-edit/source`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
+  [`GET ${ARTS}/inline-edit/ws`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
+  // #4232: manual Slides editing (gated behind slides.enabled + slides.manual_edit).
+  // Both flags are checked before signedIn (401) and authz so signed-out callers
+  // get 404 fail-closed when either flag is off. Floor is view+signedIn so strangers
+  // get 404 (no oracle) while signed-in viewers/commenters/guests get 403 forbidden
+  // in authorizeSlidesEdit.
+  [`POST ${ARTS}/slides/edit`]: art("view", {
+    ...signedIn,
+    runtimeFlag: ["slides.enabled", SLIDES_MANUAL_EDIT_FLAG],
+  }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
-  // #1100: edit_doc over REST; the service checks "publish" (plan lock, caps).
-  [`POST ${ARTS}/doc/ops`]: art("publish", signedIn),
+  // #4270: the doc's live Yjs state over REST, for a client that keeps its own
+  // replica (the desktop app's folder sync). Whoever may read the doc through
+  // its socket and is signed in; 404 while desktop.local_sync is off.
+  [`GET ${ARTS}/doc/state`]: art("view", {
+    ...signedIn,
+    runtimeFlag: DESKTOP_LOCAL_SYNC_FLAG,
+  }),
+  // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
+  // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
+  // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing
+  // publish for direct edits and publish or explicit Commenter for suggest.
+  [`POST ${ARTS}/doc/ops`]: art("view", signedIn),
   // #1100: save a named doc version and restore one, through the room.
   [`POST ${ARTS}/doc/versions`]: art("publish", signedIn),
   [`POST ${ARTS}/doc/versions/:v/restore`]: art("publish", signedIn),
@@ -364,6 +707,29 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // the embed refusal and who may edit or delete (the author, or an editor).
   [`GET ${ARTS}/comments`]: art("comments.read"),
   [`POST ${ARTS}/comments`]: art("comments.write", { anon401: COMMENT }),
+  // #4005: Legal E-Signing on Open Artifacts (gated behind artifacts.esigning).
+  [`GET ${ARTS}/signatures`]: art("view", {
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`POST ${ARTS}/signatures`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`GET ${ARTS}/signatures/:requestId/certificate`]: art("view", {
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`POST ${ARTS}/signatures/:requestId/sign`]: art("view", {
+    ...signedIn,
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`POST ${ARTS}/signatures/:requestId/decline`]: art("view", {
+    ...signedIn,
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`POST ${ARTS}/signatures/:requestId/withdraw`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: "artifacts.esigning",
+  }),
   [`PATCH ${ARTS}/comments/:threadId`]: art("comments.write", {
     anon401: COMMENT,
   }),
@@ -377,6 +743,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #1535: answering is for the people asked (the handler); the agents list
   // is for the owner and editors (others get none).
   [`POST ${ARTS}/comments/:threadId/comments/:commentId/answer`]: art(
+    "comments.write",
+    { anon401: COMMENT },
+  ),
+  [`DELETE ${ARTS}/comments/:threadId/comments/:commentId/answer`]: art(
     "comments.write",
     { anon401: COMMENT },
   ),
@@ -395,6 +765,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     "comments.write",
     { anon401: COMMENT },
   ),
+  // #3999: toggle a curated emoji reaction on a comment (signed-in non-guest).
+  [`POST ${ARTS}/comments/:threadId/:commentId/reactions`]: art(
+    "comments.write",
+    { anon401: COMMENT },
+  ),
   [`GET ${ARTS}/agents`]: art("comments.read"),
   // #2770: the people an owner or editor may @mention; everyone else gets none (handler).
   [`POST ${ARTS}/mention-candidates`]: art("comments.write"),
@@ -407,8 +782,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`PUT ${ARTS}/comments/:threadId/agents/:key`]: art("comments.write", {
     anon401: COMMENT,
   }),
-  [`DELETE ${ARTS}/comments/:threadId/comments/:commentId`]:
-    art("comments.read"),
+  [`DELETE ${ARTS}/comments/:threadId/comments/:commentId`]: art(
+    "comments.read",
+    { guestArtifact: "comments.write" },
+  ),
   // #2263: passkeys; the handlers refuse anything but a browser session.
   "GET /api/v1/passkeys": { user: "the caller's passkeys" },
   "POST /api/v1/passkeys/register/begin": { user: "the caller's passkeys" },
@@ -421,6 +798,14 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PATCH /api/v1/passkeys/settings": { user: "the caller's passkey settings" },
   "POST /api/v1/passkeys/settings/challenge": {
     user: "the caller's passkey settings",
+  },
+  "GET /api/v1/me/system-asks/:id": {
+    org: "mcp.connect",
+    runtimeFlag: SYSTEM_ASKS_FLAG,
+  },
+  "POST /api/v1/me/system-asks/:id/answer": {
+    org: "mcp.connect",
+    runtimeFlag: SYSTEM_ASKS_FLAG,
   },
   // #2577: the receiver's side of asking someone else's agent; the handlers refuse anything but a browser session.
   "GET /api/v1/me/agent-asks/held": { user: "the caller's held requests" },
@@ -456,6 +841,20 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/billing/checkout": { org: "billing.manage" },
   "POST /api/v1/billing/portal": { org: "billing.manage" },
   "POST /api/v1/billing/usage": { org: "billing.manage" },
+  // cloud#862 Slice 3: the instance owner's referral invites (404 for anyone
+  // else and off hosted, the handler). The platform answers through LoginGate.
+  "GET /api/v1/referrals": {
+    org: "referrals.manage",
+    runtimeFlag: REFERRAL_INVITES_FLAG,
+  },
+  "POST /api/v1/referrals/invites": {
+    org: "referrals.manage",
+    runtimeFlag: REFERRAL_INVITES_FLAG,
+  },
+  "POST /api/v1/referrals/revoke": {
+    org: "referrals.manage",
+    runtimeFlag: REFERRAL_INVITES_FLAG,
+  },
   "GET /api/v1/audit": { org: "audit.read" },
   "GET /api/v1/audit/export": { org: "audit.read" },
   "GET /oauth/authorize": {
@@ -483,6 +882,20 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
       "bus code check and decision; session, form token, mcp.connect, plan cap refuses the decide, RL per member and IP",
   },
   "GET /bus/connect": { signed: "bus machine token (oa_machine_), D1" },
+  // #3808: no cookie or machine token can send an alert. Only an interactive
+  // session can issue/rotate a key or remove one of its own keys.
+  "POST /bus/send": {
+    signed: "send-only key (oa_send_), one pinned recipient, D1",
+    runtimeFlag: "bus.send_only",
+  },
+  "PUT /api/v1/bus/send-keys/:name": {
+    org: "mcp.connect",
+    runtimeFlag: "bus.send_only",
+  },
+  "DELETE /api/v1/bus/send-keys/:name": {
+    user: "the caller's own send-only key",
+    runtimeFlag: "bus.send_only",
+  },
   // #1300 the member's server-rendered /bus page (bus/page.ts): the handler
   // reads the cookie session (a token is 401, no session redirects to
   // sign-in), checks canConnect or revoke-only, and every POST checks its
@@ -500,6 +913,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "GET /api/v1/bus/machines": { user: "the caller's bus machines" },
   // #2552 the version the instance names: owner only, cookie session only (handler).
+  "GET /api/v1/sites": { org: "sites.manage" },
+  "PUT /api/v1/sites/:host": { org: "sites.manage" },
+  "DELETE /api/v1/sites/:host": { org: "sites.manage" },
   "PUT /api/v1/bus/run-version": { org: "bus.run_version" },
   "PUT /api/v1/bus/updates-paused": { org: "bus.updates_paused" },
   // #2552 "Install now" for the caller's own machine: browser session only (handler).
@@ -516,6 +932,12 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PUT /api/v1/bus/roles": { org: "mcp.connect" },
   "DELETE /api/v1/bus/roles/:id": { org: "mcp.connect" },
   "POST /api/v1/bus/roles/proposals/:id": { org: "mcp.connect" },
+  // #3933: the roles cleared from session names (GET browser session; writes
+  // are the roleWriter gate in the handler).
+  "GET /api/v1/bus/roles/cleared": { org: "mcp.connect" },
+  "POST /api/v1/bus/roles/cleared/acknowledge": { org: "mcp.connect" },
+  "POST /api/v1/bus/roles/cleared/:id": { org: "mcp.connect" },
+  "DELETE /api/v1/bus/roles/cleared/:id": { org: "mcp.connect" },
   // #1567 project links; PUT and DELETE browser sessions only (handler).
   "GET /api/v1/bus/links": { org: "mcp.connect" },
   "PUT /api/v1/bus/links": { org: "mcp.connect" },
@@ -553,11 +975,36 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     signed:
       "bus machine token (oa_machine_), D1; records a proposal only; its member under a plan cap is refused (#1299)",
   },
+  // #3998 Slice 3b: `oa-bus keys create --scope stream`. A bus machine token
+  // may only open a pending request and poll it with its secret; it never
+  // mints. A person approves on the page below (cookie session of the
+  // machine's own user, form CSRF); 404 while the bus or the streams flag is off.
+  "POST /api/v1/bus/stream-keys/requests": {
+    signed:
+      "bus machine token (oa_machine_), D1; records a pending request only, never mints; the streams flag, rate limited per user and machine",
+  },
+  "POST /api/v1/bus/stream-keys/requests/poll": {
+    signed:
+      "bus machine token (oa_machine_) and the request's polling secret, D1; returns the key once after a person approved",
+  },
+  "GET /bus/stream-keys/approve/:id": {
+    public:
+      "stream key approval page; hops to sign-in, interactive session of the machine's own user, the streams flag",
+  },
+  "POST /bus/stream-keys/approve/:id": {
+    public:
+      "stream key decision; interactive session of the machine's own user, form CSRF, the mint goes through the stream_keys service (cap, audit, epoch), single use",
+  },
   // #1346: an agent's reach proposal, the link rules above: a bus machine
   // token records it, the member confirms on the one-time page below.
   "POST /api/v1/bus/reach/proposals": {
     signed:
       "bus machine token (oa_machine_), D1; records a proposal only; its member under a plan cap is refused (#1299)",
+  },
+  // #3593: `oa-bus doctor` reads the member's own hub link report.
+  "GET /api/v1/bus/link-report": {
+    signed:
+      "bus machine token (oa_machine_), D1; reads the member's own hub link report",
   },
   "GET /bus/reach/confirm": {
     public:
@@ -597,9 +1044,48 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /a/:id": { public: "SPA shell; OG metadata only for public artifacts" },
   "GET /a/:id/full": { public: "SPA shell" },
   "GET /a/:id/v/:v": { public: "SPA shell" },
+  // #3997 Slice 2: flag-gated slugged artifact URLs; handler enforces view authz before 308 or shell.
+  "GET /:atHandle{@[^/]+}/:slug": {
+    public: "slugged artifact URL; flag-gated, handler enforces view authz",
+  },
+  "GET /api/v1/resolve-slug/:handle/:slug": {
+    public: "slug resolver; flag-gated, handler enforces view authz",
+  },
   "GET /*": { public: "SPA and assets" },
   "HEAD /*": { public: "SPA and assets" },
 };
+
+/**
+ * #3997 Slice 1: explicit allowlist of authenticated REST routes permitted for
+ * a read-only PAT (`scope: "read"`). Fails closed: any route not listed here
+ * (mutations, token/settings/admin/passkey/bus/github/share/storage routes,
+ * and any newly added route) is refused with `403 insufficient_scope`.
+ */
+export const READONLY_TOKEN_ROUTES: ReadonlySet<string> = new Set([
+  "GET /api/v1/me",
+  "GET /api/v1/artifacts",
+  `GET ${ARTS}`,
+  `GET ${ARTS}/content-url`,
+  `GET ${ARTS}/versions`,
+  `GET ${ARTS}/versions/:v/files/*`,
+  `GET ${ARTS}/thumbnail`,
+  `GET ${ARTS}/comments`,
+  `GET ${ARTS}/pictures/:pictureId`,
+  `GET ${ARTS}/ask-slots`,
+  `GET ${ARTS}/data/:col`,
+  `GET ${ARTS}/data-count/:col`,
+  `GET ${ARTS}/data/:col/:doc`,
+  `POST ${ARTS}/data/:col/query`,
+  `GET ${ARTS}/events`,
+  `GET ${ARTS}/data-subscribe`,
+  "GET /api/v1/search",
+  "GET /api/v1/search/owners",
+  "GET /api/v1/spaces",
+  `GET ${SPACES}`,
+  "GET /api/v1/folders",
+  `GET ${FOLDERS}`,
+  `GET ${FOLDERS}/children`,
+]);
 
 /**
  * Hosted billing: the org-level team-feature writes. Under a plan lock
@@ -644,7 +1130,10 @@ export const CONTENT_POLICY: Readonly<Record<string, Policy>> = {
   "GET /robots.txt": { public: "robots" },
   "ALL /robots.txt": { public: "405" },
   "GET /_oa/*": { public: "render bundles" },
-  "GET /*": { signed: "/c/ signed token or /p/ public visibility" },
+  "GET /*": {
+    signed:
+      "/c/ signed token, /xv1/ signed remote frame or /p/ public visibility",
+  },
 };
 
 /**
@@ -656,20 +1145,75 @@ export const OAUTH_PROVIDER_ROUTES: readonly string[] = [
   "POST /oauth/register",
   "GET /.well-known/oauth-authorization-server",
   "GET /.well-known/oauth-protected-resource",
+  "GET /.well-known/oauth-protected-resource/memory/mcp",
   "POST /mcp",
+  "POST /memory/mcp",
 ];
 
 /** MCP tools: `artifact` policies check the tool's `id` input first. */
 export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
+  design_create: { org: "artifact.create" },
+  design_inspect: art("version.file"),
+  design_apply: art("publish"),
+  design_undo: art("publish"),
   publish_artifact: { org: "artifact.create" },
   create_upload: { user: "authorizes the target artifact itself" },
+  // #4263: only the upload's creator (the service); 404 while artifacts.react_runtime is off.
+  append_upload_chunk: {
+    user: "the upload's creator only (the service)",
+    runtimeFlag: REACT_RUNTIME_FLAG,
+  },
   get_artifact: art("view"),
+  // #4363: the service authorizes edit on parentId and read on artifactId
+  // (share on an attachment-only one); off, a clean disabled error.
+  attach_artifact: {
+    user: "edit on parentId and read on artifactId (the service)",
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  },
+  detach_artifact: {
+    user: "edit on parentId (the service)",
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  },
+  download_pdf: art("view"),
+  request_signatures: art("publish", { runtimeFlag: "artifacts.esigning" }),
+  signing_status: art("view", { runtimeFlag: "artifacts.esigning" }),
+  withdraw_signature_request: art("publish", {
+    runtimeFlag: "artifacts.esigning",
+  }),
   list_artifacts: { user: "filtered by listFilterSql" },
   search_artifacts: { user: "filtered by listFilterSql" },
+  // #1499: the services decide with the folder level (rule 9).
+  create_folder: {
+    user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  get_folder: { user: "folder level, row-only callers included" },
+  rename_folder: {
+    user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  trash_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  restore_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  move_artifact_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  move_artifacts_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  move_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  suggest_folder: {
+    user: "smart non-sealed folder suggestions (the service)",
+  },
   list_versions: art("versions"),
   restore_version: art("restore"),
-  // #1100: offered only while docs are available; the service checks the doc.
-  edit_doc: art("publish"),
+  // #1100, #4142: offered only while docs are available; floor is view so
+  // Commenters can submit suggest: true (behind docs.suggesting_and_ask_bar),
+  // while editDoc enforces publish for direct edits.
+  edit_doc: art("view"),
   share_artifact: art("share"),
   unshare_artifact: art("unshare"),
   set_visibility: art("visibility"),
@@ -681,12 +1225,17 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   artifact_data_set: art("data.write"),
   artifact_data_update: art("data.write"),
   artifact_data_delete: art("data.write"),
+  list_user_decisions: {
+    user: "filtered by user ID and current comment access",
+  },
   list_comments: art("comments.read"),
+  create_comment_picture: art("comments.write"),
   get_comment_picture: art("comments.read"),
   add_comment: art("comments.write"),
   resolve_comment: art("comments.write"),
   withdraw_ask: art("comments.write"),
   edit_comment: art("comments.write"),
+  react_to_comment: art("comments.write"),
   place_ask: art("publish"),
   remove_ask_slot: art("publish"),
   list_spaces: { user: "the caller's own publishable spaces" },
@@ -698,4 +1247,17 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   github_list_releases: { org: "github.read" },
   github_get_file: { org: "github.read" },
   github_get_diff: { org: "github.read" },
+  // #1218: workspace L2 memory retrieval on main /mcp (gated behind memory.enabled).
+  memory_search: {
+    user: "caller's own sealed memory and readable L2 records (#1218)",
+    runtimeFlag: "memory.enabled",
+  },
+  memory_read: {
+    user: "caller's own sealed memory and readable L2 records (#1218)",
+    runtimeFlag: "memory.enabled",
+  },
+  // #3998: live telemetry stream health for the caller's own named stream.
+  stream_health: {
+    user: "stream health for the caller's own named stream (#3998)",
+  },
 };

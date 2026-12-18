@@ -514,7 +514,9 @@ function routes(): Scenario[] {
         const { id } = (await r.json()) as { id: string };
         const obj = env.ARTIFACT_RUNTIME.instance(id)
           .obj as unknown as ArtifactRuntime;
-        if (!obj.pendingIndex()) throw new Error("nothing pending to index");
+        const job = obj.pendingIndex();
+        if (!job) throw new Error("nothing pending to index");
+        obj.now = () => job.due;
         return async () => {
           await meterDo(() => obj.alarm());
           if (obj.pendingIndex()) throw new Error("alarm did not index");

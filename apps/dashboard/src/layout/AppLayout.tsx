@@ -1,4 +1,9 @@
-import { AUTH, type Me, SIGN_IN_PAGE } from "@oa/shared";
+import {
+  AUTH,
+  LIBRARY_HEADER_V2_FLAG,
+  type Me,
+  SIGN_IN_PAGE,
+} from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -13,6 +18,7 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -30,90 +36,139 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { RadioIcon } from "lucide-react";
-import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
+import {
+  Archive,
+  FolderOpen,
+  Inbox as InboxIcon,
+  LayoutGrid,
+  RadioIcon,
+  Settings,
+  Share,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import {
+  Activity,
+  type ChangeEvent,
+  type DragEvent,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ApiClientError } from "../api/client";
 import { hasFeature } from "../api/contract";
 import { qk } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
+import { canPublishTo, useHosted } from "../auth/permissions";
 import { useRedirect } from "../auth/redirect";
 import { useSignOut } from "../auth/signOut";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
 import { isEmbed, isFullPath } from "../embed";
+import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
+import { FolderNameDialog } from "../folders/FolderNameDialog";
+import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import {
+  MEMORY_DRAG_TYPE,
+  useMemoryGlobalDrag,
+} from "../folders/memoryDragStore";
+import { useMemoryPendingCount } from "./useMemoryPendingCount";
+import "../folders/folderTree.css";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
+import { Handoff, OpenInApp } from "../handoff/Handoff";
+import { LibraryContextMenuProvider } from "../library/ContextMenu";
+import {
+  CreateArtifactMenu,
+  CreateArtifactSheet,
+} from "../library/CreateArtifactMenu";
+import { canMeCreate } from "../library/NewDoc";
 import { SearchBox } from "../library/SearchBox";
 import { EdgePanel } from "../pages/Edge";
 import { NotPublic } from "../pages/NotPublic";
+import { PaletteHost } from "../palette/CommandPalette";
+import { usePaletteCreateHost } from "../palette/usePaletteCreateHost";
 import { useDeparted } from "../settings/departed";
+import { SettingsLayout } from "../settings/SettingsLayout";
+import { DesktopScope, SettingsReturn } from "../settings/SettingsReturn";
 import { MEASURE } from "../settings/ui";
-import { SpaceSwitcher } from "../spaces/SpaceSwitcher";
+import { useIncoming } from "../sharing/useIncoming";
+import { useUploadSpace } from "../spaces/SpacePicker";
+import { useCurrentSpace } from "../spaces/useCurrentSpace";
+import { filterIgnored } from "../upload/collect";
+import { convertHeicPhotos } from "../upload/heic";
+import { UploadDialog } from "../upload/UploadDialog";
 import { GUEST } from "../viewer/guest";
 import { ATTENTION, AttentionDot } from "./AttentionDot";
 import { CpuBanner } from "./CpuBanner";
+import { DesktopSidebar } from "./DesktopSidebar";
+import {
+  DesktopWorkspaceProvider,
+  useDesktopWorkspace,
+} from "./DesktopWorkspace";
 import { DisplayNamePrompt } from "./DisplayNamePrompt";
 import { GuestSharesBanner } from "./GuestSharesBanner";
 import { PlanBanner } from "./PlanBanner";
-import { PlanChip } from "./PlanChip";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
-import { Toaster } from "./toast";
+import { useNavigationShortcuts } from "./shortcuts";
+import { Toaster, toast } from "./toast";
 import { UpdateBanner } from "./UpdateBanner";
 import { UpdateChip, UpdateDot } from "./UpdateChip";
 import { UserAvatar } from "./UserAvatar";
 import { instanceUpdate, shouldNudge } from "./update";
 
-const icon = (d: string) => (
-  <svg
-    viewBox="0 0 16 16"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d={d} />
-  </svg>
-);
+// #4525: every rail icon is a Lucide icon at one weight: 16px, stroke 1.75 on
+// Lucide's 24px grid (about 1.2px rendered), like the folder icons below.
+const RAIL_ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 const I = {
-  inbox: icon(
-    "M2.5 9.5V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v5.5M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5V12a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9.5",
-  ),
-  lib: icon("M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"),
-  share: icon("M10.5 5.5 13 8l-2.5 2.5M13 8H5a3 3 0 0 0-3 3"),
-  archive: icon("M2 3h12v3H2zM3.5 6v7h9V6M6 8h4"),
-  trash: icon("M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 7v4M9.5 7v4"),
-  // #1293: Lucide "radio", at the other icons' 16px and 1.5px stroke.
-  agents: (
-    <RadioIcon
-      size={16}
-      strokeWidth={1.5}
-      absoluteStrokeWidth
-      aria-hidden="true"
-    />
-  ),
-  gear: icon(
-    "M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7",
-  ),
+  inbox: <InboxIcon {...RAIL_ICON} />,
+  lib: <LayoutGrid {...RAIL_ICON} />,
+  share: <Share {...RAIL_ICON} />,
+  archive: <Archive {...RAIL_ICON} />,
+  trash: <Trash2 {...RAIL_ICON} />,
+  // #1293: Lucide "radio".
+  agents: <RadioIcon {...RAIL_ICON} />,
+  gear: <Settings {...RAIL_ICON} />,
+  memory: <Sparkles {...RAIL_ICON} className="oa-memory-icon" />,
 };
 
 /** Routes that render without the app shell (edge pages, viewer owns its chrome). */
 const bareRoute = (p: string) => publicRoute(p) || p === "/no-access";
-/** Routes an anonymous visitor may see. */
+/**
+ * #4296: the artifact viewer at its readable link, `/@<handle>/<slug>`.
+ * The router may hand the `@` over encoded.
+ */
+const SLUG_VIEWER = /^\/(?:@|%40)[^/]+\/[^/]+\/?$/i;
+/** The artifact viewer, which owns its chrome: `/a/<id>…` or `/@<handle>/<slug>`. */
+const viewerRoute = (raw: string) => {
+  const p = raw.toLowerCase(); // the router matches case-insensitively
+  return p.startsWith("/a/") || SLUG_VIEWER.test(p);
+};
+/** Routes an anonymous visitor may see (a viewer route decides for itself). */
 const publicRoute = (raw: string) => {
   const p = raw.toLowerCase(); // the router matches case-insensitively
-  return p === "/sign-in" || p === "/no-access" || p.startsWith("/a/");
+  return p === "/sign-in" || p === "/no-access" || viewerRoute(p);
 };
 
 /** The app's one Toaster sits beside every layout below. */
 export function AppLayout() {
   return (
     <>
-      <Layout />
+      <DesktopWorkspaceProvider>
+        <Handoff>
+          <SettingsReturn>
+            <Layout />
+          </SettingsReturn>
+        </Handoff>
+      </DesktopWorkspaceProvider>
       <Toaster />
+      {/* #4513: Cmd+K / Ctrl+K, only while app.command_palette is on. */}
+      <PaletteHost />
       {/* #2512 slice 3: a notification clicked while the app is open opens its page here. */}
       <NotificationOpen />
     </>
@@ -157,6 +212,11 @@ function Layout() {
   }, [anonymous, dead, redirect, loc.pathname, loc.searchStr]);
 
   const navigate = useNavigate();
+  useNavigationShortcuts(
+    !embed && state.status === "authed" && state.me.user.role !== "guest",
+    state.status === "authed" && canUseBus(state.me),
+    navigate,
+  );
   const guestHome =
     state.status === "authed" &&
     state.me.user.role === "guest" &&
@@ -187,10 +247,7 @@ function Layout() {
       // The artifact view owns its height: a flex column of the viewport, so a
       // banner above the viewer takes its own height out of the viewer's
       // instead of pushing the bottom of the frame below the fold.
-      <main
-        id="oa-main"
-        className={path.toLowerCase().startsWith("/a/") ? "oa-bare" : undefined}
-      >
+      <main id="oa-main" className={viewerRoute(path) ? "oa-bare" : undefined}>
         <QuotaBanner />
         {/* The artifact view owns its chrome; the banner sits above it, never over the frame. */}
         {/* Not on /full: its fixed toolbar would cover the dismiss button. */}
@@ -217,7 +274,136 @@ function Layout() {
     );
   const me = state.status === "authed" ? state.me : null;
   return (
-    <SidebarProvider>
+    <LibraryContextMenuProvider>
+      <FolderDndProvider>
+        <SidebarProvider>
+          <ShellWithCreate me={me} path={path} />
+        </SidebarProvider>
+      </FolderDndProvider>
+    </LibraryContextMenuProvider>
+  );
+}
+
+function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
+  const desktopScope = useContext(DesktopScope);
+  const bannerMeasure =
+    desktopScope || /^\/settings(\/|$)/i.test(path) ? MEASURE : "";
+  const { setOpenMobile } = useSidebar();
+  // The sidebar and mobile trigger share one set of transfer summary requests.
+  const hasDeparted = useDeparted(me).people.length > 0;
+  const { space: currentSpace } = useCurrentSpace();
+  const { spaces, personalSpaceId, cap } = useHosted();
+  const uploadSpace = useUploadSpace(currentSpace?.id);
+  const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
+  const foldersEnabled = useFlag("folders.enabled");
+  const { activeFolderId, activeFolder } = useActiveFolderPath(path);
+  const baseCanCreate = canMeCreate(me);
+  const inActiveFolder = foldersEnabled && Boolean(activeFolderId);
+  const activeSpaceWritable =
+    currentSpace === null ||
+    (currentSpace.kind === "personal"
+      ? canPublishTo({ kind: "personal", myRole: null }, cap)
+      : Boolean(
+          spaces.find((x) => x.id === currentSpace.id && canPublishTo(x, cap)),
+        ));
+  // Fail closed on /f/:folderId until folder permissions resolve so a quick
+  // selection can never fall back to root creation outside the open folder.
+  // Never offer CreateArtifactMenu inside a sealed Memory folder (`kind === "sealed"`).
+  const targetFolder = inActiveFolder ? activeFolder : undefined;
+  const isSealedFolder = targetFolder?.kind === "sealed";
+  const canCreateArtifacts =
+    baseCanCreate &&
+    (inActiveFolder
+      ? !isSealedFolder && Boolean(targetFolder?.can?.createPage)
+      : activeSpaceWritable);
+  const canCreateFolder =
+    foldersEnabled &&
+    baseCanCreate &&
+    (inActiveFolder
+      ? !isSealedFolder && Boolean(targetFolder?.can?.createFolder)
+      : activeSpaceWritable);
+  const canCreate = headerV2 && (canCreateArtifacts || canCreateFolder);
+  const isPersonalFolder =
+    Boolean(targetFolder?.spaceId) &&
+    (targetFolder?.spaceId === personalSpaceId ||
+      targetFolder?.spaceId === me?.user.id);
+  const targetSpaceId = targetFolder
+    ? targetFolder.spaceId && !isPersonalFolder
+      ? targetFolder.spaceId
+      : undefined
+    : uploadSpace;
+
+  const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [uploadBatch, setUploadBatch] = useState<{
+    n: number;
+    files: File[];
+  } | null>(null);
+  const nextBatch = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const mobileCreateTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const triggerUploadFiles = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  // #4513: the palette creates where the + New menu would (flag off: nothing registers).
+  usePaletteCreateHost({
+    docs: canCreateArtifacts ? me?.instance.docs : undefined,
+    canCreateArtifacts,
+    canCreateFolder,
+    spaceId: targetSpaceId,
+    folderId: targetFolder?.id,
+    folderName: targetFolder?.name,
+    onUploadFiles:
+      canCreate && canCreateArtifacts ? triggerUploadFiles : undefined,
+    onNewFolder:
+      canCreate && canCreateFolder ? () => setNewFolderOpen(true) : undefined,
+  });
+
+  const openMobileCreate = useCallback(
+    (triggerEl: HTMLButtonElement | null) => {
+      mobileCreateTriggerRef.current = triggerEl;
+      setMobileCreateOpen(true);
+    },
+    [],
+  );
+
+  const handleMobileCreateActionSelect = useCallback(() => {
+    setOpenMobile(false);
+  }, [setOpenMobile]);
+
+  const handleMobileCreateEscapeFocus = useCallback(() => {
+    const trigger = mobileCreateTriggerRef.current;
+    if (trigger?.isConnected) trigger.focus();
+  }, []);
+
+  const handleFilesPicked = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+    const picked = filterIgnored([...(e.target.files ?? [])]);
+    e.target.value = "";
+    if (picked.length === 0) {
+      toast({ title: "No files to upload" });
+      return;
+    }
+    void convertHeicPhotos(picked)
+      .then(({ files: next, converted }) => {
+        if (converted.length > 0) {
+          toast({
+            title: `${converted.length} HEIC photo${converted.length === 1 ? "" : "s"} converted to JPEG`,
+          });
+        }
+        setUploadBatch({ n: nextBatch.current++, files: next });
+      })
+      .catch(() => {
+        toast({
+          title: "Could not prepare files for upload",
+          tone: "danger",
+        });
+      });
+  }, []);
+
+  return (
+    <>
       <ContentScrollReset path={path} />
       <a
         href="#oa-main"
@@ -225,20 +411,34 @@ function Layout() {
       >
         Skip to content
       </a>
-      <Sidebar me={me} path={path} />
+      <Sidebar
+        me={me}
+        hasDeparted={hasDeparted}
+        path={desktopScope ? "/settings/desktop" : path}
+        canCreate={canCreate}
+        canCreateArtifacts={canCreateArtifacts}
+        canCreateFolder={canCreateFolder}
+        createSpaceId={targetSpaceId}
+        createFolderId={targetFolder?.id}
+        createFolderName={targetFolder?.name}
+        mobileCreateOpen={mobileCreateOpen}
+        onUploadFiles={triggerUploadFiles}
+        onNewFolder={() => setNewFolderOpen(true)}
+        onOpenMobileCreate={openMobileCreate}
+      />
       {/* The inset panel (Design's sidebar B), SidebarInset's box as a div so
-          the header stays the banner, outside <main>. From 768px it floats
-          8px in from the chrome (0 on the sidebar side unless collapsed),
-          viewport-tall, and its content (not the panel) scrolls under the
-          header. Below 768px it is full-bleed and the page scrolls. */}
+      the header stays the banner, outside <main>. From 768px it floats
+      8px in from the chrome (0 on the sidebar side unless collapsed),
+      viewport-tall, and its content (not the panel) scrolls under the
+      header. Below 768px it is full-bleed and the page scrolls. */}
       <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
         <header className="sticky top-0 z-[5] flex h-12 flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]">
-          <MenuTrigger me={me} />
+          <MenuTrigger me={me} hasDeparted={hasDeparted} />
           <TopBar me={me} />
         </header>
         {/* Focusable (not tabbable) so the keyboard can scroll it. Positioned
-            from 768px, where it scrolls: an absolute .sr-only inside sits in
-            this scroller instead of stretching the document past it (#2191). */}
+        from 768px, where it scrolls: an absolute .sr-only inside sits in
+        this scroller instead of stretching the document past it (#2191). */}
         <main
           id="oa-main"
           tabIndex={-1}
@@ -247,53 +447,95 @@ function Layout() {
           <QuotaBanner />
           <div className="oa-page">
             {/* In the page's content column: the settings measure there.
-                The Directory page's own status header replaces the sync banner. */}
+            The Directory page's own status header replaces the sync banner. */}
             {!/^\/settings\/directory\/?$/i.test(path) && (
-              <SyncBanner
-                me={me}
-                className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-              />
+              <SyncBanner me={me} className={bannerMeasure} />
             )}
-            <PlanBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <GuestSharesBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
+            <PlanBanner me={me} className={bannerMeasure} />
+            <GuestSharesBanner me={me} className={bannerMeasure} />
             <CpuBanner
               role={me?.user.role}
               plan={me?.instance.plan}
               usageOff={hasFeature(me, "usage_off")}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
+              className={bannerMeasure}
             />
             {/* Last: notices that block work come first; one update banner only. */}
-            <UpdateBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <Outlet />
+            <UpdateBanner me={me} className={bannerMeasure} />
+            {desktopScope && <SettingsLayout desktop />}
+            <Activity mode={desktopScope ? "hidden" : "visible"}>
+              <Outlet />
+            </Activity>
           </div>
         </main>
       </div>
       {me && <DisplayNamePrompt key={me.user.id} me={me} />}
-    </SidebarProvider>
+      {canCreate && (
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            data-testid="sidebar-create-upload-files"
+            onChange={handleFilesPicked}
+          />
+          <CreateArtifactSheet
+            open={mobileCreateOpen}
+            onOpenChange={setMobileCreateOpen}
+            docs={canCreateArtifacts ? me?.instance.docs : undefined}
+            canCreateArtifacts={canCreateArtifacts}
+            spaceId={targetSpaceId}
+            folderId={targetFolder?.id}
+            folderName={targetFolder?.name}
+            canCreateFolder={canCreateFolder}
+            onUploadFiles={canCreateArtifacts ? triggerUploadFiles : undefined}
+            onNewFolder={
+              canCreateFolder ? () => setNewFolderOpen(true) : undefined
+            }
+            onActionSelect={handleMobileCreateActionSelect}
+            onEscapeReturnFocus={handleMobileCreateEscapeFocus}
+          />
+          {uploadBatch && (
+            <UploadDialog
+              key={uploadBatch.n}
+              files={uploadBatch.files}
+              onClose={() => setUploadBatch(null)}
+              spaceId={targetFolder?.spaceId ?? targetSpaceId}
+              folderId={targetFolder?.id}
+              folderName={targetFolder?.name}
+            />
+          )}
+          {foldersEnabled && newFolderOpen && (
+            <FolderNameDialog
+              mode="create"
+              parentId={targetFolder?.id}
+              spaceId={targetFolder?.spaceId ?? targetSpaceId}
+              onClose={() => setNewFolderOpen(false)}
+            />
+          )}
+        </>
+      )}
+    </>
   );
 }
 
 /** Opens/collapses the sidebar. On phones, an update (Design's A) puts a dot
     on it; so does anything that lights Settings: sync trouble (D13 B) or
     departed people with artifacts to transfer. */
-function MenuTrigger({ me }: { me: Me | null }) {
+function MenuTrigger({
+  me,
+  hasDeparted,
+}: {
+  me: Me | null;
+  hasDeparted: boolean;
+}) {
   const { isMobile } = useSidebar();
   const update = instanceUpdate(me);
   const sync = syncDot(me);
-  const departed = useDeparted(me).people.length > 0;
   const dot = isMobile && shouldNudge(update);
   // A sync tone wins; departed people alone get the accent.
   const settingsTone =
-    isMobile && !dot ? (sync ?? (departed ? "accent" : null)) : null;
+    isMobile && !dot ? (sync ?? (hasDeparted ? "accent" : null)) : null;
   return (
     <span className="relative inline-flex">
       {/* Settings' dot keeps the trigger's name and describes it instead:
@@ -375,49 +617,179 @@ function ContentScrollReset({ path }: { path: string }) {
 const useGo = () => {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
-  return (e: MouseEvent, to: string) => {
+  return (e: MouseEvent, to: string, open?: () => Promise<void>) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
       return;
     e.preventDefault();
     setOpenMobile(false);
+    if (open) {
+      void open().catch(() =>
+        toast({ title: "Desktop action failed", tone: "danger" }),
+      );
+      return;
+    }
     void navigate({ to });
   };
 };
 
 function Link({
   to,
+  open,
   active,
   icon,
   label,
   count,
+  countLabel,
+  countTone,
   attention,
+  rootDropSpaceId,
+  memoryGlobalDrop,
+  action,
 }: {
   to: string;
+  open?: () => Promise<void>;
   active: boolean;
   icon: ReactNode;
   label: string;
   count?: number;
+  /** Names what `count` counts (e.g. "pending approval"); read out and shown as a tooltip. */
+  countLabel?: string;
+  countTone?: "warning";
   /** A lasting dot: a sync tone (D13 B) wins over true (something there needs an admin). */
   attention?: boolean | "warning" | "danger" | null;
+  /** When set and DnD is enabled, allows dropping artifacts here to move them to the root of that space. */
+  rootDropSpaceId?: string;
+  /** #4441: this item is the Global drop target while a project memory is dragged. */
+  memoryGlobalDrop?: boolean;
+  /** Optional inline action rendered on the right edge of the sidebar row (e.g. Library [+]). */
+  action?: ReactNode;
 }) {
   const go = useGo();
+  const dnd = useFolderDnd();
+  const [dropState, setDropState] = useState<{
+    kind: "valid" | "invalid";
+    reason?: string;
+  } | null>(null);
+  const canDropRoot = dnd.enabled && Boolean(rootDropSpaceId);
+  const memDrag = useMemoryGlobalDrag();
+  const memTarget = Boolean(memoryGlobalDrop && memDrag);
+  const [memOver, setMemOver] = useState(false);
+  // A drag that ends without dragleave/drop must not leave the ring on.
+  useEffect(() => {
+    if (!memTarget) setMemOver(false);
+  }, [memTarget]);
+  const memHandlers = memTarget
+    ? {
+        onDragOver: (e: DragEvent<HTMLLIElement>) => {
+          if (!e.dataTransfer.types.includes(MEMORY_DRAG_TYPE)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          if (!memOver) setMemOver(true);
+        },
+        onDragLeave: (e: DragEvent<HTMLLIElement>) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setMemOver(false);
+        },
+        onDrop: (e: DragEvent<HTMLLIElement>) => {
+          e.preventDefault();
+          setMemOver(false);
+          memDrag?.drop(e.dataTransfer.getData(MEMORY_DRAG_TYPE));
+        },
+      }
+    : {};
+  const dropInfo = canDropRoot
+    ? {
+        folderId: null,
+        name: "My Artifacts",
+        spaceId: rootDropSpaceId ?? null,
+        isRail: true,
+      }
+    : null;
+  const activeDrop = canDropRoot && dnd.dragging ? dropState : null;
+  const handleDragOver = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropInfo || !dnd.ownsDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const res = dnd.validateDrop(dropInfo);
+    if (res.valid) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (dropState?.kind !== "valid") setDropState({ kind: "valid" });
+    } else {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+      if (dropState?.kind !== "invalid" || dropState.reason !== res.reason) {
+        setDropState({ kind: "invalid", reason: res.reason });
+      }
+    }
+  };
+  const handleDragLeave = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropState) return;
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDropState(null);
+  };
+  const handleDrop = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropInfo || !dnd.ownsDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDropState(null);
+    void dnd.dropOnTarget(dropInfo);
+  };
   return (
-    <SidebarMenuItem>
-      <SidebarMenuButton asChild isActive={active}>
+    <SidebarMenuItem
+      data-drop-target={
+        canDropRoot ? "root" : memTarget ? "memory-global" : undefined
+      }
+      data-drop-state={
+        activeDrop?.kind ?? (memTarget && memOver ? "valid" : undefined)
+      }
+      onDragOver={canDropRoot ? handleDragOver : undefined}
+      onDragLeave={canDropRoot ? handleDragLeave : undefined}
+      onDrop={canDropRoot ? handleDrop : undefined}
+      {...memHandlers}
+      className={
+        memTarget
+          ? `oa-dnd-tree-row oa-mem-rail-target${memOver ? " oa-dnd-tree-over" : ""}`
+          : canDropRoot
+            ? `oa-dnd-tree-row${
+                activeDrop?.kind === "valid"
+                  ? " oa-dnd-tree-over"
+                  : activeDrop?.kind === "invalid"
+                    ? " oa-dnd-tree-invalid"
+                    : ""
+              }`
+            : undefined
+      }
+    >
+      <SidebarMenuButton
+        asChild
+        isActive={active}
+        className={action ? "oa-nav-has-plus" : undefined}
+      >
         <a
           href={to}
           aria-current={active ? "page" : undefined}
           aria-label={attention ? `${label}${ATTENTION}` : undefined}
-          onClick={(e) => go(e, to)}
+          onClick={(e) => go(e, to, open)}
         >
           {icon}
           <span>{label}</span>
-          {count !== undefined && count > 0 && (
+          {activeDrop?.kind === "invalid" && activeDrop.reason && (
+            <span className="oa-dnd-rail-hint oa-dnd-rail-hint-bad ml-auto">
+              {activeDrop.reason}
+            </span>
+          )}
+          {!activeDrop && count !== undefined && count > 0 && (
             <span
-              data-inbox-count=""
-              className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
+              data-inbox-count={countLabel ? undefined : ""}
+              data-nav-count={countLabel ? "" : undefined}
+              title={countLabel ? `${count} ${countLabel}` : undefined}
+              className={
+                countTone === "warning"
+                  ? "ml-auto rounded-full bg-[var(--oa-warning-soft)] px-1.5 py-px text-[11px] font-semibold tabular-nums text-[var(--oa-warning)]"
+                  : "ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
+              }
             >
               {count}
+              {countLabel && <span className="sr-only"> {countLabel}</span>}
             </span>
           )}
           {typeof attention === "string" ? (
@@ -427,26 +799,76 @@ function Link({
           )}
         </a>
       </SidebarMenuButton>
+      {action}
     </SidebarMenuItem>
   );
 }
 
-function Sidebar({ me, path }: { me: Me | null; path: string }) {
+function Sidebar({
+  me,
+  hasDeparted,
+  path,
+  canCreate,
+  canCreateArtifacts,
+  canCreateFolder,
+  createSpaceId,
+  createFolderId,
+  createFolderName,
+  mobileCreateOpen,
+  onUploadFiles,
+  onNewFolder,
+  onOpenMobileCreate,
+}: {
+  me: Me | null;
+  hasDeparted: boolean;
+  path: string;
+  canCreate: boolean;
+  canCreateArtifacts: boolean;
+  canCreateFolder: boolean;
+  createSpaceId?: string;
+  createFolderId?: string;
+  createFolderName?: string;
+  mobileCreateOpen: boolean;
+  onUploadFiles: () => void;
+  onNewFolder: () => void;
+  onOpenMobileCreate: (triggerEl: HTMLButtonElement | null) => void;
+}) {
   const role = me?.user.role;
   const guest = role === "guest";
   const on = (p: string) => path === p || path.startsWith(`${p}/`);
   const go = useGo();
   const home = guest ? "/shared" : "/";
+  const { count: pendingShares } = useIncoming(me, "sidebar");
   const { space } = useSearch({ strict: false }) as { space?: string };
-  const inSpace = Boolean(space) && hasFeature(me, "spaces");
+  const sharedRoots = new Map(
+    (hasFeature(me, "spaces") && !guest ? (me?.spaces ?? []) : [])
+      .filter((s) => s.kind === "shared" && s.id !== me?.personalSpaceId)
+      .map((s) => [s.id, s]),
+  );
+  const inSpace =
+    space &&
+    sharedRoots.has(space) &&
+    ["/", "/mine", "/shared", "/team"].includes(path);
   const update = instanceUpdate(me);
-  // Departed people with artifacts to transfer (org admins, every install).
-  const departed = useDeparted(me).people;
   const sync = syncDot(me);
+  const foldersEnabled = useFlag("folders.enabled");
+  const { bridge: desktop, sync: localSync } = useDesktopWorkspace();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const memoryEnabled = useFlag("memory.enabled");
+  const memoryPending = useMemoryPendingCount(memoryEnabled);
+  const { activeFolderId, activeFolder, ancestorIds } =
+    useActiveFolderPath(path);
+  // #4478: inside a project memory folder the project nests under Memory (DoR gpKtJnQuMzsioG8k, State 4).
+  const memoryProject =
+    memoryEnabled &&
+    activeFolder?.kind === "sealed" &&
+    activeFolder.parentId !== null
+      ? activeFolder
+      : undefined;
   return (
     <ShSidebar variant="inset">
       <SidebarHeader
-        className="h-12 justify-center gap-0 p-0 in-data-[mobile=true]:mx-2 in-data-[mobile=true]:mt-2"
+        className="h-12 justify-center gap-0 p-0 in-data-[mobile=true]:mx-2 in-data-[mobile=true]:mt-2 in-data-[mobile=true]:flex-row in-data-[mobile=true]:items-center"
         onClick={(e) => {
           if ((e.target as Element).closest("a")) go(e, home);
         }}
@@ -455,6 +877,16 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
           href={home}
           name={me?.instance.name || "Open Artifacts"}
         />
+        {desktop && !guest && isMobile && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpenMobile(false)}
+          >
+            Done
+          </Button>
+        )}
       </SidebarHeader>
       {/* The phone sheet has no inset container, so it takes the desktop's
           8px itself. */}
@@ -474,7 +906,7 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                   <>
                     <Link
                       to="/"
-                      // While a space is open, its Spaces link is current instead.
+                      // The open shared root has its own current link.
                       active={
                         (path === "/" ||
                           path === "/mine" ||
@@ -484,6 +916,37 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                       }
                       icon={I.lib}
                       label="Library"
+                      count={pendingShares}
+                      countLabel="pending cross-instance shares"
+                      countTone="warning"
+                      rootDropSpaceId={
+                        foldersEnabled && me
+                          ? (me.personalSpaceId ?? me.user.id)
+                          : undefined
+                      }
+                      action={
+                        canCreate ? (
+                          <CreateArtifactMenu
+                            trigger="sidebar"
+                            docs={
+                              canCreateArtifacts ? me?.instance.docs : undefined
+                            }
+                            canCreateArtifacts={canCreateArtifacts}
+                            spaceId={createSpaceId}
+                            folderId={createFolderId}
+                            folderName={createFolderName}
+                            canCreateFolder={canCreateFolder}
+                            onUploadFiles={
+                              canCreateArtifacts ? onUploadFiles : undefined
+                            }
+                            onNewFolder={
+                              canCreateFolder ? onNewFolder : undefined
+                            }
+                            onMobileSidebarOpen={onOpenMobileCreate}
+                            mobileSidebarExpanded={mobileCreateOpen}
+                          />
+                        ) : undefined
+                      }
                     />
                     {me && (
                       <Link
@@ -502,13 +965,82 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                         label="Agents"
                       />
                     )}
+                    {memoryEnabled && (
+                      <Link
+                        to="/memory"
+                        active={on("/memory")}
+                        icon={I.memory}
+                        label="Memory"
+                        memoryGlobalDrop
+                        count={memoryPending}
+                        countLabel="pending approval"
+                      />
+                    )}
+                    {memoryProject && (
+                      <SidebarMenuItem data-memory-rail-project="">
+                        <SidebarMenuButton
+                          asChild
+                          isActive
+                          className="pl-[22px]"
+                        >
+                          <a
+                            href={`/f/${memoryProject.id}`}
+                            aria-current="page"
+                            onClick={(e) => go(e, `/f/${memoryProject.id}`)}
+                          >
+                            <FolderOpen {...RAIL_ICON} />
+                            <span title={memoryProject.name}>
+                              {memoryProject.name}
+                            </span>
+                          </a>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    )}
                   </>
                 )}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
         </nav>
-        <SpaceSwitcher path={path} />
+        {me && !guest && (foldersEnabled || (desktop && localSync)) && (
+          <nav aria-label="My Artifacts">
+            <SidebarGroup>
+              <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
+              <SidebarGroupContent>
+                {foldersEnabled && (
+                  <FolderTree
+                    activeFolderId={activeFolderId}
+                    ancestorIds={ancestorIds}
+                  />
+                )}
+                <DesktopSidebar />
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </nav>
+        )}
+        {sharedRoots.size > 0 && (
+          <nav aria-label="Shared folders">
+            <SidebarGroup>
+              <SidebarGroupLabel>Shared folders</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <ul className="oa-ft-list" data-folder-tree="shared">
+                  {Array.from(sharedRoots.values())
+                    .sort((a, b) => a.name.localeCompare(b.name))
+                    .map((root) => (
+                      <FolderTree
+                        key={root.id}
+                        root={root}
+                        activeRoot={Boolean(inSpace && root.id === space)}
+                        inActivePath={activeFolder?.spaceId === root.id}
+                        activeFolderId={activeFolderId}
+                        ancestorIds={ancestorIds}
+                      />
+                    ))}
+                </ul>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </nav>
+        )}
         {me && !guest && (
           <>
             <SidebarSeparator className="mx-2 my-1" />
@@ -529,11 +1061,20 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                       label="Trash"
                     />
                     <Link
-                      to="/settings/members"
+                      to={
+                        sync || hasDeparted
+                          ? "/settings/members"
+                          : "/settings/profile"
+                      }
+                      open={
+                        sync || hasDeparted
+                          ? undefined
+                          : desktop?.openDesktopSettings
+                      }
                       active={path.startsWith("/settings")}
                       icon={I.gear}
                       label="Settings"
-                      attention={sync ?? departed.length > 0}
+                      attention={sync ?? hasDeparted}
                     />
                   </SidebarMenu>
                 </SidebarGroupContent>
@@ -569,7 +1110,7 @@ function TopBar({ me }: { me: Me | null }) {
           alignItems: "center",
         }}
       >
-        <PlanChip me={me} />
+        <OpenInApp />
         <ForYouBell />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

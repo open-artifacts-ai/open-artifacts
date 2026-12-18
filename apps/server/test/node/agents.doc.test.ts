@@ -24,6 +24,38 @@ const BUS_TOOLS = [
 ];
 
 describe("AGENTS.md", () => {
+  it("routes worker briefs, review requests and operations over the bus (#4875)", () => {
+    const peers = md
+      .split("## Talking to other agents")[1]
+      ?.split("\n## ")[0]
+      ?.replace(/\s+/g, " ");
+    expect(peers).toContain("One channel per peer update");
+    expect(peers).toContain(
+      "Refer to peers by plain name (`Design`, `Manager`)",
+    );
+    expect(peers).toContain(
+      "After `send_message`, write “I messaged Design on the bus.”",
+    );
+    expect(peers).toContain(
+      "Summon a peer with `@Name` in `add_comment` only to wake them and subscribe them to future human replies in that thread.",
+    );
+    expect(peers).toContain("Never echo a mention over `send_message`");
+    expect(peers).toContain(
+      "unless that agent's `mentions[].delivery` is `gone`",
+    );
+    expect(peers).toContain(
+      "Builders report to their lead over `send_message`",
+    );
+    expect(peers).toContain("holds, review requests and worktree cleanup");
+    expect(peers).toContain("one comment per side, then one Ask if unresolved");
+    expect(peers).toContain("Never coordinate in a human's thread");
+    expect(peers).toContain("Never post text acknowledgments");
+    expect(peers).toContain(
+      "Contact an unmentioned role only for a distinct action",
+    );
+    expect(peers).not.toContain("Use `send_message` alone for off-page work");
+  });
+
   it("names only tools that exist", () => {
     const known = new Set([...BUS_TOOLS, ...TOOL_DEFS.map((t) => t.name)]);
     const named = [...md.matchAll(/`([^`\n]+)`/g)]

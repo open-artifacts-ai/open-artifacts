@@ -2,21 +2,28 @@ import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
-import { AGENT_LINE } from "../src/library/NewDoc";
 import { isFresh } from "../src/viewer/doc/fresh";
 import { calls, events, installHarness, mount, server } from "./harness";
 
 installHarness();
 
+// The legacy header's New doc button (kill-switch: library.header_v2 off);
+// v2's New menu is in create-artifact-menu.test.tsx.
 const useDocs = (docs?: "on" | "needs_paid") =>
-  server.use(...createHandlers({ events, docs }), ...events.handlers);
+  server.use(
+    ...createHandlers({
+      events,
+      docs,
+      flags: { "library.header_v2": false },
+    }),
+    ...events.handlers,
+  );
 
 describe("New doc (#1100)", () => {
   it("is absent while docs are off", async () => {
     mount("/");
     await screen.findByRole("link", { name: "Landing page" });
     expect(screen.queryByRole("button", { name: "New doc" })).toBeNull();
-    expect(screen.queryByText(AGENT_LINE)).toBeNull();
   });
 
   it("is not offered to a guest", async () => {
@@ -39,11 +46,10 @@ describe("New doc (#1100)", () => {
     useDocs("on");
     const router = mount("/");
     const posts = calls("POST");
-    expect(await screen.findByText(AGENT_LINE)).toBeVisible();
-    expect(screen.getByRole("button", { name: "New doc" })).not.toHaveAttribute(
-      "aria-disabled",
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "New doc" }));
+    const button = await screen.findByRole("button", { name: "New doc" });
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByText(/Your agents can make docs too/)).toBeNull();
+    fireEvent.click(button);
     await waitFor(() =>
       expect(router.state.location.pathname).toMatch(/^\/a\/.+/),
     );
@@ -64,13 +70,43 @@ describe("New doc (#1100)", () => {
     });
   });
 
+  it.each(["needs_paid", undefined] as const)(
+    "hosted never pitches Workers Paid when /me reports docs=%s",
+    async (docs) => {
+      server.use(
+        http.get("*/api/v1/me", () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...fixtures.me.flags, "library.header_v2": false },
+            instance: {
+              ...fixtures.me.instance,
+              hosted: true,
+              plan: "free",
+              docs,
+            },
+          }),
+        ),
+      );
+      mount("/");
+      await screen.findByRole("link", { name: "Landing page" });
+      const button = screen.queryByRole("button", { name: "New doc" });
+      if (docs) {
+        expect(button).toBeVisible();
+        expect(button).not.toHaveAttribute("aria-disabled");
+      } else expect(button).toBeNull();
+      expect(screen.queryByText(/Workers Paid/)).toBeNull();
+      expect(
+        screen.queryByRole("link", { name: "See hosted plans" }),
+      ).toBeNull();
+    },
+  );
+
   it("on a free self-host shows the note, and the button points to it", async () => {
     useDocs("needs_paid");
     const router = mount("/");
     const note = await screen.findByRole("region", {
       name: "Docs need Cloudflare's Workers Paid plan",
     });
-    expect(screen.queryByText(AGENT_LINE)).toBeNull();
     expect(
       screen.getByRole("link", { name: "How to turn on Workers Paid" }),
     ).toHaveAttribute(

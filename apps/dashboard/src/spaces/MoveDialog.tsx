@@ -104,46 +104,53 @@ export function MoveDialog({
           </>
         }
       >
-        <div className="grid gap-[var(--oa-space-3)]">
-          <fieldset className="grid gap-[2px] border-0 p-0">
-            <legend className="sr-only">Space</legend>
-            {targets.map((s) => (
-              <label
-                key={s.id}
-                className="flex cursor-pointer items-center gap-[var(--oa-space-2)] rounded-md px-[var(--oa-space-2)] py-[var(--oa-space-2)] hover:bg-[var(--oa-surface-2)] has-[:checked]:bg-[var(--oa-surface-2)]"
-              >
-                <input
-                  type="radio"
-                  name="oa-move-to"
-                  value={s.id}
-                  checked={to === s.id}
-                  onChange={() => {
-                    setTo(s.id);
-                    move.reset();
-                  }}
-                />
-                <span className="flex-1 font-medium">
-                  {sharedSpaceName(s.name)}
-                </span>
-                <span className="text-[length:var(--oa-text-xs)] text-muted-foreground">
-                  {ROLE[s.myRole]}
-                </span>
-              </label>
-            ))}
-            {!fromPersonal && (
-              // Design (#1190): shown, never offered.
-              <label className="flex items-center gap-[var(--oa-space-2)] rounded-md px-[var(--oa-space-2)] py-[var(--oa-space-2)] opacity-60">
-                <input type="radio" name="oa-move-to" value="" disabled />
-                <span className="flex-1 font-medium">Personal</span>
-                <span className="text-[length:var(--oa-text-xs)] text-muted-foreground">
-                  Not allowed
-                </span>
-              </label>
-            )}
-          </fieldset>
+        <div className="grid min-w-0 gap-[var(--oa-space-3)] [overflow-wrap:anywhere]">
+          {targets.length > 0 && (
+            <fieldset className="grid min-w-0 gap-[2px] border-0 p-0">
+              <legend className="px-[var(--oa-space-2)] py-1.5 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground">
+                Shared folders
+              </legend>
+              {targets.map((s) => (
+                <label
+                  key={s.id}
+                  className="flex min-w-0 cursor-pointer items-center gap-[var(--oa-space-2)] rounded-md px-[var(--oa-space-2)] py-[var(--oa-space-2)] hover:bg-[var(--oa-surface-2)] has-[:checked]:bg-[var(--oa-surface-2)]"
+                >
+                  <input
+                    type="radio"
+                    name="oa-move-to"
+                    value={s.id}
+                    checked={to === s.id}
+                    onChange={() => {
+                      setTo(s.id);
+                      move.reset();
+                    }}
+                  />
+                  <span
+                    className="min-w-0 flex-1 whitespace-normal font-medium"
+                    title={sharedSpaceName(s.name)}
+                  >
+                    {sharedSpaceName(s.name)}
+                  </span>
+                  <span className="shrink-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
+                    {ROLE[s.myRole]}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {!fromPersonal && (
+            // Design (#1190): shown, never offered.
+            <label className="flex items-center gap-[var(--oa-space-2)] rounded-md px-[var(--oa-space-2)] py-[var(--oa-space-2)] opacity-60">
+              <input type="radio" name="oa-move-to" value="" disabled />
+              <span className="flex-1 font-medium">Personal</span>
+              <span className="text-[length:var(--oa-text-xs)] text-muted-foreground">
+                Not allowed
+              </span>
+            </label>
+          )}
           {!fromPersonal && (
             <p className="m-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
-              Space artifacts can't move back to Personal.
+              Artifacts in shared folders can't move back to Personal.
             </p>
           )}
           {impact && (

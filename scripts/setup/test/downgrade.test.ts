@@ -201,17 +201,15 @@ describe("downgrade guard", () => {
 });
 
 describe("#1315: the oldest version this release upgrades from", () => {
-  // BusHub shipped unbound (DO tag v4) in 0.109.0; a checkout past it binds
-  // BUS_HUB, so an install below 0.109.0 takes 0.109.0 first.
-  const BIND = "0.116.0";
+  const BIND = "0.373.0";
   const TOO_OLD = (live: string) =>
-    `the deployed ${live} is older than 0.109.0, the oldest version this release (${BIND}) upgrades from; upgrade to v0.109.0 first (git checkout v0.109.0, then run the same upgrade), then check out this release and run it again`;
+    `the deployed ${live} is older than 0.372.3, the oldest version this release (${BIND}) upgrades from; upgrade to v0.372.3 first (git checkout v0.372.3, then run the same upgrade), then check out this release and run it again`;
 
-  it("is 0.109.0, the first release with BusHub (tag v4) unbound", () => {
-    expect(MIN_UPGRADE_FROM).toBe("0.109.0");
+  it("is 0.372.3, the first release with StreamHub (tag v6) unbound", () => {
+    expect(MIN_UPGRADE_FROM).toBe("0.372.3");
   });
 
-  it.each(["0.99.0", "0.100.0", "0.108.9"])(
+  it.each(["0.109.0", "0.368.0", "0.372.2"])(
     "a live %s is refused with exit 2 before any write, naming the step",
     async (live) => {
       const o: Opts = {};
@@ -229,13 +227,13 @@ describe("#1315: the oldest version this release upgrades from", () => {
   it("--allow-downgrade does not bypass it", async () => {
     const o: Opts = {};
     const w = await installed(BIND, o);
-    o.healthVersion = "0.100.0";
+    o.healthVersion = "0.372.2";
     expect(await run([...UP, "--allow-downgrade"], w.deps, ROOT)).toBe(2);
-    expect(line(w, "prereqs").message).toBe(TOO_OLD("0.100.0"));
+    expect(line(w, "prereqs").message).toBe(TOO_OLD("0.372.2"));
     expect(w.ops).toEqual([]);
   });
 
-  it.each(["0.109.0", "0.110.0", "0.115.0"])(
+  it.each(["0.372.3", "0.372.4", "0.373.0"])(
     "a live %s proceeds",
     async (live) => {
       const o: Opts = {};
@@ -253,28 +251,28 @@ describe("#1315: the oldest version this release upgrades from", () => {
     expect(w.ops).toContain("deploy");
   });
 
-  it("the 0.109.0 checkout itself upgrades from below it", async () => {
+  it("the 0.372.3 checkout itself upgrades from below it", async () => {
     const o: Opts = {};
-    const w = await installed("0.109.0", o);
-    o.healthVersion = "0.100.0";
+    const w = await installed("0.372.3", o);
+    o.healthVersion = "0.372.2";
     expect(await run(UP, w.deps, ROOT)).toBe(0);
   });
 
   it("--check reports it and never blocks", async () => {
     const o: Opts = {};
     const w = await installed(BIND, o);
-    o.healthVersion = "0.100.0";
+    o.healthVersion = "0.372.2";
     expect(await run([...HOSTS, "--check"], w.deps, ROOT)).toBe(0);
     expect(line(w, "deploy").data).toMatchObject({
       repoVersion: BIND,
-      liveVersion: "0.100.0",
+      liveVersion: "0.372.2",
       belowMinUpgrade: true,
     });
     expect(w.ops).toEqual([]);
   });
 
   describe("#1427: an unknown deployed version is refused, not waved through", () => {
-    const UNKNOWN = `cannot tell which version is deployed (https://${HOSTS[HOSTS.indexOf("--app-host") + 1]}/healthz gave none and the state file has none), and this release (${BIND}) upgrades only from 0.109.0 or later; make /healthz reachable from here, or pass --deployed-version X.Y.Z with the version the install runs, then run the same upgrade again`;
+    const UNKNOWN = `cannot tell which version is deployed (https://${HOSTS[HOSTS.indexOf("--app-host") + 1]}/healthz gave none and the state file has none), and this release (${BIND}) upgrades only from 0.372.3 or later; make /healthz reachable from here, or pass --deployed-version X.Y.Z with the version the install runs, then run the same upgrade again`;
     /**
      * Installed, then a rebuilt state with no deployedVersion and a /healthz
      * with no version (or down, which the later healthcheck step also fails on).
@@ -309,34 +307,34 @@ describe("#1315: the oldest version this release upgrades from", () => {
       expect(line(w, "prereqs").message).toBe(UNKNOWN);
     });
 
-    it("--deployed-version at or past 0.109.0 proceeds", async () => {
+    it("--deployed-version at or past 0.372.3 proceeds", async () => {
       const w = await unknown();
       expect(
-        await run([...UP, "--deployed-version", "0.109.0"], w.deps, ROOT),
+        await run([...UP, "--deployed-version", "0.372.3"], w.deps, ROOT),
       ).toBe(0);
       expect(w.ops).toContain("deploy");
     });
 
-    it("--deployed-version below 0.109.0 is refused as too old", async () => {
+    it("--deployed-version below 0.372.3 is refused as too old", async () => {
       const w = await unknown();
       expect(
-        await run([...UP, "--deployed-version", "0.100.0"], w.deps, ROOT),
+        await run([...UP, "--deployed-version", "0.372.2"], w.deps, ROOT),
       ).toBe(2);
-      expect(line(w, "prereqs").message).toBe(TOO_OLD("0.100.0"));
+      expect(line(w, "prereqs").message).toBe(TOO_OLD("0.372.2"));
       expect(w.ops).toEqual([]);
     });
 
     it("a live /healthz wins over --deployed-version", async () => {
       const o: Opts = {};
       const w = await installed(BIND, o);
-      o.healthVersion = "0.100.0";
+      o.healthVersion = "0.372.2";
       expect(
-        await run([...UP, "--deployed-version", "0.110.0"], w.deps, ROOT),
+        await run([...UP, "--deployed-version", "0.372.4"], w.deps, ROOT),
       ).toBe(2);
-      expect(line(w, "prereqs").message).toBe(TOO_OLD("0.100.0"));
+      expect(line(w, "prereqs").message).toBe(TOO_OLD("0.372.2"));
     });
 
-    it.each(["v0.110.0", "0.110.0-rc.1", "0.110", "latest"])(
+    it.each(["v0.372.4", "0.372.4-rc.1", "0.110", "latest"])(
       "--deployed-version %s is not a stable X.Y.Z: an error",
       async (bad) => {
         const w = await unknown();
@@ -350,13 +348,13 @@ describe("#1315: the oldest version this release upgrades from", () => {
     it("--deployed-version needs --upgrade", async () => {
       const w = await unknown();
       expect(
-        await run([...HOSTS, "--deployed-version", "0.110.0"], w.deps, ROOT),
+        await run([...HOSTS, "--deployed-version", "0.372.4"], w.deps, ROOT),
       ).toBe(1);
       expect(w.ops).toEqual([]);
     });
 
-    it("the 0.109.0 checkout upgrades from anything, so unknown proceeds", async () => {
-      const w = await unknown("0.109.0");
+    it("the unknown-version guard applies only to checkouts past the floor", async () => {
+      const w = await unknown("0.372.3");
       expect(await run(UP, w.deps, ROOT)).toBe(0);
     });
 

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -8,29 +8,35 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, posix } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import {
   ADAPTER_CAPS,
-  BUS_CMD,
   CLIENT_VERSION,
   type DaemonClient,
   fitName,
   Hello,
-  HelloRefused,
+  SESSION_CHECK,
   systemTool,
+  winProcessInfo,
 } from "@oa/bus-ipc";
 import { procStartOf } from "./session.ts";
-import { callTool, TOOLS, type ToolResult } from "./tools.ts";
+import {
+  AGY_META_CONVERSATION,
+  AGY_META_ROOT_CONVERSATION,
+  AGY_SUBAGENT_REFUSAL,
+  AGY_UNATTRIBUTED,
+  detectT3CodeThread,
+  refuseT3AgySubagent,
+  t3codeHello,
+} from "./t3code.ts";
+import { registerBusTools } from "./tools.ts";
 
 /** The wire's agent_ref rule. */
 const AgentRefSchema = Hello.shape.agent_ref;
@@ -47,17 +53,63 @@ const AgentRefSchema = Hello.shape.agent_ref;
 /** A process's parent and executable name; null when it cannot be read. */
 export type Proc = (pid: number) => { ppid: number; name: string } | null;
 
-/** agy is one native binary named `agy` (`~/.local/bin/agy`). */
-export const isAgy = (name: string): boolean => basename(name) === "agy";
+/**
+ * Whether `name` is an Antigravity host process: the `agy` CLI binary, or
+ * the Antigravity Desktop app's `language_server` (which spawns its hooks,
+ * MCP servers and shell commands, and implements `agentapi`). A bare
+ * `language_server` without an Antigravity directory segment is refused so
+ * unrelated language servers never match.
+ */
+export function isAgy(name: string): boolean {
+  if (!name || /[\\/]$/.test(name)) return false;
+  const normalized = posix.normalize(name.replaceAll("\\", "/"));
+  const parts = normalized.split("/");
+  if (parts.includes("..")) return false;
+  const base = (parts[parts.length - 1] ?? "").replace(/\.exe$/i, "");
+  if (base === "agy") return true;
+  if (
+    base !== "language_server" &&
+    !/^language_server_(?:macos|linux|darwin|windows)_[a-z0-9_]+$/.test(base)
+  )
+    return false;
+  const dirs = parts.slice(0, -1);
+  return dirs.some((s) => /^antigravity(?:\.app|[ _-].*\.app)?$/i.test(s));
+}
 
-/** `/proc` on Linux; `ps -o ppid=,comm=` elsewhere. */
-export const readProc: Proc = (pid) => {
+/** Reads Linux `/proc/<pid>` stat, comm and exe (stripping trailing ` (deleted)`). */
+export function readLinuxProc(
+  pid: number,
+  deps: {
+    readFile?: (path: string, encoding: "utf8") => string;
+    readlink?: (path: string) => string;
+  } = {},
+): { ppid: number; name: string } | null {
+  const readFile = deps.readFile ?? readFileSync;
+  const readlink = deps.readlink ?? readlinkSync;
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const stat = readFile(`/proc/${pid}/stat`, "utf8");
     const ppid = Number(stat.slice(stat.lastIndexOf(")") + 1).split(/\s+/)[2]);
-    const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+    let name = readFile(`/proc/${pid}/comm`, "utf8").trim();
+    try {
+      const exe = readlink(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, "");
+      if (isAgy(exe) || !isAgy(name)) name = exe;
+    } catch {}
     return { ppid, name };
-  } catch {}
+  } catch {
+    return null;
+  }
+}
+
+/** `/proc` on Linux; `Get-CimInstance Win32_Process` on Windows; `ps -o ppid=,comm=` elsewhere. */
+export const readProc: Proc = (pid) => {
+  if (process.platform === "win32") {
+    const info = winProcessInfo(pid);
+    if (!info) return null;
+    const name = info.executablePath ?? info.name;
+    return name ? { ppid: info.ppid, name } : null;
+  }
+  const linux = readLinuxProc(pid);
+  if (linux) return linux;
   try {
     const out = execFileSync(
       systemTool("ps"),
@@ -140,6 +192,38 @@ export type AgyConversation = {
 /** `<bus home>/antigravity/<agy pid>.json`: written by the hook, read by the MCP server. */
 export const agyStateDir = (busHome: string) => join(busHome, "antigravity");
 
+/**
+ * #3593: `<agy pid>.conv.<conversation id>.json`, one record per conversation
+ * the hook joined for that agy process (same content as `<pid>.json`, which
+ * stays the one shown last). The hook's shell fast path looks up its own
+ * conversation here, so conversations alternating on one process each skip
+ * Node without a re-join.
+ */
+/**
+ * An id safe as a file name part on any volume: lowercase only, so two ids
+ * never differ by case alone on a case-insensitive one. The hook's shell
+ * checks the same shape.
+ */
+const FILE_SAFE_ID = /^[a-z0-9_-]{1,128}$/;
+
+/**
+ * Every ref a join accepts (AgentRefSchema: dots and colons too) has a record.
+ * A file-safe (lowercase) id is the name (`<pid>.conv.<id>.json`, which the hook's shell
+ * reads); any other is `<pid>.convx.<sha256 hex of the id>.json` (a hex of the
+ * id itself could pass a file name's length limit), which the shell never
+ * reads: it falls through to Node. The record names its id, which is checked.
+ */
+const convFile = (busHome: string, pid: number, conversationId: string) =>
+  join(
+    agyStateDir(busHome),
+    FILE_SAFE_ID.test(conversationId)
+      ? `${pid}.conv.${conversationId}.json`
+      : `${pid}.convx.${createHash("sha256").update(conversationId).digest("hex")}.json`,
+  );
+
+/** A per-conversation record's file name: the pid it is for. */
+const CONV_NAME = /^(\d+)\.convx?\.[^/]+\.json$/;
+
 /** Whether a process exists: EPERM means it does. */
 export function pidAlive(pid: number): boolean {
   try {
@@ -161,13 +245,27 @@ export function writeAgyConversation(
 ): void {
   const dir = agyStateDir(busHome);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `${c.pid}.json`);
-  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(c)}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  for (const file of [
+    join(dir, `${c.pid}.json`),
+    convFile(busHome, c.pid, c.conversationId),
+  ]) {
+    const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(c)}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+  }
   for (const name of readdirSync(dir)) {
+    // #3593: a record of an earlier process on this reused pid is not trusted.
+    const cm = CONV_NAME.exec(name);
+    if (cm && Number(cm[1]) === c.pid) {
+      const old = readOwnJson(join(dir, name)) as
+        | { procStart?: unknown }
+        | undefined;
+      if (old?.procStart !== c.procStart)
+        rmSync(join(dir, name), { force: true });
+      continue;
+    }
     // agy S3: the watcher's files of a gone agy process go with its record.
-    const m = /^(\d+)(?:\.watch|\.sent)?\.json$/.exec(name);
+    const m = /^(\d+)(?:\.watch|\.sent|\.convx?\.[^/]+)?\.json$/.exec(name);
     if (m && Number(m[1]) !== c.pid && !alive(Number(m[1])))
       rmSync(join(dir, name), { force: true });
   }
@@ -180,11 +278,39 @@ export function writeAgyConversation(
 export function readAgyConversation(
   busHome: string,
   pid: number,
+  /** #3593: that conversation's own record, not the one shown last. */
+  conversationId?: string,
+): AgyConversation | undefined {
+  const ref = conversationId === undefined ? undefined : refOf(conversationId);
+  if (conversationId !== undefined && ref === undefined) return undefined;
+  return readAgyFile(
+    conversationId === undefined
+      ? join(agyStateDir(busHome), `${pid}.json`)
+      : convFile(busHome, pid, conversationId),
+    pid,
+    conversationId,
+  );
+}
+
+/** The ref a join would accept, else undefined. */
+const refOf = (id: string): string | undefined => {
+  const r = AgentRefSchema.safeParse(id);
+  return r.success ? r.data : undefined;
+};
+
+/** Whether an id may name a conversation: what a join accepts. */
+export const isAgyConversationId = (id: unknown): id is string =>
+  typeof id === "string" && refOf(id) !== undefined;
+
+function readAgyFile(
+  file: string,
+  pid: number,
+  conversationId?: string,
 ): AgyConversation | undefined {
   let fd: number;
   try {
     fd = openSync(
-      join(agyStateDir(busHome), `${pid}.json`),
+      file,
       constants.O_RDONLY |
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
@@ -203,6 +329,7 @@ export function readAgyConversation(
       doc.pid !== pid ||
       typeof doc.procStart !== "string" ||
       !ref.success ||
+      (conversationId !== undefined && ref.data !== conversationId) ||
       typeof doc.cwd !== "string" ||
       !isAbsolute(doc.cwd)
     )
@@ -220,6 +347,34 @@ export function readAgyConversation(
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * #3593: the conversations of agy process `pid` (started at `procStart`) that
+ * have a record now. Records of an earlier process on the pid are not listed.
+ */
+export function currentAgyConversations(
+  busHome: string,
+  pid: number,
+  procStart: string,
+): AgyConversation[] {
+  const found: AgyConversation[] = [];
+  try {
+    for (const name of readdirSync(agyStateDir(busHome))) {
+      const m = CONV_NAME.exec(name);
+      if (!m || Number(m[1]) !== pid) continue;
+      const c = readAgyFile(join(agyStateDir(busHome), name), pid);
+      // The file must be the one its own id names, so no id counts twice.
+      if (
+        c?.procStart === procStart &&
+        basename(convFile(busHome, pid, c.conversationId)) === name
+      )
+        found.push(c);
+    }
+  } catch {
+    return [];
+  }
+  return found;
 }
 
 /**
@@ -617,12 +772,14 @@ export const NOT_UNDER_AGY =
   "This MCP server is for Antigravity (agy); use this harness's own bus tools.";
 
 /** agy started this server, but no conversation of it has joined yet. */
-export const AGY_NOT_JOINED = `oa-bus: this Antigravity session hasn't joined the bus yet. It joins at its first message, through the oa-bus plugin; run \`${BUS_CMD} doctor\` if it doesn't.`;
+export const AGY_NOT_JOINED = `This Antigravity session hasn't joined the bus yet. The oa-bus plugin registers it on the first message. ${SESSION_CHECK}`;
 
-const refused = (text: string): ToolResult => ({
-  content: [{ type: "text", text }],
-  isError: true,
-});
+export {
+  AGY_META_CONVERSATION,
+  AGY_META_ROOT_CONVERSATION,
+  AGY_SUBAGENT_REFUSAL,
+  AGY_UNATTRIBUTED,
+};
 
 export type AntigravityDeps = {
   connect: (hello: Hello) => Promise<DaemonClient>;
@@ -631,6 +788,9 @@ export type AntigravityDeps = {
   proc?: Proc;
   /** This server's parent: agy, when agy started it. */
   ppid?: number;
+  env?: () => Record<string, string | undefined>;
+  pid?: () => number;
+  cwd?: () => string;
 };
 
 /**
@@ -638,6 +798,12 @@ export type AntigravityDeps = {
  * reads the conversation its hook last reported, and says hello for it on a
  * connection of its own, closed after the call. A recorded start time that is
  * not the process's own (a reused pid) is not that process's conversation.
+ *
+ * When running inside T3 Code (`T3CODE_THREAD_ID`), T3 Code isolates the
+ * Antigravity provider config so the global `agy-hello` plugin hook does not
+ * run; bypass `findAgy` + conversation-file lookup, fall back to `process.cwd()`,
+ * keep the `AGY_META_ROOT_CONVERSATION` subagent refusal, and send a `t3code`
+ * hello with `provider: "antigravity"`.
  */
 export function antigravityServer(deps: AntigravityDeps): Server {
   const ppid = deps.ppid ?? process.ppid;
@@ -646,46 +812,52 @@ export function antigravityServer(deps: AntigravityDeps): Server {
     { name: "oa_bus", version: "0.1.0" },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...TOOLS],
-  }));
-  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
-    try {
-      const agy = findAgy(ppid, proc);
-      if (agy === undefined) return refused(NOT_UNDER_AGY);
-      const start = deps.procStart(agy);
-      const conv = readAgyConversation(deps.busHome(), agy);
-      if (!conv || start === null || conv.procStart !== start)
-        return refused(AGY_NOT_JOINED);
-      const hello = agyHello(conv);
-      if (!hello) return refused(AGY_NOT_JOINED);
-      let client: DaemonClient;
-      try {
-        client = await deps.connect(hello);
-      } catch (e) {
-        const reason =
-          e instanceof HelloRefused && e.reason
-            ? e.reason
-            : e instanceof Error
-              ? e.message
-              : String(e);
-        return refused(
-          `Open Artifacts bus did not accept this session: ${reason}`,
-        );
+  registerBusTools(
+    server,
+    async (meta) => {
+      const env = (deps.env ?? (() => process.env))();
+      const t3 = detectT3CodeThread(env);
+
+      let hello: Hello | undefined;
+      if (t3) {
+        const subagentRefusal = refuseT3AgySubagent(meta);
+        if (subagentRefusal !== undefined) return subagentRefusal;
+        hello = t3codeHello({
+          threadId: t3.threadId,
+          pid: (deps.pid ?? (() => process.pid))(),
+          cwd: (deps.cwd ?? (() => process.cwd()))(),
+          provider: "antigravity",
+        });
+      } else {
+        const agy = findAgy(ppid, proc);
+        if (agy === undefined) return NOT_UNDER_AGY;
+        const start = deps.procStart(agy);
+        // #3593: agy names the calling conversation in the call's _meta; that
+        // conversation's own record answers, so a parent and a subagent on one
+        // process each speak as themselves. Without it: the one shown last.
+        const named = meta?.[AGY_META_CONVERSATION];
+        // A named conversation of the wrong type or shape is never guessed at.
+        if (named !== undefined && !isAgyConversationId(named))
+          return AGY_UNATTRIBUTED;
+        // Named: that conversation's own record. Not named: the one current
+        // record there is; none is not joined, several can't be told apart
+        // (the shown-last one may be a subagent's), so fail closed.
+        let conv: AgyConversation | undefined;
+        if (typeof named === "string")
+          conv = readAgyConversation(deps.busHome(), agy, named);
+        else if (start !== null) {
+          const live = currentAgyConversations(deps.busHome(), agy, start);
+          if (live.length > 1) return AGY_UNATTRIBUTED;
+          conv = live[0];
+        }
+        if (!conv || start === null || conv.procStart !== start)
+          return AGY_NOT_JOINED;
+        hello = agyHello(conv);
       }
-      try {
-        return await callTool(
-          req.params.name,
-          (req.params.arguments ?? {}) as Record<string, unknown>,
-          client,
-          extra.signal,
-        );
-      } finally {
-        client.close();
-      }
-    } catch (e) {
-      return refused(`oa-bus: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  });
+      if (!hello) return AGY_NOT_JOINED;
+      return deps.connect(hello);
+    },
+    deps.busHome,
+  );
   return server;
 }

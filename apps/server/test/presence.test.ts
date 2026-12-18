@@ -5,7 +5,9 @@ import { env } from "cloudflare:workers";
 import { type Member, newId, R, retryAfterFromClose } from "@oa/shared";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import { mw } from "../src/auth/route-policy.js";
+import { listAllUserGrants } from "../src/mcp/oauth-api.js";
 import type { AppType } from "../src/routes/index.js";
 import { mountRoutes } from "../src/routes/index.js";
 import {
@@ -30,7 +32,8 @@ import {
 } from "../src/services/members.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, deferred, login } from "./helpers.js";
+import { oauthToken } from "./mcp-helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -378,6 +381,73 @@ describe("UserPresence", () => {
     expect(await ws.data.closed).toBe(4403);
     expect(await ws.events.closed).toBe(4403);
   });
+
+  it.each(["held", "background", "failed"])(
+    "a %s owner alert cannot delay credential revocation or live socket closure",
+    async (delivery) => {
+      await mk(`pr-remaining-${delivery}`, "owner");
+      const former = await mk(`pr-former-${delivery}`, "owner");
+      const id = former.userId;
+      await oauthToken(former.email, "Owner Agent", former);
+      await createPat(env, id, "before removal");
+      expect((await listAllUserGrants(env, id)).items).toHaveLength(1);
+      const art = await pub();
+      const ws = await openSockets(former, art);
+      expect(await openSocketCount(art)).toBe(2);
+
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const send = vi.fn(async () => {
+        started.resolve();
+        if (delivery === "failed") throw new Error("mail failed");
+        await release.promise;
+        return { messageId: "delivered" };
+      });
+      const tasks: Promise<unknown>[] = [];
+      const removing = setUserStatus(
+        {
+          ...env,
+          EMAIL_FROM: "from@example.org",
+          EMAIL: { send } as unknown as SendEmail,
+        },
+        id,
+        "removed",
+        "directory_delete",
+        SYSTEM_ACTOR,
+        delivery === "background"
+          ? {
+              waitUntil: (task) => {
+                tasks.push(task);
+              },
+            }
+          : undefined,
+      );
+      try {
+        if (delivery === "failed") await removing;
+        else await started.promise;
+        if (delivery === "background") {
+          expect(tasks).toHaveLength(1);
+          await removing;
+        }
+        expect(send).toHaveBeenCalled();
+        expect((await listAllUserGrants(env, id)).items).toEqual([]);
+        expect(
+          await env.DB.prepare(
+            "select revoked_at from tokens where user_id = ?",
+          )
+            .bind(id)
+            .first("revoked_at"),
+        ).toEqual(expect.any(Number));
+        expect(await openSocketCount(art)).toBe(0);
+        expect(await ws.data.closed).toBe(4403);
+        expect(await ws.events.closed).toBe(4403);
+      } finally {
+        release.resolve();
+        await removing;
+        await Promise.all(tasks);
+      }
+    },
+  );
 
   it("a role change closes the member's sockets", async () => {
     const u = await mk(`pr-role-${newId().slice(0, 4)}`, "member");

@@ -5,6 +5,8 @@
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { callTool, TOOLS } from "@oa/bus-adapter-claude-code";
+import { ADAPTER_CAPS } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFolders } from "../src/folders.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
@@ -52,18 +54,99 @@ const filesOf = async (
 };
 
 describe("folder map wired into the daemon (#2793 S6)", () => {
-  it("an unmapped folder's session is told to run use in that folder", async () => {
+  it("all nine tools show only the attested folder and configured aliases (#4995)", async () => {
     const home = twoInstanceHome();
-    const h = await daemonHarness({ instancesHome: home });
     const dir = scratch("ob-s6-u-");
-    const client = await h.adapter("u1", { cwd: dir });
+    writeFolders(
+      { map: { "/unrelated/project": "b" }, no: {}, seen: {} },
+      home,
+    );
+    const h = await daemonHarness({
+      instancesHome: home,
+      attest: () => ({ ok: true, cwd: dir }),
+    });
+    const client = await h.adapter("u1", {
+      cwd: "/unrelated/project",
+      caps: [ADAPTER_CAPS.follow, ADAPTER_CAPS.reach],
+    });
+    const expected = `The folder "${dir}" is not mapped to an Open Artifacts instance. The configured instances are main and b. Ask the user to run \`oa-bus use <instance>\` in this folder, or start the session in a connected folder listed by \`oa-bus status --instances\`. To reach agents in another project on the same instance, run \`oa-bus link . <other-folder>\`.`;
     expect(await client.request({ type: "self", row: true })).toMatchObject({
       type: "error",
       code: "hub_unavailable",
-      message:
-        "This folder is not connected to a bus instance. Run npx @open-artifacts/bus use in this folder.",
+      message: expected,
+      unmapped: { cwd: dir, instances: ["main", "b"] },
     });
+    const args = {
+      to: "other",
+      text: "private-message",
+      msg_id: "mmmmmmmmmmmmmmm1",
+      state: "working",
+      artifact: "project",
+      namespaces: ["example"],
+    };
+    for (const { name } of TOOLS) {
+      const out = await callTool(name, args, client);
+      expect(out, name).toEqual({
+        isError: true,
+        content: [{ type: "text", text: expected }],
+      });
+      expect(JSON.stringify(out)).not.toMatch(
+        /SECRET|oa_machine_|example\.test|unrelated|private-message/,
+      );
+    }
+    // Internal identity and habits still work, without sending to a guessed hub.
+    expect(await client.request({ type: "self" })).toMatchObject({
+      type: "agent",
+      agent: { live: false },
+    });
+    expect((await client.request({ type: "habits" })).type).toBe("habits");
     expect(h.daemon.agents.byRef("u1")?.instance).toBeUndefined();
+    await h.barrier();
+    expect(h.of("agent_up")).toEqual([]);
+    expect(h.of("send")).toEqual([]);
+  });
+
+  it("does not advertise a placeholder main when no instance is configured (#4995)", async () => {
+    const h = await daemonHarness({
+      instancesHome: scratch("ob-empty-"),
+      homeLookup: () => ({ unmapped: true }),
+    });
+    const client = await h.adapter("empty", { cwd: "/work/oa-mac-test" });
+    expect(await callTool("self", {}, client)).toEqual({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: 'The folder "/work/oa-mac-test" is not mapped to an Open Artifacts instance. No instances are configured. Run `oa-bus install` first. Ask the user to run `oa-bus use <instance>` in this folder, or start the session in a connected folder listed by `oa-bus status --instances`. To reach agents in another project on the same instance, run `oa-bus link . <other-folder>`.',
+        },
+      ],
+    });
+  });
+
+  it("omits unreadable aliases, addresses and credential-shaped directory names from the IPC error (#4995)", async () => {
+    const home = twoInstanceHome();
+    writeFileSync(join(home, "instances", "b.json"), "malformed-SECRET");
+    writeFileSync(
+      join(home, "instances", "oa_pat_SECRET.json"),
+      JSON.stringify({ hub: "https://private.example.test" }),
+      { mode: 0o600 },
+    );
+    const h = await daemonHarness({ instancesHome: home });
+    const client = await h.adapter("u2", {
+      cwd: `/work/${TOKEN_B}/oa_pat_SECRET/subfolder`,
+    });
+    const response = await client.request({ type: "self", row: true });
+    expect(response).toMatchObject({
+      type: "error",
+      unmapped: {
+        cwd: "/work/[redacted]/[redacted]/subfolder",
+        instances: ["main"],
+      },
+      message: expect.stringContaining("The configured instance is main."),
+    });
+    expect(JSON.stringify(response)).not.toMatch(
+      /SECRET|oa_machine_|example\.test|machine\.json/,
+    );
   });
 
   it("a mapped folder gets no note; a changed suggestion is said once and moves nothing", async () => {

@@ -1,6 +1,12 @@
-import { type DirectoryMode, type Me, R } from "@oa/shared";
+import {
+  type DirectoryMode,
+  type Me,
+  R,
+  SETTINGS_DIRECTORY_FLAG,
+} from "@oa/shared";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { InstanceDirectory, SyncState } from "../api/contract";
+import { useFlag } from "../api/useFlag";
 import { AppLink } from "../library/AppLink";
 import { Notice } from "./Notice";
 
@@ -92,6 +98,7 @@ export function SyncBanner({
   /** The page's content column, so the banner's edges line up with it. */
   className?: string;
 }) {
+  const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
   const d = me?.instance.directory ?? null;
   const role = me?.user.role;
   const [dismissed, setDismissed] = useState(read);
@@ -99,6 +106,7 @@ export function SyncBanner({
   const admin = role === "owner" || role === "admin";
   // Only a running sync (google) can break; frozen and off never show it (#2009).
   const state =
+    directoryEnabled &&
     d?.banner &&
     admin &&
     shownDirectoryMode(me) === "google" &&
@@ -176,6 +184,7 @@ export function SyncBanner({
  * frozen). Business and self-host (no billing block) follow the server's mode.
  */
 export function shownDirectoryMode(me: Me | null): DirectoryMode {
+  if (!me?.flags[SETTINGS_DIRECTORY_FLAG]) return "off";
   const mode = me?.instance.directory?.mode ?? "off";
   const tier = me?.instance.billing?.tier;
   if (tier && tier !== "business") return "off";

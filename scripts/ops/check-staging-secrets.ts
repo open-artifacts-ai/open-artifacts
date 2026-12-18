@@ -5,6 +5,9 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stripJsonc } from "../../packages/bundle/src/template.ts";
+
+export { stripJsonc };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -33,11 +36,8 @@ function stripComments(src: string): string {
   return out;
 }
 
-export const stripJsonc = (src: string) =>
-  stripComments(src).replace(/,(\s*[}\]])/g, "$1");
-
 const BINDING =
-  /^(D1Database|R2Bucket|KVNamespace|Fetcher|RateLimit|DurableObjectNamespace|SendEmail|ImagesBinding)(<[^;{}]*>)?$/;
+  /^(D1Database|R2Bucket|KVNamespace|Fetcher|RateLimit|DurableObjectNamespace|SendEmail|ImagesBinding|Ai|Vectorize)(<[^;{}]*>)?$/;
 const LITERAL_UNION = /^\|?\s*("[^"]*"|'[^']*')(\s*\|\s*("[^"]*"|'[^']*'))*$/;
 
 function interfaceBody(src: string): string {

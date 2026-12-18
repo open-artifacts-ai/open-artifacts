@@ -1,11 +1,19 @@
 import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { RestorableKind } from "@oa/bus-ipc";
+import {
+  inspectT3CodeRuntime,
+  inspectT3CodeToken,
+  launchT3CodeThread,
+  verifyT3CodeTokenForRuntime,
+} from "@oa/bus-daemon";
+import type { StartableKind } from "@oa/bus-ipc";
 import { BusNameSchema } from "@oa/bus-protocol";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
 import { kindLabel } from "../copy.ts";
 import { launchTerminalTab, type TabLaunchSpec } from "../launcher.ts";
+import { t3codeAccessFix, t3codeHome, toT3Fetch } from "../steps/t3code.ts";
 import {
+  cancelLocalLaunch,
   explainDaemonError,
   queryRestoreState,
   registerLocalLaunch,
@@ -18,7 +26,7 @@ export type StartOpts = {
   message?: string;
 };
 
-function parseApp(raw: string): RestorableKind | undefined {
+function parseApp(raw: string): StartableKind | undefined {
   const s = raw.trim().toLowerCase();
   if (
     s === "" ||
@@ -30,6 +38,15 @@ function parseApp(raw: string): RestorableKind | undefined {
     return "claude-code";
   if (s === "2" || s === "codex") return "codex";
   if (s === "3" || s === "pi") return "pi";
+  if (s === "4" || s === "opencode") return "opencode";
+  if (
+    s === "5" ||
+    s === "t3" ||
+    s === "t3code" ||
+    s === "t3-code" ||
+    s === "t3 code"
+  )
+    return "t3code";
   return undefined;
 }
 
@@ -60,10 +77,11 @@ export type StartOutcome =
   | {
       ok: true;
       roleName: string;
-      kind: RestorableKind;
+      kind: StartableKind;
       folder: string;
       appLabel: string;
       displayDir: string;
+      threadId?: string;
     }
   | { ok: false; reason: "bad_app"; given: string; error: string }
   | { ok: false; reason: "missing_fields"; error: string }
@@ -89,7 +107,7 @@ export async function executeStart(
       ok: false,
       reason: "bad_app",
       given,
-      error: `Unknown app "${given}". Choose Claude Code (1), Codex (2), or Pi (3).`,
+      error: `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), OpenCode (4), or T3 Code (5).`,
     };
   }
 
@@ -120,6 +138,115 @@ export async function executeStart(
       reason: "not_dir",
       displayDir,
       error: `${displayDir} is not a directory.`,
+    };
+  }
+
+  if (kind === "t3code") {
+    const t3Home = t3codeHome(ctx.userHome, ctx.env);
+    const runtime = inspectT3CodeRuntime(t3Home);
+    if (runtime.state !== "ok") {
+      const reason =
+        runtime.state === "invalid"
+          ? runtime.reason
+          : runtime.state === "dead_pid"
+            ? `T3 Code server process ${runtime.runtime.pid} is not running`
+            : "T3 Code server is not running";
+      return {
+        ok: false,
+        reason: "failed",
+        error: `Could not launch T3 Code thread: ${reason}. Start T3 Code and try again.`,
+      };
+    }
+    const tokenInfo = inspectT3CodeToken(ctx.home);
+    if (tokenInfo.state !== "ok") {
+      return {
+        ok: false,
+        reason: "failed",
+        error: `Could not launch T3 Code thread: ${tokenInfo.state === "none" ? `T3 Code session token is missing. Run ${ctx.busCmd} install --t3code-oauth` : tokenInfo.reason}.`,
+      };
+    }
+    const binding = verifyT3CodeTokenForRuntime(
+      tokenInfo.record,
+      runtime.runtime,
+      t3Home,
+    );
+    if (!binding.ok) {
+      return {
+        ok: false,
+        reason: "failed",
+        error: `Could not launch T3 Code thread: ${binding.reason}.`,
+      };
+    }
+    const launchReq = {
+      mode: "start" as const,
+      kind,
+      roleName,
+      cwd: folder,
+    };
+    const reg = await registerLocalLaunch(ctx, launchReq);
+    if (!reg.ok) {
+      if (reg.reason === "role_exists") {
+        return {
+          ok: false,
+          reason: "role_exists",
+          error: "That role already exists. Choose another name.",
+        };
+      }
+      return {
+        ok: false,
+        reason: "failed",
+        error: `Could not start ${roleName} (${reg.reason ?? "error"}).`,
+      };
+    }
+    const rollbackReservation = async () => {
+      try {
+        await cancelLocalLaunch(ctx, launchReq);
+      } catch {
+        // Best effort: older daemons may not support cancel_launch.
+      }
+    };
+    let launched: Awaited<ReturnType<typeof launchT3CodeThread>>;
+    try {
+      launched = await launchT3CodeThread({
+        runtime: runtime.runtime,
+        expectedOrigin: tokenInfo.record.origin,
+        token: tokenInfo.record.token,
+        cwd: folder,
+        title: roleName,
+        message: firstMessage,
+        fetch: toT3Fetch(ctx.fetch),
+      });
+    } catch (e) {
+      await rollbackReservation();
+      return {
+        ok: false,
+        reason: "failed",
+        error: `Could not launch T3 Code thread: ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+    if (!launched.ok) {
+      await rollbackReservation();
+      const recovery =
+        launched.kind === "unauthorized"
+          ? `. Run ${ctx.busCmd} install --t3code-oauth to reconnect.`
+          : launched.kind === "capability_denied" ||
+              launched.kind === "runtime_mode_escalation_denied"
+            ? `. ${t3codeAccessFix(ctx.busCmd)}`
+            : "";
+      return {
+        ok: false,
+        reason: "failed",
+        error: `Could not launch T3 Code thread: ${launched.message}${recovery}`,
+      };
+    }
+    return {
+      ok: true,
+      roleName,
+      kind,
+      folder,
+      appLabel: kindLabel(kind),
+      displayDir: tilde(ctx, folder),
+      ...(launched.threadId ? { threadId: launched.threadId } : {}),
     };
   }
 
@@ -175,7 +302,7 @@ export async function executeStart(
 }
 
 /**
- * `oa-bus start` (#3530): asks for a role name, app (Claude Code, Codex, Pi),
+ * `oa-bus start` (#3530): asks for a role name, app,
  * project folder, and first message; refuses duplicate role names; registers
  * a local launch handover with the daemon and opens a new terminal tab.
  */
@@ -206,9 +333,12 @@ export async function start(opts: StartOpts, ctx: Ctx): Promise<number> {
   const rawApp =
     opts.app !== undefined
       ? opts.app
-      : await read("App (1: Claude Code, 2: Codex, 3: Pi) [1]: ");
+      : await read(
+          "App (1: Claude Code, 2: Codex, 3: Pi, 4: OpenCode, 5: T3 Code) [1]: ",
+        );
   // Validate app early in interactive CLI before prompting folder/message.
-  if (!parseApp(rawApp)) {
+  const app = parseApp(rawApp);
+  if (!app) {
     sayErr(ctx, ctx.copy.startBadApp(rawApp.trim()));
     return 1;
   }
@@ -241,7 +371,13 @@ export async function start(opts: StartOpts, ctx: Ctx): Promise<number> {
         sayErr(ctx, ctx.copy.startRoleExists());
         break;
       case "failed":
-        sayErr(ctx, ctx.copy.failed(outcome.error));
+        // The generic failure line clips out the middle of T3's recovery steps.
+        sayErr(
+          ctx,
+          app === "t3code"
+            ? ctx.copy.check("fail", outcome.error.split("\n")[0] ?? "")
+            : ctx.copy.failed(outcome.error),
+        );
         break;
     }
     return 1;

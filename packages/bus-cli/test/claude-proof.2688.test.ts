@@ -26,7 +26,11 @@ import {
   installAdapters,
   uninstallAdapters,
 } from "../src/steps/adapters.ts";
-import { installProof, isProofHelper } from "../src/steps/claude-proof.ts";
+import {
+  installProof,
+  isProofHelper,
+  uninstallProof,
+} from "../src/steps/claude-proof.ts";
 import { claudeProofChecks } from "../src/steps/claude-proof-check.ts";
 import { fakeCtx, TOKEN } from "./fake.ts";
 
@@ -427,13 +431,13 @@ describe("doctor, Claude entries (#2688)", () => {
     const out = await lines(s);
     expect(out).toEqual([
       "Claude Code: the open-artifacts entry (user scope) has no session helper, so what it posts can't be tied to this session.",
-      "  Fix: run npx @open-artifacts/bus install",
+      "  Fix: run oa-bus install",
       "Claude Code: the mine entry (local scope, project /work/a) has a headersHelper that is not oa-bus's, so oa-bus left it alone.",
       expect.stringMatching(
         /^ {2}Fix: remove that headersHelper from the entry in .*\.claude\.json, then run .* install$/,
       ),
       "Claude Code: automatic linking is off for this bus.",
-      "  Fix: run npx @open-artifacts/bus install once to turn it on",
+      "  Fix: run oa-bus install once to turn it on",
     ]);
   });
 
@@ -444,7 +448,7 @@ describe("doctor, Claude entries (#2688)", () => {
     expect(out).toEqual([
       "Claude Code: the open-artifacts entry (user scope) shows as this session on pages.",
       "Claude Code: the $(evil) x entry (project scope, .mcp.json in this folder) is not set up by the bus; it links only if it has our helper and the folder is trusted.",
-      "  Re-add it at user scope with Claude Code, then run npx @open-artifacts/bus install.",
+      "  Re-add it at user scope with Claude Code, then run oa-bus install.",
     ]);
     expect(out.join("\n")).not.toContain("claude mcp");
   });
@@ -535,9 +539,9 @@ describe("doctor, Claude entries (#2688)", () => {
     const before = await lines(s);
     expect(before).toEqual([
       "Claude Code: the open-artifacts entry (user scope) has the helper, but was set up by another bus or an older install.",
-      "  Fix: run npx @open-artifacts/bus install to adopt it",
+      "  Fix: run oa-bus install to adopt it",
       "Claude Code: automatic linking is off for this bus.",
-      "  Fix: run npx @open-artifacts/bus install once to turn it on",
+      "  Fix: run oa-bus install once to turn it on",
     ]);
     await installAdapters(s.deps);
     expect((await lines(s))[0]).toContain("shows as this session");
@@ -856,4 +860,39 @@ describe("trust, symlinks and existing installs (#2688)", () => {
       `${BIN} mcp-proof`,
     );
   });
+});
+
+it("restores remaining Claude profiles and clears the proxy records after one profile becomes malformed", () => {
+  const { h, file } = setup("{");
+  try {
+    const record = join(h, "install.json");
+    const other = join(h, "other.json");
+    const installed = {
+      command: BIN,
+      args: ["mcp-artifacts", "--instance", HUB],
+    };
+    writeFileSync(other, JSON.stringify({ mcpServers: { oa: installed } }));
+    writeFileSync(
+      record,
+      JSON.stringify({
+        keep: true,
+        claudeProof: [file, other].map((f) => ({
+          file: f,
+          entry: "oa",
+          original: null,
+          proxy: { before: http(), installed },
+        })),
+      }),
+    );
+    expect(
+      uninstallProof({ file, record, write: (p, t) => writeFileSync(p, t) }),
+    ).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("{");
+    expect(JSON.parse(readFileSync(other, "utf8")).mcpServers.oa).toEqual(
+      http(),
+    );
+    expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({ keep: true });
+  } finally {
+    rmSync(h, { recursive: true, force: true });
+  }
 });

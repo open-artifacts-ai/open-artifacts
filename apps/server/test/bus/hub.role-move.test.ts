@@ -590,14 +590,8 @@ describe("a moved role takes the old session's notices along (#3132)", () => {
     const r1 = uniq("one");
     const r2 = uniq("two");
     await s.setRole(r1, a.id);
-    expect(await s.hub.putRole(s.namespace, r2, a.id)).toEqual({
-      ok: false,
-      reason: "holds_role",
-      currentRole: r1,
-    });
-    expect(
-      (await s.hub.putRole(s.namespace, r2, a.id, { replace: true })).ok,
-    ).toBe(true);
+    // #3933: assigning a second role frees the first (no holds_role).
+    expect((await s.hub.putRole(s.namespace, r2, a.id)).ok).toBe(true);
     await s.setRole(r1, b.id);
     const n = note(
       { namespace: s.namespace, name: r2 },

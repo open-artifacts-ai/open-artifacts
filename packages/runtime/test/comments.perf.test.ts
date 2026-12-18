@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 // Count how often anchors are resolved: scroll and resize must never do it.
 const resolved = vi.hoisted(() => ({ calls: 0, builds: 0 }));
@@ -66,6 +74,7 @@ function boot() {
     },
     send: (m) => void sent.push(m),
   });
+  onTestFinished(c.dispose);
   const shell = (m: object) => {
     for (const h of handlers) h({ oa: 1, ...m });
   };
@@ -107,7 +116,90 @@ describe("many anchors", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("waits for the complete body before observing or resolving an early thread (#5013)", () => {
+    const state = vi
+      .spyOn(document, "readyState", "get")
+      .mockReturnValue("loading");
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 900, 200, 30),
+    );
+    document.body.innerHTML = "<p>First chunk</p>";
+    const { c, shell, sent } = boot();
+    shell({ type: "comments.mode", mode: "select" });
+    shell({ type: "comments.set", threads: [] });
+    shell({
+      type: "comments.set",
+      threads: [
+        { id: "late", anchor: createTextAnchor("Last chunk", 0, 10, 1) },
+      ],
+    });
+    shell({ type: "comments.focus", id: "late" });
+    c.flush();
+    expect(observe).not.toHaveBeenCalled();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(resolved.builds).toBe(0);
+    document.body.insertAdjacentHTML("beforeend", "<p>Last chunk</p>");
+    state.mockReturnValue("interactive");
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(observe).toHaveBeenCalledWith(
+      document.documentElement,
+      expect.objectContaining({
+        childList: true,
+        subtree: true,
+        characterData: true,
+      }),
+    );
+    const options = observe.mock.calls[0][1];
+    expect(options?.attributes && !options.attributeFilter).toBeFalsy();
+    expect(options?.attributeFilter ?? []).not.toContain("data-oa-id");
+    expect(resolved.builds).toBe(1);
+    expect(scroll).toHaveBeenCalledOnce();
+    // This quote has no block fallback, so resolving it needs only the index.
+    expect(document.querySelector("[data-oa-id]")).toBeNull();
+    expect(sent.at(-1)).toMatchObject({
+      type: "comment.positions",
+      positions: [{ id: "late", state: "exact" }],
+    });
+  });
+
+  it("does not walk or stamp a large body for empty lists, pins, scroll or resize (#5013)", () => {
+    document.body.innerHTML = `<table>${"<tr><td><a>Row</a></td></tr>".repeat(2200)}</table>`;
+    const walks = vi.spyOn(document, "createTreeWalker");
+    const { c, shell, frame, sent } = boot();
+    shell({ type: "comments.mode", mode: "select" });
+    shell({ type: "comments.set", threads: [] });
+    expect(sent.at(-1)).toMatchObject({
+      type: "comment.positions",
+      positions: [],
+    });
+    shell({
+      type: "comments.set",
+      threads: [{ id: "p", anchor: { kind: "pin", x: 0, y: 0 } }],
+    });
+    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("scroll"));
+    frame();
+    c.flush();
+    expect(
+      walks.mock.calls.filter(([root]) => root === document.body),
+    ).toHaveLength(0);
+    expect(resolved.builds).toBe(0);
+    expect(document.querySelector("[data-oa-id]")).toBeNull();
+  });
+
+  it("does not attach after disposal during parse (#5013)", () => {
+    vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    const { c } = boot();
+    c.dispose();
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(observe).not.toHaveBeenCalled();
   });
 
   it("resolves once per text version; scroll and resize only re-measure", async () => {
@@ -127,7 +219,6 @@ describe("many anchors", () => {
     }
     expect(resolved.builds).toBe(1);
     expect(resolved.calls).toBe(100);
-    c.dispose();
   });
 
   it(
@@ -135,7 +226,7 @@ describe("many anchors", () => {
     async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const threads = pageAndThreads();
-      const { c, shell, frame } = boot();
+      const { shell, frame } = boot();
       shell({ type: "comments.mode", mode: "select" });
       shell({ type: "comments.set", threads });
       expect(resolved.builds).toBe(1);
@@ -154,7 +245,6 @@ describe("many anchors", () => {
       const before = resolved.builds;
       await vi.advanceTimersByTimeAsync(200);
       expect(resolved.builds).toBeLessThanOrEqual(before + 1);
-      c.dispose();
     },
     ANCHOR_TIMEOUT_MS,
   );

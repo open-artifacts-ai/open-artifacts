@@ -1,4 +1,10 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +15,7 @@ import {
   revokedMarker,
   START_ERROR_CODES,
   StartError,
+  writeRevokedMarker,
 } from "../src/config.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
@@ -80,7 +87,11 @@ describe("lasting start failures carry a stable code", () => {
     // An older daemon's marker names no token: it still holds.
     writeFileSync(join(dir, "revoked"), "{}");
     expect(() => readConfig()).toThrow(revoked);
-    writeFileSync(join(dir, "revoked"), revokedMarker(token));
+    const snapshot = join(dir, "old-marker");
+    linkSync(join(dir, "revoked"), snapshot);
+    writeRevokedMarker(join(dir, "revoked"), token);
+    // A reader of the previous inode never observes a truncated marker.
+    expect(readFileSync(snapshot, "utf8")).toBe("{}");
     expect(() => readConfig()).toThrow(revoked);
     expect(readFileSync(join(dir, "revoked"), "utf8")).not.toContain(token);
     writeFileSync(join(dir, "revoked"), revokedMarker(newMachineToken()));

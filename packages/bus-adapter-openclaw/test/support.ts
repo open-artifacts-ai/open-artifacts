@@ -12,11 +12,13 @@ export class Hub {
   clients: FakeClient[] = [];
   down = false;
   /** What the daemon's welcome lists in `caps` (#1856: `link` takes a link_proof). */
-  welcomeCaps: string[] | undefined = ["link"];
+  welcomeCaps: string[] | undefined = ["link", "link_origin"];
   /** How the daemon answers a link_proof: bound, not bound, or an error frame. */
   proofAnswer: "bound" | "unbound" | "error" | "hang" = "bound";
   /** Every link_proof the daemon got: which root's link, and the hash. */
-  proofs: { ref: string; hash: string; client: FakeClient }[] = [];
+  boundOrigin?: string;
+  proofs: { ref: string; hash: string; origin?: string; client: FakeClient }[] =
+    [];
   /** How the daemon answers `habits`: a string, null (opted out), "error", or "hang". */
   habitsAnswer: string | null | "error" | "hang" = "bus habits rules";
   /** Count of `habits` requests received by the fake daemon. */
@@ -68,6 +70,25 @@ export class FakeClient {
   onNotice(cb: (t: string) => void) {
     this.ncb = cb;
   }
+  private ccb?: () => void;
+  /** #3593: while set, a link_proof reply waits until `settle` or `fail`. */
+  hold = false;
+  private deferred: { res: (v: unknown) => void; rej: (e: Error) => void }[] =
+    [];
+  settle(bound: boolean) {
+    this.deferred.shift()?.res({ type: "link_proofed", bound });
+  }
+  fail() {
+    this.deferred.shift()?.rej(new Error("closed"));
+  }
+  onClose(cb: () => void) {
+    this.ccb = cb;
+  }
+  /** The daemon went away: the link closes and its close callback runs. */
+  drop() {
+    this.state = "closed";
+    this.ccb?.();
+  }
   notice(t: string) {
     this.ncb?.(t);
   }
@@ -75,17 +96,25 @@ export class FakeClient {
     this.hub.acks.push(id);
     this.hub.unacked.delete(id);
   }
-  async request(f: { type: string; hash?: string }) {
+  async request(f: { type: string; hash?: string; origin?: string }) {
     if (f.type === "link_proof") {
       this.hub.proofs.push({
         ref: this.ref,
         hash: String(f.hash),
+        origin: f.origin,
         client: this,
       });
+      if (this.hold)
+        return new Promise((res, rej) => this.deferred.push({ res, rej }));
       if (this.hub.proofAnswer === "hang") return new Promise<never>(() => {});
       if (this.hub.proofAnswer === "error")
         return { type: "error", code: "bad_frame", message: "no" };
-      return { type: "link_proofed", bound: this.hub.proofAnswer === "bound" };
+      return {
+        type: "link_proofed",
+        bound:
+          this.hub.proofAnswer === "bound" &&
+          (!this.hub.boundOrigin || f.origin === this.hub.boundOrigin),
+      };
     }
     if (f.type === "habits") {
       this.hub.habitsRequests++;
@@ -115,7 +144,9 @@ export class FakeClient {
     return { type: "error", code: "bad_frame", message: "no" };
   }
   close() {
+    if (this.state === "closed") return;
     this.state = "closed";
+    this.ccb?.();
   }
 }
 
@@ -136,6 +167,8 @@ export function newBus(hub: Hub, over: Partial<BusDeps> = {}) {
     stateDir: () => "/state/.openclaw",
     settleMs: 0,
     sweepMs: 0,
+    // #3593: backoff timers never fire on their own in tests; a test injects `schedule`.
+    schedule: () => () => {},
     ...over,
   });
 }

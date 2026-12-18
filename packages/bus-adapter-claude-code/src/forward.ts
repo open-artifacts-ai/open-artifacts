@@ -1,5 +1,6 @@
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { LINK_PROOF_HEADER } from "@oa/bus-ipc";
+import { parseAnswer, type Rpc } from "./parse-answer.ts";
 
 /** The daemon gets this long to take a link_proof; later, the call goes unlinked. */
 export const PROOF_MS = 2000;
@@ -14,12 +15,20 @@ const MAX_BODY = 16 * 1024 * 1024;
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+export type McpEndpointPath = "/mcp" | "/memory/mcp";
+
 /**
- * The one URL a local proxy ever sends to: `<instance origin>/mcp`. https, or
- * http for a loopback dev instance only; no credentials, path, query or
- * fragment in the instance, so nothing but the origin is trusted from the config.
+ * Validates `<instance origin>` and joins an allowlisted MCP endpoint path
+ * (`/mcp` or `/memory/mcp`). https, or http for a loopback dev instance only;
+ * no credentials, path, query or fragment in the instance, so nothing but the
+ * origin is trusted from the config.
  */
-export function mcpUrl(instance: string): URL {
+export function mcpEndpointUrl(
+  instance: string,
+  path: McpEndpointPath = "/mcp",
+): URL {
+  if (path !== "/mcp" && path !== "/memory/mcp")
+    throw new Error(`unsupported MCP endpoint path: ${String(path)}`);
   const u = new URL(instance);
   const local = u.protocol === "http:" && LOOPBACK.has(u.hostname);
   if (u.protocol !== "https:" && !local)
@@ -28,28 +37,17 @@ export function mcpUrl(instance: string): URL {
     throw new Error("the instance address must not carry credentials");
   if ((u.pathname !== "/" && u.pathname !== "") || u.search || u.hash)
     throw new Error("the instance address must be an origin, with no path");
-  return new URL("/mcp", u.origin);
+  return new URL(path, u.origin);
 }
 
-type Rpc = { id?: unknown; result?: unknown; error?: unknown };
+/** The main MCP URL: `<instance origin>/mcp`. */
+export function mcpUrl(instance: string): URL {
+  return mcpEndpointUrl(instance, "/mcp");
+}
 
-/** The JSON-RPC message with `id` 1 from a JSON or server-sent-events body. */
-function parseAnswer(text: string, sse: boolean): Rpc | undefined {
-  if (!sse) return JSON.parse(text) as Rpc;
-  for (const block of text.split(/\r?\n\r?\n/)) {
-    const data = block
-      .split(/\r?\n/)
-      .filter((l) => l.startsWith("data:"))
-      .map((l) => l.slice(5).replace(/^ /, ""))
-      .join("\n");
-    if (!data) continue;
-    try {
-      const m = JSON.parse(data) as Rpc;
-      if (m.id === 1 && (m.result !== undefined || m.error !== undefined))
-        return m;
-    } catch {}
-  }
-  return undefined;
+/** The shared memory MCP URL: `<instance origin>/memory/mcp` (#1218). */
+export function memoryMcpUrl(instance: string): URL {
+  return mcpEndpointUrl(instance, "/memory/mcp");
 }
 
 export type ForwardDeps = {

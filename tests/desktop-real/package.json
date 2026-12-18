@@ -1,0 +1,27 @@
+{
+  "name": "@oa/desktop-real",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:e2e:real": "playwright test --config playwright.real.config.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@oa/bus-adapter-claude-code": "workspace:*",
+    "@oa/dashboard": "workspace:*",
+    "@oa/desktop": "workspace:*",
+    "@oa/desktop-core": "workspace:*",
+    "@oa/server": "workspace:*",
+    "@oa/shared": "workspace:*",
+    "@playwright/test": "1.64.1",
+    "@types/node": "^22.19.0",
+    "pdfjs-dist": "^5.7.284",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

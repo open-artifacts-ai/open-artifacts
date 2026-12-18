@@ -2,17 +2,19 @@
 // and search, data and storage, content, sockets, all MCP tools), and every
 // caller on every instance route, against the hand-written tables in
 // test/authz/expect.ts. Then the customer_mismatch world: synced callers
-// fail closed, and only the org owner's break-glass reaches the directory.
+// fail closed, and only a protected owner's break-glass reaches the directory.
 // #839: every cookie write sends X-OA-Request (as the app does), so it runs
 // through readOnlyCap and the route's rules; writes run for real on per-cell
 // throwaways and count as allowed only on the route's documented success.
 // "CSRF: a cookie write without X-OA-Request" checks the header itself.
+import { waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BreakGlassRequiredDetailsSchema, R } from "@oa/shared";
 import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { main } from "../scripts/authz-probe.ts";
 import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import {
   CONTENT_POLICY,
   ROUTE_POLICY,
@@ -24,13 +26,13 @@ import { DIRECTORY_DISCONNECT_CRON, scheduled } from "../src/cron.js";
 import { type AppEnv, readOnlyCap } from "../src/http/middleware.js";
 import worker from "../src/index.js";
 import manifest from "../src/mcp/tool-manifest.json";
-import { busOn } from "../src/services/bus.js";
+import { busOn, lookupBounds } from "../src/services/bus.js";
 import {
   DOC_GATED_TOOLS,
   DOC_SWITCH,
   docToolOff,
 } from "../src/services/doc-switch.js";
-import { getUser } from "../src/services/users.js";
+import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import {
   ARTIFACTS,
   type ArtifactName,
@@ -39,6 +41,7 @@ import {
   type CallerName,
   expected,
   FOREIGN_CALLERS,
+  GUEST_CAPPED_WRITES,
   orgExpected,
   spaceExpected,
   TRAITS,
@@ -51,6 +54,7 @@ import {
   cookieOf,
   E,
   googleCookie,
+  HAS_SHARING_GATE,
   HOSTED_RUN,
   io,
   mismatchHealth,
@@ -60,7 +64,9 @@ import {
 import { contentPath, uploadQuery } from "./authz/foreign.ts";
 import {
   type Cred,
+  callTool,
   contentUnlisted,
+  hiddenToolAnswer,
   ORG_SURFACES,
   ORG_WRITES,
   type OrgTarget,
@@ -74,7 +80,14 @@ import {
   uncovered,
   unlisted,
 } from "./authz/surfaces.ts";
-import { fetchAndWait } from "./helpers.js";
+import { hubOf, machine } from "./bus/helpers.js";
+import {
+  createTrackedExecutionContext,
+  drainPendingWaitUntil,
+  fetchAndWait,
+  login,
+} from "./helpers.js";
+import { oauthToken } from "./mcp-helpers.js";
 
 let w: World;
 let target: OrgTarget;
@@ -100,6 +113,12 @@ beforeAll(async () => {
     groups: w.groups,
   };
 }, 120_000);
+// #3912: drain any ctx.waitUntil promises registered after fetch returned
+// (e.g. MCP Streamable HTTP tool handlers running while SSE streams) before
+// the vitest worker closes its RPC channel.
+afterAll(async () => {
+  await drainPendingWaitUntil();
+});
 /**
  * One Worker call's bound under suite load: the base config's testTimeout
  * (vitest.config.ts), which every single-call test lives under.
@@ -127,6 +146,29 @@ const answering = (routes: readonly RouteDef[]) => [
       .map((r) => `${r.method} ${r.path}`),
   ),
 ];
+
+it("presenter notes read the private version payload only for an editor", async () => {
+  const id = w.slidesIds.spacePrivate;
+  const read = async (who: CallerName, version = 1) =>
+    (await io.fetch?.(
+      new Request(`${BASE}${R.presenterNotes(id, version)}`, {
+        headers: w.creds[who].cookie
+          ? { cookie: w.creds[who].cookie as string }
+          : {},
+      }),
+    )) as Response;
+  const editor = await read("spaceEditor");
+  expect(editor.status).toBe(200);
+  expect(editor.headers.get("cache-control")).toBe("private, no-store");
+  expect(await editor.json()).toEqual({
+    notes: { cover: "Private authz presenter note" },
+  });
+  expect((await read("spaceViewer")).status).toBe(404);
+  expect((await read("guestMappedEditor")).status).toBe(404);
+  expect((await read("restrictedContractor")).status).toBe(404);
+  expect((await read("anonymous")).status).toBe(404);
+  expect((await read("spaceEditor", 99)).status).toBe(404);
+});
 
 // The manifest was generated with the switch as it was at import, before the
 // world opens it.
@@ -180,38 +222,49 @@ describe("coverage (derived from the router and the registries)", () => {
         .sort(),
     );
   });
-  it("CAPPED_WRITES is readOnlyCap's own list (a capped caller's open writes)", async () => {
-    const member = await getUser(
-      env as never,
-      w.users.restrictedContractor as string,
-    );
-    if (!member) throw new Error("no restricted member");
-    const app = new Hono<AppEnv>();
-    app.use(async (c, next) => {
-      c.set("user", member);
-      await next();
-    });
-    app.use(readOnlyCap());
-    app.all("*", (c) => c.text("open"));
-    const open: string[] = [];
-    for (const k of Object.keys(ROUTE_POLICY)) {
-      const [m = "", path = ""] = k.split(" ");
-      if (["GET", "HEAD", "ALL"].includes(m) || !path.startsWith("/api/v1/"))
-        continue;
-      const r = await app.request(
-        path.replace(/:[A-Za-z]+/g, "AAAAAAAAAAAAAAAA").replace("*", "x"),
-        { method: m },
-        env,
-      );
-      if ((await r.text()) === "open") open.push(k);
-    }
-    expect(open.sort()).toEqual([...CAPPED_WRITES].sort());
-  });
+  it.each([
+    ["restrictedContractor", CAPPED_WRITES],
+    ["guestShared", GUEST_CAPPED_WRITES],
+  ] as const)(
+    "CAPPED_WRITES matches readOnlyCap for %s",
+    async (who, writes) => {
+      const member = await getUser(env as never, w.users[who] as string);
+      if (!member) throw new Error("missing matrix caller");
+      const app = new Hono<AppEnv>();
+      app.use(async (c, next) => {
+        c.set("user", member);
+        await next();
+      });
+      app.use(readOnlyCap());
+      app.all("*", (c) => c.text("open"));
+      const open: string[] = [];
+      for (const k of Object.keys(ROUTE_POLICY)) {
+        const [m = "", path = ""] = k.split(" ");
+        if (["GET", "HEAD", "ALL"].includes(m) || !path.startsWith("/api/v1/"))
+          continue;
+        const r = await app.request(
+          path.replace(/:[A-Za-z]+/g, "AAAAAAAAAAAAAAAA").replace("*", "x"),
+          { method: m },
+          env,
+        );
+        if ((await r.text()) === "open") open.push(k);
+      }
+      expect(open.sort()).toEqual([...writes].sort());
+    },
+  );
   it("ORG_SURFACES rules match ROUTE_POLICY", () => {
-    // offWhen (feature-off 404s, T19) is not an access rule.
+    // offWhen and runtimeFlag (feature-off 404s, T19 / #3947) are not access
+    // rules, and refuse (#4308) only changes the refusal's status.
     for (const s of ORG_SURFACES) {
-      const { offWhen: _, ...p } = ROUTE_POLICY[s.route] as {
+      const {
+        offWhen: _,
+        runtimeFlag: _rf,
+        refuse: _refuse,
+        ...p
+      } = ROUTE_POLICY[s.route] as {
         offWhen?: string;
+        runtimeFlag?: string | readonly string[];
+        refuse?: string;
       };
       expect(p, s.route).toEqual(
         "user" in s.rule ? { user: expect.any(String) } : s.rule,
@@ -332,14 +385,13 @@ describe("foreign credentials: another install's, valid there (#1137)", () => {
 
   it("foreign signed URLs: A's content tokens and upload signature for B's ids are refused at B", async () => {
     const { a, subject } = w.foreign;
-    const viewer = {
-      uid: subject,
-      epoch: (
-        await env.DB.prepare("select session_epoch e from users where id = ?")
-          .bind(subject)
-          .first<{ e: number }>()
-      )?.e as number,
+    const viewerFor = async (id: string) => {
+      const user = await getUserWithEpoch(E, id);
+      if (!user) throw new Error(`Missing fixture user ${id}`);
+      return { uid: id, epoch: user.sessionEpoch };
     };
+    const owner = await viewerFor(subject);
+    const sharedGuest = await viewerFor(w.users.guestShared as string);
     const load = async (path: string) => {
       const r = await io.fetch?.(new Request(`${CONTENT}${path}`));
       await r?.body?.cancel();
@@ -347,7 +399,11 @@ describe("foreign credentials: another install's, valid there (#1137)", () => {
     };
     const got: Record<string, number> = {};
     const exp: Record<string, number | "refused"> = {};
-    for (const art of ARTIFACTS)
+    for (const art of ARTIFACTS) {
+      const viewer =
+        art === "personalPrivate" || art === "spacePrivate"
+          ? sharedGuest
+          : owner;
       for (const [kind, mode, v] of [
         ["frame", "frame", null],
         ["frame, viewer-bound", "frame", viewer],
@@ -364,6 +420,7 @@ describe("foreign credentials: another install's, valid there (#1137)", () => {
         got[`${art} ${kind} A's key`] = foreign;
         exp[`${art} ${kind} A's key`] = "refused";
       }
+    }
     for (const k of Object.keys(exp))
       if (exp[k] === "refused") {
         expect([401, 403, 404], k).toContain(got[k]);
@@ -429,8 +486,24 @@ const KNOWN: Partial<Record<CallerName, { via: string; traits: Traits }>> = {};
  */
 const BUS_OFF = !busOn(E);
 const BUS_TOOL_SURFACES = new Set(["mcp bus_role_propose"]);
+/** #3998: artifacts.streams defaults to false; its surfaces fail closed (404). */
+const STREAMS_OFF = true;
+const STREAM_SURFACES = new Set([
+  "ws stream",
+  "rest stream action",
+  "mcp stream_health",
+]);
+/** #1218: memory.enabled defaults to false; its /mcp L2 tools fail closed (404). */
+const MEMORY_OFF = true;
+const MEMORY_SURFACES = new Set(["mcp memory_search", "mcp memory_read"]);
+/** #4478: with memory.enabled off, the Always-on toggle route answers 404 to everyone. */
+const MEMORY_OFF_ROUTES = new Set([
+  "POST /api/v1/artifacts/:id/memory-always-on",
+]);
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
+  "PUT /api/v1/bus/send-keys/:name",
+  "DELETE /api/v1/bus/send-keys/:name",
   "POST /api/v1/bus/roles",
   "PUT /api/v1/bus/roles",
   "POST /api/v1/bus/roles/proposals/:id",
@@ -440,8 +513,12 @@ const BUS_OFF_ROUTES = new Set([
   "PUT /api/v1/bus/reach",
   "DELETE /api/v1/bus/reach/:id",
 ]);
-/** A surface this world doesn't offer: a bus tool while the bus is off. */
-const notOffered = (s: Surface) => BUS_OFF && BUS_TOOL_SURFACES.has(s.name);
+/** Skip ordinary policy cases for unavailable features. Hidden tools are probed separately. */
+const notOffered = (s: Surface) =>
+  (HOSTED_RUN && s.offeredTool?.startsWith("github_")) ||
+  (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
+  (STREAMS_OFF && STREAM_SURFACES.has(s.name)) ||
+  (MEMORY_OFF && MEMORY_SURFACES.has(s.name));
 
 /**
  * One caller's row on one surface: every artifact, probed. A surface with a
@@ -465,7 +542,9 @@ async function row(
             editorsOnly,
             noThumbnail: s.realCopy === "noThumbnail",
           })
-        : ids[art];
+        : s.fixture === "slides"
+          ? w.slidesIds[art]
+          : ids[art];
       got[art] = await (s.real ?? s.probe)(BASE, cred, id, {
         ...io,
         real: w.artReal,
@@ -535,6 +614,70 @@ describe("artifact surfaces (sync stale 8 days)", () => {
   );
 });
 
+describe("unattended live data over plain HTTP (#3925)", () => {
+  it("enforces token scope, revocation and the page's writer policy independently of link history", async () => {
+    const id = await w.clone("spacePrivate", { editorsOnly: true });
+    const editor = w.users.spaceEditor as string;
+    const script = await createPat(E, editor, "status publisher");
+    const readOnly = await createPat(E, editor, "status reader", "read");
+    const target = { id, collection: "status", docId: "current" };
+    const read = (cred: Cred) =>
+      callTool(io, BASE, cred, "artifact_data_get", target);
+    const write = (cred: Cred, state: string) =>
+      callTool(io, BASE, cred, "artifact_data_set", {
+        ...target,
+        data: { state },
+      });
+
+    if (busOn(E)) {
+      // Only this PAT linked. It cannot write without proof, even for an
+      // editor, and a denied page still gets its ordinary authorization error.
+      const chat = await createPat(E, editor, "chat");
+      await (await hubOf(editor)).linkVerdict({
+        cred: `token:${chat.id}`,
+        linked: true,
+        call: false,
+      });
+      expect((await write(chat, "chat")).text).toMatch(/^not_linked:/);
+      const denied = await callTool(io, BASE, chat, "artifact_data_set", {
+        ...target,
+        id: w.ids.personalPrivate,
+        data: { state: "private" },
+      });
+      expect(denied.text).toMatch(/^not_found:/);
+    }
+
+    expect(await write(script, "ready")).toMatchObject({
+      http: 200,
+      isError: false,
+      structured: { data: { state: "ready" } },
+    });
+    const snapshot = await read(readOnly);
+    expect(snapshot).toMatchObject({
+      http: 200,
+      isError: false,
+      structured: { doc: { data: { state: "ready" } } },
+    });
+    const denied = await write(readOnly, "read-only");
+    expect(denied.http).toBe(403);
+    expect(denied.text).toContain("insufficient_scope");
+    expect((await write(w.creds.spaceViewer, "viewer")).text).toMatch(
+      /^data_editors_only:/,
+    );
+
+    const revoked = await io.fetch?.(
+      new Request(`${BASE}${R.token(script.id)}`, {
+        method: "DELETE",
+        headers: { cookie: await cookieOf(editor), "x-oa-request": "1" },
+      }),
+    );
+    expect(revoked?.status).toBe(204);
+    expect((await write(script, "revoked")).http).toBe(401);
+    expect((await read(script)).http).toBe(401);
+    expect(await read(readOnly)).toEqual(snapshot);
+  });
+});
+
 // #681: the same data-write and anon-id surfaces on copies of every artifact
 // with dataWriters "editors": only uncapped editors and up write; nobody
 // gets an anon id.
@@ -566,7 +709,9 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
  * route while the bus is off (BUS_OFF_ROUTES).
  */
 const switchedOff = (route: string) => {
+  if (!HAS_SHARING_GATE && route.includes(" /api/v1/xshare/")) return true;
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
+  if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };
@@ -608,6 +753,23 @@ describe("instance routes", () => {
       SLOW,
     );
   });
+});
+
+describe.runIf(HOSTED_RUN)("GitHub MCP tools on hosted", () => {
+  it.each(
+    SURFACES.flatMap((s) =>
+      s.offeredTool?.startsWith("github_") ? [s.offeredTool] : [],
+    ),
+  )(
+    "%s is unavailable to every caller",
+    async (name) => {
+      for (const who of CALLERS)
+        expect(await hiddenToolAnswer(io, BASE, w.creds[who], name), who).toBe(
+          "unknown_tool",
+        );
+    },
+    SLOW,
+  );
 });
 
 // The bus tool, while the bus is off: never allowed. A caller MCP admits
@@ -652,6 +814,63 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
   });
 });
 
+describe("ownership changes require a browser session", () => {
+  const temporaryOwners: string[] = [];
+  afterAll(async () => {
+    // The later recovery matrix starts with the world's single active owner.
+    await env.DB.prepare(
+      "update users set role = 'member' where id in (select value from json_each(?))",
+    )
+      .bind(JSON.stringify(temporaryOwners))
+      .run();
+  });
+  it.each(["PAT", "agent machine", "MCP OAuth"] as const)(
+    "%s cannot promote, demote or leave",
+    async (kind) => {
+      const email = `owner-${kind.split(" ")[0].toLowerCase()}@owner.test`;
+      const actor = await login(email, "owner");
+      const second = await login(`second-${email}`, "owner");
+      temporaryOwners.push(actor.userId, second.userId);
+      const target = await login(`member-${email}`, "member");
+      const token =
+        kind === "PAT"
+          ? (await createPat(E, actor.userId, "ownership matrix")).token
+          : kind === "agent machine"
+            ? (await machine("ownership matrix", actor.userId)).token
+            : (await oauthToken(email, "Ownership Matrix", actor)).accessToken;
+      for (const [method, id, role] of [
+        ["PATCH", target.userId, "owner"],
+        ["PATCH", second.userId, "member"],
+        ["DELETE", actor.userId, undefined],
+      ] as const) {
+        const result = await fetchAndWait(
+          createApp(),
+          new Request(`${BASE}${R.member(id)}`, {
+            method,
+            headers: {
+              authorization: `Bearer ${token}`,
+              "x-oa-request": "1",
+              "content-type": "application/json",
+            },
+            body: role ? JSON.stringify({ role }) : undefined,
+          }),
+          E,
+        );
+        expect(
+          [401, 403, 404],
+          `${kind} ${method} ${role ?? "leave"}`,
+        ).toContain(result.status);
+      }
+      for (const [user, role] of [
+        [actor, "owner"],
+        [second, "owner"],
+        [target, "member"],
+      ] as const)
+        expect((await getUser(E, user.userId))?.role).toBe(role);
+    },
+  );
+});
+
 describe("directory disconnect: cookie sessions only, plus the platform system job", () => {
   it("no bearer token disconnects, the org owner's PAT included", async () => {
     const got: Record<string, number> = {};
@@ -659,13 +878,13 @@ describe("directory disconnect: cookie sessions only, plus the platform system j
       const token = w.creds[who].token;
       if (!token) continue;
       for (const method of ["POST", "DELETE"] as const) {
-        const r = await createApp().fetch(
+        const r = await fetchAndWait(
+          createApp(),
           new Request(
             `${BASE}${method === "POST" ? R.directoryDisconnect : R.directory}`,
             { method, headers: { authorization: `Bearer ${token}` } },
           ),
-          env as never,
-          { waitUntil: () => {}, passThroughOnException: () => {} } as never,
+          env,
         );
         await r.body?.cancel();
         got[`${who} ${method}`] = r.status;
@@ -677,16 +896,14 @@ describe("directory disconnect: cookie sessions only, plus the platform system j
   });
 
   it("system jobs run only by scheduled() name; an unknown one is refused", async () => {
-    const ctx = {
-      waitUntil: () => {},
-      passThroughOnException: () => {},
-    } as unknown as ExecutionContext;
+    const ctx = createTrackedExecutionContext();
     await expect(
       scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, env as never, ctx),
     ).resolves.toBeUndefined();
     await expect(
       scheduled({ cron: "oa:directory-disconnect-x" }, env as never, ctx),
     ).rejects.toThrow("unknown system job");
+    await waitOnExecutionContext(ctx);
   });
 });
 
@@ -856,6 +1073,7 @@ async function probeCell(name: string) {
         JSON.stringify({
           callers: w.creds,
           artifacts: w.ids,
+          slidesArtifacts: w.slidesIds,
           org: target,
           space,
           contentBase: io.contentBase,
@@ -871,13 +1089,50 @@ async function probeCell(name: string) {
 const PING_CELL = "GET /api/v1/bus/ping";
 
 describe("scripts/authz-probe.ts against this world (read-only cells)", () => {
+  it("skips presenter notes without explicit Slides targets", async () => {
+    const lines: string[] = [];
+    const code = await main(
+      ["--base", BASE, "--creds", "world.json"],
+      {},
+      {
+        log: (line) => lines.push(line),
+        fetch: async (request) => {
+          expect(new URL(request.url).pathname).not.toContain(
+            "presenter-notes",
+          );
+          return (await io.fetch?.(request)) as Response;
+        },
+        only: (name) => name === "rest presenter notes",
+        readFile: async () =>
+          JSON.stringify({ callers: w.creds, artifacts: w.ids }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(lines.at(-1)).toBe("0 cells, 0 mismatches");
+  });
+  // The role proposal probe makes a real link-verdict RPC. Await its answer
+  // under concurrent load so the matrix measures access, not hub latency.
+  const verdictBound = lookupBounds.verdict;
+  beforeAll(() => {
+    lookupBounds.verdict = null;
+  });
+  afterAll(() => {
+    lookupBounds.verdict = verdictBound;
+  });
+
   const names = [
     ...SURFACES.filter((s) => !s.mutates && !notOffered(s)).map((s) => s.name),
     // realOnly: no refusal mode holds in this world (the instance routes
     // above run them for real).
-    // A switched-off route is the instance routes' deny for everyone.
+    // A switched-off route is the instance routes' deny for everyone, as is
+    // a hosted-only route off hosted (the probe script can't tell a hosted
+    // install; the instance routes above check that deny).
     ...ORG_SURFACES.filter(
-      (s) => !s.mutates && !s.realOnly && !switchedOff(s.route),
+      (s) =>
+        !s.mutates &&
+        !s.realOnly &&
+        !switchedOff(s.route) &&
+        !(s.hostedOnly && E.HOSTED !== "1"),
     ).map((s) => s.route),
     ...SPACE_SURFACES.filter((s) => !s.mutates).map((s) => s.name),
   ];
@@ -997,25 +1252,28 @@ describe("customer_mismatch: synced callers resolve to no one", () => {
   afterAll(staleHealth);
   const SYNCED = ["orgOwner", "staleSynced"] as const;
 
-  describe.each(SURFACES.map((s) => ({ ...s })))("$name", (s) => {
-    it.concurrent.each([
-      ...SYNCED.map((c) => [c, "cookie and token"] as const),
-      ["staleSynced", "PAT"] as const,
-    ])(
-      "%s (%s)",
-      async (who, kind) => {
-        const cred =
-          kind === "PAT"
-            ? { ...w.creds[who], token: w.staleSyncedPat }
-            : w.creds[who];
-        const { got, exp } = await row(s, cred, (art) =>
-          expected("anonymous", art, s.action, s.via),
-        );
-        expect(got).toEqual(exp);
-      },
-      SLOW,
-    );
-  });
+  describe.each(SURFACES.filter((s) => !notOffered(s)).map((s) => ({ ...s })))(
+    "$name",
+    (s) => {
+      it.concurrent.each([
+        ...SYNCED.map((c) => [c, "cookie and token"] as const),
+        ["staleSynced", "PAT"] as const,
+      ])(
+        "%s (%s)",
+        async (who, kind) => {
+          const cred =
+            kind === "PAT"
+              ? { ...w.creds[who], token: w.staleSyncedPat }
+              : w.creds[who];
+          const { got, exp } = await row(s, cred, (art) =>
+            expected("anonymous", art, s.action, s.via),
+          );
+          expect(got).toEqual(exp);
+        },
+        SLOW,
+      );
+    },
+  );
 
   it("GET R.me: the org owner gets break_glass_required, a synced member a plain 401", async () => {
     const me = (cookie: string) =>
@@ -1047,6 +1305,70 @@ describe("customer_mismatch: synced callers resolve to no one", () => {
     "POST /api/v1/directory/cancel",
     "POST /api/v1/directory/sync",
   ]);
+  it(
+    "rechecks the last owner and hosted contact on all six recovery routes",
+    async () => {
+      const owner = w.users.orgOwner as string;
+      const other = w.users.staleSynced as string;
+      const primary = await googleCookie(owner);
+      const secondary = await googleCookie(other);
+      const check = async (cookie: string, allowed: boolean) => {
+        const routes = ORG_SURFACES.filter((s) => BREAK_GLASS.has(s.route));
+        expect(routes).toHaveLength(BREAK_GLASS.size);
+        for (const s of routes) {
+          if (allowed && s.route === "POST /api/v1/directory/confirm")
+            await w.seedConsent(true);
+          if (allowed && s.route === "POST /api/v1/directory/cancel")
+            await w.seedConsent(false);
+          const result = await s.probe(
+            BASE,
+            { cookie },
+            { ...target, real: {} },
+            io,
+          );
+          expect(result, s.route).toBe(allowed ? "allow" : "deny");
+        }
+        const me = await io.fetch?.(
+          new Request(`${BASE}${R.me}`, { headers: { cookie } }),
+        );
+        expect(me?.status).toBe(401);
+        expect(
+          (await me?.json<{ error: { code: string } }>())?.error.code,
+        ).toBe(allowed ? "break_glass_required" : "unauthorized");
+      };
+      const role = (value: string) =>
+        env.DB.prepare("update users set role = ? where id = ?")
+          .bind(value, other)
+          .run();
+      await check(secondary, false); // Synced member with fresh, forced Google auth.
+      await role("owner");
+      try {
+        // No resolved contact. The same fresh sessions confer no exemption.
+        await check(primary, false);
+        await env.DB.prepare(
+          "insert into settings(key, value) values ('billing.contact_id', ?)",
+        )
+          .bind(owner)
+          .run();
+        await check(secondary, false); // Ordinary co-owner.
+        await check(primary, HOSTED_RUN); // Billing has no authority on self-host.
+        expect(
+          await env.DB.prepare(
+            "select count(*) as n from audit_events where action = 'directory.break_glass' and actor_id = ?",
+          )
+            .bind(other)
+            .first("n"),
+        ).toBe(0);
+      } finally {
+        await env.DB.prepare(
+          "delete from settings where key = 'billing.contact_id'",
+        ).run();
+        await role("member");
+      }
+      await check(primary, true); // Last active owner, same cookie.
+    },
+    SLOW,
+  );
   it(
     "break-glass: the owner's fresh forced Google session reaches the directory routes only",
     async () => {
@@ -1081,7 +1403,9 @@ describe("customer_mismatch: synced callers resolve to no one", () => {
     SLOW,
   );
   describe.each(
-    SURFACES.filter((x) => x.via === "rest").map((s) => ({ ...s })),
+    SURFACES.filter((x) => x.via === "rest" && !notOffered(x)).map((s) => ({
+      ...s,
+    })),
   )("break-glass session on $name", (s) => {
     it.concurrent(
       "is anonymous",
@@ -1131,7 +1455,10 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
             return {
               who,
               path: path
-                .replace(":id", w.ids[art])
+                .replace(
+                  ":id",
+                  s.fixture === "slides" ? w.slidesIds[art] : w.ids[art],
+                )
                 .replace(":v", "1")
                 .replace(":col", "c")
                 .replace(":doc", "d")

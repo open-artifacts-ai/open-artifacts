@@ -16,12 +16,20 @@ import type { Env } from "../env.js";
 // taking back a released address (services/members.ts reviveFromSync). Both
 // refuse OWNER_EMAIL, as this does.
 
-const MOVE = `update users set email = ?2
+/** Recheck both facts after the directory lookup, including in the role audit.
+ * A concurrent rename or relink invalidates the old subject's deletion. */
+export type RecycledAddress = { email: string; subject: string };
+export const sameGoogleHolderSql = (email: string, subject: string) =>
+  `(users.email = ${email} and exists (select 1 from identities i
+    where i.provider = 'google' and i.user_id = users.id and i.subject = ${subject}))`;
+
+const MOVE = `update users set email = ?2, email_recycled = 0
   where id = ?1 and email = ?3 and status <> 'removed'
     and not exists (select 1 from users where email = ?2)
   returning id, email, name, display_name as displayName, role, last_seen_at as lastSeenAt, status`;
 const MOVED = `exists (select 1 from users where id = ?1 and email = ?2)
   and not exists (select 1 from users where email = ?3)`;
+// page-read-ok: system an address change re-keys the address's own rows; emits nothing
 const COPY_SHARES = `insert into shares (artifact_id, email, role, can_comment, created_by, created_at)
   select artifact_id, ?2, role, max(can_comment, ${LEGACY_COMMENT}), created_by, created_at from shares
   where email = ?3 and ${MOVED}
@@ -31,6 +39,19 @@ const COPY_SHARES = `insert into shares (artifact_id, email, role, can_comment, 
   where (shares.role <> 'editor' and excluded.role = 'editor')
     or shares.can_comment < excluded.can_comment`;
 const DROP_OLD_SHARES = `delete from shares where email = ?3 and ${MOVED}`;
+// #1499: the address's email grants on folders (share_rows) follow the person
+// exactly as page shares do, in the same batch: re-keyed to the new address,
+// the higher role winning a conflict, the old address's rows dropped. Without
+// this a reassigned address would keep the former holder's folder grant.
+const ROLE_RANK = (c: string) =>
+  `(case ${c} when 'editor' then 3 when 'commenter' then 2 else 1 end)`;
+// page-read-ok: system an address change re-keys the address's own folder rows; emits nothing
+const COPY_ROWS = `insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at)
+  select lower(hex(randomblob(16))), resource_kind, resource_id, 'email', lower(trim(?2)), role, created_by, created_at from share_rows
+  where grantee_kind = 'email' and grantee_id = lower(trim(?3)) and ${MOVED}
+  on conflict (resource_kind, resource_id, grantee_kind, grantee_id) do update set role = excluded.role
+  where ${ROLE_RANK("excluded.role")} > ${ROLE_RANK("share_rows.role")}`;
+const DROP_OLD_ROWS = `delete from share_rows where grantee_kind = 'email' and grantee_id = lower(trim(?3)) and ${MOVED}`;
 
 export type MovedRow = {
   id: string;
@@ -56,6 +77,7 @@ export async function moveUserEmail(
   to: string,
 ): Promise<MovedRow | null> {
   if (to === from || to === normalizeEmail(env.OWNER_EMAIL ?? "")) return null;
+  // page-read-ok: system an address change re-keys and deletes the address's own rows; emits nothing
   const out = await env.DB.batch([
     stmt(env.DB, MOVE).bind(uid, to, from),
     // Preserve grants at either address before retiring their compatibility
@@ -74,6 +96,8 @@ export async function moveUserEmail(
       and ${MOVED}`,
     ).bind(uid, to, from),
     stmt(env.DB, DROP_OLD_SHARES).bind(uid, to, from),
+    stmt(env.DB, COPY_ROWS).bind(uid, to, from),
+    stmt(env.DB, DROP_OLD_ROWS).bind(uid, to, from),
   ]);
   return (out[0]?.results[0] as MovedRow | undefined) ?? null;
 }

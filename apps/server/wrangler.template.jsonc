@@ -7,6 +7,10 @@
   "preview_urls": false,
   "browser": { "binding": "BROWSER" },
   "send_email": [{ "name": "EMAIL" }],
+  "ai": { "binding": "AI" },
+  "vectorize": [
+    { "binding": "RECALL_INDEX", "index_name": "{{RECALL_INDEX}}" }
+  ],
   "assets": {
     "directory": "./dist-assets",
     "binding": "ASSETS",
@@ -33,7 +37,8 @@
       { "name": "USER_PRESENCE", "class_name": "UserPresence" },
       { "name": "DIRECTORY_SYNC", "class_name": "DirectorySync" },
       { "name": "BUS_HUB", "class_name": "BusHub" },
-      { "name": "DOC_ROOM", "class_name": "DocRoom" }
+      { "name": "DOC_ROOM", "class_name": "DocRoom" },
+      { "name": "STREAM_HUB", "class_name": "StreamHub" }
     ]
   },
   "migrations": [
@@ -41,7 +46,8 @@
     { "tag": "v2", "new_sqlite_classes": ["UserPresence"] },
     { "tag": "v3", "new_sqlite_classes": ["DirectorySync"] },
     { "tag": "v4", "new_sqlite_classes": ["BusHub"] },
-    { "tag": "v5", "new_sqlite_classes": ["DocRoom"] }
+    { "tag": "v5", "new_sqlite_classes": ["DocRoom"] },
+    { "tag": "v6", "new_sqlite_classes": ["StreamHub"] }
   ],
   "ratelimits": [
     {
@@ -70,7 +76,7 @@
       "simple": { "limit": 600, "period": 60 }
     }
   ],
-  "triggers": { "crons": ["17 3 * * *"] },
+  "triggers": { "crons": ["*/2 * * * *"] },
   "vars": {
     "APP_HOST": "{{APP_HOST}}",
     "CONTENT_HOST": "{{CONTENT_HOST}}",
@@ -83,8 +89,10 @@
     "DATA_DOC_BYTES": "",
     "DATA_DAILY_WRITES": "",
     "AUDIT_TEAM_WINDOW_DAYS": "",
+    "SITE_HOSTS": "",
     "EMBED_ORIGINS": "",
     "EMBED_ALLOW_SAME_SITE": "",
+    "FLAG_OVERRIDES": "",
     "ACCESS_TEAM_DOMAIN": "{{ACCESS_TEAM_DOMAIN}}",
     "ACCESS_CLIENT_ID": "{{ACCESS_CLIENT_ID}}",
     "CF_ACCOUNT_ID": "{{CF_ACCOUNT_ID}}",

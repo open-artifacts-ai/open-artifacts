@@ -1,10 +1,12 @@
 ---
 title: Hosted Open Artifacts
 description: What hosted Open Artifacts is, and how to leave it with your work.
-order: 8
+order: 3
 ---
 
-Hosted Open Artifacts is the same product, run for you at open-artifacts.app. Sign up there with Google and get an instance at your own address. It's invite-only during the beta: after you sign up you're on the waitlist, and we email you when it's your turn. Solo starts with a free month, then $1/month or $10/year.
+Hosted Open Artifacts is the same product, run for you at open-artifacts.app. Sign up with Google to get an instance at your own address right away. Solo starts with a 30-day free trial, no card needed. After that, it costs $1/month or $10/year.
+
+To create your workspace, [start with Desktop](/docs/get-started/) or [sign up in your browser](https://signup.open-artifacts.app/). You can sign in to the same workspace from either one.
 
 ## Leave hosted
 

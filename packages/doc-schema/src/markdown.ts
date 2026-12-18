@@ -8,8 +8,11 @@ import {
 import type { Node as PMNode } from "prosemirror-model";
 import { type DocJSON, toDocNode } from "./json.ts";
 import {
+  cleanChipMentionName,
   docSchema,
+  isAllowedArtifactId,
   isAllowedHref,
+  isAllowedIsoDate,
   isAllowedLanguage,
   isAllowedTitle,
 } from "./schema.ts";
@@ -42,6 +45,11 @@ export interface MarkdownImport {
 
 const FOOTNOTE_DEF = /^\[\^[^\]\s]+\]:/;
 const TASK_PREFIX = /^\[([ xX])\](?:[ \t]+|$)/;
+
+/** Escape inline Markdown metacharacters so chip labels never parse as markup. */
+function escapeMarkdownText(text: string): string {
+  return text.replace(/[\\`*_[\]<>~&]/g, "\\$&");
+}
 
 function short(text: string): string {
   const one = text.replace(/\s+/g, " ").trim();
@@ -225,11 +233,57 @@ function matchingClose(tokens: Token[], open: number): number {
   return tokens.length - 1;
 }
 
+const DOC_IMAGE_SCHEME = "oa-doc-image://";
+const DOC_IMAGE_SRC_RE = /^oa-doc-image:\/\/([\w-]{1,64})$/;
+
+/**
+ * A top-level paragraph that is exactly `![alt](oa-doc-image://<id>)`, then
+ * optionally a line break and `*caption*` (#4400 Slice 2), as docImage attrs.
+ */
+function docImageAttrs(inline: Token): Record<string, unknown> | null {
+  const kids = inline.children ?? [];
+  const img = kids[0];
+  if (img?.type !== "image") return null;
+  const m = DOC_IMAGE_SRC_RE.exec(img.attrGet("src") ?? "");
+  if (!m) return null;
+  const alt = (img.children ?? []).map((c) => c.content).join("") || null;
+  let caption: string | null = null;
+  if (kids.length > 1) {
+    if (
+      kids[1]?.type !== "softbreak" ||
+      kids[2]?.type !== "em_open" ||
+      kids[kids.length - 1]?.type !== "em_close" ||
+      kids.length < 5
+    )
+      return null;
+    const inner = kids.slice(3, -1);
+    if (inner.some((c) => c.type !== "text" && c.type !== "code_inline"))
+      return null;
+    caption = inner.map((c) => c.content).join("") || null;
+  }
+  return { imageId: m[1], alt, caption };
+}
+
 function rewriteBlocks(tokens: Token[], changes: ImportChange[]): Token[] {
   const out: Token[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t.type === "html_block") {
+    const attrs =
+      t.type === "paragraph_open" &&
+      t.level === 0 &&
+      tokens[i + 1]?.type === "inline" &&
+      tokens[i + 2]?.type === "paragraph_close"
+        ? docImageAttrs(tokens[i + 1])
+        : null;
+    if (attrs) {
+      const node = new TokenCtor("doc_image", "", 0);
+      node.block = true;
+      node.level = 0;
+      node.map = t.map;
+      node.meta = attrs;
+      out.push(node);
+      i += 2;
+    } else if (t.type === "html_block") {
       changes.push({ kind: "html", line: lineOf(t), text: short(t.content) });
       out.push(...plainParagraphs(t.content, t.level, t.map));
     } else if (t.type === "oa_footnote_def") {
@@ -367,6 +421,10 @@ function parserFor(changes: ImportChange[]): MarkdownParser {
       getAttrs: (tok) => ({ language: tok.info.trim() || null }),
       noCloseToken: true,
     },
+    doc_image: {
+      node: "docImage",
+      getAttrs: (tok) => ({ ...(tok.meta as Record<string, unknown>) }),
+    },
     hr: { node: "horizontalRule" },
     hardbreak: { node: "hardBreak" },
     em: { mark: "italic" },
@@ -503,6 +561,70 @@ const serializer = new MarkdownSerializer(
         }
       }
     },
+    docImage(state, node) {
+      // An image still uploading (no imageId yet) has no Markdown form.
+      const imageId = node.attrs.imageId;
+      if (typeof imageId !== "string" || !imageId) {
+        state.closeBlock(node);
+        return;
+      }
+      const alt = state.esc(String(node.attrs.alt ?? ""));
+      state.write(`![${alt}](${DOC_IMAGE_SCHEME}${imageId})`);
+      const caption = String(node.attrs.caption ?? "").trim();
+      if (caption) state.write(`\n*${state.esc(caption)}*`);
+      state.closeBlock(node);
+    },
+    smartChip(state, node) {
+      const attrs = node.attrs as Record<string, unknown>;
+      const kind = attrs.kind;
+      const label = typeof attrs.label === "string" ? attrs.label.trim() : "";
+      if (kind === "agent") {
+        const name = cleanChipMentionName(
+          label ||
+            (typeof attrs.agentKey === "string" ? attrs.agentKey : "Agent"),
+        );
+        state.text(`@${escapeMarkdownText(name || "Agent")}`, false);
+        return;
+      }
+      if (kind === "person") {
+        const name = cleanChipMentionName(
+          label || (typeof attrs.handle === "string" ? attrs.handle : "Person"),
+        );
+        state.text(`@${escapeMarkdownText(name || "Person")}`, false);
+        return;
+      }
+      if (kind === "artifact") {
+        const rawTitle =
+          label ||
+          (typeof attrs.artifactId === "string"
+            ? attrs.artifactId
+            : "Artifact");
+        const safeTitle = escapeMarkdownText(rawTitle);
+        const artifactId =
+          typeof attrs.artifactId === "string" &&
+          isAllowedArtifactId(attrs.artifactId)
+            ? attrs.artifactId
+            : null;
+        if (artifactId) {
+          state.text(
+            `[${safeTitle}](/a/${encodeURIComponent(artifactId)})`,
+            false,
+          );
+        } else {
+          state.text(rawTitle, true);
+        }
+        return;
+      }
+      if (kind === "date") {
+        if (typeof attrs.date === "string" && isAllowedIsoDate(attrs.date)) {
+          state.text(attrs.date, false);
+          return;
+        }
+        if (label) state.text(label, true);
+        return;
+      }
+      if (label) state.text(label, true);
+    },
     text(state, node, parent, index) {
       const text = node.text ?? "";
       const next =
@@ -563,6 +685,16 @@ const serializer = new MarkdownSerializer(
       expelEnclosingWhitespace: true,
     },
     code: marks.code,
+    suggestionInsert: {
+      open: "",
+      close: "",
+      mixable: true,
+    },
+    suggestionDelete: {
+      open: "",
+      close: "",
+      mixable: true,
+    },
   },
   {
     // tightLists is read at runtime but missing from the option types.

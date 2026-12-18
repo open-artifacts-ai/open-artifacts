@@ -1,5 +1,11 @@
 import { displayKind, type StatusFields, statusSaysText } from "@oa/bus-ipc";
-import { type AgentKind, BUS_CMD, BUS_ROUTES } from "@oa/bus-protocol";
+import {
+  type AgentKind,
+  BUS_CMD,
+  BUS_ROUTES,
+  verifiedInstallHint,
+} from "@oa/bus-protocol";
+import type { Harness as HarnessName } from "@oa/shared/harness-skills";
 import type { Isolation } from "./context.ts";
 import { box, glyph, paint, type Style, type Tone } from "./term.ts";
 
@@ -12,35 +18,50 @@ import { box, glyph, paint, type Style, type Tone } from "./term.ts";
 export const WIDTH = 80;
 const MIN = 10 * 60_000;
 
-export type HarnessName =
-  | "claude"
-  | "opencode"
-  | "pi"
-  | "omp"
-  | "codex"
-  | "hermes"
-  | "openclaw"
-  | "antigravity";
+// Keep help and the instructions shown before opening T3's browser page together.
+export const T3CODE_OAUTH_STEPS = [
+  "  1. In T3 Code, open Settings → Sharing & access and click + Create link.",
+  "     Do not click Use in another app (MCP).",
+  "     Confirm with Create link, then click Copy code.",
+  "     If you see Share, use Share → Copy code only.",
+  "     Or run `t3 auth pairing create` in a terminal and copy the Token value.",
+  "  2. Paste the code into the Sign-in code field on the browser page.",
+  '  3. Under "What it may do", choose Full access for Full access threads',
+  "     or Auto for Auto threads. Click Approve for the level you chose.",
+  "  Read only lets oa-bus see threads but blocks sending messages to them.",
+] as const;
+
+export type { HarnessName };
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "Pi",
   omp: "oh-my-pi",
   codex: "Codex",
   hermes: "Hermes",
   openclaw: "OpenClaw",
   antigravity: "Antigravity",
+  freehand: "FreeHand",
+  t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 /** The dashboard's labels for AGENT_KINDS. */
 export const KIND_LABEL: Record<AgentKind, string> = {
   "claude-code": "Claude Code",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "Pi",
   omp: "oh-my-pi",
   hermes: "Hermes",
   openclaw: "OpenClaw",
   codex: "Codex",
   antigravity: "Antigravity",
+  freehand: "FreeHand",
+  t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */
 export const kindLabel = (kind: string): string =>
@@ -253,9 +274,7 @@ export function copy(
         )}`,
       ),
     noHarness: () => [
-      warn(
-        "No Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw found",
-      ),
+      warn("No supported agent harnesses found"),
       next(`Install one, then run ${bus} again.`),
     ],
     restarted: () => done("Restarted the OpenCode service to load the plugin"),
@@ -290,6 +309,12 @@ export function copy(
     // After the configured line, when the Hermes plugin was copied and enabled.
     hermesRestart: () =>
       next("Restart running Hermes sessions and gateways to load the plugin."),
+    // After the configured line, when OpenCode v1's in-process plugin was written.
+    opencodeV1Restart: () =>
+      next("Restart running OpenCode sessions to load the plugin."),
+    // After the configured line, when CyberStrike's in-process plugin was written.
+    cyberstrikeRestart: () =>
+      next("Restart running CyberStrike sessions to load the plugin."),
     // After uninstall removed the Hermes plugin folder with no hermes binary to disable it.
     hermesNoCli: (config: string) => [
       warn("Hermes isn't on PATH, so oa-bus may still be enabled in Hermes."),
@@ -326,7 +351,7 @@ export function copy(
       done("OpenCode service not running; it loads the plugin when it starts"),
     daemonRunning: (
       pid: number,
-      service?: "launchd" | "systemd",
+      service?: "launchd" | "systemd" | "task-scheduler",
       fallback?: boolean,
     ) =>
       fallback && !service
@@ -342,7 +367,9 @@ export function copy(
               done(
                 service === "launchd"
                   ? "Daemon running as a launchd service"
-                  : "Daemon running as a systemd user service",
+                  : service === "task-scheduler"
+                    ? "Daemon running as a Windows Task Scheduler task"
+                    : "Daemon running as a systemd user service",
                 `pid ${pid}`,
               ),
             ]
@@ -398,6 +425,20 @@ export function copy(
       warn("The daemon stops when you log out (systemd lingering is off)."),
       next("Run loginctl enable-linger $USER to keep it running."),
     ],
+    watchFallback: (code: "EMFILE" | "ENOSPC", active: boolean) => {
+      const cause =
+        code === "EMFILE"
+          ? "inotify instances exhausted"
+          : "inotify watch limit reached";
+      return [
+        warn(
+          active
+            ? `File watching fell back to polling (${code}: ${cause}).`
+            : `File watching is unavailable (${code}: ${cause}).`,
+        ),
+        next("Fix: sudo sysctl fs.inotify.max_user_instances=1024"),
+      ];
+    },
     daemonInTheWay: (socket: string, pid: number) => {
       const head = `Another daemon is still running (pid ${pid}) on `;
       return [
@@ -429,9 +470,13 @@ export function copy(
       fail(`The instance reports a problem: ${displayKind(problem)}`),
       next("Ask the instance's admin to check it."),
     ],
-    daemonTimeout: (seconds: number) => [
+    daemonTimeout: (seconds: number, retryOrigin?: string) => [
       fail(`The daemon did not start within ${seconds} seconds.`),
-      next(`Run ${bus} doctor to see why.`),
+      next(
+        retryOrigin !== undefined
+          ? `Re-run ${verifiedInstallHint(retryOrigin || undefined)} to retry or inspect the install.`
+          : `Run ${bus} doctor to see why.`,
+      ),
     ],
     // The process is up but has not answered yet (a busy machine, #2358).
     daemonStarting: () => [
@@ -515,13 +560,21 @@ export function copy(
       p("muted", `Check this machine anytime with ${bus} status.`),
 
     // 3, 4, 6
-    denied: () => [
+    denied: (retryOrigin?: string) => [
       fail("This machine was not approved."),
-      next(`Run ${bus} again to get a new code.`),
+      next(
+        retryOrigin
+          ? `Re-run ${verifiedInstallHint(retryOrigin)} to get a new code.`
+          : `Run ${bus} again to get a new code.`,
+      ),
     ],
-    expired: (code: string) => [
+    expired: (code: string, retryOrigin?: string) => [
       fail(`Code ${code} expired after 10 minutes.`),
-      next(`Run ${bus} again to get a new code.`),
+      next(
+        retryOrigin
+          ? `Re-run ${verifiedInstallHint(retryOrigin)} to get a new code.`
+          : `Run ${bus} again to get a new code.`,
+      ),
     ],
     unreachable: (
       host: string,
@@ -587,11 +640,13 @@ export function copy(
       "  global       add <dir>, rm <dir> or list: folders shared across namespaces",
       "  namespace    approve [dir], revoke <dir> or list",
       "  link         <dir> <dir> or list; unlink <dir> <dir>",
+      "  stream       <name> --run <cmd>: push the JSON lines a command prints to a live stream",
+      "  keys         create --scope stream --name <stream>: ask for a write-only stream key; you approve it in a browser",
       "  leads        check [name]",
       "  auto-update  off, on or status: whether the bus keeps itself up to date",
       "  upgrade      [x.y.z] Install a newer bus, after checking its release proof",
       "  update       Install the update that is waiting",
-      "  mcp          <claude|opencode|codex|pi>: the MCP server a harness runs",
+      "  mcp          <claude|opencode|codex|pi|antigravity|freehand|t3code>: the MCP server a harness runs",
       "  version      Print the version",
       "  help         This text",
       "",
@@ -602,11 +657,12 @@ export function copy(
       "                                  turn the rules the bus sends to sessions on or off, or show them",
       "               --menubar | --no-menubar",
       "                                  turn the macOS menu-bar icon on or off",
-      "               --no-service       skip the launchd or systemd step",
+      "               --no-service       skip the launchd, systemd, or Task Scheduler step",
       "               --alongside        with --home <dir>: set up a separate bus next to your main one,",
       "                                  and leave every harness setting alone. To use a second",
       "                                  instance with your main bus, run add <address>, then use in a folder",
       "               --no-open          do not open a browser for approval",
+      "               --t3code-oauth     authorize oa-bus in T3 Code (steps below)",
       "               --json             the result as one JSON line on stdout",
       "               --yes, -y          answer yes where install asks",
       "  login        --instance <url>, --no-open",
@@ -623,8 +679,14 @@ export function copy(
       "  daemon       --instance <url>",
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
-      "  start        --name <role>, --app <claude|codex|pi>, --dir <folder>, --message <text>",
+      "  start        --name <role>, --app <claude|codex|pi|opencode|t3code>, --dir <folder>, --message <text>",
+      "  stream       --run <cmd>, --allow-action <id>=<cmd> (repeat), --allow-config <file>, --key-file <file>, --instance <url>",
+      "               the key is read from OA_STREAM_KEY or --key-file, never from the command line",
+      "  keys         --scope stream, --name <stream>, --label <text>, --key-file <file> (written owner-only; else the key is printed once)",
       "  every command: --home <dir> (bus home), --no-color, --help, -h, --version, -v",
+      "",
+      "T3 Code sign-in",
+      ...T3CODE_OAUTH_STEPS,
     ],
     skipped: (h: HarnessName, reason: string) => [
       warn(
@@ -637,6 +699,20 @@ export function copy(
       next(`Run ${bus} --instance <your instance URL>,`),
       next("or set OA_BUS_INSTANCE."),
     ],
+    loginMismatch: (address?: string) => {
+      const hint = `To add another instance, run ${bus} add `;
+      // Never suggest a truncated command or interpolate shell metacharacters.
+      const url =
+        address &&
+        /^[\w.:/[\]-]+$/.test(address) &&
+        len(hint + address) + 3 <= WIDTH
+          ? address
+          : "<url>";
+      return [
+        fail("Main is already set to a different instance."),
+        next(hint + url),
+      ];
+    },
     hubMismatch: (approved: string, asked: string, askedUrl: string) => {
       // Both hosts share the line: each keeps at least 20 columns.
       const a = clip(approved, 39 + Math.min(len(asked), 20));
@@ -764,6 +840,24 @@ export function copy(
       namespace: string,
       source: "config" | "git" | "dir" | "cwd",
     ) => `Namespace ${namespace} (from ${sourceText(source)})`,
+    /** doctor (#3783): checkout drift against local origin/main. */
+    checkoutBehind: (behind: number, branch?: string) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const commits = `${behind} commit${behind === 1 ? "" : "s"}`;
+      return [
+        warn(`Checkout is ${commits} behind origin/main (${where})`),
+        next(
+          branch === "main"
+            ? "Run git merge --ff-only origin/main on a clean tree to catch up."
+            : "Update or rebase against origin/main when ready.",
+        ),
+      ];
+    },
+    checkoutUpToDate: (branch?: string, ahead = 0) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const extra = ahead > 0 ? `, ${ahead} ahead` : "";
+      return done(`Checkout is up to date with origin/main (${where}${extra})`);
+    },
     /** A refused or noted config file (#1527): the reason, then the exact fix. Paths arrive already shortened. */
     configFile: (f: {
       file: string;
@@ -794,6 +888,9 @@ export function copy(
       fail("Daemon is not responding"),
       next(`Try again in a moment, or run ${bus} to restart it.`),
     ],
+    // Plain info line like the habits one: not a check, so it is never counted.
+    hubRecall: (byMeaning: boolean) =>
+      byMeaning ? "Recall: by meaning and keywords" : "Recall: keywords only",
     hubReachable: (host: string) => done(`Hub reachable at ${clip(host, 20)}`),
     wired: (h: HarnessName, version?: string) =>
       done(
@@ -1168,11 +1265,13 @@ export function copy(
       ),
 
     // 9, 10. uninstall
-    serviceRemoved: (kind: "launchd" | "systemd") =>
+    serviceRemoved: (kind: "launchd" | "systemd" | "task-scheduler") =>
       done(
         kind === "launchd"
           ? "Stopped and removed the launchd service"
-          : "Stopped and removed the systemd user service",
+          : kind === "task-scheduler"
+            ? "Stopped and removed the Windows Task Scheduler task"
+            : "Stopped and removed the systemd user service",
       ),
     noService: () => done("No service to remove"),
     daemonStopped: () => done("Stopped the daemon"),
@@ -1475,7 +1574,7 @@ export function copy(
     ],
     startBadApp: (given: string) =>
       fail(
-        `Unknown app "${given}". Choose Claude Code (1), Codex (2), or Pi (3).`,
+        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), OpenCode (4), or T3 Code (5).`,
       ),
     startMissingFields: () =>
       fail("Enter a role name, folder and first message."),

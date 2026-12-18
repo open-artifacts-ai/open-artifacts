@@ -19,8 +19,8 @@ const RULES: [RegExp, string | ((m: string, ...g: string[]) => string)][] = [
   ],
   [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>"],
   [/\bBearer\s+\S+/gi, "Bearer <token>"],
-  // Signed content / page paths: /c/<...> and /p/<...>.
-  [/\/[cp]\/[^\s"'<>]+/g, "<path>"],
+  // Signed content / page paths: /c/<...> and /p/<...>, plus remote frame tickets.
+  [/\/(?:[cp]|xv1)\/[^\s"'<>]+/g, "<path>"],
   // JWT-like (three base64url segments).
   [/\beyJ[\w-]*\.[\w-]+\.[\w-]*/g, "<token>"],
   // Long base64url or hex runs: tokens, signatures, secrets.

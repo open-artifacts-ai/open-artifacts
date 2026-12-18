@@ -3,30 +3,52 @@
 // a mention held for "Allow" is #2577's own Needs-you item, not one here.
 // Writes are best effort, run after the comment is stored, and idempotent on
 // (user, key), so a retry or a repeat writes one row. Never throws.
-import { type Member, newId, stripNameControls } from "@oa/shared";
+import {
+  type Member,
+  newId,
+  SHOWN_INBOX_KINDS,
+  stripNameControls,
+} from "@oa/shared";
 import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import {
+  accessCtx,
+  accessLevel,
   accessLevels,
   type Caller,
   callerOf,
   capOfCaller,
   listFilterSql,
 } from "../auth/authz.js";
-import { capsReads } from "../auth/policy.js";
+import { can, capsReads } from "../auth/policy.js";
+import { notSealedPageSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { artifacts, inboxItems } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
-import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import { VISIBLE_INBOX_THREAD_SQL } from "../page-reads/index.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
-import { queueMentionPush } from "./push.js";
+import { apnsDeviceUsers } from "./apns.js";
+import { emailCommentRecipients } from "./comment-email.js";
+import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor.js";
+import { isOutsideUser } from "./mention-guards.js";
+import { agentMuteKeys, deliverPushEvent, queueMentionPush } from "./push.js";
+import type { SystemInboxAccess } from "./system-asks.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
-/** Person-mention Needs-you items one sender may cause per day (#2770). */
+/**
+ * #3024 step 5: the kinds the For you list shows, from @oa/shared. An item of
+ * any other kind is neither listed nor counted, so the bell's red dot is what
+ * the list can hold.
+ */
+const SHOWN_KINDS_SQL = sql.raw(
+  SHOWN_INBOX_KINDS.map((k: string) => `'${k}'`).join(", "),
+);
+
+/** Personal mentions one sender may cause per day (#2770). */
 export const PERSON_MENTIONS_PER_DAY = 200;
 /** The most characters of a comment an item keeps. */
 export const EXCERPT_MAX = 120;
@@ -61,23 +83,42 @@ export type NewItem = {
   at: number;
 };
 
-/** Personal mentions belong in Needs you. Mentions of the recipient's agent belong in Updates. */
+/** Only personal mentions can interrupt at the default notification setting. */
 const isPersonalMention = (item: NewItem) =>
   item.kind === "mention" && item.key.startsWith("person:");
 
+// Agents share their owner's user id. Only the person's own comment is a
+// self-mention, and it must not spend a slot from their shared daily limit.
+const canDeliverPersonalMention = (author: StoredActor, userId: string) =>
+  author.kind === "user" && (author.ref !== userId || !!author.agent);
+
+/**
+ * #3024 step 3: the items that can interrupt at some level. A personal mention
+ * (asks and @-mentions) and, at "Everything for me", a reply in your thread or
+ * a share. The account's level decides when it is queued and again at send.
+ */
+const pushable = (item: NewItem): boolean =>
+  isPersonalMention(item) || item.kind === "reply" || item.kind === "share";
+
 /**
  * Writes the items whose person can still read the artifact now (a member,
- * not read-capped). Never the actor's own. One insert-or-ignore each.
+ * not read-capped). An agent can notify its own person by mentioning them
+ * or replying in a thread they participated in.
  */
 export async function writeInboxItems(
   env: Env,
   items: NewItem[],
-): Promise<void> {
+): Promise<NewItem[]> {
+  const mentions: NewItem[] = [];
   try {
     // Who can still read what: one batch of member reads and one batch of
     // access reads per artifact, not a D1 call per recipient.
-    const candidates = items.filter(
-      (it) => !(it.actor.kind === "user" && it.actor.ref === it.userId),
+    const candidates = items.filter((it) =>
+      isPersonalMention(it)
+        ? canDeliverPersonalMention(it.actor, it.userId)
+        : it.actor.kind !== "user" ||
+          it.actor.ref !== it.userId ||
+          (it.actor.agent && it.kind === "reply"),
     );
     const users = await getUsers(env, [
       ...new Set(candidates.map((it) => it.userId)),
@@ -89,25 +130,30 @@ export async function writeInboxItems(
       set.add(it.userId);
       byArtifact.set(it.artifactId, set);
     }
-    const ok = new Set<string>();
+    const okView = new Set<string>();
+    const okComments = new Set<string>();
     for (const [artifactId, ids] of byArtifact) {
       const list = [...ids].filter((id) => {
         const u = users.get(id);
         return u ? !capsReads(capOfCaller(callerOf(u))) : false;
       });
-      const levels = await accessLevels(
-        env,
-        list.map((id) => callerOf(users.get(id) as Member)),
-        artifactId,
-      );
+      const callers = list.map((id) => callerOf(users.get(id) as Member));
+      const levels = await accessLevels(env, callers, artifactId);
       list.forEach((id, i) => {
-        if (levels[i]?.artifact) ok.add(`${id}|${artifactId}`);
+        const access = levels[i];
+        const caller = callers[i];
+        if (!access?.artifact || !caller) return;
+        okView.add(`${id}|${artifactId}`);
+        if (can(access.level, "comments.read", accessCtx(caller, access)))
+          okComments.add(`${id}|${artifactId}`);
       });
     }
     const rows = candidates.filter((it) =>
-      ok.has(`${it.userId}|${it.artifactId}`),
+      (it.kind === "share" ? okView : okComments).has(
+        `${it.userId}|${it.artifactId}`,
+      ),
     );
-    const mentions: NewItem[] = [];
+    const pushes: NewItem[] = [];
     for (let i = 0; i < rows.length; i += 50) {
       const batch = rows.slice(i, i + 50);
       const inserted = await env.DB.batch(
@@ -120,7 +166,7 @@ export async function writeInboxItems(
             newId(),
             r.userId,
             r.kind,
-            isPersonalMention(r) ? "needs_you" : "update",
+            "update",
             r.key,
             r.artifactId,
             r.threadId ?? null,
@@ -133,32 +179,179 @@ export async function writeInboxItems(
         ),
       );
       for (const [index, row] of batch.entries()) {
-        if (inserted[index]?.meta.changes && isPersonalMention(row))
-          mentions.push(row);
+        if (!inserted[index]?.meta.changes) continue;
+        // #3600: a person's @mention, for the email that follows a share.
+        if (isPersonalMention(row)) mentions.push(row);
+        if (pushable(row)) pushes.push(row);
       }
     }
-    // A replay of an already indexed mention must not send another push.
-    if (!pushOn(env) || mentions.length === 0) return;
+    // A replay of an already indexed item must not send another push.
+    if (!pushOn(env) || pushes.length === 0) return mentions;
     const enrolled = await stmt(
       env.DB,
       "select distinct user_id from push_subscriptions where user_id in (select value from json_each(?1))",
     )
-      .bind(JSON.stringify([...new Set(mentions.map((r) => r.userId))]))
+      .bind(JSON.stringify([...new Set(pushes.map((r) => r.userId))]))
       .all<{ user_id: string }>();
     const hasDevice = new Set(enrolled.results.map((r) => r.user_id));
-    for (const r of mentions) {
+    // #4453: an iPhone counts as a device while APNs is on (none otherwise).
+    for (const id of await apnsDeviceUsers(env, [
+      ...new Set(pushes.map((r) => r.userId)),
+    ]))
+      hasDevice.add(id);
+    for (const r of pushes) {
       if (!hasDevice.has(r.userId)) continue;
-      await queueMentionPush(env, r.userId, {
+      const item = {
         key: r.key,
         artifactId: r.artifactId,
         threadId: r.threadId ?? "",
-        askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
         excerpt: r.excerpt,
-      });
+      };
+      // The member's Durable Object sends now or arms the next alarm.
+      // Inserting into push_pending alone won't wake it.
+      if (isPersonalMention(r))
+        await queueMentionPush(env, r.userId, item, r.actor);
+      else
+        await deliverPushEvent(env, [r.userId], {
+          ...item,
+          kind: "ask",
+          askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
+          agentKey: r.kind === "reply" ? agentMuteKeys(r.actor) : null,
+        });
     }
   } catch (e) {
     logWarn("inbox_items_write_failed", e);
   }
+  return mentions;
+}
+
+async function personMentionAllowed(
+  env: Env,
+  actor: StoredActor,
+  artifactId: string,
+) {
+  if (
+    actor.kind === "user" &&
+    (await takeAll(env, [
+      [
+        `prefs:pm:${actor.ref}`,
+        PERSON_MENTIONS_PER_DAY,
+        new Date().toISOString().slice(0, 10),
+      ],
+    ])) !== -1
+  ) {
+    logWarn("person_mention_capped", undefined, {
+      artifactId,
+    });
+    return false;
+  }
+  return true;
+}
+
+/** Recover only unreadable-at-post mentions. The unique personal inbox row claims delivery. */
+export async function deliverSharedMentions(
+  env: Env,
+  artifactId: string,
+  userId: string | null,
+) {
+  let after = 0;
+  for (;;) {
+    const rows = await runtimeStub(env, artifactId).commentsOpenMentions(
+      userId,
+      after,
+    );
+    const last = rows.at(-1);
+    if (!last) return;
+    const users = await getUsers(env, [...new Set(rows.map((r) => r.userId))]);
+    for (const row of rows) {
+      const user = users.get(row.userId);
+      const c = row.comment;
+      if (
+        !user ||
+        isOutsideUser(env, user) ||
+        !canDeliverPersonalMention(c.author, user.id)
+      )
+        continue;
+      const key = `person:${c.id}`;
+      const exists = await stmt(
+        env.DB,
+        "select 1 from inbox_items where user_id = ? and key = ?",
+      )
+        .bind(user.id, key)
+        .first();
+      const userCaller = callerOf(user);
+      const access = exists
+        ? null
+        : await accessLevel(env, userCaller, artifactId);
+      if (
+        exists ||
+        !access ||
+        !can(access.level, "comments.read", accessCtx(userCaller, access)) ||
+        !(await personMentionAllowed(env, c.author, artifactId))
+      )
+        continue;
+      const inserted = await writeInboxItems(env, [
+        {
+          userId: user.id,
+          kind: "mention",
+          key,
+          artifactId,
+          threadId: row.threadId,
+          commentId: c.id,
+          actor: c.author,
+          excerpt: row.held ? HELD_EXCERPT : itemExcerpt(c.body),
+          at: Date.parse(c.createdAt),
+        },
+      ]);
+      if (inserted.length)
+        await emailCommentRecipients(env, {
+          artifactId,
+          threadId: row.threadId,
+          comment: c,
+          reply: false,
+          deferredMention: user.id,
+        });
+    }
+    after = last.cursor;
+    if (rows.length < 50) return;
+  }
+}
+
+export async function deliverGroupMentions(env: Env, groupId: string) {
+  // A group with no member gives no one new access, so there is nothing to
+  // deliver. Without this, a mapping for an empty group scanned every
+  // artifact of every space (an org mapping covers them all), one Durable
+  // Object call each in sequence, inside waitUntil (#4536).
+  const member = await stmt(
+    env.DB,
+    "select 1 from directory_members where group_id = ? limit 1",
+  )
+    .bind(groupId)
+    .first();
+  if (!member) return;
+  const { results } = await stmt(
+    env.DB,
+    `select s.id from spaces s where s.kind='shared' and s.deleted_at is null
+    and (exists(select 1 from group_mappings g where g.space_id=s.id and g.group_id=?1)
+    or exists(select 1 from org_group_mappings o where o.group_id=?1))`,
+  )
+    .bind(groupId)
+    .all<{ id: string }>();
+  for (const space of results) await deliverSpaceMentions(env, space.id, null);
+}
+
+export async function deliverSpaceMentions(
+  env: Env,
+  spaceId: string,
+  userId: string | null,
+) {
+  const { results } = await stmt(
+    env.DB,
+    "select id from artifacts where space_id = ? and deleted_at is null",
+  )
+    .bind(spaceId)
+    .all<{ id: string }>();
+  for (const page of results) await deliverSharedMentions(env, page.id, userId);
 }
 
 const ORDER: ItemKind[] = ["mention", "reply", "comment"];
@@ -166,7 +359,7 @@ const ORDER: ItemKind[] = ["mention", "reply", "comment"];
 /**
  * A new thread or reply: the owner hears of a comment, the people already in a
  * thread hear of a reply, an agent's owner hears of an @-mention of it. One
- * item per person, the most specific kind. Never the author; a guest's comment
+ * item per person, the most specific kind. A guest's comment
  * mentions no one and tells no agent's owner; an agent's comment does not
  * count as its person being "in the thread".
  */
@@ -198,9 +391,17 @@ export async function recordCommentItems(
         }
     if (j.reply) {
       const t = await runtimeStub(env, j.artifactId).commentsGet(j.threadId);
-      for (const x of t.comments)
-        if (x.author.kind === "user" && !x.author.agent)
-          by.get("reply")?.add(x.author.ref);
+      const participant = (actor?: StoredActor) => {
+        if (actor?.kind === "user" && !actor.agent)
+          by.get("reply")?.add(actor.ref);
+      };
+      for (const x of t.comments) {
+        participant(x.author);
+        // Picking an option participates even without a text reply. The
+        // stored history includes weigh-ins as well as the final decision.
+        participant(x.ask?.answer?.by);
+        for (const pick of x.ask?.history ?? []) participant(pick.by);
+      }
     }
     const owner = await stmt(
       env.DB,
@@ -212,41 +413,40 @@ export async function recordCommentItems(
     const seen = new Set<string>();
     const items: NewItem[] = [];
     const at = Date.parse(c.createdAt);
-    // #2770, #3376 part 2: a person @mentioned gets a Needs-you item only when
+    // #2770, #3376 part 2: a person @mentioned gets an Update only when
     // they can read the artifact (so mentioning without sharing never leaks).
     if (c.author.kind !== "guest" && (c.people?.length ?? 0) > 0) {
       const mentionedUsers = await getUsers(env, c.people ?? []);
       const ordered = (c.people ?? [])
         .map((id) => mentionedUsers.get(id))
-        .filter((u): u is Member => !!u);
+        .filter(
+          (u): u is Member =>
+            !!u &&
+            !isOutsideUser(env, u) &&
+            canDeliverPersonalMention(c.author, u.id),
+        );
+      const callers = ordered.map((u) => callerOf(u));
       const levels = ordered.length
-        ? await accessLevels(
-            env,
-            ordered.map((u) => callerOf(u)),
-            j.artifactId,
-          )
+        ? await accessLevels(env, callers, j.artifactId)
         : [];
       const readable = new Set(
-        ordered.filter((_, i) => levels[i]?.artifact).map((u) => u.id),
+        ordered
+          .filter((_, i) => {
+            const access = levels[i];
+            const c2 = callers[i];
+            return (
+              !!access?.artifact &&
+              !!c2 &&
+              can(access.level, "comments.read", accessCtx(c2, access))
+            );
+          })
+          .map((u) => u.id),
       );
       for (const userId of c.people ?? []) {
         if (seen.has(userId) || !readable.has(userId)) continue;
         // A sender's daily cap on these items: over it the comment stands, no more items are written.
-        if (
-          c.author.kind === "user" &&
-          (await takeAll(env, [
-            [
-              `prefs:pm:${c.author.ref}`,
-              PERSON_MENTIONS_PER_DAY,
-              new Date().toISOString().slice(0, 10),
-            ],
-          ])) !== -1
-        ) {
-          logWarn("person_mention_capped", undefined, {
-            artifactId: j.artifactId,
-          });
+        if (!(await personMentionAllowed(env, c.author, j.artifactId)))
           continue;
-        }
         seen.add(userId);
         items.push({
           userId,
@@ -460,13 +660,33 @@ export async function recordDecisionItems(
 
 type Me = Extract<Caller, { kind: "user" }>;
 
-/** My item rows on a page I can still read (not deleted). */
-const mineOn = (caller: Me, level: "needs_you" | "update") =>
+/** A token never sees a Memory page's rows (#1217): the route picks this, never the caller. */
+export type InboxOpts = {
+  systemAsks?: SystemInboxAccess;
+  excludeMemory?: boolean;
+  permalinks?: boolean;
+  /** Skip BusHub live waiting lookups (`waitingAgents` / `waitingOf`) when callers do not need `urgency: "waiting"` or `waitingSince`. */
+  skipBus?: boolean;
+  /** Return only unread updates (`read_at IS NULL`) for the bell popover. */
+  unreadOnly?: boolean;
+};
+/** The sealed-page filter for the artifacts table, when asked for. */
+export const unsealed = (opts?: InboxOpts) =>
+  opts?.excludeMemory ? notSealedPageSql() : undefined;
+
+/** My item rows on a page I can still read (not deleted); comment-derived items require comments.read and comments enabled (#4201). */
+const mineOn = (caller: Me, opts?: InboxOpts) =>
   and(
-    listFilterSql(caller, "all"),
+    or(
+      and(sql`kind = 'share'`, listFilterSql(caller, "all")),
+      listFilterSql(caller, "all", false, undefined, undefined, true),
+    ),
+    unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
-    eq(inboxItems.level, level),
-    sql`${artifacts.deletedAt} is null`,
+    sql.raw(VISIBLE_INBOX_THREAD_SQL),
+    // Personal mentions written before #4676 still have level needs_you.
+    sql`(level = 'update' or kind = 'mention') and done_at is null`,
+    sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
 export type ItemRow = {
@@ -503,6 +723,7 @@ export async function awayCount(
   caller: Me,
   from: number,
   to: number,
+  opts?: InboxOpts,
 ): Promise<{ count: number; pages: number }> {
   const r = await getDb(env)
     .select({
@@ -513,7 +734,7 @@ export async function awayCount(
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        mineOn(caller, "update"),
+        mineOn(caller, opts),
         isNull(inboxItems.readAt),
         sql`${inboxItems.createdAt} >= ${from} and ${inboxItems.createdAt} < ${to}`,
       ),
@@ -525,48 +746,41 @@ export async function awayCount(
 export const awayReadKey = (userId: string) => `inbox:away_read:${userId}`;
 
 /** How many unread updates I have: one indexed query. */
-export async function unreadUpdateCount(env: Env, caller: Me): Promise<number> {
+export async function unreadUpdateCount(
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<number> {
   const r = await getDb(env)
     .select({ n: sql<number>`count(*)` })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(and(mineOn(caller, "update"), isNull(inboxItems.readAt)));
+    .where(
+      and(
+        mineOn(caller, opts),
+        isNull(inboxItems.readAt),
+        sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
+      ),
+    );
   return r[0]?.n ?? 0;
 }
-
-const encodeCursor = (createdAt: number, id: string): string =>
-  btoa(`${createdAt}:${id}`)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-
-const decodeCursor = (s: string): { at: number; id: string } => {
-  try {
-    const raw = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
-    const i = raw.indexOf(":");
-    const at = Number(raw.slice(0, i));
-    const id = raw.slice(i + 1);
-    if (i > 0 && Number.isInteger(at) && id) return { at, id };
-  } catch {
-    // falls through
-  }
-  throw new ApiError("bad_request", "Invalid cursor");
-};
 
 /** One page of my updates, newest first; `cursor` (opaque) continues after the last item of the previous page. */
 export async function updatesPage(
   env: Env,
   caller: Me,
   cursor: string | undefined,
+  opts?: InboxOpts,
 ): Promise<{ rows: ItemRow[]; next: string | null }> {
-  const at = cursor ? decodeCursor(cursor) : null;
+  const at = cursor ? decodeInboxCursor(cursor) : null;
   const rows = (await getDb(env)
     .select(cols)
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        mineOn(caller, "update"),
+        mineOn(caller, opts),
+        sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
         at
           ? or(
               lt(inboxItems.createdAt, at.at),
@@ -582,19 +796,8 @@ export async function updatesPage(
   const last = page[page.length - 1];
   return {
     rows: page,
-    next: more && last ? encodeCursor(last.createdAt, last.id) : null,
+    next: more && last ? encodeInboxCursor(last.createdAt, last.id) : null,
   };
-}
-
-/** #2770: the mentions of me still waiting in Needs you (unread), oldest first. */
-export async function mentionsOfMe(env: Env, caller: Me): Promise<ItemRow[]> {
-  return (await getDb(env)
-    .select(cols)
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(and(mineOn(caller, "needs_you"), isNull(inboxItems.readAt)))
-    .orderBy(inboxItems.createdAt, inboxItems.id)
-    .limit(200)) as ItemRow[];
 }
 
 /** Marks my items read by id; others' ids, asks and unknown ids match nothing. Returns how many changed. */
@@ -623,7 +826,7 @@ export async function markRead(
   for (let i = 0; i < uniq.length; i += CHUNK) {
     const part = uniq.slice(i, i + CHUNK);
     const r = await env.DB.prepare(
-      `update inbox_items set read_at = ? where user_id = ? and read_at is null and id in (${part.map(() => "?").join(",")})`,
+      `update inbox_items set read_at = ? where user_id = ? and done_at is null and read_at is null and id in (${part.map(() => "?").join(",")})`,
     )
       .bind(now, userId, ...part)
       .run();
@@ -632,11 +835,11 @@ export async function markRead(
   return n;
 }
 
-/** Marks all my updates read. A mention (Needs you) clears only when it is read by id. */
+/** Mark all Updates, including personal mentions from before #4676. */
 export async function markAllRead(env: Env, userId: string): Promise<number> {
   const r = await stmt(
     env.DB,
-    "update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null",
+    `update inbox_items set read_at = ? where user_id = ? and (level = 'update' or kind = 'mention') and done_at is null and read_at is null and ${VISIBLE_INBOX_THREAD_SQL}`,
   )
     .bind(Date.now(), userId)
     .run();

@@ -1,7 +1,6 @@
 /**
- * The formats a row's `format` column holds (the D1 CHECK on artifacts and
- * versions). A doc (#1100) is stored as `markdown` with `artifacts.doc = 1`
- * (migration 0034, additive): the API reports it as `doc`.
+ * The logical formats used where the API does not include collaborative Docs.
+ * The database represents native Design and Docs with separate flags.
  */
 export const STORED_FORMATS = [
   "html",
@@ -9,10 +8,11 @@ export const STORED_FORMATS = [
   "code",
   "pdf",
   "image",
+  "design",
 ] as const;
 export type StoredFormat = (typeof STORED_FORMATS)[number];
 /** Every format the API takes and reports; `doc` is a collaborative doc (#1100). */
-export const FORMATS = [...STORED_FORMATS, "doc"] as const;
+export const FORMATS = [...STORED_FORMATS, "doc", "slides"] as const;
 export type Format = (typeof FORMATS)[number];
 /** A doc's one Markdown file (its entry) until the doc room lands (#1100). */
 export const DOC_ENTRY = "doc.md";

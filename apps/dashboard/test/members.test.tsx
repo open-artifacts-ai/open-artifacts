@@ -79,13 +79,13 @@ const rowOf = (email: string) =>
   });
 
 describe("members", () => {
-  it("the owner row has no Remove and no role select", async () => {
+  it("the owner row has no Remove and a disabled role select", async () => {
     mount("/settings/members");
     const row = await rowOf(owner.email);
     expect(
       within(row).queryByRole("button", { name: /^More for / }),
     ).toBeNull();
-    expect(within(row).queryByRole("combobox")).toBeNull();
+    expect(within(row).getByRole("combobox")).toBeDisabled();
     const bob = await rowOf((fixtures.members[1] as Member).email);
     expect(
       within(bob).getByRole("button", { name: /^More for / }),

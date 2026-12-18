@@ -2,32 +2,17 @@ import { randomBytes } from "node:crypto";
 import { makeApi } from "../cf.ts";
 import type { Ctx, Step } from "../step.ts";
 import { linkFor, tokenById } from "../tokens.ts";
-import { generateVapidPair } from "../vapid.ts";
 
 export const ACCESS_SECRET = "ACCESS_CLIENT_SECRET";
 const GENERATED = ["SESSION_SECRET", "CONTENT_SIGNING_KEY"];
 const OPTIONAL = "ANALYTICS_TOKEN";
-/** Browser push keys: generated once, never rotated (rotating breaks every subscription). */
-const PUBLIC = "VAPID_PUBLIC_KEY";
-const PRIVATE = "VAPID_PRIVATE_KEY";
-const VAPID = [PUBLIC, PRIVATE];
-/** OA_SETUP_PUSH_KEYS=off: leave VAPID alone entirely (CI sets it until the owner turns push on). */
-const pushKeys = (ctx: Ctx) =>
-  ctx.deps.env.OA_SETUP_PUSH_KEYS?.trim().toLowerCase() !== "off";
-/**
- * A lone public key is refused: something else made it and replacing it would
- * break its subscriptions. A lone private key is our own interrupted run (the
- * private key goes first, and no browser can subscribe without the public one),
- * so it is regenerated.
- */
-const lonePublic = (have: Set<string>) =>
-  have.has(PUBLIC) && !have.has(PRIVATE)
-    ? `Worker has ${PUBLIC} but not ${PRIVATE}; setup will not overwrite half a push key pair (that would break every subscription). Delete ${PUBLIC} with \`wrangler secret delete\` and rerun, or put ${PRIVATE} back`
-    : undefined;
+const QUONFIG = "QUONFIG_SDK_KEY";
 const analyticsLink = (ctx: Ctx, accountId?: string) =>
   linkFor(tokenById("analytics", { name: ctx.opts.name }), { accountId });
 /** ANALYTICS_TOKEN from the environment (a dedicated token; never CLOUDFLARE_API_TOKEN). */
 const envAnalytics = (ctx: Ctx) => ctx.deps.env.ANALYTICS_TOKEN?.trim() || "";
+/** Optional QUONFIG_SDK_KEY from the environment (never prompted; unset preserves existing secret). */
+const envQuonfig = (ctx: Ctx) => ctx.deps.env.QUONFIG_SDK_KEY?.trim() || "";
 
 /**
  * True when `value` is the deploy token: the same string, or the same token id
@@ -106,26 +91,32 @@ export const secrets: Step = {
   name: "secrets",
   async check(state, ctx) {
     const have = await listSecrets(ctx);
-    if (envAnalytics(ctx)) {
+    const providedAnalytics = envAnalytics(ctx);
+    const providedQuonfig = envQuonfig(ctx);
+    const quiet =
+      !ctx.opts.interactive || ctx.opts.upgrade || state.analyticsSkipped;
+    if (providedAnalytics || providedQuonfig) {
       // A provided token is put on every run, so rotating the source rotates
       // the Worker. --check can't read the stored value: present counts as done.
       if (!ctx.opts.check) return "todo";
-      if (have.has(OPTIONAL))
+      if (providedAnalytics && have.has(OPTIONAL))
         ctx.notes.push(
           `${OPTIONAL} set; the exported value is re-put on the next run`,
         );
-      return GENERATED.every((n) => have.has(n)) &&
-        (!pushKeys(ctx) || VAPID.every((n) => have.has(n))) &&
-        have.has(OPTIONAL)
+      if (providedQuonfig && have.has(QUONFIG))
+        ctx.notes.push(
+          `${QUONFIG} set; the exported value is re-put on the next run`,
+        );
+      const analyticsOk = providedAnalytics
+        ? have.has(OPTIONAL)
+        : quiet || have.has(OPTIONAL);
+      const quonfigOk = !providedQuonfig || have.has(QUONFIG);
+      return GENERATED.every((n) => have.has(n)) && analyticsOk && quonfigOk
         ? "done"
         : "todo";
     }
-    const quiet =
-      !ctx.opts.interactive || ctx.opts.upgrade || state.analyticsSkipped;
     const done =
-      GENERATED.every((n) => have.has(n)) &&
-      (!pushKeys(ctx) || VAPID.every((n) => have.has(n))) &&
-      (quiet || have.has(OPTIONAL));
+      GENERATED.every((n) => have.has(n)) && (quiet || have.has(OPTIONAL));
     return done ? "done" : "todo";
   },
   async apply(state, ctx) {
@@ -138,15 +129,11 @@ export const secrets: Step = {
       };
     for (const n of GENERATED)
       if (!have.has(n)) await putSecret(ctx, n, random());
-    const half = pushKeys(ctx) ? lonePublic(have) : undefined;
-    if (half) return { status: "action_required", message: half };
-    if (pushKeys(ctx) && !have.has(PUBLIC)) {
-      // Keys go straight to wrangler's stdin: never to disk, argv or output.
-      const pair = await generateVapidPair();
-      // Private first: a run cut off between the two leaves a lone private key, which a rerun replaces.
-      await putSecret(ctx, PRIVATE, pair.privateKey);
-      await putSecret(ctx, PUBLIC, pair.publicKey);
-    }
+    // #3024 step 6: no push keys are made here. The instance's Web Push pair
+    // derives from SESSION_SECRET (services/web-push.ts), so there is nothing
+    // to generate, rotate or store.
+    const providedQuonfig = envQuonfig(ctx);
+    if (providedQuonfig) await putSecret(ctx, QUONFIG, providedQuonfig);
     const refuse = () =>
       ctx.notes.push(
         `${OPTIONAL} is the deploy token (same token id), not stored; create a dedicated read-only one: ${analyticsLink(ctx, state.accountId)}`,

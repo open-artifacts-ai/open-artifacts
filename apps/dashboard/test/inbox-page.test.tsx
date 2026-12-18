@@ -63,11 +63,19 @@ const sampleInbox = (): Inbox => ({
   counts: { needsYou: 2, unreadUpdates: 1 },
 });
 
+/** This file covers the legacy Inbox page: the kill-switch path with
+    inbox.search_v2 off (on, SearchableInbox replaces it; see
+    inbox-search-ui.test.tsx). */
+const legacyMe = () => {
+  const me = structuredClone(fixtures.me);
+  return { ...me, flags: { ...me.flags, "inbox.search_v2": false } };
+};
+
 const withInbox = (data: Inbox = sampleInbox()) => {
   server.use(
     http.get(`*${R.me}`, () =>
       HttpResponse.json({
-        ...structuredClone(fixtures.me),
+        ...legacyMe(),
         inbox: data.counts,
       }),
     ),
@@ -76,7 +84,7 @@ const withInbox = (data: Inbox = sampleInbox()) => {
 };
 
 describe("Inbox page (#3017)", () => {
-  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Agents (#3534)", async () => {
+  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Agents, with no Decisions link (#3534, #4358)", async () => {
     const data = sampleInbox();
     server.use(
       http.get(`*${R.me}`, () =>
@@ -99,11 +107,15 @@ describe("Inbox page (#3017)", () => {
     expect(links[1]).toHaveAttribute("href", "/inbox");
     expect(links[1]).toHaveTextContent("Inbox");
     expect(links[1]).toHaveTextContent("2");
+    // #4358: Decisions folded into Inbox; asks.phase2 (GA) adds no rail link.
     expect(links[2]).toHaveAttribute("href", "/agents");
     expect(links[2]).toHaveTextContent("Agents");
+    expect(
+      within(primary).queryByRole("link", { name: /Decisions/ }),
+    ).toBeNull();
   });
 
-  it("renders Needs you, Updates, and Decisions tabs with no answer buttons", async () => {
+  it("renders only Needs you and Updates tabs with no answer buttons", async () => {
     withInbox();
     mount("/inbox");
     await screen.findByRole("heading", { level: 1, name: "Inbox" });
@@ -114,44 +126,20 @@ describe("Inbox page (#3017)", () => {
     expect(
       await screen.findByRole("link", { name: olderAsk.text }),
     ).toHaveAttribute("href", olderAsk.href);
+    expect(within(tabs).getAllByRole("tab")).toHaveLength(2);
+    expect(within(tabs).getByRole("tab", { name: /Updates/ })).toBeVisible();
     // No answer buttons on the Inbox; you answer at the ask.
     expect(screen.queryByRole("button", { name: /Answer/i })).toBeNull();
   });
 
-  it("Decisions tab defaults to Waiting on me, newest first, with title, question, asker (and for whom), and age", async () => {
-    withInbox();
-    mount("/inbox?tab=decisions");
-    await screen.findByRole("heading", { level: 1, name: "Inbox" });
-    expect(
-      await screen.findByRole("button", { name: "Waiting on me" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    const list = await screen.findByRole("list", {
-      name: "Open asks waiting on you",
-    });
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows).toHaveLength(2);
-    // Newest first: newerAsk before olderAsk.
-    expect(rows[0]).toHaveTextContent("Pick option B?");
-    expect(rows[0]).toHaveTextContent("Sidebar nav");
-    expect(rows[0]).toHaveTextContent("Sam");
-    expect(within(rows[0] as HTMLElement).getByRole("link")).toHaveAttribute(
-      "href",
-      newerAsk.href,
-    );
-    expect(rows[1]).toHaveTextContent("Ship 0.263.0 tonight?");
-    expect(rows[1]).toHaveTextContent("Release plan");
-    expect(rows[1]).toHaveTextContent("OA Platform L for Leo");
-    expect(within(rows[1] as HTMLElement).getByRole("link")).toHaveAttribute(
-      "href",
-      olderAsk.href,
-    );
-  });
-
   it("Updates tab shares read state and supports Mark all read", async () => {
-    withInbox();
+    const data = sampleInbox();
+    withInbox(data);
     let markedAll = false;
     server.use(
       http.post(`*${R.meInboxReadAll}`, () => {
+        data.updates = [{ ...updateItem, readAt: new Date().toISOString() }];
+        data.counts.unreadUpdates = 0;
         markedAll = true;
         return new HttpResponse(null, { status: 204 });
       }),
@@ -160,6 +148,10 @@ describe("Inbox page (#3017)", () => {
     await screen.findByRole("link", { name: /Sam replied: Looks good/ });
     fireEvent.click(screen.getByRole("button", { name: "Mark all read" }));
     await waitFor(() => expect(markedAll).toBe(true));
+    await waitFor(() =>
+      expect(document.querySelector("[data-unread-dot]")).toBeNull(),
+    );
+    expect(screen.getByRole("link", { name: updateItem.text })).toBeVisible();
   });
 
   it("bell panel ends with Open Inbox and navigates to /inbox", async () => {
@@ -232,7 +224,7 @@ describe("Inbox page (#3017)", () => {
     server.use(
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
-          ...structuredClone(fixtures.me),
+          ...legacyMe(),
           inbox: inboxData.counts,
         }),
       ),
@@ -340,7 +332,7 @@ describe("Inbox page (#3017)", () => {
     server.use(
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
-          ...structuredClone(fixtures.me),
+          ...legacyMe(),
           inbox: inboxData.counts,
         }),
       ),
@@ -385,4 +377,33 @@ describe("Inbox page (#3017)", () => {
       await screen.findByText("Nothing is waiting on you."),
     ).toBeInTheDocument();
   });
+});
+
+it("keeps snoozed asks out of the legacy Needs you count", async () => {
+  const data = sampleInbox();
+  data.needsYou = [olderAsk];
+  data.counts.needsYou = 1;
+  data.later = [
+    {
+      ...newerAsk,
+      later: {
+        until: new Date(Date.now() + 3600000).toISOString(),
+        used: true,
+      },
+    },
+  ];
+  withInbox(data);
+  const me = legacyMe();
+  me.flags["asks.phase2"] = false;
+  server.use(
+    http.get(`*${R.me}`, () =>
+      HttpResponse.json({ ...me, inbox: data.counts }),
+    ),
+  );
+  mount("/inbox?tab=decisions");
+  await screen.findByRole("link", { name: olderAsk.text });
+  expect(screen.getByRole("tab", { name: /Needs you/ })).toHaveTextContent(
+    "Needs you1",
+  );
+  expect(screen.queryByRole("tab", { name: /Decisions/ })).toBeNull();
 });

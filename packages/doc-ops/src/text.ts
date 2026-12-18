@@ -40,9 +40,12 @@ export function visibleText(doc: PMNode): VisibleText {
       if (node.isBlock && node.isLeaf) hidden = true;
       return true;
     }
-    // Character i sits at pos+1+i: a text character and a hardBreak (shown
-    // as "\n", #2178) each take one position.
-    const text = node.textBetween(0, node.content.size, "", "\n");
+    // Character i sits at pos+1+i: a text character, a hardBreak (shown
+    // as "\n", #2178), and an inline atom (smartChip, shown as "\uFFFC") each
+    // take one position.
+    const text = node.textBetween(0, node.content.size, "", (leaf) =>
+      leaf.type.name === "hardBreak" ? "\n" : "\uFFFC",
+    );
     if (!/[^\n]/.test(text)) {
       hidden = true;
       return false;

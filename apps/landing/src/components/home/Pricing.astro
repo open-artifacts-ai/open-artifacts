@@ -2,67 +2,24 @@
 // The plan comparison. Yearly is the landed state (so it is what scripts-off
 // readers see); the script switches the amounts. Every column has a button.
 import { BUSINESS_CONTACT_URL } from "@oa/shared";
-import { PLAN_LIST, priceStrings, WORDS } from "../../lib/pricing";
+import { PLAN_GROUPS, PLAN_LIST, priceStrings, WORDS } from "../../lib/pricing";
 
 interface Props {
   signup: string;
 }
 const { signup } = Astro.props;
 
-// Business is "Contact us" (#2404), a mailto until the contact form is live.
+const contact = new URL(
+  "/contact",
+  import.meta.env.HOSTED_SIGNUP_URL?.trim() || BUSINESS_CONTACT_URL,
+).href;
 const CTAS = ["Sign up", "Sign up", "Contact us", "Self-host it"];
 const plans = PLAN_LIST.map((p, i) => ({
   ...p,
   cta: CTAS[i],
-  href:
-    p.name === "Business"
-      ? BUSINESS_CONTACT_URL
-      : p.monthly
-        ? signup
-        : "#self-host",
+  href: p.name === "Business" ? contact : p.monthly ? signup : "#self-host",
   strings: p.monthly ? priceStrings(p) : null,
 }));
-
-// Which plans include a row: Solo, Team, Business, Self-host. "S" is a feature
-// that is not there yet and shows "Soon"; a string shows a plan-specific limit.
-const Y = true,
-  N = false,
-  S = "soon";
-type Cell = boolean | "soon" | string;
-const groups: {
-  name: string;
-  rows: [string, [Cell, Cell, Cell, Cell]][];
-}[] = [
-  {
-    name: "Work with agents",
-    rows: [
-      ["Artifacts, versions and restore", [Y, Y, Y, Y]],
-      ["Comments and @-mentions", [Y, Y, Y, Y]],
-      ["Live artifacts (polls, checklists, trackers)", [Y, Y, Y, Y]],
-      ["Agents that work together (the bus)", [Y, Y, Y, Y]],
-      ["Asks: your agent asks, you pick", [Y, Y, Y, Y]],
-      ["Decisions kept on every page", [Y, Y, Y, Y]],
-      ["Teammates decide and weigh in", [N, Y, Y, Y]],
-    ],
-  },
-  {
-    name: "People",
-    rows: [
-      ["Share with anyone, viewers free", [Y, Y, Y, Y]],
-      ["Invite people as members", [N, Y, Y, Y]],
-      ["Shared spaces", [N, Y, Y, Y]],
-      ["Company login", [N, Y, Y, Y]],
-    ],
-  },
-  {
-    name: "Admin and security",
-    rows: [
-      ["Google group sync", [N, N, Y, Y]],
-      ["Audit log", [N, "30 days", "400 days", "400 days"]],
-      ["Custom domain", [N, N, S, Y]],
-    ],
-  },
-];
 ---
 <section class="x-sec" id="pricing" aria-labelledby="pricing-h"><div class="wrap">
   <div class="ptop"><h2 id="pricing-h">Simple pricing.</h2>
@@ -81,10 +38,10 @@ const groups: {
       ))}
     </tr></thead>
     <tbody>
-      {groups.map((g) => (<>
+      {PLAN_GROUPS.map((g) => (<>
         <tr class="x-g"><th colspan="5" scope="rowgroup">{g.name}</th></tr>
-        {g.rows.map(([label, inc]) => (
-          <tr><th scope="row">{label}</th>
+        {g.rows.map(([label, inc, originalLabel]) => (
+          <tr><th scope="row">{originalLabel ?? label}</th>
             {inc.map((on, i) => (
               <td class:list={{ "col-pop": i === 1 }}>{on === "soon" ? <><span class="x-n" aria-hidden="true">Soon</span><span class="sr-only">Coming soon</span></> : typeof on === "string" ? <span class="x-y">{on}</span> : on ? <><span class="x-y" aria-hidden="true">{"✓"}</span><span class="sr-only">Included</span></> : <><span class="x-n" aria-hidden="true">{"–"}</span><span class="sr-only">Not included</span></>}</td>
             ))}
@@ -93,6 +50,8 @@ const groups: {
       </>))}
     </tbody>
   </table></div></div>
-  <p class="pnote">{WORDS.waitlist}</p>
+  <p class="pnote">{WORDS.hostedSignup}</p>
   <p class="pnote">{WORDS.note}</p>
 </div></section>
+
+<script src="./pricing.client.ts"></script>

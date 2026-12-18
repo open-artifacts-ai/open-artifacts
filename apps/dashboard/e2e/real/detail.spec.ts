@@ -1,6 +1,4 @@
 /// <reference types="node" />
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { R } from "@oa/shared";
 import type { Locator, Page } from "@playwright/test";
@@ -21,6 +19,15 @@ const thumbPending = (url: string, status: number) =>
   status === 404 &&
   /\/api\/v1\/artifacts\/[^/]+\/thumbnail$/.test(new URL(url).pathname);
 
+/**
+ * The Library header (library.header_v2, GA) asks for the team list, which the
+ * server serves to an interactive browser session only (interactiveSession).
+ * This suite signs in through the dev login, which is not one, so it answers
+ * 404 here by design; a real sign-in gets the list.
+ */
+const teammatesRefused = (url: string, status: string) =>
+  new URL(url).pathname === "/api/v1/me/teammates" && /404/.test(status);
+
 /** Console errors and failed /api requests seen during the test. */
 function watch(page: Page) {
   const problems: string[] = [];
@@ -29,6 +36,7 @@ function watch(page: Page) {
     // Chrome's "Failed to load resource" line for a pending thumbnail.
     const at = m.location().url;
     if (at && /\/thumbnail(\?|$)/.test(at) && /404/.test(m.text())) return;
+    if (at && teammatesRefused(at, m.text())) return;
     problems.push(`console: ${m.text()}`);
   });
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
@@ -42,7 +50,8 @@ function watch(page: Page) {
     if (
       new URL(r.url()).pathname.startsWith("/api/") &&
       r.status() >= 400 &&
-      !thumbPending(r.url(), r.status())
+      !thumbPending(r.url(), r.status()) &&
+      !teammatesRefused(r.url(), String(r.status()))
     )
       problems.push(`${r.status()}: ${r.request().method()} ${r.url()}`);
   });
@@ -87,74 +96,59 @@ async function openLibrary(page: Page, path: string) {
   await expect(page.locator("[data-member-slot]")).toHaveCount(0);
 }
 
-/**
- * Holds the member's onboarding BODY until `release()`, after the browser has
- * seen the status and headers: the request goes to a tiny local server that
- * asks the real one, writes status and headers at once (flushed), and ends the
- * body only when the test lets it. `reached` resolves once the headers are out.
- * (route.fulfill sends headers and body together, so it cannot do this.)
- */
+/** Let the browser receive the real same-origin response, but hold the SPA's
+ * JSON read until the test releases it. A different-port proxy violates CSP. */
 async function holdOnboarding(page: Page) {
-  let release: () => void = () => {};
-  const gate = new Promise<void>((r) => {
-    release = r;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
   });
-  let reached: () => void = () => {};
-  const headersSent = new Promise<void>((r) => {
-    reached = r;
-  });
-  const server = createServer(async (req, res) => {
-    const forwarded: Record<string, string> = {};
-    for (const k of ["x-oa-request", "accept"])
-      if (typeof req.headers[k] === "string")
-        forwarded[k] = req.headers[k] as string;
-    // The browser sends no cookie to another host: the route carried it here.
-    const cookie = req.headers["x-forward-cookie"];
-    if (typeof cookie === "string") forwarded.cookie = cookie;
-    const up = await fetch(`${APP}${R.onboarding}`, { headers: forwarded });
-    const body = await up.text();
-    res.writeHead(up.status, {
-      "content-type": up.headers.get("content-type") ?? "application/json",
-      "cache-control": "no-store",
-      "access-control-allow-origin": APP,
-      "access-control-allow-credentials": "true",
-    });
-    res.flushHeaders();
-    reached();
-    await gate;
-    res.end(body);
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const { port } = server.address() as AddressInfo;
-  await page.route(
-    (u) => u.pathname === R.onboarding,
-    async (route) => {
-      // The cookie jar, not the request's headers: WebKit's route omits it.
-      const cookie = (await page.context().cookies(APP))
-        .map((c) => `${c.name}=${c.value}`)
-        .join("; ");
-      await route.continue({
-        url: `http://127.0.0.1:${port}${R.onboarding}`,
-        headers: { ...route.request().headers(), "x-forward-cookie": cookie },
-      });
-    },
-  );
-  return {
-    release,
-    reached: headersSent,
-    close: () => new Promise<void>((r) => server.close(() => r())),
-  };
+  await page.exposeFunction("waitForOnboardingBody", () => gate);
+  await page.addInitScript((path) => {
+    const readJson = Response.prototype.json;
+    Response.prototype.json = async function () {
+      if (this.url && new URL(this.url).pathname === path)
+        await (
+          window as unknown as { waitForOnboardingBody(): Promise<void> }
+        ).waitForOnboardingBody();
+      return readJson.call(this);
+    };
+  }, R.onboarding);
+  return release;
 }
 
-/** A click aimed at the box's centre that waits for the navigation it causes. */
-async function clickToDetail(page: Page, id: string, box: Box) {
+/**
+ * A mouse click aimed at `target`'s centre that waits for the navigation it
+ * causes. The aim is retaken until the point really lands inside the card (or
+ * row) titled `title`: the library settles after it renders, so a box read a
+ * moment earlier can point at whatever moved there, and that click opens the
+ * wrong page (#3097). Never a locator click: a thumbnail must be reachable
+ * where the user aims, whatever covers it.
+ */
+async function clickToDetail(
+  page: Page,
+  id: string,
+  title: string,
+  target: Locator,
+) {
+  let point = { x: 0, y: 0 };
+  await expect(async () => {
+    const box = await inView(target);
+    point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const onTitle = await page.evaluate(
+      ({ x, y, t }) =>
+        (
+          document.elementFromPoint(x, y)?.closest("article")?.textContent ?? ""
+        ).includes(t),
+      { ...point, t: title },
+    );
+    expect(onTitle).toBe(true);
+  }).toPass();
   await Promise.all([
     page.waitForURL(new RegExp(`/a/${id}(/v/1)?(\\?|$)`)),
-    page.mouse.click(box.x + box.width / 2, box.y + box.height / 2),
+    page.mouse.click(point.x, point.y),
   ]);
 }
-
-type Box = { x: number; y: number; width: number; height: number };
 
 /** The element's box once it's on screen and scrolled into view (retried: the list may re-render as it settles). */
 async function inView(l: Locator) {
@@ -193,7 +187,7 @@ test("a thumbnail click after a late onboarding answer still opens the detail", 
   await page.addInitScript((id) => {
     localStorage.setItem(`oa.onboarding.no-card.${id}`, "1");
   }, me.user.id);
-  const held = await holdOnboarding(page);
+  const release = await holdOnboarding(page);
   try {
     const headersSeen = page.waitForResponse(
       (r) =>
@@ -218,20 +212,17 @@ test("a thumbnail click after a late onboarding answer still opens the detail", 
     // still waiting: the page is not settled there.
     await expect(page.locator("section[data-member]")).toHaveCount(0);
     expect(resolved).toBe(false);
-    held.release();
+    release();
     await opened;
   } finally {
-    // On a failure too: let the body go and close the proxy.
-    held.release();
-    await held.close();
+    // Release a pending read even if an assertion fails.
+    release();
   }
-  const thumb = await inView(
-    page
-      .locator("article.lib-card")
-      .filter({ hasText: a.title })
-      .locator(".lib-thumb"),
-  );
-  await clickToDetail(page, made.id, thumb);
+  const thumb = page
+    .locator("article.lib-card")
+    .filter({ hasText: a.title })
+    .locator(".lib-thumb");
+  await clickToDetail(page, made.id, a.title, thumb);
   await expectDetail(page, made.id, a.title, a.heading);
 });
 
@@ -277,8 +268,8 @@ test("library → detail: card, thumbnail and deep links", {
     // A mouse click where the user aims, not a locator click: whatever covers the
     // thumbnail (the card's link) must take it. In view first: a member's Get
     // started card (#2632) can push it below the fold.
-    const thumb = await inView(card(a.title).locator(".lib-thumb"));
-    await clickToDetail(page, a.id, thumb);
+    const thumb = card(a.title).locator(".lib-thumb");
+    await clickToDetail(page, a.id, a.title, thumb);
     await expectDetail(page, a.id, a.title, a.heading);
 
     // Deep links.
@@ -289,13 +280,11 @@ test("library → detail: card, thumbnail and deep links", {
 
     // List view: the row's timestamp, away from the title.
     await openLibrary(page, "/?view=list");
-    const time = await inView(
-      page
-        .locator("article.lib-row")
-        .filter({ hasText: a.title })
-        .locator("time"),
-    );
-    await clickToDetail(page, a.id, time);
+    const time = page
+      .locator("article.lib-row")
+      .filter({ hasText: a.title })
+      .locator("time");
+    await clickToDetail(page, a.id, a.title, time);
     await expectDetail(page, a.id, a.title, a.heading);
   }
 

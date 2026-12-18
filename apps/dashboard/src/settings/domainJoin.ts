@@ -59,9 +59,14 @@ export const domainMarkWaiting = () =>
 export const joinBody = (
   s: LoginSettings,
   autoJoin: boolean,
+  seatLimit?: number,
 ): LoginSettingsPut =>
   autoJoin
-    ? { autoJoin, domains: s.provable ? [s.provable] : [] }
+    ? {
+        autoJoin,
+        domains: s.provable ? [s.provable] : [],
+        ...(seatLimit !== undefined ? { seatLimit } : {}),
+      }
     : { autoJoin, domains: s.domains };
 
 export type SaveState =

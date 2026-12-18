@@ -1,9 +1,16 @@
 // #3219: a person is found by the display name every comment shows, not only by the IdP name or address.
 import { env } from "cloudflare:workers";
-import { type Member, type MentionCandidates, newId, R } from "@oa/shared";
+import {
+  type CommentThread,
+  type Member,
+  type MentionCandidates,
+  newId,
+  R,
+} from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
+import { runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser, upsertOnLogin } from "../src/services/users.js";
 import { direct } from "./auth-helpers.js";
@@ -183,16 +190,14 @@ describe("person @mention candidates", () => {
       method: "POST",
       body: {
         anchor: { kind: "note" },
-        body: `Can you check, @${unnamed.email}?`,
+        body: `Can you check, @${unnamed.email}? Send to help@example.test.`,
         people: [unnamed.id],
       },
     });
     expect(postRes.status).toBe(201);
-    const posted = (await postRes.json()) as {
-      comments: {
-        people?: { id: string; name: string; invited?: boolean }[];
-      }[];
-    };
+    const posted = (await postRes.json()) as CommentThread;
+    const publicText = "Can you check, @Member? Send to help@example.test.";
+    expect(posted.comments[0]?.body).toBe(publicText);
     expect(posted.comments[0]?.people).toEqual([
       expect.objectContaining({
         id: unnamed.id,
@@ -200,24 +205,67 @@ describe("person @mention candidates", () => {
         invited: true,
       }),
     ]);
+    // Neither the old picker token nor a raw recipient id may reach the
+    // stored comment, from which the server builds notifications.
+    const reply = await api(
+      app,
+      R.commentReplies(id, posted.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { body: `Thanks @${unnamed.id}.`, people: [unnamed.id] },
+      },
+    );
+    expect(reply.status).toBe(201);
+    const saved = await runtimeStub(E, id).commentsGet(posted.id);
+    expect(saved.comments[0]?.personLabels?.[unnamed.id]).toBe("Member");
+    expect(saved.comments.map((c) => c.body)).toEqual([
+      publicText,
+      "Thanks @Member.",
+    ]);
     const guest = await login(`guest-view-${tag}@partner.test`, "guest");
     await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
       body: { email: `guest-view-${tag}@partner.test`, role: "viewer" },
+    });
+    expect((await api(app, R.comments(id), guest.cookie)).status).toBe(404);
+    await api(app, R.shares(id), owner.cookie, {
+      method: "PUT",
+      body: { email: `guest-view-${tag}@partner.test`, role: "commenter" },
     });
     const guestCommentsRes = await api(app, R.comments(id), guest.cookie);
     expect(guestCommentsRes.status).toBe(200);
     const guestComments = (await guestCommentsRes.json()) as {
       threads: {
         comments: {
+          body: string;
           people?: { id: string; name: string; invited?: boolean }[];
         }[];
       }[];
     };
     const guestPerson = guestComments.threads[0]?.comments[0]?.people?.[0];
+    expect(guestComments.threads[0]?.comments[0]?.body).toBe(publicText);
     expect(guestPerson).toMatchObject({ id: unnamed.id, name: "Member" });
     expect(guestPerson?.invited).toBeUndefined();
     expect(guestPerson?.name).not.toContain("@");
+
+    // Simulate an old stored comment. Signing in makes the account active,
+    // but must never bring the old public token (its email) back into view.
+    const root = posted.comments[0];
+    if (!root) throw new Error("Missing root comment");
+    await runtimeStub(E, id).commentsEdit({
+      threadId: posted.id,
+      commentId: root.id,
+      by: { kind: "user", ref: owner.userId },
+      body: `Legacy @${unnamed.email}. Send to help@example.test.`,
+    });
+    await upsertOnLogin(E, unnamed.email, "Pia Ortiz");
+    const active = await api(app, R.comments(id), guest.cookie);
+    expect(active.status).toBe(200);
+    const after = (await active.json()) as { threads: CommentThread[] };
+    expect(after.threads[0]?.comments[0]?.body).toBe(
+      "Legacy @Member. Send to help@example.test.",
+    );
 
     // Signing in replaces the invitee's name and drops the invited flag.
     const signedIn = await upsertOnLogin(E, named.email, "Alex Rivera");

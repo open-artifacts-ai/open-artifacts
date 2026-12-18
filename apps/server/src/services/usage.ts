@@ -1,9 +1,9 @@
 import {
   type Plan,
-  planOf,
   type Usage,
   UsageSchema,
   usageLimit,
+  workerPlanOf,
 } from "@oa/shared";
 import type { Env } from "../env.js";
 import { parseOAuthStoreMode } from "../mcp/oauth-store.js";
@@ -229,8 +229,8 @@ export function cpuNudge(now = new Date()): string | null {
 export async function getUsage(env: Env): Promise<Usage> {
   const now = new Date();
   const date = now.toISOString().slice(0, 10);
-  const plan = planOf(env.PLAN);
-  if (!env.ANALYTICS_TOKEN)
+  const plan = workerPlanOf(env);
+  if (!env.ANALYTICS_TOKEN || !env.CF_ACCOUNT_ID)
     return { available: false, plan, date, metrics: [] };
   const cache = (caches as unknown as { default: Cache }).default;
   const key = new Request(

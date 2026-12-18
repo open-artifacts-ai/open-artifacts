@@ -12,7 +12,9 @@ import {
 // docs can't drift when Backend changes one.
 const src = fileURLToPath(new URL("../src/content/docs/", import.meta.url));
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
-const docs = readdirSync(src).filter((f) => f.endsWith(".md"));
+const docs = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(
+  (f) => f.endsWith(".md"),
+);
 const read = (dir: string, f: string) => readFileSync(`${dir}${f}`, "utf8");
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -67,7 +69,7 @@ describe("limits in the docs", () => {
       `within about ${formatSeconds(LIMITS.indexDebounceMs / 1000)} of being published`,
     );
     expect(page("mcp-tools.md")).toContain(
-      `Only the first ${formatBytes(LIMITS.indexTextBytes)} of an artifact's entry file is indexed`,
+      `For other text formats, only the first ${formatBytes(LIMITS.indexTextBytes)} of the entry file is indexed`,
     );
     expect(page("runtime-api.md")).toContain(
       `| Document size (Workers Free) | ${formatBytes(LIMITS.dataDocBytesFree)} |`,
@@ -112,7 +114,7 @@ describe("upload flow in llms.txt", () => {
       `searchable with \`search_artifacts\` within about ${formatSeconds(LIMITS.indexDebounceMs / 1000)} of being published`,
     );
     expect(llms).toContain(
-      `Only the first ${formatBytes(LIMITS.indexTextBytes)} of an artifact's entry file is indexed`,
+      `For other text formats, only the first ${formatBytes(LIMITS.indexTextBytes)} of the entry file is indexed`,
     );
   });
 });

@@ -44,6 +44,12 @@ function* walk(dir: string): Generator<string> {
   }
 }
 
+// The refreshed home has two browser entry points (hero and close) and a
+// Get started link in its top nav. The sticky bar also jumps to the close.
+const refreshed = (body: string) =>
+  /<html\b[^>]* data-landing="v10"/.test(body);
+const browserLabel = "Open in your browser";
+
 /** Links whose visible text is `label`, even with inner tags. */
 function linksLabelled(body: string, label: string) {
   const out: { index: number; href: string | undefined }[] = [];
@@ -80,7 +86,8 @@ export function scan(
     // the build gets from HOSTED_SIGNUP_URL. Without it the link falls back to
     // the pricing table. The home page must have them at all.
     if (extname(file).toLowerCase() === ".html") {
-      const links = linksLabelled(body, SIGNUP_LABEL);
+      const v10 = file === join(dist, "index.html") && refreshed(body);
+      const links = linksLabelled(body, v10 ? browserLabel : SIGNUP_LABEL);
       const lineOf = (index: number) => body.slice(0, index).split("\n").length;
       const dead = (href: string | undefined) =>
         !href || href === "#pricing" || href === "#";
@@ -88,6 +95,26 @@ export function scan(
         if (dead(l.href))
           hits.push({ file, line: lineOf(l.index), token: NO_SIGNUP });
       if (file === join(dist, "index.html")) {
+        if (v10) {
+          const url = links[0]?.href;
+          const starts = linksLabelled(body, "Get started").filter(
+            (l) => l.href !== "#get",
+          );
+          if (
+            links.length !== 2 ||
+            !url?.startsWith("https://") ||
+            links[1]?.href !== url ||
+            starts.length !== 1 ||
+            starts[0]?.href !== url
+          )
+            hits.push({
+              file,
+              line: 1,
+              token:
+                "Get started and both browser links must point to the same hosted sign-up URL",
+            });
+          continue;
+        }
         if (links.length === 0) hits.push({ file, line: 1, token: NO_BUTTONS });
         // The header's "Log in" goes to the same sign-up URL, and is there
         // whenever the buttons have one.
@@ -108,9 +135,11 @@ export function scan(
 export function signupUrlInDist(dist: string): string | undefined {
   const file = join(dist, "index.html");
   if (!existsSync(file)) return undefined;
-  return linksLabelled(readFileSync(file, "utf8"), SIGNUP_LABEL).find(
-    (l) => l.href && l.href !== "#pricing" && l.href !== "#",
-  )?.href;
+  const body = readFileSync(file, "utf8");
+  return linksLabelled(
+    body,
+    refreshed(body) ? browserLabel : SIGNUP_LABEL,
+  ).find((l) => l.href && l.href !== "#pricing" && l.href !== "#")?.href;
 }
 
 /**

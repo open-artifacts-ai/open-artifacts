@@ -3,6 +3,7 @@ import type { Env } from "../env.js";
 import { logInfo, logWarn } from "../log.js";
 import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { audit } from "../services/audit.js";
+import { configuredOwnerEmail, contactIdSql } from "./contact.js";
 import { LIVE_KEY, monthOf } from "./creators.js";
 import {
   billingActive,
@@ -78,8 +79,8 @@ const CLAIM = `insert into settings (key, value) values ('${CHECK_KEY}', json_ob
   where coalesce(json_extract(settings.value, '$.checkedAt'), 0) <= ?2
   returning key`;
 
-/** Every active user but the org owner, most recently seen first (the plan cap's reach). */
-const CAPPED_USERS = `select id from users where status = 'active' and role != 'owner'
+/** Every active user except the billing contact, most recently seen first (the plan cap's reach). */
+const CAPPED_USERS = `select id from users where status = 'active' and (role <> 'owner' or id is not ${contactIdSql("?2")})
   order by last_seen_at desc limit ?1`;
 
 /**
@@ -151,8 +152,8 @@ function planAudits(
 
 /**
  * Stores a GET /tier (or /trial/start) answer under the version rule. When
- * it moves the instance into a lock (solo or read-only), everyone but the
- * owner just got the plan cap: their live sockets close (revokeUsersLive),
+ * it moves the instance into a lock (solo or read-only), everyone except the
+ * billing contact just got the plan cap: their live sockets close (revokeUsersLive),
  * as for any narrowing. Returns whether the answer was newer and applied.
  */
 export async function storePlan(
@@ -208,7 +209,7 @@ export async function storePlan(
     if (next.lock && !prev?.lock) {
       logInfo("billing_plan_locked", { reason: next.lock.reason });
       const { results } = await env.DB.prepare(CAPPED_USERS)
-        .bind(revokeFanoutCap(env) + 1)
+        .bind(revokeFanoutCap(env) + 1, configuredOwnerEmail(env))
         .all<{ id: string }>();
       await revokeUsersLive(
         env,

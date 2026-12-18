@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "docs": {
+      "command": "npx",
+      "args": ["-y", "docs-mcp"]
+    },
+    "open-artifacts": {
+      "command": "oa-bus",
+      "args": [
+        "mcp",
+        "open-artifacts",
+        "--instance",
+        "https://artifacts.example.com"
+      ],
+      "env": {
+        "OA_DESKTOP_CLIENT": "cursor"
+      }
+    }
+  }
+}

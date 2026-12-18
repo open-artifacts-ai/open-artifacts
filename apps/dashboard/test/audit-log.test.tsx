@@ -386,7 +386,7 @@ describe("Server-side filters, chips, pagination, and CSV export", () => {
     });
     fireEvent.click(pickerBtn);
     const filterInput = await screen.findByRole("textbox", {
-      name: "Filter pages, spaces, or people",
+      name: "Filter pages, shared folders, or people",
     });
     fireEvent.change(filterInput, { target: { value: "Pricing" } });
     // Typing alone does NOT fire a free-text audit query

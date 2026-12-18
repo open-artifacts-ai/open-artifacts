@@ -17,6 +17,7 @@ describe("/healthz installId", () => {
       "plan",
       "version",
       "oauthStore",
+      "recall",
     ]);
   });
 
@@ -27,13 +28,14 @@ describe("/healthz installId", () => {
       plan: "free",
       version: VERSION,
       oauthStore: { mode: "kv", backfilled: false, kvWritesOffSince: null },
+      recall: "keyword",
     });
   });
 
   it("reports the trimmed installId as the last key", async () => {
     const r = await get({ INSTALL_ID: "  inst-a\n" });
     expect(await r.text()).toBe(
-      `{"ok":true,"plan":"free","version":"${VERSION}","oauthStore":{"mode":"kv","backfilled":false,"kvWritesOffSince":null},"installId":"inst-a"}`,
+      `{"ok":true,"plan":"free","version":"${VERSION}","oauthStore":{"mode":"kv","backfilled":false,"kvWritesOffSince":null},"recall":"keyword","installId":"inst-a"}`,
     );
   });
 
@@ -44,6 +46,7 @@ describe("/healthz installId", () => {
       "plan",
       "version",
       "oauthStore",
+      "recall",
     ]);
   });
 });

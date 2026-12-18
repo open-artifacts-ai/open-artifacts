@@ -1,0 +1,81 @@
+.setting-head {
+  position: sticky;
+  top: 0;
+  background: var(--oa-bg);
+  padding: 10px 0;
+  margin-top: -10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  z-index: 4;
+}
+.setting-head h1 {
+  margin: 0;
+}
+.settings-return,
+.go-apps {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  font: 550 12px var(--oa-font-sans);
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.settings-return:hover,
+.go-apps:hover {
+  background: var(--oa-surface-2);
+}
+.sync-root {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font: 500 13px var(--oa-font-sans);
+  padding: 6px 8px;
+  min-height: 32px;
+  border-radius: 6px;
+  width: 100%;
+  cursor: pointer;
+  text-align: left;
+}
+.sync-root:hover {
+  background: var(--oa-sunken);
+}
+.sync-root.child {
+  padding-left: 29px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.sync-root small {
+  margin-left: auto;
+  color: var(--oa-text-muted);
+  font-size: 11px;
+}
+.agentheading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agentheading p {
+  margin: 0;
+}
+@media (max-width: 767px) {
+  /* Narrow Electron windows scroll the document. A classic scrollbar on
+     just one scope would rewrap banners and move the shared heading. */
+  html:has([data-desktop-settings]) {
+    scrollbar-width: none;
+  }
+  .setting-head {
+    position: static;
+    margin: 0;
+    padding: 0;
+    flex-wrap: wrap;
+  }
+}

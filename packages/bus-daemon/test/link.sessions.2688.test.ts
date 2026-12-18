@@ -66,7 +66,13 @@ describe("status lists Claude sessions and their link state (#2688)", () => {
   it("a session just seen is starting, not unlinked", async () => {
     const h = await start();
     expect((await status(h)).claude_sessions).toEqual([
-      { name: "open-artifacts-9e", cwd: "/repo", state: "starting" },
+      {
+        name: "open-artifacts-9e",
+        cwd: "/repo",
+        state: "starting",
+        // #3593: the process, so doctor can tie a failed proof to a session.
+        pid: 4242,
+      },
     ]);
   });
 
@@ -75,8 +81,11 @@ describe("status lists Claude sessions and their link state (#2688)", () => {
     expect(
       await daemonLinkProof({ path: h.socketPath, pid: 4242, hash: HASH }),
     ).toBe(true);
+    // #3593: when the binding happened, so doctor can tell a later failed
+    // attempt apart from one that came before it.
     expect((await status(h)).claude_sessions?.[0]).toMatchObject({
       state: "linked",
+      linked_at: expect.any(Number),
     });
   });
 
@@ -104,6 +113,8 @@ describe("status lists Claude sessions and their link state (#2688)", () => {
     });
     expect(st.unbound_proofs?.at(-1)).toMatchObject({
       cause: "process_mismatch",
+      // #3593: the process whose proof attempt failed.
+      pid: 4242,
     });
   });
 

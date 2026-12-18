@@ -32,7 +32,7 @@ import { follow } from "../src/services/follows.js";
 import { inboxOf } from "../src/services/inbox.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor } from "./helpers.js";
 
 // #2577: a request that went straight to a listed sender's receiver is
 // remembered (ids and a time) so "Who asked what" can say on_list; it is
@@ -213,7 +213,10 @@ describe("listed deliveries", () => {
           .first<{ n: number }>()
       )?.n,
     ).toBe(0);
-    const inbox = await inboxOf(E, callerOf(owner.member) as never);
+    const inbox = await inboxOf(
+      E,
+      requestCallerFor(callerOf(owner.member)) as never,
+    );
     expect(JSON.stringify(inbox ?? {})).not.toContain('"kind":"request"');
   });
 

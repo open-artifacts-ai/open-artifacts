@@ -6,6 +6,7 @@
 // a tool names, a redirect is an error (the token must not follow it), the
 // call is bounded in time, and the token never reaches a log, an error or a
 // tool result. Not a general client.
+import { REACH_COPY } from "@oa/bus-ipc";
 import { BUS_ROUTES } from "@oa/bus-protocol";
 
 /** How long the hub gets to answer before the tool says it did not. */
@@ -17,29 +18,7 @@ export type ReachResult =
   | { ok: true; confirmUrl: string; expiresAt: string }
   | { ok: false; code: string; message: string };
 
-/** What an agent sees for each way the proposal can fail. Plain words; nothing changed. */
-export const REACH_COPY = {
-  down: "The hub did not answer. Nothing changed. Try again in a moment.",
-  unauthorized:
-    "The hub did not accept this machine's token. Ask the user to run oa-bus login. Nothing changed.",
-  old_hub:
-    "This Open Artifacts hub is too old to ask for reach. Ask the user to update it. Nothing changed.",
-  bad_reply:
-    "The hub gave an answer this oa-bus could not use. Nothing changed. Ask the user to update oa-bus.",
-  no_role:
-    "You hold no role, so there is nothing to extend. Ask the person to give you a role first, then ask again. Nothing changed.",
-  ambiguous:
-    "You hold more than one role, so it is not clear which should reach. Nothing changed. Ask the person to leave you one role.",
-  rate_limited:
-    "This machine asked for too many reach changes. Nothing changed. Try again later.",
-  proposal_limit:
-    "Too many reach changes are waiting for the person. Nothing changed. They can confirm or let them expire, then you can ask again.",
-  no_bus:
-    "The hub has no connected machine for this person yet. Nothing changed.",
-  refused: "The hub refused the request. Nothing changed.",
-  bad_namespaces:
-    "The hub did not accept those namespaces. Your role already reaches its own namespace, so name only other namespaces, as list_agents shows them. Nothing changed.",
-} as const;
+export { REACH_COPY } from "@oa/bus-ipc";
 
 const fail = (
   code: string,

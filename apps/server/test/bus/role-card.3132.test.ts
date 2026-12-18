@@ -13,6 +13,8 @@ import {
   type BusRoleProposal,
   type BusRoles,
   type Inbox,
+  InboxFacetsResponseSchema,
+  InboxSearchResponseSchema,
   type Me,
   R,
 } from "@oa/shared";
@@ -29,6 +31,7 @@ import { sha256Hex } from "../../src/util/crypto.js";
 import { api, errOf } from "../helpers.js";
 import { oauthToken } from "../mcp-helpers.js";
 import {
+  closing,
   daemon,
   e,
   hello,
@@ -140,18 +143,91 @@ const rows = async (userId: string) =>
   ).results.map((r) => r.action);
 
 describe("the handover card (#3132)", () => {
+  it("uses the holder's socket and actual disconnect time in Inbox (#4904)", async () => {
+    const s = await setup();
+    const { proposal } = await s.propose();
+    const search = async () => {
+      const r = await api(
+        app,
+        `${R.inboxSearch}?scope=needs_you`,
+        s.who.cookie,
+      );
+      return InboxSearchResponseSchema.parse(await r.json()).items[0];
+    };
+    expect(await search()).toMatchObject({
+      id: `role:${proposal.id}`,
+      agentState: "live",
+      liveBucket: "live",
+    });
+    const at = base();
+    await setClock(s.who.userId, at);
+    await closing(s.hub, () => s.d.close());
+    expect(await search()).toMatchObject({
+      agentState: "away",
+      awaySince: new Date(at).toISOString(),
+      liveBucket: "live",
+    });
+    // No disconnect timestamp. A last-update time cannot substitute for one.
+    await runInDurableObject(s.hub, (_, st) => {
+      st.storage.sql.exec(
+        "update agents set live = 0, away_since = null where name = 'platform'",
+      );
+    });
+    expect(await search()).toMatchObject({
+      agentState: null,
+      liveBucket: "live",
+    });
+  });
+
+  it("filters a pageless handover by its bus project and counts it once (#4600)", async () => {
+    const s = await setup();
+    try {
+      const { proposal } = await s.propose();
+      const query = new URLSearchParams({
+        scope: "needs_you",
+        q: `project:${s.namespace}`,
+      });
+      const result = await api(app, `${R.inboxSearch}?${query}`, s.who.cookie);
+      expect(
+        InboxSearchResponseSchema.parse(await result.json()).items,
+      ).toMatchObject([
+        {
+          id: `role:${proposal.id}`,
+          artifact: null,
+          project: { namespace: s.namespace },
+        },
+      ]);
+      const facets = await api(
+        app,
+        `${R.inboxFacets}?kind=project&scope=needs_you`,
+        s.who.cookie,
+      );
+      expect(
+        InboxFacetsResponseSchema.parse(await facets.json()).facets,
+      ).toMatchObject([{ id: s.namespace, count: 1 }]);
+    } finally {
+      s.d.close();
+    }
+  });
+
   it("a take-over request is a Needs-you item with who asks, who holds it and its count; it goes once decided", async () => {
     const s = await setup();
     const { proposal } = await s.propose();
     expect(proposal.action).toBe("repoint");
     // Live holder.
     let box = await inboxOf(s.who.cookie);
-    expect(box.counts.needsYou).toBe(0);
-    expect((await decide(s.who.cookie, proposal.id)).status).toBe(404);
+    expect(box.counts.needsYou).toBe(1);
+    expect(box.needsYou[0]?.role?.holder?.state).toBe("live");
+    expect(
+      ((await (await api(app, R.me, s.who.cookie)).json()) as Me).inbox
+        ?.needsYou,
+    ).toBe(1);
+    const listed = (await (
+      await api(app, R.busRoles, s.who.cookie)
+    ).json()) as BusRoles;
+    expect(listed.proposals.map((p) => p.id)).toContain(proposal.id);
     const ordinary = await s.propose("unheld");
-    expect((await inboxOf(s.who.cookie)).needsYou.map((i) => i.id)).toEqual([
-      `role:${ordinary.proposal.id}`,
-    ]);
+    expect((await inboxOf(s.who.cookie)).counts.needsYou).toBe(2);
     expect(
       (await decide(s.who.cookie, ordinary.proposal.id, "reject")).status,
     ).toBe(200);
@@ -162,7 +238,7 @@ describe("the handover card (#3132)", () => {
       kind: "role",
       level: "needs_you",
       artifact: null,
-      href: "/agents/roles",
+      href: `/agents/roles?proposal=${proposal.id}`,
       role: {
         proposalId: proposal.id,
         action: "repoint",
@@ -225,7 +301,6 @@ describe("the handover card (#3132)", () => {
   it("Yes moves the role to the asking session and audits confirmed and moved; it is single use", async () => {
     const s = await setup();
     const { proposal } = await s.propose();
-    await makeAway(s);
     const r = await decide(s.who.cookie, proposal.id, "confirm");
     expect(r.status).toBe(200);
     const body = (await r.json()) as {
@@ -777,4 +852,102 @@ describe("the handover card (#3132)", () => {
     });
     s.d.close();
   });
+});
+
+describe("role system Asks (#4730)", () => {
+  const on = { ...e, FLAG_OVERRIDES: "asks.system=true,inbox.search_v2=true" };
+  it.each(["confirm", "reject"])(
+    "keeps the existing Inbox card and one decision on %s",
+    async (optionId) => {
+      const s = await setup();
+      const { proposal } = await s.propose();
+      const cookie = s.who.cookie;
+      const page = (await (
+        await api(app, R.meInbox, cookie, {}, on)
+      ).json()) as Inbox;
+      const item = page.needsYou[0];
+      expect(page.needsYou).toHaveLength(1);
+      expect(item).toMatchObject({
+        kind: "role",
+        id: `role:${proposal.id}`,
+        systemAsk: {
+          id: `role_${proposal.id}`,
+          kind: "bus_role_handover",
+          artifactId: null,
+        },
+      });
+      const card = item?.systemAsk;
+      if (!item || !card) throw new Error("Missing role Ask");
+      const search = await api(
+        app,
+        `${R.inboxSearch}?scope=needs_you`,
+        cookie,
+        {},
+        on,
+      );
+      expect(
+        InboxSearchResponseSchema.parse(await search.json()).items[0],
+      ).toMatchObject({ id: item.id, systemAsk: card });
+      const later = await api(
+        app,
+        R.meInboxLater(item.id),
+        cookie,
+        { method: "POST", body: { until: "hour" } },
+        on,
+      );
+      expect(later.status, await later.clone().text()).toBe(200);
+      expect(
+        await (await api(app, R.meInbox, cookie, {}, on)).json(),
+      ).toMatchObject({
+        needsYou: [],
+        later: [{ id: item.id }],
+        counts: { needsYou: 0 },
+      });
+      if (optionId === "confirm") {
+        const legacy = await api(
+          app,
+          R.busRoleProposal(proposal.id),
+          cookie,
+          { method: "POST", body: { decision: optionId } },
+          on,
+        );
+        expect(legacy.status, await legacy.clone().text()).toBe(200);
+        expect(await legacy.json()).toMatchObject({
+          role: { agentId: s.idOf(s.names[1] as string) },
+        });
+      }
+      const decide = () =>
+        api(
+          app,
+          R.systemAskAnswer(card.id),
+          cookie,
+          { method: "POST", body: { optionId } },
+          on,
+        );
+      const r = await decide();
+      expect(r.status, await r.clone().text()).toBe(200);
+      await e.DB.prepare(
+        "update ask_effects set status='pending', result_json=null, decided_at=null where id=?",
+      )
+        .bind(card.id)
+        .run();
+      const recovered = await decide();
+      expect(recovered.status, await recovered.clone().text()).toBe(200);
+      expect(await recovered.json()).toMatchObject({
+        result: { status: optionId === "confirm" ? "applied" : "refused" },
+      });
+      expect(await (await decide()).json()).toMatchObject({
+        result: { status: optionId === "confirm" ? "applied" : "refused" },
+      });
+      expect(
+        (await rows(s.who.userId)).filter(
+          (a) => a === "bus.role.confirmed" || a === "bus.role.refused",
+        ),
+      ).toHaveLength(1);
+      expect(
+        await (await api(app, R.meInbox, cookie, {}, on)).json(),
+      ).toMatchObject({ needsYou: [], later: [] });
+      s.d.close();
+    },
+  );
 });

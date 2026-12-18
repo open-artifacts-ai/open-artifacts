@@ -22,6 +22,7 @@ import {
   member,
   ns,
   hello as plainHello,
+  seedNoticeArtifact,
   up,
   waitFor,
 } from "./helpers.js";
@@ -48,7 +49,7 @@ async function seedTarget(
   artifactId: string,
   commentId: string,
   key: string,
-  kind: "mention" | "asker" | "reply" = "mention",
+  kind: "mention" | "asker" | "reply" | "answer" = "mention",
 ) {
   const ns_ = e.ARTIFACT_RUNTIME;
   await runInDurableObject(
@@ -222,6 +223,7 @@ describe("notice_ack (#1752)", () => {
   it("a parked notice flushed on agent_up to a notice_ack socket settles on ack", async () => {
     const s = await setup(ACK);
     const art = uniq("art");
+    await seedNoticeArtifact(art, s.userId);
     await seedTarget(art, "c1", "k1");
     const hub = await hubOf(s.userId);
     // Held for later: notBefore in the future parks nothing sent, row kept with its target.
@@ -661,5 +663,67 @@ describe("notice_ack (#1752)", () => {
     await eventually(async () =>
       expect(await targetState(art, "c1")).toBe("gone"),
     );
+  });
+  describe("decision notice target (#3797)", () => {
+    const answerNote = (s: Awaited<ReturnType<typeof setup>>, art: string) => {
+      const n = note(addr(s), art, "c1", "answer@2026-12-04T10:00:00.000Z");
+      n.kind = "ask_answered";
+      n.coalesceKey = `${art}:c1:answered`;
+      n.target = { kind: "answer", key: "answer@2026-12-04T10:00:00.000Z" };
+      return n;
+    };
+    const answerRow = (art: string) =>
+      runInDurableObject(
+        e.ARTIFACT_RUNTIME.get(e.ARTIFACT_RUNTIME.idFromName(art)),
+        (_i, st) =>
+          st.storage.sql
+            .exec(
+              "select state, name from comment_targets where comment_id = 'c1' and kind = 'answer'",
+            )
+            .one() as { state: string; name: string },
+      );
+
+    it("delivered, with the ack time, on the daemon's ack; queued before", async () => {
+      const s = await setup(ACK);
+      const art = uniq("art");
+      await seedTarget(art, "c1", "answer@2026-12-04T10:00:00.000Z", "answer");
+      await (await hubOf(s.userId)).deliverNotice(answerNote(s, art));
+      const f = await waitFor(s.d, "deliver");
+      expect((await answerRow(art)).state).toBe("queued");
+      s.d.send({ v: 1, id: id("ak"), type: "ack", msg_id: f.msg_id });
+      await eventually(async () => {
+        const r = await answerRow(art);
+        expect(r.state).toBe("delivered");
+        expect(Number.isNaN(Date.parse(r.name))).toBe(false);
+      });
+    });
+
+    it("gone when the daemon refuses, and gone past the TTL", async () => {
+      const s = await setup(ACK);
+      const art = uniq("art");
+      await seedTarget(art, "c1", "answer@2026-12-04T10:00:00.000Z", "answer");
+      await (await hubOf(s.userId)).deliverNotice(answerNote(s, art));
+      const f = await waitFor(s.d, "deliver");
+      s.d.send({
+        v: 1,
+        id: id("rf"),
+        type: "refuse",
+        msg_id: f.msg_id,
+        reason: "closed",
+        detail: "dropped",
+      } as never);
+      await eventually(async () =>
+        expect((await answerRow(art)).state).toBe("gone"),
+      );
+      const s2 = await setup(ACK);
+      const art2 = uniq("art");
+      await seedTarget(art2, "c1", "answer@2026-12-04T10:00:00.000Z", "answer");
+      await (await hubOf(s2.userId)).deliverNotice(answerNote(s2, art2));
+      await waitFor(s2.d, "deliver");
+      await expireAcks(s2);
+      await eventually(async () =>
+        expect((await answerRow(art2)).state).toBe("gone"),
+      );
+    });
   });
 });

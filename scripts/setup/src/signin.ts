@@ -20,7 +20,14 @@ export const SIGNIN_VARS = Object.keys(SIGNIN) as SigninVar[];
 export type Signin = Record<SigninVar, string>;
 
 /** apps/server/src/auth/config.ts PROVIDERS (test/signin.test.ts keeps them in sync). */
-export const PROVIDERS = ["access", "google", "email"] as const;
+export const PROVIDERS = [
+  "access",
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+  "email",
+] as const;
 const JOINS = ["invite", "member"];
 const TOKEN = /^[!-~]+$/;
 

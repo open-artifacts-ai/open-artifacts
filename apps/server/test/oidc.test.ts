@@ -327,12 +327,13 @@ describe("GET /auth/callback", () => {
     expect(body?.get("redirect_uri")).toBe(`${APP}/auth/callback`);
   });
 
-  it("promotes an existing member to owner", async () => {
+  it("keeps the configured address at member when another active owner exists", async () => {
+    await login("current-owner@x.com", "owner");
     await login("promote@x.com", "member");
     const e = { ...env, OWNER_EMAIL: "promote@x.com" };
     const b = await begin({ email: "PROMOTE@x.com" }, "/", e);
     expect((await callback(b, b.oidc, e)).status).toBe(302);
-    expect((await userByEmail("promote@x.com"))?.role).toBe("owner");
+    expect((await userByEmail("promote@x.com"))?.role).toBe("member");
   });
 
   it("existing invited member keeps role, gets name updated", async () => {
@@ -677,7 +678,7 @@ describe("callback failure logging", () => {
   it("aud (multi-audience)", async () => {
     await run("aud", (b) => callback(b, b.oidc), {
       email: EMAIL,
-      aud: [env.ACCESS_CLIENT_ID, "other"],
+      aud: [env.ACCESS_CLIENT_ID ?? "", "other"],
     });
   });
   it("nonce", async () => {
@@ -906,7 +907,7 @@ describe("state cookie hardening (size cap, cookie tossing)", () => {
       c.startsWith(`${sessionCookieName(prod)}=`),
     );
     expect(sess).toMatch(
-      /^__Host-[^=]+=[^;]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=604800$/,
+      /^__Host-[^=]+=[^;]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=2592000$/,
     );
     expect(sess).not.toMatch(/domain=/i);
     expect(cookieVal(r, SESSION)).toBeUndefined();

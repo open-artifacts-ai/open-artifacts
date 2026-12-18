@@ -26,7 +26,8 @@ const gone = (n: number): Member[] =>
 
 const load = async (n: number) => {
   const gets = calls("GET");
-  mountHosted("/", true, undefined, [
+  // Only departures should light Settings in this test, never a held sync.
+  mountHosted("/", { directory: "off" }, undefined, [
     http.get(`*${R.members}`, ({ request }) =>
       HttpResponse.json(
         new URL(request.url).searchParams.get("status")
@@ -58,6 +59,10 @@ const load = async (n: number) => {
 describe("departed people on every load", () => {
   it("asks for a summary only for the transferable ones", async () => {
     const transfers = await load(2);
+    // Wait for the summaries to reach the shell before counting the requests.
+    expect(
+      await screen.findByRole("link", { name: "Settings, needs attention" }),
+    ).toBeInTheDocument();
     expect(transfers()).toHaveLength(2);
     expect(transfers().map((c) => c.path)).toEqual(
       expect.arrayContaining([
@@ -65,14 +70,11 @@ describe("departed people on every load", () => {
         R.memberTransfer("Gone0001AbCdEfGh"),
       ]),
     );
-    // The Settings dot still shows for them.
-    expect(
-      await screen.findByRole("link", { name: /Settings, needs attention/ }),
-    ).toBeInTheDocument();
   });
 
   it("asks for none when no one has artifacts left", async () => {
     const transfers = await load(0);
     expect(transfers()).toHaveLength(0);
+    expect(screen.getByRole("link", { name: "Settings" })).toBeVisible();
   });
 });

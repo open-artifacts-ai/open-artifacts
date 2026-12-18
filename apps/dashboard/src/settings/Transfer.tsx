@@ -202,7 +202,7 @@ export function TransferDialog({
           : trash > 0
             ? `Plus ${trash} in trash: ${trash === 1 ? "it moves" : "they move"} too and ${trash === 1 ? "keeps its" : "keep their"} trash timer.`
             : withSpaces
-              ? "Their space artifacts stay where they are."
+              ? "Their shared folder artifacts stay where they are."
               : undefined
       }
       footer={
@@ -251,7 +251,7 @@ export function TransferDialog({
                   onChange={() => setKind("space")}
                 />
                 <span>
-                  To a space{" "}
+                  To a shared folder{" "}
                   <span className={muted}>
                     · people with access to it can see them
                   </span>
@@ -311,22 +311,22 @@ export function TransferDialog({
             </div>
           ) : (
             <div className="grid gap-[6px]">
-              <Label>Space</Label>
+              <Label>Shared folder</Label>
               {spaces.isError ? (
                 <LoadError
-                  title="Couldn't load spaces."
+                  title="Couldn't load shared folders."
                   error={spaces.error}
                   onRetry={() => void spaces.refetch()}
                 />
               ) : (
                 <OptionSelect
-                  label="Space"
+                  label="Shared folder"
                   value={spaceId}
                   options={shared.map((s) => ({
                     value: s.id,
                     label: sharedSpaceName(s.name),
                   }))}
-                  placeholder="Choose a space"
+                  placeholder="Choose a folder"
                   disabled={busy}
                   onChange={setSpaceId}
                 />
@@ -334,7 +334,7 @@ export function TransferDialog({
               {space && (
                 <p className={muted}>
                   {activeGuest
-                    ? `You won't see titles or contents. ${name} loses access. Anyone with access to the space can see them. ${noWayBack}`
+                    ? `You won't see titles or contents. ${name} loses access. Anyone with access to the shared folder can see them. ${noWayBack}`
                     : `Everyone with access to ${space.name} can open them, by their role. ${noWayBack}`}
                 </p>
               )}

@@ -66,6 +66,10 @@ export const LIMITS = {
   softDeleteDays: 30,
   uploadTtlHours: 24,
   uploadUrlTtlSec: 3600,
+  /** #4263: the most decoded bytes one append_upload_chunk call carries (base64 of it is the 128 KB inline budget). */
+  uploadChunkBytes: 96 * 1024,
+  /** #4263: chunks per upload: enough for fileBytes at the chunk size, rounded up. */
+  uploadChunksMax: 300,
   thumbnailBytes: 200 * 1024,
   extractedTextBytes: 1024 * 1024,
   /** Search indexes only the first this-many bytes of an artifact's entry file. */
@@ -93,6 +97,15 @@ export const INLINE_TOO_LARGE_MESSAGE = `Inline content is limited to ${LIMITS.i
 export type Plan = "free" | "paid";
 export const planOf = (v: unknown): Plan =>
   typeof v === "string" && v.trim().toLowerCase() === "paid" ? "paid" : "free";
+
+export type WorkerPlanEnv = {
+  HOSTED?: string;
+  PLAN?: string;
+};
+
+/** Hosted workspaces run on Workers Paid regardless of the tenant's billing tier. */
+export const workerPlanOf = (env: WorkerPlanEnv): Plan =>
+  env.HOSTED === "1" ? "paid" : planOf(env.PLAN);
 
 /** The default max bytes of one data doc (or storage value) on `plan`; an instance's is dataLimits(env).docBytes. */
 export const dataDocLimit = (plan: Plan): number =>
@@ -186,8 +199,7 @@ export const DATA_LIMIT_VARS = {
   dailyWrites: "DATA_DAILY_WRITES",
 } as const;
 
-export type DataLimitEnv = {
-  PLAN?: string;
+export type DataLimitEnv = WorkerPlanEnv & {
   DATA_DOC_BYTES?: string;
   DATA_DAILY_WRITES?: string;
 };
@@ -205,7 +217,7 @@ export function dataLimits(
   env: DataLimitEnv,
   log: (msg: string) => void = console.warn,
 ): DataLimits {
-  const plan = planOf(env.PLAN);
+  const plan = workerPlanOf(env);
   const pick = (key: keyof typeof DATA_LIMIT_VARS): number => {
     const name = DATA_LIMIT_VARS[key];
     const def = DATA_LIMIT_DEFAULTS[plan][key];

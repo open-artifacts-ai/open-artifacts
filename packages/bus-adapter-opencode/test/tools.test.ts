@@ -1,4 +1,5 @@
 import {
+  ADAPTER_CAPS,
   CLIENT_VERSION,
   type DaemonClient,
   type Hello,
@@ -7,7 +8,13 @@ import {
 } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenCodeSession } from "../src/session.ts";
-import { handleToolCall, nameOf, SESSION_META, TOOLS } from "../src/tools.ts";
+import {
+  handleToolCall,
+  nameOf,
+  openCodeLinkHello,
+  SESSION_META,
+  TOOLS,
+} from "../src/tools.ts";
 
 const receipt = async (f: { id?: string }) => ({
   v: 1 as const,
@@ -51,6 +58,13 @@ const call = (
   });
 
 describe("opencode mcp tools", () => {
+  it("advertises origin-aware binding for the resolved OpenCode root", async () => {
+    const hello = await openCodeLinkHello("ses_a", {
+      api: async () => ({ id: "ses_a", directory: "/work/a", title: "A" }),
+    });
+    expect(hello?.caps).toContain(ADAPTER_CAPS.linkOrigin);
+  });
+
   it("exposes the nine vendor-neutral tools, and no card", () => {
     expect(TOOLS.map((t) => t.name)).toEqual([
       "list_agents",
@@ -185,7 +199,7 @@ describe("opencode mcp tools", () => {
     expect(bad.isError).toBe(true);
   });
 
-  it("proposes a bus name slugged from the root session's title", async () => {
+  it("proposes the root session's title as typed", async () => {
     const svc = service({
       ses_a: { root: "ses_a", directory: "/w", title: "Fix login bug!" },
       ses_b: { root: "ses_b", directory: "/w", title: "   " },
@@ -195,19 +209,33 @@ describe("opencode mcp tools", () => {
     await call(svc, "ses_b");
     await call(svc, "ses_c");
     expect(svc.hellos.map((h) => h.proposed_name)).toEqual([
-      "fix-login-bug",
+      "Fix login bug!",
       "opencode",
       "opencode",
     ]);
   });
 
-  it("slugs any title into a valid bus name", () => {
-    expect(nameOf("Refactor: the API / v2")).toBe("refactor-the-api-v2");
-    expect(nameOf("Open Artifacts")).toBe("opencode"); // reserved
-    expect(nameOf("10.0.0.1")).toBe("10-0-0-1");
-    expect(nameOf("ünïcode ✓ only")).toBe("n-code-only");
+  it("sends a title as typed, with only control characters, trim and the cap applied (#1704)", () => {
+    expect(nameOf("Refactor: the API / v2")).toBe("Refactor: the API / v2");
+    // Reserved and address-shaped names are the hub's call, not the adapter's.
+    expect(nameOf("Open Artifacts")).toBe("Open Artifacts");
+    expect(nameOf("10.0.0.1")).toBe("10.0.0.1");
+    // A case the hub can fold, not one this adapter truncates.
+    expect(nameOf("ünïcode ✓ only")).toBe("ünïcode ✓ only");
+    expect(nameOf("  OA Owner (2)  ")).toBe("OA Owner (2)");
+    expect(nameOf("Own\u0007er\u001b[0m")).toBe("Owner[0m");
     expect(nameOf("x".repeat(100))).toHaveLength(64);
     expect(nameOf("New session - 2026-10-23T10:11:12.000Z")).toBe("opencode");
+    expect(nameOf(null)).toBe("opencode");
+    expect(nameOf("   ")).toBe("opencode");
+  });
+
+  it("never cuts a surrogate pair in half when capping the title (#1704)", () => {
+    // 63 ASCII characters, then an emoji: the 64-character cut lands inside it.
+    const cut = nameOf(`${"a".repeat(63)}\u{1F680}`);
+    expect(cut).toBe("a".repeat(63));
+    expect(cut.length).toBe(63);
+    expect(Array.from(cut).length).toBe(63);
   });
 
   it("never throws out of a handler", async () => {
@@ -221,7 +249,9 @@ describe("opencode mcp tools", () => {
       resolve: async () => ({ root: "ses_1", directory: "/w", title: null }),
     });
     expect(out.isError).toBe(true);
-    expect(out.content[0]?.text).toContain("daemon down");
+    expect(out.content[0]?.text).toBe(
+      "The bus daemon did not respond. Run `oa-bus doctor` to check the connection.",
+    );
     const thrown = await handleToolCall({
       name: "list_agents",
       args: {},

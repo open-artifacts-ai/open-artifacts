@@ -35,7 +35,9 @@ describe("token table", () => {
       for (const p of x.permissions) {
         expect(p.key).toMatch(/^[a-z0-9_]+$/);
         expect(["read", "edit"]).toContain(p.type);
-        expect(p.label).toMatch(/: (Read|Edit)$/);
+        expect(p.label).toMatch(
+          p.manual ? /^Vectorize Write$/ : /: (Read|Edit)$/,
+        );
       }
     }
     expect(tokenById("analytics").permissions).toEqual([

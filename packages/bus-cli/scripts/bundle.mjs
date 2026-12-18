@@ -52,6 +52,7 @@ await build({
   alias: {
     "@oa/shared/harness-skills": at("../shared/src/harness-skills.ts"),
     "@oa/shared/secrets": at("../shared/src/secrets.ts"),
+    "@oa/shared/streams": at("../shared/src/streams.ts"),
   },
   define: { __OA_BUS_VERSION__: JSON.stringify(version) },
   // ws's optional native add-ons: required in a try, absent is fine.
@@ -103,6 +104,19 @@ cpSync(at("agy-plugin"), at("assets/agy-plugin"), {
 cpSync(
   at("../bus-adapter-opencode/assets/opencode-tui/tui.js"),
   at("assets/opencode-tui/tui.js"),
+);
+// #3577: shared OpenCode v1 / CyberStrike in-process plugin bundle.
+execFileSync(
+  process.execPath,
+  [at("../bus-adapter-opencode/scripts/build-v1.mjs")],
+  {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      OA_BUS_CLI_VERSION: version,
+      OA_BUS_OPENCODE_V1_OUT: at("assets/opencode-v1/oa-bus.js"),
+    },
+  },
 );
 // #3531: macOS menu-bar helper (AppKit JXA script).
 cpSync(at("menubar/menubar.jxa.js"), at("assets/menubar/menubar.jxa.js"));

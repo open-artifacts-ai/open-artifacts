@@ -4,10 +4,12 @@ import { env } from "cloudflare:workers";
 import { type InstanceDirectory, R } from "@oa/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { bindPage } from "../src/directory/binding.js";
 import { HK } from "../src/directory/health.js";
 import { K, UPSERT } from "../src/directory/store.js";
 import type { Env } from "../src/env.js";
-import { direct, mailer, uniq } from "./auth-helpers.js";
+import { directoryTenantAllowsSession } from "../src/services/directory.js";
+import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
 import { directEnv, resetDirectory } from "./directory-helpers.js";
 import { fetchAndWait, login } from "./helpers.js";
 
@@ -188,5 +190,111 @@ describe("Me.instance.directory.bound", () => {
       .bind(K.binding, K.prior)
       .first<{ n: number }>();
     expect(left?.n).toBe(0);
+  });
+
+  it("MARK_BOUND backfills empty tenant on pre-existing Google identities without overwriting non-empty tenants", async () => {
+    const emptyEmail = uniq("legacy-empty", "a.com");
+    const filledEmail = uniq("legacy-filled", "a.com");
+    const emptySub = `sub-empty-${crypto.randomUUID()}`;
+    const filledSub = `sub-filled-${crypto.randomUUID()}`;
+    const emptyUid = await seedUser(emptyEmail, "member", {
+      googleSub: emptySub,
+      tenant: "",
+    });
+    const filledUid = await seedUser(filledEmail, "member", {
+      googleSub: filledSub,
+      tenant: "existing.example",
+    });
+
+    await bindPage(
+      e,
+      [
+        {
+          id: emptySub,
+          primaryEmail: emptyEmail,
+          suspended: false,
+          deleted: false,
+          isAdmin: false,
+          customerId: "C01abc",
+        },
+        {
+          id: filledSub,
+          primaryEmail: filledEmail,
+          suspended: false,
+          deleted: false,
+          isAdmin: false,
+          customerId: "C01abc",
+        },
+      ],
+      { tenant: "a.com", allowEmail: false },
+    );
+
+    const rows = await env.DB.prepare(
+      "select user_id, tenant, directory_bound from identities where user_id in (?, ?) and provider = 'google'",
+    )
+      .bind(emptyUid, filledUid)
+      .all<{ user_id: string; tenant: string; directory_bound: number }>();
+    const byId = new Map(rows.results.map((r) => [r.user_id, r]));
+    expect(byId.get(emptyUid)).toEqual({
+      user_id: emptyUid,
+      tenant: "a.com",
+      directory_bound: 1,
+    });
+    expect(byId.get(filledUid)).toEqual({
+      user_id: filledUid,
+      tenant: "existing.example",
+      directory_bound: 1,
+    });
+  });
+
+  it("directoryTenantAllowsSession falls back to active binding domain for legacy empty-tenant bound Google rows", async () => {
+    const email = uniq("legacy-bound", "a.com");
+    const uid = await seedUser(email, "member", {
+      googleSub: `sub-${crypto.randomUUID()}`,
+      tenant: "",
+    });
+    await env.DB.prepare(
+      "update identities set directory_bound = 1 where user_id = ? and provider = 'google'",
+    )
+      .bind(uid)
+      .run();
+
+    // No active directory binding -> fail closed when AUTH_DOMAINS is non-empty.
+    expect(
+      await directoryTenantAllowsSession(
+        direct({ AUTH_DOMAINS: "a.com" }),
+        uid,
+      ),
+    ).toBe(false);
+
+    // Active binding domain matches AUTH_DOMAINS -> allowed.
+    await bind();
+    expect(
+      await directoryTenantAllowsSession(
+        direct({ AUTH_DOMAINS: "a.com" }),
+        uid,
+      ),
+    ).toBe(true);
+
+    // Active binding domain outside AUTH_DOMAINS -> refused.
+    expect(
+      await directoryTenantAllowsSession(
+        direct({ AUTH_DOMAINS: "other.example" }),
+        uid,
+      ),
+    ).toBe(false);
+
+    // Explicit non-empty tenant outside AUTH_DOMAINS stays refused even when active binding matches.
+    await env.DB.prepare(
+      "update identities set tenant = 'old.example' where user_id = ? and provider = 'google'",
+    )
+      .bind(uid)
+      .run();
+    expect(
+      await directoryTenantAllowsSession(
+        direct({ AUTH_DOMAINS: "a.com" }),
+        uid,
+      ),
+    ).toBe(false);
   });
 });

@@ -2,7 +2,6 @@ import {
   type AccessLevel,
   type ArtifactSummary,
   type Me,
-  MeSchema,
   R,
   shareRoleLabel,
 } from "@oa/shared";
@@ -12,6 +11,7 @@ import {
   type ArtifactCan,
   type CapReason,
   canOf,
+  DashboardMeSchema,
   type FeatureFlag,
   features,
   type InstanceDirectory,
@@ -54,7 +54,7 @@ export const isSoloPaused = (me: Me | null | undefined) => {
 export function useHosted(): Hosted {
   const q = useQuery({
     queryKey: qk.me,
-    queryFn: ({ signal }) => api.get(R.me, MeSchema, signal),
+    queryFn: ({ signal }) => api.get(R.me, DashboardMeSchema, signal),
     enabled: false,
   });
   const anon = q.error instanceof ApiClientError && q.error.status === 401;
@@ -102,6 +102,12 @@ export function artifactPermissions(
   };
 }
 
+/** Legacy shared roots the caller can see, including read-only memberships. */
+export const sharedRoots = ({ features, spaces, personalSpaceId }: Hosted) =>
+  features.includes("spaces")
+    ? spaces.filter((s) => s.kind === "shared" && s.id !== personalSpaceId)
+    : [];
+
 /** Whether the caller may publish into a space: never when capped (guest, restricted). */
 export const canPublishTo = (
   s: { kind: SpaceKind; myRole: SpaceRole | null },
@@ -129,7 +135,7 @@ export const ownAccessLabel = (
 
 /**
  * The plan locked the instance for this caller (cap "plan", readOnly): every
- * write control is off, reads stay. The org owner is never frozen.
+ * write control is off, reads stay. The hosted billing contact is exempt from this cap.
  */
 export function useFrozen(): boolean {
   const { cap, readOnly } = useHosted();

@@ -24,7 +24,9 @@ import {
 import {
   FIRST_INVITE_SEEN,
   type InviteReach,
+  LOGIN_SEAT_LIMIT,
   LOGIN_SETTINGS,
+  type LoginProviderPut,
   type LoginSettings,
   type LoginSettingsPut,
   MEMBERS_REACH,
@@ -34,6 +36,8 @@ export const LOGIN_SCENARIOS = [
   "owner-off",
   "owner-on",
   "admin",
+  "legacy-on",
+  "admin-legacy",
   "gmail",
   "solo",
   "selfhost",
@@ -58,13 +62,25 @@ export const scenarioSettings = (s: LoginScenario): LoginSettings => {
     provable: DOMAIN,
     joined: 0,
     firstInviteSeen: s !== "first-invite" && s !== "gmail",
+    seatLimit: null,
+    members: 5,
   };
   switch (s) {
     case "owner-on":
     case "admin":
     case "codes-off":
     case "no-google":
-      return { ...off, autoJoin: true, joined: 14 };
+      return { ...off, autoJoin: true, joined: 14, seatLimit: 25, members: 18 };
+    // #2580: the join was on before the seat limit; none is saved.
+    case "legacy-on":
+    case "admin-legacy":
+      return {
+        ...off,
+        autoJoin: true,
+        joined: 14,
+        seatLimit: null,
+        members: 18,
+      };
     case "gmail":
       return { ...off, domains: [], provable: null };
     case "selfhost":
@@ -75,6 +91,8 @@ export const scenarioSettings = (s: LoginScenario): LoginSettings => {
         provable: null,
         joined: 3,
         firstInviteSeen: true,
+        seatLimit: null,
+        members: 3,
       };
     default:
       return off;
@@ -145,7 +163,28 @@ export const loginHandlers = (
       HttpResponse.json({ ...settings, applying: false }),
     ),
     http.put(`*${LOGIN_SETTINGS}`, async ({ request }) => {
-      const body = (await request.json()) as LoginSettingsPut;
+      const body = (await request.json()) as
+        | LoginSettingsPut
+        | LoginProviderPut;
+      if ("provider" in body) {
+        if (!reauthed())
+          return error(401, "reauth_required", "Log in again to continue.", {
+            reauthUrl: reauthUrl(),
+          });
+        if (settings.providers) {
+          settings = {
+            ...settings,
+            providers: {
+              ...settings.providers,
+              [body.provider]: {
+                ...settings.providers[body.provider],
+                enabled: body.enabled,
+              },
+            },
+          };
+        }
+        return HttpResponse.json({ ...settings, applying: false });
+      }
       if (body.autoJoin && !settings.autoJoin && !reauthed())
         return error(401, "reauth_required", "Log in again to continue.", {
           reauthUrl: reauthUrl(),
@@ -167,6 +206,11 @@ export const loginHandlers = (
         ...settings,
         applying: scenario === "pending",
       });
+    }),
+    http.put(`*${LOGIN_SEAT_LIMIT}`, async ({ request }) => {
+      const body = (await request.json()) as { seatLimit: number };
+      settings = { ...settings, seatLimit: body.seatLimit };
+      return HttpResponse.json({ ...settings, applying: false });
     }),
     http.post(`*${FIRST_INVITE_SEEN}`, () => {
       settings = { ...settings, firstInviteSeen: true };
@@ -271,7 +315,9 @@ export const loginHandlers = (
         ...me,
         user: {
           ...me.user,
-          ...(scenario === "admin" ? { role: "admin" } : {}),
+          ...(scenario === "admin" || scenario === "admin-legacy"
+            ? { role: "admin" }
+            : {}),
           ...(scenario === "gmail" ? { email: "ada.lovelace@gmail.com" } : {}),
         },
         instance: {

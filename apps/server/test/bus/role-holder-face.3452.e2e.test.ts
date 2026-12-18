@@ -13,10 +13,11 @@ import {
   R,
   type VersionInfo,
 } from "@oa/shared";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import { faceOf } from "../../src/services/agent-display.js";
+import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
 import { resetNameClashCache } from "../../src/services/comments.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
@@ -50,6 +51,7 @@ async function openSession(opts: {
   kind?: string;
   chosen?: boolean;
   link?: boolean;
+  identityId?: string;
   clients: Awaited<ReturnType<typeof connect>>[];
 }) {
   const mach = await machine(opts.machineLabel, opts.userId);
@@ -67,8 +69,24 @@ async function openSession(opts: {
   } as never);
   const busName = (await waitFor(d, "agent_ok")).bus_name;
 
+  const hub = await hubOf(opts.userId);
+  const agent = (await hub.snapshot()).agents.find((a) => a.name === busName);
+  if (!agent) throw new Error(`missing agent ${busName}`);
+
   let mcp: Awaited<ReturnType<typeof connect>> | null = null;
   if (opts.link !== false) {
+    // bindProof preserves an existing identity. Seed it before linking so the
+    // MCP session and every later holder lookup see the same fixture.
+    if (opts.identityId) {
+      const identityId = opts.identityId;
+      await runInDurableObject(hub, (_hub, state) => {
+        state.storage.sql.exec(
+          "update agents set identity_id = ? where id = ?",
+          identityId,
+          agent.id,
+        );
+      });
+    }
     const proof = proofOf();
     d.send({
       v: 1,
@@ -84,9 +102,6 @@ async function openSession(opts: {
     opts.clients.push(mcp);
   }
 
-  const hub = await hubOf(opts.userId);
-  const agent = (await hub.snapshot()).agents.find((a) => a.name === busName);
-  if (!agent) throw new Error(`missing agent ${busName}`);
   const ident = await hub.identityOf(opts.namespace, busName);
   return { d, mcp, agentId: agent.id, busName, identityId: ident?.identityId };
 }
@@ -102,7 +117,16 @@ async function rosterOf(artifactId: string, cookie: string | null) {
 
 describe("role-keyed agent entries carry the live holder's face (#3452)", () => {
   const clients: Awaited<ReturnType<typeof connect>>[] = [];
-  afterAll(() => Promise.all(clients.map((c) => close(c))));
+  // #2700: every face below needs a hub answer. Under the 300 ms production
+  // bound a loaded shard can answer late, and the view then drops the face
+  // (fail-soft), so this suite waits for the hub's answer instead of the clock.
+  beforeAll(() => {
+    lookupBounds.link = null;
+  });
+  afterAll(async () => {
+    lookupBounds.link = LINK_LOOKUP_MS;
+    await Promise.all(clients.map((c) => close(c)));
+  });
 
   it("auto name-role publisher carries live holder's linked/product/animal in pageAgent, thread agents, mentions and @ menu, and follows handover", async () => {
     const owner = await member();
@@ -112,13 +136,15 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
     const space = ns("face-role");
     const roleName = uniq("OAMgr");
 
-    // 1. Linked Claude Code session holding its auto-claimed name-role (like OA Manager L).
+    // 1. Linked Claude Code session with a chosen name, then an explicit role.
+    const sessionName = uniq("Session");
     const s1 = await openSession({
       userId: owner.userId,
       pat: token,
       machineLabel: "Laptop",
       ref: "ref1",
-      name: roleName,
+      identityId: "1".padStart(32, "0"),
+      name: sessionName,
       namespace: space,
       kind: "claude-code",
       chosen: true,
@@ -126,6 +152,9 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
     });
     expect(s1.identityId).toBeTruthy();
     const animal1 = faceOf(s1.identityId as string);
+    const hub = await hubOf(owner.userId);
+    expect((await hub.putRole(space, roleName, s1.agentId)).ok).toBe(true);
+    await waitFor(s1.d, "renamed");
 
     // Publish an artifact as s1 (holding its auto name-role).
     if (!s1.mcp) throw new Error("expected linked mcp for s1");
@@ -239,6 +268,7 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
       pat: token,
       machineLabel: "Workstation",
       ref: "ref2",
+      identityId: "2".padStart(32, "0"),
       name: uniq("OtherCodex"),
       namespace: space,
       kind: "codex",
@@ -352,7 +382,7 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
       pat: token,
       machineLabel: "Laptop",
       ref: "refLinked",
-      name: roleName,
+      name: uniq("LinkedHolder"),
       namespace: space,
       kind: "claude-code",
       chosen: true,
@@ -360,6 +390,11 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
     });
     if (!linkedHolder.mcp)
       throw new Error("expected linked mcp for linkedHolder");
+    const hub = await hubOf(owner.userId);
+    expect((await hub.putRole(space, roleName, linkedHolder.agentId)).ok).toBe(
+      true,
+    );
+    await waitFor(linkedHolder.d, "renamed");
     const pub = await tool(linkedHolder.mcp, "publish_artifact", {
       title: "Role transitions",
       format: "html",

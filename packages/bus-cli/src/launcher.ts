@@ -1,5 +1,5 @@
 import { isAbsolute, join, resolve } from "node:path";
-import type { RestorableKind } from "@oa/bus-ipc";
+import type { RestorableKind, StartableKind } from "@oa/bus-ipc";
 import { AgentRefSchema, BusNameSchema } from "@oa/bus-protocol";
 import type { Deps } from "./deps.ts";
 import type { Env } from "./term.ts";
@@ -22,7 +22,7 @@ export type TabLaunchSpec =
     }
   | {
       mode: "start";
-      kind: RestorableKind;
+      kind: Exclude<StartableKind, "t3code">;
       cwd: string;
       roleName: string;
       firstMessage: string;
@@ -54,7 +54,7 @@ function assertCleanString(value: string, label: string): void {
 
 /**
  * Builds the exact argv for the selected harness and launch mode.
- * Strict allowlist: only `claude`, `codex`, and `pi` are ever invoked.
+ * Strict allowlist: only `claude`, `codex`, `pi`, and `opencode` are ever invoked.
  */
 export function buildHarnessArgv(spec: TabLaunchSpec): string[] {
   assertCleanString(spec.cwd, "cwd");
@@ -99,6 +99,8 @@ export function buildHarnessArgv(spec: TabLaunchSpec): string[] {
       return ["codex", "--", spec.firstMessage];
     case "pi":
       return ["pi", "--name", spec.roleName, "--", spec.firstMessage];
+    case "opencode":
+      return ["opencode", `--prompt=${spec.firstMessage}`];
   }
 }
 
@@ -106,6 +108,7 @@ const HARNESS_ENV_KEYS = [
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "PI_CODING_AGENT_DIR",
+  "OPENCODE_CONFIG_DIR",
 ] as const;
 
 /**

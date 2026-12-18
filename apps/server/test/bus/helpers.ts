@@ -52,6 +52,22 @@ export const theOwner = (): Promise<Member> => {
   return owner;
 };
 
+/** Seeds a minimal D1 artifact row owned by `ownerId` (default: theOwner) with comments enabled so BusHub queued-notice replay authz (#4201) authorizes it. */
+export async function seedNoticeArtifact(
+  artifactId: string,
+  ownerId?: string,
+): Promise<void> {
+  const uid = ownerId ?? (await theOwner()).userId;
+  const now = Date.now();
+  await e.DB.prepare(
+    `insert or replace into artifacts
+       (id, owner_id, space_id, title, format, visibility, current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, created_at, updated_at)
+     values (?, ?, ?, 'test', 'html', 'private', 1, '{}', 'viewers', 0, 1, 'everyone', 0, ?, ?)`,
+  )
+    .bind(artifactId, uid, uid, now, now)
+    .run();
+}
+
 /** Seeds an approved machine for `userId` (default: theOwner) in D1; returns its id and token. */
 export async function machine(
   label = "MacBook",

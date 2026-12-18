@@ -1,0 +1,1112 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import {
+  type ChromeDesktopApi,
+  createChromeBridge,
+} from "../../src/preload/chrome-bridge.ts";
+import { ErrorBoundary } from "../../src/renderer/components/ErrorBoundary.tsx";
+import { DesktopApp } from "../../src/renderer/DesktopApp.tsx";
+import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
+
+describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => {
+  it("starts cleanly on Sign-In with an empty Workspace address input when no bridge is present", () => {
+    render(<DesktopApp />);
+    expect(screen.getByText("Welcome to Open Artifacts")).toBeVisible();
+    fireEvent.click(screen.getByText("Sign in"));
+    const input = screen.getByLabelText(/Workspace name or website/i);
+    expect(input).toHaveValue("");
+    expect(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    ).toBeDisabled();
+    expect(screen.queryByText(/Q4 Board/)).not.toBeInTheDocument();
+  });
+
+  it("hydrates authenticated workspace state from ChromeDesktopApi and wires actions", async () => {
+    const activate = vi.fn().mockResolvedValue({ ok: true });
+    const close = vi.fn().mockResolvedValue({ ok: true });
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: vi.fn().mockResolvedValue({
+          homeTab: {
+            id: "tab_home",
+            url: "https://team.example.com/",
+            title: "Home",
+            zone: "server",
+            pinned: true,
+            dirty: false,
+          },
+          visibleTabs: [
+            {
+              id: "t1",
+              url: "https://team.example.com/a/spec",
+              title: "Launch Spec",
+              zone: "server",
+              pinned: false,
+              dirty: false,
+            },
+          ],
+          overflowTabs: [],
+          activeTabId: "t1",
+          dirtyTabIds: [],
+        }),
+        open: vi.fn(),
+        close,
+        activate,
+      },
+      auth: {
+        startSignIn: vi.fn().mockResolvedValue({ ok: true }),
+        signOut: vi.fn().mockResolvedValue({ ok: true }),
+        status: vi.fn().mockResolvedValue({
+          signedIn: true,
+          instanceOrigin: "https://team.example.com",
+        }),
+      },
+      connectors: {
+        detect: vi.fn().mockResolvedValue([]),
+        connect: vi.fn().mockResolvedValue({ ok: true }),
+        updateAll: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      folders: {
+        pickAndAdd: vi.fn().mockResolvedValue({ ok: true }),
+        list: vi.fn().mockResolvedValue([]),
+        remove: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      app: {
+        status: vi
+          .fn()
+          .mockResolvedValue({ offline: false, liveAgentCount: 2 }),
+        checkUpdates: vi.fn().mockResolvedValue({ status: "idle" }),
+        restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByText("Launch Spec")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Launch Spec" }));
+    expect(close).toHaveBeenCalledWith("t1");
+  });
+
+  it("holds disconnect pending until detection finishes and keeps the helper accessible", async () => {
+    let push!: (payload: unknown) => void;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const disconnect = vi.fn();
+    const rescan = vi.fn();
+    const settings = vi.fn();
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return { signedIn: true, instanceOrigin: "https://team.example" };
+        if (channel === "connectors:disconnect") {
+          disconnect();
+          return { ok: true };
+        }
+        if (channel === "connectors:detect") {
+          const removed = disconnect.mock.calls.length > 0;
+          if (removed) {
+            rescan();
+            await pending;
+          }
+          return [
+            {
+              id: "cursor",
+              displayName: "Cursor",
+              detected: true,
+              status: removed ? "installed" : "connected",
+              localVerified: !removed,
+            },
+          ];
+        }
+        if (channel === "app:settings") settings(payload);
+        return null;
+      },
+      (channel, listener) => {
+        if (channel === "app:state-changed") push = listener;
+        return () => {};
+      },
+    );
+    render(<DesktopApp bridge={bridge} />);
+    await act(async () => push({ screen: "connectors" }));
+    const toggle = await screen.findByRole("switch", { name: "Toggle Cursor" });
+    fireEvent.click(toggle);
+    expect(settings).not.toHaveBeenCalledWith({ action: "return" });
+    expect(disconnect).toHaveBeenCalledOnce();
+    await waitFor(() => expect(rescan).toHaveBeenCalled());
+    expect(toggle).toBeDisabled();
+    expect(screen.getByText("Removing this workspace…")).toBeVisible();
+    await act(async () => finish());
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle).toBeEnabled();
+
+    for (let n = 0; n < 2; n++) {
+      fireEvent.click(screen.getByTitle("Desktop helper"));
+      const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Advanced" }));
+      expect(screen.getByRole("heading", { name: "Advanced" })).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "AI apps" }));
+    }
+  });
+
+  it("keeps live switches during an explicit scan, including failure", async () => {
+    let push!: (payload: unknown) => void;
+    let reject!: () => void;
+    const pending = new Promise<void>((_, fail) => {
+      reject = () => fail(new Error("offline"));
+    });
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return { signedIn: true, instanceOrigin: "https://team.example" };
+        if (channel === "connectors:detect") {
+          if ((payload as { refresh?: boolean }).refresh) await pending;
+          return [
+            {
+              id: "cursor",
+              displayName: "Cursor",
+              detected: true,
+              status: "installed",
+            },
+          ];
+        }
+        return null;
+      },
+      (channel, handler) => {
+        if (channel === "app:state-changed") push = handler;
+        return () => {};
+      },
+    );
+    render(<DesktopApp bridge={bridge} />);
+    await act(async () => push({ screen: "connectors" }));
+    fireEvent.click(await screen.findByText("Re-check"));
+    expect(screen.getByRole("switch")).toBeEnabled();
+    expect(screen.getByText("Re-check")).toBeDisabled();
+    await act(async () => reject());
+    expect(
+      await screen.findByRole("switch", { name: "Toggle Cursor" }),
+    ).toBeEnabled();
+  });
+
+  it.each([
+    ["paused", "Resume sync", "folders:resume"],
+    ["error", "Locate folder", "folders:locate"],
+    ["synced", "Pause sync", "folders:pause"],
+  ])(
+    "expands %s folder details in place and runs its native action",
+    async (status, label, channelName) => {
+      let push!: (payload: unknown) => void;
+      const invoke = vi.fn();
+      const bridge = createChromeBridge(
+        async (channel, payload) => {
+          if (channel === "auth:status")
+            return { signedIn: true, instanceOrigin: "https://team.example" };
+          if (channel === "app:status") return { localSyncEnabled: true };
+          if (channel === "folders:list")
+            return [
+              {
+                id: "folder1",
+                name: "Team",
+                localPath: "/Documents/Team",
+                status,
+                errorMessage:
+                  status === "error"
+                    ? "Folder unavailable on this computer"
+                    : undefined,
+              },
+            ];
+          invoke(channel, payload);
+          return null;
+        },
+        (channel, handler) => {
+          if (channel === "app:state-changed") push = handler;
+          return () => {};
+        },
+      );
+      render(<DesktopApp bridge={bridge} />);
+      await act(async () => push({ screen: "folder" }));
+      const details = await screen.findByText("Details");
+      fireEvent.click(details);
+      expect(details).toHaveAttribute("aria-expanded", "true");
+      expect(
+        screen.getByText(
+          status === "synced"
+            ? "All changes saved."
+            : "You can still read saved copies.",
+        ),
+      ).toBeVisible();
+      await act(async () => fireEvent.click(screen.getByText(label)));
+      expect(invoke).toHaveBeenCalledWith(channelName, { folderId: "folder1" });
+      fireEvent.click(details);
+      expect(screen.queryByText(label)).toBeNull();
+    },
+  );
+
+  it("rechecks an unreachable workspace without restarting the helper", async () => {
+    const settings = vi.fn();
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return {
+            signedIn: true,
+            instanceOrigin: "https://team.example",
+            issue: "unreachable",
+          };
+        if (channel === "app:status")
+          return { offline: false, busStatus: { state: "error" } };
+        if (channel === "app:settings") settings(payload);
+        return null;
+      },
+      () => () => {},
+    );
+    render(<DesktopApp bridge={bridge} />);
+    fireEvent.click(await screen.findByTitle("Desktop helper"));
+    fireEvent.click(screen.getByRole("button", { name: "Recheck" }));
+    await waitFor(() =>
+      expect(settings).toHaveBeenCalledWith({ action: "recheck" }),
+    );
+    expect(settings).not.toHaveBeenCalledWith({ action: "restart" });
+  });
+
+  it("toggles QuickOpenModal on Cmd+K / Ctrl+K and closes on Escape", () => {
+    render(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="workspace"
+        tabSnapshot={{
+          homeTab: {
+            id: "tab_home",
+            url: "https://open-artifacts.app/",
+            title: "Home",
+            zone: "server",
+            pinned: true,
+            dirty: false,
+          },
+          visibleTabs: [],
+          overflowTabs: [],
+          activeTabId: "tab_home",
+          dirtyTabIds: [],
+        }}
+        quickOpenItems={[
+          { id: "cmd_sync", title: "Sync a local folder...", kind: "action" },
+        ]}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("dialog", { name: "Quick Open" }),
+    ).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(
+      screen.getByRole("dialog", { name: "Quick Open" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Quick Open" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each(["signin", "onboarding"])(
+    "keeps setup through a pre-reply state push and ignores Quick Open on %s",
+    async (shortcutScreen) => {
+      let finishSignIn!: () => void;
+      const reply = new Promise<void>((resolve) => {
+        finishSignIn = resolve;
+      });
+      let pushState!: (payload: unknown) => void;
+      let signedIn = false;
+      let localSyncEnabled = false;
+      let finishScan!: () => void;
+      const scan = new Promise<void>((resolve) => {
+        finishScan = resolve;
+      });
+      const bridge = createChromeBridge(
+        async (channel) => {
+          switch (channel) {
+            case "auth:status":
+              return { signedIn, instanceOrigin: "https://team.example.com" };
+            case "auth:start-sign-in":
+              signedIn = true;
+              pushState({});
+              await reply;
+              return { ok: true };
+            case "app:status":
+              return { localSyncEnabled };
+            case "connectors:detect":
+              await scan;
+              return [{ id: "cursor", displayName: "Cursor", detected: true }];
+            default:
+              return null;
+          }
+        },
+        (channel, listener) => {
+          if (channel === "app:state-changed") pushState = listener;
+          return () => {};
+        },
+      );
+      render(<DesktopApp bridge={bridge} />);
+      await screen.findByDisplayValue("team.example.com");
+      if (shortcutScreen === "signin") {
+        fireEvent.keyDown(window, { key: "k", metaKey: true });
+      }
+      // Flush the push to completion while main still holds the IPC reply.
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Continue in browser" }),
+        );
+      });
+      expect(screen.getByText("Finish signing in")).toBeVisible();
+      await act(async () => finishSignIn());
+      // The flag resolves after app:status but before the first connector scan.
+      localSyncEnabled = true;
+      await act(async () => pushState({}));
+      await act(async () => finishScan());
+      expect(
+        screen.getByRole("heading", {
+          name: "Connect your AI apps",
+        }),
+      ).toBeInTheDocument();
+      if (shortcutScreen === "onboarding") {
+        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      }
+      fireEvent.click(screen.getByRole("button", { name: /Open Workspace/ }));
+      expect(screen.queryByRole("dialog", { name: "Quick Open" })).toBeNull();
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      expect(screen.getByRole("dialog", { name: "Quick Open" })).toBeVisible();
+    },
+  );
+
+  it("shows unreachable error banner, clears it when typing, handles timeout/cancel, and ignores stale superseded sign-in promises", async () => {
+    let rejectPending!: (err: Error) => void;
+    const cancelSignIn = vi.fn().mockResolvedValue({ ok: true });
+    const startSignIn = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("ECONNREFUSED"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectPending = reject;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("Sign-in failed: timeout"));
+
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        cancelSignIn,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({ signedIn: false }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+    fireEvent.click(screen.getByText("Sign in"));
+    const input = screen.getByLabelText(/Workspace name or website/i);
+    fireEvent.change(input, {
+      target: { value: "https://artifacts.internal.local" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://artifacts.internal.local",
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/We couldn’t reach this workspace/),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+
+    // Typing a hosted slug clears the error banner immediately and resolves to https://acme.open-artifacts.app.
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
+      target: { value: "acme" },
+    });
+    expect(
+      screen.queryByText(/We couldn’t reach this workspace/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("You’ll sign in at acme.open-artifacts.app."),
+    ).toBeInTheDocument();
+
+    // Click Continue -> enters waiting -> click Cancel -> enters cancelled and ignores stale rejection.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(screen.getByText(/Finish signing in/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cancelSignIn).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Sign-in cancelled")).toBeVisible();
+
+    // Rejecting the cancelled first IPC promise must NOT overwrite the cancelled state with an error banner.
+    rejectPending(new Error("ECONNREFUSED"));
+    await Promise.resolve();
+    expect(screen.getByText("Sign-in cancelled")).toBeVisible();
+    expect(
+      screen.queryByText(/We couldn’t reach this workspace/),
+    ).not.toBeInTheDocument();
+
+    // Retry returns to the saved name before the next browser attempt.
+    fireEvent.click(screen.getByText("Try again"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://acme.open-artifacts.app",
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Sign-in cancelled")).toBeVisible();
+    });
+  });
+
+  it("validates malformed IPC payloads safely, wires folder unlink + Quick Open navigation, blocks Cmd+K under Quit Guard, and catches render errors in ErrorBoundary", async () => {
+    const removeFolder = vi.fn().mockResolvedValue({ ok: true });
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: vi.fn().mockResolvedValue({
+          homeTab: {
+            id: "tab_home",
+            url: "https://open-artifacts.app/",
+            title: "Home",
+            zone: "server",
+            pinned: true,
+            dirty: false,
+          },
+          visibleTabs: [],
+          overflowTabs: [],
+          activeTabId: "tab_home",
+          dirtyTabIds: [],
+        }),
+        open: vi.fn(),
+        close: vi.fn(),
+        activate: vi.fn(),
+      },
+      auth: {
+        startSignIn: vi.fn(),
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: true,
+          instanceOrigin: "https://open-artifacts.app",
+        }),
+      },
+      connectors: {
+        detect: vi.fn().mockResolvedValue("not-an-array"),
+        connect: vi.fn(),
+        updateAll: vi.fn(),
+      },
+      folders: {
+        pickAndAdd: vi.fn(),
+        list: vi.fn().mockResolvedValue([
+          {
+            id: "f_docs",
+            name: "Board Packet",
+            localPath: "~/Documents/Board",
+            syncedCount: 4,
+            status: "synced",
+            skippedFiles: "bad-field",
+          },
+        ]),
+        remove: removeFolder,
+      },
+      app: {
+        status: vi.fn().mockResolvedValue({
+          offline: false,
+          liveAgentCount: 1,
+          update: { status: "ready", version: "1.4.2" },
+        }),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    const { unmount } = render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByText("Update ready · v1.4.2")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Update ready/ }));
+    expect(screen.getByText("Open Artifacts 1.4.2")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.getByText("Board Packet")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Board Packet"));
+    expect(screen.getByText("Board Packet")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop syncing..." }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop syncing" }));
+    expect(removeFolder).toHaveBeenCalledWith("f_docs");
+    unmount();
+
+    render(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="workspace"
+        tabSnapshot={{
+          homeTab: {
+            id: "tab_home",
+            url: "https://open-artifacts.app/",
+            title: "Home",
+            zone: "server",
+            pinned: true,
+            dirty: false,
+          },
+          visibleTabs: [],
+          overflowTabs: [],
+          activeTabId: "tab_home",
+          dirtyTabIds: ["t1"],
+        }}
+        quitGuardDirtyTabs={[
+          {
+            id: "t1",
+            url: "https://open-artifacts.app/a/t1",
+            title: "Draft Memo",
+            zone: "server",
+            pinned: false,
+            dirty: true,
+          },
+        ]}
+      />,
+    );
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(
+      screen.queryByRole("dialog", { name: "Quick Open" }),
+    ).not.toBeInTheDocument();
+
+    const Boom = () => {
+      throw new Error("render boom");
+    };
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      render(
+        <ErrorBoundary>
+          <Boom />
+        </ErrorBoundary>,
+      );
+      expect(screen.getByText("Something went wrong")).toBeInTheDocument();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("syncs Quit Guard on quitGuardDirtyTabs prop updates, renders workspace h1, suppresses active tab highlight on non-workspace panels, and routes interactive sign-in to Onboarding", async () => {
+    const dirtyTab = {
+      id: "t1",
+      url: "https://open-artifacts.app/a/t1",
+      title: "Draft Memo",
+      zone: "server" as const,
+      pinned: false,
+      dirty: true,
+    };
+    const snapshot = {
+      homeTab: {
+        id: "tab_home",
+        url: "https://open-artifacts.app/",
+        title: "Home",
+        zone: "server" as const,
+        pinned: true,
+        dirty: false,
+      },
+      visibleTabs: [dirtyTab],
+      overflowTabs: [],
+      activeTabId: "t1",
+      dirtyTabIds: ["t1"],
+    };
+
+    const { rerender, unmount } = render(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="workspace"
+        tabSnapshot={snapshot}
+        quitGuardDirtyTabs={[]}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: "Open Artifacts Workspace",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Finish saving edits before quitting?",
+      }),
+    ).not.toBeInTheDocument();
+
+    // Updating quitGuardDirtyTabs after mount opens Quit Guard; Cancel closes; a new array re-opens it.
+    rerender(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="workspace"
+        tabSnapshot={snapshot}
+        quitGuardDirtyTabs={[dirtyTab]}
+      />,
+    );
+    expect(
+      screen.getByRole("dialog", {
+        name: "Finish saving edits before quitting?",
+      }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Finish saving edits before quitting?",
+      }),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="workspace"
+        tabSnapshot={snapshot}
+        quitGuardDirtyTabs={[{ ...dirtyTab }]}
+      />,
+    );
+    expect(
+      screen.getByRole("dialog", {
+        name: "Finish saving edits before quitting?",
+      }),
+    ).toBeInTheDocument();
+
+    // Non-workspace panels suppress active artifact tab highlight in Titlebar.
+    rerender(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="connectors"
+        tabSnapshot={snapshot}
+        connectors={[]}
+      />,
+    );
+    expect(
+      screen.getByText("Draft Memo").closest("button"),
+    ).not.toHaveAttribute("aria-current", "page");
+    unmount();
+
+    // Interactive sign-in lands on 1-Click Connect Onboarding and transitions to Workspace.
+    let signedIn = false;
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: vi.fn().mockResolvedValue(snapshot),
+        open: vi.fn(),
+        close: vi.fn(),
+        activate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      auth: {
+        startSignIn: vi.fn().mockImplementation(async () => {
+          signedIn = true;
+          return { ok: true };
+        }),
+        signOut: vi.fn(),
+        status: vi.fn().mockImplementation(async () => ({
+          signedIn,
+          instanceOrigin: "https://open-artifacts.app",
+        })),
+      },
+      connectors: {
+        detect: vi.fn().mockResolvedValue([]),
+        connect: vi.fn(),
+        updateAll: vi.fn(),
+      },
+      folders: {
+        pickAndAdd: vi.fn(),
+        list: vi.fn().mockResolvedValue([]),
+        remove: vi.fn(),
+      },
+      app: {
+        status: vi
+          .fn()
+          .mockResolvedValue({ offline: false, liveAgentCount: 0 }),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+    fireEvent.click(screen.getByText("Sign in"));
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
+      target: { value: "acme" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(bridge.auth.startSignIn).toHaveBeenCalledWith(
+      "https://acme.open-artifacts.app",
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByText("No desktop AI apps found on this computer"),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Skip to workspace" }));
+    expect(screen.getByText("Draft Memo")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.getByText("1-Click Connect Setup")).toBeInTheDocument();
+  });
+
+  it("shows what a Connect click did (restart needed, failed), restarts the app on click, and falls back to asking the person", async () => {
+    let signedIn = false;
+    // What detection can see: only whether each config has the entry.
+    const configured = new Set<string>();
+    const detect = vi.fn().mockImplementation(async () => [
+      {
+        id: "claude-desktop",
+        displayName: "Claude Desktop",
+        configPath:
+          "/Users/leo/Library/Application Support/Claude/claude_desktop_config.json",
+        detected: true,
+        status: configured.has("claude-desktop")
+          ? "restart_needed"
+          : "installed",
+      },
+      {
+        id: "cursor",
+        displayName: "Cursor",
+        configPath: "/Users/leo/.cursor/mcp.json",
+        detected: true,
+        status: configured.has("cursor") ? "connected" : "installed",
+      },
+    ]);
+    const connect = vi.fn().mockImplementation(async (id: string) => {
+      if (id === "claude-desktop") {
+        configured.add(id);
+        return { ok: true, id, status: "restart_needed", changed: true };
+      }
+      return {
+        ok: false,
+        id,
+        status: "failed",
+        configPath: "/Users/leo/.cursor/mcp.json",
+        error: "EACCES: permission denied, open '/Users/leo/.cursor/mcp.json'",
+        manualSnippet: '{"mcpServers":{"open-artifacts":{}}}',
+      };
+    });
+    const restartApp = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        id: "claude-desktop",
+        reason: "quit_timeout",
+      })
+      .mockResolvedValueOnce({ ok: true, id: "claude-desktop" });
+    const copyConnector = vi.fn().mockResolvedValue(undefined);
+
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: vi.fn().mockResolvedValue(null),
+        open: vi.fn(),
+        close: vi.fn(),
+        activate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      auth: {
+        startSignIn: vi.fn().mockImplementation(async () => {
+          signedIn = true;
+          return { ok: true };
+        }),
+        signOut: vi.fn(),
+        status: vi.fn().mockImplementation(async () => ({
+          signedIn,
+          instanceOrigin: "https://open-artifacts.app",
+        })),
+      },
+      connectors: {
+        detect,
+        connect,
+        copy: copyConnector,
+        updateAll: vi.fn(),
+        restartApp,
+      },
+      folders: {
+        pickAndAdd: vi.fn(),
+        list: vi.fn().mockResolvedValue([]),
+        remove: vi.fn(),
+      },
+      app: {
+        status: vi
+          .fn()
+          .mockResolvedValue({ offline: false, liveAgentCount: 0 }),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    const { container, unmount } = render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+    fireEvent.click(screen.getByText("Sign in"));
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
+      target: { value: "acme" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("2 AI apps detected")).toBeInTheDocument(),
+    );
+    // Onboarding fills the window: no card with its own title bar.
+    expect(container.querySelector("main")).toHaveClass("oa-solo-main");
+    expect(container.querySelectorAll(".oa-titlebar")).toHaveLength(1);
+
+    // Claude Desktop connects but needs a restart to load the tools.
+    fireEvent.click(
+      screen.getAllByRole("switch", { checked: false })[0] as HTMLElement,
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Reopen Claude")).toBeInTheDocument(),
+    );
+    expect(connect).toHaveBeenCalledWith("claude-desktop");
+    expect(screen.getByText(/Claude Desktop is open/)).toBeVisible();
+    expect(screen.getByText("2 AI apps detected")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Cursor" }));
+    await screen.findByRole("alert");
+    expect(container.querySelector("[role=alert]")).toHaveTextContent(
+      "Could not write ~/.cursor/mcp.json (read-only).",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(copyConnector).not.toHaveBeenCalled();
+
+    // First Restart click: the app would not quit, so the row asks the person.
+    fireEvent.click(screen.getByRole("button", { name: "Reopen Claude" }));
+    await waitFor(() =>
+      expect(container.querySelector(".oa-row-bar.ok")).toHaveTextContent(
+        "Quit and reopen Claude Desktop to finish connecting.",
+      ),
+    );
+    expect(restartApp).toHaveBeenCalledWith("claude-desktop");
+
+    // A manual restart still needs a verified receipt.
+    fireEvent.click(screen.getByRole("button", { name: "Re-check" }));
+    expect(screen.queryByText("Connected")).toBeNull();
+    unmount();
+  });
+
+  it("wires Slice 2b-2 window controls, folder reveal/resume/retry, connector docs, quit guard events, and view visibility", async () => {
+    const minimize = vi.fn().mockResolvedValue({ ok: true });
+    const reveal = vi.fn().mockResolvedValue({ ok: true });
+    const resume = vi.fn().mockResolvedValue({ ok: true });
+    const retry = vi.fn().mockResolvedValue({ ok: true });
+    const openDocs = vi.fn().mockResolvedValue({ ok: true });
+    const submitQuitDecision = vi.fn().mockResolvedValue({ ok: true });
+    const setViewVisible = vi.fn().mockResolvedValue({ ok: true });
+    const quitGuardListeners: Array<(payload: unknown) => void> = [];
+
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: vi.fn().mockResolvedValue({
+          homeTab: {
+            id: "tab_home",
+            url: "https://open-artifacts.app/",
+            title: "Home",
+            zone: "server",
+            pinned: true,
+            dirty: false,
+          },
+          visibleTabs: [],
+          overflowTabs: [],
+          activeTabId: "tab_home",
+          dirtyTabIds: [],
+        }),
+        open: vi.fn(),
+        close: vi.fn(),
+        activate: vi.fn(),
+      },
+      auth: {
+        startSignIn: vi.fn(),
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: true,
+          instanceOrigin: "https://open-artifacts.app",
+        }),
+      },
+      connectors: {
+        detect: vi.fn().mockResolvedValue([
+          {
+            id: "claude-desktop",
+            displayName: "Claude Desktop",
+            configPath: "~/claude.json",
+            detected: true,
+            status: "connected",
+          },
+        ]),
+        connect: vi.fn(),
+        updateAll: vi.fn(),
+        openDocs,
+      },
+      folders: {
+        pickAndAdd: vi.fn(),
+        list: vi.fn().mockResolvedValue([
+          {
+            id: "f_live",
+            name: "Live Folder",
+            localPath: "~/Documents/Live",
+            syncedCount: 2,
+            status: "paused",
+            skippedFiles: [],
+            serverUnreachable: { retryInSeconds: 10, queuedEdits: 1 },
+          },
+        ]),
+        remove: vi.fn(),
+        reveal,
+        pause: vi.fn(),
+        resume,
+        retry,
+      },
+      app: {
+        status: vi
+          .fn()
+          .mockResolvedValue({ offline: false, liveAgentCount: 1 }),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+        submitQuitDecision,
+        setViewVisible,
+      },
+      window: {
+        minimize,
+        maximize: vi.fn().mockResolvedValue({ ok: true }),
+        close: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      events: {
+        onQuitGuard: (cb) => {
+          quitGuardListeners.push(cb);
+          return () => {
+            const idx = quitGuardListeners.indexOf(cb);
+            if (idx >= 0) quitGuardListeners.splice(idx, 1);
+          };
+        },
+        onStateChanged: () => () => {},
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(setViewVisible).toHaveBeenCalledWith(true));
+
+    fireEvent.click(screen.getByRole("button", { name: "Minimize window" }));
+    expect(minimize).toHaveBeenCalledTimes(1);
+
+    // Navigate to Synced Folders via Cmd+K -> hides WebContentsView & wires reveal/resume/retry.
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(screen.getByText("Live Folder"));
+    await waitFor(() => expect(setViewVisible).toHaveBeenCalledWith(false));
+    fireEvent.click(screen.getByRole("button", { name: "Reveal in Finder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume sync" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
+    expect(reveal).toHaveBeenCalledWith("f_live");
+    expect(resume).toHaveBeenCalledWith("f_live");
+    expect(retry).toHaveBeenCalledWith("f_live");
+
+    // Push Quit Guard event from main process -> renders dialog & wires Quit anyway IPC.
+    for (const cb of quitGuardListeners) {
+      cb({
+        dirtyTabs: [
+          {
+            id: "t1",
+            url: "https://open-artifacts.app/a/t1",
+            title: "Unsaved Memo",
+            zone: "server",
+            pinned: false,
+            dirty: true,
+          },
+        ],
+      });
+    }
+    await waitFor(() => {
+      expect(screen.getByText("Unsaved Memo")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Quit anyway" }));
+    expect(submitQuitDecision).toHaveBeenCalledWith("quit-anyway");
+  });
+
+  it("hydrates saved workspaceOrigin from auth.status() when signed out and passes it to Continue in browser", async () => {
+    const startSignIn = vi.fn().mockResolvedValue({ ok: true });
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: false,
+          instanceOrigin: "https://artifacts.example.com",
+        }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+        "artifacts.example.com",
+      );
+    });
+    expect(
+      screen.getByText("You’ll sign in at artifacts.example.com."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(startSignIn).toHaveBeenCalledWith("https://artifacts.example.com");
+  });
+
+  it("pre-fills hosted slug from saved *.open-artifacts.app origin when signed out", async () => {
+    const startSignIn = vi.fn().mockResolvedValue({ ok: true });
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: false,
+          instanceOrigin: "https://acme.open-artifacts.app",
+        }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+        "acme",
+      );
+    });
+    expect(
+      screen.getByText("You’ll sign in at acme.open-artifacts.app."),
+    ).toBeInTheDocument();
+  });
+});

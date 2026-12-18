@@ -157,72 +157,84 @@ describe("server frame errors", () => {
     c.close();
   });
 
-  it("close() leaves another daemon's socket alone", async () => {
-    const path = tmpSock();
-    const a = await serveDaemon({
-      path,
-      onHello: ok,
-      onFrame: () => undefined,
-    });
-    rmSync(path); // A's socket file is removed externally
-    const b = await serveDaemon({
-      path,
-      onHello: ok,
-      onFrame: () => undefined,
-    });
-    await a.close();
-    expect(existsSync(path)).toBe(true);
-    const c = await connectDaemon({ path, hello: hello(), timeoutMs: 500 });
-    c.close();
-    await b.close();
-    expect(existsSync(path)).toBe(false);
-  });
-
-  it("close() removes its own socket", async () => {
-    const path = tmpSock();
-    const a = await serveDaemon({
-      path,
-      onHello: ok,
-      onFrame: () => undefined,
-    });
-    await a.close();
-    expect(existsSync(path)).toBe(false);
-  });
-
-  it("replaces a stale socket file left by a SIGKILLed daemon", async () => {
-    const path = tmpSock();
-    const child = spawn(
-      process.execPath,
-      [
-        "-e",
-        `require("net").createServer().listen(process.argv[1],()=>console.log("ready"))`,
+  it.skipIf(process.platform === "win32")(
+    "close() leaves another daemon's socket alone",
+    async () => {
+      const path = tmpSock();
+      const a = await serveDaemon({
         path,
-      ],
-      { stdio: ["ignore", "pipe", "inherit"] },
-    );
-    await new Promise<void>((r) => child.stdout.once("data", () => r()));
-    const exited = new Promise((r) => child.once("exit", r));
-    child.kill("SIGKILL");
-    await exited;
-    expect(lstatSync(path).isSocket()).toBe(true); // stale file really is there
-    const s = await serveDaemon({
-      path,
-      onHello: ok,
-      onFrame: () => undefined,
-    });
-    const c = await connectDaemon({ path, hello: hello(), timeoutMs: 500 });
-    c.close();
-    await s.close();
-  });
+        onHello: ok,
+        onFrame: () => undefined,
+      });
+      rmSync(path); // A's socket file is removed externally
+      const b = await serveDaemon({
+        path,
+        onHello: ok,
+        onFrame: () => undefined,
+      });
+      await a.close();
+      expect(existsSync(path)).toBe(true);
+      const c = await connectDaemon({ path, hello: hello(), timeoutMs: 500 });
+      c.close();
+      await b.close();
+      expect(existsSync(path)).toBe(false);
+    },
+  );
 
-  it("refuses a regular file at the path and does not delete it", async () => {
-    const path = tmpSock();
-    writeFileSync(path, "precious");
-    await expect(
-      serveDaemon({ path, onHello: ok, onFrame: () => undefined }),
-    ).rejects.toThrow(/not a socket/);
-    expect(readFileSync(path, "utf8")).toBe("precious");
-  });
+  it.skipIf(process.platform === "win32")(
+    "close() removes its own socket",
+    async () => {
+      const path = tmpSock();
+      const a = await serveDaemon({
+        path,
+        onHello: ok,
+        onFrame: () => undefined,
+      });
+      await a.close();
+      expect(existsSync(path)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "replaces a stale socket file left by a SIGKILLed daemon",
+    async () => {
+      const path = tmpSock();
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          `require("net").createServer().listen(process.argv[1],()=>console.log("ready"))`,
+          path,
+        ],
+        { stdio: ["ignore", "pipe", "inherit"] },
+      );
+      await new Promise<void>((r) => child.stdout.once("data", () => r()));
+      const exited = new Promise((r) => child.once("exit", r));
+      child.kill("SIGKILL");
+      await exited;
+      expect(lstatSync(path).isSocket()).toBe(true); // stale file really is there
+      const s = await serveDaemon({
+        path,
+        onHello: ok,
+        onFrame: () => undefined,
+      });
+      const c = await connectDaemon({ path, hello: hello(), timeoutMs: 500 });
+      c.close();
+      await s.close();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a regular file at the path and does not delete it",
+    async () => {
+      const path = tmpSock();
+      writeFileSync(path, "precious");
+      await expect(
+        serveDaemon({ path, onHello: ok, onFrame: () => undefined }),
+      ).rejects.toThrow(/not a socket/);
+      expect(readFileSync(path, "utf8")).toBe("precious");
+    },
+  );
 });
 
 describe("bad frame messages", () => {

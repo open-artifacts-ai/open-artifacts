@@ -45,14 +45,21 @@ describe("deriveKey", () => {
       "oa:code-email",
       "oa:glink-cookie",
       "oa:audit-cursor",
+      "oa:confirm-token",
+      "oa:folder-merge-undo",
       "oa:comment-unsub",
       "oa:setup-remind-off",
       "oa:share-optout",
       "oa:directory-state",
       "oa:github-manifest",
       "oa:analytics-member",
+      "oa:oauth-refresh",
+      "oa:viewer-presence",
+      "oa:mcp-session",
       "oa:content-url",
       "oa:upload",
+      "oa:pdf-export",
+      "oa:xshare-frame",
       "oa:directory-token",
     ]);
   });
@@ -88,7 +95,12 @@ describe("deriveKey", () => {
   });
 
   test("refuses every content label, so content subkeys only come from contentKey", async () => {
-    expect(CONTENT_KEY_LABELS).toEqual(["oa:content-url", "oa:upload"]);
+    expect(CONTENT_KEY_LABELS).toEqual([
+      "oa:content-url",
+      "oa:upload",
+      "oa:pdf-export",
+      "oa:xshare-frame",
+    ]);
     for (const l of CONTENT_KEY_LABELS)
       await expect(
         // Typed out; cast past it to check the runtime guard.

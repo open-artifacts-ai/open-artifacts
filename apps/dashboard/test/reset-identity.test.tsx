@@ -95,12 +95,11 @@ it("not offered without a Google link, on the owner, or on yourself", async () =
   const dan = await openMenu("Dan Contractor");
   expect(within(dan).queryByRole("menuitem", { name: ITEM })).toBeNull();
   fireEvent.keyDown(dan, { key: "Escape" });
-  // Ada is the owner and you: no menu at all.
+  const ownMenu = await openMenu("Ada Lovelace");
   expect(
-    within(await row("Ada Lovelace")).queryByRole("button", {
-      name: /^More for/,
-    }),
-  ).toBeNull();
+    within(ownMenu).getByRole("menuitem", { name: "Leave instance" }),
+  ).toBeVisible();
+  expect(within(ownMenu).queryByRole("menuitem", { name: ITEM })).toBeNull();
 });
 
 it("an admin can't reset another admin (only the owner can)", async () => {

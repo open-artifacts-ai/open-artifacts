@@ -1,0 +1,675 @@
+import { z } from "zod";
+
+/**
+ * Runtime rollout flags, owned by Quonfig (#3947). Compiled defaults
+ * (DEFAULT_RUNTIME_FLAGS) are what an install without Quonfig (self-host,
+ * local dev, tests) gets, and what any key absent from a Quonfig snapshot
+ * keeps:
+ *
+ * - GA flags (`GA_RUNTIME_FLAGS`) default to `true`. The key stays a
+ *   kill-switch: Quonfig or FLAG_OVERRIDES=<key>=false still turns it off,
+ *   until a cleanup PR removes the flag and its off path.
+ * - Experimental and rollout flags default to `false`: one turns on only when
+ *   Quonfig (or FLAG_OVERRIDES, or the legacy FEATURES env) says so.
+ *
+ * Strict separation: billing/entitlements (TIER_FEATURES, PLAN) and security
+ * authz stay authoritative and are never overridden by a runtime flag. These
+ * keys are rollout & visibility switches only.
+ *
+ * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
+ * `slides.enabled`: Native Slides format and two-window presentation (#3526).
+ * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
+ * `folders.enabled`: the Folders surface (#1499) is on.
+ * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
+ * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
+ * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
+ * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
+ * `bus.send_only`: single-recipient CI alert credentials (#3808).
+ * `artifacts.pdf_export`: server-side PDF export (`download_pdf` MCP tool + Viewer menu, #3996).
+ * `artifacts.streams`: live telemetry streams (M4, #3998).
+ * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
+ * cards and the dedicated Decisions sidebar view (#2456).
+ * `asks.system`: standalone workspace confirmations and their interactive API (#4730).
+ * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
+ * `/@<handle>/<slug>` with permanent 308 redirects (#3997 Slice 2). Slug rule
+ * (#4296), the same for PATCH and publish_artifact: a page gets its slug from
+ * its title once (at creation, or at its first title change if it has none);
+ * later title changes keep it. Only PATCH `{ slug }` moves it, and the old
+ * slug 308s. A changed `@handle` 308s too (`user_handle_redirects`).
+ * `artifacts.esigning`: legal e-signing on artifacts (#4005).
+ * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
+ * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).
+ * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
+ * `inbox.search_v2`: GitHub-style inbox query parser and ACL-scoped inbox search/facets API (#4145).
+ * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
+ * artifacts with session-coalesced versioning (#4143).
+ * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
+ * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
+ * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
+ * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
+ * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
+ * `labs.early_access`: workspace self-enrollment in curated beta features
+ * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
+ * stored workspace opt-ins are ignored (fail closed).
+ * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
+ * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
+ * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270)
+ * and the app's feed of open asks and agent replies (`GET /api/v1/desktop/feed`).
+ * Off, both 404 (fail closed).
+ * `desktop.local_sync`: Local folder sync & offline Yjs Doc persistence (#4270).
+ * `library.pins`: per-user pinned artifacts at the top of each folder and the
+ * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
+ * `?pinned=true` 404 and listings carry no pin fields (fail closed).
+ * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
+ * doc image upload and fetch routes 404, the Image trigger is omitted from
+ * the floating bottom bar, and paste/drop ignores images (fail closed).
+ * `artifacts.attachments`: document attachments on artifacts (#4363). Off,
+ * the attachment routes 404, `attachTo` and the attach tools are refused,
+ * no attachment fields are returned and no read access is inherited from an
+ * attachment's parent (fail closed).
+ * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
+ * with names, handles and guest tooltips, compact role dropdowns, plain-English
+ * interactive page permissions, and a sticky Copy link footer.
+ * `artifacts.relink_agent`: click-to-relink the page's linked agent from the
+ * TitleBar publisher chip without republishing (#4286). Off, the PUT
+ * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
+ * PublisherLine popover.
+ * `onboarding.inspiration_v1`: first-run Inspiration Shelf with interactive
+ * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
+ * on the empty Library (#4424). Off, the existing empty Library and
+ * GetStarted checklist render identically with zero changes.
+ *
+ * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
+ * on the content host, chunked MCP upload, and the import skill v2 runtime
+ * recipe (#4263). Off, `/_oa/react-v1/*` and the chunked upload tools fail
+ * closed and `/skill/import.md` does not advertise the runtime.
+ * `mobile.apns_push`: Apple Push (APNs) delivery to the member's iPhones, next
+ * to Web Push (#4453 Slice 2). Off, the `/api/v1/me/push/apns` routes 404, no
+ * APNs request is ever sent, and Settings > Notifications lists no iPhones
+ * (fail closed). It also needs the four APNS_* secrets.
+ * `billing.referral_invites`: Settings > Plan & Invites and the Library invite
+ * strip (open-artifacts-cloud#862 Slice 3): six invites per owner that earn
+ * free months. Hosted only, owner only. Off, the `/api/v1/referrals` routes
+ * 404 and neither surface renders (fail closed).
+ * `settings.directory`: Settings > Directory tab, `/settings/directory` route,
+ * Google Workspace disconnect row, and directory sync/thaw banners (Refs #4838).
+ * Off by default (fail closed) until `/api/v1/directory/connect` is fixed.
+ */
+export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
+/** Runtime flag key for legal e-signing (#4005). */
+export const ESIGNING_FLAG = "artifacts.esigning" as const;
+/** Runtime flag key for server-side PDF export (#3996). */
+export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
+/** Runtime flag key for Docs Suggesting mode & Ask Bar upgrades (#4142). */
+export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
+/** Runtime flag key for Inbox search & facets v2 (#4145). */
+export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
+/** Standalone confirmations in Needs you and the interactive system Ask API. */
+export const SYSTEM_ASKS_FLAG = "asks.system" as const;
+export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
+/** Runtime flag key for surgical inline editing (#4143). */
+export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
+/** Viewer rosters on the artifact events socket and agent presence. */
+export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
+/** Runtime flag key for Library header & filters simplification v2 (#4163). */
+export const LIBRARY_HEADER_V2_FLAG = "library.header_v2" as const;
+/** Runtime flag key for Library drag-and-drop and right-click context menu (#4194). */
+export const LIBRARY_DND_CONTEXT_MENU_FLAG =
+  "library.dnd_context_menu" as const;
+/** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
+export const MEMORY_FLAG = "memory.enabled" as const;
+/** Internal install rollout, independent of the Memory connection. */
+export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
+/** Runtime flag key for manual editing on Slide artifacts (#4232, requires `slides.enabled`). */
+export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
+/** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
+export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
+/** Runtime flag key for workspace Early Access self-enrollment (#4308). */
+export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
+/** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*) and the app's feed (GET /api/v1/desktop/feed), #4270. */
+export const DESKTOP_APP_FLAG = "desktop.app" as const;
+/** Runtime flag key for Local folder sync & offline Yjs Doc persistence (#4270). */
+export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
+/** Runtime flag key for per-user Library pins (#3929). */
+export const LIBRARY_PINS_FLAG = "library.pins" as const;
+/** Runtime flag key for document attachments on artifacts (#4363). */
+export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
+/** Runtime flag key for redesigned Share panel (#4281). */
+export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
+export const CROSS_INSTANCE_SHARING_FLAG = "sharing.cross_instance" as const;
+/** Runtime flag key for click-to-relink agent on published pages (#4286). */
+export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
+/** Runtime flag key for inline images in Docs (#4400). */
+export const DOCS_IMAGES_FLAG = "docs.images" as const;
+/** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
+export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
+/** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
+export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
+/** Runtime flag key for APNs push to the member's iPhones (#4453). */
+export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
+/** #4650: native iPhone reader comments and isolated text selection. */
+export const MOBILE_NATIVE_COMMENTS_FLAG = "mobile.native_comments" as const;
+/** #4650 M2: iPhone Inbox triage, Library filters and Agents. */
+export const MOBILE_NATIVE_TRIAGE_FLAG = "mobile.native_triage" as const;
+/** #4650 M3: iPhone Reader actions, in-app capture and offline recovery. */
+export const MOBILE_NATIVE_ACTIONS_FLAG = "mobile.native_actions" as const;
+/** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
+export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
+/** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
+export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
+/** Runtime flag key for referral invites that earn free months (cloud#862). */
+export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
+/**
+ * Runtime flag key for linking folders to agent projects (bus namespaces) so
+ * new pages file automatically (#4591). Off, filing is unchanged and the
+ * `/api/v1/folder-project-links` routes 404 (fail closed).
+ */
+export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
+/** Browser-confirmed bulk MCP filing also requires folders.enabled. */
+export const BULK_MCP_MOVE_FLAG = "folders.bulk_mcp_move" as const;
+
+/** Web Profile appearance picker and persistent palette action (#4657). */
+export const THEME_PICKER_FLAG = "settings.theme_picker" as const;
+
+/** Settings > Directory UI and Google Workspace directory surfaces (Refs #4838). */
+export const SETTINGS_DIRECTORY_FLAG = "settings.directory" as const;
+
+/** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
+export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
+
+export const RUNTIME_FLAGS = [
+  "design.enabled",
+  DESIGN_HTML_ARTBOARDS_FLAG,
+  "slides.enabled",
+  SLIDES_MANUAL_EDIT_FLAG,
+  "folders.enabled",
+  "comments.ask_cards_v2",
+  "comments.permalinks",
+  "agents.consolidated_view",
+  "auth.readonly_tokens",
+  "bus.send_only",
+  PDF_EXPORT_FLAG,
+  "artifacts.streams",
+  "asks.phase2",
+  FLAG_SLUG_URLS,
+  ESIGNING_FLAG,
+  DOCS_SUGGESTING_FLAG,
+  INBOX_SEARCH_V2_FLAG,
+  SYSTEM_ASKS_FLAG,
+  INBOX_SLIDE_OVER_TRAY_FLAG,
+  INLINE_EDIT_FLAG,
+  VIEWER_PRESENCE_FLAG,
+  LIBRARY_HEADER_V2_FLAG,
+  LIBRARY_DND_CONTEXT_MENU_FLAG,
+  MEMORY_FLAG,
+  SEMANTIC_RECALL_FLAG,
+  ANALYTICS_MCP_TRACKING_FLAG,
+  LABS_EARLY_ACCESS_FLAG,
+  DESKTOP_APP_FLAG,
+  DESKTOP_LOCAL_SYNC_FLAG,
+  LIBRARY_PINS_FLAG,
+  ARTIFACT_ATTACHMENTS_FLAG,
+  SHARE_PANEL_V2_FLAG,
+  CROSS_INSTANCE_SHARING_FLAG,
+  RELINK_AGENT_FLAG,
+  DOCS_IMAGES_FLAG,
+  ONBOARDING_INSPIRATION_FLAG,
+  REACT_RUNTIME_FLAG,
+  MOBILE_APNS_PUSH_FLAG,
+  MOBILE_NATIVE_COMMENTS_FLAG,
+  MOBILE_NATIVE_TRIAGE_FLAG,
+  MOBILE_NATIVE_ACTIONS_FLAG,
+  VIEWER_TOP_NAV_V2_FLAG,
+  APP_COMMAND_PALETTE_FLAG,
+  REFERRAL_INVITES_FLAG,
+  FOLDER_PROJECT_LINKS_FLAG,
+  BULK_MCP_MOVE_FLAG,
+  "asks.undo_send",
+  THEME_PICKER_FLAG,
+  SETTINGS_DIRECTORY_FLAG,
+] as const;
+
+export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
+
+/**
+ * Generally available flags: compiled default `true`, the Quonfig key kept as
+ * a kill-switch until its cleanup PR (Leo's pick, 2026-12-11).
+ */
+export const GA_RUNTIME_FLAGS = [
+  "folders.enabled",
+  "comments.ask_cards_v2",
+  "asks.phase2",
+  LIBRARY_HEADER_V2_FLAG,
+  INBOX_SEARCH_V2_FLAG,
+  DOCS_SUGGESTING_FLAG,
+  PDF_EXPORT_FLAG,
+  LIBRARY_DND_CONTEXT_MENU_FLAG,
+] as const satisfies readonly RuntimeFlagKey[];
+
+/** Live telemetry streams runtime flag key (#3998). */
+export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
+
+/** The full evaluated flag set, one boolean per runtime flag. */
+export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
+
+/**
+ * Every runtime flag's compiled default: GA flags on, everything else off.
+ * Quonfig can still set a GA flag to `false` as a kill-switch.
+ */
+export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
+  "design.enabled": false,
+  [DESIGN_HTML_ARTBOARDS_FLAG]: false,
+  "slides.enabled": false,
+  [SLIDES_MANUAL_EDIT_FLAG]: false,
+  "folders.enabled": true,
+  "comments.ask_cards_v2": true,
+  "comments.permalinks": false,
+  "agents.consolidated_view": false,
+  "auth.readonly_tokens": false,
+  "bus.send_only": false,
+  "artifacts.pdf_export": true,
+  "artifacts.streams": false,
+  "asks.phase2": true,
+  "artifacts.slug_urls": false,
+  [ESIGNING_FLAG]: false,
+  [DOCS_SUGGESTING_FLAG]: true,
+  [INBOX_SEARCH_V2_FLAG]: true,
+  [SYSTEM_ASKS_FLAG]: false,
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
+  [INLINE_EDIT_FLAG]: false,
+  [VIEWER_PRESENCE_FLAG]: false,
+  [LIBRARY_HEADER_V2_FLAG]: true,
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
+  [MEMORY_FLAG]: false,
+  [SEMANTIC_RECALL_FLAG]: false,
+  [ANALYTICS_MCP_TRACKING_FLAG]: false,
+  [LABS_EARLY_ACCESS_FLAG]: false,
+  [DESKTOP_APP_FLAG]: false,
+  [DESKTOP_LOCAL_SYNC_FLAG]: false,
+  [LIBRARY_PINS_FLAG]: false,
+  [ARTIFACT_ATTACHMENTS_FLAG]: false,
+  [SHARE_PANEL_V2_FLAG]: false,
+  [CROSS_INSTANCE_SHARING_FLAG]: false,
+  [RELINK_AGENT_FLAG]: false,
+  [DOCS_IMAGES_FLAG]: false,
+  [ONBOARDING_INSPIRATION_FLAG]: false,
+  [REACT_RUNTIME_FLAG]: false,
+  [MOBILE_APNS_PUSH_FLAG]: false,
+  [MOBILE_NATIVE_COMMENTS_FLAG]: false,
+  [MOBILE_NATIVE_TRIAGE_FLAG]: false,
+  [MOBILE_NATIVE_ACTIONS_FLAG]: false,
+  [VIEWER_TOP_NAV_V2_FLAG]: false,
+  [APP_COMMAND_PALETTE_FLAG]: false,
+  [REFERRAL_INVITES_FLAG]: false,
+  [FOLDER_PROJECT_LINKS_FLAG]: false,
+  [BULK_MCP_MOVE_FLAG]: false,
+  "asks.undo_send": false,
+  [THEME_PICKER_FLAG]: false,
+  [SETTINGS_DIRECTORY_FLAG]: false,
+};
+
+/**
+ * Me.flags: every runtime flag, present in full (no secret or rule leaks).
+ * Newly added flags default to `false` so a newer dashboard talking to the
+ * previous server during deploy skew never rejects `/me`. That holds for GA
+ * flags too: a server that omits a key predates the feature, so it reads off.
+ */
+export const RuntimeFlagsSchema = z.object({
+  "design.enabled": z.boolean().default(false),
+  [DESIGN_HTML_ARTBOARDS_FLAG]: z.boolean().default(false),
+  "slides.enabled": z.boolean().default(false),
+  [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
+  "folders.enabled": z.boolean(),
+  "comments.ask_cards_v2": z.boolean(),
+  "comments.permalinks": z.boolean().default(false),
+  "agents.consolidated_view": z.boolean(),
+  "auth.readonly_tokens": z.boolean(),
+  "bus.send_only": z.boolean().default(false),
+  "artifacts.pdf_export": z.boolean(),
+  "artifacts.streams": z.boolean(),
+  "asks.phase2": z.boolean(),
+  "artifacts.slug_urls": z.boolean(),
+  [ESIGNING_FLAG]: z.boolean(),
+  [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
+  [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
+  [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
+  [INLINE_EDIT_FLAG]: z.boolean().default(false),
+  [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
+  [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
+  [MEMORY_FLAG]: z.boolean().default(false),
+  [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
+  [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
+  [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
+  [DESKTOP_APP_FLAG]: z.boolean().default(false),
+  [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
+  [LIBRARY_PINS_FLAG]: z.boolean().default(false),
+  [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
+  [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
+  [CROSS_INSTANCE_SHARING_FLAG]: z.boolean().default(false),
+  [RELINK_AGENT_FLAG]: z.boolean().default(false),
+  [DOCS_IMAGES_FLAG]: z.boolean().default(false),
+  [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
+  [REACT_RUNTIME_FLAG]: z.boolean().default(false),
+  [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
+  [MOBILE_NATIVE_COMMENTS_FLAG]: z.boolean().default(false),
+  [MOBILE_NATIVE_TRIAGE_FLAG]: z.boolean().default(false),
+  [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
+  [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
+  [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
+  [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
+  [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
+  [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
+  "asks.undo_send": z.boolean().default(false),
+  [THEME_PICKER_FLAG]: z.boolean().default(false),
+  [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
+});
+
+/** `key` names a runtime flag. */
+export const isRuntimeFlagKey = (key: string): key is RuntimeFlagKey =>
+  (RUNTIME_FLAGS as readonly string[]).includes(key);
+
+/**
+ * Parse a FLAG_OVERRIDES env value: a comma list of `key` or `key=value`.
+ * A bare `key` turns the flag on; a value of `true`/`false`/`1`/`0`/`on`/
+ * `off`/`yes`/`no` (any case) sets it, anything else is read as `false`.
+ * Unknown keys and empty entries are dropped. The only parser: import it from
+ * here. Returns only the overridden keys, so it composes over
+ * DEFAULT_RUNTIME_FLAGS.
+ */
+export function parseFlagOverrides(
+  raw: string | undefined,
+): Partial<RuntimeFlags> {
+  const out: Partial<RuntimeFlags> = {};
+  if (!raw) return out;
+  for (const part of raw.split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const eq = item.indexOf("=");
+    const key = (eq === -1 ? item : item.slice(0, eq)).trim();
+    if (!isRuntimeFlagKey(key)) continue;
+    const val = eq === -1 ? "true" : item.slice(eq + 1).trim();
+    out[key] = val === "" ? true : /^(1|true|on|yes)$/i.test(val);
+  }
+  return out;
+}
+
+// --- Early Access catalog (#4308) ---
+
+/**
+ * Where a runtime flag sits in the Early Access program:
+ * - `internal`: never offered to workspaces (rollout plumbing, retired or
+ *   work-in-progress switches). Only Quonfig or FLAG_OVERRIDES turn it on.
+ * - `beta`: a curated, user-facing feature a workspace Owner or Admin may
+ *   turn on from Settings -> Early Access.
+ * - `ga`: on for everyone (`DEFAULT_RUNTIME_FLAGS[k] === true`). A `beta`
+ *   flag whose compiled default becomes `true` graduates automatically.
+ */
+export type RuntimeFlagTier = "internal" | "beta" | "ga";
+
+/** How finished a beta feature is: `beta` is close to done, `preview` is early. */
+export type EarlyAccessStage = "beta" | "preview";
+
+export type RuntimeFlagCatalogEntry =
+  | { tier: "internal" | "ga" }
+  | {
+      tier: "beta";
+      /** Plain-English name shown in Settings -> Early Access. */
+      title: string;
+      /** One sentence on what turning it on does. */
+      description: string;
+      stage: EarlyAccessStage;
+      /** Flags that must also be on; a dependent resolves off without them. */
+      requires?: readonly RuntimeFlagKey[];
+    };
+
+export type BetaFlagCatalogEntry = Extract<
+  RuntimeFlagCatalogEntry,
+  { tier: "beta" }
+>;
+
+/**
+ * Every runtime flag's Early Access tier. Typed over RuntimeFlagKey, so a new
+ * flag fails to compile until it is placed here; new flags start `internal`
+ * and move to `beta` only once the feature is ready for workspaces to try.
+ */
+export const RUNTIME_FLAG_CATALOG: {
+  readonly [K in RuntimeFlagKey]: RuntimeFlagCatalogEntry;
+} = {
+  "design.enabled": {
+    tier: "beta",
+    title: "Design canvas",
+    description:
+      "Create collaborative Design artifacts on a native canvas your team and agents edit together.",
+    stage: "preview",
+  },
+  [DESIGN_HTML_ARTBOARDS_FLAG]: { tier: "internal" },
+  "slides.enabled": {
+    tier: "beta",
+    title: "Slides",
+    description:
+      "Publish native slide decks and present them with a separate presenter window.",
+    stage: "beta",
+  },
+  [SLIDES_MANUAL_EDIT_FLAG]: {
+    tier: "beta",
+    title: "Edit slides by hand",
+    description:
+      "Edit slide text and layout yourself on a visual canvas, with the same controls as Docs.",
+    stage: "preview",
+    requires: ["slides.enabled"],
+  },
+  "folders.enabled": {
+    tier: "beta",
+    title: "Folders",
+    description:
+      "Organize artifacts into nested folders that share access with everything inside.",
+    stage: "beta",
+  },
+  "comments.ask_cards_v2": { tier: "internal" },
+  "comments.permalinks": { tier: "internal" },
+  "agents.consolidated_view": { tier: "internal" },
+  "auth.readonly_tokens": { tier: "internal" },
+  "bus.send_only": { tier: "internal" },
+  [PDF_EXPORT_FLAG]: {
+    tier: "beta",
+    title: "PDF export",
+    description:
+      "Download any artifact as a PDF from the viewer menu or through your agent.",
+    stage: "beta",
+  },
+  "artifacts.streams": {
+    tier: "beta",
+    title: "Live streams",
+    description:
+      "Let agents push live telemetry into artifacts that update in place as data arrives.",
+    stage: "preview",
+  },
+  "asks.phase2": { tier: "internal" },
+  [FLAG_SLUG_URLS]: {
+    tier: "beta",
+    title: "Readable links",
+    description:
+      "Give artifacts human-readable links like /@you/launch-plan that keep working when renamed.",
+    stage: "beta",
+  },
+  [ESIGNING_FLAG]: {
+    tier: "beta",
+    title: "E-signatures",
+    description: "Request and collect legally binding signatures on artifacts.",
+    stage: "preview",
+  },
+  [DOCS_SUGGESTING_FLAG]: {
+    tier: "beta",
+    title: "Suggesting mode and Ask bar",
+    description:
+      "Propose edits in Docs as suggestions, mention people inline, and ask an agent from a bar at the bottom.",
+    stage: "beta",
+  },
+  [SYSTEM_ASKS_FLAG]: { tier: "internal" },
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
+  [INBOX_SEARCH_V2_FLAG]: {
+    tier: "beta",
+    title: "Inbox search",
+    description:
+      "Search and filter your inbox with GitHub-style queries and saved filters.",
+    stage: "beta",
+  },
+  [INLINE_EDIT_FLAG]: {
+    tier: "beta",
+    title: "Inline text editing",
+    description:
+      "Fix text directly on HTML and Markdown artifacts without asking an agent to republish.",
+    stage: "beta",
+  },
+  [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
+  [LIBRARY_HEADER_V2_FLAG]: { tier: "internal" },
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: { tier: "internal" },
+  [MEMORY_FLAG]: {
+    tier: "beta",
+    title: "Shared Memory",
+    description:
+      "Give your agents a shared memory they can read and write across sessions.",
+    stage: "preview",
+  },
+  [SEMANTIC_RECALL_FLAG]: { tier: "internal" },
+  [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
+  [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
+  [DESKTOP_APP_FLAG]: { tier: "internal" },
+  [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
+  [LIBRARY_PINS_FLAG]: { tier: "internal" },
+  [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
+  [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
+  [CROSS_INSTANCE_SHARING_FLAG]: { tier: "internal" },
+  [RELINK_AGENT_FLAG]: { tier: "internal" },
+  [DOCS_IMAGES_FLAG]: { tier: "internal" },
+  [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
+  [REACT_RUNTIME_FLAG]: { tier: "internal" },
+  [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
+  [MOBILE_NATIVE_COMMENTS_FLAG]: { tier: "internal" },
+  [MOBILE_NATIVE_TRIAGE_FLAG]: { tier: "internal" },
+  [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
+  [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
+  [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
+  [REFERRAL_INVITES_FLAG]: { tier: "internal" },
+  [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
+  [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
+  "asks.undo_send": { tier: "internal" },
+  [THEME_PICKER_FLAG]: { tier: "internal" },
+  [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
+};
+
+/** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
+export function runtimeFlagTier(key: RuntimeFlagKey): RuntimeFlagTier {
+  const tier = RUNTIME_FLAG_CATALOG[key].tier;
+  return tier === "beta" && DEFAULT_RUNTIME_FLAGS[key] === true ? "ga" : tier;
+}
+
+/** The catalog entry when the flag is offered in Early Access now, else null. */
+export function betaCatalogEntry(
+  key: RuntimeFlagKey,
+): BetaFlagCatalogEntry | null {
+  const entry = RUNTIME_FLAG_CATALOG[key];
+  return entry.tier === "beta" && runtimeFlagTier(key) === "beta"
+    ? entry
+    : null;
+}
+
+/** Every flag currently offered in Early Access, in RUNTIME_FLAGS order. */
+export const earlyAccessFlagKeys = (): RuntimeFlagKey[] =>
+  RUNTIME_FLAGS.filter((k) => betaCatalogEntry(k) !== null);
+
+/** The flags `key` requires (direct parents only). */
+export const flagRequires = (
+  key: RuntimeFlagKey,
+): readonly RuntimeFlagKey[] => {
+  const entry = RUNTIME_FLAG_CATALOG[key];
+  return entry.tier === "beta" ? (entry.requires ?? []) : [];
+};
+
+/**
+ * Workspace Early Access preferences, stored in the tenant D1 `settings` row
+ * `labs_flags` (#4308). `enabled` turns a beta flag on; with `autoEnroll`,
+ * every beta flag is on except those in `disabled`.
+ */
+export const LabsPrefsSchema = z.object({
+  autoEnroll: z.boolean(),
+  enabled: z.array(z.string()),
+  disabled: z.array(z.string()),
+});
+export type LabsPrefs = {
+  autoEnroll: boolean;
+  enabled: RuntimeFlagKey[];
+  disabled: RuntimeFlagKey[];
+};
+
+/** One beta feature as GET/PATCH R.settingsEarlyAccess shows it. */
+export const EarlyAccessFeatureSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  description: z.string(),
+  stage: z.enum(["beta", "preview"]),
+  requires: z.array(z.string()),
+  /** Effective for this workspace now (every layer applied). */
+  enabled: z.boolean(),
+  /** The workspace's own stored choice; null when it follows autoEnroll. */
+  choice: z.enum(["on", "off"]).nullable(),
+  /**
+   * Set when something above the workspace decides it, so the toggle is
+   * informational: `operator` (FLAG_OVERRIDES) or `rollout` (on for this
+   * install via Quonfig).
+   */
+  lockedBy: z.enum(["operator", "rollout"]).nullable(),
+});
+export type EarlyAccessFeature = z.infer<typeof EarlyAccessFeatureSchema>;
+
+/**
+ * Settings > Experimental's Always-on limit panel (GET/PATCH
+ * R.settingsEarlyAccess, #4336; present only while `memory.enabled` is on).
+ * `defaultLimit` is the install ceiling (Quonfig, else compiled); `usageChars`
+ * and `usageCount` are the caller's live per-session Always-on usage: Global plus the largest project (#4446).
+ */
+export const MemoryAlwaysOnLimitViewSchema = z.object({
+  limit: z.number().int().min(1),
+  defaultLimit: z.number().int().min(1),
+  min: z.number().int().min(1),
+  max: z.number().int().min(1),
+  override: z.number().int().nullable(),
+  usageChars: z.number().int().min(0),
+  usageCount: z.number().int().min(0),
+});
+export type MemoryAlwaysOnLimitView = z.infer<
+  typeof MemoryAlwaysOnLimitViewSchema
+>;
+
+/** GET R.settingsEarlyAccess (Owner/Admin; 404 while labs.early_access is off). */
+export const EarlyAccessViewSchema = z.object({
+  autoEnroll: z.boolean(),
+  features: z.array(EarlyAccessFeatureSchema),
+  /**
+   * #4336: the Memory Always-on character limit panel, present only while
+   * `memory.enabled` is on for this workspace (absent: fail closed).
+   */
+  memoryAlwaysOn: MemoryAlwaysOnLimitViewSchema.optional(),
+});
+export type EarlyAccessView = z.infer<typeof EarlyAccessViewSchema>;
+
+/**
+ * PATCH R.settingsEarlyAccess. `flags` maps a beta flag key to on/off; any
+ * other key (internal, ga, unknown) is a 400. Turning a flag on also turns on
+ * what it requires; turning one off also turns off what requires it.
+ */
+export const EarlyAccessPatchSchema = z
+  .object({
+    autoEnroll: z.boolean().optional(),
+    flags: z.record(z.string(), z.boolean()).optional(),
+    /**
+     * #4336: the workspace's Always-on character limit, a whole number in
+     * `[MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, install ceiling]` (400 otherwise);
+     * `null` resets it to the install default. 400 while `memory.enabled` is off.
+     */
+    memoryAlwaysOnLimit: z.number().int().nullable().optional(),
+  })
+  .strict();
+export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;

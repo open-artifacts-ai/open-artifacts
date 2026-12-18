@@ -26,6 +26,7 @@ import {
   vi,
 } from "vitest";
 import {
+  CODEX_HOOK_TIMEOUT_MS,
   codexHookOutput,
   parseCodexHookThread,
   readCodexHookStdin,
@@ -168,6 +169,29 @@ describe("oa-bus rules codex-hook (#3043)", () => {
     );
     expect(code2).toBe(0);
     expect(seen).toEqual([id, undefined]);
+  });
+
+  it("exits silently on the overall deadline even if IPC never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const write = vi.fn();
+      const habits = vi.fn(() => new Promise<never>(() => {}));
+      const result = rules(
+        { sub: "codex-hook" },
+        {
+          home: makeDir(),
+          stdout: { write } as unknown as NodeJS.WritableStream,
+        },
+        { stdin: async () => "", habits },
+      );
+      await vi.advanceTimersByTimeAsync(CODEX_HOOK_TIMEOUT_MS);
+      expect(habits).toHaveBeenCalledOnce();
+      expect(await result).toBe(0);
+      expect(write).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("readCodexHookStdin handles buffers, string-encoded streams, TTY, already-ended streams, overflow, and timeout (#3393)", async () => {

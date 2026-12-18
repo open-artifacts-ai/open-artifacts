@@ -2,20 +2,24 @@
 // their first OA write, without requiring a prior oa_bus tool call or /hooks
 // trust (and also immediately on SessionStart when /hooks is trusted).
 import {
+  appendFileSync,
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   rmSync,
   statSync,
   symlinkSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { busHome } from "@oa/bus-adapter-claude-code";
-import { daemonHabits, type Hello } from "@oa/bus-ipc";
-import { BUS_CAPS, canonicalArgsSha256 } from "@oa/bus-protocol";
+import { daemonHabits, daemonRegisterLaunch, type Hello } from "@oa/bus-ipc";
+import { BUS_CAPS, canonicalArgsSha256, PING, PONG } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCodexAgents } from "../src/codex-agents.ts";
 import {
@@ -27,7 +31,9 @@ import {
   type Proc,
   parseCodexConfigHome,
 } from "../src/codex-attest.ts";
-import { daemonHarness, hello, stopAll } from "./helpers.ts";
+import { readFolders, writeFolders } from "../src/folders.ts";
+import { DEFAULT_WATCH_POLL_MS } from "../src/fs-watch.ts";
+import { daemonHarness, hello, stopAll, wsServer } from "./helpers.ts";
 
 const dirs: string[] = [];
 const tmp = (p: string) => {
@@ -97,8 +103,13 @@ function writeThread(
   if (!opts.skipRollout) {
     const day = join(codexDir, "sessions", "2026", "11", "29");
     mkdirSync(day, { recursive: true });
+    const file = join(day, `rollout-2026-11-29T01-00-00-${id}.jsonl`);
+    if (opts.call && existsSync(file)) {
+      appendFileSync(file, oaBusCall(opts.call));
+      return;
+    }
     writeFileSync(
-      join(day, `rollout-2026-11-29T01-00-00-${id}.jsonl`),
+      file,
       metaOf(id, opts.meta) + (opts.call ? oaBusCall(opts.call) : ""),
     );
   }
@@ -114,9 +125,9 @@ function writeCodexConfig(codexDir: string, busDir?: string) {
   );
 }
 
-function makeWorld() {
+function makeWorld({ fresh = false } = {}) {
   const codexDir = tmp("ob-cx3393-");
-  mkdirSync(join(codexDir, "thread-writer-locks"), { recursive: true });
+  if (!fresh) mkdirSync(join(codexDir, "thread-writer-locks"));
   const state = {
     locks: new Map<string, number[]>(),
     procs: new Map<number, Proc>([
@@ -243,6 +254,51 @@ describe("parseCodexConfigHome / codexConfigHome (#3393)", () => {
 });
 
 describe("codexAttestor.discover (#3393)", () => {
+  it("does not discover or restore a second agent for T3 Code's Codex provider (#4991)", () => {
+    const w = makeWorld();
+    const meta = { originator: "T3 Code", source: "vscode" };
+    writeThread(w.codexDir, THREAD, { meta, call: "call_t3" });
+    writeThread(w.codexDir, THREAD2, { meta: { source: "vscode" } });
+    w.state.locks.set(THREAD, [P]);
+    w.state.locks.set(THREAD2, [P]);
+    let managed = true;
+    const attestor = codexAttestor({
+      home: w.codexDir,
+      procs: w.procs,
+      holding: w.holding,
+      holdersOf: w.holdersOf,
+      underT3Code: (pid, start) => managed && pid === P && start === START,
+      retryMs: 0,
+    });
+    const holder = { pid: P, start: START };
+    expect(attestor.discover(new Set())).toEqual([
+      { thread: THREAD2, ...holder, cwd: CWD },
+    ]);
+    expect(attestor.restore({ thread: THREAD, ...holder })).toEqual({
+      dropped: "t3code",
+    });
+
+    // T3's MCP hello still has to prove the underlying Codex tool call.
+    const h = hello({
+      kind: "codex",
+      agent_ref: THREAD,
+      pid: ADAPTER,
+      cwd: CWD,
+      proposed_name: "codex",
+      codex: { thread_id: THREAD, call_id: "call_t3", ppid: P },
+    });
+    expect(attestor.attestNow(h)).toEqual({ ok: true, cwd: CWD, pid: P });
+
+    // The rollout retains its originator if the user later resumes it outside T3.
+    managed = false;
+    expect(attestor.discover(new Set([THREAD2]))).toEqual([
+      { thread: THREAD, ...holder, cwd: CWD },
+    ]);
+    expect(attestor.restore({ thread: THREAD, ...holder })).toEqual({
+      cwd: CWD,
+    });
+  });
+
   it("discovers a live user thread, pins it for sweep/attest, and skips known, non-codex, subagent, and unsafe entries", () => {
     const w = makeWorld();
     writeThread(w.codexDir, THREAD, { call: "call_later" });
@@ -411,7 +467,449 @@ describe("codexAttestor.discover (#3393)", () => {
   );
 });
 
+describe("Codex /new pane handover (#3927)", () => {
+  async function paneHarness(paneGraceMs?: number, routed = true) {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh3927-");
+    const starts = new Map<string, { pane: string; order: number }>();
+    let port: number | undefined;
+    const open = async (target: { namespace?: string; newHub?: true } = {}) => {
+      const h = await daemonHarness(
+        {
+          announcedFile: join(myBusHome, "announced.json"),
+          restoreFile: join(myBusHome, "restore-sessions.json"),
+          attest: undefined,
+          resolveNamespace: () => ({
+            namespace: target.namespace ?? "ns",
+            global: false,
+            source: "cwd",
+          }),
+          codex: {
+            home: w.codexDir,
+            agentsFile: join(myBusHome, "codex-agents.json"),
+            busHome: myBusHome,
+            discover: routed,
+            configHome: () => myBusHome,
+            watchLocks: false,
+            procs: w.procs,
+            holding: w.holding,
+            holdersOf: w.holdersOf,
+            ...(paneGraceMs === undefined ? {} : { paneGraceMs }),
+            paneStarts: (_home, refs, pid) =>
+              new Map(
+                [...starts].filter(([ref]) => pid === P && refs.includes(ref)),
+              ),
+            retryMs: 0,
+            relockEvery: 1,
+          },
+        },
+        { ...(port !== undefined && !target.newHub ? { port } : {}) },
+      );
+      const address = h.wss.address();
+      if (address && typeof address !== "string") port = address.port;
+      h.toDaemon({
+        type: "hello_ok",
+        id: "welcome",
+        machine_id: "1".repeat(16),
+        machine_label: "laptop",
+        server_version: "1",
+        caps: [BUS_CAPS.ids, BUS_CAPS.mailbox, BUS_CAPS.nameChosen],
+      });
+      await h.barrier();
+      return h;
+    };
+    const h = await open();
+    writeFileSync(
+      join(w.codexDir, "session_index.jsonl"),
+      [
+        { id: THREAD, thread_name: "Initial title" },
+        { id: THREAD, thread_name: "Platform" },
+      ]
+        .map((row) => `${JSON.stringify(row)}\n`)
+        .join(""),
+    );
+    const discover = async (
+      thread: string,
+      pane: string | undefined,
+      order: number,
+      cwd = CWD,
+    ) => {
+      if (pane !== undefined) starts.set(thread, { pane, order });
+      writeThread(w.codexDir, thread, { meta: { cwd, source: "cli" } });
+      // The shared app server keeps earlier writer locks after /new.
+      w.state.locks.set(thread, [P]);
+      h.daemon.syncNow();
+      await h.barrier();
+    };
+    let callSequence = 0;
+    const connect = (thread: string) => {
+      const call = `call_${++callSequence}`;
+      writeThread(w.codexDir, thread, { call });
+      w.state.locks.set(thread, [P]);
+      return h.adapter(thread, {
+        kind: "codex",
+        pid: ADAPTER,
+        cwd: CWD,
+        proposed_name: "codex",
+        codex: {
+          thread_id: thread,
+          call_id: call,
+          ppid: P,
+          thread_source: "user",
+        },
+      });
+    };
+    const registerReplacement = async (replacesRef: string) => {
+      expect(
+        await daemonRegisterLaunch({
+          path: h.socketPath,
+          mode: "replace",
+          kind: "codex",
+          roleName: "Release",
+          cwd: CWD,
+          replacesRef,
+        }),
+      ).toMatchObject({ ok: true });
+    };
+    return { h, discover, starts, open, w, connect, registerReplacement };
+  }
+
+  it.each(["retired", "previously unseen"])(
+    "a pending replacement survives discovery and hello from a %s stale chat",
+    async (stale) => {
+      const { h, discover, connect, registerReplacement } = await paneHarness();
+      if (stale === "retired") await discover(THREAD, "%1", 1);
+      await discover(THREAD2, "%1", 2);
+      await registerReplacement(THREAD2);
+      await discover(THREAD, "%1", 1);
+      expect(h.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+      await expect(connect(THREAD)).rejects.toThrow("replaced in its pane");
+      await discover(SUBAGENT, "%1", 3);
+      expect(h.of("agent_up").at(-1)).toMatchObject({
+        agent_ref: SUBAGENT,
+        proposed_name: "Release",
+        replaces: THREAD2,
+      });
+    },
+  );
+
+  it("a new chat in an explicitly replaced holder's pane joins independently", async () => {
+    const { h, discover, registerReplacement } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    await registerReplacement(THREAD);
+    await discover(THREAD2, "%2", 2);
+    expect(h.of("agent_up").at(-1)).toMatchObject({
+      agent_ref: THREAD2,
+      proposed_name: "Release",
+      replaces: THREAD,
+    });
+    await discover(SUBAGENT, "%1", 3);
+    const up = h.of("agent_up").at(-1);
+    expect(up).toMatchObject({ agent_ref: SUBAGENT, proposed_name: "codex" });
+    expect(up).not.toHaveProperty("replaces");
+  });
+
+  it.each(["lock removed", "deadline expired"])(
+    "prunes an abandoned hello wait on a second home (%s)",
+    async (reason) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const { h, starts, connect, w } = await paneHarness(1000, false);
+      starts.set(THREAD, { pane: "%1", order: 1 });
+      await connect(THREAD);
+      await expect(connect(THREAD2)).rejects.toThrow("Waiting for Codex");
+      if (reason === "lock removed") {
+        rmSync(join(w.codexDir, "thread-writer-locks", `${THREAD2}.lock`));
+        w.state.locks.delete(THREAD2);
+      }
+      vi.setSystemTime(
+        Date.now() + (reason === "lock removed" ? 2000 : 62_000),
+      );
+      h.daemon.syncNow();
+      await expect(connect(THREAD2)).rejects.toThrow("Waiting for Codex");
+      starts.set(THREAD2, { pane: "%1", order: 2 });
+      await connect(THREAD2);
+      await h.barrier();
+      expect(h.of("agent_up").at(-1)).toMatchObject({
+        agent_ref: THREAD2,
+        replaces: THREAD,
+      });
+    },
+  );
+
+  it("resumes a known chat immediately when its creation trace is missing", async () => {
+    const { h, discover, starts, connect, w } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    await discover(THREAD2, "%2", 2);
+    w.state.locks.delete(THREAD2);
+    h.daemon.syncNow();
+    expect(h.daemon.agents.byRef(THREAD2)?.live).toBe(false);
+    starts.delete(THREAD2);
+    await connect(THREAD2);
+    expect(h.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+  });
+
+  it("moves the assigned name to /new while both locks stay held; a late hook and sweep leave the old chat closed", async () => {
+    const { h, discover } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    const old = h.of("agent_up").find((f) => f.agent_ref === THREAD);
+    if (!old) throw new Error("Missing first registration");
+    expect(old).toMatchObject({ proposed_name: "Platform", name_chosen: true });
+    h.toDaemon({
+      id: old.id,
+      type: "agent_ok",
+      agent_ref: THREAD,
+      bus_name: "Platform West",
+    });
+    await h.barrier();
+
+    await discover(THREAD2, "%1", 2);
+    expect(
+      h.of("agent_up").filter((f) => f.agent_ref === THREAD2),
+    ).toMatchObject([{ proposed_name: "Platform West", replaces: THREAD }]);
+    expect(h.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+    expect(h.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+    const before = h.of("agent_up").length;
+    await daemonHabits({ path: h.socketPath, codexThread: THREAD });
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.of("agent_up").slice(before)).toEqual([]);
+    expect(h.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+  });
+
+  it("keeps a replaced chat closed across daemon restart and lets a new Codex process resume it independently", async () => {
+    const { h, discover, starts, open, w } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    await discover(THREAD2, "%1", 2);
+    const replacement = h.of("agent_up").find((f) => f.replaces === THREAD);
+    if (!replacement) throw new Error("Missing replacement");
+    h.toDaemon({
+      id: replacement.id,
+      type: "agent_ok",
+      agent_ref: THREAD2,
+      bus_name: "Platform",
+    });
+    await h.barrier();
+    await stopAll();
+    starts.clear(); // The creation logs rotated, but both locks are still held.
+    const restarted = await open();
+    restarted.daemon.syncNow();
+    await restarted.barrier();
+    expect(restarted.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+    expect(restarted.of("agent_up").some((f) => f.agent_ref === THREAD)).toBe(
+      false,
+    );
+    expect(restarted.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+
+    const otherPid = P + 1;
+    w.state.procs.set(otherPid, {
+      ppid: 1,
+      start: START,
+      comm: "/opt/codex/bin/codex",
+    });
+    w.state.locks.set(THREAD, [otherPid]);
+    await daemonHabits({ path: restarted.socketPath, codexThread: THREAD });
+    await restarted.barrier();
+    expect(restarted.daemon.agents.byRef(THREAD)).toMatchObject({
+      live: true,
+      pid: otherPid,
+    });
+    const up = restarted.of("agent_up").filter((f) => f.agent_ref === THREAD);
+    expect(up).toHaveLength(1);
+    expect(up[0]).not.toHaveProperty("replaces");
+    expect(restarted.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+  });
+
+  it("replays an unacknowledged handover across a restart, clears it on ack, and preserves the name through the new automatic title", async () => {
+    const { h, discover, open, w } = await paneHarness();
+    const index = join(w.codexDir, "session_index.jsonl");
+    // The old chat's name is its automatic title, so name_chosen must remain false.
+    writeFileSync(
+      index,
+      JSON.stringify({ id: THREAD, thread_name: "Release work" }),
+    );
+    await discover(THREAD, "%1", 1);
+    expect(h.of("agent_up")[0]).not.toHaveProperty("name_chosen");
+    await discover(THREAD2, "%1", 2);
+    expect(h.of("agent_up").at(-1)).toMatchObject({
+      replaces: THREAD,
+      proposed_name: "Release work",
+    });
+    await stopAll();
+
+    const pending = await open();
+    const replay = pending.of("agent_up").find((f) => f.agent_ref === THREAD2);
+    if (!replay) throw new Error("Missing restored registration");
+    expect(replay).toMatchObject({
+      replaces: THREAD,
+      proposed_name: "Release work",
+    });
+    expect(replay).not.toHaveProperty("name_chosen");
+    pending.toDaemon({
+      id: replay.id,
+      type: "agent_ok",
+      agent_ref: THREAD2,
+      bus_name: "Release work",
+    });
+    await pending.barrier();
+    await stopAll();
+
+    writeFileSync(
+      index,
+      JSON.stringify({ id: THREAD2, thread_name: "New automatic title" }),
+    );
+    const settled = await open();
+    settled.daemon.syncNow();
+    await settled.barrier();
+    const up = settled.of("agent_up").find((f) => f.agent_ref === THREAD2);
+    expect(up).toMatchObject({ proposed_name: "Release work" });
+    expect(up).not.toHaveProperty("replaces");
+    expect(settled.of("rename")).toEqual([]);
+    writeFileSync(
+      index,
+      [
+        { id: THREAD2, thread_name: "New automatic title" },
+        { id: THREAD2, thread_name: "Explicit rename" },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n"),
+    );
+    settled.daemon.syncNow();
+    await settled.barrier();
+    expect(settled.of("rename")).toMatchObject([
+      {
+        agent_ref: THREAD2,
+        proposed_name: "Explicit rename",
+        name_chosen: true,
+      },
+    ]);
+  });
+
+  it.each([{ namespace: "other" }, { newHub: true as const }])(
+    "never replays a pending handover after its target changes (%j)",
+    async (target) => {
+      const { h, open, discover } = await paneHarness();
+      await discover(THREAD, "%1", 1);
+      await discover(THREAD2, "%1", 2);
+      expect(h.of("agent_up").at(-1)).toHaveProperty("replaces", THREAD);
+      await stopAll();
+      const moved = await open(target);
+      const up = moved.of("agent_up").find((f) => f.agent_ref === THREAD2);
+      expect(up).toMatchObject({ proposed_name: "codex" });
+      expect(up).not.toHaveProperty("replaces");
+    },
+  );
+
+  it("waits for pane evidence that arrives after the new thread's writer lock", async () => {
+    const { h, discover, starts } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    const first = h.of("agent_up").find((f) => f.agent_ref === THREAD);
+    if (!first) throw new Error("Missing first registration");
+    h.toDaemon({
+      id: first.id,
+      type: "agent_ok",
+      agent_ref: THREAD,
+      bus_name: "Platform",
+    });
+    await h.barrier();
+    await discover(THREAD2, undefined, 2);
+    expect(h.of("agent_up").some((f) => f.agent_ref === THREAD2)).toBe(false);
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+    starts.set(THREAD2, { pane: "%1", order: 2 });
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(
+      h.of("agent_up").filter((f) => f.agent_ref === THREAD2),
+    ).toMatchObject([{ proposed_name: "Platform", replaces: THREAD }]);
+    expect(h.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+  });
+
+  it.each([
+    { why: "another pane", pane: "%2", cwd: CWD },
+    { why: "another working folder", pane: "%1", cwd: "/work/other" },
+    { why: "no pane evidence", pane: undefined, cwd: CWD },
+  ])(
+    "keeps the existing chat when the new thread has $why",
+    async ({ pane, cwd }) => {
+      const { h, discover } = await paneHarness(
+        pane === undefined ? 0 : undefined,
+      );
+      await discover(THREAD, "%1", 1);
+      await discover(THREAD2, pane, 2, cwd);
+      const up = h.of("agent_up").find((f) => f.agent_ref === THREAD2);
+      expect(up).toMatchObject({ proposed_name: "codex" });
+      expect(up).not.toHaveProperty("replaces");
+      expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+    },
+  );
+
+  it.each([1, 2])(
+    "a lock discovered late (order %i) cannot replace the already visible chat (order 2)",
+    async (order) => {
+      const { h, discover } = await paneHarness();
+      await discover(THREAD2, "%1", 2);
+      await discover(THREAD, "%1", order);
+      expect(h.of("agent_up").some((f) => f.replaces === THREAD2)).toBe(false);
+      expect(h.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+    },
+  );
+});
+
 describe("daemon Codex first-write registration (#3393)", () => {
+  it("only suppresses a T3-origin rollout while its writer runs under T3 (#4991)", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh4991-");
+    const t3codeHome = tmp("ob-t34991-");
+    const server = 7777;
+    mkdirSync(join(t3codeHome, "userdata"));
+    writeFileSync(
+      join(t3codeHome, "userdata", "server-runtime.json"),
+      JSON.stringify({
+        version: 1,
+        pid: server,
+        port: 3838,
+        origin: "http://127.0.0.1:3838",
+        startedAt: "2026-12-17T10:00:00Z",
+      }),
+      { mode: 0o600 },
+    );
+    let parents = [P, 123, server];
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: {
+        home: w.codexDir,
+        busHome: myBusHome,
+        discover: true,
+        configHome: () => myBusHome,
+        watchLocks: false,
+        procs: w.procs,
+        holding: w.holding,
+        holdersOf: w.holdersOf,
+        relockEvery: 1,
+      },
+      t3code: {
+        t3codeHome,
+        isRunning: (pid) => pid === server,
+        isListeningOnPort: (pid, port) => pid === server && port === 3838,
+        procStart: () => "Thu Dec 17 10:00:00 2026",
+        procUid: () => process.getuid?.() ?? 1000,
+        ancestors: () => parents,
+      },
+    });
+    writeThread(w.codexDir, THREAD, { meta: { originator: "T3 Code" } });
+    w.state.locks.set(THREAD, [P]);
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD)).toBeUndefined();
+
+    // A standalone Codex process can reuse the PID and resume the same rollout.
+    parents = [P, 456];
+    w.state.procs.set(P, { ppid: 456, start: "later", comm: "codex" });
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+  });
+
   it("registers a fresh Codex thread automatically (no oa_bus call, no /hooks), persists it, and reuses it on later hello", async () => {
     const w = makeWorld();
     const myBusHome = tmp("ob-bh3393-");
@@ -767,6 +1265,185 @@ describe("daemon Codex first-write registration (#3393)", () => {
     });
   });
 
+  it("moves a live resumed thread on lock sweep and on hello, and leaves the hub for an unapproved folder", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-resume-");
+    const { wss, url } = await wsServer();
+    const otherFrames: { type: string; namespace?: string; open?: string[] }[] =
+      [];
+    wss.on("connection", (ws) =>
+      ws.on("message", (raw) => {
+        if (String(raw) === PING) return ws.send(PONG);
+        const frame = JSON.parse(String(raw));
+        otherFrames.push(frame);
+        if (frame.type === "hello")
+          ws.send(
+            JSON.stringify({
+              v: 1,
+              type: "hello_ok",
+              id: frame.id,
+              machine_id: "2".repeat(16),
+              machine_label: "other",
+              server_version: "1",
+              caps: ["ids"],
+            }),
+          );
+      }),
+    );
+    writeFileSync(
+      join(myBusHome, "machine.json"),
+      JSON.stringify({
+        hub: "https://m.example.com",
+        machine_token: `oa_machine_${"a".repeat(28)}7f3a`,
+      }),
+      { mode: 0o600 },
+    );
+    const folders = {
+      map: { "/mapped": "main", "/other": "other" },
+      no: {},
+      seen: {},
+    };
+    writeFolders(folders, myBusHome);
+    mkdirSync(join(myBusHome, "instances"), { mode: 0o700 });
+    writeFileSync(
+      join(myBusHome, "instances", "other.json"),
+      JSON.stringify({
+        name: "other",
+        hub: url.replace(/\/hub$/, ""),
+        label: "other",
+        machine_id: "",
+        machine_token: `oa_machine_${"b".repeat(28)}7f3a`,
+      }),
+      { mode: 0o600 },
+    );
+    writeThread(w.codexDir, THREAD, {
+      meta: { cwd: "/unmapped" },
+      call: "call_first_bus",
+    });
+    w.state.locks.set(THREAD, [P]);
+    const db = new DatabaseSync(join(w.codexDir, "state_5.sqlite"));
+    try {
+      db.exec(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT, rollout_path TEXT, cwd TEXT)",
+      );
+      db.prepare(
+        "INSERT INTO threads VALUES (?, 'exec', NULL, '/unmapped')",
+      ).run(THREAD);
+      const move = db.prepare("UPDATE threads SET cwd=?");
+      const resolveNamespace = vi.fn((cwd: string) => ({
+        namespace: basename(cwd),
+        source: "cwd" as const,
+        global: false,
+      }));
+      const h = await daemonHarness({
+        attest: undefined,
+        instancesHome: myBusHome,
+        resolveNamespace,
+        codex: {
+          home: w.codexDir,
+          busHome: myBusHome,
+          discover: true,
+          configHome: () => myBusHome,
+          watchLocks: false,
+          procs: w.procs,
+          holding: w.holding,
+          holdersOf: w.holdersOf,
+          retryMs: 0,
+          relockEvery: 1,
+        },
+      });
+      h.toDaemon({
+        id: "h1",
+        type: "hello_ok",
+        machine_id: "1".repeat(16),
+        machine_label: "laptop",
+        server_version: "1",
+        caps: ["ids"],
+      });
+      await h.barrier();
+      const session = h.daemon.agents.byRef(THREAD);
+      expect(session).toMatchObject({
+        live: true,
+        cwd: "/unmapped",
+        namespace: "unmapped",
+      });
+      expect(session?.instance).toBeUndefined();
+      const connect = (call_id: string) =>
+        h.adapter(
+          THREAD,
+          hello({
+            kind: "codex",
+            agent_ref: THREAD,
+            pid: ADAPTER,
+            cwd: "/mapped/guess",
+            proposed_name: "codex",
+            codex: {
+              thread_id: THREAD,
+              call_id,
+              ppid: P,
+              thread_source: "user",
+            },
+          }),
+        );
+      move.run("/mapped/project");
+      h.daemon.syncNow();
+      await h.barrier();
+      expect(session).toMatchObject({
+        live: true,
+        pid: P,
+        cwd: "/mapped/project",
+        instance: "main",
+        namespace: "project",
+      });
+      expect(resolveNamespace).toHaveBeenCalledWith("/mapped/project");
+      expect((await connect("call_first_bus")).welcome.namespace).toBe(
+        "project",
+      );
+      move.run("/mapped/second");
+      writeThread(w.codexDir, THREAD, { call: "call_again" });
+      expect((await connect("call_again")).welcome.namespace).toBe("second");
+      await h.barrier();
+      expect(h.of("agent_up").map((f) => f.namespace)).toEqual([
+        "project",
+        "second",
+      ]);
+      if (!session) throw new Error("missing Codex session");
+      session.linkHashes = ["a".repeat(64)];
+      move.run("/other/third");
+      h.daemon.syncNow();
+      await h.barrier();
+      await vi.waitFor(() =>
+        expect(otherFrames.find((f) => f.type === "agent_up")).toMatchObject({
+          namespace: "third",
+        }),
+      );
+      expect(h.of("sessions").at(-1)?.open).toEqual([]);
+      expect(session.instance).toBe("other");
+      expect(session.linkHashes).toBeUndefined();
+      expect(otherFrames.some((f) => f.type === "link_bind")).toBe(false);
+      otherFrames.length = 0;
+      move.run("/unapproved");
+      h.daemon.syncNow();
+      await h.barrier();
+      expect(h.daemon.agents.byRef(THREAD)).toBe(session);
+      expect(session).toMatchObject({
+        live: true,
+        cwd: "/unapproved",
+        namespace: "unapproved",
+      });
+      expect(session?.instance).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(otherFrames.find((f) => f.type === "sessions")?.open).toEqual(
+          [],
+        ),
+      );
+      expect(h.of("agent_up")).toHaveLength(2);
+      expect(readFolders(myBusHome).map).toEqual(folders.map);
+    } finally {
+      db.close();
+    }
+  });
+
   it("rehomes a discovered Codex thread once its untied folder is bound to an instance (#3073)", async () => {
     const w = makeWorld();
     const myBusHome = tmp("ob-bh3393-");
@@ -1015,22 +1692,25 @@ describe("daemon Codex first-write registration (#3393)", () => {
     expect(lsofCalls).toBe(1);
   });
 
-  it("discovers a fresh Codex thread immediately when thread-writer-locks did not exist at daemon start (#3393)", async () => {
-    const w = makeWorld();
-    // Simulate a brand-new Codex profile where thread-writer-locks does not exist yet.
-    rmSync(join(w.codexDir, "thread-writer-locks"), {
-      recursive: true,
-      force: true,
-    });
+  async function freshProfile(controlParent = false) {
+    const w = makeWorld({ fresh: true });
     const myBusHome = tmp("ob-bh3393-");
-    let seenUp!: () => void;
-    const upReady = new Promise<void>((r) => {
-      seenUp = r;
-    });
+    let notifyParent: (() => void) | undefined;
+    let watchingLocks = false;
     const h = await daemonHarness({
       attest: undefined,
-      // Long sync interval so only the parent-directory watcher can discover it promptly.
+      // The periodic sync must not be what discovers the first lock.
       claude: { syncMs: 60_000 },
+      fsWatch: (path, opts, listener) => {
+        if (controlParent && path === w.codexDir) {
+          notifyParent = () => listener("rename", "thread-writer-locks");
+          return watch(path, opts, () => {});
+        }
+        const handle = watch(path, opts, listener);
+        if (path === join(w.codexDir, "thread-writer-locks"))
+          watchingLocks = true;
+        return handle;
+      },
       codex: {
         home: w.codexDir,
         busHome: myBusHome,
@@ -1045,15 +1725,39 @@ describe("daemon Codex first-write registration (#3393)", () => {
         relockEvery: 15,
       },
     });
-    h.onFrame((f) => {
-      if (f.type === "agent_up" && f.agent_ref === THREAD) seenUp();
-    });
+    return { h, w, notifyParent, watchingLocks: () => watchingLocks };
+  }
 
+  it("discovers a fresh Codex thread immediately when thread-writer-locks did not exist at daemon start (#3393)", async () => {
+    const { h, w } = await freshProfile();
     // Codex creates thread-writer-locks/ and its first lock + rollout AFTER daemon start.
     w.state.locks.set(THREAD, [P]);
     writeThread(w.codexDir, THREAD);
 
-    await upReady;
+    expect(await h.next("agent_up")).toMatchObject({ agent_ref: THREAD });
     expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
   });
+
+  it.each(["delivered", "lost"])(
+    "attaches and scans when the first lock directory event is %s (#4969)",
+    async (event) => {
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      });
+      const { h, w, notifyParent, watchingLocks } = await freshProfile(true);
+      expect(notifyParent).toBeDefined();
+      expect(watchingLocks()).toBe(false);
+      w.state.locks.set(THREAD, [P]);
+      writeThread(w.codexDir, THREAD);
+      // The event path must work before the first fallback check.
+      if (event === "delivered") notifyParent?.();
+      await vi.advanceTimersByTimeAsync(
+        event === "delivered" ? 0 : DEFAULT_WATCH_POLL_MS + 1,
+      );
+      await h.barrier();
+      expect(watchingLocks()).toBe(true);
+      expect(h.of("agent_up").map((f) => f.agent_ref)).toEqual([THREAD]);
+      expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+    },
+  );
 });

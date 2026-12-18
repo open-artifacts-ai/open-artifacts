@@ -1,20 +1,30 @@
 import type { Comment, CommentThread } from "@oa/shared";
+import { needsMe } from "./askState";
 import { optionIdOf } from "./ownWords";
 
-/** #2381 S2: one decided ask on the page, as the Decisions tab lists it. */
-export type Decision = {
+/** A row in the page’s Decisions tab. */
+type DecisionBase = {
   /** The ask's comment id. */
   id: string;
   thread: CommentThread;
   comment: Comment;
   ask: NonNullable<Comment["ask"]>;
-  answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
+  at: string;
 };
 
+export type Decision = DecisionBase &
+  (
+    | {
+        kind: "decision";
+        answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
+      }
+    | { kind: "waiting" }
+  );
+
 /**
- * Every decided ask of the threads, newest decision first. A decision still on
- * its way (the optimistic pick) is not one yet, and a thread that is resolved
- * keeps its decisions.
+ * Open asks (waiting on you first, then waiting on someone else) first, then settled asks newest first. A decision still on its way
+ * (the optimistic pick) is treated as still open, and a resolved thread keeps
+ * its settled decisions.
  */
 export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
   const out: Decision[] = [];
@@ -22,19 +32,72 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
     for (const comment of thread.comments) {
       const ask = comment.ask;
       const answer = ask?.answer;
-      if (!ask || !answer) continue;
-      if ((answer as { sending?: boolean }).sending === true) continue;
-      out.push({ id: comment.id, thread, comment, ask, answer });
+      if (!ask) continue;
+      // #4510: a stored sign-off is read in its thread, not listed here.
+      if (ask.shape === "signoff") continue;
+      if (!answer) {
+        if (
+          thread.status === "open" &&
+          !ask.closed &&
+          !ask.withdrawn &&
+          !ask.replacedBy
+        ) {
+          out.push({
+            kind: "waiting",
+            id: comment.id,
+            thread,
+            comment,
+            ask,
+            at:
+              ask.handoffs?.at(-1)?.at ??
+              ask.picks?.at(-1)?.at ??
+              comment.createdAt,
+          });
+        }
+        continue;
+      }
+      out.push({
+        id: comment.id,
+        thread,
+        comment,
+        ask,
+        answer,
+        kind: "decision",
+        at: answer.at,
+      });
     }
-  return out.sort((a, b) => b.answer.at.localeCompare(a.answer.at));
+  const open = (d: Decision) => d.kind === "waiting";
+  const iDecide = (ask: Decision["ask"]): boolean =>
+    ask.role === "decide" ||
+    ask.decider?.me === true ||
+    (!ask.decider && needsMe(ask));
+  // Open decider-owned ("Waiting on you") asks first, then other waiting-on-me
+  // asks (weigh-ins), then other open asks, then
+  // settled decisions — newest first within each tier.
+  const priority = (d: Decision): number => {
+    if (!open(d)) return 0;
+    if (!needsMe(d.ask)) return 1;
+    if (iDecide(d.ask)) return 3;
+    return 2;
+  };
+  return out.sort(
+    (a, b) => priority(b) - priority(a) || b.at.localeCompare(a.at),
+  );
 }
 
 /** Weigh-ins on a decision: everyone's latest pick but the decider's own, and how many differed. */
-export function weighIns(d: Decision): { n: number; differed: number } {
-  const views = (d.ask.picks ?? []).filter((p) => p.by.id !== d.answer.by.id);
+export function weighIns(d: Extract<Decision, { kind: "decision" }>): {
+  n: number;
+  differed: number;
+} {
+  const views = (d.ask.picks ?? []).filter((p) =>
+    d.answer.by.id
+      ? p.by.id !== d.answer.by.id
+      : p.by.name !== d.answer.by.name,
+  );
+  const choice = d.answer.startedFromOptionId ?? optionIdOf(d.answer);
   return {
     n: views.length,
-    differed: views.filter((p) => optionIdOf(p) !== optionIdOf(d.answer))
-      .length,
+    differed: views.filter((p) => optionIdOf(p) !== choice).length,
   };
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("desktop sidebar orders primary nav as Library before Inbox (#3534)", async ({
+test("desktop sidebar orders primary nav as Library, Inbox, with Decisions folded into Inbox (#3534, #4358)", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -13,6 +13,7 @@ test("desktop sidebar orders primary nav as Library before Inbox (#3534)", async
   await expect(links.nth(0)).toHaveAttribute("aria-current", "page");
   await expect(links.nth(1)).toHaveAttribute("href", "/inbox");
   await expect(links.nth(1)).toContainText("Inbox");
+  await expect(primary.locator('a[href="/decisions"]')).toHaveCount(0);
 
   const workspace = page.getByRole("navigation", { name: "Workspace" });
   const wsLinks = workspace.getByRole("link");
@@ -26,7 +27,7 @@ test("desktop sidebar orders primary nav as Library before Inbox (#3534)", async
   await expect(links.nth(1)).toHaveAttribute("aria-current", "page");
 });
 
-test("mobile drawer orders primary nav as Library before Inbox (#3534)", async ({
+test("mobile drawer orders primary nav as Library, Inbox, with Decisions folded into Inbox (#3534, #4358)", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -39,4 +40,5 @@ test("mobile drawer orders primary nav as Library before Inbox (#3534)", async (
   await expect(links.nth(0)).toContainText("Library");
   await expect(links.nth(1)).toHaveAttribute("href", "/inbox");
   await expect(links.nth(1)).toContainText("Inbox");
+  await expect(primary.locator('a[href="/decisions"]')).toHaveCount(0);
 });

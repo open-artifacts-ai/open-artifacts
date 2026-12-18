@@ -1,0 +1,23 @@
+{
+  // Servers added by hand
+  "servers": {
+    "docs": {
+      "type": "http",
+      "url": "https://docs.example.com/mcp",
+    },
+    "open-artifacts": {
+      "command": "oa-bus",
+      "args": [
+        "mcp",
+        "open-artifacts",
+        "--instance",
+        "https://artifacts.example.com"
+      ],
+      "type": "stdio",
+      "env": {
+        "OA_DESKTOP_CLIENT": "vscode"
+      }
+    },
+  },
+  "inputs": []
+}

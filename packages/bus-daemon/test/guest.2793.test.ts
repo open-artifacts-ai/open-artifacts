@@ -36,7 +36,7 @@ const HASH_C = "c".repeat(64);
 const M = (c: string) => c.repeat(16);
 
 async function fakeHub() {
-  const { wss, url } = await wsServer();
+  const { wss, url, rejectUpgrades } = await wsServer();
   const raw: string[] = [];
   let sock: WebSocket | undefined;
   wss.on("connection", (ws) => {
@@ -57,6 +57,10 @@ async function fakeHub() {
       (sock as WebSocket).send(JSON.stringify({ v: 1, ...f })),
     sendRaw: (text: string) => (sock as WebSocket).send(text),
     close: (code: number) => (sock as WebSocket).close(code),
+    revoke: (code = 4403) => {
+      rejectUpgrades(401);
+      (sock as WebSocket).close(code);
+    },
   };
 }
 type Hub = Awaited<ReturnType<typeof fakeHub>>;
@@ -671,7 +675,7 @@ describe("a guest across a restart, an end, and a revoke (#2793 S3b)", () => {
     await holdAndUse(s);
     seenB(s);
     await vi.waitFor(() => expect(s.hubB.of("guest_up")).toHaveLength(1));
-    s.hubB.close(4403);
+    s.hubB.revoke();
     await vi.waitFor(() =>
       expect(JSON.parse(readFileSync(s.files.guests, "utf8")).guests).toEqual(
         [],
@@ -846,7 +850,7 @@ describe("review fixes (#2893 Axe-3)", () => {
     await vi.waitFor(() =>
       expect(stashOf(s).some((l) => l.instance === "b")).toBe(true),
     );
-    s.hubB.close(4403);
+    s.hubB.revoke();
     await vi.waitFor(() =>
       expect(stashOf(s).some((l) => l.instance === "b")).toBe(false),
     );

@@ -1,4 +1,5 @@
-// #2590 slice 2: a guest on a shared page (?role=guest; `sharedBy` is PROVISIONAL)
+// #2590 slice 2: a guest on a shared page (?role=guest; `sharedBy` is the
+// server's field for a guest viewer, #3619)
 // sees the guest bar, "Get your own" in its menu and, once after their first
 // comment, the offer; a guest's home is "Shared with you". At 1280 and 390,
 // light and dark, with axe and no sideways scroll. GUEST_SHOTS_DIR saves PNGs.

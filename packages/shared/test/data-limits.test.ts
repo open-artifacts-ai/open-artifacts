@@ -34,6 +34,17 @@ describe("dataLimits (DATA_DOC_BYTES, DATA_DAILY_WRITES)", () => {
     expect(log).not.toHaveBeenCalled();
   });
 
+  it("hosted uses Paid ceilings even with a stale Free setting", () => {
+    const overrides = {
+      DATA_DOC_BYTES: String(1536 * KB),
+      DATA_DAILY_WRITES: "250000",
+    };
+    expect(dataLimits({ HOSTED: "1", PLAN: "free", ...overrides })).toEqual(
+      dataLimits({ PLAN: "paid", ...overrides }),
+    );
+    expect(dataLimits({ HOSTED: "0" })).toEqual(dataLimits({}));
+  });
+
   it("Paid: overrides apply up to 1920 KB and 1,000,000 writes", () => {
     const log = vi.fn();
     expect(

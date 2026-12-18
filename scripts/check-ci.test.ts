@@ -68,13 +68,23 @@ const latestTag = (): string | undefined => {
 const ci = (n: string) => read(`scripts/ci/${n}`);
 // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
 const A_TOK = "${{ secrets.ANALYTICS_TOKEN }}";
+// biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+const Q_KEY = "${{ secrets.QUONFIG_SDK_KEY }}";
+const secretRef = (names: string) =>
+  new RegExp(
+    `secrets(?:\\.(?:${names})\\b|\\[\\s*(?:\\\\?["'])?(?:${names})(?:\\\\?["'])?\\s*\\])`,
+  );
 const RETRY_FLAGS = /--retry \d+ --retry-delay \d+ --retry-max-time \d+/;
 
 describe("ci.yml", () => {
   const w = wf("ci.yml");
-  it("triggers on pull_request and dispatch, never on push (#965)", () => {
+  it("triggers on pull_request, merge_group and dispatch, never on push (#965)", () => {
     expect(triggers(w)).toEqual(
-      expect.arrayContaining(["pull_request", "workflow_dispatch"]),
+      expect.arrayContaining([
+        "pull_request",
+        "merge_group",
+        "workflow_dispatch",
+      ]),
     );
     // Main moves only through the merge queue, which already ran CI on the
     // same commit; a push run would only retest it and take runners.
@@ -103,9 +113,22 @@ describe("ci.yml", () => {
     expect(cadence).toContain("statusCheckRollup");
     expect(cadence).toContain("mergeQueue(branch: $branch)");
   });
-  it("test: three shards (server, rest, cpu); pull requests run the affected packages, everything else the whole shard (#965)", () => {
+  it("test: six server shards, both dashboard shards, the remaining packages and isolated CPU budgets", () => {
     const job = w.jobs["test-shard"];
-    expect(job.strategy.matrix.shard).toEqual(["server", "rest", "cpu"]);
+    expect(Object.keys(job.strategy.matrix)).toEqual(["shard"]);
+    expect(JSON.stringify(job)).not.toContain("continue-on-error");
+    expect(job.strategy.matrix.shard).toEqual([
+      "server-1",
+      "server-2",
+      "server-3",
+      "server-4",
+      "server-5",
+      "server-6",
+      "dashboard-1",
+      "dashboard-2",
+      "rest",
+      "cpu",
+    ]);
     expect(job.strategy["fail-fast"]).toBe(false);
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
     const steps: any[] = job.steps;
@@ -118,6 +141,9 @@ describe("ci.yml", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
     expect(suite.env.TEST_SHARD).toBe("${{ matrix.shard }}");
     expect(suite.if).toContain("steps.ro.outputs.release_only != 'true'");
+    const hermes = steps.find((s) => s.id === "hermes");
+    expect(hermes.if).toContain("matrix.shard == 'rest'");
+    expect(hermes.if).toContain("steps.ro.outputs.release_only != 'true'");
     expect(steps.some((s) => s.run === "pnpm test")).toBe(false);
     // test:cpu runs only in its own shard, never after another suite.
     expect(JSON.stringify(steps)).not.toContain("test:cpu");
@@ -135,7 +161,7 @@ describe("ci.yml", () => {
     const steps = w.jobs.e2e.steps as { name?: string }[];
     expect(steps.map((s) => s.name)).toEqual(["Every shard passed"]);
     const report = w.jobs["e2e-report"];
-    expect(report.needs).toEqual(["e2e-shard"]);
+    expect(report.needs).toEqual(["e2e-shard", "e2e-hosted"]);
     expect(report.if).toBe("${{ !cancelled() }}");
     const reportSteps = report.steps as {
       id?: string;
@@ -255,6 +281,14 @@ describe("ci.yml", () => {
       "scripts/ci/released-migrations-frozen.sh",
     );
   });
+  it("migrations-additive runs the removal check on a full-history checkout (#3711)", () => {
+    const job = w.jobs["migrations-additive"];
+    expect(job.if).toBeUndefined();
+    expect(job.steps[0].with["fetch-depth"]).toBe(0);
+    expect(JSON.stringify(job.steps)).toContain(
+      "pnpm check-migrations-additive",
+    );
+  });
   it("defines at least the five required jobs", () => {
     expect(Object.keys(w.jobs)).toEqual(
       expect.arrayContaining(["build", "e2e", "lint", "test", "typecheck"]),
@@ -283,19 +317,30 @@ describe("ci.yml", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
     expect(time.if).toBe("${{ steps.changed.outputs.run == 'true' }}");
   });
-  // P3 T16 (#605): the authz matrix runs in its own job, in parallel, so the
-  // main test job's wall time drops. Required check (repo setting).
-  it("authz-matrix job runs the server authz matrix, gated and unskippable", () => {
-    const job = w.jobs["authz-matrix"];
-    expect(job).toBeDefined();
-    expect(job.if).toBeUndefined();
-    expect(job.needs).toBeUndefined();
-    expect(JSON.stringify(job)).not.toContain("continue-on-error");
-    expect(JSON.stringify(job)).not.toContain("secrets.");
+  // P3 T16 (#605) / #3706: the server authz matrix runs default + hosted suites
+  // in parallel across two shards; `authz-matrix` aggregates them as the
+  // required check (same pattern as `test` and `e2e`).
+  it("authz-matrix-shard runs default + hosted authz suites in parallel and authz-matrix aggregates them", () => {
+    const shard = w.jobs["authz-matrix-shard"];
+    expect(shard).toBeDefined();
+    expect(shard.if).toBeUndefined();
+    expect(shard.needs).toBeUndefined();
+    expect(shard.strategy["fail-fast"]).toBe(false);
+    expect(shard.strategy.matrix.suite).toEqual(["default", "hosted"]);
+    expect(JSON.stringify(shard)).not.toContain("continue-on-error");
+    expect(JSON.stringify(shard)).not.toContain("secrets.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
-    const runs = job.steps.map((s: any) => s.run ?? "");
+    const runs = shard.steps.map((s: any) => s.run ?? "");
     expect(runs).toContain("pnpm install --frozen-lockfile");
     expect(runs).toContain("pnpm --filter @oa/server test:authz");
+    expect(runs).toContain("pnpm --filter @oa/server test:authz:hosted");
+    const gate = w.jobs["authz-matrix"];
+    expect(gate).toBeDefined();
+    expect(gate.needs).toEqual(["authz-matrix-shard"]);
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+    expect(gate.if).toBe("${{ always() }}");
+    expect(JSON.stringify(gate)).not.toContain("continue-on-error");
+    expect(JSON.stringify(gate)).not.toContain("secrets.");
   });
   it("lint job runs actionlint at a pinned version with checksum", () => {
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
@@ -393,10 +438,12 @@ describe("ci.yml", () => {
   });
   it("e2e shards run both Playwright suites locally, in the pinned Playwright image", () => {
     const job = w.jobs["e2e-shard"];
-    // Four shards on every event but a pull request, which runs the one-shard
+    expect(Object.keys(job.strategy.matrix).sort()).toEqual(["shard", "suite"]);
+    expect(JSON.stringify(job)).not.toContain("continue-on-error");
+    // Eight shards on every event but a pull request, which runs the one-shard
     // smoke (see "pull request smoke" below for the exact expressions).
-    const SHARDS = [1, 2, 3, 4];
-    expect(job["timeout-minutes"]).toBe(15);
+    const SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
+    expect(job["timeout-minutes"]).toBe(25);
     expect(job.strategy["fail-fast"]).toBe(false);
     // Browsers and their OS deps come baked into the image, pinned by digest:
     // no apt step, so a slow Ubuntu mirror can't eat the job's budget (#462).
@@ -418,10 +465,14 @@ describe("ci.yml", () => {
     ].map(at);
     expect(order.every((i) => i > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // Both run on a PR. On separate runners, each partition runs exactly once.
     // A mock failure must not skip the real suite; a failed browser install must.
     expect(steps[order[2] as number].id).toBe("install");
+    expect(steps[order[4] as number].if).toMatch(
+      /^\$\{\{ matrix\.suite != 'real' && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' \}\}$/,
+    );
     expect(steps[order[5] as number].if).toMatch(
-      /^\$\{\{ !cancelled\(\) && steps\.ro\.outputs\.release_only != 'true' && steps\.e2e\.outputs\.run != 'false' && steps\.install\.outcome == 'success' \}\}$/,
+      /^\$\{\{ !cancelled\(\) && matrix\.suite != 'mock' && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' && steps\.install\.outcome == 'success' \}\}$/,
     );
     // Pull requests may skip the browser suites, decided inside the job by
     // e2e-affected.sh: every step after it runs unless it said exactly
@@ -460,23 +511,31 @@ describe("ci.yml", () => {
       "apps/dashboard/blob-report",
       "apps/dashboard/test-results",
     ]);
+    // The two suites now upload from different runners with the same index.
+    expect(uploads.map((u) => u.with.name)).toEqual([
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "blob-report-${{ matrix.suite }}-${{ matrix.shard }}",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "test-results-${{ matrix.suite }}-${{ matrix.shard }}",
+    ]);
     expect(uploads[1].if).toBe("failure()");
-    // The spaces suite (one spec, its own server) runs whole in exactly one
-    // shard, 3 of four. The unsharded ui and landing checks in shard 1 only.
+    // Unsharded browser suites spread across shards 1-3 (#3706): ui on 1,
+    // landing on 2, spaces on 3.
     const shardsRunning = (name: string) => {
       const step = steps.find(
         (s) => s.run === `bash scripts/ci/e2e.sh ${name}`,
       );
       const cond = step.if as string;
+      expect(cond).toContain("matrix.suite == 'real' && matrix.shard == ");
       const picks = [...cond.matchAll(/matrix\.shard == (\S+)/g)].map((m) =>
         Number(m[1]),
       );
       expect(picks).toHaveLength(1);
       return SHARDS.filter((n) => picks.includes(n));
     };
+    expect(shardsRunning("ui")).toEqual([1]);
+    expect(shardsRunning("landing")).toEqual([2]);
     expect(shardsRunning("spaces")).toEqual([3]);
-    for (const name of ["ui", "landing"])
-      expect(shardsRunning(name)).toEqual([1]);
     // Local wrangler dev only: no secrets, nothing pointing at staging.
     const s = JSON.stringify(job);
     expect(s).not.toContain("secrets.");
@@ -487,25 +546,53 @@ describe("ci.yml", () => {
     expect(ci("e2e.sh")).toContain("PLAYWRIGHT_IMAGE_VERSION");
   });
   // The pull request smoke: pull requests run only the @smoke tests on one
-  // shard; the merge queue and every other event run the whole suite on four.
+  // shard; the merge queue and every other event run the whole suite on eight.
   describe("pull request smoke", () => {
     const job = () => w.jobs["e2e-shard"];
-    it("only the pull_request event gets one shard; anything else gets four", () => {
+    it("only a pull request combines both suites on one runner, otherwise each gets eight shards", () => {
+      expect(job().strategy.matrix.suite).toBe(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+        "${{ fromJSON(github.event_name == 'pull_request' && '[\"both\"]' || '[\"mock\", \"real\"]') }}",
+      );
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job().strategy.matrix.shard).toBe(
-        "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4]') }}",
+        "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}",
       );
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job().env.E2E_SHARD).toBe(
-        "${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 4 }}",
+        "${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 8 }}",
       );
       // Decided inside the job: no job-level if (a skipped job passes a
       // required check), and the aggregate and its name are unchanged.
       expect(job().if).toBeUndefined();
-      expect(w.jobs.e2e.needs).toEqual(["e2e-shard"]);
+      expect(w.jobs.e2e.needs).toEqual(["e2e-shard", "e2e-hosted"]);
       // The workflow never names the filter: only e2e.sh applies it.
       expect(JSON.stringify(job())).not.toContain("@smoke");
       expect(JSON.stringify(job())).not.toContain("--grep");
+    });
+    it("runs one independent hosted shard on every PR, even when the main browser suites skip", () => {
+      const hosted = w.jobs["e2e-hosted"];
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(hosted.if).toBe("${{ github.event_name == 'pull_request' }}");
+      expect(hosted.needs).toBeUndefined();
+      expect(hosted.strategy).toBeUndefined();
+      expect(hosted.container).toEqual(job().container);
+      expect(hosted.env).toMatchObject({
+        E2E_SHARD: "1/1",
+        PLAYWRIGHT_IMAGE_VERSION: job().env.PLAYWRIGHT_IMAGE_VERSION,
+      });
+      const steps: { run?: string; if?: string; with?: { name?: string } }[] =
+        hosted.steps;
+      expect(steps.filter((s) => s.run && !s.if).map((s) => s.run)).toEqual([
+        "pnpm install --frozen-lockfile",
+        "bash scripts/ci/e2e.sh install",
+        "bash scripts/ci/e2e.sh hosts",
+        "bash scripts/ci/e2e.sh hosted",
+      ]);
+      expect(steps.some((s) => s.with?.name === "blob-report-hosted")).toBe(
+        true,
+      );
+      expect(JSON.stringify(hosted)).not.toContain("secrets.");
     });
     // Runs e2e.sh with a stand-in pnpm that records its arguments. For
     // `--list` it prints `list` (default: two tests) and exits `listExit`.
@@ -560,8 +647,21 @@ describe("ci.yml", () => {
       );
       expect(ran(real)).toContain("--grep @smoke --project chromium");
     });
+    it("builds shared before listing and running only hosted Chromium smoke, including locally", () => {
+      for (const event of ["pull_request", undefined]) {
+        const hosted = run("hosted", event);
+        const cmd =
+          "--filter @oa/dashboard exec playwright test -c playwright.hosted.config.ts --grep @smoke --project chromium";
+        expect(hosted.status).toBe(0);
+        expect(hosted.calls).toEqual([
+          "--filter @oa/shared build",
+          `${cmd} --list --reporter=json`,
+          cmd,
+        ]);
+      }
+    });
     it("a smoke selection of 0 tests, an unreadable list, or a failed list fails before the run", () => {
-      for (const suite of ["mock", "real"]) {
+      for (const suite of ["mock", "real", "hosted"]) {
         for (const o of [
           { list: JSON.stringify({ suites: [] }) },
           { list: JSON.stringify({ suites: [{ specs: [] }] }) },
@@ -618,11 +718,15 @@ describe("ci.yml", () => {
     it("the workflow and the script never rely on Playwright's empty-selection exit", () => {
       expect(ci("e2e.sh")).not.toContain("--pass-with-no-tests");
       expect(ci("e2e.sh")).not.toContain("passWithNoTests");
-      const cfgs = readdirSync(join(root, "apps/dashboard")).filter((f) =>
-        f.startsWith("playwright"),
-      );
+      // A local smoke run also leaves a playwright-report directory here.
+      const cfgs = readdirSync(join(root, "apps/dashboard"), {
+        withFileTypes: true,
+      });
       for (const c of cfgs)
-        expect(read(`apps/dashboard/${c}`)).not.toContain("passWithNoTests");
+        if (c.isFile() && c.name.startsWith("playwright"))
+          expect(read(`apps/dashboard/${c.name}`)).not.toContain(
+            "passWithNoTests",
+          );
     });
     it("the smoke set is not empty and not large", () => {
       const dir = join(root, "apps/dashboard/e2e");
@@ -643,7 +747,7 @@ describe("ci.yml", () => {
       // Source count: a few looped tests carry a tag on one iteration only.
       expect(tagged).toBeGreaterThan(0);
       expect(tagged).toBeLessThanOrEqual(60);
-      // Nothing in the browser suites outside mock and real carries the tag.
+      // The separate spaces suite still runs whole in the merge queue.
       expect(
         files.filter(
           (f) =>
@@ -661,13 +765,13 @@ describe("ci.yml", () => {
       "e2e",
       "authz-matrix",
     ];
-    // `e2e` and `test` are aggregates (below); their shards do the heavy work.
+    // `e2e`, `test`, and `authz-matrix` are aggregates (below); their shards do the heavy work.
     const HEAVY = [
       "typecheck",
       "test-shard",
       "build",
       "e2e-shard",
-      "authz-matrix",
+      "authz-matrix-shard",
     ];
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
     type Step = any;
@@ -680,7 +784,9 @@ describe("ci.yml", () => {
       expect(Object.keys(w.jobs)).toEqual(expect.arrayContaining(REQUIRED));
     });
     it("no required job has a job-level if or needs (a skipped job counts as passing)", () => {
-      for (const j of REQUIRED.filter((j) => j !== "e2e" && j !== "test")) {
+      for (const j of REQUIRED.filter(
+        (j) => j !== "e2e" && j !== "test" && j !== "authz-matrix",
+      )) {
         expect(w.jobs[j].if, `${j} if`).toBeUndefined();
         expect(w.jobs[j].needs, `${j} needs`).toBeUndefined();
       }
@@ -688,6 +794,8 @@ describe("ci.yml", () => {
       expect(w.jobs["test-shard"].needs).toBeUndefined();
       expect(w.jobs["e2e-shard"].if).toBeUndefined();
       expect(w.jobs["e2e-shard"].needs).toBeUndefined();
+      expect(w.jobs["authz-matrix-shard"].if).toBeUndefined();
+      expect(w.jobs["authz-matrix-shard"].needs).toBeUndefined();
       expect(w.jobs.changes).toBeUndefined();
     });
     // The one exception, and why it can't pass by being skipped: `e2e` always
@@ -695,7 +803,7 @@ describe("ci.yml", () => {
     // shard succeeded, so a skipped, cancelled or failed shard fails it.
     it("e2e is the aggregate of the shards: always runs, passes only when all passed", () => {
       const job = w.jobs.e2e;
-      expect(job.needs).toEqual(["e2e-shard"]);
+      expect(job.needs).toEqual(["e2e-shard", "e2e-hosted"]);
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job.if).toBe("${{ always() }}");
       const [gate] = steps("e2e");
@@ -703,7 +811,20 @@ describe("ci.yml", () => {
       expect(gate["continue-on-error"]).toBeUndefined();
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(gate.env.SHARDS).toBe("${{ needs.e2e-shard.result }}");
-      expect(gate.run).toMatch(/^\[ "\$SHARDS" = success \]$/m);
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(gate.env.HOSTED).toBe("${{ needs.e2e-hosted.result }}");
+      const passes = (event: string, shards: string, hosted: string) =>
+        spawnSync("bash", ["-e", "-c", gate.run], {
+          env: { GITHUB_EVENT_NAME: event, SHARDS: shards, HOSTED: hosted },
+        }).status === 0;
+      expect(passes("pull_request", "success", "success")).toBe(true);
+      for (const result of ["failure", "cancelled", "skipped"]) {
+        expect(passes("pull_request", "success", result)).toBe(false);
+        expect(passes("pull_request", result, "success")).toBe(false);
+        expect(passes("merge_group", result, "skipped")).toBe(false);
+      }
+      expect(passes("merge_group", "success", "skipped")).toBe(true);
+      expect(passes("workflow_dispatch", "success", "skipped")).toBe(true);
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
     // Same for `test` (#965): it always runs, and its first, ungated step
@@ -714,6 +835,7 @@ describe("ci.yml", () => {
       expect(job.needs).toEqual([
         "test-shard",
         "released-migrations-frozen",
+        "migrations-additive",
         "pack-bus",
       ]);
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
@@ -729,10 +851,13 @@ describe("ci.yml", () => {
       expect(gate.env.FROZEN).toBe(
         "${{ needs.released-migrations-frozen.result }}",
       );
+      // #3711: the two-release removal check gates through `test` too.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(gate.env.ADDITIVE).toBe("${{ needs.migrations-additive.result }}");
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(gate.env.PACKED).toBe("${{ needs.pack-bus.result }}");
       expect(gate.run).toMatch(
-        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$PACKED" = success \]$/m,
+        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$ADDITIVE" = success \] && \[ "\$PACKED" = success \]$/m,
       );
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
@@ -1077,11 +1202,55 @@ describe("deploy-staging.yml", () => {
     const o = s.findIndex((x: Step) =>
       (x.run ?? "").includes("staging-analytics-token.sh outcome"),
     );
-    expect(o).toBe(s.length - 1);
+    expect(o).toBe(s.length - 2);
     expect(s[o].env).toEqual({
       ANALYTICS_OUTCOME: "${{ needs.deploy.outputs.analytics }}",
     });
     const sh = ci("staging-analytics-token.sh");
+    expect(sh).toContain("::error::");
+    expect(sh).toContain('>>"$out"');
+  });
+  it("sets QUONFIG_SDK_KEY after deploy and before smoke, step-scoped", () => {
+    const steps = w.jobs.deploy.steps as Step[];
+    const q = idx("deploy", "staging-quonfig-sdk-key.sh");
+    expect(q).toBeGreaterThan(idx("deploy", "wrangler deploy"));
+    expect([w.jobs.smoke.needs].flat()).toContain("deploy");
+    expect(steps[q]["working-directory"]).toBe("apps/server");
+    expect(steps[q].env).toEqual({
+      QUONFIG_SDK_KEY: Q_KEY,
+    });
+    const scoped = steps.filter((s: Step) =>
+      secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
+    );
+    expect(scoped).toHaveLength(1);
+    expect(JSON.stringify(w.jobs.deploy.env)).not.toContain("QUONFIG");
+    expect(
+      secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(w.jobs.smoke)),
+    ).toBe(false);
+    const sh = ci("staging-quonfig-sdk-key.sh");
+    expect(sh).toContain('printf %s "$trimmed" | env -u QUONFIG_SDK_KEY');
+    expect(sh).toContain(
+      "wrangler secret put QUONFIG_SDK_KEY -c wrangler.staging.jsonc --env staging",
+    );
+    expect(sh).not.toMatch(/echo[^\n]*\$\{?(QUONFIG_SDK_KEY|trimmed)/);
+    expect(sh).not.toMatch(/set -[a-z]*x/);
+  });
+  it("a failed QUONFIG_SDK_KEY put still runs smoke, then fails the run", () => {
+    const steps = w.jobs.deploy.steps as Step[];
+    const q = steps[idx("deploy", "staging-quonfig-sdk-key.sh")];
+    expect(q.id).toBe("quonfig");
+    expect(w.jobs.deploy.outputs?.quonfig).toBe(
+      "${{ steps.quonfig.outputs.quonfig }}",
+    );
+    const s = w.jobs.smoke.steps as Step[];
+    const o = s.findIndex((x: Step) =>
+      (x.run ?? "").includes("staging-quonfig-sdk-key.sh outcome"),
+    );
+    expect(o).toBe(s.length - 1);
+    expect(s[o].env).toEqual({
+      QUONFIG_OUTCOME: "${{ needs.deploy.outputs.quonfig }}",
+    });
+    const sh = ci("staging-quonfig-sdk-key.sh");
     expect(sh).toContain("::error::");
     expect(sh).toContain('>>"$out"');
   });
@@ -1650,6 +1819,7 @@ describe("prod and staging tokens never cross", () => {
         "CLOUDFLARE_ACCOUNT_ID",
         "OA_OWNER_EMAIL",
         "PROD_CLOUDFLARE_API_TOKEN",
+        "QUONFIG_SDK_KEY",
       ]);
     });
     it("passes ANALYTICS_TOKEN to the setup step only", () => {
@@ -1660,6 +1830,15 @@ describe("prod and staging tokens never cross", () => {
         "bash scripts/ci/prod-setup.sh install",
       ]);
       expect(withA[0]?.env?.ANALYTICS_TOKEN).toBe(A_TOK);
+    });
+    it("passes QUONFIG_SDK_KEY to the setup step only", () => {
+      const withQ = steps.filter((s) =>
+        secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
+      );
+      expect(withQ.map((s) => s.run)).toEqual([
+        "bash scripts/ci/prod-setup.sh install",
+      ]);
+      expect(withQ[0]?.env?.QUONFIG_SDK_KEY).toBe(Q_KEY);
     });
   });
   // #2543: the release deploys wait for publish-npm but never depend on its
@@ -1856,6 +2035,18 @@ describe("prod and staging tokens never cross", () => {
         if (n !== "deploy-prod")
           expect(JSON.stringify(j), n).not.toContain("ANALYTICS_TOKEN");
     });
+    it("passes QUONFIG_SDK_KEY to the upgrade step only", () => {
+      const withQ = steps.filter((s) =>
+        secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
+      );
+      expect(withQ.map((s) => s.run)).toEqual([
+        "bash scripts/ci/prod-setup.sh upgrade",
+      ]);
+      expect(withQ[0]?.env?.QUONFIG_SDK_KEY).toBe(Q_KEY);
+      for (const [n, j] of Object.entries(w.jobs))
+        if (n !== "deploy-prod")
+          expect(JSON.stringify(j), n).not.toContain("QUONFIG_SDK_KEY");
+    });
     it("deploy-landing stays independent of deploy-prod", () => {
       expect(w.jobs["deploy-landing"].needs).toEqual(["release-please"]);
       expect(JSON.stringify(w.jobs["deploy-landing"])).not.toContain(
@@ -1863,24 +2054,48 @@ describe("prod and staging tokens never cross", () => {
       );
     });
   });
-  const secretInRun = (run: string) => /secrets\.ANALYTICS_TOKEN/.test(run);
-  it("the run: check catches any spacing", () => {
+  const secretInRun = (run: string) =>
+    secretRef("ANALYTICS_TOKEN|QUONFIG_SDK_KEY").test(run);
+  it("the run: and step-scope checks catch dot and bracket notation with any spacing", () => {
     for (const r of [
       "echo ${{secrets.ANALYTICS_TOKEN}}",
       "echo ${{ secrets.ANALYTICS_TOKEN }}",
       "echo ${{   secrets.ANALYTICS_TOKEN\t}}",
+      "echo ${{secrets[ANALYTICS_TOKEN]}}",
+      'echo ${{ secrets["ANALYTICS_TOKEN"] }}',
+      "echo ${{ secrets['ANALYTICS_TOKEN'] }}",
+      "echo ${{secrets.QUONFIG_SDK_KEY}}",
+      "echo ${{ secrets.QUONFIG_SDK_KEY }}",
+      "echo ${{   secrets.QUONFIG_SDK_KEY\t}}",
+      "echo ${{secrets[QUONFIG_SDK_KEY]}}",
+      'echo ${{ secrets["QUONFIG_SDK_KEY"] }}',
+      "echo ${{ secrets['QUONFIG_SDK_KEY'] }}",
+      'echo ${{ secrets[ "QUONFIG_SDK_KEY" ] }}',
     ])
       expect(secretInRun(r), r).toBe(true);
+    for (const step of [
+      { env: { K: "${{ secrets.QUONFIG_SDK_KEY }}" } },
+      { env: { K: "${{ secrets[QUONFIG_SDK_KEY] }}" } },
+      { env: { K: '${{ secrets["QUONFIG_SDK_KEY"] }}' } },
+      { env: { K: "${{ secrets['QUONFIG_SDK_KEY'] }}" } },
+    ])
+      expect(secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(step))).toBe(
+        true,
+      );
     expect(secretInRun("bash x.sh")).toBe(false);
   });
-  it("ANALYTICS_TOKEN never appears in run: text or workflow/job env", () => {
+  it("ANALYTICS_TOKEN and QUONFIG_SDK_KEY never appear in run: text or workflow/job env", () => {
     for (const f of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
       const y = parse(readFileSync(join(dir, f), "utf8"));
       expect(JSON.stringify(y.env ?? {}), f).not.toContain("ANALYTICS");
+      expect(JSON.stringify(y.env ?? {}), f).not.toContain("QUONFIG");
       // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
       for (const [n, j] of Object.entries(y.jobs ?? {}) as [string, any][]) {
         expect(JSON.stringify(j.env ?? {}), `${f} ${n}`).not.toContain(
           "ANALYTICS",
+        );
+        expect(JSON.stringify(j.env ?? {}), `${f} ${n}`).not.toContain(
+          "QUONFIG",
         );
         for (const st of j.steps ?? [])
           expect(secretInRun(st.run ?? ""), `${f} ${n}`).toBe(false);
@@ -2011,6 +2226,7 @@ describe("release cadence", () => {
       "release-please",
       "CI",
       "pr-title",
+      "Desktop Build, E2E & Packaging",
     ]);
     expect(w.on.workflow_run.types).toEqual(["completed"]);
     expect(w.concurrency.group).toBe("release-cadence");
@@ -2035,6 +2251,18 @@ describe("release cadence", () => {
       others[f] = x.on.pull_request?.paths;
     }
     expect(others).toEqual({
+      "desktop-real.yml": [
+        "tests/desktop-real/**",
+        "apps/desktop/**",
+        "packages/desktop-core/**",
+        "packages/local-sync/**",
+        "apps/dashboard/e2e/real/fixtures.ts",
+        "apps/dashboard/e2e/real/mcp-client.ts",
+        "apps/dashboard/e2e/real/pdf.ts",
+        "apps/dashboard/e2e/real/fixtures/slides-demo/**",
+        ".github/workflows/desktop-real.yml",
+      ],
+      "ios.yml": ["apps/ios/**", ".github/workflows/ios.yml"],
       "landing-preview.yml": ["apps/landing/**"],
     });
   });
@@ -2845,5 +3073,117 @@ describe("workflow supply chain (#472)", () => {
       .map((s) => s.where)
       .filter((w) => !(w in mayPersist));
     expect(bad).toEqual([]);
+  });
+});
+
+describe("Windows per-user installer (#4655)", () => {
+  type Step = {
+    if?: string;
+    run?: string;
+    uses?: string;
+    with?: { name?: string; path?: string; "if-no-files-found"?: string };
+  };
+  const desktop = wf("desktop.yml");
+  const windows = desktop.jobs["desktop-windows"];
+  const release = wf("desktop-release.yml").jobs.windows;
+  const pack = "pnpm --filter @oa/desktop run package:win --installer";
+  const smoke = "./apps/desktop/scripts/verify-packaged-win.ps1";
+
+  it("runs the installer even on PRs outside the full desktop suite", () => {
+    expect(desktop.on.pull_request).toBeNull();
+    expect(windows.if).toBeUndefined();
+    expect(windows["runs-on"]).toBe("windows-latest");
+    const steps: Step[] = windows.steps;
+    expect(steps.findIndex((s) => s.run === smoke)).toBeLessThan(
+      steps.findIndex((s) => s.run?.endsWith("run test:e2e")),
+    );
+    const scope = desktop.jobs.scope.steps.find(
+      (s: { id?: string }) => s.id === "paths",
+    );
+    for (const path of desktop.on.push.paths) {
+      expect(scope.run).toContain(path.replace(/\/\*\*$/, ""));
+    }
+  });
+
+  it.each([
+    ["PR", windows],
+    ["release", release],
+  ] as const)("checks the same setup before %s uploads", (_, job) => {
+    const steps: Step[] = job.steps;
+    const build = steps.findIndex((s) => s.run === pack && !s.if);
+    const check = steps.findIndex((s) => s.run === smoke && !s.if);
+    const upload = steps.findIndex(
+      (s) => s.uses?.startsWith("actions/upload-artifact@") && !s.if,
+    );
+    expect(build).toBeGreaterThan(-1);
+    expect(check).toBeGreaterThan(build);
+    expect(upload).toBeGreaterThan(check);
+    const options = steps[upload].with;
+    expect(options?.["if-no-files-found"]).toBe("error");
+    const paths = options?.path?.trim().split(/\s+/);
+    const suffixes = ["*-setup.exe", "*-setup.exe.sha256"];
+    if (job === windows) suffixes.push("*.zip", "*.zip.sha256");
+    for (const suffix of suffixes) {
+      expect(paths).toContain(`apps/desktop/release/win-x64/${suffix}`);
+    }
+  });
+});
+
+describe("desktop.yml Intel macOS build (#4270)", () => {
+  type Step = {
+    name?: string;
+    run?: string;
+    uses?: string;
+    with?: Record<string, unknown>;
+  };
+  type Job = { "runs-on"?: string; steps?: Step[] };
+  const jobs = wf("desktop.yml").jobs as Record<string, Job>;
+  const job: Job = jobs["desktop-macos-x64"] ?? {};
+  const steps = job.steps ?? [];
+  const at = (re: RegExp) => steps.findIndex((s) => re.test(s.run ?? ""));
+  const upload = steps.findIndex((s) =>
+    s.uses?.startsWith("actions/upload-artifact@"),
+  );
+
+  it("runs on an Intel runner and stops when the runner is not Intel", () => {
+    // GitHub's Intel macOS labels end in -intel or -large. A bare macos-latest
+    // or macos-15 is Apple Silicon, where an x64 app only runs translated.
+    expect(job["runs-on"]).toMatch(/^macos-[\w.]+-(intel|large)$/);
+    const guard = at(/uname -m/);
+    expect(guard).toBeGreaterThan(-1);
+    expect(steps[guard]?.run).toContain("x86_64");
+    expect(guard).toBeLessThan(at(/package-mac\.mjs/));
+  });
+
+  it("packages for x64, checks the chip, smoke-tests the app, then uploads", () => {
+    const pack = at(/package-mac\.mjs\b.*--arch x64/);
+    const lipo = at(/lipo -archs/);
+    const smoke = at(/verify-packaged-mac\.mjs\b.*--arch x64/);
+    expect(pack).toBeGreaterThan(-1);
+    expect(lipo).toBeGreaterThan(pack);
+    expect(smoke).toBeGreaterThan(lipo);
+    expect(upload).toBeGreaterThan(smoke);
+    // The lipo step reads the packaged x64 app and fails on anything else.
+    expect(steps[lipo]?.run).toContain("release/mac-x64/Open Artifacts.app");
+    expect(steps[lipo]?.run).toMatch(/= "?x86_64"?/);
+  });
+
+  it("uploads the x64 .dmg and its checksum, and fails when there is none", () => {
+    const w = steps[upload]?.with ?? {};
+    expect(w.name).toBe("open-artifacts-desktop-macos-x64");
+    const paths = String(w.path).trim().split(/\s+/);
+    expect(paths).toContain("apps/desktop/release/mac-x64/*.dmg");
+    expect(paths).toContain("apps/desktop/release/mac-x64/*.dmg.sha256");
+    expect(w["if-no-files-found"]).toBe("error");
+  });
+
+  it("keeps the Apple Silicon build", () => {
+    const arm = (jobs["desktop-macos"]?.steps ?? []).find((s) =>
+      s.uses?.startsWith("actions/upload-artifact@"),
+    );
+    expect(arm?.with?.name).toBe("open-artifacts-desktop-macos-arm64");
+    expect(String(arm?.with?.path)).toContain(
+      "apps/desktop/release/mac-arm64/*.dmg",
+    );
   });
 });

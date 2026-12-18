@@ -94,7 +94,10 @@ async function setup(clients: Clients) {
   const linked = await Promise.all(
     proofs.map((p) => connect(token, { headers: { [LINK_PROOF_HEADER]: p } })),
   );
-  const unlinked = await connect(token);
+  // A PAT that never linked (#3593: the linked PAT's proof-less writes are refused).
+  const unlinked = await connect(
+    (await createPat(e, m.userId, "hand-anon")).token,
+  );
   clients.push(...linked, unlinked);
   const hub = await hubOf(m.userId);
   const agentId = async (name: string) => {

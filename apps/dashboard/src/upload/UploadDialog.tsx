@@ -4,19 +4,24 @@ import {
   R,
   viewerPath,
 } from "@oa/shared";
-import { Button, Input, Textarea } from "@oa/ui/shadcn";
+import { Button, Input } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { File as FileIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
+import { useFolderPickerOptions } from "../api/folders";
 import { qk } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
-import { SpacePicker } from "../spaces/SpacePicker";
+import { sharedSpaceName } from "../spaces/label";
+import { publishTargets, SpacePicker } from "../spaces/SpacePicker";
 import "./upload.css";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { OptionSelect } from "../settings/OptionSelect";
+import { FolderPicker } from "./FolderPicker";
 import {
   commonFolder,
   createArtifact,
@@ -37,15 +42,78 @@ export function UploadDialog({
   files,
   onClose,
   spaceId: initialSpace,
+  folderId,
+  folderName,
 }: {
   files: File[];
   onClose: () => void;
   /** Hosted: the space to preselect (the open one, if you can publish there). */
   spaceId?: string;
+  /** #1499: the folder to preselect (the open one), filed into on create. */
+  folderId?: string;
+  /** #1499: display name of that folder, until the folder list loads. */
+  folderName?: string;
 }) {
-  const { features, personalSpaceId } = useHosted();
+  const hosted = useHosted();
+  const { features, personalSpaceId, spaces: sharedSpaces } = hosted;
   const spaces = features.includes("spaces");
-  const [space, setSpace] = useState<string | undefined>(initialSpace);
+  const targets = publishTargets(hosted);
+  const foldersOn = useFlag("folders.enabled");
+  const [space, setSpace] = useState<string | undefined>(
+    initialSpace ?? (folderId ? (personalSpaceId ?? undefined) : undefined),
+  );
+  const [targetFolderId, setTargetFolderId] = useState<string | undefined>(
+    folderId,
+  );
+  // #4329: a space change files at the new space's root, and says so.
+  const [resetNote, setResetNote] = useState<string | undefined>();
+  const shared =
+    spaces && space && space !== personalSpaceId
+      ? sharedSpaces.find((s) => s.id === space)
+      : undefined;
+  const sharedName = shared ? sharedSpaceName(shared.name) : undefined;
+  // Copy from the Design of Record: Personal files at the Library root.
+  const spaceName = sharedName ?? (targets.hasChoice ? "Personal" : "Library");
+  const rootLabel = `None (${sharedName ?? "Library"} root)`;
+  const folderList = useFolderPickerOptions(shared?.id, {
+    enabled: foldersOn,
+  });
+  // The open folder stays chosen while the list loads, and offered when the
+  // list can't show it (e.g. reached through a share).
+  const folderOptions =
+    folderId &&
+    folderId === targetFolderId &&
+    !folderList.options.some((o) => o.id === folderId)
+      ? [
+          {
+            id: folderId,
+            name: folderName ?? "This folder",
+            indent: 0,
+            path: folderName ?? "This folder",
+          },
+          ...folderList.options,
+        ]
+      : folderList.options;
+  const targetFolder = folderOptions.find((o) => o.id === targetFolderId);
+  const targetFolderName =
+    targetFolder?.name ??
+    (targetFolderId && targetFolderId === folderId ? folderName : undefined);
+  const onSpaceChange = (next: string) => {
+    if (next === space) return;
+    setSpace(next);
+    setTargetFolderId(undefined);
+    const s =
+      next === personalSpaceId
+        ? undefined
+        : sharedSpaces.find((x) => x.id === next);
+    setResetNote(
+      `Folder reset to ${s ? sharedSpaceName(s.name) : "Personal"} root.`,
+    );
+  };
+  const onFolderChange = (next: string | undefined) => {
+    setTargetFolderId(next);
+    setResetNote(undefined);
+  };
   // NFC, as the server and the pipeline see them.
   const paths = relativePaths(files).map((p) => {
     const r = normalizePath(p);
@@ -55,7 +123,6 @@ export function UploadDialog({
   const [title, setTitle] = useState(
     commonFolder(files) ?? stem(auto ?? paths[0] ?? ""),
   );
-  const [message, setMessage] = useState("");
   const [entry, setEntry] = useState<string | undefined>(auto);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +162,7 @@ export function UploadDialog({
   const finish = async (r: { id: string; version: number }) => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["artifacts"] }),
+      qc.invalidateQueries({ queryKey: ["folders"] }),
       qc.invalidateQueries({ queryKey: ["search"] }),
       qc.invalidateQueries({ queryKey: qk.artifact(r.id) }),
     ]);
@@ -134,12 +202,12 @@ export function UploadDialog({
     const input = {
       files,
       title,
-      message,
       entry,
       // Personal is the server's default: only a shared space is sent.
       ...(spaces && space && space !== personalSpaceId
         ? { spaceId: space }
         : {}),
+      ...(foldersOn && targetFolderId ? { folderId: targetFolderId } : {}),
     };
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -260,7 +328,6 @@ export function UploadDialog({
           if (!busy && !invalid) void submit();
         }}
       >
-        {spaces && <SpacePicker value={space} onChange={setSpace} />}
         <div>
           <label htmlFor="up-title">Title</label>
           <Input
@@ -279,29 +346,63 @@ export function UploadDialog({
             </span>
             <OptionSelect
               label="Entry file"
-              options={paths.map((p) => ({ value: p, label: p }))}
+              options={paths.map((p) => ({
+                value: p,
+                label: p,
+                content: (
+                  <>
+                    <FileIcon aria-hidden="true" />
+                    <span className="min-w-0 truncate">{p}</span>
+                  </>
+                ),
+              }))}
               value={entry ?? null}
               onChange={setEntry}
               placeholder="Choose the file to open first"
               disabled={busy}
+              size="default"
             />
           </div>
         )}
-        <div>
-          <label htmlFor="up-message">Message (optional)</label>
-          <Textarea
-            id="up-message"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            maxLength={500}
-            rows={2}
+        {targets.hasChoice && (
+          <SpacePicker
+            targets={targets}
+            label="Top-level folder"
+            value={space}
+            onChange={onSpaceChange}
+            disabled={busy}
+            size="default"
+            help={
+              foldersOn && targetFolderName
+                ? `Inherits access from ${targetFolderName}.`
+                : sharedName
+                  ? `People in ${sharedName} get access by their role.`
+                  : undefined
+            }
+          />
+        )}
+        {foldersOn && (
+          <FolderPicker
+            value={targetFolderId}
+            onChange={onFolderChange}
+            options={folderOptions}
+            rootLabel={rootLabel}
+            spaceName={spaceName}
+            pending={folderList.pending || folderList.isError}
+            note={resetNote}
+            help={
+              !targets.hasChoice && targetFolderName
+                ? `Inherits access from ${targetFolderName}.`
+                : undefined
+            }
             disabled={busy}
           />
-        </div>
+        )}
         {progress && (
-          <p role="status" className="up-progress">
-            Uploaded {progress.done} of {progress.total}
-          </p>
+          <UploadProgress
+            progress={progress}
+            name={paths[Math.min(progress.done, progress.total - 1)]}
+          />
         )}
         {error && (
           <p role="alert" className="up-error">
@@ -310,5 +411,53 @@ export function UploadDialog({
         )}
       </form>
     </Modal>
+  );
+}
+
+/** #4442: active-tense progress: calm spinner, copy and a bar (shimmer or fill). */
+export function UploadProgress({
+  progress,
+  name,
+}: {
+  progress: Progress;
+  name: string | undefined;
+}) {
+  const { done, total } = progress;
+  const single = total <= 1;
+  const file = name ? (name.split("/").pop() ?? name) : undefined;
+  // Every PUT finished: the create call is running, which can take a while.
+  const finishing = done >= total;
+  const indeterminate = single || done === 0 || finishing;
+  const pct = Math.min(100, Math.round((done / Math.max(1, total)) * 100));
+  return (
+    <div className="up-progress" role="status" data-up-progress="">
+      <div className="up-progress-row">
+        <span className="up-spinner" aria-hidden="true" />
+        <div className="up-progress-text">
+          <span className="up-progress-title">
+            {finishing
+              ? "Creating page…"
+              : single
+                ? `Uploading ${file ?? "file"}…`
+                : `Uploading ${Math.min(done + 1, total)} of ${total}…`}
+          </span>
+          {!single && !finishing && file && (
+            <span className="up-progress-file" data-up-progress-file="">
+              {file}
+            </span>
+          )}
+        </div>
+      </div>
+      <div
+        className={`up-bar${indeterminate ? " up-bar-indeterminate" : ""}`}
+        data-up-bar={indeterminate ? "indeterminate" : "determinate"}
+        aria-hidden="true"
+      >
+        <span
+          className="up-bar-fill"
+          style={indeterminate ? undefined : { width: `${pct}%` }}
+        />
+      </div>
+    </div>
   );
 }

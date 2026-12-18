@@ -14,5 +14,8 @@
     "scripts/bench*.ts",
     "scripts/bench-stubs",
     "scripts/migration-*.ts"
-  ]
+  ],
+  // Walks @oa/runtime's DOM source, which the workers typings reject; it runs
+  // under happy-dom in vitest.node.config.ts instead.
+  "exclude": ["test/node/inline-edit-locator-agreement.test.ts"]
 }

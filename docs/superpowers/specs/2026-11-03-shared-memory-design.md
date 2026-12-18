@@ -9,6 +9,42 @@ Co-editing is a separate, later design:
 https://github.com/open-artifacts-ai/open-artifacts/issues/1100.
 Code read at origin/main 264e877c.
 
+## Changes since 11-03
+
+Where this list and the text below differ, this list wins. The text below is
+kept as written on 11-03 except where noted.
+
+- 2026-12-04, layout (the user picked it, ask 5aSYkRBj6wGuCEax on
+  https://artifacts.leourbina.com/a/DtGCbTJg4i57bgNZ): project memory lives
+  under the top Memory folder in My Artifacts, one subfolder per project
+  (Memory > project name). There is no memory folder inside a shareable
+  project folder, and so no no-inherit exception. The `shared_folder` error
+  no longer applies. `projectFolder` on `save_memory` is no longer needed to
+  find the folder; it is superseded by the layout and is settled when step 4
+  is built.
+- 2026-12-04, sealed folders (lead's call, from slice 1 of the share row,
+  section "The sealed folder" of docs/design/share-row.md in
+  https://github.com/open-artifacts-ai/open-artifacts/pull/3815): memory
+  folders are sealed folders. Kind `sealed`, created only by
+  `createSealedFolder`, pages added only through `createSealedPage`. The
+  refusal code is `sealed_folder`, which memory maps to the `memory_folder`
+  wording. This replaces the `kind = 'memory'` flag.
+- 2026-12-03, always-on cap (from the brainstorm at
+  https://artifacts.leourbina.com/a/RQY5yU3uZPfALjxe): 1,500 characters,
+  measured on the rendered block. Instructions are capped at 2,000 characters
+  since #3473. Who may add an always-on rule is still the user's open
+  question.
+- 2026-12-04, project keys are lower-cased in full (lead's call), so one
+  repo never gets two keys.
+- 2026-12-11, Leo's directive: the always-on budget is 100,000 characters
+  (about 25,000 tokens; first set at 80,000, then rounded up), one item
+  is 16 KB and each global or project scope is 256 KB. `MEMORY_LIMITS` in `packages/shared/src/memory.ts` is the one
+  source; the D1 `memory_scope_cap` CHECK widens with it (migration 0092).
+  The memory connection's instructions can now pass the 2,000-character cap
+  of the main connection (#3473). A client that caps or skips instructions
+  sees the always-on titles in `load_memory` only, and reads their text with
+  `memory_read`.
+
 ## Goal
 
 Any AI agent the owner connects can load the owner's rules, best practices
@@ -55,7 +91,7 @@ open point at the user's direction.
 | 2 | Recall routes: memory endpoint instructions, a memory tool, a skill, and a line in AGENTS.md or CLAUDE.md written by llms.txt setup. No local file sync. | User |
 | 3 | Overwrites: version check on save; refuse on mismatch. No live co-editing. | User |
 | 4 | All memories live in memory folders, with a reserved `memory` tag. The folder decides, not the tag. | Product, accepted |
-| 5 | Scope: one global memory plus one per project. Global always-on set goes out in instructions, short and owner-controlled. Project memory comes from the memory tool, keyed by project. Project wins on conflict. Layout: a top-level `memory` folder plus a `memory` folder inside each project folder. | User (hierarchy); Product (loading, layout, conflict) |
+| 5 | Scope: one global memory plus one per project. Global always-on set goes out in instructions, short and owner-controlled. Project memory comes from the memory tool, keyed by project. Project wins on conflict. Layout (changed 2026-12-04, see Changes since 11-03): a top-level `Memory` folder with one subfolder per project. | User (hierarchy); Product (loading, layout, conflict) |
 | 6 | Who may change memory: the harness permission prompt, as with local settings. Memory has its own write tools; general tools refuse memory folders. Versions record who wrote what; restore is the backstop. | User (model); Product (separate tools, refusal) |
 | 7 | Format: private markdown only, no scripts or live data. Memory folders can't be public or shared. | Product |
 | 8 | Drift: save freely, clean up on review. `save_memory` returns close matches. A cleanup pass lists merges and contradictions on a page for the owner to approve; weekly, skipped when nothing changed. | User (model); Product (pace) |
@@ -77,7 +113,7 @@ depend on OpenBus.
 | OAuth and PAT sign-in for that endpoint, tokens bound to it | Team memory in shared spaces |
 | `load_memory`, `save_memory` (expected version, close matches), `forget_memory` | An automatic weekly cleanup pass |
 | Expected-version check in the store (`allocateVersion`) | Session-start hooks per harness |
-| Memory folder flag; general tools refuse memory folders; main list and search leave them out | Local stdio wrapper, other stores |
+| Sealed memory folders (`sealed_folder`); general tools refuse memory folders; main list and search leave them out | Local stdio wrapper, other stores |
 | Private markdown only | Embeddings |
 | Memory skill at `/memory/skill.md`, llms.txt question, AGENTS.md or CLAUDE.md line | Global setup adapters per client |
 | Cleanup and migration as skill procedures that publish a review page | Product code for proposals and approval |
@@ -114,22 +150,20 @@ contract) once it is frozen, not before.
 
 - Global: a top-level folder named `memory` in the member's own library
   (hosted: their personal space).
-- Project: a folder named `memory` inside the project's folder, for example
-  `open-artifacts/memory`. The project folder must be one the member owns in
-  their own library (hosted: personal space). A `projectFolder` in a shared
-  space, or owned by someone else, is refused with `shared_folder`. Team
-  memory in shared spaces is deferred.
-- A memory folder never inherits access from the folders above it. This is
-  the one exception memory makes to "access flows down": if the member later
-  shares `open-artifacts`, its `memory` child stays private, and the share
-  preview says so. F1's access rules (task 5) need this exception; until
-  they have it, sharing a folder that contains a memory folder is refused
-  with `memory_folder`.
-- A folder is a memory folder because the server set a `kind = 'memory'`
-  flag on it when the memory endpoint created it. Name alone never decides,
-  so a user's own folder called "memory" stays an ordinary folder. If a
-  plain folder already holds the name, creation fails with `name_taken` and
-  the agent asks the owner to rename it.
+- Project: a subfolder of the top Memory folder, named for the project, for
+  example `Memory/open-artifacts`. It sits in the member's own library
+  (hosted: personal space). Team memory in shared spaces is deferred.
+- Memory folders are sealed folders from slice 1 of the share row (contract:
+  docs/design/share-row.md in
+  https://github.com/open-artifacts-ai/open-artifacts/pull/3815, section
+  "The sealed folder"): kind `sealed`, created only by `createSealedFolder`,
+  pages added only through `createSealedPage`. Other tools that touch one are
+  refused with `sealed_folder`, which memory maps to the `memory_folder`
+  wording. Because project memory is not inside any shareable folder, no
+  access exception is needed. Name alone never decides, so a user's own
+  folder called "memory" stays an ordinary folder. If a plain folder already
+  holds the name, creation fails with `name_taken` and the agent asks the
+  owner to rename it.
 - Each item also gets the reserved `memory` tag when tags exist (folders
   plan F1 task 12). The tag is a label for people. It grants nothing and
   decides nothing. Reserved: no other tool can add or remove it.
@@ -148,13 +182,16 @@ Each item carries, in artifact fields:
 
 Silent truncation drops rules, so caps refuse instead of cut:
 
-- Always-on global set: 3,000 characters in total (titles plus bodies). The
-  preamble plus this set stays under the 4,096-character instructions cap one
-  common harness applies.
-- Project memory: 25 KB of text per project, returned in full by
+All numbers below are `MEMORY_LIMITS` (`packages/shared/src/memory.ts`);
+code, UI and tests derive from it and never repeat the numbers.
+
+- Always-on global set: 100,000 characters (about 25,000 tokens), measured on the
+  rendered block (changed 2026-12-11; it was 1,500, and 3,000 before
+  2026-12-03).
+- Project memory: 256 KB of text per project, returned in full by
   `load_memory`.
-- Global (not always-on): 25 KB, returned as an index by `load_memory`.
-- One item: 4 KB.
+- Global (not always-on): 256 KB, returned as an index by `load_memory`.
+- One item: 16 KB.
 
 A save past a cap fails with `memory_full` and names what to merge or
 forget.
@@ -235,7 +272,7 @@ stored grants.
 
 Enforced on the server, in one place, not in tool text:
 
-- A helper `isMemoryArtifact(id)` (folder flag) and `isMemoryFolder(id)`.
+- A helper `isMemoryArtifact(id)` (sealed kind) and `isMemoryFolder(id)`.
 - Main MCP endpoint and token-authenticated REST (PAT or OAuth): every write
   that names a memory artifact or folder fails with `memory_folder: use the
   memory tools to change memory`. That covers `publish_artifact` (update or
@@ -244,6 +281,13 @@ Enforced on the server, in one place, not in tool text:
   `set_visibility`, `share_artifact`, `artifact_data_*`, and every folder and
   tag tool F1 adds (move into or out of, share, rename, tag the reserved
   `memory` tag).
+- The one carve-out (#4333): a memory item's comment thread is not memory
+  content. Its owner's agents may comment, reply, react, edit their own
+  comment, resolve and withdraw their own ask on it (`add_comment`,
+  `resolve_comment`, `react_to_comment`, `edit_comment`, `withdraw_ask` and
+  their REST twins), so they can answer @mentions and asks there. The page
+  still resolves only for its owner, and a cross-page ask replace that names
+  a memory item and another page stays refused with `memory_folder`.
 - The check runs at the tool-policy choke point (`enforceToolPolicy` in
   `apps/server/src/mcp/server.ts`), driven by a list built from `TOOL_DEFS`,
   so a new write tool fails its test until it is classified.
@@ -263,9 +307,9 @@ Three tools, separate so a harness can allow reads and prompt on writes.
 Errors use today's form, `"<code>: <message>"`, with `structuredContent`
 where noted. `project` is the project key; omitted means global.
 
-Project key format: 1 to 200 characters, `[A-Za-z0-9._-]` segments joined
-by `/`, at most 5 segments. Setup normalizes remotes: lower-case host, drop
-user, port and `.git`, turn `git@host:owner/repo` into `host/owner/repo`.
+Project key format: 1 to 200 characters, `[a-z0-9._-]` segments joined
+by `/`, at most 5 segments, lower case in full. Setup normalizes remotes:
+lower-case the whole key, drop user, port and `.git`, turn `git@host:owner/repo` into `host/owner/repo`.
 
 ### `load_memory`
 
@@ -301,12 +345,12 @@ Input:
 ```
 {
   project?: string,          // omitted: global
-  projectFolder?: string,    // folder path; needed only the first time a key is saved
+  projectFolder?: string,    // superseded by the layout; settled when step 4 is built
   id?: string,               // update this item
   expectedVersion?: number,  // required with id
   title: string,             // 1..80
   summary: string,           // 1..200, one line
-  body: string,              // markdown, up to 4 KB
+  body: string,              // markdown, up to 16 KB (MEMORY_LIMITS.itemBytes)
   alwaysOn?: boolean,        // global only
   confirmNew?: boolean       // create although close matches exist
 }
@@ -321,10 +365,11 @@ Behavior:
    takes `cas` guards. Today the later write wins on content.
 2. Without `id`: search the same scope for close matches (below). If any,
    refuse with `similar_exists` unless `confirmNew` is true.
-3. First save for an unknown `project`: `projectFolder` is required.
-   The server finds or creates that folder, creates its `memory` child with
-   the flag, and records the key. Without `projectFolder`:
-   `project_unbound`, "ask the owner which folder holds this project".
+3. First save for an unknown `project`: the server creates the project's
+   subfolder under the top Memory folder (as a sealed folder) and records the
+   key. `projectFolder` is no longer needed to locate the folder (see
+   Changes since 11-03); whether `project_unbound` survives is settled when
+   step 4 is built.
 4. Version message: "save_memory" plus the agent name, as every publish
    records today.
 
@@ -338,7 +383,7 @@ Errors:
   save again with expectedVersion = currentVersion."
 - `similar_exists`: `structuredContent { closeMatches }`. Message: "Update one
   of these with id and expectedVersion, or pass confirmNew: true."
-- `project_unbound`, `shared_folder`, `name_taken`, `memory_full`, `too_large` (item over 4 KB),
+- `project_unbound` (see step 3), `name_taken`, `memory_full`, `too_large` (item over 16 KB),
   `bad_request` (`alwaysOn` with a project, `expectedVersion` missing with
   `id`), `not_found`.
 
@@ -486,7 +531,7 @@ Suggested order:
 2. OAuth split and empty memory endpoint (instructions preamble only), after
    the https://github.com/open-artifacts-ai/open-artifacts/issues/1008
    rollout. Red-line case: tokens don't cross endpoints.
-3. After F1 tasks 1 to 7: memory folder flag, `memory_projects`, the three
+3. After F1 tasks 1 to 7: sealed memory folders, `memory_projects`, the three
    tools, the guard and list/search exclusion. Guard tests cover F1's tools
    when task 14 lands. Plan this step only once F1 task 1 (the folder
    contract) is frozen; before that, plan and build steps 1 and 2 only.

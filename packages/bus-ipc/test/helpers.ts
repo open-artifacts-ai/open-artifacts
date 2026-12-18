@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -5,7 +6,9 @@ import { join } from "node:path";
 import { Hello } from "../src/frames.ts";
 
 export const tmpSock = (name = "d.sock") =>
-  join(mkdtempSync(join(tmpdir(), "ob-adv-")), name);
+  process.platform === "win32"
+    ? `\\\\.\\pipe\\oa-bus-test-${randomUUID().replaceAll("-", "").slice(0, 16)}`
+    : join(mkdtempSync(join(tmpdir(), "ob-adv-")), name);
 export const hello = (ref = "s1") =>
   Hello.parse({
     v: 1,

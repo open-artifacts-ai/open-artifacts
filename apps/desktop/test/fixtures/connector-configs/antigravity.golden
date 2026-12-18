@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "sqlite-helper": {
+      "command": "sqlite-mcp-server",
+      "args": ["/Users/sam/data/app.db"],
+      "disabled": true
+    },
+    "open-artifacts": {
+      "command": "oa-bus",
+      "args": [
+        "mcp",
+        "open-artifacts",
+        "--instance",
+        "https://artifacts.example.com"
+      ],
+      "env": {
+        "OA_DESKTOP_CLIENT": "antigravity"
+      }
+    }
+  }
+}

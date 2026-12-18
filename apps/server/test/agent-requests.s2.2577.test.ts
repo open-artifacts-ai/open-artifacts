@@ -59,7 +59,7 @@ import {
 } from "../src/services/mention-guards.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, viewerProof } from "./helpers.js";
 import { png } from "./picture-fixtures.js";
 
 // #2577: asking someone else's agent. The comment posts; its delivery to the
@@ -183,7 +183,14 @@ const toOwnerAgent = (id: string) =>
 const held = async (id: string, u: U = owner) =>
   (await listHeld(E, u.userId)).requests.filter((r) => r.artifact.id === id);
 const listAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, id, "all", v)).threads;
+  (
+    await listComments(
+      E,
+      await viewerProof(E, v, id, "comments.read"),
+      "all",
+      v,
+    )
+  ).threads;
 
 // #2577 S2: the switch and the "listens to" list routes, and the gate with the switch off.
 /** #2868: a member with no real name reads "Someone", never the email or its local part. */

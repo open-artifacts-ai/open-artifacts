@@ -6,7 +6,7 @@ import { publicPrefix, signContentPrefix } from "../src/content/signing.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import {
-  contentCall as call,
+  contentCall,
   RENDER_JS,
   RUNTIME_TAG as RUNTIME,
   RUNTIME_JS,
@@ -16,6 +16,19 @@ import { login } from "./helpers.js";
 const CSP =
   "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads; frame-ancestors http://app.localhost";
 let owner: Member;
+
+// These byte-exact runtime-injection checks pin the artifacts.pdf_export
+// kill-switch off: the GA print CSS it adds is covered by pdf-export.test.ts.
+const call = (
+  path: string,
+  init?: RequestInit,
+  assets?: Parameters<typeof contentCall>[2],
+  over: object = {},
+) =>
+  contentCall(path, init, assets, {
+    FLAG_OVERRIDES: "artifacts.pdf_export=false",
+    ...over,
+  });
 
 async function pub(input: Record<string, unknown>): Promise<string> {
   return (

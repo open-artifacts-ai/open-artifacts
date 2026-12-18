@@ -1,5 +1,6 @@
 // The Codex mode (C26b): a fake MCP client sends probe-shaped `_meta` to a fake daemon.
-import { mkdtempSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   CLIENT_VERSION,
+  CODEX_REFUSALS,
   connectDaemon,
   type Hello,
   STATUS_COPY,
@@ -74,8 +76,12 @@ async function fakeDaemon(refuse?: string) {
   return { path, hellos };
 }
 
-async function codex(path: string) {
+async function codex(
+  path: string,
+  busHome = mkdtempSync(join(tmpdir(), "ob-codex-home-")),
+) {
   const server = codexServer({
+    busHome,
     connect: (hello) => connectDaemon({ path, hello }),
     pid: 4321,
     ppid: 4000,
@@ -119,7 +125,7 @@ describe("the codex MCP adapter", () => {
       content: [{ text: RESTART_REFUSAL }],
     });
     expect(RESTART_REFUSAL).toBe(
-      "Open Artifacts bus did not accept this thread: the update is half done. Ask the user to run npx @open-artifacts/bus install.",
+      "The bus adapter and daemon may be running different versions. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
     );
   });
 
@@ -257,7 +263,7 @@ describe("the codex MCP adapter", () => {
     const r = await call(m);
     expect(r.isError).toBe(true);
     expect(r.content[0]?.text).toBe(
-      "oa-bus: this Codex version did not send the thread's identity.",
+      "Codex did not send a valid thread identity. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
     );
     expect(d.hellos).toEqual([]);
     // Still serving.
@@ -273,7 +279,7 @@ describe("the codex MCP adapter", () => {
     const r = await call(m);
     expect(r.isError).toBe(true);
     expect(r.content[0]?.text).toBe(
-      "oa-bus: this Codex version did not send the thread's identity.",
+      "Codex did not send a valid thread identity. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
     );
     expect(d.hellos).toEqual([]);
   });
@@ -303,7 +309,7 @@ describe("the codex MCP adapter", () => {
     const r = await call(meta({ thread: other }));
     expect(r.isError).toBe(true);
     expect(r.content[0]?.text).toBe(
-      `oa-bus: this Open Artifacts bus server belongs to Codex thread ${THREAD}, not ${other}.`,
+      "This bus server belongs to another Codex thread. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
     );
     expect(d.hellos.map((h) => h.agent_ref)).toEqual([THREAD]);
     // The first thread keeps working.
@@ -328,13 +334,85 @@ describe("the codex MCP adapter", () => {
     );
   });
 
-  it("a daemon that is down is a tool error, not a crash", async () => {
-    const { call } = await codex(join(tmpdir(), "ob-codex-none", "d.sock"));
-    const r = await call(meta());
-    expect(r.isError).toBe(true);
-    expect(r.content[0]?.text).toMatch(
-      /^Open Artifacts bus did not accept this thread: /,
+  it.each([
+    CODEX_REFUSALS.lockMissing,
+    CODEX_REFUSALS.notLoaded,
+    CODEX_REFUSALS.lockUnknown,
+    CODEX_REFUSALS.callNotFound,
+  ])("explains first-turn verification for %s", async (reason) => {
+    const d = await fakeDaemon(reason);
+    const { call } = await codex(d.path);
+    expect(await call(meta(), "self")).toEqual({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: "The daemon could not verify this Codex session yet. Codex may still be writing its first turn. Retry the tool. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
+        },
+      ],
+    });
+  });
+
+  it("never relays arbitrary refusal details to MCP", async () => {
+    const d = await fakeDaemon(
+      "unknown /private/other-project?token=oa_machine_SECRET",
     );
+    const { call } = await codex(d.path);
+    expect(await call(meta(), "self")).toEqual({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: "The bus daemon did not recognize this session. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
+        },
+      ],
+    });
+  });
+
+  it("distinguishes a stopped daemon from a revoked machine on every tool, ignoring a previous token's marker", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ob-machine-"));
+    const { call } = await codex(join(home, "daemon.sock"), home);
+    const token = `oa_machine_${"b".repeat(32)}`;
+    writeFileSync(
+      join(home, "machine.json"),
+      JSON.stringify({
+        hub: "https://private.example.test",
+        label: "private-name",
+        machine_token: token,
+      }),
+      { mode: 0o600 },
+    );
+    const stopped =
+      "The bus daemon is not running. Run `oa-bus daemon start` in a separate terminal. If it won't start, run `oa-bus doctor`.";
+    const revoked =
+      "This machine's access to Open Artifacts was revoked. Ask the user to run `oa-bus install` to re-approve it.";
+    const check = async (text: string) => {
+      for (const { name } of TOOLS) {
+        const result = await call(meta(), name);
+        expect(result, name).toEqual({
+          isError: true,
+          content: [{ type: "text", text }],
+        });
+        expect(JSON.stringify(result)).not.toMatch(
+          /oa_machine_|private|ob-machine-|daemon\.sock|token_sha256/,
+        );
+      }
+    };
+    await check(stopped);
+    const marker = join(home, "revoked");
+    writeFileSync(
+      marker,
+      JSON.stringify({
+        token_sha256: createHash("sha256").update(token).digest("hex"),
+      }),
+    );
+    await check(revoked);
+    writeFileSync(marker, JSON.stringify({ token_sha256: "0".repeat(64) }));
+    await check(stopped);
+    writeFileSync(marker, "");
+    await check(revoked);
+    writeFileSync(join(home, "machine.json"), "invalid oa_machine_SECRET");
+    await check(revoked);
   });
 
   it("takes a `cwd` key over workspaces, and turn metadata sent as JSON text", () => {

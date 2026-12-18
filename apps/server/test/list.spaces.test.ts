@@ -42,6 +42,7 @@ import { getSummary, list, publish } from "../src/services/artifacts.js";
 import { search } from "../src/services/search.js";
 import { getUser } from "../src/services/users.js";
 import { contentCall } from "./assets-stub.js";
+import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { api, errOf, fetchAndWait, login, runIndex } from "./helpers.js";
 import { connect, tool } from "./mcp-helpers.js";
 
@@ -88,11 +89,18 @@ type Seed = {
   space: SpaceName;
   visibility: Visibility;
   deleted?: boolean;
+  /** #1499: the folder the page sits in. */
+  folderId?: string;
 };
 
 const who = {} as Record<Who, { caller: Caller; cookie: string; id: string }>;
 const spaceIds = {} as Record<SpaceName, string>;
 const arts: Record<string, Seed & { id: string }> = {};
+/** #1499: the folders seeded for the agreement tests, by name. */
+const folderIds = {} as Record<
+  "fA1" | "fA2" | "fA3" | "fAx" | "fAt" | "fS1",
+  string
+>;
 /** In every seeded artifact's search body. */
 const word = `matrixword${tag}`.replace(/\d/g, "z");
 
@@ -266,6 +274,7 @@ beforeAll(async () => {
       id,
       ownerId: s.space === "pOwner" ? who.owner.id : who.memberA.id,
       spaceId: spaceIds[s.space],
+      folderId: s.folderId ?? null,
       title: `${s.space}-${s.visibility}`,
       format: "html",
       visibility: s.visibility,
@@ -309,6 +318,70 @@ beforeAll(async () => {
   // A space viewer whose editor share wins: max(spaceRole, shareRole).
   await share(at("s1", "private"), "s1Viewer", "editor");
   await share(at("s5", "private"), "guestCapped", "editor");
+
+  // #1499: folder trees. A row on a folder reaches every live page below it,
+  // and list, search and authorize() must agree on each (the tests above
+  // compare every seeded page, these included).
+  const rowOf = (
+    folderId: string,
+    w: Who,
+    role: "viewer" | "commenter" | "editor",
+  ) =>
+    insertShareRow({
+      resourceId: folderId,
+      granteeId: `${w}-${tag}@x.com`.toLowerCase(),
+      role,
+      createdBy: who.memberA.id,
+    });
+  const folderIn = (
+    space: SpaceName,
+    parentId: string | null,
+    deletedAt?: number,
+  ) =>
+    insertFolder({
+      spaceId: spaceIds[space],
+      parentId,
+      createdBy: who.memberA.id,
+      deletedAt,
+    });
+  // Personal space: fA1 > fA2 > fA3, a sibling fAx, and a trashed folder.
+  const fA1 = await folderIn("pA", null);
+  const fA2 = await folderIn("pA", fA1);
+  const fA3 = await folderIn("pA", fA2);
+  const fAx = await folderIn("pA", null);
+  const fAt = await folderIn("pA", null, now);
+  Object.assign(folderIds, { fA1, fA2, fA3, fAx, fAt });
+  await rowOf(fA1, "memberB", "viewer");
+  await rowOf(fA2, "guest", "commenter");
+  await rowOf(fA2, "restricted", "editor");
+  await rowOf(fA3, "admin", "editor");
+  await rowOf(fA3, "guestCapped", "editor");
+  await rowOf(fAt, "s1Viewer", "editor");
+  await rowOf(fAx, "memberA", "commenter");
+  await mk({ space: "pA", visibility: "private", folderId: fA1 });
+  await mk({ space: "pA", visibility: "private", folderId: fA2 });
+  await mk({ space: "pA", visibility: "team", folderId: fA3 });
+  await mk({ space: "pA", visibility: "private", folderId: fAx });
+  await mk({ space: "pA", visibility: "private", folderId: fAt });
+  // A page in the folder with its own explicit share on top of the row.
+  const both = await mk({ space: "pA", visibility: "private", folderId: fA2 });
+  await share(both, "memberB", "editor");
+  await share(both, "guest", "editor");
+  // A stale folder_id into another space: grants nothing.
+  await mk({ space: "s1", visibility: "private", folderId: fA1 });
+  // A shared space: a space Viewer with a folder Editor row is an Editor there.
+  const fS1 = await folderIn("s1", null);
+  folderIds.fS1 = fS1;
+  await rowOf(fS1, "s1Viewer", "editor");
+  await rowOf(fS1, "guest", "commenter");
+  await rowOf(fS1, "memberB", "viewer");
+  await mk({ space: "s1", visibility: "private", folderId: fS1 });
+  await mk({
+    space: "s1",
+    visibility: "private",
+    folderId: fS1,
+    deleted: true,
+  });
 });
 
 /** Read from the rows: does `w` have a role in shared space `sid`? */
@@ -360,6 +433,39 @@ describe("list levels come from SQL and equal authorize()", () => {
     );
     expect((await listAll("s1Viewer"))[id]).toBe("editor");
     expect((await searchAll("s1Viewer"))[id]).toBe("editor");
+  });
+
+  it("folder rows: a space Viewer with a folder Editor row is editor, a folder Commenter row is viewer, a trashed folder and a stale folder_id grant nothing", async () => {
+    const inFolder = (f: keyof typeof folderIds) =>
+      Object.values(arts)
+        .filter((a) => a.folderId === folderIds[f] && !a.deleted)
+        .map((a) => a.id);
+    const ids = {
+      s1Viewer: inFolder("fS1"),
+      guest: [...inFolder("fS1"), ...inFolder("fA2")],
+      // Rows on fA1 reach fA1's pages and everything below; memberB's Viewer.
+      memberB: inFolder("fA3"),
+    };
+    for (const id of ids.s1Viewer) {
+      expect(
+        (await authorize(env, who.s1Viewer.caller, id, "view")).level,
+      ).toBe("editor");
+      expect((await listAll("s1Viewer"))[id]).toBe("editor");
+      expect((await searchAll("s1Viewer"))[id]).toBe("editor");
+    }
+    for (const id of ids.guest)
+      expect((await listAll("guest"))[id]).toBe("viewer");
+    for (const id of ids.memberB)
+      expect((await listAll("memberB"))[id]).toBe("viewer");
+    // The trashed folder's row (s1Viewer, Editor) reaches its page: nothing.
+    for (const id of inFolder("fAt"))
+      expect((await listAll("s1Viewer"))[id]).toBeUndefined();
+    // The page in s1 whose folder_id names a personal-space folder: nothing for the row holder.
+    const stale = Object.values(arts).find(
+      (a) => a.space === "s1" && a.folderId === folderIds.fA1,
+    )?.id as string;
+    expect((await listAll("memberB"))[stale]).toBe("editor"); // memberB's role in s1, not the row
+    expect((await listAll("restricted"))[stale]).toBe("viewer"); // a restricted s1 editor: the cap
   });
 
   it("a restricted Every-space editor is viewer in a space created after the mapping, and can't create there", async () => {
@@ -505,7 +611,7 @@ describe("list levels come from SQL and equal authorize()", () => {
     expect(Object.keys(bySpace).sort()).toEqual(["s1", "s2", "s3", "s4"]);
     for (const levels of Object.values(bySpace))
       expect([...levels]).toEqual(["editor"]);
-    expect(Object.keys(got)).toHaveLength(12);
+    expect(Object.keys(got)).toHaveLength(14);
     const all = await listAll("everyEditor");
     for (const id of Object.keys(all))
       if (arts[id]?.space.startsWith("p"))
@@ -522,7 +628,7 @@ describe("list levels come from SQL and equal authorize()", () => {
     const want = { s1: "manager", s2: "editor", s3: "viewer", s4: "viewer" };
     for (const [id, l] of Object.entries(got))
       expect(l).toBe(want[arts[id]?.space as keyof typeof want]);
-    expect(Object.keys(got)).toHaveLength(12);
+    expect(Object.keys(got)).toHaveLength(14);
   });
 
   it("hand-written levels (not derived from spaceRankSql)", async () => {

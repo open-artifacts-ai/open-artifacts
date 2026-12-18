@@ -14,6 +14,7 @@ import {
   member,
   ns,
   hello as plainHello,
+  seedNoticeArtifact,
   up,
   waitFor,
 } from "./helpers.js";
@@ -55,6 +56,7 @@ async function setup(online: boolean, caps: string[]) {
     );
   }
   return {
+    userId: m.userId,
     d,
     hub,
     mach,
@@ -85,6 +87,7 @@ const note = (s: S, extra: Partial<BusNotice> = {}): BusNotice => ({
 });
 
 async function comeBack(s: S, caps: string[]) {
+  await seedNoticeArtifact("art1", s.userId);
   const d = await daemon(s.mach.token);
   d.send({ ...plainHello(id("h")), caps } as never);
   await waitFor(d, "hello_ok");

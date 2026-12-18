@@ -91,6 +91,37 @@ describe("hub hello cap limit negotiation (#3242)", () => {
     expect(roster.agents[0]?.waiting_permission?.kind).toBe("permission");
   });
 
+  it("sends Claude name origin only on rosters that requested it", async () => {
+    const m = await member();
+    const mach = await machine("Laptop", m.userId);
+    const d = await daemon(mach.token);
+    d.send({ ...hello(), caps: [BUS_CAPS.rosterNameChosen] } as ClientFrame);
+    await waitFor(d, "hello_ok");
+    const project = ns("origin");
+    for (const [ref, name, chosen] of [
+      ["auto", "proj-43", false],
+      ["named", "claude-2", true],
+    ] as const) {
+      d.send({
+        ...up(ref, ref, name, project),
+        kind: "claude-code",
+        ...(chosen ? { name_chosen: true } : {}),
+      } as ClientFrame);
+      await waitFor(d, "agent_ok");
+    }
+    const list = { v: 1, id: "l", type: "list", from_ref: "named" } as const;
+    d.send(list);
+    expect((await waitFor(d, "roster")).agents).toEqual([
+      expect.objectContaining({ bus_name: "claude-2", name_chosen: true }),
+      expect.objectContaining({ bus_name: "proj-43", name_chosen: false }),
+    ]);
+    d.send(hello("legacy"));
+    await waitFor(d, "hello_ok");
+    d.send({ ...list, id: "legacy-list" });
+    for (const row of (await waitFor(d, "roster")).agents)
+      expect(row).not.toHaveProperty("name_chosen");
+  });
+
   it("preserves strict backward compatibility for pre-#2759 (16-cap) and 0.289.0 (32-cap) daemons without x-oa-bus-max-caps", async () => {
     const m = await member();
 

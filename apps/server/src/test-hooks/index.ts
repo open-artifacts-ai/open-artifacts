@@ -1,7 +1,10 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
+  MCP_PATH,
+  MEMORY_MCP_PATH,
   type Member,
   newId,
+  OAuthClientHookInputSchema,
   type OAuthClientHookResult,
   OtpLatestInputSchema,
   type Role,
@@ -32,12 +35,17 @@ import { signSession } from "../auth/session.js";
 import { getDb } from "../db/client.js";
 import { users } from "../db/schema.js";
 import type { Env } from "../env.js";
-import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
+import { ApiError, toErrorResponse } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
-import { type GrantProps, oauthProvider } from "../mcp/oauth.js";
-import { oauthApi } from "../mcp/oauth-api.js";
+import type { GrantProps } from "../mcp/oauth.js";
+import {
+  authServer,
+  isMemoryEnabled,
+  OAUTH,
+  oauthApi,
+} from "../mcp/oauth-api.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
-import { mcpResource } from "../mcp/server.js";
+import { issuerOrigin, type McpEndpoint, mcpResource } from "../mcp/server.js";
 import type { AppType } from "../routes/index.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { purgeNow } from "../services/artifacts.js";
@@ -589,11 +597,12 @@ const HOOK_REDIRECT = "http://127.0.0.1/p5-oauth-callback";
 async function oauthClientFor(
   c: Context<AppEnv>,
   user: Member,
+  endpoint: McpEndpoint,
 ): Promise<OAuthClientHookResult> {
   // This install's OAuth store (OAUTH_STORE), shared by both calls below.
   const env = oauthEnv(c.env);
-  const origin = appOrigin(env);
-  const helpers = oauthApi(env);
+  const memoryOn = endpoint === MEMORY_MCP_PATH;
+  const helpers = oauthApi(env, memoryOn);
   const client = await helpers.createClient({
     redirectUris: [HOOK_REDIRECT],
     tokenEndpointAuthMethod: "none",
@@ -607,7 +616,7 @@ async function oauthClientFor(
       await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
     ),
   );
-  const resource = mcpResource(env);
+  const resource = mcpResource(env, endpoint);
   const props: GrantProps = { userId: user.id, clientName: "P5 test hook" };
   const { redirectTo } = await helpers.completeAuthorization({
     request: {
@@ -626,14 +635,13 @@ async function oauthClientFor(
     props,
   });
   const code = new URL(redirectTo).searchParams.get("code") ?? "";
-  const noApp = { fetch: () => new Response(null, { status: 404 }) };
   const ctx = execCtx(c) ?? {
     waitUntil() {},
     passThroughOnException() {},
     props: {},
   };
-  const res = await oauthProvider(env, noApp).fetch(
-    new Request(`${origin}/oauth/token`, {
+  const res = await authServer(env, memoryOn).fetch(
+    new Request(`${issuerOrigin(env)}${OAUTH.token}`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -883,6 +891,11 @@ export function mountTestHooks(app: AppType): void {
       return c.json(out);
     }
 
+    const oauthInput = OAuthClientHookInputSchema.safeParse(body);
+    if (!oauthInput.success) {
+      await audit(env, hook, ip, "refused");
+      return refused("bad_input");
+    }
     const email = oauthHookEmail(env);
     const user = normalizeEmail(email)
       ? await testUser(env, email, "member")
@@ -891,7 +904,15 @@ export function mountTestHooks(app: AppType): void {
       await audit(env, hook, ip, "refused", { email });
       return refused("user_refused");
     }
-    const out = await oauthClientFor(c, user);
+    const endpoint = oauthInput.data.resource ?? MCP_PATH;
+    if (
+      endpoint === MEMORY_MCP_PATH &&
+      !(await isMemoryEnabled(env, execCtx(c), user))
+    ) {
+      await audit(env, hook, ip, "refused", { email });
+      return refused("bad_input");
+    }
+    const out = await oauthClientFor(c, user, endpoint);
     await audit(env, hook, ip, "ok", { email, userId: user.id });
     return c.json(out);
   });

@@ -1,0 +1,58 @@
+# PR and release builds wrap the same prepackaged tree from package-win.mjs.
+appId: com.openartifacts.desktop
+productName: Open Artifacts
+copyright: Copyright © Open Artifacts
+asar: false
+
+directories:
+  output: release/win-nsis
+  buildResources: packaging
+
+files:
+  - package.json
+  - dist/main/electron-main.mjs
+  - dist/main/workspace.js
+  - dist/preload/tray.cjs
+  - dist/preload/entry.cjs
+  - dist/renderer/**/*
+
+extraResources:
+  - from: resources/runtime/oa-bus.mjs
+    to: runtime/oa-bus.mjs
+  - from: resources/runtime
+    filter:
+      - node.exe
+      - LICENSE.node
+    to: runtime
+  - from: resources/assets
+    to: assets
+  - from: resources/icons
+    to: icons
+
+# NSIS needs explicit HKCU registrations. See installer.nsh for the URL
+# handler and Open With entries that leave existing file defaults intact.
+protocols:
+  - name: Open Artifacts
+    schemes:
+      - open-artifacts
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: packaging/icons/icon.ico
+  executableName: Open Artifacts
+  # package-win.mjs supplies the Authenticode callback on signed releases.
+  signAndEditExecutable: true
+  verifyUpdateCodeSignature: true
+
+nsis:
+  include: packaging/installer.nsh
+  oneClick: true
+  perMachine: false
+  packElevateHelper: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Open Artifacts
+  artifactName: Open-Artifacts-${version}-win-${arch}-setup.${ext}

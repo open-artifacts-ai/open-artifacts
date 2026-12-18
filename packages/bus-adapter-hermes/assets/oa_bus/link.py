@@ -1,14 +1,17 @@
 """One connection to the bus daemon, held open for one Hermes root session."""
 
 import base64
+import ctypes
 import hashlib
 import os
 import socket
+import sys
 import threading
 import time
 
 from . import frames
-from .sockpath import bus_home, daemon_socket_path, socket_dir_problem
+from .proof import proof_servers
+from .sockpath import bus_home, daemon_socket_path, is_named_pipe_path, socket_dir_problem
 
 # The IPC marker (CONTRACT.md): the package version, stamped by the CLI's bundler.
 CLIENT_VERSION = "0.0.0"
@@ -38,6 +41,278 @@ class LinkError(Exception):
         self.refused = refused
 
 
+_GENERIC_READ = 0x80000000
+_GENERIC_WRITE = 0x40000000
+_OPEN_EXISTING = 3
+_FILE_FLAG_OVERLAPPED = 0x40000000
+_ERROR_BROKEN_PIPE = 109
+_ERROR_PIPE_BUSY = 231
+_ERROR_PIPE_NOT_CONNECTED = 233
+_ERROR_OPERATION_ABORTED = 995
+_ERROR_IO_PENDING = 997
+_WAIT_OBJECT_0 = 0
+_WAIT_TIMEOUT = 0x00000102
+_INFINITE = 0xFFFFFFFF
+
+
+def _make_overlapped_struct():
+    class _OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_size_t),
+            ("InternalHigh", ctypes.c_size_t),
+            ("Offset", ctypes.c_uint32),
+            ("OffsetHigh", ctypes.c_uint32),
+            ("hEvent", ctypes.c_void_p),
+        ]
+
+    return _OVERLAPPED
+
+
+_OVERLAPPED = _make_overlapped_struct()
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+def _load_kernel32():
+    if sys.platform != "win32":
+        raise OSError("Windows named pipes are only supported on win32")
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.WaitNamedPipeW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+    k32.WaitNamedPipeW.restype = ctypes.c_int
+    k32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+    k32.CreateEventW.restype = ctypes.c_void_p
+    k32.SetEvent.argtypes = [ctypes.c_void_p]
+    k32.SetEvent.restype = ctypes.c_int
+    k32.ResetEvent.argtypes = [ctypes.c_void_p]
+    k32.ResetEvent.restype = ctypes.c_int
+    k32.ReadFile.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_void_p,
+    ]
+    k32.ReadFile.restype = ctypes.c_int
+    k32.WriteFile.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_void_p,
+    ]
+    k32.WriteFile.restype = ctypes.c_int
+    k32.WaitForMultipleObjects.argtypes = [
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_int,
+        ctypes.c_uint32,
+    ]
+    k32.WaitForMultipleObjects.restype = ctypes.c_uint32
+    k32.GetOverlappedResult.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_int,
+    ]
+    k32.GetOverlappedResult.restype = ctypes.c_int
+    k32.CancelIoEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.CancelIoEx.restype = ctypes.c_int
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = ctypes.c_int
+    return k32
+
+
+class _WindowsPipeTransport:
+    """Bidirectional overlapped Windows named-pipe client matching Link's socket interface."""
+
+    def __init__(self, path, timeout=None, kernel32=None, get_last_error=None):
+        self._k32 = kernel32 if kernel32 is not None else _load_kernel32()
+        self._get_last_error = get_last_error if get_last_error is not None else ctypes.get_last_error
+        self._timeout = timeout
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._active_io = 0
+        self._closed = False
+        self._handle = None
+        self._read_event = None
+        self._write_event = None
+        self._close_event = None
+        self._connect(path, timeout)
+
+    def _connect(self, path, timeout):
+        deadline = None if timeout is None else (_monotonic() + max(0.0, float(timeout)))
+        while True:
+            handle = self._k32.CreateFileW(
+                path,
+                _GENERIC_READ | _GENERIC_WRITE,
+                0,
+                None,
+                _OPEN_EXISTING,
+                _FILE_FLAG_OVERLAPPED,
+                None,
+            )
+            if handle is not None and handle != 0 and handle != _INVALID_HANDLE_VALUE:
+                self._handle = handle
+                break
+            err = self._get_last_error()
+            if err == _ERROR_PIPE_BUSY:
+                if deadline is not None:
+                    rem_ms = int((deadline - _monotonic()) * 1000)
+                    if rem_ms <= 0:
+                        raise TimeoutError(f"timed out connecting to named pipe {path}")
+                    wait_ms = max(1, min(rem_ms, 5000))
+                else:
+                    wait_ms = 5000
+                if self._k32.WaitNamedPipeW(path, wait_ms):
+                    continue
+                err = self._get_last_error()
+            raise OSError(err, f"failed to open named pipe {path} (winerr={err})")
+
+        self._read_event = self._k32.CreateEventW(None, 1, 0, None)
+        self._write_event = self._k32.CreateEventW(None, 1, 0, None)
+        self._close_event = self._k32.CreateEventW(None, 1, 0, None)
+        if not self._read_event or not self._write_event or not self._close_event:
+            self.close()
+            raise OSError("failed to create Win32 overlapped pipe events")
+
+    def settimeout(self, timeout):
+        self._timeout = timeout
+
+    def _timeout_ms(self):
+        if self._timeout is None:
+            return _INFINITE
+        return max(1, int(float(self._timeout) * 1000))
+
+    def _begin_io(self):
+        with self._lock:
+            if self._closed or self._handle is None:
+                return None
+            self._active_io += 1
+            return self._handle
+
+    def _end_io(self):
+        with self._lock:
+            self._active_io -= 1
+            if self._active_io == 0:
+                self._cond.notify_all()
+
+    def _wait_overlapped(self, handle, ov, io_event):
+        handles = (ctypes.c_void_p * 2)(io_event, self._close_event)
+        res = self._k32.WaitForMultipleObjects(2, handles, 0, self._timeout_ms())
+        got = ctypes.c_uint32(0)
+        if res == _WAIT_OBJECT_0:
+            ok = self._k32.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(got), 0)
+            if ok:
+                return got.value, 0
+            return 0, self._get_last_error()
+        self._k32.CancelIoEx(handle, ctypes.byref(ov))
+        self._k32.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(got), 1)
+        if res == _WAIT_TIMEOUT:
+            raise TimeoutError("named pipe I/O timed out")
+        return 0, _ERROR_OPERATION_ABORTED
+
+    def recv(self, size):
+        handle = self._begin_io()
+        if handle is None:
+            return b""
+        try:
+            self._k32.ResetEvent(self._read_event)
+            buf = ctypes.create_string_buffer(size)
+            got = ctypes.c_uint32(0)
+            ov = _OVERLAPPED()
+            ov.hEvent = self._read_event
+            ok = self._k32.ReadFile(handle, buf, size, ctypes.byref(got), ctypes.byref(ov))
+            if ok:
+                return buf.raw[: got.value]
+            err = self._get_last_error()
+            if err == _ERROR_IO_PENDING:
+                n, err = self._wait_overlapped(handle, ov, self._read_event)
+                if err == 0:
+                    return buf.raw[:n]
+            if err in (_ERROR_BROKEN_PIPE, _ERROR_PIPE_NOT_CONNECTED, _ERROR_OPERATION_ABORTED):
+                return b""
+            raise OSError(err, f"named pipe read failed (winerr={err})")
+        finally:
+            self._end_io()
+
+    def sendall(self, data):
+        view = memoryview(data)
+        total = len(view)
+        offset = 0
+        while offset < total:
+            handle = self._begin_io()
+            if handle is None:
+                raise OSError("named pipe closed")
+            try:
+                self._k32.ResetEvent(self._write_event)
+                chunk = bytes(view[offset:])
+                buf = ctypes.create_string_buffer(chunk, len(chunk))
+                written = ctypes.c_uint32(0)
+                ov = _OVERLAPPED()
+                ov.hEvent = self._write_event
+                ok = self._k32.WriteFile(handle, buf, len(chunk), ctypes.byref(written), ctypes.byref(ov))
+                if ok:
+                    n = written.value
+                else:
+                    err = self._get_last_error()
+                    if err == _ERROR_IO_PENDING:
+                        n, err = self._wait_overlapped(handle, ov, self._write_event)
+                        if err != 0:
+                            raise OSError(err, f"named pipe write failed (winerr={err})")
+                    else:
+                        raise OSError(err, f"named pipe write failed (winerr={err})")
+                if n <= 0:
+                    raise OSError("named pipe closed during write")
+                offset += n
+            finally:
+                self._end_io()
+
+    def shutdown(self, _how=None):
+        with self._lock:
+            self._closed = True
+            handle = self._handle
+            close_event = self._close_event
+        if close_event:
+            self._k32.SetEvent(close_event)
+        if handle:
+            self._k32.CancelIoEx(handle, None)
+
+    def close(self):
+        self.shutdown()
+        with self._cond:
+            while self._active_io > 0:
+                self._cond.wait(timeout=0.05)
+            handle, self._handle = self._handle, None
+            re, self._read_event = self._read_event, None
+            we, self._write_event = self._write_event, None
+            ce, self._close_event = self._close_event, None
+        for h in (handle, re, we, ce):
+            if h:
+                self._k32.CloseHandle(h)
+
+
+def _open_transport(path, timeout):
+    if is_named_pipe_path(path) or sys.platform == "win32":
+        return _WindowsPipeTransport(path, timeout=timeout)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(path)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
 # #1608: the daemon's binding token per ref, in memory only. A reconnect is a new Link and echoes it.
 _BIND_TOKENS = {}
 
@@ -51,7 +326,8 @@ class Link:
         # #1822: this link's proof, in memory only (never written or logged); set once the
         # daemon took its hash. A reconnect is a new Link, so a new proof.
         self.proof = None
-        self._candidate = None  # the proof this link offered; a retry offers the same one
+        self.proof_origin = None
+        self._candidates = None  # one proof per origin; a retry offers the same one
         self._tried_at = None
         self._proving = False
         self._hello = {
@@ -63,7 +339,7 @@ class Link:
             "pid": pid,
             "cwd": cwd,
             "proposed_name": name,
-            "caps": ["mailbox", "pending", "follow", "link"],
+            "caps": ["mailbox", "pending", "follow", "link", "link_origin"],
             **({"bind_token": _BIND_TOKENS[ref]} if ref in _BIND_TOKENS else {}),
             "attest": {"proc_start": proc_start} if proc_start else {},
         }
@@ -88,12 +364,15 @@ class Link:
         problem = socket_dir_problem(self._home)
         if problem:
             raise LinkError(problem)
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(HELLO_TIMEOUT_S)
         try:
-            sock.connect(daemon_socket_path(self._home))
+            path = daemon_socket_path(self._home)
         except OSError as e:
-            sock.close()
+            raise LinkError(f"the daemon is not reachable: {e}") from None
+        if is_named_pipe_path(path) and path.lower().startswith("\\\\.\\pipe\\oa-bus-none-"):
+            raise LinkError("the daemon is not reachable: pipe-secret missing")
+        try:
+            sock = _open_transport(path, HELLO_TIMEOUT_S)
+        except OSError as e:
             raise LinkError(f"the daemon is not reachable: {e}") from None
         sock.settimeout(None)
         self._sock = sock
@@ -113,9 +392,9 @@ class Link:
         `link`. Any failure leaves this root unlinked; the link and every tool keep working."""
         try:
             caps = self.welcome.get("caps")
-            if not isinstance(caps, list) or "link" not in caps:
+            if not isinstance(caps, list) or "link" not in caps or "link_origin" not in caps:
                 return
-            self._candidate = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
+            self._candidates = {}
             self._attempt()
         except Exception:
             pass
@@ -124,7 +403,7 @@ class Link:
         """A later turn: offers the same proof again when the daemon did not take it (its hub link
         was down), at most once per PROOF_RETRY_S. Does nothing once taken, or without the cap."""
         try:
-            if self.proof is not None or self._candidate is None or self._ended:
+            if self.proof is not None or self._candidates is None or self._ended:
                 return
             if _monotonic() - self._tried_at < PROOF_RETRY_S:
                 return
@@ -139,10 +418,16 @@ class Link:
             self._proving = True
         try:
             self._tried_at = _monotonic()
-            hash_ = hashlib.sha256(self._candidate.encode("ascii")).hexdigest()
-            r = self.request({"type": "link_proof", "hash": hash_}, PROOF_TIMEOUT_S)
-            if r.get("type") == "link_proofed" and r.get("bound") is True and not self._ended:
-                self.proof = self._candidate
+            for origin in dict.fromkeys(origin for origin, _ in proof_servers().values()):
+                if origin not in self._candidates:
+                    self._candidates[origin] = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
+                candidate = self._candidates[origin]
+                hash_ = hashlib.sha256(candidate.encode("ascii")).hexdigest()
+                r = self.request({"type": "link_proof", "hash": hash_, "origin": origin}, PROOF_TIMEOUT_S)
+                if r.get("type") == "link_proofed" and r.get("bound") is True and not self._ended:
+                    self.proof_origin = origin
+                    self.proof = candidate
+                    break
         except Exception:
             pass
         finally:

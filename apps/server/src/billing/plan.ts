@@ -17,7 +17,7 @@ import { ApiError } from "../http/errors.js";
 
 // Self-serve billing, install side: the plan this install is on and what it
 // allows. One source (effectivePlan) for every check: the cap on every
-// caller but the org owner (services/users.ts), the team-feature refusals
+// caller but the billing contact (services/users.ts), the team-feature refusals
 // (requireTeamPlan), the artifact writes in shared spaces (policy can) and
 // Me.instance.billing.
 //
@@ -126,7 +126,7 @@ export function parseStored<T>(
 }
 
 /**
- * What the plan locks, for everyone but the org owner (the "plan" cap) and
+ * What the plan locks, for everyone but the billing contact (the "plan" cap) and
  * for the owner's team features:
  * - solo: a Solo instance. Team features answer plan_required; an invite is
  *   allowed while the trial was never used (it starts the trial).
@@ -135,7 +135,7 @@ export function parseStored<T>(
  * - viewOnly: an unpaid Solo (reason solo_unpaid). Binds EVERYONE, the org
  *   owner included: publishing and live-data writes are refused (403
  *   plan_read_only, planRefuses and publish), team features as under solo.
- *   Non-owners carry the "plan" cap as under solo. Reads, sharing and billing
+ *   Everyone except the billing contact carries the "plan" cap as under solo. Reads, sharing and billing
  *   keep working.
  */
 export type PlanLock = {

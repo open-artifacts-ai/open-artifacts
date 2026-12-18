@@ -6,13 +6,19 @@
 /** Setup's default install name (`--name`); the Worker name equals it. */
 export const DEFAULT_INSTALL_NAME = "open-artifacts";
 
-export type SecretKind = "cloudflare" | "access" | "analytics" | "pat";
+export type SecretKind =
+  | "cloudflare"
+  | "access"
+  | "analytics"
+  | "quonfig"
+  | "pat";
 
 /** The read prompt label per secret. */
 export const SECRET_LABELS: Record<SecretKind, string> = {
   cloudflare: "Cloudflare deploy token",
   access: "Cloudflare Access token",
   analytics: "Cloudflare analytics token",
+  quonfig: "Quonfig SDK key",
   pat: "Open Artifacts token",
 };
 
@@ -21,6 +27,7 @@ export const SECRET_ENV_VARS = {
   cloudflare: "CLOUDFLARE_API_TOKEN",
   access: "OA_ACCESS_TOKEN",
   analytics: "ANALYTICS_TOKEN",
+  quonfig: "QUONFIG_SDK_KEY",
 } as const satisfies Record<Exclude<SecretKind, "pat">, string>;
 
 /**

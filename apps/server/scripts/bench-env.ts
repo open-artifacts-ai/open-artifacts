@@ -334,9 +334,18 @@ export class DOState {
   constructor(readonly id: { name: string; toString(): string }) {}
   readonly db = new DatabaseSync(":memory:");
   readonly sockets: FakeSocket[] = [];
+  private readonly kvEntries = new Map<string, unknown>();
   alarm: number | null = null;
   readonly storage = {
     sql: new SqlStorageShim(this.db),
+    kv: {
+      get: <T>(key: string) =>
+        structuredClone(this.kvEntries.get(key)) as T | undefined,
+      put: (key: string, value: unknown) => {
+        this.kvEntries.set(key, structuredClone(value));
+      },
+      delete: (key: string) => this.kvEntries.delete(key),
+    },
     getAlarm: async () => this.alarm,
     setAlarm: async (t: number) => {
       this.alarm = t;
@@ -357,6 +366,7 @@ export class DOState {
       }
     },
     deleteAll: async () => {
+      this.kvEntries.clear();
       for (const { name } of this.db
         .prepare("select name from sqlite_master where type = 'table'")
         .all() as { name: string }[])

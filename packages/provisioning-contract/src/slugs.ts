@@ -87,6 +87,41 @@ export const RESERVED_SLUGS: readonly string[] = [
 ];
 
 /**
+ * open-artifacts-cloud#677: brand and internal look-alikes that public
+ * self-serve signup must not claim, but admin provisioning and `recheck` may
+ * (so we can reserve `hq.<app-domain>` ourselves). Kept apart from
+ * RESERVED_SLUGS on purpose: that list is a hard block everywhere.
+ */
+export const SIGNUP_RESERVED_SLUGS: readonly string[] = [
+  "oa",
+  "hq",
+  "build",
+  "core",
+  "studio",
+  "meta",
+  "oa-hq",
+  "oa-core",
+  "oa-team",
+  "cloud",
+  "blog",
+  "changelog",
+  "pricing",
+  "community",
+  "bus",
+  "agents",
+  "about",
+  "careers",
+  "press",
+  "brand",
+  "enterprise",
+  "platform",
+  "engineering",
+  "eng",
+  "product",
+  "design",
+];
+
+/**
  * "ok", "invalid" (the regex, or "--" at positions 3-4: IDNA-reserved, so
  * "xn--" punycode could render as another name) or "reserved".
  */
@@ -105,5 +140,24 @@ export function slugError(
   slug: string,
 ): "slug_invalid" | "slug_reserved" | null {
   const r = slugRule(slug);
+  return r === "ok" ? null : r === "invalid" ? "slug_invalid" : "slug_reserved";
+}
+
+/**
+ * The signup rule: `slugRule`, plus SIGNUP_RESERVED_SLUGS as "reserved". The
+ * admin paths (install creation and `recheck`) keep using `slugRule`, so they
+ * still allow the brand slugs above (open-artifacts-cloud#677).
+ */
+export function signupSlugRule(slug: string): "ok" | "invalid" | "reserved" {
+  const r = slugRule(slug);
+  if (r !== "ok") return r;
+  return SIGNUP_RESERVED_SLUGS.includes(slug) ? "reserved" : "ok";
+}
+
+/** `slugError` for the signup rule: `slug_reserved` for either reserved list. */
+export function signupSlugError(
+  slug: string,
+): "slug_invalid" | "slug_reserved" | null {
+  const r = signupSlugRule(slug);
   return r === "ok" ? null : r === "invalid" ? "slug_invalid" : "slug_reserved";
 }

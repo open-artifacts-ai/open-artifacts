@@ -715,8 +715,8 @@ function seedPurgeable(
 }
 
 /**
- * The OAuthProvider wrap (B14-2) on the real path: the Worker's default
- * export (serveAppHost → per-isolate OAuthProvider → app, plus the outer
+ * The OAuth wrap (B14-2) on the real path: the Worker's default
+ * export (serveAppHost → OAuth server dispatch → app, plus the outer
  * security headers) vs the Hono app called directly. Sample: p95 of
  * (wrapped − direct) for an authenticated app request.
  */

@@ -1,5 +1,6 @@
-import type { Me } from "@oa/shared";
+import { type Me, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { useState } from "react";
+import { useFlag } from "../api/useFlag";
 import { Notice } from "../layout/Notice";
 import { shownDirectoryMode } from "../layout/SyncBanner";
 import { THAW_COPY } from "../layout/thawCopy";
@@ -20,10 +21,12 @@ const readThaw = () => {
  * a new thaw has a new id, so it shows again.
  */
 export function ThawBanner({ me }: { me: Me | null }) {
+  const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
   const [dismissed, setDismissed] = useState(readThaw);
   const role = me?.user.role;
   const t = me?.instance.directory?.lastThaw;
   if (
+    !directoryEnabled ||
     !t ||
     t.reverted < 1 ||
     t.names.length < 1 ||

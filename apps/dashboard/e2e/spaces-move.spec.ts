@@ -53,7 +53,9 @@ test.describe("1280 light", () => {
     await openDetails(page, width);
     await page.getByRole("button", { name: "Move" }).click();
     const d = page.getByRole("dialog", { name: 'Move "Landing page" to' });
-    await d.getByRole("radio", { name: /^Engineering/ }).check();
+    const group = d.getByRole("group", { name: "Shared folders" });
+    await expect(group.getByText("Shared folders")).toBeVisible();
+    await group.getByRole("radio", { name: /^Engineering/ }).check();
     await expect(d).toContainText("You can't move it back to Personal.");
     await settle(page);
     const v = await axeRun(page);

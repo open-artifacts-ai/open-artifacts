@@ -36,7 +36,6 @@ export async function startCodexProxy(opts: {
   tokenFile?: string;
 }): Promise<void> {
   const home = busHome();
-  const socket = daemonSocketPath(home);
   const proxy = new CodexProxy({
     instance: opts.instance,
     token: () =>
@@ -48,7 +47,7 @@ export async function startCodexProxy(opts: {
       const problem = socketDirProblem(home);
       return problem
         ? Promise.reject(new Error(problem))
-        : connectDaemon({ path: socket, hello });
+        : connectDaemon({ path: daemonSocketPath(home), hello });
     },
   });
   // The instance's own instructions, when it answers in time; tools work without them.

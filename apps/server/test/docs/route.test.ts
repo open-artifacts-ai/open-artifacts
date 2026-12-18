@@ -42,6 +42,7 @@ let ownerPat: string;
 let viewerPat: string;
 
 const savedPlan = (env as { PLAN?: string }).PLAN;
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 
 async function mk(prefix: string, role: Member["role"]): Promise<U> {
@@ -64,7 +65,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 const mkDoc = async (visibility: "private" | "team" | "public" = "private") => {

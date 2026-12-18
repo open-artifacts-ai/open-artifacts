@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { displayKind, stripTerminalControls } from "@oa/bus-ipc";
 import type { Ctx } from "../context.ts";
 import { ago, cols, cutCols, cutMiddle } from "../copy.ts";
@@ -23,6 +24,7 @@ export type StatusAgent = {
   kind: string;
   machine: string;
   state: "live" | "queued";
+  name_chosen?: boolean | undefined;
   status?: string | undefined;
   status_label?: string | undefined;
   status_at?: string | undefined;
@@ -50,6 +52,8 @@ export type StatusScreen = {
   verdict: Verdict;
   machine?: string | undefined;
   instances: InstanceView[];
+  folderHint?: string | undefined;
+  memoryHint?: string | undefined;
   /** Printed between instances and Agents only when non-empty (#3328 S2). */
   attention?: AttentionItem[];
   /** Omitted when the daemon or all instances are down. */
@@ -80,6 +84,22 @@ export function terminalWidth(ctx: Pick<Ctx, "stdout" | "env">): number {
   return 80;
 }
 
+/** Leave the command intact. Prefer the folder name when the full path won't fit. */
+export function unmappedFolderHint(
+  style: Style,
+  folder: string,
+  busCmd: string,
+  width: number,
+): string {
+  const fix = ` has no instance. Run ${cleanText(busCmd)} use.`;
+  const room = Math.max(4, width - cols(fix) - 2);
+  const dir = cleanText(folder);
+  const more = glyph(style, "more");
+  const short = cutMiddle(dir, room, more);
+  const name = cols(short) <= room ? short : cutCols(basename(dir), room, more);
+  return `  ${name}${fix}`;
+}
+
 /** Compact machine label for the verdict line and agent rows. */
 export function shortMachine(label: string): string {
   const s = cleanText(label);
@@ -99,10 +119,15 @@ const SHORT_APP: Record<string, string> = {
   codex: "Codex",
   antigravity: "agy",
   opencode: "OpenCode",
+  cyberstrike: "CyberStrike",
   pi: "Pi",
   omp: "omp",
   hermes: "Hermes",
   openclaw: "OpenClaw",
+  freehand: "FreeHand",
+  t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 
 /** Compact app label for agent rows. */
@@ -132,7 +157,7 @@ export function shortNamespace(ns: string): string {
 }
 
 const DEFAULT_NAME =
-  /^(agent|claude|code|codex|opencode|pi|omp|hermes|openclaw|agy)(-\d+)?$/i;
+  /^(agent|claude|code|codex|opencode|cyberstrike|pi|omp|hermes|openclaw|agy|freehand|t3code|kimi-work|gemini-cli)(-\d+)?$/i;
 
 /**
  * Harness-generated default names with no real status (or only "starting")
@@ -140,7 +165,8 @@ const DEFAULT_NAME =
  */
 export function isUnnamedHidden(a: StatusAgent): boolean {
   if (a.waiting?.kind === "permission") return false;
-  if (!DEFAULT_NAME.test(a.name.trim())) return false;
+  // Older daemons omit name origin, so keep their default-name fallback.
+  if (a.name_chosen ?? !DEFAULT_NAME.test(a.name.trim())) return false;
   if (!a.status) return true;
   if (a.status === "idle") {
     const label = a.status_label?.trim() ?? "";
@@ -306,6 +332,12 @@ export function renderStatusScreen(
       }
     }
   }
+
+  if (screen.folderHint) lines.push(screen.folderHint);
+  if (screen.memoryHint)
+    lines.push(
+      ...wrapWithPrefix("  ", 2, "  ", 2, screen.memoryHint, width, more),
+    );
 
   // 2b. Needs attention (#3328 S2) — only when something is wrong
   const attention = screen.attention ?? [];
@@ -643,6 +675,7 @@ export function renderInstancesDetail(
   style: Style,
   instances: InstanceDetailRow[],
   folders: [string, string][],
+  folderHint?: string,
 ): string[] {
   const p = (tone: Parameters<typeof paint>[1], s: string) =>
     paint(style, tone, s);
@@ -655,13 +688,15 @@ export function renderInstancesDetail(
         ? p("success", `${g("done")} connected`)
         : p("danger", `${g("cross")} not connected`);
     const count = `${i.agents} ${i.agents === 1 ? "agent" : "agents"}`;
+    const name = cleanText(i.name);
     lines.push(
-      `  ${bold(style, cleanText(i.name))}${i.main ? p("muted", " (main)") : ""}  ${cleanText(i.url)}  ${badge}  ${p("muted", count)}`,
+      `  ${bold(style, name)}${i.main && name !== "main" ? p("muted", " (main)") : ""}  ${cleanText(i.url)}  ${badge}  ${p("muted", count)}`,
     );
     for (const guest of i.guests) {
       lines.push(`    ${p("muted", `guest session: ${cleanText(guest)}`)}`);
     }
   }
+  if (folderHint) lines.push(folderHint);
   if (folders.length > 0) {
     lines.push("", bold(style, "Folders"));
     for (const [dir, inst] of folders) {

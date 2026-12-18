@@ -71,7 +71,7 @@ const notes = (o: object = {}) => ({
 const withOps = (m: Me): Me => ({ ...m, spaces: [...(m.spaces ?? []), OPS] });
 /** The Details panel's Space value (the dd after the "Space" dt). */
 const spaceValue = () =>
-  screen.getByText("Space", { selector: "dt" }).nextElementSibling;
+  screen.getByText("Folder", { selector: "dt" }).nextElementSibling;
 const details = (id: string) => `/a/${id}?panel=open&tab=details`;
 const openMove = async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Move" }));
@@ -83,6 +83,13 @@ it("self-hosted: no Move, even for the owner", async () => {
   expect(
     await screen.findByRole("button", { name: "Delete artifact" }),
   ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
+});
+
+it("hosted without shared roots hides the Folder row and Move", async () => {
+  mountHosted(details(LANDING), true, (me) => ({ ...me, spaces: [] }));
+  await screen.findByRole("button", { name: "Delete artifact" });
+  expect(screen.queryByText("Folder", { selector: "dt" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
 });
 
@@ -110,9 +117,14 @@ it("targets: spaces you can publish to, with your role; Personal shown but not a
     "OpsEditor",
     "PersonalNot allowed",
   ]);
+  const shared = within(d).getByRole("group", { name: "Shared folders" });
+  expect(within(shared).getByText("Shared folders")).toBeVisible();
+  expect(within(shared).getAllByRole("radio")).toEqual([radios[0]]);
   expect(radios[1]).toBeDisabled();
   expect(
-    within(d).getByText("Space artifacts can't move back to Personal."),
+    within(d).getByText(
+      "Artifacts in shared folders can't move back to Personal.",
+    ),
   ).toBeVisible();
 });
 
@@ -121,7 +133,9 @@ it("out of Personal, Personal isn't listed at all", async () => {
   const d = await openMove();
   expect(within(d).queryByText("Not allowed")).toBeNull();
   expect(
-    within(d).queryByText("Space artifacts can't move back to Personal."),
+    within(d).queryByText(
+      "Artifacts in shared folders can't move back to Personal.",
+    ),
   ).toBeNull();
 });
 
@@ -246,7 +260,7 @@ it("space_forbidden keeps the dialog open with the copy, and no toast", async ()
   fireEvent.click(within(d).getByRole("button", { name: "Move" }));
   expect(
     await within(d).findByText(
-      "You can't publish to this space. Ask a space manager to make you an editor.",
+      "You can't publish to this shared folder. Ask a folder manager to make you an editor.",
     ),
   ).toBeVisible();
   expect(screen.queryByText("Couldn't move the artifact.")).toBeNull();
@@ -306,8 +320,6 @@ it("space_personal (defensive) shows its copy", async () => {
   fireEvent.click(within(d).getByRole("radio", { name: /^Ops/ }));
   fireEvent.click(within(d).getByRole("button", { name: "Move" }));
   expect(
-    await within(d).findByText(
-      "Personal spaces can't be used here. Pick a shared space.",
-    ),
+    await within(d).findByText("Choose a shared folder instead of Personal."),
   ).toBeVisible();
 });

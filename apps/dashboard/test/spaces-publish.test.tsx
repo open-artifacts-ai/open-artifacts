@@ -30,26 +30,40 @@ const openUpload = async () => {
   });
   return screen.findByRole("dialog", { name: "Create artifact" });
 };
-const space = () => screen.findByRole("combobox", { name: "Space" });
+const space = () => screen.findByRole("combobox", { name: "Top-level folder" });
 
-it("the Space select comes first, with its helper; Personal, then publishable spaces by name", async () => {
+it("Upload lists Personal before the shared folders you can publish to", async () => {
   mountHosted("/");
   const d = await openUpload();
   const box = await space();
   const fields = [...d.querySelectorAll("label, [role=combobox], input")];
-  expect(fields.indexOf(box)).toBeLessThan(
-    fields.indexOf(within(d).getByLabelText("Title")),
+  expect(fields.indexOf(within(d).getByLabelText("Title"))).toBeLessThan(
+    fields.indexOf(box),
   );
   expect(
     within(d).getByText(
-      "Only you can see it until you share it or move it to a space.",
+      "Only you can see it until you share it or move it to a shared folder.",
     ),
   ).toBeVisible();
   expect(box).toHaveTextContent("Personal");
   fireEvent.click(box);
+  const list = await screen.findByRole("listbox");
+  const shared = within(list).getByRole("group", { name: "Shared folders" });
+  expect(within(shared).getByText("Shared folders")).toBeVisible();
+  expect(within(shared).getByRole("option")).toHaveTextContent("Engineering");
   expect(
     (await screen.findAllByRole("option")).map((o) => o.textContent),
   ).toEqual(["Personal", "Engineering"]); // Exec (viewer) is hidden
+});
+
+it("hides the top-level picker when every shared folder is read-only", async () => {
+  mountHosted("/", true, (me) => ({
+    ...me,
+    spaces: me.spaces?.map((space) => ({ ...space, myRole: "viewer" })),
+  }));
+  const dialog = within(await openUpload());
+  expect(dialog.queryByText("Top-level folder")).toBeNull();
+  expect(dialog.queryByText(/Only you can see it/)).toBeNull();
 });
 
 it("the helper follows the selection: Personal, then a space", async () => {
@@ -58,22 +72,22 @@ it("the helper follows the selection: Personal, then a space", async () => {
   expect(await space()).toHaveTextContent("Personal");
   expect(
     within(d).getByText(
-      "Only you can see it until you share it or move it to a space.",
+      "Only you can see it until you share it or move it to a shared folder.",
     ),
   ).toBeVisible();
   expect(
-    within(d).queryByText("People in this space get access by their role."),
+    within(d).queryByText("People in Engineering get access by their role."),
   ).toBeNull();
   fireEvent.click(await space());
   fireEvent.click(await screen.findByRole("option", { name: "Engineering" }));
   expect(
     await within(d).findByText(
-      "People in this space get access by their role.",
+      "People in Engineering get access by their role.",
     ),
   ).toBeVisible();
   expect(
     within(d).queryByText(
-      "Only you can see it until you share it or move it to a space.",
+      "Only you can see it until you share it or move it to a shared folder.",
     ),
   ).toBeNull();
 });
@@ -93,10 +107,10 @@ it("inside a space you can publish to, it's preselected and sent as spaceId", as
 
 it("Personal sends no spaceId (the server's default)", async () => {
   const seen = calls("POST");
-  mountHosted("/");
-  await openUpload();
-  await space();
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  mountHosted("/", true, (me) => ({ ...me, spaces: [] }));
+  const dialog = within(await openUpload());
+  expect(dialog.queryByText("Top-level folder")).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Create" }));
   await waitFor(() =>
     expect(
       seen.find((c) => c.path === "/api/v1/artifacts")?.body,
@@ -130,24 +144,34 @@ it("inside Personal, Personal is preselected", async () => {
 it("inside a view-only space there is no Upload at all", async () => {
   mountHosted(`/?space=${EXEC}`);
   await screen.findByRole("heading", { level: 1, name: "Exec" });
-  await screen.findByText("You're a viewer");
+  await screen.findByText("View only");
   expect(screen.queryByRole("button", { name: "Upload files" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Upload files or folder" }),
+  ).toBeNull();
   expect(screen.queryByTestId("upload-files")).toBeNull();
 });
 
-it("inside a space you can publish to, the header has Upload files and Upload folder", async () => {
+// library.header_v2 (GA): one compact Upload button whose popover offers files
+// or a folder.
+it("inside a space you can publish to, the header's Upload offers files and a folder", async () => {
   mountHosted(`/?space=${ENG}`);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Upload files or folder" }),
+  );
   expect(
-    await screen.findByRole("button", { name: "Upload files" }),
+    await screen.findByRole("button", { name: "Choose files" }),
   ).toBeVisible();
-  expect(screen.getByRole("button", { name: "Upload folder" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Choose folder" })).toBeVisible();
 });
 
 it("spaces off: no Space select and no spaceId", async () => {
   const seen = calls("POST");
   mount("/");
   await openUpload();
-  expect(screen.queryByRole("combobox", { name: "Space" })).toBeNull();
+  expect(
+    screen.queryByRole("combobox", { name: "Top-level folder" }),
+  ).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "Create" }));
   await waitFor(() =>
     expect(
@@ -173,7 +197,7 @@ it("403 space_forbidden shows Design's copy in the dialog", async () => {
   fireEvent.click(within(d).getByRole("button", { name: "Create" }));
   expect(
     await within(d).findByText(
-      "You can't publish to this space. Ask a space manager to make you an editor.",
+      "You can't publish to this shared folder. Ask a folder manager to make you an editor.",
     ),
   ).toBeVisible();
   expect(within(d).queryByText("server text")).toBeNull();

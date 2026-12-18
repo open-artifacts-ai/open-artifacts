@@ -714,7 +714,7 @@ describe("status.ts", () => {
           a,
         )
         .one();
-      expect(statusFields(row)).toEqual({
+      expect(statusFields(row, 4000)).toEqual({
         status: "working",
         statusLabel: "building PR",
         statusAt: new Date(1000).toISOString(),
@@ -750,7 +750,7 @@ describe("status.ts", () => {
           a,
         )
         .one();
-      expect(statusFields(afterClear)).toEqual({
+      expect(statusFields(afterClear, 4000)).toEqual({
         status: "working",
         statusLabel: "building PR",
         statusAt: new Date(1000).toISOString(),

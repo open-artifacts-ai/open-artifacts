@@ -1,0 +1,147 @@
+import OpenArtifactsCore
+import SwiftUI
+
+struct InboxFilterSheet: View {
+  let model: InboxSearchModel
+  let close: () -> Void
+  @State private var draft: InboxFilters
+
+  init(model: InboxSearchModel, close: @escaping () -> Void) {
+    self.model = model
+    self.close = close
+    _draft = State(initialValue: model.filters)
+  }
+
+  var body: some View {
+    TriageSheetTitle(title: "Inbox filters", close: close)
+    Text("Quick view").triageText(15, 700).foregroundStyle(OA.text)
+    OAFlowLayout(spacing: 8) {
+      ForEach(draft.chips, id: \.self) { chip in
+        FilterChip(title: chip.rawValue, selected: draft.chip == chip, wrapped: true) { draft.select(chip) }
+      }
+    }
+    Text("Search").triageText(15, 700).foregroundStyle(OA.text)
+    SearchField(text: Binding(get: { draft.text }, set: { draft.search($0) }),
+                prompt: "project:acme from:Product", live: true)
+    Text("Sort").triageText(15, 700).foregroundStyle(OA.text)
+    FilterStrip(choices: InboxFilters.Order.allCases, selected: draft.order) { draft.order = $0 }
+    Text("Group by").triageText(15, 700).foregroundStyle(OA.text)
+    FilterStrip(choices: InboxFilters.Group.allCases, selected: draft.group) { draft.group = $0 }
+    FilterButtons(label: "Apply") {
+      model.filters.reset()
+      close()
+    } apply: {
+      model.filters = draft
+      close()
+    }
+  }
+}
+
+struct SavedSearchSheet: View {
+  let model: InboxSearchModel
+  let close: () -> Void
+  @State var name = ""
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    TriageSheetTitle(title: "Saved searches", button: "Done", close: close)
+    if !model.saved.isEmpty {
+      VStack(spacing: 0) {
+        ForEach(model.saved) { search in
+          TriageSheetLine(icon: "bookmark", title: search.name, last: search.id == model.saved.last?.id) {
+            model.restore(search)
+            close()
+          }
+        }
+      }
+      .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
+    }
+    Text("Save this view").triageText(15, 700).foregroundStyle(OA.text)
+    let view = model.filters
+    Text([view.text.isEmpty ? "All items" : view.text, view.chip.rawValue, view.order.rawValue,
+          view.group == .none ? nil : view.group.rawValue].compactMap { $0 }.joined(separator: " · "))
+      .triageText(13).foregroundStyle(OA.text2)
+    TextField("Search name", text: $name, prompt: OA.prompt("Search name"))
+      .focused($focused).oaInput(focused: focused, error: name.utf16.count > 64)
+    if let error = model.saveError {
+      ActionErrorBanner(message: error) { model.saveError = nil }
+    }
+    Button("Save search") {
+      Task { if await model.save(name: name) { close() } }
+    }
+    .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+    .disabled(model.saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf16.count > 64)
+    .announceChanges(model.saving ? "Saving search" : model.saveError)
+    .task { await model.loadSaved() }
+  }
+}
+
+struct SnoozeSheet: View {
+  let item: InboxItem
+  let close: () -> Void
+  let choose: (Date) -> Void
+  @State var custom = false
+  @State private var picked = SnoozePreset.tomorrow.date(from: .now) ?? Date.now.addingTimeInterval(3600)
+
+  var body: some View {
+    if custom {
+      TriageSheetTitle(title: "Pick time", button: "Back") { custom = false }
+      Text("Return to Inbox").triageText(15).foregroundStyle(OA.text)
+      DatePicker("Return to Inbox", selection: $picked, in: Date.now...SnoozePreset.latest(from: .now),
+                 displayedComponents: [.date, .hourAndMinute])
+        .labelsHidden().frame(maxWidth: .infinity, alignment: .leading).oaInput()
+      let zone = TimeZone.current
+      Text("Local time · \(zone.localizedName(for: .generic, locale: .current) ?? zone.identifier)")
+        .triageText(13).foregroundStyle(OA.text2)
+      TimelineView(.everyMinute) { tick in
+        Button("Snooze") { if picked > .now { choose(picked) } }
+          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+          .disabled(picked <= tick.date)
+      }
+    } else {
+      TriageSheetTitle(title: "Snooze until", close: close)
+      Text([item.artifact?.title, "Local time"].compactMap { $0 }.joined(separator: " · "))
+        .triageText(13).foregroundStyle(OA.text2)
+      TimelineView(.everyMinute) { tick in
+        VStack(spacing: 0) {
+          ForEach(SnoozePreset.allCases, id: \.self) { preset in
+            if let date = preset.date(from: tick.date) {
+              TriageSheetLine(icon: "clock", title: preset.rawValue, detail: detail(preset, date)) {
+                if let until = preset.date(from: .now) { choose(until) }
+              }
+            }
+          }
+          TriageSheetLine(icon: "calendar", title: "Pick time", last: true, chevron: true) { custom = true }
+        }
+        .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
+      }
+    }
+  }
+
+  private func detail(_ preset: SnoozePreset, _ date: Date) -> String {
+    switch preset {
+    case .hour, .laterToday: date.formatted(date: .omitted, time: .shortened)
+    case .tomorrow: date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    case .nextWeek: date.formatted(.dateTime.weekday(.abbreviated).hour())
+    }
+  }
+}
+
+struct WithdrawSheet: View {
+  let item: InboxItem
+  let ask: CommentAsk
+  let close: () -> Void
+  let confirm: () -> Void
+
+  var body: some View {
+    TriageSheetTitle(title: "Withdraw this ask?", close: close)
+    Text(ask.question).triageText(15, 700).foregroundStyle(OA.text).fixedSize(horizontal: false, vertical: true)
+    let recipients = ask.waitingFor
+    let who = recipients.isEmpty ? "Recipients" : recipients.formatted()
+    let page = item.artifact?.title ?? "the page"
+    Text("\(who) will no longer be able to answer. The conversation stays in \(page).")
+      .triageText(15).foregroundStyle(OA.text2).fixedSize(horizontal: false, vertical: true)
+    Button(action: confirm) { Text("Withdraw ask").foregroundStyle(OA.danger) }
+      .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+  }
+}

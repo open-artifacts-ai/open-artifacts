@@ -1,5 +1,6 @@
 import { type BillingUsage, BillingUsageSchema } from "@oa/shared";
 import type { Env } from "../env.js";
+import { installCache } from "../install-cache.js";
 import { logInfo, logWarn } from "../log.js";
 import { billingActive } from "./plan.js";
 import {
@@ -52,17 +53,27 @@ export function creatorStmt(
   userId: string,
   artifactId: string,
   now: number,
+  nativeDesign: number,
+  manifest?: string,
 ): D1PreparedStatement | null {
   if (!billingActive(env)) return null;
   return env.DB.prepare(
     `insert or ignore into creator_months (month, user_id, source, first_at)
      select ?1, ?2, 'version', ?3
-     where exists (select 1 from versions where artifact_id = ?4 and created_by = ?2 and created_at = ?3)`,
-  ).bind(monthOf(now), userId, now, artifactId);
+     where exists (select 1 from versions where artifact_id = ?4 and created_by = ?2
+       and created_at = ?3 and native_design = ?5${manifest === undefined ? "" : " and manifest = ?6"})`,
+  ).bind(
+    monthOf(now),
+    userId,
+    now,
+    artifactId,
+    nativeDesign,
+    ...(manifest === undefined ? [] : [manifest]),
+  );
 }
 
 /** Already recorded in this isolate (month:user): skips the D1 write. */
-const seen = new Set<string>();
+const seenFor = installCache(() => new Set<string>());
 
 /**
  * A live-data write by `userId` at editor level or above (CREATOR). Hosted
@@ -76,6 +87,7 @@ export async function recordDataCreator(
   if (!billingActive(env)) return;
   const month = monthOf(now);
   const key = `${month}:${userId}`;
+  const seen = seenFor(env);
   if (seen.has(key)) return;
   try {
     await env.DB.prepare(RECORD).bind(month, userId, "data", now).run();
@@ -87,7 +99,7 @@ export async function recordDataCreator(
 }
 
 /** Test seam: forget what this isolate recorded. */
-export const forgetRecordedCreators = () => seen.clear();
+export const forgetRecordedCreators = () => seenFor().clear();
 
 /** The month's creators (opaque user ids), sorted. */
 export async function creatorsOf(env: Env, month: string): Promise<string[]> {

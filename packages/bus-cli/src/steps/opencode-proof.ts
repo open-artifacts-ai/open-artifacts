@@ -273,7 +273,7 @@ export function proxyProgramMissing(
 ): string | undefined {
   if (!Array.isArray(entry.command)) return undefined;
   const c = entry.command as unknown[];
-  const i = c.lastIndexOf(PROXY_CMD);
+  const i = Math.max(c.lastIndexOf(PROXY_CMD), c.lastIndexOf("mcp-artifacts"));
   if (i < 0 || c[i + 1] !== "--instance" || typeof c[i + 2] !== "string")
     return undefined;
   if (origin !== undefined && c[i + 2] !== origin) return undefined;
@@ -290,7 +290,9 @@ export function proxyEntries(text: string): { name: string; entry: Doc }[] {
     .filter(
       ({ entry }) =>
         Array.isArray(entry.command) &&
-        (entry.command as unknown[]).includes(PROXY_CMD),
+        (entry.command as unknown[]).some(
+          (a) => a === PROXY_CMD || a === "mcp-artifacts",
+        ),
     )
     .map(({ name, entry }) => ({ name, entry }));
 }

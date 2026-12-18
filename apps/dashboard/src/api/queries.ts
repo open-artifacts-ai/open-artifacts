@@ -1,5 +1,7 @@
 import {
+  type ArtifactAgent,
   type ArtifactPatch,
+  type ArtifactSummary,
   ArtifactSummarySchema,
   AUDIT_WINDOW_HEADER,
   type AuditCategory,
@@ -17,14 +19,19 @@ import {
   BusMachinesSchema,
   type BusRolePut,
   BusRoleSchema,
+  type BusRoles,
+  type BusRolesClearedAcknowledge,
+  BusRolesClearedSchema,
   BusRolesSchema,
   type CopyArtifactInput,
+  commentsSettingOf,
   DocVersionResultSchema,
   type GithubAppManifestInput,
   GithubAppViewSchema,
   GithubManifestStartViewSchema,
   type GithubRepoPatch,
   type GithubRepoPut,
+  type GithubRepoView,
   GithubRepoViewSchema,
   HandleAvailabilitySchema,
   type ListQueryInput,
@@ -36,48 +43,55 @@ import {
   type MemberPatch,
   MemberSchema,
   type MePatch,
-  MeSchema,
   type NoticeId,
   type OAuthClient,
   OAuthClientSchema,
   type Onboarding,
   type OnboardingPatch,
   OnboardingSchema,
+  type Page,
   PageSchema,
   type PublishInput,
   PublishResultSchema,
   R,
+  type RelinkAgentBody,
+  resolveDataWriters,
+  SETTINGS_DIRECTORY_FLAG,
   SearchHitSchema,
+  type Settings,
   type SettingsPatch,
   SettingsSchema,
+  type Share,
   type ShareInput,
   ShareResultSchema,
   ShareSchema,
+  StreamListSchema,
   type Token,
   TokenSchema,
   UsageSchema,
   VersionInfoSchema,
 } from "@oa/shared";
 import {
-  keepPreviousData,
   type QueryClient,
+  queryOptions,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { z } from "zod";
+import {
+  filterBusRoles,
+  usePendingRoleProposals,
+} from "../foryou/pendingRoleProposals";
 import { toast } from "../layout/toast";
 import { ApiClientError, api } from "./client";
 import {
+  DashboardMeSchema,
   DirectoryGroupSchema,
   GroupMappingSchema,
   RestrictedGroupSchema,
-  SpaceCandidateSchema,
-  type SpaceCreateInput,
-  SpaceMemberSchema,
-  SpaceMembersPageSchema,
-  type SpacePatchInput,
   type SpaceRole,
   SpaceSchema,
   type SpacesQuerySchema,
@@ -85,6 +99,7 @@ import {
   type TransferInput,
   TransferResultSchema,
   TransferSummarySchema,
+  TrashFolderSchema,
   type TrashItem,
   TrashItemSchema,
 } from "./contract";
@@ -96,6 +111,7 @@ import {
   errorLink,
 } from "./errorCopy";
 import { keepLocal } from "./myOnboarding";
+import { mapMatching, mapPages, useOptimisticMutation } from "./optimistic";
 
 const failToast = (e: unknown, fallback: string) =>
   toast({
@@ -120,28 +136,26 @@ export const qk = {
   memberList: (status?: string) => ["members", status ?? "active"] as const,
   memberTransfer: (id: string) => ["members", id, "transfer"] as const,
   tokens: ["tokens"] as const,
+  /** #3998: the caller's live telemetry streams with their health. */
+  streams: ["streams"] as const,
   oauthClients: ["oauth-clients"] as const,
   /** #1293: every bus query starts with ["bus"]. */
   busMachines: ["bus", "machines"] as const,
   busAgents: ["bus", "agents"] as const,
   busRoles: ["bus", "roles"] as const,
+  busRolesCleared: ["bus", "roles", "cleared"] as const,
   busLinks: ["bus", "links"] as const,
   settings: ["settings"] as const,
+  /** #4308: Settings > Experimental (R.settingsEarlyAccess). */
+  earlyAccess: ["early-access"] as const,
   onboarding: ["onboarding"] as const,
   usage: ["usage"] as const,
   spaces: (q?: SpacesQueryInput) => ["spaces", q ?? {}] as const,
-  space: (id: string) => ["spaces", id] as const,
   /** Every list of a space's people (any q/group) starts with this prefix. */
   spaceMembers: (id: string) => ["spaces", id, "members"] as const,
-  spaceMemberList: (id: string, q: string, group: string) =>
-    ["spaces", id, "members", { q, group }] as const,
-  /** Under spaceMembers, so a role change refreshes who's already here. */
-  spaceCandidates: (id: string, q: string) =>
-    ["spaces", id, "members", "candidates", q] as const,
   spaceMappings: (id: string) => ["spaces", id, "mappings"] as const,
   directory: ["directory"] as const,
   restrictedGroups: ["directory", "restricted"] as const,
-  orgMappings: ["directory", "org-mappings"] as const,
   directoryGroups: (q: string) => ["directory", "groups", q] as const,
   auditAll: ["audit"] as const,
   audit: (q: AuditQueryParams) => ["audit", q] as const,
@@ -174,7 +188,10 @@ const withQuery = (path: string, q: object) => {
 
 const ArtifactPage = PageSchema(ArtifactSummarySchema);
 const SearchPage = PageSchema(SearchHitSchema);
-const TrashPage = PageSchema(TrashItemSchema);
+const TrashPage = PageSchema(TrashItemSchema).extend({
+  folders: z.array(TrashFolderSchema).optional(),
+  nextFolderCursor: z.string().nullable().optional(),
+});
 
 export const useArtifacts = (q: ListQueryInput) =>
   useQuery({
@@ -182,22 +199,13 @@ export const useArtifacts = (q: ListQueryInput) =>
     queryFn: ({ signal }) =>
       api.get(withQuery(R.artifacts, q), ArtifactPage, signal),
   });
-/**
- * PROVISIONAL (#2590): GET R.artifact gains `sharedBy` for a guest viewer, in
- * OA Backend's draft contract. TODO(#2590): drop this once @oa/shared has it.
- */
-export const ArtifactViewSchema = ArtifactSummarySchema.extend({
-  /** Who shared it with this guest viewer; null or absent otherwise. */
-  sharedBy: z.object({ name: z.string() }).nullable().optional(),
-});
-export type ArtifactView = z.infer<typeof ArtifactViewSchema>;
-
-export const useArtifact = (id: string) =>
-  useQuery({
+export const artifactQuery = (id: string) =>
+  queryOptions({
     queryKey: qk.artifact(id),
     queryFn: ({ signal }) =>
-      api.get(R.artifact(id), ArtifactViewSchema, signal),
+      api.get(R.artifact(id), ArtifactSummarySchema, signal),
   });
+export const useArtifact = (id: string) => useQuery(artifactQuery(id));
 export const useVersions = (id: string, opts?: { enabled?: boolean }) =>
   useQuery({
     enabled: opts?.enabled ?? true,
@@ -256,6 +264,14 @@ export const useTokens = (enabled = true) =>
     enabled,
     queryKey: qk.tokens,
     queryFn: ({ signal }) => api.get(R.tokens, z.array(TokenSchema), signal),
+  });
+/** The caller's streams (live keys) with producer health; off unless `enabled` (the streams flag). */
+export const useStreams = (enabled: boolean) =>
+  useQuery({
+    enabled,
+    queryKey: qk.streams,
+    queryFn: ({ signal }) => api.get(R.streams, StreamListSchema, signal),
+    refetchInterval: 15_000,
   });
 /** The first-run checklist's server state (GET R.onboarding), the caller's own (#2632: every member; a guest gets 403). */
 export const useOnboarding = (enabled = true) =>
@@ -338,9 +354,9 @@ export const useToggleTokenGithubReads = () => {
   });
 };
 /** PATCH a grant's label (null clears it); the list shows the answer. */
-export const useLabelOAuthClient = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const useLabelOAuthClient = () =>
+  useOptimisticMutation({
+    scope: "oauth-clients",
     mutationFn: (v: { grantId: string; label: string | null }) =>
       api.send(
         "PATCH",
@@ -348,17 +364,19 @@ export const useLabelOAuthClient = () => {
         { label: v.label },
         OAuthClientSchema,
       ),
-    onSuccess: (c) =>
-      qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) =>
-        list?.map((x) => (x.grantId === c.grantId ? c : x)),
+    edit: (edit, v) =>
+      edit<OAuthClient[]>(qk.oauthClients, (list, result) =>
+        list.map((c) =>
+          c.grantId === v.grantId
+            ? (result ?? { ...c, label: v.label ?? undefined })
+            : c,
+        ),
       ),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.oauthClients }),
   });
-};
 /** PATCH an OAuth app grant's per-agent GitHub repo reads opt-in (#2619). */
-export const useToggleOAuthClientGithubReads = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const useToggleOAuthClientGithubReads = () =>
+  useOptimisticMutation({
+    scope: "oauth-clients",
     mutationFn: (v: { grantId: string; githubReads: boolean }) =>
       api.send(
         "PATCH",
@@ -366,30 +384,18 @@ export const useToggleOAuthClientGithubReads = () => {
         { githubReads: v.githubReads },
         OAuthClientSchema,
       ),
-    onMutate: async (v) => {
-      await qc.cancelQueries({ queryKey: qk.oauthClients });
-      const prev = qc.getQueryData<OAuthClient[]>(qk.oauthClients);
-      if (prev) {
-        qc.setQueryData<OAuthClient[]>(
-          qk.oauthClients,
-          prev.map((c) =>
-            c.grantId === v.grantId ? { ...c, githubReads: v.githubReads } : c,
-          ),
-        );
-      }
-      return { prev };
-    },
-    onError: (e, _v, ctx) => {
-      if (ctx?.prev) qc.setQueryData(qk.oauthClients, ctx.prev);
-      failToast(e, "Couldn't update GitHub repo reads. Try again.");
-    },
-    onSuccess: (c) =>
-      qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) =>
-        list?.map((x) => (x.grantId === c.grantId ? c : x)),
+    edit: (edit, v) =>
+      edit<OAuthClient[]>(qk.oauthClients, (list, result) =>
+        list.map((c) =>
+          c.grantId === v.grantId
+            ? (result ?? { ...c, githubReads: v.githubReads })
+            : c,
+        ),
       ),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.oauthClients }),
+    onError: (e) =>
+      failToast(e, "Couldn't update GitHub repo reads. Try again."),
   });
-};
+
 export const useRevokeOAuthClient = () =>
   useInvalidating(
     (grantId: string) => api.send("DELETE", R.oauthClient(grantId), undefined),
@@ -461,9 +467,9 @@ export const useSaveGithubRepo = () => {
   });
 };
 
-export const usePatchGithubRepo = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const usePatchGithubRepo = () =>
+  useOptimisticMutation({
+    scope: "github-repos",
     mutationFn: (v: { repo: string; patch: GithubRepoPatch }) => {
       const [owner, name] = splitRepo(v.repo);
       return api.send(
@@ -473,15 +479,18 @@ export const usePatchGithubRepo = () => {
         GithubRepoViewSchema,
       );
     },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: qk.githubRepos });
-    },
+    edit: (edit, v) =>
+      edit<GithubRepoView[]>(qk.githubRepos, (list, result) =>
+        list.map((repo) =>
+          repo.repo === v.repo ? (result ?? { ...repo, ...v.patch }) : repo,
+        ),
+      ),
+    onError: (e) => failToast(e, "Couldn't save the repository. Try again."),
   });
-};
 
-export const useSetGithubRepoAccess = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const useSetGithubRepoAccess = () =>
+  useOptimisticMutation({
+    scope: "github-repos",
     mutationFn: (v: { repo: string; userIds: string[] }) => {
       const [owner, name] = splitRepo(v.repo);
       return api.send(
@@ -491,11 +500,16 @@ export const useSetGithubRepoAccess = () => {
         GithubRepoViewSchema,
       );
     },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: qk.githubRepos });
-    },
+    edit: (edit, v) =>
+      edit<GithubRepoView[]>(qk.githubRepos, (list, result) =>
+        list.map((repo) =>
+          repo.repo === v.repo
+            ? (result ?? { ...repo, allowedUserIds: v.userIds })
+            : repo,
+        ),
+      ),
+    onError: (e) => failToast(e, "Couldn't save the repository. Try again."),
   });
-};
 
 export const useDeleteGithubRepo = () =>
   useInvalidating(
@@ -574,13 +588,63 @@ export const useBusAgents = (enabled = true) =>
     refetchInterval: BUS_POLL_MS,
   });
 /** The caller's role addresses and the newest proposals (GET R.busRoles); polled while visible. */
-export const useBusRoles = (enabled = true) =>
-  useQuery({
+export const useBusRoles = (enabled = true) => {
+  const pending = usePendingRoleProposals();
+  const select = useCallback(
+    (data: BusRoles) => filterBusRoles(data, pending),
+    [pending],
+  );
+  return useQuery({
     enabled,
     queryKey: qk.busRoles,
     queryFn: ({ signal }) => api.get(R.busRoles, BusRolesSchema, signal),
+    select,
     refetchInterval: BUS_POLL_MS,
   });
+};
+/** The roles the #3933 migration cleared from session names (GET R.busRolesCleared); polled while visible. */
+export const useBusRolesCleared = (enabled = true) =>
+  useQuery({
+    enabled,
+    queryKey: qk.busRolesCleared,
+    queryFn: ({ signal }) =>
+      api.get(R.busRolesCleared, BusRolesClearedSchema, signal),
+    refetchInterval: BUS_POLL_MS,
+  });
+/** Restore one cleared role (POST R.busRoleCleared(id)). */
+export const useRestoreClearedRole = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.send(
+        "POST",
+        R.busRoleCleared(id),
+        undefined,
+        z.object({ role: BusRoleSchema }),
+      ),
+    onSettled: () =>
+      Promise.all(
+        [qk.busRolesCleared, qk.busRoles, qk.busAgents].map((queryKey) =>
+          qc.invalidateQueries({ queryKey }),
+        ),
+      ),
+  });
+};
+/** Dismiss one cleared role (DELETE R.busRoleCleared(id)). */
+export const useDismissClearedRole = () =>
+  useInvalidating(
+    (id: string) => api.send("DELETE", R.busRoleCleared(id), undefined),
+    () => [qk.busRolesCleared],
+    "Couldn't dismiss the cleared role.",
+  );
+/** Dismiss or restore the one-time cleared-roles notice (POST R.busRolesClearedAcknowledge). */
+export const useAcknowledgeClearedRoles = () =>
+  useInvalidating(
+    (acknowledged: BusRolesClearedAcknowledge["acknowledged"]) =>
+      api.send("POST", R.busRolesClearedAcknowledge, { acknowledged }),
+    () => [qk.busRolesCleared],
+    "Couldn't update the cleared roles.",
+  );
 /** Set, re-point or vacate a role (PUT R.busRoles). Refusals (409) are the dialog's to show. */
 export const usePutBusRole = () => {
   const qc = useQueryClient();
@@ -605,7 +669,7 @@ export const useAwayRoleAction = () =>
 export const useDeleteBusRole = () =>
   useInvalidating(
     (id: string) => api.send("DELETE", R.busRole(id), undefined),
-    () => [qk.busRoles],
+    () => [qk.busRoles, qk.busAgents],
     "Couldn't remove the role.",
   );
 /** #1567: the member's namespace links (GET R.busLinks); polled while visible. */
@@ -665,6 +729,7 @@ const errorContext = (qc: QueryClient): ErrorContext => {
     cap: me?.auth?.cap ?? null,
     ...billingContext(me),
     onDirectoryPage: location.pathname.startsWith(DIRECTORY_SETTINGS),
+    directoryHidden: me?.flags[SETTINGS_DIRECTORY_FLAG] !== true,
   };
 };
 
@@ -768,17 +833,84 @@ export const useDocRestore = (id: string) =>
       api.send("POST", R.docRestore(id, v), undefined, DocVersionResultSchema),
     () => [...artifactKeys(id)(), qk.versions(id)],
   );
-export const usePatchArtifact = (id: string) =>
-  useInvalidating(
-    (patch: ArtifactPatch) =>
+function patchSummary(
+  old: ArtifactSummary,
+  patch: ArtifactPatch,
+): ArtifactSummary {
+  const { comments, capabilities, ...fields } = patch;
+  const writers =
+    resolveDataWriters(patch, patch.visibility ?? old.visibility) ??
+    old.dataWriters;
+  return {
+    ...old,
+    ...fields,
+    ...commentsSettingOf(comments),
+    capabilities: capabilities
+      ? { ...old.capabilities, ...capabilities }
+      : old.capabilities,
+    dataWriters: writers,
+    allowAnonymousWrites: writers === "viewers",
+  };
+}
+
+export const usePatchArtifact = (id: string) => {
+  const qc = useQueryClient();
+  return useOptimisticMutation({
+    scope: `artifact:${id}`,
+    mutationFn: (patch: ArtifactPatch) =>
       api.send("PATCH", R.artifact(id), patch, ArtifactSummarySchema),
-    artifactKeys(id),
-  );
+    edit: (edit, patch) => {
+      // PATCH omits GET-only fields such as the publishing agent.
+      const apply = (row: ArtifactSummary, result?: ArtifactSummary) =>
+        result
+          ? {
+              ...row,
+              ...result,
+              ...(patch.attachmentOnly === false && {
+                attachmentOnly: result.attachmentOnly ?? false,
+              }),
+            }
+          : patchSummary(row, patch);
+      edit<ArtifactSummary>(qk.artifact(id), apply);
+      type List = Page<ArtifactSummary>;
+      for (const key of [["artifacts"], ["folders", "children"]]) {
+        edit<List | { pages: List[] }>(
+          key,
+          (data, result) =>
+            mapPages<List>(data, (page) => {
+              const items = mapMatching(
+                page.items,
+                (row) => row.id === id,
+                (row) => apply(row, result),
+              );
+              return items === page.items ? page : { ...page, items };
+            }),
+          true,
+        );
+      }
+    },
+    onError: (e) => {
+      if (
+        e instanceof ApiClientError &&
+        e.code === "conflict" &&
+        qc.isMutating({ mutationKey: [`artifact:${id}`] }) === 1
+      )
+        void qc.invalidateQueries({ queryKey: qk.artifact(id), exact: true });
+    },
+    onSuccess: (_, patch) => {
+      // Promotion can add the page to a previously empty list.
+      if (patch.attachmentOnly === false || patch.archived !== undefined) {
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        void qc.invalidateQueries({ queryKey: ["folders", "children"] });
+      }
+    },
+  });
+};
 /** The caller navigates away, then drops `qk.artifact(id)` once its observers unmount. */
 export const useDeleteArtifact = (id: string) =>
   useInvalidating(
     () => api.send("DELETE", R.artifact(id), undefined),
-    () => [["artifacts"]],
+    () => [["artifacts"], ["folders", "children"]],
   );
 /** #3461: make a copy of a page as v1 in the chosen space. */
 export const useCopyArtifact = (id: string) =>
@@ -788,16 +920,33 @@ export const useCopyArtifact = (id: string) =>
     () => [["artifacts"]],
   );
 export const usePutShare = (id: string) =>
-  useInvalidating(
-    (input: ShareInput) =>
+  useOptimisticMutation({
+    scope: `shares:${id}`,
+    mutationFn: (input: ShareInput) =>
       api.send("PUT", R.shares(id), input, ShareResultSchema),
-    () => [qk.shares(id)],
-  );
+    edit: (edit, input) =>
+      edit<Share[]>(qk.shares(id), (rows, result) => {
+        const matches = (share: Share) =>
+          share.email.toLowerCase() === input.email.toLowerCase();
+        // Never synthesize a recipient or delivery status for a new invitation.
+        if (!rows.some(matches)) return result ? [...rows, result] : rows;
+        return rows.map((share) =>
+          matches(share)
+            ? { ...share, ...(result ?? { role: input.role ?? "editor" }) }
+            : share,
+        );
+      }),
+  });
 export const useDeleteShare = (id: string) =>
-  useInvalidating(
-    (email: string) => api.send("DELETE", R.share(id, email), undefined),
-    () => [qk.shares(id)],
-  );
+  useOptimisticMutation({
+    scope: `shares:${id}`,
+    mutationFn: (email: string) =>
+      api.send("DELETE", R.share(id, email), undefined),
+    edit: (edit, email) =>
+      edit<Share[]>(qk.shares(id), (rows) =>
+        rows.filter((s) => s.email !== email),
+      ),
+  });
 
 export const useInviteMember = () => {
   const qc = useQueryClient();
@@ -927,13 +1076,28 @@ export const useDismissNotice = () => {
   });
 };
 
-/** PATCH /me; the response is the new Me, so it replaces the cache. Errors are the caller's to show. */
+/** Profile errors are inline. Only the server can clear the first-login prompt. */
 export const useUpdateMe = () => {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (patch: MePatch) => api.send("PATCH", R.me, patch, MeSchema),
-    onSuccess: (me) => {
-      qc.setQueryData(qk.me, me);
+  return useOptimisticMutation({
+    scope: "account",
+    mutationFn: (patch: MePatch) =>
+      api.send("PATCH", R.me, patch, DashboardMeSchema),
+    edit: (edit, patch) =>
+      edit<Me>(
+        qk.me,
+        (me, result) =>
+          result ?? {
+            ...me,
+            ...patch,
+            user: {
+              ...me.user,
+              ...(patch.displayName && { name: patch.displayName }),
+              ...(patch.handle && { handle: patch.handle }),
+            },
+          },
+      ),
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.members });
     },
     onError: (error, patch) => {
@@ -950,26 +1114,29 @@ export const useUpdateMe = () => {
   });
 };
 
-export const useUpdateSettings = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const useUpdateSettings = () =>
+  useOptimisticMutation({
+    scope: "account",
     mutationFn: (patch: SettingsPatch) =>
       api.send("PATCH", R.settings, patch, SettingsSchema),
-    onError: (e: unknown) => failToast(e, "Couldn't save settings"),
-    // Refetch rather than trust the response: untouched fields resync too.
-    onSettled: () =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: qk.settings }),
-        qc.invalidateQueries({ queryKey: qk.me }), // the sidebar shows the name
-      ]),
+    edit: (edit, patch) => {
+      edit<Settings>(
+        qk.settings,
+        (old, result) => result ?? { ...old, ...patch },
+      );
+      edit<Me>(qk.me, (me, result) => {
+        const { spaceManagerMappings: _mappings, ...instance } =
+          result ?? patch;
+        return { ...me, instance: { ...me.instance, ...instance } };
+      });
+    },
+    onError: (e) => failToast(e, "Couldn't save settings"),
   });
-};
 
 // Hosted M1 (packages/shared/HOSTED_CONTRACT.md). Only hosted pages call these.
 
 const SpacePage = PageSchema(SpaceSchema);
 const DirectoryGroupPage = PageSchema(DirectoryGroupSchema);
-const GroupMappingPage = PageSchema(GroupMappingSchema);
 
 export const useSpaces = (q?: SpacesQueryInput, enabled = true) =>
   useInfiniteQuery({
@@ -984,34 +1151,34 @@ export const useSpaces = (q?: SpacesQueryInput, enabled = true) =>
       ),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
-export const useSpace = (id: string, enabled = true) =>
-  useQuery({
-    enabled,
-    queryKey: qk.space(id),
-    queryFn: ({ signal }) => api.get(R.space(id), SpaceSchema, signal),
-  });
-/** Me.spaces lists the caller's spaces, so space changes refresh /me too. */
-export const useCreateSpace = () =>
-  useInvalidating(
-    (input: SpaceCreateInput) => api.send("POST", R.spaces, input, SpaceSchema),
-    () => [["spaces"], qk.me],
-    "Couldn't create the space.",
-    // A refused name shows under the field; a plan refusal in the dialog,
-    // with its links (#2472): a toast's can't be reached past the dialog.
-    (e) => e.status === 400 || e.code === "plan_required",
-  );
+
+type TrashPageParam = {
+  cursor?: string;
+  folderCursor?: string;
+};
+
 /** Trash: the caller's deleted artifacts and those in spaces they manage, newest first. */
 export const useTrash = (spaceId?: string) =>
   useInfiniteQuery({
     queryKey: qk.trash(spaceId),
-    initialPageParam: undefined as string | undefined,
+    initialPageParam: {} as TrashPageParam,
     queryFn: ({ pageParam, signal }) =>
       api.get(
-        withQuery(R.trash, { spaceId, cursor: pageParam }),
+        withQuery(R.trash, {
+          spaceId,
+          cursor: pageParam.cursor,
+          folderCursor: pageParam.folderCursor,
+        }),
         TrashPage,
         signal,
       ),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    getNextPageParam: (last): TrashPageParam | undefined =>
+      last.nextCursor || last.nextFolderCursor
+        ? {
+            cursor: last.nextCursor ?? undefined,
+            folderCursor: last.nextFolderCursor ?? undefined,
+          }
+        : undefined,
   });
 /** Undelete from Trash: the row leaves at once, then Trash and the lists refetch. */
 export const useRestoreDeleted = () => {
@@ -1040,110 +1207,12 @@ export const useRestoreDeleted = () => {
       void qc.invalidateQueries({ queryKey: ["trash"] });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: qk.artifact(item.id) });
+      void qc.invalidateQueries({ queryKey: ["folders", "children"] });
     },
   });
 };
-/** Turning public links off rewrites public artifacts to team, so the library refreshes. */
-export const usePatchSpace = (id: string) =>
-  useInvalidating(
-    (patch: SpacePatchInput) =>
-      api.send("PATCH", R.space(id), patch, SpaceSchema),
-    () => [["spaces"], qk.me, ["artifacts"]],
-    "Couldn't save the space.",
-    (e) => e.status === 400,
-  );
-/** The page shows space_not_empty itself (the server is the authority for delete). */
-export const useDeleteSpace = () =>
-  useInvalidating(
-    (id: string) => api.send("DELETE", R.space(id), undefined),
-    () => [["spaces"], qk.me],
-    "Couldn't delete the space.",
-    (e) => e.code === "space_not_empty",
-  );
-/** A space's people: `q` (name or email prefix) and `group` narrow it; pages carry `total`. */
-export const useSpaceMembers = (
-  id: string,
-  { q = "", group = "" }: { q?: string; group?: string } = {},
-  enabled = true,
-) =>
-  useInfiniteQuery({
-    enabled,
-    queryKey: qk.spaceMemberList(id, q.trim(), group),
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) =>
-      api.get(
-        withQuery(R.spaceMembers(id), {
-          q: q.trim() || undefined,
-          group: group || undefined,
-          limit: 50,
-          cursor: pageParam,
-        }),
-        SpaceMembersPageSchema,
-        signal,
-      ),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
-  });
-/** Add people's search: org members a manager of the space may add (first page; typing narrows it). */
-export const useSpaceCandidates = (id: string, q: string, enabled = true) =>
-  useQuery({
-    enabled: enabled && q.trim().length > 0,
-    queryKey: qk.spaceCandidates(id, q.trim()),
-    queryFn: ({ signal }) =>
-      api.get(
-        withQuery(R.spaceCandidates(id), { q: q.trim(), limit: 20 }),
-        PageSchema(SpaceCandidateSchema),
-        signal,
-      ),
-    placeholderData: keepPreviousData,
-  });
-/** The People card shows member refusals by the row, and snaps the role back. */
-const memberInline = (e: ApiClientError) =>
-  e.code === "space_forbidden" ||
-  e.code === "plan_limit" ||
-  e.code === "plan_required" ||
-  e.code === "member_synced" ||
-  e.code === "managed_by_org_mapping" ||
-  e.code === "not_found";
-const spaceMemberKeys = (id: string) => () => [
-  qk.spaceMembers(id),
-  qk.space(id),
-];
-export const usePutSpaceMember = (id: string) =>
-  useInvalidating(
-    (v: { userId: string; role: SpaceRole }) =>
-      api.send(
-        "PUT",
-        R.spaceMember(id, v.userId),
-        { role: v.role },
-        SpaceMemberSchema,
-      ),
-    spaceMemberKeys(id),
-    "Couldn't change access.",
-    memberInline,
-  );
-export const useDeleteSpaceMember = (id: string) =>
-  useInvalidating(
-    (userId: string) =>
-      api.send("DELETE", R.spaceMember(id, userId), undefined),
-    spaceMemberKeys(id),
-    "Couldn't change access.",
-    memberInline,
-  );
-/** An org admin adds themselves to a shared space (audited; managers are notified). */
-export const useAddSelfToSpace = (id: string) =>
-  useInvalidating(
-    (v: { role: SpaceRole }) =>
-      api.send("POST", R.spaceMemberSelf(id), v, SpaceMemberSchema),
-    () => [...spaceMemberKeys(id)(), ["spaces"], qk.me],
-    "Couldn't change access.",
-  );
-export const useSpaceMappings = (id: string) =>
-  useQuery({
-    queryKey: qk.spaceMappings(id),
-    queryFn: ({ signal }) =>
-      api.get(R.spaceMappings(id), z.array(GroupMappingSchema), signal),
-  });
-/** The access table shows these itself, by the row, and snaps the role back. */
+
+/** Mapping refusals stay inline. Only unexpected failures trigger a toast. */
 const mappingInline = (e: ApiClientError) =>
   e.code === "directory_sync_off" ||
   e.code === "directory_mapping_off" ||
@@ -1165,46 +1234,7 @@ export const usePutMapping = (id: string) =>
     "Couldn't change access.",
     mappingInline,
   );
-export const useDeleteMapping = (id: string) =>
-  useInvalidating(
-    (groupId: string) =>
-      api.send("DELETE", R.spaceMapping(id, groupId), undefined),
-    mappingKeys(id),
-    "Couldn't change access.",
-    mappingInline,
-  );
-/** "Every space" mappings (org admin): one row per group, never per-space rows. */
-export const useOrgMappings = (enabled = true) =>
-  useQuery({
-    enabled,
-    queryKey: qk.orgMappings,
-    queryFn: ({ signal }) =>
-      api
-        .get(withQuery(R.orgMappings, { limit: 200 }), GroupMappingPage, signal)
-        .then((p) => p.items),
-  });
-/** Every-space rows reach every shared space's members, so those refresh too. */
-const orgMappingKeys = () => [qk.orgMappings, ["spaces"]];
-export const usePutOrgMapping = () =>
-  useInvalidating(
-    (v: { groupId: string; role: SpaceRole }) =>
-      api.send(
-        "PUT",
-        R.orgMapping(v.groupId),
-        { role: v.role },
-        GroupMappingSchema,
-      ),
-    orgMappingKeys,
-    "Couldn't change access.",
-    mappingInline,
-  );
-export const useDeleteOrgMapping = () =>
-  useInvalidating(
-    (groupId: string) => api.send("DELETE", R.orgMapping(groupId), undefined),
-    orgMappingKeys,
-    "Couldn't change access.",
-    mappingInline,
-  );
+
 /** The Directory page shows these itself: sync is off (409), or the directory wants a fresh Google sign-in. */
 const directoryInline = (e: ApiClientError) =>
   e.code === "directory_sync_off" || e.code === "reauth_required";
@@ -1517,3 +1547,42 @@ export const useAuditLog = (params: AuditQueryParams, enabled = true) =>
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
+
+export const useRelinkAgent = (artifactId: string) => {
+  const qc = useQueryClient();
+  return useOptimisticMutation({
+    scope: `artifact:${artifactId}`,
+    mutationFn: (body: RelinkAgentBody) =>
+      api.send("PUT", R.artifactLinkedAgent(artifactId), body),
+    edit: (edit, { agentKey }) => {
+      const agent = qc
+        .getQueryData<ArtifactAgent[]>(["comment-agents", artifactId])
+        ?.find((a) => a.key === agentKey && a.owner === null);
+      if (agentKey !== null && !agent) return;
+      edit<ArtifactSummary>(qk.artifact(artifactId), (page) => ({
+        ...page,
+        linkedAgent: agent
+          ? {
+              key: agent.key,
+              name: agent.name,
+              me: true,
+              for: qc.getQueryData<Me>(qk.me)?.user.name ?? "Member",
+              linked: agent.linked,
+              product: agent.product,
+              appKind: agent.appKind,
+              animal: agent.animal,
+            }
+          : null,
+      }));
+    },
+    // The PUT returns 204. Fetch the server's resolved roster entry.
+    onSuccess: () => {
+      if (qc.isMutating({ mutationKey: [`artifact:${artifactId}`] }) === 1)
+        void qc.invalidateQueries({
+          queryKey: qk.artifact(artifactId),
+          exact: true,
+        });
+    },
+    onError: (e) => failToast(e, "Couldn't update the linked agent."),
+  });
+};

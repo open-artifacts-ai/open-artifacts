@@ -147,8 +147,8 @@ describe("comment author kind (#1789)", () => {
 
   it("an old stored comment with an agent maps to the agent kind at read time", async () => {
     const id = await pub();
-    await inDo(id, (i) => {
-      i.commentsAdd({
+    await inDo(id, async (i) => {
+      await i.commentsAdd({
         actor: {
           kind: "user",
           ref: owner.userId,
@@ -159,7 +159,7 @@ describe("comment author kind (#1789)", () => {
         version: 1,
         body: "old",
       });
-      i.commentsAdd({
+      await i.commentsAdd({
         actor: { kind: "user", ref: owner.userId },
         rate: "u:old2",
         anchor: NOTE as never,

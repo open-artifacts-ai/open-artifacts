@@ -56,7 +56,7 @@ const openNotice = async (...first: HttpHandler[]) => {
 };
 
 describe("the held-request notice", () => {
-  it("shows who asked, the words, and the four choices of a page in a space", async () => {
+  it("shows who asked, the words, and the four choices of a page in a shared folder", async () => {
     const panel = await openNotice();
     expect(panel).toHaveTextContent("Dev Patel wants to ask your agent");
     expect(panel).toHaveTextContent('on "Launch status" · 3 requests');
@@ -65,7 +65,7 @@ describe("the held-request notice", () => {
     for (const name of [
       "Allow once",
       "Allow on this page for 30 days",
-      'Allow in the "Launch" space…',
+      'Allow in the "Launch" shared folder…',
       "Allow on all pages…",
       "Not now",
     ])
@@ -112,7 +112,7 @@ describe("the held-request notice", () => {
     [
       "space",
       "ent_space_1",
-      'Allow in the "Launch" space…',
+      'Allow in the "Launch" shared folder…',
       'Allow Dev in "Launch"',
     ],
     ["all", "ent_all_1", "Allow on all pages…", "Allow Dev on all pages"],
@@ -142,6 +142,13 @@ describe("the held-request notice", () => {
       );
       const undo = await screen.findByRole("button", { name: "Undo" });
       expect(undo, scope).toBeInTheDocument();
+      if (scope === "space") {
+        expect(
+          screen.getByText(
+            /pages in the "Launch" shared folder go straight to your agents/,
+          ),
+        ).toBeInTheDocument();
+      }
       fireEvent.click(undo);
       await waitFor(() =>
         expect(
@@ -432,14 +439,19 @@ describe("the held-request notice", () => {
     expect(posts.some((c) => c.path.includes("/challenge"))).toBe(false);
   });
 
-  it("space asks for an end date only and sends level space", async () => {
+  it("a shared folder asks for an end date only and sends level space", async () => {
     const posts = calls("POST");
     const panel = await openNotice();
     fireEvent.click(
       within(panel).getByRole("button", {
-        name: `Allow in the "Launch" space\u2026`,
+        name: `Allow in the "Launch" shared folder\u2026`,
       }),
     );
+    expect(
+      within(panel).getByRole("heading", {
+        name: 'Allow Dev in the "Launch" shared folder?',
+      }),
+    ).toBeVisible();
     fireEvent.click(
       await within(panel).findByRole("button", {
         name: `Allow Dev in "Launch"`,
@@ -570,7 +582,9 @@ describe("Settings: who can ask my agents", () => {
     expect(row("l_maya")).toHaveTextContent("Maya Chen");
     expect(row("l_maya")).toHaveTextContent("All pages my agents work on");
     expect(row("l_dev")).toHaveTextContent('"Launch status" only');
-    expect(row("l_priya")).toHaveTextContent('Pages in the "Launch" space');
+    expect(row("l_priya")).toHaveTextContent(
+      'Pages in the "Launch" shared folder',
+    );
     expect(row("l_dev")).toHaveTextContent(/until \d+ \w+/);
   });
 
@@ -663,7 +677,7 @@ describe("the @ list", () => {
     askState?: "listening" | "held" | "off",
   ) => ({
     key: `k:${name}`,
-    name: owner ? `${name} (${owner})` : name,
+    name,
     online: true,
     state: "online" as const,
     owner,
@@ -682,24 +696,37 @@ describe("the @ list", () => {
     return onPick;
   };
 
-  it("says the three states in plain words, with the person's name", () => {
+  it("one line a row: @Name, then the owner", () => {
     menu([
       agent("Web", "Sam", "held"),
       agent("Docs", "Maya", "listening"),
       agent("Payroll", "Ana", "off"),
     ]);
     expect(screen.getByRole("option", { name: /Web/ })).toHaveTextContent(
-      "Sam's agent · Sam will be asked first",
+      "@Web",
+    );
+    expect(screen.getByRole("option", { name: /Web/ })).toHaveTextContent(
+      "for Sam",
     );
     expect(screen.getByRole("option", { name: /Docs/ })).toHaveTextContent(
-      "Maya's agent · listens to you here",
+      "@Docs",
+    );
+    expect(screen.getByRole("option", { name: /Docs/ })).toHaveTextContent(
+      "for Maya",
     );
     expect(screen.getByRole("option", { name: /Payroll/ })).toHaveTextContent(
-      "Ana's agent · only answers Ana",
+      "@Payroll",
+    );
+    expect(screen.getByRole("option", { name: /Payroll/ })).toHaveTextContent(
+      "for Ana",
+    );
+    expect(screen.getByRole("option", { name: /Payroll/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
     );
   });
 
-  it("groups yours and teammates' agents, with 'yours' on your own, in one listbox", () => {
+  it("one Sessions heading, in one listbox", () => {
     menu([
       agent("Design", null, undefined),
       agent("Web", "Sam", "held"),
@@ -707,36 +734,25 @@ describe("the @ list", () => {
     ]);
     const box = screen.getByRole("listbox");
     expect(
-      within(box).getByRole("group", { name: "Your agents" }),
+      within(box).getByRole("group", { name: "Sessions" }),
     ).toBeInTheDocument();
-    expect(
-      within(box).getByRole("group", {
-        name: "Teammates' agents on this page",
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /Design/ })).toHaveTextContent(
-      /yours/,
-    );
     // Options only are selectable, in one run of ids.
     expect(screen.getAllByRole("option").map((o) => o.id)).toEqual([
       "m-0",
       "m-1",
       "m-2",
     ]);
-    // The name sits above its line, so a long name isn't squeezed to "OA ...".
-    const web = screen.getByRole("option", { name: /Web/ });
-    expect(web.querySelector("b")?.parentElement).toHaveClass("flex-col");
   });
 
-  it("people sit under a third heading, after the agents, in one run of ids", () => {
+  it("people sit under a People heading, before the agents", () => {
     menu([
-      agent("Design", null),
-      agent("Web", "Sam", "held"),
       {
         key: "person:u_sam",
         name: "Sam Okafor",
         online: false,
       } as ReturnType<typeof agent>,
+      agent("Design", null),
+      agent("Web", "Sam", "held"),
     ]);
     const box = screen.getByRole("listbox");
     const people = within(box).getByRole("group", { name: "People" });
@@ -748,9 +764,9 @@ describe("the @ list", () => {
     ]);
   });
 
-  it("without teammates' askState the menu has no headings", () => {
+  it("a single own session still sits under the Sessions heading", () => {
     menu([agent("Design", null)]);
-    expect(screen.queryByRole("group")).toBeNull();
+    expect(screen.getByRole("group", { name: "Sessions" })).toBeInTheDocument();
   });
 
   it("an agent whose person turned asking off can't be picked", () => {

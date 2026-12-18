@@ -1,0 +1,294 @@
+/* #3929 · Studio v3 (SfVZrNEeCdcWjEp9), tinted icon. Pin state never changes a card or row border. */
+
+.pin-quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Radix blocks outside actions while Filter is open. Keep Undo below the
+   sheet and its backdrop (z-50) until the sheet closes. */
+body:has([data-pin-filter-sheet]) [data-sonner-toaster] {
+  z-index: 49;
+}
+
+.pin-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pin-pill:hover {
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+
+.pin-pill-count {
+  font-family: var(--oa-font-mono);
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.pin-pill[aria-pressed="true"],
+.pin-cap.is-full,
+.pin-viewer-badge {
+  border: 1px solid color-mix(in srgb, var(--oa-accent) 36%, transparent);
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  font-weight: 600;
+}
+
+.pin-pill:focus-visible,
+.pin-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 1000px) {
+  .libv2-toolbar-right:has(.pin-quick-pills) {
+    flex-wrap: wrap;
+  }
+  .libv2-toolbar-right .pin-quick-pills {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+
+.pin-sec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.pin-sec-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--oa-text-muted);
+}
+
+.pin-sec-label.is-pinned {
+  color: var(--oa-text-2);
+}
+
+.pin-cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-family: var(--oa-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.pin-hint {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.pin-divider {
+  height: 1px;
+  background: var(--oa-divider);
+  margin: 18px 0 14px;
+}
+
+.pin-folder {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+  font-size: 11px;
+  font-weight: 550;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.pin-controls {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.lib-card > :has(> .pin-controls) {
+  top: 16px;
+  right: 16px;
+}
+
+.pin-controls > button {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  box-shadow: none;
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+
+.pin-controls > button:enabled:hover {
+  background: var(--oa-surface-2);
+  color: var(--oa-text);
+}
+
+svg.pin-glyph {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.pin-btn[aria-pressed="true"] .pin-glyph {
+  color: var(--oa-accent);
+}
+
+.pin-btn[aria-pressed="false"]:enabled {
+  opacity: 0.72;
+}
+
+article:is(:hover, :focus-within) .pin-btn:enabled {
+  opacity: 1;
+}
+
+.pin-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pin-menu-count {
+  margin-left: auto;
+  font-family: var(--oa-font-mono);
+  font-size: 10.5px;
+  color: var(--oa-text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pin-menu-action {
+  max-width: min(320px, 85vw);
+}
+
+.pin-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pin-cap-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--oa-surface);
+  box-shadow: var(--oa-shadow-1);
+  font-size: 12.5px;
+}
+
+.pin-cap-rank {
+  font-family: var(--oa-font-mono);
+  font-size: 10.5px;
+  color: var(--oa-text-2);
+  width: 18px;
+  flex-shrink: 0;
+}
+
+.pin-cap-row h3,
+.pin-cap-row h3 a {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: inherit;
+  font-weight: 550;
+}
+.pin-cap-row .pin-btn {
+  width: 24px;
+  height: 24px;
+}
+@media (max-width: 600px) {
+  .pin-cap-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pin-empty-card {
+  border-radius: 12px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  padding: 40px 20px;
+  text-align: center;
+}
+
+.pin-empty-icon {
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 12px;
+  border-radius: 10px;
+  background: var(--oa-surface-2);
+  color: var(--oa-text-muted);
+  display: grid;
+  place-items: center;
+}
+
+.pin-empty-card h2 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.pin-empty-card p {
+  margin: 0 auto 16px;
+  font-size: 13px;
+  color: var(--oa-text-muted);
+  max-width: 48ch;
+}
+
+.pin-viewer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 959px) {
+  .pin-viewer-badge {
+    display: none;
+  }
+}

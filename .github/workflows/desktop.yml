@@ -1,0 +1,254 @@
+name: Desktop Build, E2E & Packaging
+
+on:
+  # Install and remove the actual Windows distribution on every PR.
+  pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/desktop/**"
+      - "tests/desktop-real/**"
+      - "packages/desktop-core/**"
+      - "packages/local-sync/**"
+      - "packages/bus-cli/**"
+      - ".github/workflows/desktop.yml"
+      - ".github/workflows/desktop-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Keep the existing macOS builds and full workspace walks scoped to desktop
+  # changes. Compare the PR merge commit against its base, and run all on error.
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.paths.outputs.full }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .github/workflows
+      - id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          full=true
+          if [[ -n "$BASE_SHA" ]] && git diff --quiet "$BASE_SHA" HEAD -- \
+            apps/desktop tests/desktop-real packages/desktop-core packages/local-sync \
+            packages/bus-cli .github/workflows/desktop.yml .github/workflows/desktop-release.yml; then
+            full=false
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
+  desktop-macos:
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    name: Desktop macOS (arm64 E2E + .dmg)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build desktop & workspace dependencies
+        run: pnpm --filter @oa/desktop... run build
+
+      - name: Stage bundled oa-bus runtime
+        run: pnpm --filter @oa/desktop run stage:bus
+
+      - name: Ensure verified Electron binary
+        run: pnpm --filter @oa/desktop run ensure:electron
+
+      - name: Run desktop unit tests
+        run: pnpm --filter @oa/desktop run test
+
+      - name: Run live Playwright Electron E2E
+        run: pnpm --filter @oa/desktop run test:e2e
+
+      - name: Package macOS .app and .dmg
+        run: pnpm --filter @oa/desktop run package:mac
+
+      - name: Smoke-test packaged macOS .app bundle
+        run: node apps/desktop/scripts/verify-packaged-mac.mjs
+
+      - name: Upload macOS .dmg artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: open-artifacts-desktop-macos-arm64
+          path: |
+            apps/desktop/release/mac-arm64/*.dmg
+            apps/desktop/release/mac-arm64/*.dmg.sha256
+          if-no-files-found: error
+
+  desktop-macos-x64:
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    name: Desktop macOS (x64 .dmg)
+    # An Intel machine, so the smoke test below runs the x64 app on the chip it
+    # is for and not translated. macos-13 is retired: this is GitHub's last
+    # Intel image, due to go in August 2027.
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Confirm the runner is Intel
+        run: |
+          machine="$(uname -m)"
+          echo "uname -m: $machine"
+          test "$machine" = "x86_64"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build desktop & workspace dependencies
+        run: pnpm --filter @oa/desktop... run build
+
+      - name: Stage bundled oa-bus runtime
+        run: pnpm --filter @oa/desktop run stage:bus
+
+      - name: Run desktop unit tests
+        run: pnpm --filter @oa/desktop run test
+
+      - name: Package macOS x64 .app and .dmg
+        run: node apps/desktop/scripts/package-mac.mjs --arch x64
+
+      - name: Check the packaged app is built for Intel
+        run: |
+          archs="$(lipo -archs "apps/desktop/release/mac-x64/Open Artifacts.app/Contents/MacOS/Open Artifacts")"
+          echo "lipo -archs: $archs"
+          test "$archs" = "x86_64"
+
+      - name: Smoke-test packaged macOS x64 .app bundle
+        run: node apps/desktop/scripts/verify-packaged-mac.mjs --arch x64
+
+      - name: Upload macOS x64 .dmg artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: open-artifacts-desktop-macos-x64
+          path: |
+            apps/desktop/release/mac-x64/*.dmg
+            apps/desktop/release/mac-x64/*.dmg.sha256
+          if-no-files-found: error
+
+  desktop-windows:
+    name: Desktop Windows (x64 E2E + NSIS + portable)
+    needs: scope
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build desktop & workspace dependencies
+        run: pnpm --filter @oa/desktop... run build
+
+      - name: Stage bundled oa-bus runtime
+        run: pnpm --filter @oa/desktop run stage:bus
+
+      - name: Ensure verified Electron binary
+        run: pnpm --filter @oa/desktop run ensure:electron
+
+      - name: Run desktop unit tests
+        run: pnpm --filter @oa/desktop run test
+
+      - name: Package Windows x64 portable archive and per-user NSIS installer
+        run: pnpm --filter @oa/desktop run package:win --installer
+
+      - name: Smoke-test silent NSIS install, installed launch and uninstall
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./apps/desktop/scripts/verify-packaged-win.ps1
+
+      - name: Extract the portable archive outside the checkout
+        if: needs.scope.outputs.full == 'true'
+        shell: pwsh
+        run: |
+          $archive = Get-Item 'apps/desktop/release/win-x64/*.zip'
+          tar -xf $archive.FullName -C $env:RUNNER_TEMP
+
+      - name: Run live Electron E2E and packaged Windows named-pipe smoke
+        if: needs.scope.outputs.full == 'true'
+        env:
+          OA_DESKTOP_WIN_EXE: ${{ runner.temp }}/Open Artifacts/Open Artifacts.exe
+        run: pnpm --filter @oa/desktop run test:e2e
+
+      - name: Install Chromium for the signed-in browser comparison
+        if: needs.scope.outputs.full == 'true'
+        run: pnpm --filter @oa/desktop-real exec playwright install --only-shell chromium
+
+      - name: Walk the real workspace in Windows Electron
+        if: needs.scope.outputs.full == 'true'
+        run: pnpm --filter @oa/desktop-real run test:e2e:real --trace retain-on-failure
+
+      - name: Upload Windows E2E traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-windows-e2e-failure
+          path: |
+            apps/desktop/test-results/
+            tests/desktop-real/test-results/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: open-artifacts-desktop-win-x64
+          compression-level: 0
+          path: |
+            apps/desktop/release/win-x64/*.zip
+            apps/desktop/release/win-x64/*.zip.sha256
+            apps/desktop/release/win-x64/*-setup.exe
+            apps/desktop/release/win-x64/*-setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 7

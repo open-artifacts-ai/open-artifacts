@@ -20,13 +20,16 @@ describe.skipIf(!base)("staging smoke", () => {
       version: string;
       installId?: string;
       oauthStore?: unknown;
+      recall?: string;
     };
-    const { installId, oauthStore, ...rest } = body;
+    const { installId, oauthStore, recall, ...rest } = body;
     expect(rest).toEqual({
       ok: true,
       plan: "paid",
       version: expect.stringMatching(SEMVER),
     });
+    // recall: "hybrid" once the instance has its AI and index bindings.
+    expect(recall).toMatch(/^(hybrid|keyword)$/);
     if (installId !== undefined) expect(installId).toMatch(/^\S+$/);
     expect(oauthStore).toEqual({
       mode: expect.stringMatching(/^(kv|dual|d1)$/),

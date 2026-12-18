@@ -5,7 +5,7 @@ import { snippets } from "../../../scripts/setup/src/steps/agent-config.ts";
 
 // Agents and people paste these snippets verbatim, so they must be valid as-is.
 const docs = fileURLToPath(new URL("../src/content/docs/", import.meta.url));
-const pages = readdirSync(docs)
+const pages = readdirSync(docs, { recursive: true, encoding: "utf8" })
   .filter((f) => f.endsWith(".md"))
   .map((f) => ({ f, text: readFileSync(`${docs}${f}`, "utf8") }));
 

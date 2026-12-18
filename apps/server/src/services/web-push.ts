@@ -29,27 +29,23 @@ export const pushOn = (env: Env): boolean =>
 type Vapid = { publicKey: string; signKey: CryptoKey };
 // One slot, keyed by the secret it came from: bounded, and a rotated
 // SESSION_SECRET misses it even in a warm worker.
-let vapidSlot: { secret: string; keys: Promise<Vapid> } | undefined;
+let vapidSlot: { secret: string; keys: Vapid } | undefined;
 
 /**
  * This instance's VAPID pair, derived from SESSION_SECRET (keys.ts). The
  * private key is a non-extractable signing CryptoKey; only `publicKey`
  * (base64url, 65-byte uncompressed point) is ever shown.
  */
-export function vapidKeys(env: Pick<Env, "SESSION_SECRET">): Promise<Vapid> {
+export async function vapidKeys(
+  env: Pick<Env, "SESSION_SECRET">,
+): Promise<Vapid> {
   const secret = env.SESSION_SECRET;
   if (typeof secret !== "string" || secret.length === 0)
-    return Promise.reject(new Error("SESSION_SECRET is not set"));
+    throw new Error("SESSION_SECRET is not set");
   if (vapidSlot?.secret === secret) return vapidSlot.keys;
-  const keys = (async (): Promise<Vapid> => {
-    const { publicKey, signKey } = await deriveVapidPair(env);
-    return { publicKey: b64u(publicKey), signKey };
-  })();
-  const slot = { secret, keys };
-  vapidSlot = slot;
-  keys.catch(() => {
-    if (vapidSlot === slot) vapidSlot = undefined;
-  });
+  const { publicKey, signKey } = await deriveVapidPair(env);
+  const keys: Vapid = { publicKey: b64u(publicKey), signKey };
+  vapidSlot = { secret, keys };
   return keys;
 }
 
@@ -216,7 +212,7 @@ const jwtPart = (o: unknown) => b64u(enc.encode(JSON.stringify(o)));
 
 const VAPID_REUSE_MS = 60 * 60_000;
 const MAX_VAPID_AUDIENCES = 64;
-type CachedHeader = { created: number; value: Promise<string> };
+type CachedHeader = { created: number; value: string };
 // Rotating SESSION_SECRET yields a new signing key and therefore a fresh cache.
 const headersByKey = new WeakMap<CryptoKey, Map<string, CachedHeader>>();
 
@@ -240,20 +236,27 @@ export async function vapidHeader(
     headersByKey.set(key, cache);
   }
   const cached = cache.get(cacheKey);
-  if (cached && now >= cached.created && now - cached.created < VAPID_REUSE_MS)
+  if (
+    cached &&
+    now >= cached.created &&
+    now - cached.created < VAPID_REUSE_MS
+  ) {
+    cache.delete(cacheKey);
+    cache.set(cacheKey, cached);
     return cached.value;
-  if (!cached && cache.size >= MAX_VAPID_AUDIENCES) {
+  }
+  const value = await signVapidHeader(key, publicKey, audience, subject, now);
+  const existing = cache.get(cacheKey);
+  if (existing && existing.created >= now) {
+    return existing.created === now ? existing.value : value;
+  }
+  if (!existing && cache.size >= MAX_VAPID_AUDIENCES) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
   }
-  const value = signVapidHeader(key, publicKey, audience, subject, now);
+  if (existing) cache.delete(cacheKey);
   cache.set(cacheKey, { created: now, value });
-  try {
-    return await value;
-  } catch (error) {
-    if (cache.get(cacheKey)?.value === value) cache.delete(cacheKey);
-    throw error;
-  }
+  return value;
 }
 
 async function signVapidHeader(

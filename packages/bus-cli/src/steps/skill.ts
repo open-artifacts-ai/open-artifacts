@@ -24,11 +24,15 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { compareVersions } from "@oa/bus-adapter-opencode";
-import { harnessSkills } from "@oa/shared/harness-skills";
-import type { Harness } from "./adapters.ts";
+import { type Harness, harnessSkills } from "@oa/shared/harness-skills";
+import { INSTALL_ORDER } from "../harness-table.ts";
+import { readRegularNoFollow, writeRegularNoFollow } from "./antigravity.ts";
 import { codexHome } from "./codex.ts";
+import { freehandHome } from "./freehand.ts";
 import { hermesHome } from "./hermes.ts";
 import { openclawStateDir } from "./openclaw.ts";
+import { checkStdioDir, isStdioHarness, stdioPaths } from "./stdio-harness.ts";
+import { t3codeHome } from "./t3code.ts";
 
 /** Immediately after the frontmatter: the only file we may replace. */
 export const SKILL_MARKER =
@@ -125,16 +129,7 @@ export type SkillResult = {
 };
 
 /** Every harness the bus installer knows how to place skills for. */
-export const ALL_HARNESSES: readonly Harness[] = [
-  "claude",
-  "opencode",
-  "pi",
-  "omp",
-  "codex",
-  "hermes",
-  "openclaw",
-  "antigravity",
-];
+export const ALL_HARNESSES = INSTALL_ORDER;
 
 const env = (deps: Pick<SkillDeps, "env">) => deps.env ?? {};
 
@@ -143,16 +138,21 @@ export const skillDir = (
   deps: Pick<SkillDeps, "home" | "env">,
   h: Harness,
 ): string => {
+  if (isStdioHarness(h)) return stdioPaths(deps, h).skills;
   const e = env(deps);
   const opencode =
     e.OPENCODE_CONFIG_DIR ??
     join(e.XDG_CONFIG_HOME ?? join(deps.home, ".config"), "opencode");
+  const cyberstrike =
+    e.CYBERSTRIKE_CONFIG_DIR ??
+    join(e.XDG_CONFIG_HOME ?? join(deps.home, ".config"), "cyberstrike");
   // pi and omp both read ~/.agents/skills (the shared table says so). Never
   // ~/.pi/agent/skills: pi reads both folders and warns about the collision.
   const agents = join(deps.home, ".agents", "skills");
   return {
     claude: join(e.CLAUDE_CONFIG_DIR ?? join(deps.home, ".claude"), "skills"),
     opencode: join(opencode, "skills"),
+    cyberstrike: join(cyberstrike, "skills"),
     pi: agents,
     omp: agents,
     codex: join(codexHome(deps.home, e), "AGENTS.md"),
@@ -162,6 +162,10 @@ export const skillDir = (
     // agy S4: agy's global customization root is ~/.gemini/config (its bundled
     // agy-customizations guide), and skills sit in skills/<name>/SKILL.md there.
     antigravity: join(deps.home, ".gemini", "config", "skills"),
+    // FreeHand: skills live in $FREEHAND_HOME/skills/<name>/SKILL.md.
+    freehand: join(freehandHome(deps.home, e), "skills"),
+    // T3 Code: skills live in $T3CODE_HOME/skills/<name>/SKILL.md.
+    t3code: join(t3codeHome(deps.home, e), "skills"),
   }[h];
 };
 
@@ -565,8 +569,22 @@ export async function installSkill(
       installCodex(deps, folder, text, written, notes);
       continue;
     }
-    const base = skillDir(deps, h);
+    const profile = isStdioHarness(h) ? stdioPaths(deps, h) : undefined;
+    const base = profile?.skills ?? skillDir(deps, h);
     const path = join(base, folder, "SKILL.md");
+    if (profile) {
+      try {
+        checkStdioDir(profile, dirname(path));
+        const file = lstatSync(path, { throwIfNoEntry: false });
+        if (file && !file.isFile())
+          throw new Error("SKILL.md is not a regular file");
+      } catch (e) {
+        notes.push(
+          `Left ${path} alone: ${e instanceof Error ? e.message : String(e)}`,
+        );
+        continue;
+      }
+    }
     if (brokenLink(path)) {
       notes.push(`Left ${path} alone: it is a broken symlink.`);
       continue;
@@ -579,7 +597,12 @@ export async function installSkill(
         );
         continue;
       }
-      writeAtomic(writing, withMarker(text));
+      if (profile) {
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        writeRegularNoFollow(path, withMarker(text), profile);
+      } else {
+        writeAtomic(writing, withMarker(text));
+      }
       written.push(path);
     } catch (e) {
       notes.push(
@@ -602,7 +625,7 @@ export const uninstallSkill = (
     notes.push(
       `Left ${path} alone: ${e instanceof Error ? e.message : String(e)}`,
     );
-  const scan = (base: string) => {
+  const scan = (base: string, profile?: ReturnType<typeof stdioPaths>) => {
     let entries: string[];
     try {
       if (!existsSync(base)) return;
@@ -622,13 +645,17 @@ export const uninstallSkill = (
           continue;
         }
         if (!st.isDirectory() || !lstatOk(file)) continue;
-        if (!isOurs(readFileSync(targetOf(file), "utf8"), entry)) {
+        const path = profile ? file : targetOf(file);
+        const text = profile
+          ? readRegularNoFollow(path, profile)
+          : readFileSync(path, "utf8");
+        if (!isOurs(text, entry)) {
           notes.push(
             `Left ${file} alone: it is not an Open Artifacts skill file.`,
           );
           continue;
         }
-        rmSync(targetOf(file), { force: true });
+        rmSync(path, { force: true });
         // rmdirSync, never recursive: the folder goes only if we left it empty.
         try {
           rmdirSync(dir);
@@ -642,7 +669,16 @@ export const uninstallSkill = (
     }
   };
   for (const h of harnesses) {
-    const base = skillDir(deps, h);
+    const profile = isStdioHarness(h) ? stdioPaths(deps, h) : undefined;
+    const base = profile?.skills ?? skillDir(deps, h);
+    if (profile) {
+      try {
+        checkStdioDir(profile, base);
+      } catch (e) {
+        fail(base, e);
+        continue;
+      }
+    }
     // pi and omp share a folder: visit it once.
     if (seen.has(base)) continue;
     seen.add(base);
@@ -657,7 +693,7 @@ export const uninstallSkill = (
       continue;
     }
     const before = written.length;
-    scan(base);
+    scan(base, profile);
     // agy S4: ~/.gemini/config/skills holds only skills, so a folder we just
     // emptied goes too (rmdir: never one with anything left in it).
     if (h === "antigravity" && written.length > before)
@@ -747,15 +783,25 @@ export const savedSkill = (
     const st = codexSkillState(deps);
     return st.file ?? st.block;
   }
-  const base = skillDir(deps, h);
+  const profile = isStdioHarness(h) ? stdioPaths(deps, h) : undefined;
+  const base = profile?.skills ?? skillDir(deps, h);
   let entries: string[];
   try {
+    if (profile) checkStdioDir(profile, base);
     entries = folder ? [folder] : readdirSync(base);
   } catch {
     return undefined;
   }
   for (const entry of entries) {
     const file = join(base, entry, "SKILL.md");
+    if (profile) {
+      try {
+        checkStdioDir(profile, dirname(file));
+        if (!lstatSync(file).isFile()) continue;
+      } catch {
+        continue;
+      }
+    }
     if (ourSkillFile(targetOf(file), entry)) return file;
   }
   return undefined;

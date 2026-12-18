@@ -256,8 +256,11 @@ describe("slugs", () => {
     expect(slugsOnly.RESERVED_SLUGS).toBe(RESERVED_SLUGS);
     expect(Object.keys(slugsOnly).sort()).toEqual([
       "RESERVED_SLUGS",
+      "SIGNUP_RESERVED_SLUGS",
       "SLUG_RE",
       "isValidSlug",
+      "signupSlugError",
+      "signupSlugRule",
       "slugError",
       "slugRule",
     ]);

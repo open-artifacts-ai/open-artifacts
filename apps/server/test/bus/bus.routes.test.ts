@@ -24,7 +24,9 @@ import {
   type Member,
   machine,
   member,
+  ready,
   trackSocket,
+  up,
   upgrade,
   waitFor,
   workerFetch,
@@ -926,9 +928,9 @@ describe("a machine token is bus-only", () => {
     }
   });
 
-  it("is 401 at /mcp", async () => {
+  it("authenticates /mcp while live and is 401 when bus is off (#3995)", async () => {
     const m = await machine("mcp", alice.userId);
-    const r = await workerFetch(
+    const req = () =>
       new Request("http://app.localhost/mcp", {
         method: "POST",
         headers: {
@@ -937,9 +939,11 @@ describe("a machine token is bus-only", () => {
           accept: "application/json, text/event-stream",
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-      }),
-    );
-    expect(r.status).toBe(401);
+      });
+    expect((await workerFetch(req())).status).toBe(200);
+    expect(
+      (await workerFetch(req(), { ...env, BUS_HUB: undefined })).status,
+    ).toBe(401);
   });
 });
 
@@ -1134,6 +1138,47 @@ describe("dashboard REST", () => {
   it("agents need canConnect (404 for a guest)", async () => {
     expect((await api(app, R.busAgents, guest.cookie)).status).toBe(404);
     expect((await api(app, R.busAgents, bob.cookie)).status).toBe(200);
+  });
+
+  it("only the opted-in, interactive iPhone roster includes retained away sessions (#4650)", async () => {
+    const me = await member();
+    const d = await ready((await machine("Studio", me.userId)).token);
+    d.send(up("a", "ref-a", "Design", "studio"));
+    await waitFor(d, "agent_ok");
+    d.send(up("b", "ref-b", "Product", "studio"));
+    await waitFor(d, "agent_ok");
+    d.send({ v: 1, id: "c", type: "agent_down", agent_ref: "ref-a" });
+    d.send(hello("after-close"));
+    await waitFor(d, "hello_ok");
+
+    const path = `${R.busAgents}?away=true`;
+    const on = { ...env, FLAG_OVERRIDES: "mobile.native_triage=true" };
+    const off = { ...env, FLAG_OVERRIDES: "mobile.native_triage=false" };
+    const pat = (await createPat(env, me.userId, "roster")).token;
+    expect((await api(app, path, me.cookie, {}, off)).status).toBe(404);
+    expect((await api(app, path, guest.cookie, {}, on)).status).toBe(404);
+    expect((await api(app, path, pat, {}, on)).status).toBe(404);
+    const plain = await api(app, R.busAgents, me.cookie, {}, on);
+    expect(await plain.json()).toMatchObject({
+      live: true,
+      agents: [{ name: "Product", state: "live", running: true }],
+    });
+    const roster = await api(app, path, me.cookie, {}, on);
+    expect(await roster.json()).toMatchObject({
+      live: true,
+      agents: [
+        { name: "Product", state: "live", running: true },
+        {
+          name: "Design",
+          state: "away",
+          running: false,
+          since: expect.any(String),
+          machineLabel: "Studio",
+        },
+      ],
+    });
+    const other = await api(app, path, (await member()).cookie, {}, on);
+    expect(await other.json()).toMatchObject({ live: true, agents: [] });
   });
 
   it("GET agents carries the caller's own dropped-notice count for today (#1317)", async () => {

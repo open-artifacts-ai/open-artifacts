@@ -40,6 +40,9 @@ export const PROVEN_MAX = 2000;
 export const PROOF_MS = 2000;
 /** A link whose proof was not taken tries again on a later turn, at most this often. */
 export const PROOF_RETRY_MS = 60_000;
+/** #3593: timer-driven retries of an offer the daemon did not take: 1 s, 2 s, 4 s, 8 s, then the cap. */
+export const PROOF_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000];
+export const PROOF_BACKOFF_CAP_MS = 15_000;
 /** Runs whose root the prompt hook has told us, so a tool hook can find its root. The oldest is dropped. */
 export const RUN_ROOTS_MAX = 500;
 /**
@@ -47,8 +50,32 @@ export const RUN_ROOTS_MAX = 500;
  * is added at call time and is in no schema the model sees.
  */
 export const PROOF_ARG = "_oa_agent_proof";
-/** The MCP server key an instance's entry has by default; an install may name it otherwise. */
-export const DEFAULT_MCP_SERVERS: readonly string[] = ["open-artifacts"];
+export type ProofTarget = { origin: string; local: boolean };
+type Servers = Record<string, unknown>;
+
+/** The older direct HTTP setup used the default server key without a receipt. */
+export function directTargets(servers: Servers): Map<string, ProofTarget> {
+  const targets = new Map<string, ProofTarget>();
+  const entry = servers["open-artifacts"] as {
+    url?: unknown;
+    command?: unknown;
+  } | null;
+  if (typeof entry?.url === "string" && entry.command === undefined) {
+    try {
+      const u = new URL(entry.url);
+      if (
+        ["https:", "http:"].includes(u.protocol) &&
+        !u.username &&
+        !u.password &&
+        !u.search &&
+        !u.hash &&
+        u.pathname.replace(/\/+$/, "") === "/mcp"
+      )
+        targets.set("open-artifacts", { origin: u.origin, local: false });
+    } catch {}
+  }
+  return targets;
+}
 /** OpenClaw's own utility tools for an MCP server (agent-bundle-mcp-materialize): not the instance's tools. */
 const MCP_UTILITY_OPS = new Set([
   "resources_list",
@@ -96,14 +123,18 @@ type Run = {
 class Mailbox {
   client?: DaemonClient;
   /** This link's proof (#1822), kept in memory only; set once the daemon took its hash. */
-  proof?: { client: DaemonClient; value: string };
+  proof?: { client: DaemonClient; value: string; origin: string };
   /** The proof this link offered the daemon, and when it last did; a retry offers the same one. */
   offer?: {
     client: DaemonClient;
-    value: string;
     at: number;
     busy?: boolean;
   };
+  /** Reuse a root's value on reconnect only within the same origin. */
+  proofValues = new Map<string, string>();
+  /** #3593: cancels the pending backoff retry. */
+  proofCancel?: () => void;
+  proofTries = 0;
   connecting?: Promise<DaemonClient>;
   retryAt = 0;
   refusals = 0;
@@ -145,12 +176,14 @@ export type BusDeps = {
   settleMs?: number;
   /** Test seam: the idle sweep's period; 0 turns it off. */
   sweepMs?: number;
-  /** The MCP server keys that are this instance's. Default: DEFAULT_MCP_SERVERS. */
-  mcpServers?: () => readonly string[];
+  /** Maps each verified MCP transport to its origin. */
+  mcpServers?: (servers: Servers) => Map<string, ProofTarget>;
   /** Test seam: 32 random bytes for a proof. */
   random?: () => Buffer;
   /** Test seam: PROOF_MS. */
   proofMs?: number;
+  /** Test seam: runs `fn` after `ms`; returns a canceller. Default: unref'd setTimeout. */
+  schedule?: (fn: () => void, ms: number) => () => void;
   /** Test seam: called once a pushed message is queued for the next prompt. */
   onQueued?: (msgId: string) => void;
 };
@@ -236,6 +269,7 @@ export class Bus {
       this.expire(b);
       // Never a root with a run still open.
       if (b.lastActive > cutoff || b.connecting || b.runs.size > 0) continue;
+      this.disarmProof(b);
       b.client?.close();
       this.boxes.delete(ref);
     }
@@ -268,7 +302,12 @@ export class Bus {
         const client = await this.deps.connect(root);
         client.onDeliver((f) => void this.onDeliver(b, f, client));
         client.onNotice((t) => this.onNotice(b, t));
+        client.onClose(() => {
+          // #3593: the proof value survives a transient close; only its retry timer stops.
+          if (b.client === client) this.disarmProof(b);
+        });
         b.client = client;
+        b.proof = undefined;
         b.everLinked = true;
         b.refusals = 0;
         await this.proveLink(b, client);
@@ -326,18 +365,19 @@ export class Bus {
    * or a tool broken. The proof is never written or logged.
    */
   private async proveLink(b: Mailbox, client: DaemonClient): Promise<void> {
-    b.proof = undefined;
     b.offer = undefined;
+    this.disarmProof(b);
     const caps = client.welcome.caps;
-    if (!Array.isArray(caps) || !caps.includes(ADAPTER_CAPS.link)) return;
-    const value = (this.deps.random?.() ?? randomBytes(32)).toString(
-      "base64url",
-    );
-    b.offer = { client, value, at: this.now() };
+    if (
+      !caps?.includes(ADAPTER_CAPS.link) ||
+      !caps.includes(ADAPTER_CAPS.linkOrigin)
+    )
+      return;
+    b.offer = { client, at: this.now() };
     await this.offerProof(b, b.offer);
   }
 
-  /** One link_proof for `offer`; sets the proof only when the daemon says it took it. Never throws. */
+  /** The daemon accepts only the origin matching the attested root's lane. */
   private async offerProof(
     b: Mailbox,
     offer: NonNullable<Mailbox["offer"]>,
@@ -347,29 +387,81 @@ export class Bus {
     offer.at = this.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const hash = createHash("sha256").update(offer.value).digest("hex");
-      const r = await Promise.race([
-        offer.client.request({ type: "link_proof", hash }),
-        new Promise<never>((_, rej) => {
-          timer = setTimeout(
-            () => rej(new Error("slow")),
-            this.deps.proofMs ?? PROOF_MS,
+      const servers = this.configuredServers() ?? {};
+      const origins = new Set(
+        [...this.targets(servers).values()].map((t) => t.origin),
+      );
+      for (const origin of origins) {
+        if (b.offer !== offer || offer.client.state !== "open") break;
+        let value = b.proofValues.get(origin);
+        if (!value) {
+          value = (this.deps.random?.() ?? randomBytes(32)).toString(
+            "base64url",
           );
-          timer.unref?.();
-        }),
-      ]);
-      if (
-        r.type === "link_proofed" &&
-        r.bound &&
-        offer.client.state === "open" &&
-        b.offer === offer
-      )
-        b.proof = { client: offer.client, value: offer.value };
+          b.proofValues.set(origin, value);
+        }
+        const hash = createHash("sha256").update(value).digest("hex");
+        const r = await Promise.race([
+          offer.client.request({ type: "link_proof", hash, origin }),
+          new Promise<never>((_, rej) => {
+            timer = setTimeout(
+              () => rej(new Error("slow")),
+              this.deps.proofMs ?? PROOF_MS,
+            );
+            timer.unref?.();
+          }),
+        ]);
+        clearTimeout(timer);
+        if (
+          r.type === "link_proofed" &&
+          r.bound &&
+          b.offer === offer &&
+          offer.client.state === "open"
+        ) {
+          b.proof = { client: offer.client, value, origin };
+          break;
+        }
+      }
     } catch {
     } finally {
       clearTimeout(timer);
       offer.busy = false;
     }
+    if (b.offer !== offer) return;
+    if (b.proof?.client === offer.client) this.disarmProof(b);
+    else this.armProof(b, offer);
+  }
+
+  private disarmProof(b: Mailbox): void {
+    b.proofCancel?.();
+    b.proofCancel = undefined;
+    b.proofTries = 0;
+  }
+
+  /** #3593: retries an untaken offer on the same open link: 1, 2, 4, 8 s, then every 15 s. */
+  private armProof(b: Mailbox, offer: NonNullable<Mailbox["offer"]>): void {
+    const current = () =>
+      b.offer === offer &&
+      b.client === offer.client &&
+      offer.client.state === "open" &&
+      b.proof?.client !== offer.client;
+    // A stale offer settling late never touches the current offer's timer.
+    if (!current()) return;
+    b.proofCancel?.();
+    b.proofCancel = undefined;
+    const ms = PROOF_BACKOFF_MS[b.proofTries] ?? PROOF_BACKOFF_CAP_MS;
+    b.proofTries++;
+    const run = () => {
+      b.proofCancel = undefined;
+      if (current()) void this.offerProof(b, offer);
+    };
+    b.proofCancel =
+      this.deps.schedule?.(run, ms) ??
+      (() => {
+        const t = setTimeout(run, ms);
+        t.unref?.();
+        return () => clearTimeout(t);
+      })();
   }
 
   /**
@@ -381,13 +473,25 @@ export class Bus {
     const offer = b.offer;
     if (
       !offer ||
-      b.proof ||
+      b.proof?.client === offer.client ||
       b.client !== offer.client ||
       offer.client.state !== "open" ||
       this.now() - offer.at < PROOF_RETRY_MS
     )
       return;
     void this.offerProof(b, offer);
+  }
+
+  private configuredServers(): Servers | undefined {
+    const servers = (this.config as { mcp?: { servers?: unknown } } | undefined)
+      ?.mcp?.servers;
+    return servers && typeof servers === "object" && !Array.isArray(servers)
+      ? (servers as Servers)
+      : undefined;
+  }
+
+  private targets(servers: Servers) {
+    return (this.deps.mcpServers ?? directTargets)(servers);
   }
 
   /**
@@ -404,26 +508,25 @@ export class Bus {
    * Not detectable here: a look-alike bundle (plugin) MCP server, which is not
    * in the config; the hook has no server identity.
    */
-  private isInstanceTool(toolName: string): boolean {
-    const servers = (this.config as { mcp?: { servers?: unknown } } | undefined)
-      ?.mcp?.servers;
-    if (typeof servers !== "object" || servers === null) return false;
+  private toolTarget(toolName: string): ProofTarget | undefined {
+    const servers = this.configuredServers();
+    if (!servers) return;
     const enabled = Object.entries(servers).filter(
       ([, v]) => (v as { enabled?: unknown } | null)?.enabled !== false,
     );
-    const names = this.deps.mcpServers?.() ?? DEFAULT_MCP_SERVERS;
-    return names.some((raw) => {
-      if (!enabled.some(([k]) => k === raw)) return false;
+    for (const [raw, target] of this.targets(servers)) {
+      if (!enabled.some(([k]) => k === raw)) continue;
       const base = safeServerName(raw);
       const same = enabled.filter(
         ([k]) => safeServerName(k).toLowerCase() === base.toLowerCase(),
       );
-      if (same.length !== 1) return false;
+      if (same.length !== 1) continue;
       const prefix = `${base}__`;
-      if (!toolName.startsWith(prefix)) return false;
+      if (!toolName.startsWith(prefix)) continue;
       const rest = toolName.slice(prefix.length);
-      return INSTANCE_TOOL_SHAPE.test(rest) && !MCP_UTILITY_OPS.has(rest);
-    });
+      if (INSTANCE_TOOL_SHAPE.test(rest) && !MCP_UTILITY_OPS.has(rest))
+        return target;
+    }
   }
 
   /**
@@ -437,26 +540,38 @@ export class Bus {
   async toolCall(
     ev: { toolName?: string; runId?: string },
     ctx: { runId?: string },
-  ): Promise<{ params: Record<string, string> } | undefined> {
+  ): Promise<
+    | { params: Record<string, string | { origin: string; proof: string }> }
+    | undefined
+  > {
     try {
       const name = ev.toolName;
       const runId = ev.runId ?? ctx.runId;
-      if (typeof name !== "string" || !runId || !this.isInstanceTool(name))
-        return undefined;
+      if (typeof name !== "string" || !runId) return undefined;
+      const target = this.toolTarget(name);
+      if (!target) return undefined;
       const ref = this.runRoots.get(runId);
       const b = ref === undefined ? undefined : this.boxes.get(ref);
       if (!b || !this.userRun(b.root)) return undefined;
       // A long run must keep its proof: tool calls count as use.
       b.lastActive = this.now();
-      // Never wait for a link: a closed one reopens in the background, and this call goes unlinked.
-      if (!this.open(b)) {
-        this.touch(b.root);
-        return undefined;
-      }
+      // Never wait for a link: a closed one reopens in the background (#3593: the
+      // call keeps the last bound proof meanwhile).
+      if (!this.open(b)) this.touch(b.root);
+      else this.retryProof(b);
       const p = b.proof;
-      if (!p || p.client !== b.client || p.client.state !== "open")
+      if (
+        p?.origin !== target.origin ||
+        (target.local && (p.client !== b.client || p.client.state !== "open"))
+      )
         return undefined;
-      return { params: { [PROOF_ARG]: p.value } };
+      return {
+        params: {
+          [PROOF_ARG]: target.local
+            ? { origin: p.origin, proof: p.value }
+            : p.value,
+        },
+      };
     } catch {
       return undefined;
     }
@@ -482,6 +597,7 @@ export class Bus {
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
     for (const b of this.boxes.values()) {
+      this.disarmProof(b);
       b.client?.close();
       b.client = undefined;
     }

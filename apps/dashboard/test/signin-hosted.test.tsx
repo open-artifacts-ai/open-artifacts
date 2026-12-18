@@ -161,6 +161,10 @@ it.each([
     "invite_expired",
     "This invite has expired. Ask whoever invited you to send a new one.",
   ],
+  [
+    "seat_limit",
+    "Acme Artifacts isn't taking new members by itself right now. Ask an owner or admin for an invite.",
+  ],
   ["failed", "Login didn't work. Try again."],
 ])("error=%s", async (error, copy) => {
   mountHosted(`/sign-in?error=${error}`);
@@ -486,6 +490,31 @@ it("no_pending returns to the email step with the email kept", async () => {
   await requestThroughUi("bob@example.com");
   await typeCode("24681357");
   expect(await screen.findByRole("textbox", { name: EMAIL_FIELD })).toHaveValue(
+    "bob@example.com",
+  );
+});
+
+it("seat_limit (#2580): back to the email step with the refusal", async () => {
+  mountHosted("/sign-in?method=code", true, undefined, [
+    http.post("*/auth/code/verify", () =>
+      HttpResponse.json(
+        {
+          error: {
+            code: "unauthorized",
+            message: "Seat limit",
+            details: { reason: "seat_limit" },
+          },
+        },
+        { status: 401 },
+      ),
+    ),
+  ]);
+  await requestThroughUi("bob@example.com");
+  await typeCode("24681357");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Acme Artifacts isn't taking new members by itself right now. Ask an owner or admin for an invite.",
+  );
+  expect(screen.getByRole("textbox", { name: EMAIL_FIELD })).toHaveValue(
     "bob@example.com",
   );
 });

@@ -211,7 +211,7 @@ describe("#3565 Slice 2: invited mention email (already can open the page)", () 
     });
   });
 
-  it("uses Sign in to open without promising reply when an invitee only has Viewer access on a private page", async () => {
+  it("sends NO comment mention email when an invitee only has Viewer access on a private page (#4201)", async () => {
     const owner = await mkOwner("invv");
     const invEmail = `viewer-inv-${newId().slice(0, 6).toLowerCase()}@team.test`;
     const inv = await mkInvitee(owner, invEmail);
@@ -237,12 +237,7 @@ describe("#3565 Slice 2: invited mention email (already can open the page)", () 
       m.e,
     );
     expect(res.status).toBe(201);
-    expect(m.sent).toHaveLength(1);
-    const mail = m.sent[0] as Sent;
-    expect(mail.text).toContain("Sign in to open");
-    expect(mail.text).not.toContain("Sign in and reply");
-    expect(mail.text).toContain("to read the thread.");
-    expect(mail.text).not.toContain("to read the thread and reply.");
+    expect(m.sent).toHaveLength(0);
   });
 
   it("reverts to the standard mention email after the invitee signs in, and respects pre-signin unsubscribe", async () => {
@@ -407,7 +402,7 @@ describe("#3565 Slice 2: single combined share-and-mention email from composer",
     });
   });
 
-  it("sends ONE combined share-and-mention email with Viewer role and Sign in to open CTA on a reply", async () => {
+  it("does NOT leak a comment mention email when sharing as Viewer on a reply (#4201), while Commenter still sends the combined email", async () => {
     const owner = await mkOwner("sm2");
     const invEmail = `reply-inv-${newId().slice(0, 6).toLowerCase()}@team.test`;
     const inv = await mkInvitee(owner, invEmail, "Sam Ortiz");
@@ -421,7 +416,7 @@ describe("#3565 Slice 2: single combined share-and-mention email from composer",
     expect(tRes.status).toBe(201);
     const thread = (await tRes.json()) as { id: string };
 
-    // Reply sharing as viewer.
+    // Reply sharing as viewer: grants page access without emailing comment text.
     const m = mailer();
     const rRes = await api(
       app,
@@ -438,14 +433,7 @@ describe("#3565 Slice 2: single combined share-and-mention email from composer",
       m.e,
     );
     expect(rRes.status).toBe(201);
-
-    expect(m.sent).toHaveLength(1);
-    const mail = m.sent[0] as Sent;
-    expect(mail.to).toBe(invEmail);
-    expect(mail.subject).toBe("Leo Urbina shared “Roadmap” and mentioned you");
-    expect(mail.text).toContain("Your role: Viewer");
-    expect(mail.text).toContain("Sign in to open");
-    expect(mail.text).not.toContain("Sign in and reply");
+    expect(m.sent).toHaveLength(0);
   });
 
   it("sends 0 emails when mentioning an unreadable invitee without sharing, and sends the right variant per recipient in a mixed comment", async () => {

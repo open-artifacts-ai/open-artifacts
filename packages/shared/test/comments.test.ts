@@ -289,9 +289,9 @@ describe("comments mock", () => {
     expect(r.status).toBe(201);
     const t = CommentThreadSchema.parse(await r.json());
     expect(t.comments[0]?.body).toBe("hi");
-    expect(
-      (await send("POST", `${base}/${t.id}/replies`, { body: "r" })).status,
-    ).toBe(201);
+    const reply = await send("POST", `${base}/${t.id}/replies`, { body: "r" });
+    expect(reply.status).toBe(201);
+    const kept = CommentSchema.parse(await reply.json());
     const p = await send("PATCH", `${base}/${t.id}`, { status: "resolved" });
     expect(CommentThreadSchema.parse(await p.json()).status).toBe("resolved");
     const cid = t.comments[0]?.id;
@@ -302,7 +302,20 @@ describe("comments mock", () => {
     expect(
       (await send("DELETE", `${base}/${t.id}/comments/${cid}`)).status,
     ).toBe(204);
-    expect((await list()).threads.some((x) => x.id === t.id)).toBe(false);
+    const after = (await list()).threads.find((x) => x.id === t.id);
+    expect(after?.status).toBe("resolved");
+    expect(after?.comments).toEqual([
+      {
+        id: cid,
+        author: t.comments[0]?.author,
+        createdAt: t.comments[0]?.createdAt,
+        body: "Comment deleted",
+        editedAt: null,
+        typed: false,
+        can: { edit: false, delete: false },
+      },
+      kept,
+    ]);
   });
 
   it("400 invalid_body for an empty or over-long body", async () => {
@@ -659,4 +672,65 @@ describe("asks and mentions (#1535)", () => {
       (await send("POST", url, { anchor: { kind: "note" }, body: "x" })).status,
     ).toBe(201);
   });
+});
+
+it("keeps one picture on a described work option and rejects pictures on action asks", () => {
+  const picture = { pictureId: "Pc5mXc7KpR4tWbZ2" };
+  const pictured = {
+    id: "split",
+    label: "Split",
+    detail: "Headline on the left",
+    picture,
+  };
+  const plain = { id: "keep", label: "Keep it" };
+  const ask = {
+    question: "Which layout?",
+    to: [{ key: "me" }],
+    options: [pictured, plain],
+  };
+  expect(AskInputSchema.parse(ask).options).toEqual(ask.options);
+  for (const options of [
+    [{ ...pictured, detail: " " }, plain],
+    [{ ...pictured, picture: [picture] }, plain],
+    [pictured, { ...plain, action: "command" }],
+  ])
+    expect(AskInputSchema.safeParse({ ...ask, options }).success).toBe(false);
+});
+
+describe("ask.decider reason (#3801)", () => {
+  const base = {
+    question: "Which?",
+    options: [
+      { id: "a", label: "A" },
+      { id: "b", label: "B" },
+    ],
+    to: [{ key: "me" }],
+  };
+  const parse = (decider: unknown) =>
+    AskInputSchema.safeParse({ ...base, decider });
+  it("trims a one-line reason of 1 to 280 characters", () => {
+    const r = parse({ key: "sam", reason: "  Sam owns pricing.  " });
+    expect(r.success && r.data.decider?.reason).toBe("Sam owns pricing.");
+    expect(parse({ key: "sam" }).success).toBe(true);
+    expect(parse({ key: "sam", reason: "x".repeat(280) }).success).toBe(true);
+  });
+  it("refuses empty, long and multi-line reasons", () => {
+    for (const reason of ["", "  ", "x".repeat(281), "a\nb", "a\rb", 3])
+      expect(parse({ key: "sam", reason }).success).toBe(false);
+  });
+});
+
+it("drops a person ask from the browser comment bodies (asks are agent-only)", () => {
+  const body = "Which plan?";
+  const personAsk = { decider: "me", options: ["First", "Second"] };
+  expect(ReplyBodySchema.parse({ body, personAsk })).not.toHaveProperty(
+    "personAsk",
+  );
+  const thread = NewThreadBodySchema.parse({
+    anchor: { kind: "note" },
+    body,
+    personAsk,
+  });
+  expect(thread).not.toHaveProperty("personAsk");
+  expect(thread).not.toHaveProperty("ask");
 });

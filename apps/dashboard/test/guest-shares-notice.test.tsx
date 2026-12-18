@@ -166,7 +166,9 @@ it("the owner's summary: counts, and Transfer for a guest who owns artifacts", a
     name: "Transfer owner1@outside.example's 1 artifact",
   });
   // An Access-only install's default: spaces off, so only a person.
-  expect(within(d).queryByRole("radio", { name: /To a space/ })).toBeNull();
+  expect(
+    within(d).queryByRole("radio", { name: /To a shared folder/ }),
+  ).toBeNull();
   fireEvent.click(within(d).getByRole("combobox", { name: "Give them to" }));
   fireEvent.click(await screen.findByRole("option", { name: "Bob Builder" }));
   expect(

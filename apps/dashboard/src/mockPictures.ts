@@ -20,6 +20,28 @@ type Pic = {
 const STAND_IN = (hue: number, label: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue} 55% 82%)"/><stop offset="1" stop-color="hsl(${hue + 30} 55% 92%)"/></linearGradient></defs><rect width="1280" height="800" fill="url(#g)"/><rect x="90" y="90" width="620" height="70" rx="10" fill="#fff" opacity=".8"/><rect x="90" y="200" width="1100" height="500" rx="16" fill="#fff" opacity=".55"/><text x="110" y="140" font-family="system-ui" font-size="40" font-weight="700" fill="#15181c">${label}</text></svg>`;
 
+/** #3804: the three hero layouts the Pictures in Comments mock draws as blocks. */
+const HERO_BLOCKS: Record<string, [number, number, number, number][]> = {
+  a: [
+    [8, 14, 44, 12],
+    [8, 34, 34, 8],
+    [8, 54, 22, 14],
+    [58, 14, 34, 70],
+  ],
+  b: [
+    [22, 14, 56, 12],
+    [30, 32, 40, 8],
+    [12, 50, 76, 38],
+  ],
+  c: [
+    [8, 12, 84, 44],
+    [8, 64, 50, 10],
+    [8, 80, 24, 10],
+  ],
+};
+const HERO_STAND_IN = (which: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="960" viewBox="0 0 100 100" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#cfd8ee"/><stop offset="1" stop-color="#e4e9f5"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/>${(HERO_BLOCKS[which] ?? []).map(([x, y, w, h]) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="#fff" opacity=".75"/>`).join("")}</svg>`;
+
 export function pictureHandlers(
   main: HttpHandler[],
   params: URLSearchParams,
@@ -147,7 +169,11 @@ export function pictureHandlers(
       const b = bytes.get(pid);
       if (b)
         return new HttpResponse(b, { headers: { "Content-Type": b.type } });
-      if (pid.startsWith("fx_"))
+      if (pid.startsWith("HeroPic"))
+        return new HttpResponse(HERO_STAND_IN(pid.charAt(7).toLowerCase()), {
+          headers: { "Content-Type": "image/svg+xml" },
+        });
+      if (pid.startsWith("fx_") || pid === "Pc5mXc7KpR4tWbZ2")
         return new HttpResponse(
           STAND_IN(
             pid === "fx_after" ? 140 : pid === "fx_error" ? 10 : 220,

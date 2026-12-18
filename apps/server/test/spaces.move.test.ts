@@ -18,6 +18,7 @@ import { accessLevel, callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { getUser } from "../src/services/users.js";
+import { insertFolder } from "./folder-fixtures.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
@@ -196,6 +197,36 @@ describe("publish into a space", () => {
     expect(own.status).toBe(201);
     const ownId = (await json<{ id: string }>(own)).id;
     expect((await row(ownId))?.space_id).toBe(ed.userId);
+  });
+
+  it("adding a space viewer delivers their earlier page mention (#3567)", async () => {
+    const space = await createSpace();
+    const author = await mk("author");
+    const viewer = await mk("viewer");
+    await addMember(space.id, author, "editor");
+    const page = await publishTo(author, {
+      spaceId: space.id,
+      visibility: "private",
+    });
+    const { id } = await json<{ id: string }>(page);
+    const mention = await call(R.comments(id), author.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: "Please review",
+        people: [viewer.userId],
+      },
+    });
+    expect(mention.status).toBe(201);
+    const count = () =>
+      one<{ n: number }>(
+        "select count(*) as n from inbox_items where user_id=? and artifact_id=? and kind='mention' and level='update'",
+        viewer.userId,
+        id,
+      );
+    expect((await count())?.n).toBe(0);
+    await addMember(space.id, viewer, "viewer");
+    expect((await count())?.n).toBe(1);
   });
 
   it("publish with spaceId = someone else's personal space → 404; nothing written", async () => {
@@ -587,6 +618,38 @@ describe("move", () => {
     expect((await row(art))?.space_id).toBe(s.id);
   });
 
+  it("a page in a folder is refused (409 in_folder), also when it lands in the folder mid-request; a page at the top still moves", async () => {
+    const s = await createSpace();
+    const u = await mk("mf");
+    await addMember(s.id, u, "editor");
+    const f = await insertFolder({ spaceId: u.userId, createdBy: u.userId });
+    const inside = await insertArtifact(u.userId, u.userId);
+    await run("update artifacts set folder_id = ? where id = ?", f, inside);
+    const r = await move(u, inside, s.id);
+    expect(r.status).toBe(409);
+    expect(await code(r)).toBe("in_folder");
+    expect(await row(inside)).toMatchObject({ space_id: u.userId });
+    expect(await audits("artifact.move", inside)).toHaveLength(0);
+    // The page lands in a folder between the read and the write: the write
+    // itself is gated, so it does not move.
+    const racer = await insertArtifact(u.userId, u.userId);
+    const r2 = await call(
+      R.moveArtifact(racer),
+      u.cookie,
+      { method: "POST", body: { spaceId: s.id } },
+      racing(() =>
+        run("update artifacts set folder_id = ? where id = ?", f, racer),
+      ),
+    );
+    expect(await code(r2)).toBe("in_folder");
+    expect(await row(racer)).toMatchObject({ space_id: u.userId });
+    expect(await audits("artifact.move", racer)).toHaveLength(0);
+    // A page at the top of its space moves as before.
+    const top = await insertArtifact(u.userId, u.userId);
+    expect((await move(u, top, s.id)).status).toBe(200);
+    expect((await row(top))?.space_id).toBe(s.id);
+  });
+
   it("personal → shared as an editor there: moved, audited artifact.move in the batch", async () => {
     const s = await createSpace();
     const u = await mk("mv");
@@ -792,11 +855,11 @@ describe("transfer", () => {
     const art = await insertArtifact(a.userId, a.userId, "team");
     const r = await transfer(a, art, b.userId);
     expect(r.status).toBe(200);
-    expect(await json<ArtifactSummary>(r)).toMatchObject({
-      access: "editor",
-      owner: { id: b.userId },
-      space: { id: b.userId, kind: "personal" },
-    });
+    // The giver now holds an editor share on a page in the successor's
+    // personal space: that space is named only to its owner (#1499, rule 10).
+    const out = await json<ArtifactSummary>(r);
+    expect(out).toMatchObject({ access: "editor", owner: { id: b.userId } });
+    expect(out).not.toHaveProperty("space");
     expect(await row(art)).toMatchObject({
       space_id: b.userId,
       owner_id: b.userId,

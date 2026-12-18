@@ -12,7 +12,7 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
@@ -24,6 +24,7 @@ import {
 import { meNotices } from "../src/services/notices.js";
 import { getUser } from "../src/services/users.js";
 import { direct, uniq } from "./auth-helpers.js";
+import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 
 const app = createApp();
@@ -85,6 +86,7 @@ let owner: U;
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("delete from shares"),
+    env.DB.prepare("delete from share_rows"),
     env.DB.prepare(
       "delete from settings where key like 'notice_dismissed:%' or key like 'notice_user:%'",
     ),
@@ -123,6 +125,65 @@ describe("Me.notices with soft removal (parity 1)", () => {
         role: "editor",
       }),
     ]);
+  });
+});
+
+describe("Me.notices.guestShares through folder rows (#1499)", () => {
+  it("names a guest let in by an Editor folder row on every live page below it, once, and skips Viewer rows, trashed folders and unbuilt kinds", async () => {
+    const a = await user("fa");
+    const g = await user("fg", "guest");
+    const gv = await user("fgv", "guest");
+    const f = await insertFolder({ spaceId: a.userId, createdBy: a.userId });
+    const inner = await insertFolder({
+      spaceId: a.userId,
+      parentId: f,
+      createdBy: a.userId,
+    });
+    const top = await artifact(a.userId, "Top");
+    const p1 = await artifact(a.userId, "In outer");
+    const p2 = await artifact(a.userId, "In inner");
+    const gone = await artifact(a.userId, "Gone", true);
+    await env.DB.prepare(
+      "update artifacts set folder_id = ? where id in (?, ?)",
+    )
+      .bind(f, p1, gone)
+      .run();
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(inner, p2)
+      .run();
+    await insertShareRow({
+      resourceId: f,
+      granteeId: g.email,
+      role: "editor",
+      createdBy: a.userId,
+    });
+    await insertShareRow({
+      resourceId: f,
+      granteeId: gv.email,
+      role: "viewer",
+      createdBy: a.userId,
+    });
+    await insertShareRow({
+      resourceId: f,
+      granteeId: gv.email,
+      role: "editor",
+      granteeKind: "group",
+      createdBy: a.userId,
+    });
+    // The same address also holds a direct row on one page: still one entry there.
+    await share(p2, g.email);
+    const got = await notices(a.cookie);
+    const entries = (got?.guestShares?.items ?? [])
+      .map((i) => `${i.title}|${i.guestEmail}`)
+      .sort();
+    expect(entries).toEqual([`In inner|${g.email}`, `In outer|${g.email}`]);
+    expect(top).toBeTruthy();
+    // A trashed folder's row names no one: only the page's own direct row is left.
+    await env.DB.prepare("update folders set deleted_at = 1 where id = ?")
+      .bind(f)
+      .run();
+    const left = (await notices(a.cookie))?.guestShares?.items ?? [];
+    expect(left.map((i) => i.title)).toEqual(["In inner"]);
   });
 });
 
@@ -362,6 +423,36 @@ describe("Me.notices.guestShares (parity 2)", () => {
 });
 
 describe("Me.notices.guestSummary (parity 2)", () => {
+  it("skips the owner's share list only when the summary rules it out (#4975)", async () => {
+    const guest = await user("summary", "guest");
+    await artifact(guest.userId, "Guest page");
+    const page = await artifact(owner.userId, "Owner page");
+    const prepare = vi.spyOn(env.DB, "prepare");
+    const preparedShareList = () =>
+      prepare.mock.calls.some(([q]) => q.includes("guest_share.artifact_id"));
+    try {
+      const empty = await notices(owner.cookie);
+      expect(empty?.guestSummary).toMatchObject({
+        shares: 0,
+        guestOwners: [{ userId: guest.userId }],
+      });
+      expect(empty?.guestShares).toBeUndefined();
+      expect(preparedShareList()).toBe(false);
+
+      await share(page, guest.email);
+      const both = await notices(owner.cookie);
+      expect(preparedShareList()).toBe(true);
+      expect(both?.guestSummary?.shares).toBe(1);
+      expect(both?.guestShares?.items).toMatchObject([{ artifactId: page }]);
+      expect((await dismiss(owner.cookie, "guest_summary")).status).toBe(204);
+      expect(await notices(owner.cookie)).toEqual({
+        guestShares: both?.guestShares,
+      });
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
   it("counts guest shares and owners with no titles or share emails, and lists guests who own artifacts", async () => {
     const a = await user("a");
     const b = await user("b");

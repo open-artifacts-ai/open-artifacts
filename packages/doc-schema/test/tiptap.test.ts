@@ -1,4 +1,4 @@
-import { getSchema } from "@tiptap/core";
+import { getSchema, Mark, Node } from "@tiptap/core";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it } from "vitest";
@@ -15,6 +15,37 @@ import {
   yXmlFragmentToDoc,
 } from "../src/index.ts";
 import { GOLDEN } from "./golden.ts";
+
+const suggestionAttrs = {
+  suggestionId: { default: null },
+  authorId: { default: null },
+  authorName: { default: "" },
+  authorKind: { default: "user" },
+  createdAt: { default: "" },
+};
+
+const smartChipSuggestionAttrs = {
+  suggestionType: { default: null },
+  suggestionId: { default: null },
+  authorId: { default: null },
+  authorName: { default: "" },
+  authorKind: { default: "user" },
+  createdAt: { default: "" },
+};
+
+const smartChipAttrs = {
+  kind: { default: "agent" },
+  label: { default: "" },
+  agentKey: { default: null },
+  product: { default: null },
+  appKind: { default: null },
+  personId: { default: null },
+  handle: { default: null },
+  artifactId: { default: null },
+  artifactFormat: { default: null },
+  date: { default: null },
+  ...smartChipSuggestionAttrs,
+};
 
 // The Tiptap setup the editor must use to read and write the same docs. Kept
 // here so a Tiptap upgrade that drifts from the schema fails this test.
@@ -35,6 +66,42 @@ const tiptapSchema = getSchema([
   }),
   TaskList,
   TaskItem.configure({ nested: true }),
+  Mark.create({
+    name: "suggestionInsert",
+    inclusive: false,
+    excludes: "suggestionInsert suggestionDelete",
+    addAttributes: () => suggestionAttrs,
+  }),
+  Mark.create({
+    name: "suggestionDelete",
+    inclusive: false,
+    excludes: "suggestionDelete suggestionInsert",
+    addAttributes: () => suggestionAttrs,
+  }),
+  Node.create({
+    name: "docImage",
+    group: "block",
+    atom: true,
+    selectable: true,
+    draggable: true,
+    addAttributes: () => ({
+      src: { default: null },
+      alt: { default: null },
+      caption: { default: null },
+      width: { default: "fit" },
+      imageId: { default: null },
+      ...smartChipSuggestionAttrs,
+      pendingCaption: { default: null },
+    }),
+  }),
+  Node.create({
+    name: "smartChip",
+    inline: true,
+    group: "inline",
+    atom: true,
+    selectable: true,
+    addAttributes: () => smartChipAttrs,
+  }),
 ]);
 
 describe("Tiptap compatibility", () => {

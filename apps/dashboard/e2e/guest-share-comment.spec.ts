@@ -36,3 +36,48 @@ for (const theme of ["light"] as const)
         });
       }
     });
+
+for (const width of [1280, 390]) {
+  test(`guest edits a comment and removes its text while keeping replies at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/a/${LANDING}?role=guest&share=commenter`);
+    await page.getByRole("button", { name: /^Comments/ }).click();
+    const thread = await page.evaluate(async (id) => {
+      const url = `/api/v1/artifacts/${id}/comments`;
+      const post = async (path: string, body: unknown) => {
+        const res = await fetch(path, {
+          method: "POST",
+          headers: { "content-type": "application/json", "X-OA-Request": "1" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(`Fixture failed with ${res.status}`);
+        return res.json();
+      };
+      const t = await post(url, {
+        anchor: { kind: "note" },
+        body: "Original guest comment",
+      });
+      await post(`${url}/${t.id}/replies`, { body: "Keep this reply" });
+      return t.id;
+    }, LANDING);
+    const card = page.locator(`[data-thread="${thread}"]`);
+    const root = card.locator("[data-comment]").first();
+    await root.getByRole("button", { name: "Comment actions" }).click();
+    await root.getByRole("button", { name: "Edit", exact: true }).click();
+    await root
+      .getByRole("textbox", { name: "Edit comment" })
+      .fill("Fixed guest comment");
+    await root.getByRole("button", { name: "Save" }).click();
+    await expect(root).toContainText("Fixed guest comment");
+    await expect(root).toContainText("edited");
+    await root.getByRole("button", { name: "Comment actions" }).click();
+    await root.getByRole("button", { name: "Delete", exact: true }).click();
+    const confirm = root.getByRole("alertdialog");
+    await expect(confirm).toContainText("Delete this comment?");
+    await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(root).toContainText("Comment deleted");
+    await expect(card).toContainText("Keep this reply");
+  });
+}

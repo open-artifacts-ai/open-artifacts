@@ -8,6 +8,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./design": "./src/design.ts",
     "./theme.css": "./src/theme.css",
     "./shiki-themes": "./src/shiki-themes.ts",
     "./dist/manifest.json": "./dist/manifest.json"

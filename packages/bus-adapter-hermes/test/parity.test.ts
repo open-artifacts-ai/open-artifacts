@@ -1,11 +1,16 @@
 // The plugin's Python copy of bus-ipc's text, the Claude wrapper and the socket
 // path must say what the TypeScript says. Both run on the same inputs.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { daemonSocketPath, frameOf, TOOLS } from "@oa/bus-adapter-claude-code";
+import {
+  daemonSocketPath,
+  frameOf,
+  rotatePipeSecret,
+  TOOLS,
+} from "@oa/bus-adapter-claude-code";
 import {
   cleanStatusLabel,
   deliveredText,
@@ -200,6 +205,18 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
           [{ from: "peer", to: "me", namespace: "ns", global, body }],
         ]);
     cases.push(["messageHeader", [{ from: "a", to: "b", namespace: "n" }]]);
+    for (const global of [false, true]) {
+      const notice = {
+        from: "open-artifacts",
+        to: "me",
+        namespace: "ns",
+        global,
+        sentAt: 0,
+        now: 120_000,
+        body: "Reply in the thread only.",
+      };
+      cases.push(["messageHeader", [notice]], ["deliveredText", [notice]]);
+    }
     cases.push(["oversizedText", [2000000, "mmmmmmmmmmmmmmm1"]]);
     cases.push(["earlierStatusText", ["Too often."]]);
     cases.push(["statusLabelTooLong", [70]]);
@@ -358,13 +375,18 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
   });
 
   it("the daemon socket path, short or long home", () => {
-    const short = mkdtempSync(join(tmpdir(), "ob-hm-"));
-    same(
-      [short, join(short, "x".repeat(110)), join(short, "a", "b")].map((h) => [
+    const short = realpathSync.native(mkdtempSync(join(tmpdir(), "ob-hm-")));
+    rotatePipeSecret(short);
+    same([
+      ...[short, join(short, "x".repeat(110)), join(short, "a", "b")].map(
+        (h): Case => ["daemonSocketPath", [h]],
+      ),
+      ["daemonSocketPath", [short, "win32"]],
+      [
         "daemonSocketPath",
-        [h],
-      ]),
-    );
+        ["C:\\Users\\Alice\\.oa-bus", "win32", "a".repeat(64)],
+      ],
+    ]);
   });
 
   it("the tools: Pi's names, the MCP tools' descriptions and schemas", () => {

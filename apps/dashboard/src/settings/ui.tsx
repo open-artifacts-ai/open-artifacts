@@ -35,6 +35,7 @@ export function SettingsCard({
   subtitle,
   action,
   focusable = false,
+  flat = false,
   children,
 }: {
   id: string;
@@ -43,8 +44,38 @@ export function SettingsCard({
   action?: ReactNode;
   /** The heading can take focus from code (not a tab stop). */
   focusable?: boolean;
+  /**
+   * A plain section on the page: no card, no border, no padding. Its title is
+   * an h3 under the page's own section heading (Settings › Agents, #3533),
+   * so a panel never sits inside a panel.
+   */
+  flat?: boolean;
   children: ReactNode;
 }) {
+  if (flat)
+    return (
+      <section
+        aria-labelledby={id}
+        className="grid min-w-0 gap-[var(--oa-space-3)]"
+      >
+        <div
+          className={`flex min-h-[30px] items-center justify-between ${GAP}`}
+        >
+          <div className="grid min-w-0 gap-[2px]">
+            <h3
+              id={id}
+              tabIndex={focusable ? -1 : undefined}
+              className="text-[length:var(--oa-text-md)] font-semibold outline-none"
+            >
+              {title}
+            </h3>
+            {subtitle && <p className={`m-0 ${muted}`}>{subtitle}</p>}
+          </div>
+          {action}
+        </div>
+        <div className={`grid min-w-0 ${GAP}`}>{children}</div>
+      </section>
+    );
   return (
     <section aria-labelledby={id} className="min-w-0">
       <Card className={CARD}>

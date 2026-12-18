@@ -82,6 +82,8 @@ describe("e2e.sh", () => {
     const real = run("real");
     expect(real.code).toBe(0);
     expect(real.sb.log()).toEqual([
+      "pnpm --filter @oa/shared build",
+      "PW_DIR=",
       "pnpm --filter @oa/dashboard exec playwright test -c playwright.real.config.ts",
       "PW_DIR=playwright-report/real",
     ]);
@@ -100,15 +102,11 @@ describe("e2e.sh", () => {
       });
       expect(r.code).toBe(0);
       const config = suite === "real" ? " -c playwright.real.config.ts" : "";
-      const build =
-        suite === "mock"
-          ? [
-              "pnpm --filter @oa/shared --filter @oa/runtime build",
-              `BLOB= PW_DIR=`,
-            ]
-          : [];
       expect(sb.log()).toEqual([
-        ...build,
+        suite === "mock"
+          ? "pnpm --filter @oa/shared --filter @oa/runtime build"
+          : "pnpm --filter @oa/shared build",
+        "BLOB= PW_DIR=",
         `pnpm --filter @oa/dashboard exec playwright test${config} --shard=3/4 --reporter=list,blob`,
         `BLOB=${join(sb.dir, "blobs", suite, "shard-3.zip")} PW_DIR=`,
       ]);
@@ -125,11 +123,13 @@ describe("e2e.sh", () => {
     const blobs = join(sb.dir, "blobs");
     const payload = join(sb.dir, "report.jsonl");
     write(payload, '{"ok":true}\n');
-    mkdirSync(join(blobs, "real"), { recursive: true });
-    expect(
-      spawnSync("zip", ["-q", join(blobs, "real", "shard-1.zip"), payload])
-        .status,
-    ).toBe(0);
+    for (const suite of ["real", "hosted"]) {
+      mkdirSync(join(blobs, suite), { recursive: true });
+      expect(
+        spawnSync("zip", ["-q", join(blobs, suite, "shard-1.zip"), payload])
+          .status,
+      ).toBe(0);
+    }
     // Truncated / empty ZIPs are skipped before playwright merge-reports (#3414).
     write(join(blobs, "real", "shard-2.zip"), "");
     write(join(blobs, "mock", "shard-1.zip"), "");
@@ -139,11 +139,12 @@ describe("e2e.sh", () => {
     });
     expect(r.code).toBe(0);
     const log = sb.log();
-    expect(log).toHaveLength(2);
+    expect(log).toHaveLength(4);
     expect(log[0]).toMatch(
       /^pnpm --filter @oa\/dashboard exec playwright merge-reports --reporter=html .+$/,
     );
     expect(log[1]).toBe("PW_DIR=playwright-report/real FILES=shard-1.zip,");
+    expect(log[3]).toBe("PW_DIR=playwright-report/hosted FILES=shard-1.zip,");
   });
   it("stage-blobs preserves valid archives in place and refuses overlapping trees (#3414)", () => {
     const sb = sandbox({});

@@ -1,4 +1,5 @@
-import type { NoticeId } from "./hosted/core.js";
+import type { SignInMethodProvider } from "./hosted/auth.js";
+import type { IdentityProvider, NoticeId } from "./hosted/core.js";
 
 const A = "/api/v1/artifacts";
 // "." and ".." segments (even percent-encoded) are collapsed by URL parsers, so they cannot be
@@ -12,16 +13,41 @@ const seg = (s: string): string => {
 export const R = {
   /** GET -> Me; PATCH MePatch (`{ displayName }`) -> Me. Any signed-in user, guests included. */
   me: "/api/v1/me",
+  /** GET -> SignInMethods (#3087 slice 7): the caller's linked identities plus "email" when eligible. Any signed-in user, guests included. */
+  meSignInMethods: "/api/v1/me/sign-in-methods",
+  /** DELETE -> SignInMethodRemoved (`{ signedOut }`) (#3087 slice 7): removes one linked identity for the caller (409 conflict `{ reason: "last_method" }` if no other way in remains; 404 for unknown/unlinked provider or non-interactive token). Audited auth.method_removed. */
+  meSignInMethod: (provider: SignInMethodProvider) =>
+    `/api/v1/me/sign-in-methods/${seg(provider)}`,
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
+  /** Interactive sessions only. Pending system cards are listed in meInbox. */
+  systemAsk: (id: string) => `/api/v1/me/system-asks/${seg(id)}`,
+  systemAskAnswer: (id: string) => `/api/v1/me/system-asks/${seg(id)}/answer`,
+  /** GET (InboxSearchQuery) -> InboxSearchResponse (#4145): ACL-scoped GitHub-style inbox search (gated behind `inbox.search_v2`). */
+  inboxSearch: "/api/v1/inbox/search",
+  /** GET (InboxFacetsQuery) -> InboxFacetsResponse (#4145): top 10 ACL-filtered inbox facet matches with live counts (gated behind `inbox.search_v2`). */
+  inboxFacets: "/api/v1/inbox/facets",
+  /** GET -> InboxSavedFiltersResponse; POST InboxSavedFilterCreateBody -> 201 InboxSavedFilter (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxFilters: "/api/v1/me/inbox/filters",
+  /** PATCH InboxSavedFilterPatchBody -> 200 InboxSavedFilter; DELETE -> 204 (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxFilter: (id: string) => `/api/v1/me/inbox/filters/${seg(id)}`,
+  /** POST InboxBulkBody -> 200 InboxBulkResponse (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxBulk: "/api/v1/me/inbox/bulk",
+  /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages (gated behind `asks.phase2`). */
+  meDecisions: "/api/v1/me/decisions",
+  /** GET (?since) -> DesktopFeed (#4270): the caller's open asks and unread agent replies and mentions, for the desktop app's notifications and tray; `since` (the last answer's `cursor`) returns only newer items. Gated behind `desktop.app` (404 when off). */
+  desktopEnrollMachine: "/api/v1/desktop/enroll-machine",
+  desktopConnections: "/api/v1/desktop/connections",
+  desktopFeed: "/api/v1/desktop/feed",
   /** POST InboxReadBody (`{ ids }`, at most 200) -> 204. Marks those items read. */
   meInboxRead: "/api/v1/me/inbox/read",
   /** POST -> 204. Marks every update read. */
   meInboxReadAll: "/api/v1/me/inbox/read-all",
-  /** POST InboxLaterBody (`{ until: "hour" | "morning" }`) -> 200 InboxItem (the deferred item). Defers a needs-you item once; a second time is 409 later_used. */
+  /** POST InboxLaterBody (`{ until: "hour" | "morning" }`) -> 200 InboxItem (the deferred item). Sets or replaces a Needs-you wake time. */
   meInboxLater: (id: string) => `/api/v1/me/inbox/${seg(id)}/later`,
-  /** GET -> InboxMutes; POST InboxMuteBody (`{ kind: "agent" | "page", id }`) -> 204 (404 for an id the caller can't see: a page they can't read, or an agent on none of their items; 409 mutes_full past 200; a person in a browser, a token gets 404). A mute stops push only: a muted agent's or page's items (asks and updates) stay in the inbox list. */
+  /** GET -> InboxMutes; POST InboxMuteBody (`{ kind, id }`, or #2921's `{ kind: "agent", artifactId, threadId, agentKey }` and `{ kind: "agent", grantId }` for the caller's own agents and connections) -> 200 InboxMute (404 for what the caller can't see or doesn't own: a page they can't read, an agent on none of their items, another member's agent, a grant not theirs; 409 mutes_full past 200; a person in a browser, a token gets 404). A mute stops push only: a muted agent's or page's items (asks and updates) stay in the inbox list. */
+  /** DELETE InboxMuteBody (#2921: a thread agent's `{ kind: "agent", artifactId, threadId, agentKey }`, resolved as POST does) -> 204: unmutes one without its id. */
   meInboxMutes: "/api/v1/me/inbox/mutes",
   /** DELETE -> 204. Unmutes one agent or page. */
   meInboxMute: (kind: "agent" | "page", id: string) =>
@@ -34,19 +60,66 @@ export const R = {
   meOnboardingListensAsked: "/api/v1/me/onboarding/listens-asked",
   /** GET -> PushKey (`{ publicKey }`); 404 push_unavailable when the server has no push key. */
   mePushKey: "/api/v1/me/push/key",
+  /** POST -> PushTestResult (`{ sent, devices }`): one test notification to every enrolled device of the caller. A person in a browser only. */
+  mePushTest: "/api/v1/me/push/test",
   /** GET -> PushSubscriptions; POST PushSubscribeBody -> 201 `{ id }`. */
   mePushSubscriptions: "/api/v1/me/push/subscriptions",
   /** PATCH PushSubscriptionPatchBody (`{ needsYou?, updates? }`) -> 200 { needsYou, updates }: this browser's switches. DELETE -> 204: removes it. The caller's own subscription only (404 otherwise); a person in a browser (a token gets 404). */
   mePushSubscription: (id: string) =>
     `/api/v1/me/push/subscriptions/${seg(id)}`,
+  /** #4453 Slice 2 (404 while `mobile.apns_push` is off or APNs is not configured). GET -> ApnsDevices: the caller's own iPhones. POST ApnsRegisterBody -> 201 `{ id }`: registers one (upsert on the device token; the token moves from another member; 10 per member, the oldest dropped). A signed-in browser session or a full-access personal token; a read-only token is refused. */
+  meApnsDevices: "/api/v1/me/push/apns",
+  /** DELETE -> 204: removes the caller's own iPhone (404 otherwise). Same callers as R.meApnsDevices. */
+  meApnsDevice: (id: string) => `/api/v1/me/push/apns/${seg(id)}`,
   /** GET (ListQuery) -> Page<ArtifactSummary>; POST PublishInput (JSON) -> PublishResult. Inline content (content, text files and base64 together) is limited to LIMITS.inlineBytes (128 KB): over it, or a body over twice that plus 64 KB, 413 too_large (INLINE_TOO_LARGE_MESSAGE); larger files go through R.uploads then files: { path: { uploadId } }. Publishing to an uploaded/reserved id with no existing artifact requires title; the server returns 400 without it. Create only: an existing artifact's id is 400 bad_request (details { path: "id", reason: "not_reserved" }); publish a new version with POST R.versions(id). (MCP publish_artifact with an id does publish a new version.) */
   artifacts: A,
   /** GET -> ArtifactSummary; PATCH ArtifactPatch -> ArtifactPatchResult; DELETE soft-delete -> 204 */
   artifact: (id: string) => `${A}/${seg(id)}`,
+  /** GET -> ResolveSlugResult (#3997, #4296): `/@<handle>/<slug>` to its artifact, only with artifacts.slug_urls on and view access; every refusal is the same 404. */
+  resolveSlug: (handle: string, slug: string) =>
+    `/api/v1/resolve-slug/${seg(handle)}/${seg(slug)}`,
   /** POST CopyArtifactInput -> 201 ArtifactSummary (#3461). Any uncapped signed-in viewer+ can copy to a space they can publish to. */
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
+  /** POST InlineEditInput -> 200/201 InlineEditResult (#4143). Surgical inline text editing behind `artifacts.inline_edit` (owner/editor only). */
+  inlineEdit: (id: string) => `${A}/${seg(id)}/inline-edit`,
+  /** POST InlineEditSourceInput -> 200/201 InlineEditSourceResult (#4143 Slice 4). Raw source editing for HTML/bundles, Markdown, and code behind `artifacts.inline_edit` (interactive owner/editor only). */
+  inlineEditSource: (id: string) => `${A}/${seg(id)}/inline-edit/source`,
+  /** GET Upgrade: websocket (#4143 Slice 3). Real-time multi-editor sync & live presence room behind `artifacts.inline_edit` (interactive owner/editor only). */
+  inlineEditWs: (id: string) => `${A}/${seg(id)}/inline-edit/ws`,
+  /** POST SlidesEditInput -> 200/201 SlidesEditResult (#4232). Manual editing for native Slides behind `slides.enabled` + `slides.manual_edit` (interactive owner/editor only). */
+  slidesEdit: (id: string) => `${A}/${seg(id)}/slides/edit`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
+  /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */
+  folders: "/api/v1/folders",
+  /**
+   * #4591, behind `folders.project_links` (404 off; fail closed). Owner-scoped, cookie session only for writes.
+   * GET -> { items: FolderProjectLink[] }; PUT FolderProjectLinkInput -> FolderProjectLink (link or relink a namespace; N namespaces may share one folder); DELETE ?namespace= -> 204 (unlink).
+   */
+  folderProjectLinks: "/api/v1/folder-project-links",
+  /** POST FolderProjectBackfillInput -> { moved, remaining }: files only the owner's UNFILED pages from that namespace into its linked folder; never moves a filed page (#4591). */
+  folderProjectBackfill: "/api/v1/folder-project-links/backfill",
+  /** POST SuggestFolderInput -> SuggestFolderResult: smart non-sealed folder suggestions and contextual new-folder name (#1499 Slice 2A). */
+  suggestFolder: "/api/v1/folders/suggest",
+  /** POST UndoMergeFolderInput -> UndoMergeFolderResult: undo a recent folder merge using its bounded signed undoToken (#1499 Slice 2A). */
+  undoMergeFolder: "/api/v1/folders/merge/undo",
+  /** GET -> FolderDetail (the folder, the caller's level, the visible breadcrumb); PATCH RenameFolderInput -> Folder. 404 when the caller has no level on it. */
+  folder: (id: string) => `/api/v1/folders/${seg(id)}`,
+  /** GET (FolderChildrenQuery) -> FolderChildren: direct children, folders then pages. */
+  folderChildren: (id: string) => `/api/v1/folders/${seg(id)}/children`,
+  /** POST -> 200 { pages }: trashes the folder and everything live in it, in one batch. Manager of a shared space, or the owner of My Artifacts. */
+  trashFolder: (id: string) => `/api/v1/folders/${seg(id)}/trash`,
+  /** POST -> Folder: brings back what that trash took, together. 409 parent_in_trash / folder_name_taken. */
+  restoreFolder: (id: string) => `/api/v1/folders/${seg(id)}/restore`,
+  /** POST MoveFolderInput -> AccessChangePreview (without confirmToken) or Folder (with confirmToken, browser session only). Same-space folder move (#1499). */
+  moveFolder: (id: string) => `/api/v1/folders/${seg(id)}/move`,
+  /** POST MergeFolderInput -> AccessChangePreview (without confirmToken) or MergeFolderResult (with confirmToken, browser session only). Same-space normal-folder merge with bounded undo token (#1499 Slice 2A). */
+  mergeFolder: (id: string) => `/api/v1/folders/${seg(id)}/merge`,
+  /** GET -> Share[] (direct shares on the folder; ?inherited=1 -> InheritedShares); PUT FolderShareInput -> AccessChangePreview (widening without token) or Share (committed). (#1499) */
+  folderShares: (id: string) => `/api/v1/folders/${seg(id)}/shares`,
+  /** DELETE -> 204: removes a direct folder share row (narrowing; no token or size bound). (#1499) */
+  folderShare: (id: string, email: string) =>
+    `/api/v1/folders/${seg(id)}/shares/${seg(email)}`,
   /**
    * GET TrashQuery (?spaceId=&cursor=&limit=) -> Page<TrashItem>, newest
    * deletedAt first. The caller's personal trash plus, with spaces on, the
@@ -84,6 +157,9 @@ export const R = {
   /** GET raw file bytes (auth), for diff */
   versionFile: (id: string, v: number, path: string) =>
     `${A}/${seg(id)}/versions/${v}/files/${path.split("/").map(seg).join("/")}`,
+  /** GET editor-only, versioned speaker notes. Never part of bundle files. */
+  presenterNotes: (id: string, v: number) =>
+    `${A}/${seg(id)}/versions/${v}/presenter-notes`,
   /** POST -> PublishResult */
   restoreVersion: (id: string, v: number) =>
     `${A}/${seg(id)}/versions/${v}/restore`,
@@ -108,6 +184,42 @@ export const R = {
   /** GET -> ContentUrl */
   contentUrl: (id: string, v?: number) =>
     `${A}/${seg(id)}/content-url${v !== undefined ? `?v=${v}` : ""}`,
+  /** POST PdfExportInput -> PdfExportResult (#3996): mint a short-lived capability-scoped PDF download URL (gated by `artifacts.pdf_export`). */
+  artifactPdf: (id: string) => `${A}/${seg(id)}/pdf`,
+  /** GET (?token=&v=&format=&landscape=) -> application/pdf (#3996): capability-scoped PDF download (503 `not_configured` when browser rendering is unconfigured). */
+  artifactPdfDownload: (id: string) => `${A}/${seg(id)}/pdf/download`,
+  /**
+   * #3929 Library pins (404 while `library.pins` is off). POST -> ArtifactPin:
+   * pins a page the caller can read for the caller only; idempotent (a page
+   * already pinned answers its pin, never the cap). 404 for a page the caller
+   * cannot read or one in the trash; 409 conflict `{ reason: "archived" }` for
+   * an archived page; 409 pin_limit_reached past MAX_PINS_PER_FOLDER pins in
+   * the page's folder (or the Library root). DELETE -> ArtifactPin `{ pinned:
+   * false, pinnedAt: null }`: unpins, idempotent, even after access is gone.
+   * Both need a person in a browser: 403 human_session_required for a PAT, an
+   * OAuth grant or any Authorization header (agents never change pins).
+   */
+  artifactPin: (id: string) => `${A}/${seg(id)}/pin`,
+  /**
+   * #4363 attachments (404 while `artifacts.attachments` is off). GET ->
+   * AttachmentList: the page's attachments, for anyone who can read the page
+   * (an attachment the caller cannot open is a stub with no title or format).
+   * POST AttachArtifactInput -> AttachmentItem (201 new, 200 already
+   * attached: the label is updated): needs edit on the page and read on the
+   * attached one; 400 `{ reason: "self_attach" }`; 403 sealed_folder for a
+   * memory page; 404 for a page the caller cannot see or one in the trash.
+   */
+  artifactAttachments: (id: string) => `${A}/${seg(id)}/attachments`,
+  /** #4363 DELETE -> 204: detaches (the link only; the attached page stays). Idempotent; needs edit on the page. */
+  artifactAttachment: (id: string, attachedId: string) =>
+    `${A}/${seg(id)}/attachments/${seg(attachedId)}`,
+  /**
+   * #4286: PUT { agentKey: string | null } -> 204: relink (or unlink) the
+   * page's linked agent without publishing a new version. 404 while
+   * `artifacts.relink_agent` is off. Owner or editor only (403); the agent
+   * must belong to the caller's own hub (400).
+   */
+  artifactLinkedAgent: (id: string) => `${A}/${seg(id)}/linked-agent`,
   /** GET -> AskSlot[]; the asks this viewer may see in the page's slots (#2426 B, #2536). */
   askSlots: (id: string) => `${A}/${seg(id)}/ask-slots`,
   /** PUT PlaceAskBody / DELETE (#2536): place or remove an ask in a page's [data-oa-ask] slot. */
@@ -126,12 +238,14 @@ export const R = {
    * Body text is indexed asynchronously after publish, restore and undelete
    * (C3), within ~10 s (LIMITS.indexDebounceMs; a burst of versions indexes
    * only the newest; longer while retrying). Until then a new or undeleted
-   * artifact matches on title/description only, and a new version still
-   * matches the previous version's body. Title/description changes (PATCH)
-   * apply immediately. Only the first 64 KB (LIMITS.indexTextBytes) of a
-   * document's entry file is indexed: text past that never matches.
+   * artifact matches on title/description only. New versions can still match
+   * the previous version's body until re-indexed. A version change involving
+   * Slides clears the old body immediately. Title/description changes (PATCH)
+   * apply immediately. Entry-based indexing reads the first 64 KiB
+   * (LIMITS.indexTextBytes). Slides index the current version's slides.json.
    */
   search: "/api/v1/search",
+  searchOwners: "/api/v1/search/owners",
   /** GET -> Member[]; POST MemberInvite -> Member. Uncapped org owner or admin only (anyone else 404); space managers use spaceCandidates. */
   members: "/api/v1/members",
   /** GET ?email= -> InviteReach (#2520): the ways in for one address, for the invite box. Owner or admin. */
@@ -190,6 +304,15 @@ export const R = {
    * Send BUS_MACHINES_PAUSED_HEADER: 1 (#2552) to also receive `updatesPaused`;
    * without it the answer is exactly `{ machines }`.
    */
+  /**
+   * GET -> Site[] (#3313): the hostnames this install serves as sites, their
+   * artifact and mode. PUT SitePutSchema on R.site(host) -> Site; DELETE -> 204.
+   * Org owner/admin only (an org policy, `sites.manage`); a write needs an
+   * interactive cookie session, never a PAT. Audited site.upsert / site.delete.
+   */
+  sites: "/api/v1/sites",
+  /** PUT SitePutSchema { artifactId, mode } -> Site; DELETE -> 204, idempotent. */
+  site: (host: string) => `/api/v1/sites/${seg(host)}`,
   busMachines: "/api/v1/bus/machines",
   busPing: "/api/v1/bus/ping",
   /**
@@ -254,6 +377,12 @@ export const R = {
    * 404), so no AI agent can answer for the member.
    */
   busRoleProposal: (id: string) => `/api/v1/bus/roles/proposals/${seg(id)}`,
+  /** GET -> BusRolesCleared: the roles the #3933 migration cleared from session names. */
+  busRolesCleared: "/api/v1/bus/roles/cleared",
+  /** POST BusRolesClearedAcknowledge -> 204: dismiss or restore the cleared-roles notice. */
+  busRolesClearedAcknowledge: "/api/v1/bus/roles/cleared/acknowledge",
+  /** POST -> BusClearedRole: restore one cleared role. DELETE -> 204: dismiss it. */
+  busRoleCleared: (id: string) => `/api/v1/bus/roles/cleared/${seg(id)}`,
   /**
    * GET -> BusLinks: the member's links between namespaces (#1567). PUT
    * BusLinkPut -> { link: BusLink }: links two namespaces (idempotent: an
@@ -293,12 +422,22 @@ export const R = {
   busReachGrant: (id: string) => `/api/v1/bus/reach/${seg(id)}`,
   /** POST (a bus machine token only) -> { confirmUrl, expiresAt }: an agent asks that its role reach namespaces (#1346). Grants nothing until the member confirms the URL in a browser. 409 details.reason: no_role, ambiguous, rate_limited, proposal_limit, no_bus. */
   busReachProposals: "/api/v1/bus/reach/proposals",
+  /** GET (a bus machine token only) -> { creds: { cred, first_linked_at, last_linked_at, last_ref }[], misses: { at, cred, why }[] }: the member's hub link report (#3593), for `oa-bus doctor`. 404 while the bus is off. */
+  busLinkReport: "/api/v1/bus/link-report",
+  /** POST StreamKeyRequestInput (a bus machine token only) -> StreamKeyRequestCreated (#3998 Slice 3b): opens a pending, single-use request, about 10 minutes, for a write-only stream key. It mints nothing: a person approves it at `approveUrl` in a browser. 404 while the bus or `artifacts.streams` is off; 429 rate_limited / pending_limit. */
+  busStreamKeyRequests: "/api/v1/bus/stream-keys/requests",
+  /** POST StreamKeyPollInput (a bus machine token and the request's polling secret) -> StreamKeyPollResult: the key is returned once, on the first poll after approval. */
+  busStreamKeyPoll: "/api/v1/bus/stream-keys/requests/poll",
   /** GET -> Settings; PATCH SettingsPatch -> Settings (hosted: spaceManagerMappings, settings.manage, audited settings.space_manager_mappings) */
   settings: "/api/v1/settings",
-  /** GET -> LoginSettings (owner or admin); PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
+  /** GET -> LoginSettings (owner or admin); PUT LoginProviderPut { provider, enabled } updates one link-only provider and returns LoginSettings. PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
   loginSettings: "/api/v1/settings/login",
   /** POST -> 204: marks the first-invite question answered for the caller. #2520 */
   loginFirstInviteSeen: "/api/v1/settings/login/first-invite-seen",
+  /** PUT LoginSeatLimitPut -> LoginSettings: the domain join's seat limit (owner only; audited settings.change). #2580 */
+  loginSeatLimit: "/api/v1/settings/login/seat-limit",
+  /** #4308: GET -> EarlyAccessView; PATCH EarlyAccessPatch -> EarlyAccessView. Owner/Admin (403 admins_only otherwise); 404 while labs.early_access is off. Audited settings.early_access_updated; #4336 `memoryAlwaysOnLimit` audited settings.memory_always_on_limit_updated. */
+  settingsEarlyAccess: "/api/v1/settings/early-access",
   /**
    * GET -> Usage: today's (UTC) free-plan counts. Also `cpu_limit_hits`
    * (invocations ending exceededCpu or exceededResources; limit 0) and
@@ -313,6 +452,12 @@ export const R = {
   billingPortal: "/api/v1/billing/portal",
   /** POST {} -> BillingUsage: this month's creator count, sent to billing now. Same rules as billingCheckout. */
   billingUsage: "/api/v1/billing/usage",
+  /** cloud#862: GET -> ReferralsView. Hosted, the instance owner in an interactive cookie session, `billing.referral_invites` on; else 404. 503 referrals_unavailable when the platform can't answer. */
+  referrals: "/api/v1/referrals",
+  /** POST ReferralCreateInput -> ReferralsView (201): a new invite (emailed when `email` is set). 409 invites_used, 400 self_invite / bad_request, 409 already_invited. Same rules as referrals. */
+  referralInvites: "/api/v1/referrals/invites",
+  /** POST ReferralRevokeInput -> ReferralsView: takes back an unused invite. 404, 409 invite_not_pending. Same rules as referrals. */
+  referralRevoke: "/api/v1/referrals/revoke",
   /** GET -> Page<DataDoc> */
   dataCollection: (id: string, col: string) =>
     `${A}/${seg(id)}/data/${seg(col)}`,
@@ -362,6 +507,22 @@ export const R = {
    * 4404 not_found (deleted).
    */
   doc: (id: string) => `${A}/${seg(id)}/doc`,
+  /**
+   * GET ?sv=<base64url Yjs state vector> (#4270) -> 200
+   * application/octet-stream: the doc's live state as one Yjs update, edits
+   * not yet saved as a version included. For a client that keeps its own Yjs
+   * replica (the desktop app's folder sync) and reads without holding
+   * R.doc's socket; writes still go through that socket. Without `sv` the
+   * whole state; with it only the structs the caller lacks, plus the delete
+   * set (no state vector covers deletions, so the body is never empty: apply
+   * it and compare). `sv` holds at most DOC_STATE_SV_MAX_BYTES; over that,
+   * leave it out. Headers: DOC_STATE_HEADERS. Any signed-in reader of the doc
+   * (401 anonymous, 404 no access); 400 for a non-doc (details.reason
+   * not_a_doc) or a bad `sv` (bad_state_vector, state_vector_too_large); 429
+   * rate_limited with Retry-After past six reads a minute per person and doc.
+   * 404 for everyone while the desktop.local_sync flag is off.
+   */
+  docState: (id: string) => `${A}/${seg(id)}/doc/state`,
   /** POST EditDocBody { ops, expectedVersion? } -> EditDocResult (#1100): the REST twin of the edit_doc tool. Needs edit access (as publish: the plan lock and token caps apply). 400 for a non-doc or any doc-ops refusal (details.reason: quote_not_found, quote_ambiguous, too_many_ops, invalid_op, ...) with nothing applied; 413 too_large (details.reason doc_too_large) past the 2 MB cap; 409 version_conflict for a stale expectedVersion. */
   docOps: (id: string) => `${A}/${seg(id)}/doc/ops`,
   /** GET ?status=open|resolved|all (default all) -> CommentList; POST NewThreadBody -> 201 CommentThread (#682). */
@@ -380,7 +541,7 @@ export const R = {
   /** POST ReplyBody -> 201 Comment (does not reopen). */
   commentReplies: (id: string, thread: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/replies`,
-  /** PATCH { body } -> Comment; DELETE -> 204 (the root's deletes the thread). */
+  /** PATCH { body } -> Comment; DELETE -> 204. Authors keep replies, moderators may remove another author's thread. */
   comment: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}`,
   /** POST AnswerBody { optionId } or { ownWords: { text } } (#2895: 1 to 1,000 characters after trimming; both -> 400 bad_request with details { path: "ownWords.text", reason: "empty" | "too_long" }; stored as answer.ownWords with no optionId, never a yes), assertion? -> Comment (#1535). A `confirm: "passkey"` ask needs the assertion (#2263): 400 passkey_failed, 410 challenge_expired, 403 passkey_required. Addressees only (403 forbidden); 409 conflict once the ask is closed (thread resolved); the answer may change before that; 400 bad_request for an unknown optionId. */
@@ -396,12 +557,15 @@ export const R = {
    */
   commentAnswerChallenge: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/answer/challenge`,
-  /** POST TakeBackBody { takeBack: true } -> Comment (#2381). Only the ask's own asker (the person the asking agent acts for) while someone else decides; 409 already_decided / conflict once closed. */
+  /** POST TakeBackBody, PassAskBody, or { reaskTo: editorId } on a split sign-off -> Comment. The current decider can pass an open work ask to an eligible editor. expectedMoves is the length of the card's handoffs array (zero when absent). */
   commentAskDecider: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/ask/decider`,
   /** POST WithdrawBody { replacedBy? } -> Comment (#2511). The ask's own asker (the asking agent, or the person it acts for) while it has no decision; 409 already_answered once decided; 409 already_replaced when another card replaced it. Idempotent; a retry with replacedBy finishes a cross-page replace. */
   commentWithdraw: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/withdraw`,
+  /** POST ToggleReactionBody { emoji } -> Comment (#3999). Toggles the caller's reaction on a comment. */
+  commentReactions: (id: string, thread: string, comment: string) =>
+    `${A}/${seg(id)}/comments/${seg(thread)}/${seg(comment)}/reactions`,
   /** GET -> ArtifactAgent[] (followers and publishers) (#1535). */
   artifactAgents: (id: string) => `${A}/${seg(id)}/agents`,
   /**
@@ -425,6 +589,10 @@ export const R = {
   // Hosted M1 (packages/shared/HOSTED_CONTRACT.md). No access is 404.
   /** POST MoveArtifactInput -> ArtifactSummary (shared target only: 400 space_personal; 403 space_forbidden). */
   moveArtifact: (id: string) => `${A}/${seg(id)}/move`,
+  /** POST MoveArtifactFolderInput -> AccessChangePreview (without confirmToken) or ArtifactSummary (with confirmToken, browser session only). Same-space page filing into/out of a folder (#1499). */
+  moveArtifactFolder: (id: string) => `${A}/${seg(id)}/folder`,
+  /** POST MemoryAlwaysOnToggleInput -> MemoryAlwaysOnToggleOutput. Owner row menu (#4478), browser session only: `alwaysOn: true` opens the Always-on Ask card (rule stays off until the owner confirms there), `false` demotes at once. 404 for anyone but the owner. */
+  memoryAlwaysOn: (id: string) => `${A}/${seg(id)}/memory-always-on`,
   /** POST TransferArtifactInput -> ArtifactSummary (personal owner only; 400 invalid_successor). */
   transferArtifact: (id: string) => `${A}/${seg(id)}/transfer`,
   /** GET SpacesQuery -> Page<Space>; POST SpaceCreate -> 201 Space (org owner, admin). */
@@ -543,7 +711,9 @@ export const R = {
    * admin target needs the owner (403 owner_only). 404 unknown; 409
    * member_active (not removed, the owner, or the owner's address); 409
    * member_owns_artifacts (details MemberOwnsArtifactsDetails: transfer
-   * them first). Idempotent: an erased row is 204 again, audited once
+   * them first); 409 erase_in_progress (a bounded batch of their Memory was
+   * purged and more is left: call again until 204; restore is refused
+   * meanwhile). Idempotent: an erased row is 204 again, audited once
    * (user.erased). Erased rows leave GET R.members?status=removed.
    */
   memberErase: (id: string) => `/api/v1/members/${seg(id)}/erase`,
@@ -554,8 +724,8 @@ export const R = {
    * Org owners and admins can't be restricted: PUT on one is 400 restrict_admin.
    */
   memberRestricted: (id: string) => `/api/v1/members/${seg(id)}/restricted`,
-  /** DELETE -> 204: reset a member's Google link (owner, admin; never the owner's link). */
-  memberIdentity: (id: string, provider: "google") =>
+  /** DELETE -> 204: reset a member's provider link (owner, admin; never the owner's link). */
+  memberIdentity: (id: string, provider: IdentityProvider) =>
     `/api/v1/members/${seg(id)}/identities/${seg(provider)}`,
   /**
    * POST -> 200 { auth, directory }, each { ok, reached, status, ms,
@@ -632,6 +802,18 @@ export const R = {
    *   that).
    */
   auditExport: "/api/v1/audit/export",
+  /** GET (WebSocket) -> live telemetry stream frames for a declared stream capability (#3998). Gated behind artifacts.streams. */
+  artifactStream: (id: string, name: string) =>
+    `${A}/${seg(id)}/streams/${seg(name)}`,
+  /** POST StreamActionBody -> 200 { ok: true }. Editors-only allowlisted action callback to the stream producer (#3998). */
+  artifactStreamAction: (id: string, name: string) =>
+    `${A}/${seg(id)}/streams/${seg(name)}/action`,
+  /** GET (WebSocket) -> producer ingest socket for the caller's own named stream (#3998). */
+  /** GET -> StreamListItem[]: the caller's streams (live keys) with health (#3998). Session only. */
+  streams: "/api/v1/streams",
+  streamProducer: (name: string) => `/api/v1/streams/${seg(name)}/producer`,
+  /** GET -> StreamHealth for the caller's own named stream (#3998). */
+  streamHealth: (name: string) => `/api/v1/streams/${seg(name)}/health`,
 } as const;
 
 /** R.auditExport response header naming the cursor of the next request (absent when done). */
@@ -663,6 +845,18 @@ export const AUTH = {
   loginGoogle: "/auth/login/google",
   /** GET (OAuth) -> 302 next, or (any refusal) SIGN_IN_PAGE?error=SignInError&next; no_access adds &via=google (SignInVia). */
   callbackGoogle: "/auth/callback/google",
+  /** GET ?next -> 302 to Microsoft (404 when Microsoft is off; #3087). */
+  loginMicrosoft: "/auth/login/microsoft",
+  /** GET (OIDC) -> 302 next, or SIGN_IN_PAGE?error=SignInError&next (#3087). */
+  callbackMicrosoft: "/auth/callback/microsoft",
+  /** GET ?next -> 302 to GitHub (404 when GitHub is off; #3087). */
+  loginGithub: "/auth/login/github",
+  /** GET (OAuth2) -> 302 next, or SIGN_IN_PAGE?error=SignInError&next (#3087). */
+  callbackGithub: "/auth/callback/github",
+  /** GET ?next -> 302 to Apple (404 when Apple is off; #3087). */
+  loginApple: "/auth/login/apple",
+  /** POST (OIDC form_post) -> 302 next, or SIGN_IN_PAGE?error=SignInError&next (#3087). */
+  callbackApple: "/auth/callback/apple",
   /** POST CodeRequest -> 202 CodeRequested. */
   codeRequest: "/auth/code/request",
   /** POST CodeVerify -> 200 CodeVerified. */
@@ -678,6 +872,9 @@ export const AUTH = {
 
 export const MCP_PATH = "/mcp";
 
+/** The memory connection: a second MCP endpoint with its own OAuth resource (#1217). */
+export const MEMORY_MCP_PATH = "/memory/mcp";
+
 export const diffPath = (id: string, from: number, to: number) =>
   `/a/${seg(id)}/diff/${from}/${to}`;
 
@@ -687,3 +884,15 @@ export const SIGN_IN_PAGE = "/sign-in";
 
 export const viewerPath = (id: string, v?: number) =>
   v !== undefined ? `/a/${seg(id)}/v/${v}` : `/a/${seg(id)}`;
+
+/** The same viewer path and stable IDs for the Inbox, timestamps and clipboard. */
+export function commentHref(
+  path: string,
+  threadId: string | null,
+  commentId?: string | null,
+): string {
+  const query = new URLSearchParams();
+  if (threadId) query.set("thread", threadId);
+  if (commentId) query.set("comment", commentId);
+  return query.size ? `${path}?${query}` : path;
+}

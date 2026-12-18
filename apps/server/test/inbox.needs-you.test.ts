@@ -1,7 +1,16 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { type Inbox, type Me, type Member, newId, R } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import {
+  DESKTOP_APP_FLAG,
+  DesktopFeedSchema,
+  type Inbox,
+  InboxSearchResponseSchema,
+  type Me,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
@@ -15,6 +24,7 @@ import {
   setStatus,
 } from "../src/services/comments.js";
 import { needsYou } from "../src/services/inbox.js";
+import { writeInboxItems } from "../src/services/inbox-items.js";
 import {
   laterUntil,
   laterWhen,
@@ -23,7 +33,7 @@ import {
 import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { hubOf } from "./bus/helpers.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor, viewerProof } from "./helpers.js";
 
 // #2512 S1: GET R.meInbox, the Needs-you list from the asks index.
 
@@ -68,7 +78,7 @@ async function mkArtifact(readers: U[] = [me, other]) {
   for (const u of readers)
     await api(app, R.shares(a.id), owner.cookie, {
       method: "PUT",
-      body: { email: u.email, role: "viewer" },
+      body: { email: u.email, role: "commenter" },
     });
   return a.id;
 }
@@ -185,7 +195,14 @@ describe("GET R.meInbox: Needs you", () => {
 
     const resolved = await mkArtifact();
     const r = await ask(resolved, [me]);
-    await setStatus(E, resolved, r.id, who(owner), view(owner), "resolved");
+    await setStatus(
+      E,
+      await viewerProof(E, view(owner), resolved, "comments.write"),
+      r.id,
+      who(owner),
+      view(owner),
+      "resolved",
+    );
     expect(await mine(me, resolved)).toEqual([]);
 
     const deleted = await mkArtifact();
@@ -207,6 +224,96 @@ describe("GET R.meInbox: Needs you", () => {
     expect(await mine(me, gone)).toHaveLength(1);
     await deleteShare(E, owner.member, gone, me.email);
     expect(await mine(me, gone)).toEqual([]);
+  });
+
+  async function crowded(u: U, count: number, snoozed: boolean) {
+    const id = await mkArtifact([u]);
+    const now = Date.now();
+    const rows = Array.from({ length: count }, (_, n) =>
+      new Date(now - (count - n) * 1000).toISOString(),
+    );
+    await E.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, question, asker, asked_at, confirm)
+       select ?1, 'thread-' || key, 'ask-' || key, ?2, 1, 'Question', ?3, value, 0 from json_each(?4)`,
+    )
+      .bind(
+        id,
+        u.userId,
+        JSON.stringify({ kind: "user", ref: owner.userId }),
+        JSON.stringify(rows),
+      )
+      .run();
+    if (snoozed)
+      await E.DB.prepare(
+        `insert into inbox_later (user_id, item_id, until, used, created_at)
+         select ?1, 'ask:ask-' || key, ?2 + (500 - key) * 60000, 1, ?2 from json_each(?3)`,
+      )
+        .bind(u.userId, now, JSON.stringify(rows))
+        .run();
+    return id;
+  }
+
+  it("keeps an active and then newly due ask visible behind 401 snoozes across inbox surfaces", async () => {
+    const u = await mk("i-many-snoozes");
+    const id = await crowded(u, 401, true);
+    const t = await ask(id, [u]);
+    const key = `ask:${t.comments[0]?.id}`;
+    const badge = (await (await api(app, R.me, u.cookie)).json()) as Me;
+    expect(badge.inbox?.needsYou).toBe(1);
+    const box = await inbox(u);
+    expect(box.needsYou.map((i) => i.id)).toEqual([key]);
+    expect(box.counts.needsYou).toBe(1);
+    expect(box.later).toHaveLength(200);
+    expect(box.later[0]?.id).toBe("ask:ask-400");
+    const search = await api(app, `${R.inboxSearch}?scope=needs_you`, u.cookie);
+    expect(
+      InboxSearchResponseSchema.parse(await search.json()).items.map(
+        (i) => i.id,
+      ),
+    ).toEqual([key]);
+    const feed = await api(
+      app,
+      R.desktopFeed,
+      u.cookie,
+      {},
+      { ...E, FLAG_OVERRIDES: `${DESKTOP_APP_FLAG}=true` },
+    );
+    const desktop = DesktopFeedSchema.parse(await feed.json());
+    expect(desktop.counts.asks).toBe(1);
+    expect(desktop.items.map((i) => i.id)).toEqual([key]);
+    await E.DB.prepare(
+      "insert into inbox_later (user_id,item_id,until,used,created_at) values (?,?,?,1,?)",
+    )
+      .bind(u.userId, key, Date.now() - 1, Date.now())
+      .run();
+    expect((await inbox(u)).needsYou).toMatchObject([
+      { id: key, backFromLater: true },
+    ]);
+  });
+
+  it("selects recent approvals and returned asks ahead of 410 older ordinary asks", async () => {
+    const u = await mk("i-many-plain");
+    const id = await crowded(u, 410, false);
+    const approval = await ask(id, [u]);
+    const due = await ask(id, [u]);
+    const approvalId = approval.comments[0]?.id;
+    const dueKey = `ask:${due.comments[0]?.id}`;
+    await E.DB.prepare(
+      "update artifact_asks set confirm=1 where artifact_id=? and comment_id=?",
+    )
+      .bind(id, approvalId)
+      .run();
+    await E.DB.prepare(
+      "insert into inbox_later (user_id,item_id,until,used,created_at) values (?,?,?,1,?)",
+    )
+      .bind(u.userId, dueKey, Date.now() - 1, Date.now())
+      .run();
+    const box = await inbox(u);
+    expect(box.needsYou).toHaveLength(200);
+    expect(box.needsYou.slice(0, 2)).toMatchObject([
+      { id: dueKey, backFromLater: true },
+      { id: `ask:${approvalId}`, urgency: "approval" },
+    ]);
   });
 
   it("orders waiting, then approval, then plain, oldest first in each", async () => {
@@ -398,8 +505,31 @@ describe("GET R.meInbox: Needs you", () => {
     const r = await api(app, R.me, u.cookie);
     const j = (await r.json()) as Me;
     // S2: the share that gave u the page is the one unread update.
-    expect(j.inbox).toEqual({ needsYou: 2, unreadUpdates: 1 });
+    expect(j.inbox).toEqual({
+      needsYou: 2,
+      unreadUpdates: 1,
+      openDecisions: 2,
+    });
     expect((await inbox(u)).counts.needsYou).toBe(2);
+  });
+
+  it("the red dot counts only what the list can show (#3024 step 5)", async () => {
+    const u = await mk("i-counted");
+    const id = await mkArtifact([u]);
+    const t = await ask(id, [u]);
+    // A row written before #2512: no question, asker or time (the list leaves
+    // it out and the read repairs it).
+    await E.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at, confirm)
+       values (?, 'th-old', ?, ?, 1, 0, null, null, null, 0)`,
+    )
+      .bind(id, `c-old-${newId().slice(0, 6)}`, u.userId)
+      .run();
+    const inb = await inbox(u);
+    const j = (await (await api(app, R.me, u.cookie)).json()) as Me;
+    expect(inb.needsYou.map((i) => i.id)).toEqual([`ask:${t.comments[0]?.id}`]);
+    expect(j.inbox?.needsYou).toBe(1);
+    expect(inb.counts.needsYou).toBe(1);
   });
 
   it("another person's token or session reads only their own list", async () => {
@@ -522,7 +652,7 @@ describe("GET R.meInbox: Needs you", () => {
         });
       },
     }) as Env;
-    const caller = callerOf(u.member);
+    const caller = requestCallerFor(callerOf(u.member));
     if (caller.kind !== "user") throw new Error("no caller");
     expect(await needsYou(broken, caller)).toEqual([]);
     const row = await E.DB.prepare(
@@ -658,20 +788,93 @@ describe("Later (#2762)", () => {
     },
   );
 
-  it("a second put-off is 409 later_used", async () => {
+  it("skips held-item, unread and workspace snooze queries for empty badges (#4975)", async () => {
+    const u = await mk("empty-badge");
+    const prepare = vi.spyOn(E.DB, "prepare");
+    try {
+      expect(await meBadge(u)).toBe(0);
+      const queries = prepare.mock.calls.map(([q]) => q).join("\n");
+      expect(queries).toContain("artifact_asks");
+      expect(queries).not.toContain("held_request_items");
+      expect(queries).not.toContain('select count(*) from "inbox_items"');
+      expect(queries).not.toContain("select item_id, until from inbox_later");
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  // #3024 step 5: the audit saw a held request twice in For you. One held
+  // request is one entry and one count, however many items it holds.
+  it("one held request is one entry and one count, not two (#3024 step 5)", async () => {
+    const u = await mk("held-dupe");
+    const id = await mkArtifact([u]);
+    const sender = await mk("held-sender");
+    expect(await meBadge(u)).toBe(0);
+    const rid = `hr-${newId().slice(0, 8)}`;
+    const now = Date.now();
+    await E.DB.prepare(
+      "insert into held_requests (id, receiver_id, sender_id, artifact_id, created_at, last_at) values (?, ?, ?, ?, ?, ?)",
+    )
+      .bind(rid, u.userId, sender.userId, id, now, now)
+      .run();
+    // Two items in the same request: still one line for the person.
+    for (const n of ["one", "two"])
+      await E.DB.prepare(
+        `insert into held_request_items (id, request_id, thread_id, comment_id, agent_key, way, state, created_at, expires_at)
+         values (?, ?, 'th', ?, 'k', 'mention', 'held', ?, ?)`,
+      )
+        .bind(newId(), rid, `c-${n}`, now, now + 86_400_000)
+        .run();
+    // A personal mention on this page is independent of the held request.
+    await writeInboxItems(E, [
+      {
+        userId: u.userId,
+        kind: "mention",
+        key: `person:${newId()}`,
+        artifactId: id,
+        threadId: "other",
+        actor: { kind: "user", ref: sender.userId, name: "Sender" },
+        excerpt: "For your information",
+        at: now,
+      },
+    ]);
+    const inb = await inbox(u);
+    expect(inb.needsYou.map((i) => i.kind)).toEqual(["request"]);
+    expect(inb.updates.some((i) => i.kind === "mention" && !i.readAt)).toBe(
+      true,
+    );
+    const lines = inb.needsYou.filter((i) => i.kind === "request");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      id: `request:${rid}`,
+      level: "needs_you",
+      urgency: "approval",
+      artifact: { id },
+    });
+    // The count is the list: one, and it matches the bell.
+    expect(inb.counts.needsYou).toBe(inb.needsYou.length);
+    expect(inb.counts.needsYou).toBe(1);
+    expect(await meBadge(u)).toBe(1);
+    // A receiver index hit never substitutes for checking comment access.
+    await deleteShare(E, owner.member, id, u.email);
+    expect(await meBadge(u)).toBe(0);
+  });
+
+  it("can replace an active wake time without duplicating the item", async () => {
     const u = await mk("l-twice");
     const id = await mkArtifact([u]);
     const t = await ask(id, [u]);
     const itemId = `ask:${t.comments[0]?.id}`;
     expect((await later(u, itemId)).status).toBe(200);
     const again = await later(u, itemId, { until: "morning" });
-    expect(again.status).toBe(409);
-    expect(
-      ((await again.json()) as { error: { code: string } }).error.code,
-    ).toBe("later_used");
+    expect(again.status).toBe(200);
+    const changed = (await again.json()) as { later: { until: string } };
+    expect((await inbox(u)).later).toMatchObject([
+      { id: itemId, later: changed.later },
+    ]);
   });
 
-  it("after its time the item returns on top, marked backFromLater, and cannot be put off again", async () => {
+  it("after its time the item returns on top, marked backFromLater, and can be put off again", async () => {
     const u = await mk("l-back");
     const id = await mkArtifact([u]);
     const first = await ask(id, [u], "first question");
@@ -691,7 +894,12 @@ describe("Later (#2762)", () => {
     });
     expect(inb.counts.needsYou).toBe(2);
     expect(await meBadge(u)).toBe(2);
-    expect((await later(u, firstId)).status).toBe(409);
+    expect((await later(u, firstId)).status).toBe(200);
+    const moved = await inbox(u);
+    expect(moved.later.map((i) => i.id)).toEqual([firstId]);
+    expect(moved.later[0]?.backFromLater).toBeUndefined();
+    expect(moved.needsYou.map((i) => i.id)).not.toContain(firstId);
+    expect(await meBadge(u)).toBe(1);
   });
 
   it("only a Needs-you item of mine: an update, someone else's and an unknown id are 404", async () => {

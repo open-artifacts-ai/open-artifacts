@@ -11,6 +11,7 @@ export const WELCOME_PREFIX = "onboarding:welcome:";
 export const TOUCHED_PREFIX = "onboarding:welcome-touched:";
 
 /** SQL for "artifact row `a` is an untouched seeded Welcome" (exact keys, never LIKE). */
+// page-read-ok: fragment existence only: has any share touched the seeded Welcome; embedded in counts, no words
 export const untouchedWelcomeSql = (a: string): string =>
   `(${a}.current_version = 1 and ${a}.visibility = 'private'
     and exists (select 1 from settings s where s.key = '${WELCOME_PREFIX}' || ${a}.owner_id

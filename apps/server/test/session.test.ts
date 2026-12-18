@@ -11,7 +11,7 @@ import { b64urlEncode, hmacSign } from "../src/util/crypto.js";
 
 const UID = "abcdefghjkmnpqrs";
 const now = 1_700_000_000_000;
-const WEEK = 7 * 86400 * 1000;
+const MONTH = 30 * 86400 * 1000;
 
 describe("session", () => {
   it("round-trips", async () => {
@@ -19,9 +19,9 @@ describe("session", () => {
       provider: "access",
       epoch: 0,
     });
-    expect(await readSession(env, v, now + 1000)).toEqual({
+    expect(await readSession(env, v, now + 1000)).toMatchObject({
       uid: UID,
-      exp: now + WEEK,
+      exp: now + MONTH,
       iat: now,
       p: "access",
       e: 0,
@@ -32,7 +32,7 @@ describe("session", () => {
       provider: "access",
       epoch: 0,
     });
-    expect(await readSession(env, v, now + WEEK)).toBeNull();
+    expect(await readSession(env, v, now + MONTH)).toBeNull();
   });
   it("rejects tampered payload", async () => {
     const v = await signSession(env, UID, now, {
@@ -65,7 +65,7 @@ describe("session", () => {
         ENVIRONMENT: "production",
       } as Env),
     ).toBe(
-      `__Host-${sessionCookieName(env)}=v; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`,
+      `__Host-${sessionCookieName(env)}=v; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`,
     );
     expect(
       sessionCookie("v", {
@@ -73,7 +73,7 @@ describe("session", () => {
         ENVIRONMENT: "dev",
       } as Env),
     ).toBe(
-      `${sessionCookieName(env)}=v; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`,
+      `${sessionCookieName(env)}=v; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`,
     );
   });
   it("signSession rejects a missing secret and a bad uid", async () => {

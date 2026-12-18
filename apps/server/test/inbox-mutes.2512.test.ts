@@ -71,10 +71,10 @@ describe("mutes", () => {
     const art = await page(a, "Roadmap");
     const idn = `idn-${newId()}`;
     await itemFrom(a.userId, art, idn, "Scout");
-    expect((await post(a.cookie, { kind: "page", id: art })).status).toBe(204);
-    expect((await post(a.cookie, { kind: "agent", id: idn })).status).toBe(204);
+    expect((await post(a.cookie, { kind: "page", id: art })).status).toBe(200);
+    expect((await post(a.cookie, { kind: "agent", id: idn })).status).toBe(200);
     // Again: no-op.
-    expect((await post(a.cookie, { kind: "page", id: art })).status).toBe(204);
+    expect((await post(a.cookie, { kind: "page", id: art })).status).toBe(200);
     const l = await list(a.cookie);
     expect(l.items).toHaveLength(2);
     expect(l.items).toContainEqual({ kind: "page", id: art, name: "Roadmap" });
@@ -107,7 +107,7 @@ describe("mutes", () => {
       .bind(art, guest.member.email, owner.userId, Date.now())
       .run();
     expect((await post(guest.cookie, { kind: "page", id: art })).status).toBe(
-      204,
+      200,
     );
     expect((await list(guest.cookie)).items).toEqual([
       { kind: "page", id: art, name: "Secret plan" },
@@ -205,7 +205,7 @@ describe("mutes", () => {
     )
       .bind(a.userId)
       .run();
-    expect((await post(a.cookie, { kind: "page", id: art })).status).toBe(204);
-    expect((await post(a.cookie, { kind: "page", id: art })).status).toBe(204);
+    expect((await post(a.cookie, { kind: "page", id: art })).status).toBe(200);
+    expect((await post(a.cookie, { kind: "page", id: art })).status).toBe(200);
   });
 });

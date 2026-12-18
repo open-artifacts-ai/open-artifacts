@@ -1,5 +1,3 @@
-// Hosted P4 Task 6: spaces in the sidebar and the space marker (Design D1 to
-// D3: Spaces A, G68RE4oKC9pH3cgr v7, plus Design's answers of 2026-10-22).
 import type { Me, MySpace } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -7,9 +5,31 @@ import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { sharedSpaceName } from "../src/spaces/label";
 import { visibilityHint } from "../src/spaces/SpaceMarker";
-import { calls, installHarness, mount, mountHosted } from "./harness";
+import {
+  calls,
+  installHarness,
+  mount,
+  mountHosted as mountHostedBase,
+} from "./harness";
 
 installHarness();
+
+// Even with the folder kill switch, shared root links still open loose files.
+const mountHosted = (
+  path: string,
+  opts: Parameters<typeof mountHostedBase>[1] = true,
+  me: (m: Me) => Me = (m) => m,
+  overrides?: Parameters<typeof mountHostedBase>[3],
+) =>
+  mountHostedBase(
+    path,
+    opts,
+    (m) => {
+      const out = me(m);
+      return { ...out, flags: { ...out.flags, "folders.enabled": false } };
+    },
+    overrides,
+  );
 
 // Radix tooltips measure their content; jsdom has no ResizeObserver.
 globalThis.ResizeObserver ??= class {
@@ -21,7 +41,7 @@ globalThis.ResizeObserver ??= class {
 const ENG = "SpEngNpQrSt2uVwX";
 const EXEC = "SpExcNpQrSt3uVwX";
 const PERSONAL = "Ab3dEfGhJk4mNpQr";
-const nav = () => screen.findByRole("navigation", { name: "Spaces" });
+const nav = () => screen.findByRole("navigation", { name: "Shared folders" });
 const card = async (title: string) =>
   (await screen.findByText(title, { selector: "a" })).closest(
     "article",
@@ -47,7 +67,7 @@ const many =
 
 // -- the sidebar
 
-it("the Spaces section lists Personal, then my shared spaces by name", async () => {
+it("the shared roots are ordered by name", async () => {
   mountHosted("/");
   const sw = await nav();
   await waitFor(() =>
@@ -55,11 +75,11 @@ it("the Spaces section lists Personal, then my shared spaces by name", async () 
       within(sw)
         .getAllByRole("link")
         .map((l) => l.textContent),
-    ).toEqual(["Personal", "Engineering", "Exec"]),
+    ).toEqual(["Engineering", "Exec"]),
   );
   expect(within(sw).queryByText("Clients")).toBeNull();
   expect(within(sw).queryByText("Bob Builder")).toBeNull();
-  expect(within(sw).queryByText("All spaces")).toBeNull();
+  expect(within(sw).queryByText("All folders")).toBeNull();
 });
 
 it("choosing Engineering opens the Library filtered to it, and marks the link current", async () => {
@@ -73,25 +93,14 @@ it("choosing Engineering opens the Library filtered to it, and marks the link cu
   expect(router.state.location.pathname).toBe("/");
   await waitFor(() =>
     expect(
-      within(screen.getByRole("navigation", { name: "Spaces" })).getByRole(
-        "link",
-        { name: "Engineering" },
-      ),
+      within(
+        screen.getByRole("navigation", { name: "Shared folders" }),
+      ).getByRole("link", { name: "Engineering" }),
     ).toHaveAttribute("aria-current", "page"),
   );
-  // The same active look as Library's link.
   expect(
-    within(screen.getByRole("navigation", { name: "Spaces" })).getByRole(
-      "link",
-      { name: "Engineering" },
-    ),
-  ).toHaveAttribute("data-active", "true");
-  expect(
-    within(screen.getByRole("navigation", { name: "Spaces" })).getByRole(
-      "link",
-      { name: "Exec" },
-    ),
-  ).toHaveAttribute("data-active", "false");
+    within(await nav()).getByRole("link", { name: "Exec" }),
+  ).not.toHaveAttribute("aria-current");
   // Library itself is no longer current while a space is open.
   expect(
     within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
@@ -101,82 +110,27 @@ it("choosing Engineering opens the Library filtered to it, and marks the link cu
   ).not.toHaveAttribute("aria-current");
 });
 
-it("over 8 spaces: the first 8, then Show all (N) expands in place", async () => {
+it("all accessible shared roots remain reachable without a cutoff", async () => {
   mountHosted("/", true, many(12));
-  const sw = await nav();
-  await waitFor(() => expect(within(sw).getAllByRole("link")).toHaveLength(9));
-  const more = within(sw).getByRole("button", { name: "Show all (12)" });
-  expect(more).toHaveAttribute("aria-expanded", "false");
-  fireEvent.click(more);
-  expect(within(sw).getAllByRole("link")).toHaveLength(13);
-  expect(within(sw).queryByRole("button", { name: /Show all/ })).toBeNull();
-});
-
-it("no shared spaces: Personal, the empty note, and Set up spaces for admins", async () => {
-  mountHosted("/", true, (m) => ({ ...m, spaces: [] }));
-  const sw = await nav();
-  await waitFor(() =>
-    expect(
-      within(sw)
-        .getAllByRole("link")
-        .map((l) => l.textContent),
-    ).toEqual(["Personal", "Set up spaces"]),
-  );
-  expect(
-    within(sw).getByRole("link", { name: "Set up spaces" }),
-  ).toHaveAttribute("href", "/settings/spaces");
-  expect(sw).toHaveTextContent("No spaces yet");
-  // #2472: an owner or admin is the one who sets them up.
-  expect(sw).toHaveTextContent(
-    "You haven't set up spaces. What you publish stays in Personal until you do.",
-  );
-  expect(sw).not.toHaveTextContent("Your admin");
-});
-
-it("no shared spaces, an admin (not the owner): the you wording too (#2472)", async () => {
-  mountHosted("/", true, (m) => ({
-    ...m,
-    user: { ...m.user, role: "admin" },
-    spaces: [],
-  }));
-  const sw = await nav();
-  await waitFor(() =>
-    expect(sw).toHaveTextContent(
-      "You haven't set up spaces. What you publish stays in Personal until you do.",
-    ),
-  );
-});
-
-it("no shared spaces, not an admin: the note without the button", async () => {
-  mountHosted("/", true, (m) => ({
-    ...m,
-    user: { ...m.user, role: "member" },
-    spaces: [],
-  }));
-  const sw = await nav();
-  await waitFor(() => expect(sw).toHaveTextContent("No spaces yet"));
-  expect(sw).toHaveTextContent(
-    "Your admin hasn't set up spaces. What you publish stays in Personal until they do.",
-  );
-  expect(within(sw).queryByRole("link", { name: "Set up spaces" })).toBeNull();
+  expect(within(await nav()).getAllByRole("link")).toHaveLength(12);
 });
 
 it("self-hosted: no Spaces section", async () => {
   mount("/");
   await screen.findByRole("navigation", { name: "Primary" });
-  expect(screen.queryByRole("navigation", { name: "Spaces" })).toBeNull();
+  expect(
+    screen.queryByRole("navigation", { name: "Shared folders" }),
+  ).toBeNull();
 });
 
 // -- Library across spaces, and inside one
 
-it("across spaces, each card shows its space: the name, or Personal for mine", async () => {
+it("across spaces, only shared cards show a folder marker", async () => {
   mountHosted("/");
   expect(
     within(await card("Meeting notes")).getByText("Engineering"),
   ).toBeVisible();
-  expect(
-    within(await card("Landing page")).getByText("Personal"),
-  ).toBeVisible();
+  expect(within(await card("Landing page")).queryByText("Personal")).toBeNull();
 });
 
 it("inside a space: its name and your role; tabs and format filter stay; no chip; Upload where you can publish", async () => {
@@ -188,9 +142,10 @@ it("inside a space: its name and your role; tabs and format filter stay; no chip
   expect(screen.getByRole("tab", { name: "Shared with me" })).toBeVisible();
   const c = await card("Meeting notes");
   expect(within(c).queryByText("Engineering")).toBeNull();
-  // Task 7: a manager can publish here, so the Upload pair shows.
+  // Task 7: a manager can publish here, so Upload shows (library.header_v2's
+  // compact Upload files or folder button).
   expect(
-    await screen.findByRole("button", { name: "Upload files" }),
+    await screen.findByRole("button", { name: "Upload files or folder" }),
   ).toBeVisible();
 });
 
@@ -200,7 +155,7 @@ it("across spaces the heading is Library and Upload stays", async () => {
     await screen.findByRole("heading", { level: 1, name: "Library" }),
   ).toBeVisible();
   expect(
-    await screen.findByRole("button", { name: "Upload files" }),
+    await screen.findByRole("button", { name: "Upload files or folder" }),
   ).toBeVisible();
 });
 
@@ -227,7 +182,7 @@ it("an empty space you can only view says so", async () => {
   expect(await screen.findByText("Nothing in Exec yet")).toBeVisible();
   expect(
     screen.getByText(
-      "You can view this space. What its editors publish shows up here.",
+      "You can view this shared folder. What its editors publish shows up here.",
     ),
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: "Copy prompt" })).toBeNull();
@@ -235,10 +190,10 @@ it("an empty space you can only view says so", async () => {
 
 it("an empty Personal space explains who can see it", async () => {
   mountHosted(`/?space=${PERSONAL}`, true, undefined, [empty]);
-  expect(await screen.findByText("Your personal space")).toBeVisible();
+  expect(await screen.findByText("Your personal folder")).toBeVisible();
   expect(
     screen.getByText(
-      "Only you can see what's here until you share it or move it to a space.",
+      "Only you can see what's here until you share it or move it to a shared folder.",
     ),
   ).toBeVisible();
 });
@@ -430,7 +385,7 @@ it("below 640px the chip drops 'in' and the placeholder is just Search", async (
 
 // A shared space named "Personal" (made before #770 reserved the name) stays
 // listed and reachable, labelled so it isn't the built-in Personal.
-it("a shared space named Personal reads Personal (shared), next to the built-in Personal", async () => {
+it("a shared space named Personal keeps its existing name under Shared folders", async () => {
   const legacy: MySpace = {
     id: "SpOldPersonal0001",
     kind: "shared",
@@ -447,9 +402,8 @@ it("a shared space named Personal reads Personal (shared), next to the built-in 
     }),
   );
   const spaces = await nav();
-  expect(within(spaces).getByRole("link", { name: "Personal" })).toBeVisible();
   const shared = within(spaces).getByRole("link", {
-    name: "personal (shared)",
+    name: "personal",
   });
   expect(shared).toHaveAttribute(
     "href",
@@ -462,9 +416,4 @@ it("sharedSpaceName labels only the reserved name", () => {
   expect(sharedSpaceName(" PERSONAL ")).toBe("PERSONAL (shared)");
   expect(sharedSpaceName("Personal stuff")).toBe("Personal stuff");
   expect(sharedSpaceName("Engineering")).toBe("Engineering");
-});
-
-it("an install with no shared spaces (the mock's noSharedSpaces): No spaces yet", async () => {
-  mountHosted("/", { noSharedSpaces: true });
-  expect(await screen.findByText("No spaces yet")).toBeVisible();
 });

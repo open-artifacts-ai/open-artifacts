@@ -14,6 +14,14 @@ describe("agent app names (agy S6)", () => {
     expect(productOf("omp")).toBe("oh-my-pi");
   });
 
+  it.each([
+    ["kimi-work", "Kimi Work"],
+    ["gemini-cli", "Gemini CLI"],
+  ])("maps %s only to the matching client product", (kind, name) => {
+    expect(productOf(kind)).toBe(name);
+    expect(knownProduct(name.toLowerCase())).toBe(name);
+  });
+
   it("a kind the server doesn't know carries its own token, never for an outsider", () => {
     expect(linkedFields({ identityId: "i", kind: "kiro" }, false)).toEqual({
       linked: true,

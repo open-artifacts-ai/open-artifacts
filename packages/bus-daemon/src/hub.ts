@@ -85,6 +85,8 @@ export const HUB_HELLO_CAPS = [
 export const HUB_EXTRA_CAPS = [
   BUS_CAPS.waitingPermission,
   BUS_CAPS.deliveryMeta,
+  BUS_CAPS.rosterNameChosen,
+  BUS_CAPS.sessionName,
 ] as const;
 
 /** Full list of capabilities this daemon can negotiate with a modern hub. */
@@ -123,6 +125,8 @@ export class HubConnection {
   #stopped = false;
   #warned = false;
   #timer?: NodeJS.Timeout;
+  #stable?: NodeJS.Timeout;
+  #keepalive?: NodeJS.Timeout;
   #limitedLogged = false;
   readonly #pacer: FramePacer;
   reconnecting = false;
@@ -190,6 +194,10 @@ export class HubConnection {
     this.reconnecting = false;
     clearTimeout(this.#timer);
     this.#timer = undefined;
+    clearTimeout(this.#stable);
+    this.#stable = undefined;
+    clearInterval(this.#keepalive);
+    this.#keepalive = undefined;
     this.#pacer.clear();
     const ws = this.#ws;
     this.#ws = undefined;
@@ -210,6 +218,12 @@ export class HubConnection {
   #revoke(): void {
     this.#stopped = true;
     this.reconnecting = false;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    clearTimeout(this.#stable);
+    this.#stable = undefined;
+    clearInterval(this.#keepalive);
+    this.#keepalive = undefined;
     this.#guard("onRevoked", () => this.opts.onRevoked());
   }
 
@@ -255,10 +269,6 @@ export class HubConnection {
     let limitedUpgrade = false;
     let keepalive: NodeJS.Timeout | undefined;
     let stable: NodeJS.Timeout | undefined;
-    const markStable = () => {
-      this.#attempt = 0;
-      clearTimeout(stable);
-    };
 
     ws.on("upgrade", (res) => {
       hubMaxCaps = parseMaxCapsHeader(res.headers[BUS_MAX_CAPS_HEADER]);
@@ -279,6 +289,7 @@ export class HubConnection {
       ws.terminate();
     });
     ws.on("open", () => {
+      if (this.#ws !== ws || this.#stopped) return;
       this.reconnecting = false;
       this.lastError = undefined;
       lastRx = Date.now();
@@ -303,11 +314,17 @@ export class HubConnection {
         });
       });
       this.#guard("onOpen", () => this.opts.onOpen());
+      if (this.#ws !== ws || this.#stopped) return;
+      clearTimeout(this.#stable);
       stable = setTimeout(() => {
-        markStable();
+        if (this.#stable === stable) this.#stable = undefined;
+        if (this.#ws !== ws || this.#stopped) return;
+        this.#attempt = 0;
         // A link that held: a later rate-limited close is news again.
         this.#limitedLogged = false;
       }, this.opts.stableMs ?? 10_000);
+      this.#stable = stable;
+      clearInterval(this.#keepalive);
       keepalive = setInterval(() => {
         if (Date.now() - lastRx > 2 * pingMs) {
           ws.terminate();
@@ -315,6 +332,7 @@ export class HubConnection {
         }
         if (ws.readyState === WebSocket.OPEN) ws.send(PING);
       }, pingMs);
+      this.#keepalive = keepalive;
     });
     ws.on("message", (data) => {
       lastRx = Date.now();
@@ -344,7 +362,9 @@ export class HubConnection {
           this.#guard("onBadFrame", () => bad(id, r.error));
         return;
       }
-      markStable();
+      // #4833: do not reset reconnect backoff on hello_ok / first frame; only
+      // reset once the stability timer elapses so accept + immediate close
+      // still backs off exponentially.
       // #3242: if the bounded buffer fallback already dispatched hello_ok #1,
       // consume the late reply to the follow-up hello without re-initializing.
       if (
@@ -425,16 +445,18 @@ export class HubConnection {
     ws.on("close", (code, reason) => {
       clearInterval(keepalive);
       clearTimeout(stable);
+      if (this.#keepalive === keepalive) this.#keepalive = undefined;
+      if (this.#stable === stable) this.#stable = undefined;
       if (this.#ws !== ws) return;
       this.#ws = undefined;
       // Queued frames were for this link; a reconnect replays what matters.
       this.#pacer.clear();
       if (this.opts.onClose) this.#guard("onClose", this.opts.onClose);
-      if (code === 4403) {
-        this.#revoke();
-        return;
-      }
       if (this.#stopped) return;
+      // #4833: do not treat a 4403 close frame as permanent revocation (an
+      // older hub's closeAll for a transient access change may close with
+      // 4403). Reconnect and only revoke when /bus/connect answers HTTP 401
+      // at the upgrade (above).
       this.reconnecting = true;
       let wait = (this.opts.backoffMs ?? defaultBackoff)(this.#attempt++);
       // Transient, but hammering a limit only extends it.

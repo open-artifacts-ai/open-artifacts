@@ -172,7 +172,7 @@ for (const [scheme, width] of [["light", 1280]] as const) {
     await page.waitForLoadState("networkidle");
     const card = page.getByRole("region", { name: "Departed" });
     await expect(card).toContainText(
-      "2 personal artifacts (plus 1 in trash) · their space artifacts stay put",
+      "2 personal artifacts (plus 1 in trash) · their shared folder artifacts stay put",
     );
     await expect(
       page.getByRole("link", { name: "Members, needs attention" }),

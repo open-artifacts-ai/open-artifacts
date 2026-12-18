@@ -27,12 +27,14 @@ import {
   AwayRoleActionSchema,
   BUS_LINK_MAX,
   BUS_LINKS_PER_NAMESPACE,
+  type BusClearedRole,
   type BusLink,
   BusLinkPutSchema,
   type BusRole,
   type BusRoleProposal,
   BusRoleProposalDecideSchema,
   BusRolePutSchema,
+  BusRolesClearedAcknowledgeSchema,
   BusUpdatesPausedPutSchema,
 } from "../bus-notices.js";
 import {
@@ -41,13 +43,46 @@ import {
   STATUS_FOR,
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
+import {
+  betaCatalogEntry,
+  type EarlyAccessFeature,
+  EarlyAccessPatchSchema,
+  earlyAccessFlagKeys,
+  FLAG_SLUG_URLS,
+  flagRequires,
+  INBOX_SEARCH_V2_FLAG,
+  isRuntimeFlagKey,
+  LABS_EARLY_ACCESS_FLAG,
+  type LabsPrefs,
+  MEMORY_FLAG,
+  type MemoryAlwaysOnLimitView,
+  type RuntimeFlagKey,
+  type RuntimeFlags,
+} from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import type { SignInMethod } from "../hosted/auth.js";
+import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
   spaceNameReserved,
 } from "../hosted/spaces.js";
 import { newId, newPat } from "../ids.js";
+import {
+  InboxFacetsQuerySchema,
+  type InboxFacetsResponse,
+  InboxSearchQuerySchema,
+  type InboxSearchResponse,
+  parseInboxQuery,
+} from "../inbox-query.js";
+import {
+  INBOX_SAVED_FILTER_POSITION_MAX,
+  INBOX_SAVED_FILTERS_MAX,
+  InboxBulkBodySchema,
+  type InboxSavedFilter,
+  InboxSavedFilterCreateBodySchema,
+  InboxSavedFilterPatchBodySchema,
+} from "../inbox-triage.js";
 import {
   INLINE_TOO_LARGE_MESSAGE,
   LIMITS,
@@ -55,9 +90,14 @@ import {
   usageLimit,
   VERSIONS_PAGE_SIZE,
 } from "../limits.js";
+import {
+  clampAlwaysOnCeiling,
+  effectiveAlwaysOnLimit,
+  MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
+  MEMORY_LIMITS,
+} from "../memory.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
-  AgentViaSchema,
   ArtifactPatchSchema,
   type ArtifactSummary,
   type BusAgent,
@@ -81,8 +121,11 @@ import {
   OAuthClientPatchSchema,
   type Onboarding,
   OnboardingPatchSchema,
+  OwnerCandidateQuerySchema,
   PublishInputSchema,
   resolveDataWriters,
+  type SearchHit,
+  SearchQuerySchema,
   SettingsPatchSchema,
   type Share,
   ShareInputSchema,
@@ -98,6 +141,13 @@ import {
   type VersionInfo,
 } from "../schemas.js";
 import {
+  type PresenterNotes,
+  SLIDES_LIMITS,
+  SLIDES_MANIFEST_PATH,
+  SlidesManifestSchema,
+} from "../slides.js";
+import { slugify } from "../slug.js";
+import {
   bytesHead,
   checkEntry,
   HEIC_MESSAGE,
@@ -106,6 +156,7 @@ import {
 } from "../sniff.js";
 import { createAgentAsksMock } from "./agent-asks.js";
 import { createCommentMock } from "./comments.js";
+import { createEsigningMock, type EsigningMockOptions } from "./esigning.js";
 import type { ArtifactEventsMock } from "./events.js";
 import {
   BUS_FIXTURE_NOW,
@@ -113,9 +164,14 @@ import {
   fixtures,
   welcomeFixture,
 } from "./fixtures.js";
+import { createFolderMock } from "./folders.js";
 import { createForYouMock, type ForYouVariant } from "./for-you.js";
 import { createGithubMock, type GithubMockOptions } from "./github.js";
 import { createHostedMock, type HostedMockOptions } from "./hosted.js";
+import {
+  createInboxDecisionsMock,
+  type InboxDecisionsMockMode,
+} from "./inbox-decisions.js";
 import { createPasskeyMock, type PasskeyMockState } from "./passkeys.js";
 
 export type MockOptions = {
@@ -129,14 +185,28 @@ export type MockOptions = {
   update?: InstanceUpdate | null;
   /** Comments writes answer 429 with this Retry-After, in seconds (#682). */
   commentsRateLimit?: number;
+  commentGuestShare?: "viewer" | "commenter";
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
+  optionPicture?: boolean;
+  /** #3804: seed the pictured ask cards of the Pictures in Comments mock. */
+  picturedAsks?: boolean;
+  picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
+  commentPass?: "overflow" | "short";
+  commentMatrix?: boolean;
+  /** #3800: with commentDeciders, the 4+ people card as one viewer sees it (e.g. "reader-open"). */
+  commentBarsAs?: string;
+  /** #3798: with `commentDeciders`, also seed the "everyone signs off: waiting" card. */
+  commentSignoffWaiting?: boolean;
+  commentSignoffViewers?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
   commentWithdrawn?: boolean;
   /** #2381 S2: seed decided asks on "Landing page": resolved, replaced, passkey-verified, changed. */
   commentDecisions?: boolean;
+  /** #4358: seed Inbox > Decisions (`seed`), or fail its list call with a 503 (`fail`). */
+  inboxDecisions?: InboxDecisionsMockMode;
   /** #2263: with commentAsks, also seed a passkey-confirm ask; the mode is what the server answers. */
   commentPasskey?: "ok" | "none" | "cooling" | "expired" | "many";
   /** #1822: the "Landing page" artifact carries agent-authored comments. */
@@ -203,6 +273,38 @@ export type MockOptions = {
   passkeys?: PasskeyMockState;
   /** #2619: initial GitHub App and connected repositories state. */
   github?: GithubMockOptions;
+  /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
+  flags?: Partial<RuntimeFlags> & Record<string, boolean>;
+  /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is passed true; folders are GA, but demo data stays opt-in). */
+  seedFolders?: boolean;
+  /**
+   * #4372: file the first two personal pages into the demo folders (default
+   * true). False keeps them at the Library root (which lists unfiled pages).
+   */
+  fileDemoPages?: boolean;
+  /** #4005: Legal E-Signing mock state (sets Me.flags["artifacts.esigning"] = true when truthy). */
+  esigning?: boolean | EsigningMockOptions;
+  /**
+   * #4308: the workspace's stored Early Access prefs (R.settingsEarlyAccess,
+   * served while flags["labs.early_access"] is on). A beta flag `flags` sets
+   * true shows as locked by rollout. Each PATCH also updates Me.flags.
+   */
+  earlyAccess?: Partial<LabsPrefs>;
+  /**
+   * #4336: the Memory Always-on limit panel on R.settingsEarlyAccess (shown
+   * while memory.enabled is on): the install ceiling (default
+   * MEMORY_LIMITS.alwaysOnChars), the stored override, and the caller's
+   * Global Always-on usage. `failPatch` makes a limit PATCH answer 500;
+   * `holdPatch` never answers one (the Saving state, for shots).
+   */
+  memoryAlwaysOn?: {
+    ceiling?: number;
+    override?: number | null;
+    usageChars?: number;
+    usageCount?: number;
+    failPatch?: boolean;
+    holdPatch?: boolean;
+  };
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -212,6 +314,14 @@ const err = (code: ErrorCode, message: string, details?: unknown) =>
   );
 const notFound = () => err("not_found", "Not found");
 const badRequest = (m: string) => err("bad_request", m);
+/** A request's query string as a plain object (the last value wins). */
+const searchParamsOf = (request: Request): Record<string, string> => {
+  const out: Record<string, string> = {};
+  new URL(request.url).searchParams.forEach((v, k) => {
+    out[k] = v;
+  });
+  return out;
+};
 const noContent = () => new HttpResponse(null, { status: 204 });
 const iso = () => new Date().toISOString();
 
@@ -238,11 +348,13 @@ const typeOf = (path: string) =>
   TYPES[path.split(".").pop()?.toLowerCase() ?? ""] ?? "text/plain";
 const DEFAULT_ENTRY = {
   html: "index.html",
+  slides: "index.html",
   markdown: "document.md",
   code: "file.txt",
   pdf: "document.pdf",
   image: "image.svg",
   doc: "doc.md",
+  design: "design/project.json",
 } as const;
 
 /**
@@ -257,6 +369,66 @@ const DEFAULT_ENTRY = {
 function formatRefusal(
   input: z.infer<typeof PublishInputSchema>,
 ): Response | null {
+  if (
+    input.format === "slides" &&
+    (input.files || input.content !== undefined)
+  ) {
+    if (!input.files || input.entry === undefined)
+      return err(
+        "bad_request",
+        "Slides require files and an explicit .html entry.",
+        {
+          path: "entry",
+          reason: "slides_entry_required",
+        },
+      );
+    const manifest = input.files[SLIDES_MANIFEST_PATH];
+    if (manifest === undefined)
+      return err("bad_request", "Include slides.json at the bundle root.", {
+        path: SLIDES_MANIFEST_PATH,
+        reason: "missing_slides_manifest",
+      });
+    // The mock retains only inline bytes, so staged manifests pass through.
+    if (typeof manifest === "string") {
+      if (
+        new TextEncoder().encode(manifest).length > SLIDES_LIMITS.manifestBytes
+      )
+        return err("too_large", "slides.json exceeds 64 KiB.", {
+          path: SLIDES_MANIFEST_PATH,
+          reason: "too_large",
+        });
+      let value: unknown;
+      try {
+        value = JSON.parse(manifest);
+      } catch {
+        /* schema handles missing data */
+      }
+      const parsed = SlidesManifestSchema.safeParse(value);
+      if (!parsed.success)
+        return err("bad_request", "Fix slides.json and publish again.", {
+          path: SLIDES_MANIFEST_PATH,
+          reason: "invalid_slides_manifest",
+        });
+      const slideIds = new Set(parsed.data.slides.map((slide) => slide.id));
+      for (const id of Object.keys(input.presenterNotes ?? {}))
+        if (!slideIds.has(id))
+          return err(
+            "bad_request",
+            `Speaker note "${id}" has no matching slide ID in slides.json.`,
+            { path: "presenterNotes", reason: "unknown_slide" },
+          );
+      for (const path of parsed.data.assets)
+        if (!Object.hasOwn(input.files, path))
+          return err(
+            "bad_request",
+            `slides.json lists a missing asset "${path}".`,
+            {
+              path,
+              reason: "missing_slides_asset",
+            },
+          );
+    }
+  }
   let entry: string;
   let src: string | { base64: string } | { uploadId: string } | undefined;
   if (input.content !== undefined) {
@@ -314,6 +486,11 @@ function formatRefusal(
  * (`X-OA-Embed: 1`, or `?embed=1` on the data-subscribe socket), which drops
  * both, as on the server.
  */
+// The dashboard's mock service worker represents its browser cookie as "Bearer mock".
+const tokenRequest = (req: Request) =>
+  req.headers.has("authorization") &&
+  req.headers.get("authorization") !== "Bearer mock";
+
 const isAnon = (req: Request) =>
   req.headers.get("x-oa-embed") === "1" ||
   new URL(req.url).searchParams.get("embed") === "1" ||
@@ -414,12 +591,143 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const { latencyMs = 0, quotaExceeded = false, plan = "free" } = opts;
   const f = structuredClone(fixtures);
   const me = f.me;
+  let signInMethods: SignInMethod[] = [
+    {
+      provider: "google",
+      linkedAt: "2026-10-01T12:00:00.000Z",
+      current: true,
+      usable: true,
+      removable: true,
+    },
+    ...(opts.emailEnabled === false
+      ? []
+      : [
+          {
+            provider: "email" as const,
+            linkedAt: null,
+            current: false,
+            usable: true,
+            removable: false,
+          },
+        ]),
+  ];
   if (opts.emailEnabled !== undefined)
     me.instance.emailEnabled = opts.emailEnabled;
   me.instance.plan = plan;
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
+  if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
+  const esigningFlagOn = Boolean(
+    opts.esigning ||
+      (me.flags as Record<string, boolean> | undefined)?.["artifacts.esigning"],
+  );
+  if (esigningFlagOn) {
+    (me.flags as Record<string, boolean>)["artifacts.esigning"] = true;
+  }
+  const inboxSearchV2On = () =>
+    Boolean(
+      (me.flags as Record<string, boolean> | undefined)?.[INBOX_SEARCH_V2_FLAG],
+    );
+  const inboxDecisions = opts.inboxDecisions
+    ? createInboxDecisionsMock(opts.inboxDecisions)
+    : null;
+  // #4308: Early Access prefs, and the beta flags turned on above the workspace.
+  let labs: LabsPrefs = {
+    autoEnroll: opts.earlyAccess?.autoEnroll ?? false,
+    enabled: [...(opts.earlyAccess?.enabled ?? [])],
+    disabled: [...(opts.earlyAccess?.disabled ?? [])],
+  };
+  const rolledOut = new Set(
+    earlyAccessFlagKeys().filter((k) => opts.flags?.[k] === true),
+  );
+  const labsOn = (key: RuntimeFlagKey): boolean => {
+    if (rolledOut.has(key)) return true;
+    if (!betaCatalogEntry(key)) return Boolean(me.flags[key]);
+    if (!flagRequires(key).every(labsOn)) return false;
+    if (labs.enabled.includes(key)) return true;
+    if (labs.disabled.includes(key)) return false;
+    return labs.autoEnroll;
+  };
+  const syncLabsFlags = () => {
+    for (const k of earlyAccessFlagKeys()) me.flags[k] = labsOn(k);
+  };
+  if (opts.earlyAccess) syncLabsFlags();
+  const withParents = (key: RuntimeFlagKey): RuntimeFlagKey[] => [
+    ...flagRequires(key).flatMap(withParents),
+    key,
+  ];
+  const withDependents = (key: RuntimeFlagKey): RuntimeFlagKey[] => [
+    key,
+    ...earlyAccessFlagKeys()
+      .filter((k) => flagRequires(k).includes(key))
+      .flatMap(withDependents),
+  ];
+  const earlyAccessGate = () => {
+    if (!me.flags[LABS_EARLY_ACCESS_FLAG]) return notFound();
+    if (me.user.role !== "owner" && me.user.role !== "admin")
+      return err(
+        "admins_only",
+        "Only workspace owners and admins can change this",
+      );
+    return null;
+  };
+  // #4336: the Always-on limit, as services/early-access.ts serves it.
+  const memLimit = {
+    ceiling: clampAlwaysOnCeiling(
+      opts.memoryAlwaysOn?.ceiling ?? MEMORY_LIMITS.alwaysOnChars,
+    ),
+    override: opts.memoryAlwaysOn?.override ?? null,
+    usageChars: opts.memoryAlwaysOn?.usageChars ?? 771,
+    usageCount: opts.memoryAlwaysOn?.usageCount ?? 3,
+  };
+  const memoryAlwaysOnView = (): MemoryAlwaysOnLimitView | undefined => {
+    if (!me.flags[LABS_EARLY_ACCESS_FLAG] || !me.flags[MEMORY_FLAG])
+      return undefined;
+    const limit = effectiveAlwaysOnLimit(memLimit.ceiling, memLimit.override);
+    return {
+      limit,
+      defaultLimit: memLimit.ceiling,
+      min: MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min,
+      max: memLimit.ceiling,
+      override: memLimit.override === null ? null : limit,
+      usageChars: memLimit.usageChars,
+      usageCount: memLimit.usageCount,
+    };
+  };
+  const earlyAccessView = () => ({
+    ...(memoryAlwaysOnView() ? { memoryAlwaysOn: memoryAlwaysOnView() } : {}),
+    autoEnroll: labs.autoEnroll,
+    features: earlyAccessFlagKeys().map((key): EarlyAccessFeature => {
+      const entry = betaCatalogEntry(key);
+      return {
+        key,
+        title: entry?.title ?? key,
+        description: entry?.description ?? "",
+        stage: entry?.stage ?? "beta",
+        requires: [...flagRequires(key)],
+        enabled: labsOn(key),
+        choice: labs.enabled.includes(key)
+          ? "on"
+          : labs.disabled.includes(key)
+            ? "off"
+            : null,
+        lockedBy: rolledOut.has(key) ? "rollout" : null,
+      };
+    }),
+  });
+  let inboxSavedFilters: InboxSavedFilter[] = [];
   const artifacts: ArtifactSummary[] = f.artifacts;
+  /** #4201: mirrors policy.ts comments.read. */
+  const mayReadComments = (a: ArtifactSummary) => {
+    if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
+    return (
+      !!h?.callerSpaceRole(a) ||
+      a.visibility === "public" ||
+      (a.visibility === "team" &&
+        me.user.role !== "guest" &&
+        !me.auth?.readOnly)
+    );
+  };
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -438,6 +746,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         for (const v of versions[a.id] ?? []) v.format = opts.commentPins;
       }
   const files = new Map(Object.entries(f.files));
+  const presenterNotes = new Map<string, PresenterNotes>();
   const shares = f.shares;
   // ?mock=welcome is a fresh instance: nobody invited yet, and no agent token
   // until the connect tick is on (#2478).
@@ -449,6 +758,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const members: Member[] = fresh
     ? f.members.filter((m) => m.role === "owner")
     : f.members;
+  if (opts.hosted) {
+    const contact = members.find((m) => m.role === "owner");
+    if (contact) contact.billingContact = true;
+  }
   const tokens = fresh && !fresh.agentConnected ? [] : f.tokens;
   const clients = fresh ? [] : f.oauthClients;
   // R.onboarding: the caller's own (#2632: any non-guest member; a guest gets 403).
@@ -529,6 +842,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         : a,
     );
   let busRoles: BusRole[] = opts.bus ? f.busRoles.map(at) : [];
+  const busClearedRoles: BusClearedRole[] = opts.bus
+    ? f.busClearedRoles.map(at)
+    : [];
+  let busClearedAcknowledged = false;
   let busLinks: BusLink[] = opts.bus ? f.busLinks.map(at) : [];
   let busRoleProposals: BusRoleProposal[] = opts.bus
     ? f.busRoleProposals.map((p) => ({
@@ -680,6 +997,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       restoredFrom?: number;
       /** #1100: how a doc version was saved. */
       docSave?: VersionInfo["docSave"];
+      notes?: PresenterNotes;
     },
   ): Response => {
     const list = versions[a.id] ?? [];
@@ -700,6 +1018,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       contentHash: fakeHash(version, v.entry),
       ...(v.docSave ? { docSave: v.docSave } : {}),
     });
+    if (v.format === "slides")
+      presenterNotes.set(`${a.id}/${version}`, v.notes ?? {});
     a.format = v.format;
     for (const [p, b] of v.bodies) files.set(`${a.id}/${version}/${p}`, b);
     a.currentVersion = version;
@@ -736,6 +1056,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     if (input.title) a.title = input.title;
     if (input.description !== undefined) a.description = input.description;
+    const cs = commentsSettingOf(input.comments);
+    if (cs.comments !== undefined) a.comments = cs.comments;
     // As the server: the given format, else the entry's (formatRefusal ran).
     a.format = input.format ?? inferFormat(entry) ?? "code";
     a.lastAgent = null;
@@ -744,6 +1066,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       entry,
       language: input.language ?? null,
       format: a.format,
+      notes: input.presenterNotes,
       bodies,
       list: [...bodies].map(([path, b]) => ({
         path,
@@ -767,7 +1090,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     f.agentVias[a.id]?.includes(via) === true &&
     (via.startsWith("t:") || clients.some((c) => `g:${c.grantId}` === via));
   const matches = (a: ArtifactSummary, q: URLSearchParams) => {
-    const needle = (q.get("q") ?? "").toLowerCase();
+    const needle = (q.get("q") ?? "").trim().toLowerCase();
     const scope = q.get("scope") ?? "all";
     const owner = q.get("owner");
     const via = q.get("agentVia");
@@ -804,8 +1127,21 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         (owner.trim().toLowerCase() === "me"
           ? a.owner.id === me.user.id
           : a.owner.id === owner || a.owner.email === owner)) &&
+      (!q.get("owners") || q.get("owners")?.split(",").includes(a.owner.id)) &&
+      (!q.get("updatedSince") ||
+        Date.parse(a.updatedAt) >= Date.parse(q.get("updatedSince") ?? "")) &&
+      (!q.get("updatedBefore") ||
+        Date.parse(a.updatedAt) < Date.parse(q.get("updatedBefore") ?? "")) &&
+      (q.get("madeByAgent") !== "true" || !!a.lastAgent) &&
       (!q.get("agent") || a.lastAgent?.name === q.get("agent")) &&
       (!via || fromConnection(a, via)) &&
+      // #1535 / #4339: open asks addressed to the caller.
+      ((q.get("asks") !== "for_me" && q.get("filter") !== "needs_answer") ||
+        commentMock.asksForYou(a.id) > 0) &&
+      // #4372: unfiled=true is the Library root: pages in no folder.
+      (q.get("unfiled") !== "true" ||
+        q.get("folderId") !== null ||
+        folders.folderIdOf(a.id) === null) &&
       (!needle ||
         a.title.toLowerCase().includes(needle) ||
         (a.description ?? "").toLowerCase().includes(needle))
@@ -825,15 +1161,41 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     return { ...out, shareCount: shares[a.id]?.length ?? 0 };
   };
+  /** The list's `asksForYou` count, on folder children and search hits too. */
+  const withAsks = <T extends ArtifactSummary>(a: T): T => {
+    const asksForYou = commentMock.asksForYou(a.id);
+    return asksForYou > 0 ? { ...a, asksForYou } : a;
+  };
   const mark = (text: string, needle: string) => {
     const i = text.toLowerCase().indexOf(needle.toLowerCase());
     return i < 0
       ? null
       : `${text.slice(0, i)}${SNIPPET_MARK.open}${text.slice(i, i + needle.length)}${SNIPPET_MARK.close}${text.slice(i + needle.length)}`;
   };
+  const toSearchHit = (
+    a: ArtifactSummary,
+    req: Request,
+    needle: string,
+  ): SearchHit => {
+    const base = withAsks(withShareCount(a, req));
+    const refs = me.flags["folders.enabled"]
+      ? folders.folderRefsFor(a.id)
+      : null;
+    return {
+      ...base,
+      ...(refs ? { folder: refs.ref, folderBreadcrumb: refs.trail } : {}),
+      snippet: !needle
+        ? ""
+        : (mark(a.description ?? "", needle) ??
+          mark(a.title, needle) ??
+          a.title),
+    };
+  };
   const byId = <T>(list: T[], key: (x: T) => string, id: unknown): number =>
     list.findIndex((x) => key(x) === id);
+  let outsideSharing = true;
   const settings = () => ({
+    outsideSharing,
     name: me.instance.name,
     defaultVisibility: me.instance.defaultVisibility,
   });
@@ -858,6 +1220,34 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         isAnon,
       })
     : null;
+  const folders =
+    h?.folders ??
+    createFolderMock({
+      meId: () => me.user.id,
+      err,
+      body,
+      isAnon,
+      cap: () => me.auth?.cap ?? null,
+      spacesOn: false,
+      space: (id) =>
+        id === me.user.id
+          ? { id: me.user.id, kind: "personal", name: "Personal" }
+          : undefined,
+      roleIn: () => null,
+      artifacts,
+      hidden: () => false,
+    });
+  // #1499: a folder's pages are filtered and decorated as the flat list's items.
+  folders.bind({
+    decorate: (a, req) => withAsks(withShareCount(a, req)),
+    filter: (a, q) => Boolean(matches(a, withScope(q, "all"))),
+  });
+  if (opts.seedFolders ?? Boolean(opts.flags?.["folders.enabled"])) {
+    folders.seedDemo(
+      (me.spaces ?? []).filter((s) => s.kind === "shared").map((s) => s.id),
+      { filePages: opts.fileDemoPages ?? true },
+    );
+  }
 
   const pre: HttpHandler[] = [
     http.all("*/api/v1/*", async ({ request }) => {
@@ -913,8 +1303,18 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
+    guestShare: opts.commentGuestShare,
+    mayRead: mayReadComments,
     seedAsk: opts.commentAsks,
+    seedOptionPicture: opts.optionPicture,
+    seedPicturedAsks: opts.picturedAsks,
+    seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
+    seedPass: opts.commentPass,
+    seedMatrix: opts.commentMatrix,
+    seedBarsAs: opts.commentBarsAs,
+    seedSignoffWaiting: opts.commentSignoffWaiting,
+    seedSignoffViewers: opts.commentSignoffViewers,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
     passkeyMode: opts.commentPasskey,
@@ -949,13 +1349,30 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     askOpen: commentMock.askOpen,
   });
+  const esigningMock = createEsigningMock({
+    enabled: esigningFlagOn,
+    options: typeof opts.esigning === "object" ? opts.esigning : undefined,
+    getCaller: () => ({
+      id: me.user.id,
+      email: me.user.email,
+      name: me.user.name ?? me.user.email,
+      authMethod: "magic_link",
+    }),
+    getArtifact: (id) => {
+      const a = artifacts.find((x) => x.id === id);
+      return a
+        ? { id: a.id, title: a.title, currentVersion: a.currentVersion }
+        : undefined;
+    },
+  });
   return [
     ...pre,
     ...forYouMock.handlers,
     ...(agentAsksMock?.handlers ?? []),
-    ...(h?.handlers ?? []),
+    ...(h?.handlers ?? folders.handlers),
     ...passkeyMock.handlers,
     ...githubMock.handlers,
+    ...esigningMock.handlers,
     ...commentMock.handlers,
     // #2512: with a For you variant, Me carries the inbox counts for the bell.
     http.get("*/api/v1/me", () => {
@@ -965,6 +1382,176 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(`*${R.meHandle}`, () =>
       HttpResponse.json({ available: true, suggestion: null }),
     ),
+    // #4296: readable links, as the server answers them: only with
+    // artifacts.slug_urls on and view access; every refusal is one 404. Any
+    // handle names the mock's artifacts; the slug is the title's.
+    http.get("*/api/v1/resolve-slug/:handle/:slug", ({ params, request }) => {
+      if (!me.flags[FLAG_SLUG_URLS]) return notFound();
+      const handle = String(params.handle).toLowerCase();
+      const slug = String(params.slug).toLowerCase();
+      const a = artifacts.find(
+        (x) =>
+          x.deletedAt === null &&
+          !h?.hidden(x.id) &&
+          (x.slug ?? slugify(x.title)) === slug,
+      );
+      if (!a || (a.visibility !== "public" && isAnon(request)))
+        return notFound();
+      return HttpResponse.json({
+        id: a.id,
+        handle,
+        slug,
+        canonicalPath: viewerPath(a.id),
+        slugPath: `/@${handle}/${slug}`,
+        redirect: false,
+      });
+    }),
+    // #4145: inbox search and facets (gated behind inbox.search_v2, GA since
+    // #4323), so VITE_MOCK=1 renders /inbox without unhandled 502s. The mock
+    // holds no search index: every query answers an empty, well-formed page.
+    http.get(`*${R.inboxSearch}`, ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const parsed = InboxSearchQuerySchema.safeParse(searchParamsOf(request));
+      if (!parsed.success) return badRequest("Invalid inbox search");
+      const q = parsed.data;
+      const seeded = inboxDecisions?.search(q);
+      if (seeded === "fail") {
+        return err("storage_unavailable", "Inbox search is unavailable");
+      }
+      if (seeded) return HttpResponse.json(seeded);
+      const res: InboxSearchResponse = {
+        items: [],
+        ...(q.group === "page" ? { groups: [] } : {}),
+        total: 0,
+        page: q.page,
+        pageSize: q.limit,
+        hasMore: false,
+        scope: q.scope,
+        group: q.group,
+        parsed: parseInboxQuery(q.q),
+      };
+      return HttpResponse.json(res);
+    }),
+    http.get(`*${R.inboxFacets}`, ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const parsed = InboxFacetsQuerySchema.safeParse(searchParamsOf(request));
+      if (!parsed.success) return badRequest("Invalid inbox facets");
+      const seeded = inboxDecisions?.facets(parsed.data);
+      if (seeded) return HttpResponse.json(seeded);
+      const res: InboxFacetsResponse = {
+        kind: parsed.data.kind,
+        q: parsed.data.q,
+        facets: [],
+      };
+      return HttpResponse.json(res);
+    }),
+    // #4145 Slice 2/3B: Saved inbox filters CRUD + bulk triage (gated behind inbox.search_v2).
+    http.get(`*${R.inboxFilters}`, () => {
+      if (!inboxSearchV2On()) return notFound();
+      const sorted = [...inboxSavedFilters].sort((a, b) =>
+        a.position !== b.position
+          ? a.position - b.position
+          : a.createdAt !== b.createdAt
+            ? a.createdAt < b.createdAt
+              ? -1
+              : 1
+            : a.id.localeCompare(b.id),
+      );
+      return HttpResponse.json({ filters: sorted });
+    }),
+    http.post(`*${R.inboxFilters}`, async ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const r = await body(request, InboxSavedFilterCreateBodySchema);
+      if (r.error) return r.error;
+      if (inboxSavedFilters.length >= INBOX_SAVED_FILTERS_MAX) {
+        return err(
+          "conflict",
+          `Maximum of ${INBOX_SAVED_FILTERS_MAX} saved filters reached`,
+          { reason: "filter_limit", limit: INBOX_SAVED_FILTERS_MAX },
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const maxPos = inboxSavedFilters.reduce(
+        (m, f) => Math.max(m, f.position),
+        -1,
+      );
+      const created: InboxSavedFilter = {
+        id: newId(),
+        name: r.data.name,
+        query: r.data.query,
+        position:
+          r.data.position ??
+          Math.min(maxPos + 1, INBOX_SAVED_FILTER_POSITION_MAX),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      inboxSavedFilters.push(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+    http.patch("*/api/v1/me/inbox/filters/:id", async ({ params, request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const id = String(params.id);
+      const idx = inboxSavedFilters.findIndex((f) => f.id === id);
+      if (idx === -1) return notFound();
+      const r = await body(request, InboxSavedFilterPatchBodySchema);
+      if (r.error) return r.error;
+      const cur = inboxSavedFilters[idx] as InboxSavedFilter;
+      const updated: InboxSavedFilter = {
+        ...cur,
+        ...(r.data.name !== undefined ? { name: r.data.name } : {}),
+        ...(r.data.query !== undefined ? { query: r.data.query } : {}),
+        ...(r.data.position !== undefined ? { position: r.data.position } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      inboxSavedFilters[idx] = updated;
+      return HttpResponse.json(updated);
+    }),
+    http.delete("*/api/v1/me/inbox/filters/:id", ({ params }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const id = String(params.id);
+      const prevLen = inboxSavedFilters.length;
+      inboxSavedFilters = inboxSavedFilters.filter((f) => f.id !== id);
+      if (inboxSavedFilters.length === prevLen) return notFound();
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.post(`*${R.inboxBulk}`, async ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const r = await body(request, InboxBulkBodySchema);
+      if (r.error) return r.error;
+      const count = r.data.itemIds?.length ?? 1;
+      return HttpResponse.json({
+        ok: true,
+        action: r.data.action,
+        updated: count,
+        skipped: 0,
+      });
+    }),
+    // #3087 slice 7: the caller's own sign-in methods.
+    http.get(`*${R.meSignInMethods}`, () =>
+      HttpResponse.json({ methods: signInMethods }),
+    ),
+    http.delete("*/api/v1/me/sign-in-methods/:provider", ({ params }) => {
+      const provider = String(params.provider);
+      const target = signInMethods.find(
+        (m) => m.provider === provider && m.linkedAt !== null,
+      );
+      if (!target) return notFound();
+      if (!target.removable)
+        return err(
+          "conflict",
+          "Your organization manages this Google sign-in. Ask an admin to change it.",
+          { reason: "directory_managed" },
+        );
+      const remainingUsable = signInMethods.filter(
+        (m) => m.provider !== provider && m.usable,
+      );
+      if (remainingUsable.length === 0)
+        return err("conflict", "You cannot remove your only sign-in method", {
+          reason: "last_method",
+        });
+      signInMethods = signInMethods.filter((m) => m.provider !== provider);
+      return HttpResponse.json({ signedOut: true });
+    }),
     http.patch("*/api/v1/me", async ({ request }) => {
       const r = await body(request, MePatchSchema);
       if (r.error) return r.error;
@@ -1026,8 +1613,24 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }),
     ),
     // #1296: role addresses, ordered by namespace then name.
-    http.get(`*${R.busRoles}`, () =>
-      HttpResponse.json({
+    http.get(`*${R.busRoles}`, ({ request }) => {
+      const name = new URL(request.url).searchParams.get("reservedName");
+      if (name !== null)
+        return HttpResponse.json({
+          reservations: busAgents
+            .filter(
+              (a) => a.running && a.name.toLowerCase() === name.toLowerCase(),
+            )
+            .map((a) => ({
+              name: a.name,
+              namespace: a.global ? null : a.namespace,
+              holder: a.name,
+              machine: a.machineLabel,
+              kind: "live",
+              expiresAt: null,
+            })),
+        });
+      return HttpResponse.json({
         roles: [...busRoles].sort(
           (a, b) =>
             a.namespace.localeCompare(b.namespace) ||
@@ -1042,8 +1645,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             ),
         ),
         live: opts.bus === true,
-      }),
-    ),
+      });
+    }),
     http.post(`*${R.busRoles}`, async ({ request }) => {
       const parsed = await body(request, AwayRoleActionSchema);
       if (parsed.error) return parsed.error;
@@ -1106,6 +1709,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const was = busRoles.find(
         (x) => x.namespace === namespace && x.name === name,
       );
+      const conflict =
+        agentId === null
+          ? undefined
+          : busRoles.find(
+              (x) => x.agentId === agentId && !x.autoName && x !== was,
+            );
       const role: BusRole = {
         id: was?.id ?? newId(),
         namespace,
@@ -1113,10 +1722,76 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         agentId,
         holderName: holder?.name ?? null,
         vacant: holder === null,
+        lastHolderName: holder === null ? (was?.holderName ?? null) : null,
+        freedAt: holder === null ? iso() : null,
         setAt: iso(),
       };
-      busRoles = [...busRoles.filter((x) => x !== was), role];
+      busRoles = [
+        ...busRoles
+          .filter((x) => x !== was)
+          .map((x) =>
+            x === conflict
+              ? {
+                  ...x,
+                  agentId: null,
+                  holderName: null,
+                  vacant: true,
+                  lastHolderName: conflict.holderName,
+                  freedAt: iso(),
+                  setAt: iso(),
+                }
+              : x,
+          ),
+        role,
+      ];
       return HttpResponse.json({ role });
+    }),
+    // #3933: cleared auto-name roles banner — list, acknowledge, restore, dismiss.
+    http.get(`*${R.busRolesCleared}`, () =>
+      HttpResponse.json({
+        cleared: busClearedRoles.filter(
+          (c) => c.restoredAt === null && c.dismissedAt === null,
+        ),
+        acknowledged: busClearedAcknowledged,
+        live: opts.bus === true,
+      }),
+    ),
+    http.post(`*${R.busRolesClearedAcknowledge}`, async ({ request }) => {
+      const r = await body(request, BusRolesClearedAcknowledgeSchema);
+      if (r.error) return r.error;
+      busClearedAcknowledged = r.data.acknowledged;
+      return noContent();
+    }),
+    http.post(`*${R.busRolesCleared}/:id`, ({ params: p }) => {
+      const c = busClearedRoles.find((x) => x.id === p.id);
+      if (!c || c.restoredAt !== null) return err("not_found", "Not found");
+      c.restoredAt = iso();
+      const holder = c.holderId
+        ? busAgents.find(
+            (a) =>
+              a.id === c.holderId &&
+              a.state === "live" &&
+              (a.namespace === c.namespace || a.global),
+          )
+        : undefined;
+      const role: BusRole = {
+        id: newId(),
+        namespace: c.namespace,
+        name: c.name,
+        agentId: holder?.id ?? null,
+        holderName: holder?.name ?? null,
+        vacant: !holder,
+        lastHolderName: holder ? null : c.holderName,
+        freedAt: holder ? null : c.clearedAt,
+        setAt: iso(),
+      };
+      busRoles = [...busRoles, role];
+      return HttpResponse.json({ role });
+    }),
+    http.delete(`*${R.busRolesCleared}/:id`, ({ params: p }) => {
+      const c = busClearedRoles.find((x) => x.id === p.id);
+      if (c) c.dismissedAt = iso();
+      return noContent();
     }),
     // #3132: the handover card's answer. Yes re-points the role, No refuses; either way the card leaves.
     http.post(
@@ -1203,32 +1878,64 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const p = ListQuerySchema.safeParse(params(q));
       if (!p.success)
         return err("bad_request", "Invalid query", p.error.issues);
+      // #1499, #4198: with non-empty `q`, search the folder's whole live subtree;
+      // without `q`, list the folder's direct children (folders then pages).
+      if (p.data.folderId !== undefined) {
+        const needle = p.data.q?.trim() ?? "";
+        if (needle) {
+          const inFolder = folders.subtreePages(
+            p.data.folderId,
+            q.get("spaceId") ?? undefined,
+          );
+          if (inFolder instanceof Response) return inFolder;
+          const criteria = withScope(q, "all");
+          const rows = artifacts
+            .filter(
+              (a) =>
+                !h?.hidden(a.id) && inFolder.has(a.id) && matches(a, criteria),
+            )
+            .map((a) => toSearchHit(a, request, needle));
+          return paginate(rows, q);
+        }
+        return folders.list(
+          p.data.folderId,
+          request,
+          q.get("spaceId") ?? undefined,
+        );
+      }
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
-      return paginate(
-        artifacts
-          .filter((a) => !h?.hidden(a.id))
-          .filter((a) => (inSpace ? inSpace(a.space) : matches(a, q)))
-          .filter((a) => !inSpace || matches(a, withScope(q, "all")))
-          .filter(
-            (a) =>
-              p.data.filter === undefined || commentMock.asksForYou(a.id) > 0,
-          )
-          .map((a) => {
-            const asksForYou = commentMock.asksForYou(a.id);
-            const item = withShareCount(a, request);
-            return asksForYou > 0 ? { ...item, asksForYou } : item;
-          }),
-        q,
-      );
+      const rows = artifacts
+        .filter((a) => !h?.hidden(a.id))
+        .filter((a) => (inSpace ? inSpace(a.space) : matches(a, q)))
+        .filter((a) => !inSpace || matches(a, withScope(q, "all")))
+        .map((a) => withAsks(withShareCount(a, request)));
+      if (p.data.sort === "created") {
+        rows.sort(
+          (a, b) =>
+            Date.parse(b.createdAt) - Date.parse(a.createdAt) ||
+            (b.id < a.id ? -1 : b.id > a.id ? 1 : 0),
+        );
+      } else if (p.data.sort === "title") {
+        const low = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+        rows.sort((a, b) => {
+          const al = low(a.title);
+          const bl = low(b.title);
+          if (al !== bl) return al < bl ? -1 : 1;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        });
+      }
+      return paginate(rows, q);
     }),
     http.post("*/api/v1/artifacts", async ({ request }) => {
       const r = await body(request, PublishInputSchema);
       if (r.error) return r.error;
       const refused = formatRefusal(r.data);
       if (refused) return refused;
+      // A page the caller cannot see answers like a missing id (the server's
+      // create mode: no oracle for ids, with or without a spaceId or folderId).
       const existing = r.data.id
-        ? artifacts.find((a) => a.id === r.data.id)
+        ? artifacts.find((a) => a.id === r.data.id && !h?.hidden(a.id))
         : undefined;
       const placed = h?.checkPublish(r.data, existing);
       if (placed instanceof Response) return placed;
@@ -1294,14 +2001,38 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       artifacts.unshift(a);
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
+      if (placed?.folderId) folders.file(a.id, placed.folderId);
+      else if (!h && r.data.folderId) folders.file(a.id, r.data.folderId);
       versions[a.id] = [];
       return publishTo(a, r.data);
     }),
     http.get(
       A,
-      withArt((a, { request }) =>
-        HttpResponse.json(withShareCount(a, request)),
-      ),
+      withArt((a, { request }) => {
+        const out = withShareCount(a, request);
+        const can =
+          out.can ??
+          artifactCan(a.access, {
+            personal: true,
+            dataWriters: a.dataWriters,
+          });
+        const refs =
+          !isAnon(request) && me.flags["folders.enabled"]
+            ? folders.folderRefsFor(a.id)
+            : null;
+        return HttpResponse.json({
+          ...out,
+          ...(refs ? { folder: refs.ref, folderBreadcrumb: refs.trail } : {}),
+          ...(isAnon(request)
+            ? {}
+            : {
+                can: {
+                  ...can,
+                  readComments: can.readComments ?? mayReadComments(a),
+                },
+              }),
+        });
+      }),
     ),
     http.post(`${A}/copy`, async (ctx) => {
       if (isAnon(ctx.request))
@@ -1323,7 +2054,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const srcVer = (versions[src.id] ?? []).find((x) => x.version === vNum);
         if (!srcVer) return notFound();
         const placed = h?.checkPublish(
-          { spaceId: r.data.spaceId } as z.infer<typeof PublishInputSchema>,
+          { spaceId: r.data.spaceId, folderId: r.data.folderId } as z.infer<
+            typeof PublishInputSchema
+          >,
           undefined,
         );
         if (placed instanceof Response) return placed;
@@ -1361,6 +2094,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         };
         artifacts.unshift(copy);
         h?.placeNew(copy, placed?.space ?? null);
+        if (h && placed?.folderId) h.folders.file(id, placed.folderId);
         versions[id] = [
           {
             ...srcVer,
@@ -1428,7 +2162,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }, "owner"),
     ),
     // R.trash: what the caller may restore, newest deletedAt first.
-    http.get("*/api/v1/trash", ({ request }) => {
+    http.get("*/api/v1/trash", async ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
@@ -1475,7 +2209,40 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           (x, y) =>
             y.deletedAt.localeCompare(x.deletedAt) || y.id.localeCompare(x.id),
         );
-      return paginate(items, q);
+      const foldersOn = Boolean(me.flags["folders.enabled"]);
+      const trashedFolders = foldersOn
+        ? folders.trashedFolders(spaceId)
+        : undefined;
+      const folderCursor = q.get("folderCursor");
+      const artifactCursor = q.get("cursor");
+      const pageJson =
+        foldersOn && folderCursor && !artifactCursor
+          ? { items: [] as TrashItem[], nextCursor: null as string | null }
+          : ((await paginate(items, q).json()) as {
+              items: TrashItem[];
+              nextCursor: string | null;
+            });
+      if (!foldersOn) return HttpResponse.json(pageJson);
+      const limit = p.data.limit;
+      const allFolders = trashedFolders ?? [];
+      if (artifactCursor && !folderCursor) {
+        return HttpResponse.json({
+          ...pageJson,
+          folders: [],
+          nextFolderCursor: null,
+        });
+      }
+      const startIdx = folderCursor
+        ? Math.max(0, Number.parseInt(folderCursor, 10) || 0)
+        : 0;
+      const folderPage = allFolders.slice(startIdx, startIdx + limit);
+      const nextFolderCursor =
+        startIdx + limit < allFolders.length ? String(startIdx + limit) : null;
+      return HttpResponse.json({
+        ...pageJson,
+        folders: folderPage,
+        nextFolderCursor,
+      });
     }),
     http.post(`${A}/undelete`, ({ params }) => {
       const a = artifacts.find((x) => x.id === params.id);
@@ -1485,7 +2252,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const managed = typeof scope === "function" ? scope(a) : null;
       const sharedSpace = a.space !== undefined && a.space.kind === "shared";
       if (h && sharedSpace ? !managed : !full(a)) return notFound();
+      // #1499: a page in a trashed folder comes back with the folder, never alone.
+      if (a.deletedAt !== null) {
+        const refused = folders.undeleteRefusal(a.id);
+        if (refused) return refused;
+      }
       a.deletedAt = null;
+      (a as { deletedVia?: string }).deletedVia = undefined;
       return HttpResponse.json(a);
     }),
     http.get(
@@ -1562,6 +2335,22 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           : notFound();
       }),
     ),
+    http.get(
+      `${A}/versions/:v/presenter-notes`,
+      withArt((a, { params, request }) => {
+        if (isAnon(request)) return notFound();
+        const version = Number(params.v);
+        if (
+          !(versions[a.id] ?? []).some(
+            (entry) => entry.version === version && entry.format === "slides",
+          )
+        )
+          return notFound();
+        return HttpResponse.json({
+          notes: presenterNotes.get(`${a.id}/${version}`) ?? {},
+        });
+      }, "write"),
+    ),
     http.post(
       `${A}/versions/:v/restore`,
       withArt((a, { params }) => {
@@ -1580,8 +2369,26 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           list: structuredClone(src.files),
           bodies,
           restoredFrom: src.version,
+          notes: presenterNotes.get(`${a.id}/${src.version}`),
         });
       }, "write"),
+    ),
+    // #4400 S3: an image upload (Suggesting mode uploads first, then inserts a
+    // tracked image); the mock hands back a fixed id the GET below serves.
+    http.post(`${A}/doc/images`, () =>
+      HttpResponse.json({
+        imageId: "img_e2e_suggested",
+        mime: "image/png",
+        size: 68,
+      }),
+    ),
+    // #4400: a doc's inline image bytes (the real route 404s with docs.images
+    // off; the mock always serves, the dashboard hides the UI by the flag).
+    http.get(`${A}/doc/images/:imageId`, () =>
+      HttpResponse.text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a5bd7"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><polyline fill="none" stroke="#fff" stroke-width="6" points="40,300 140,240 240,260 340,160 440,180 540,70 600,90"/></svg>',
+        { headers: { "content-type": "image/svg+xml" } },
+      ),
     ),
     // #1100 (#2496, #2140): a doc's Save version and restore. The mock
     // has no room: both add a version as the room would.
@@ -1689,8 +2496,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     ),
     http.get(
       `${A}/shares`,
-      withArt((a) =>
-        HttpResponse.json(
+      withArt((a, { request }) => {
+        if (new URL(request.url).searchParams.get("inherited") === "1")
+          return folders.artifactInheritedShares(a.id, request);
+        return HttpResponse.json(
           (shares[a.id] ?? []).map((s) =>
             h
               ? {
@@ -1700,8 +2509,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
                 }
               : s,
           ),
-        ),
-      ),
+        );
+      }),
     ),
     http.put(
       `${A}/shares`,
@@ -1765,37 +2574,81 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       );
     }),
     http.put("*/api/v1/uploads/:uploadId", () => noContent()),
+    http.get(`*${R.searchOwners}`, ({ request }) => {
+      if (isAnon(request))
+        return err("unauthorized", "Authentication required");
+      const parsed = OwnerCandidateQuerySchema.safeParse(
+        params(new URL(request.url).searchParams),
+      );
+      if (!parsed.success) return badRequest("Invalid owner query");
+      const needle = (parsed.data.q ?? "").replace(/^@/, "").toLowerCase();
+      const selected = parsed.data.owners?.split(",");
+      const visible = new Map(
+        artifacts
+          .filter((a) => !h?.hidden(a.id) && !a.deletedAt && !a.archived)
+          .map((a) => [a.owner.id, a.owner]),
+      );
+      const items = [...visible.values()]
+        .map((o) => ({
+          id: o.id,
+          name: o.name ?? "Member",
+          handle: members.find((m) => m.id === o.id)?.handle ?? null,
+        }))
+        .filter(
+          (o) =>
+            (!selected || selected.includes(o.id)) &&
+            (o.name.toLowerCase().includes(needle) ||
+              o.handle?.startsWith(needle)),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.id === me.user.id) - Number(a.id === me.user.id) ||
+            a.name.localeCompare(b.name),
+        )
+        .slice(0, 16);
+      return HttpResponse.json({ items });
+    }),
     http.get("*/api/v1/search", ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
       const needle = (q.get("q") ?? "").trim();
-      if (!needle) return badRequest("q is required");
-      const via = q.get("agentVia");
-      if (via !== null && !AgentViaSchema.safeParse(via).success)
-        return badRequest("Invalid agentVia");
-      // spaceId narrows the hits as the list's scope "space" does.
-      const spaceId = q.get("spaceId") ?? undefined;
-      const inSpace = spaceId ? h?.listScope("space", spaceId) : null;
+      const parsed = SearchQuerySchema.safeParse(params(q));
+      if (!parsed.success)
+        return err("bad_request", "Invalid query", parsed.error.issues);
+      const filters = parsed.data;
+      // #1499: the folder's whole subtree (404 for a folder the caller cannot
+      // open, 400 for another space). The folder fixes the space and the
+      // scope is all, as on the server: no space or scope filter then.
+      const inFolder =
+        filters.folderId !== undefined
+          ? folders.subtreePages(filters.folderId, filters.spaceId)
+          : null;
+      if (inFolder instanceof Response) return inFolder;
+      const inSpace =
+        filters.spaceId && !inFolder
+          ? h?.listScope("space", filters.spaceId)
+          : null;
       if (inSpace instanceof Response) return inSpace;
+      const scope = filters.scope ?? "all";
+      const inScope = inFolder ? null : h?.listScope(scope, filters.spaceId);
+      if (inScope instanceof Response) return inScope;
+      const criteria = inScope || inFolder ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>
-            a.deletedAt === null &&
             !h?.hidden(a.id) &&
+            (!inFolder || inFolder.has(a.id)) &&
             (!inSpace || inSpace(a.space)) &&
-            matches(
-              a,
-              new URLSearchParams({ q: needle, ...(via && { agentVia: via }) }),
-            ),
+            (!inScope || inScope(a.space)) &&
+            matches(a, criteria),
         )
-        .map((a) => ({
-          ...withShareCount(a, request),
-          snippet:
-            mark(a.description ?? "", needle) ??
-            mark(a.title, needle) ??
-            a.title,
-        }));
+        .map((a) => toSearchHit(a, request, needle));
+      if (!needle || filters.sort === "updated")
+        hits.sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id),
+        );
       return paginate(hits, q);
     }),
     http.get("*/api/v1/members", () => HttpResponse.json(members)),
@@ -1827,14 +2680,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!m) return notFound();
       const r = await body(request, MemberPatchSchema);
       if (r.error) return r.error;
-      if (m.role === "owner") return badRequest("The owner cannot be demoted");
+      if (
+        (m.role === "owner" || r.data.role === "owner") &&
+        tokenRequest(request)
+      )
+        return notFound();
+      if (r.data.role === "owner") {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only an owner can grant ownership");
+        if ((m.status ?? "active") !== "active" || m.role === "guest")
+          return err("conflict", "Only an active member can become an owner");
+      }
+      if (
+        m.role === "owner" &&
+        (me.user.role !== "owner" ||
+          m.billingContact ||
+          me.user.id === m.id ||
+          !members.some((other) => other.id !== m.id && other.role === "owner"))
+      )
+        return badRequest("This owner cannot be demoted");
       m.role = r.data.role;
       return HttpResponse.json(m);
     }),
-    http.delete("*/api/v1/members/:id", ({ params }) => {
+    http.delete("*/api/v1/members/:id", ({ params, request }) => {
       const i = byId(members, (m) => m.id, params.id);
-      if (i < 0) return notFound();
-      if (members[i]?.role === "owner")
+      if (i < 0 || (me.user.id === params.id && tokenRequest(request)))
+        return notFound();
+      if (members[i]?.billingContact && me.user.id === params.id)
+        return err("conflict", "You hold billing, so you can't leave yet.");
+      if (
+        members[i]?.role === "owner" &&
+        (me.user.id !== params.id ||
+          members[i]?.billingContact ||
+          !members.some(
+            (other) => other.id !== params.id && other.role === "owner",
+          ))
+      )
         return badRequest("The owner cannot be removed");
       members.splice(i, 1);
       return noContent();
@@ -1849,10 +2730,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         createdAt: iso(),
         lastUsedAt: null,
         versionsPublished: 0,
+        scope: r.data.scope ?? "full",
+        ...(r.data.streamName ? { streamName: r.data.streamName } : {}),
       };
       tokens.push(t);
       return HttpResponse.json({ ...t, token: newPat() }, { status: 201 });
     }),
+    // #3998: no streams until a test or ?mock=streams adds some.
+    http.get("*/api/v1/streams", () => HttpResponse.json([])),
     http.patch("*/api/v1/tokens/:id", async ({ request, params }) => {
       const t = tokens.find((x) => x.id === params.id);
       if (!t) return notFound();
@@ -1896,11 +2781,70 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       clients.splice(i, 1);
       return noContent();
     }),
+    // #4308: Settings > Experimental. 404 while labs.early_access is off,
+    // 403 admins_only for members and guests, as on the server.
+    http.get(
+      "*/api/v1/settings/early-access",
+      () => earlyAccessGate() ?? HttpResponse.json(earlyAccessView()),
+    ),
+    http.patch("*/api/v1/settings/early-access", async ({ request }) => {
+      const refused = earlyAccessGate();
+      if (refused) return refused;
+      const r = await body(request, EarlyAccessPatchSchema);
+      if (r.error) return r.error;
+      const nextLimit = r.data.memoryAlwaysOnLimit;
+      if (nextLimit !== undefined) {
+        if (!memoryAlwaysOnView())
+          return badRequest("Shared memory is not enabled on this workspace");
+        const { min } = MEMORY_ALWAYS_ON_LIMIT_BOUNDS;
+        if (
+          nextLimit !== null &&
+          (nextLimit < min || nextLimit > memLimit.ceiling)
+        )
+          return badRequest(
+            `Enter a whole number between ${min.toLocaleString("en-US")} and ${memLimit.ceiling.toLocaleString("en-US")} characters.`,
+          );
+        if (opts.memoryAlwaysOn?.holdPatch) await new Promise(() => {});
+        if (opts.memoryAlwaysOn?.failPatch)
+          return err("internal", "Internal error");
+        memLimit.override =
+          nextLimit === null || nextLimit === memLimit.ceiling
+            ? null
+            : nextLimit;
+      }
+      const changes = Object.entries(r.data.flags ?? {});
+      for (const [key] of changes)
+        if (!isRuntimeFlagKey(key) || !betaCatalogEntry(key))
+          return badRequest(`${key} is not an Early Access feature`);
+      const enabled = new Set(labs.enabled);
+      const disabled = new Set(labs.disabled);
+      for (const [key, on] of changes) {
+        const k = key as RuntimeFlagKey;
+        for (const x of on ? withParents(k) : withDependents(k)) {
+          if (!betaCatalogEntry(x)) continue;
+          (on ? enabled : disabled).add(x);
+          (on ? disabled : enabled).delete(x);
+        }
+      }
+      labs = {
+        autoEnroll: r.data.autoEnroll ?? labs.autoEnroll,
+        enabled: [...enabled],
+        disabled: [...disabled],
+      };
+      syncLabsFlags();
+      return HttpResponse.json(earlyAccessView());
+    }),
     http.get("*/api/v1/settings", () => HttpResponse.json(settings())),
     http.patch("*/api/v1/settings", async ({ request }) => {
       const r = await body(request, SettingsPatchSchema);
       if (r.error) return r.error;
-      Object.assign(me.instance, r.data);
+      const { outsideSharing: next, ...rest } = r.data;
+      if (next !== undefined) {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only the owner can change this");
+        outsideSharing = next;
+      }
+      Object.assign(me.instance, rest);
       return HttpResponse.json(settings());
     }),
     http.get("*/api/v1/onboarding", () =>

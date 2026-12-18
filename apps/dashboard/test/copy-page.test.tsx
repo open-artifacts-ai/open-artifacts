@@ -147,11 +147,16 @@ describe("Make a copy (#3461)", () => {
 
     // Space picker defaults to Personal and only lists publishable spaces (Engineering, not view-only Exec)
     const spaceTrigger = within(dialog).getByRole("combobox", {
-      name: "Space",
+      name: "Folder",
     });
     expect(spaceTrigger).toHaveTextContent("Personal");
     fireEvent.click(spaceTrigger);
     const listbox = await screen.findByRole("listbox");
+    const shared = within(listbox).getByRole("group", {
+      name: "Shared folders",
+    });
+    expect(within(shared).getByText("Shared folders")).toBeVisible();
+    expect(within(shared).getByRole("option")).toHaveTextContent("Engineering");
     const opts = within(listbox)
       .getAllByRole("option")
       .map((o) => o.textContent?.trim());
@@ -182,7 +187,7 @@ describe("Make a copy (#3461)", () => {
     const dialog = await openCopyDialog();
 
     expect(
-      within(dialog).queryByRole("combobox", { name: "Space" }),
+      within(dialog).queryByRole("combobox", { name: "Folder" }),
     ).toBeNull();
     expect(
       within(dialog).queryByRole("checkbox", { name: "Copy comments" }),
@@ -201,8 +206,11 @@ describe("Make a copy (#3461)", () => {
       .spyOn(window, "open")
       .mockReturnValue(fakeTab as unknown as Window);
 
-    mountHosted(viewerPath(LANDING.id));
+    mountHosted(viewerPath(LANDING.id), true, (me) => ({ ...me, spaces: [] }));
     const dialog = await openCopyDialog();
+    expect(
+      within(dialog).queryByRole("combobox", { name: "Folder" }),
+    ).toBeNull();
     const shareBox = within(dialog).getByRole("checkbox", {
       name: "Share it with the same people",
     });
@@ -218,6 +226,7 @@ describe("Make a copy (#3461)", () => {
       ),
     );
     const req = posts.find((c) => c.path === R.copyArtifact(LANDING.id));
+    expect(req?.body).not.toHaveProperty("spaceId");
     expect(req?.body).toMatchObject({
       title: "Copy of Landing page",
       version: 2,

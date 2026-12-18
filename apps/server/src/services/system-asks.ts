@@ -1,0 +1,205 @@
+import {
+  type Member,
+  STREAMS_FLAG,
+  type SystemAskAnswerBody,
+} from "@oa/shared";
+import type { Context } from "hono";
+import { canConnect } from "../auth/agents.js";
+import { interactiveSession, requireUser } from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
+import { freshReauth, requireFreshReauth } from "../auth/reauth.js";
+import { busConfigCap } from "../bus/cap.js";
+import {
+  BUS_WRITE_KEY,
+  overLimit,
+  STREAM_APPROVE_KEY,
+} from "../bus/rate-limit.js";
+import {
+  finishSystemAnswer,
+  insertSystemAsks,
+  reserveSystemAnswer,
+  type SystemRow,
+  systemRows,
+} from "../db/system-asks.js";
+import { runtimeFlags } from "../flags/index.js";
+import { isEmbedRequest } from "../http/embed.js";
+import { ApiError } from "../http/errors.js";
+import type { AppEnv } from "../http/middleware.js";
+import { sha256Hex } from "../util/crypto.js";
+import { receiverCanOpen } from "./agent-requests.js";
+import { checkEffectExpiry, conflict, replay } from "./ask-effect-registry.js";
+import { AskEffectRegistry } from "./ask-effects.js";
+import { busOn } from "./bus.js";
+import {
+  payloadOf,
+  sameCard,
+  systemAsksOn,
+  systemCard,
+} from "./system-ask-bindings.js";
+import type { FormDecision, SystemContext } from "./system-ask-effects.js";
+
+export const NO_SYSTEM_ASK = "No such system Ask";
+const missing = (): never => {
+  throw new ApiError("not_found", NO_SYSTEM_ASK);
+};
+type RequestContext = Context<AppEnv>;
+
+export type SystemInboxAccess = "summary" | "details";
+
+/** Match the original confirmation pages. A normal session can discover a
+ * namespace request but needs recent forced sign-in to inspect its scope. */
+export function systemInboxAccess(
+  c: RequestContext,
+  enabled: boolean,
+): SystemInboxAccess | undefined {
+  if (
+    !enabled ||
+    !interactiveSession(c) ||
+    c.var.tokenId ||
+    isEmbedRequest(c.req.raw)
+  )
+    return;
+  return freshReauth(c) ? "details" : "summary";
+}
+
+async function systemActor(c: RequestContext) {
+  const user = requireUser(c);
+  if (
+    !canConnect(user) ||
+    !systemInboxAccess(c, await systemAsksOn(c.env, user))
+  )
+    throw new ApiError("not_found", "Not found");
+  return user;
+}
+
+async function current(c: RequestContext, user: Member, id: string) {
+  return (await systemRows(c.env, user.id, [id])).get(id) ?? missing();
+}
+
+/** Check access even for a cached answer. In particular a removed share,
+ * disabled stream service or plan lock cannot be bypassed with a retry. */
+async function authorize(
+  c: RequestContext,
+  user: Member,
+  row: SystemRow,
+  write: boolean,
+) {
+  const p = payloadOf(row);
+  if (p.source === "held") {
+    if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else {
+    if (!busOn(c.env)) missing();
+    if (write) busConfigCap(user);
+    if (
+      p.source === "stream" &&
+      (!c.env.STREAM_HUB ||
+        !orgCan(user, "tokens.create") ||
+        !(await runtimeFlags(c.env, user, undefined, { allowStale: false }))[
+          STREAMS_FLAG
+        ])
+    )
+      missing();
+    if (p.source === "link" || p.source === "reach")
+      requireFreshReauth(c, "/inbox");
+  }
+  return p;
+}
+
+export async function getSystemAsk(c: RequestContext, id: string) {
+  const user = await systemActor(c);
+  const row = await current(c, user, id);
+  await authorize(c, user, row, false);
+  const card = systemCard(row, user);
+  if (row.status === "expired") missing();
+  if (row.status === "pending") {
+    if (row.expiresAt <= Date.now()) missing();
+    const source = await AskEffectRegistry[card.kind].source(c.env, row);
+    if (!source || source.decided) missing();
+  }
+  return card;
+}
+
+/** Shared interactive answer for the API, legacy browser forms and Inbox
+ * cards. Only a trusted domain adapter can adopt a pre-upgrade request. */
+export async function answerSystemAsk(
+  c: RequestContext,
+  id: string,
+  body: SystemAskAnswerBody,
+  legacy?: { source: SystemRow; roleSecret?: string; form?: FormDecision },
+) {
+  const user = await systemActor(c);
+  if (legacy) {
+    if (legacy.source.actorId !== user.id || legacy.source.id !== id) missing();
+    // Adoption writes a binding. Authorize the trusted source first, then
+    // require the stored card to match it exactly, even after a racing insert.
+    await authorize(c, user, legacy.source, true);
+    await insertSystemAsks(c.env, [legacy.source]).run();
+  }
+  const row = await current(c, user, id);
+  if (legacy && !sameCard(row, legacy.source)) conflict();
+  const p = legacy ? payloadOf(row) : await authorize(c, user, row, true);
+  // Keep the original routes' own checks. An API answer must not give
+  // the same person another key or bus write budget.
+  if (!legacy && p.source !== "held") {
+    const key = p.source === "stream" ? STREAM_APPROVE_KEY : BUS_WRITE_KEY;
+    if (await overLimit(c.env, [key + user.id]))
+      throw new ApiError("rate_limited", "Too many requests.", undefined, {
+        "retry-after": "60",
+      });
+  }
+  const pick = body.optionId;
+  const card = systemCard(row, user);
+  const entry = AskEffectRegistry[card.kind];
+  const bound = entry.bind(row, pick);
+  if (
+    (body.allow !== undefined) !== (p.source === "held" && !bound.cancelling) ||
+    (body.label !== undefined && (p.source !== "stream" || bound.cancelling))
+  )
+    throw new ApiError("bad_request", "Invalid input for this option.");
+  // A changed selection, scope, expiry or label is not an identical retry.
+  // Never cache hashes of the comments themselves or a passkey assertion.
+  const intent = await sha256Hex(JSON.stringify(body));
+  const cached = (r: SystemRow) => {
+    if (
+      !sameCard(row, r) ||
+      !r.resultJson ||
+      JSON.parse(r.resultJson).intent !== intent
+    )
+      conflict();
+    return {
+      systemAsk: systemCard(r, user),
+      result: replay(r, pick) ?? conflict(),
+    };
+  };
+  if (row.resultJson) return cached(row);
+  const now = Date.now();
+  await checkEffectExpiry(c.env, row, now);
+  const token = await reserveSystemAnswer(c.env, row, now);
+  if (!token) return cached(await current(c, user, id));
+  const ctx: SystemContext = {
+    user,
+    body,
+    roleSecret: legacy?.roleSecret,
+    form: legacy?.form,
+  };
+  try {
+    const source = legacy ? undefined : await entry.source(c.env, row, body);
+    if (!legacy && !source) conflict();
+    if (source?.decided && source.decided.optionId !== pick) conflict();
+    const result = source?.decided?.result ?? (await bound.run(c.env, ctx));
+    if (ctx.deferred) {
+      await finishSystemAnswer(c.env, row, token);
+      return { systemAsk: card, result };
+    }
+    const saved = await finishSystemAnswer(c.env, row, token, {
+      optionId: pick,
+      intent,
+      result,
+    });
+    if (!saved.meta.changes) conflict();
+  } catch (e) {
+    await finishSystemAnswer(c.env, row, token);
+    throw e;
+  }
+  return cached(await current(c, user, id));
+}

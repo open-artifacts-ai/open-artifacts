@@ -68,6 +68,28 @@ class Store(unittest.TestCase):
         os.symlink(real, s.path)
         self.assertEqual(s.recent(), [])
 
+    def test_win32_allows_synthesized_mode_and_missing_fchmod_while_rejecting_symlinks(self):
+        from unittest import mock
+
+        from oa_bus import state as state_mod
+
+        now = [1.0]
+        s = store(now)
+        real_fchmod = os.fchmod
+        with mock.patch.object(state_mod.sys, "platform", "win32"):
+            del os.fchmod
+            try:
+                s.upsert("r1", "sid", KEY, "telegram", "dm")
+            finally:
+                os.fchmod = real_fchmod
+            os.chmod(s.path, 0o666)
+            self.assertEqual([r for r, _ in s.recent()], ["r1"])
+            # Symlinks are still rejected on win32
+            real = s.path + ".real"
+            os.rename(s.path, real)
+            os.symlink(real, s.path)
+            self.assertEqual(s.recent(), [])
+
     def test_one_key_is_one_root_in_the_file(self):
         now = [1.0]
         s = store(now)

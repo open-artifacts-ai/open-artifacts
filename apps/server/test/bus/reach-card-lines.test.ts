@@ -50,6 +50,7 @@ describe("reach and role cards list namespaces one per line, escaped", () => {
       priorHolderName: "a",
       priorHolderGone: false,
       agentName: "b",
+      freedRole: null,
       reach: ok,
     });
     expect(lines(h)).toHaveLength(3);

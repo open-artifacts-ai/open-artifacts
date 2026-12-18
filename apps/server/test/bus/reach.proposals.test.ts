@@ -16,6 +16,7 @@ import {
   BUS_REACH_PROPOSALS_PENDING_MAX,
   BUS_REACH_PROPOSALS_PER_MACHINE_HOUR,
   type BusReachProposed,
+  InboxSchema,
   R,
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
@@ -30,7 +31,7 @@ import { migrateHub } from "../../src/bus/schema.js";
 import { formCsrf } from "../../src/http/pages.js";
 import { revokeBusMachine } from "../../src/services/bus.js";
 import { sha256Hex } from "../../src/util/crypto.js";
-import { errOf, fetchAndWait } from "../helpers.js";
+import { api, errOf, fetchAndWait } from "../helpers.js";
 import { confirmBrowser } from "./confirm-browser.js";
 import {
   type Daemon,
@@ -122,6 +123,7 @@ const propose = (
   auth: string | null,
   body: unknown,
   headers: Record<string, string> = {},
+  e: unknown = env,
 ) =>
   fetchAndWait(
     app,
@@ -134,7 +136,7 @@ const propose = (
       },
       body: JSON.stringify(body),
     }),
-    env,
+    e,
   );
 
 const proposed = async (r: Response) => {
@@ -399,15 +401,11 @@ describe("reach proposals (#1346)", () => {
     expect(await refused(agent.ref, other.token)).toEqual({
       reason: "no_role",
     });
-    // #3389: a session holds at most one role, so a second role never stacks.
+    // #3933: a session holds at most one role; assigning a second frees the first.
     const hub = await hubOf(b.userId);
     const two = await open(b.userId, b.d, home);
     expect((await hub.putRole(home, "second", two.id)).ok).toBe(true);
-    expect(await hub.putRole(home, "third", two.id)).toEqual({
-      ok: false,
-      reason: "holds_role",
-      currentRole: "second",
-    });
+    expect((await hub.putRole(home, "third", two.id)).ok).toBe(true);
     expect(await grants(b.userId)).toEqual([]);
     b.d.close();
     od.close();
@@ -1066,4 +1064,78 @@ describe("role confirm card lists the role's reach (#1346 review of PR 2)", () =
     expect(sh).not.toContain("reach");
     s.b.d.close();
   });
+});
+
+describe("reach system Asks (#4730)", () => {
+  const on = { ...env, FLAG_OVERRIDES: "asks.system=true" };
+  it.each(["confirm", "reject"])(
+    "routes %s through the hub without treating the id as a machine secret",
+    async (optionId) => {
+      const b = await withBus();
+      const { agent } = await holder(b);
+      const target = ns("systarget");
+      const p = await proposed(
+        await propose(
+          b.machineToken,
+          { nativeRef: agent.ref, namespaces: [target] },
+          {},
+          on,
+        ),
+      );
+      const read = async () =>
+        InboxSchema.parse(
+          await (await api(app, R.meInbox, b.cookie, {}, on)).json(),
+        );
+      const item = (await read()).needsYou[0];
+      const card = item?.systemAsk;
+      if (!card || !item) throw new Error("Missing reach Ask");
+      expect(card.id).toMatch(/^reach_/);
+      expect(card.ask.question).toContain(target);
+      expect(item.href).toBe(`${BASE}#${item.id}`);
+      expect(JSON.stringify(item)).not.toContain(p.secret);
+      expect(
+        (await browser.get(card.id, { cookie: b.cookie }, on)).status,
+      ).toBe(404);
+      if (optionId === "reject") {
+        const view = await browser.get(item.id, { cookie: b.cookie }, on);
+        expect(view.status, await view.clone().text()).toBe(200);
+        const r = await browser.post(
+          item.id,
+          { cookie: b.cookie },
+          [
+            ["csrf", csrfOf(await view.text())],
+            ["decision", optionId],
+          ],
+          on,
+        );
+        expect(r.status, await r.clone().text()).toBe(200);
+      }
+      const answer = () =>
+        api(
+          app,
+          R.systemAskAnswer(card.id),
+          b.cookie,
+          { method: "POST", body: { optionId } },
+          on,
+        );
+      const res = await answer();
+      expect(res.status, await res.clone().text()).toBe(200);
+      const original = (await res.json()) as { result: unknown };
+      expect(await (await answer()).json()).toEqual(original);
+      await env.DB.prepare(
+        "update ask_effects set status='pending', result_json=null, decided_at=null where id=?",
+      )
+        .bind(card.id)
+        .run();
+      expect(await (await answer()).json()).toMatchObject({
+        result: original.result,
+      });
+      expect((await grants(b.userId)).map((g) => g.namespace)).toEqual(
+        optionId === "confirm" ? [target] : [],
+      );
+      expect((await read()).needsYou).toHaveLength(0);
+      expect((await get(p.secret, { cookie: b.cookie })).status).toBe(410);
+      b.d.close();
+    },
+  );
 });

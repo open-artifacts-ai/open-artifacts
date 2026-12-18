@@ -267,6 +267,23 @@ describe("D1 read retry", () => {
     expect(s.calls).toBe(1);
   });
 
+  it("classifies each text once, and a full memo still classifies (#4553)", async () => {
+    // Past the memo's bound (2000 texts) it starts over: a read still retries
+    // on its next prepare, a write still gets one try.
+    for (let i = 0; i < 2100; i++)
+      retryingD1(fakeDb(new Script([]))).prepare(`select ${i}`);
+    for (let round = 0; round < 2; round++) {
+      const r = new Script([d1Down(), "ok"]);
+      const read = retryingD1(fakeDb(r)).prepare("select id from memo_t");
+      expect(await read.first()).toBe("ok");
+      expect(r.calls).toBe(2);
+      const w = new Script([d1Down(), "never"]);
+      const write = retryingD1(fakeDb(w)).prepare("update memo_t set a = 1");
+      await expect(write.first()).rejects.toThrow(/D1_ERROR/);
+      expect(w.calls).toBe(1);
+    }
+  });
+
   it("never retries run(), even on a read-only statement", async () => {
     for (const sql of ["select 1", "insert into t values (1)"]) {
       const s = new Script([d1Down(), "ok"]);

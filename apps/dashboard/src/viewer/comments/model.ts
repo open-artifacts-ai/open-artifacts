@@ -8,8 +8,10 @@ import {
 
 /** Where the frame says a thread sits (a hint from page code, never trusted for anything but order). */
 export type FramePosition = {
-  state: "exact" | "partial" | "collapsed" | "orphan" | "pin";
+  state: "exact" | "partial" | "collapsed" | "block" | "orphan" | "pin";
   top: number | null;
+  x?: number;
+  y?: number;
 };
 export type Positions = ReadonlyMap<string, FramePosition>;
 
@@ -32,10 +34,24 @@ export const pinChanged = (
 export const pinNumbering = (threads: readonly CommentThread[]) =>
   numbering(threads.filter((t) => t.anchor.kind === "pin"));
 
+const pinNumbers = new WeakMap<readonly CommentThread[], Map<string, number>>();
+/** #4540: one thread's pin number, computed once per thread list ("Pin #2"). */
+export function pinNumberOf(
+  threads: readonly CommentThread[],
+  id: string,
+): number | undefined {
+  let n = pinNumbers.get(threads);
+  if (!n) {
+    n = pinNumbering(threads);
+    pinNumbers.set(threads, n);
+  }
+  return n.get(id);
+}
+
 /**
  * The comments.set payload. Anchors, opaque ids and numbers only: no text, no
- * names, never anything from `comments`. Notes aren't drawn; ids the frame's
- * schema would refuse are left out.
+ * names, never anything from `comments`. Notes and legacy element anchors
+ * aren't drawn; ids the frame's schema would refuse are left out.
  */
 export function frameThreads(
   threads: readonly CommentThread[],
@@ -50,7 +66,11 @@ export function frameThreads(
   const pins = pinNumbering(threads);
   const out: Extract<ShellToArtifact, { type: "comments.set" }>["threads"] = [];
   for (const t of threads) {
-    if (t.anchor.kind === "note" || !CommentIdSchema.safeParse(t.id).success)
+    if (
+      t.anchor.kind === "note" ||
+      t.anchor.kind === "element" ||
+      !CommentIdSchema.safeParse(t.id).success
+    )
       continue;
     out.push({
       id: t.id,

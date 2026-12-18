@@ -4,12 +4,7 @@
 // have no button. Yearly Team and Business prices are proposed until the user
 // confirms them and Billing makes them: until then they show monthly prices.
 
-import {
-  BUSINESS_CONTACT_URL,
-  formatCents,
-  PLAN_PRICES,
-  planPriceDisplay,
-} from "@oa/shared";
+import { formatCents, PLAN_PRICES, planPriceDisplay } from "@oa/shared";
 import {
   Badge,
   Button,
@@ -29,6 +24,7 @@ import {
   TableRow,
 } from "@oa/ui/shadcn";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { businessContactHref } from "./businessContact";
 import { muted } from "./ui";
 
 export type Column = "solo" | "team" | "business";
@@ -85,7 +81,7 @@ const POINTS: Record<Column, string[]> = {
   team: [
     "Everything in Solo",
     "Invite people; viewers are free",
-    "Shared spaces and company login",
+    "Shared folders and company login",
     "Audit log (30 days)",
   ],
   business: [
@@ -128,7 +124,7 @@ const GROUPS: { title: string; rows: CompareRow[] }[] = [
         on: ["solo", "team", "business"],
       },
       { row: "Invite people as members", on: ["team", "business"] },
-      { row: "Shared spaces", on: ["team", "business"] },
+      { row: "Shared folders", on: ["team", "business"] },
       { row: "Company login", on: ["team", "business"] },
     ],
   },
@@ -326,6 +322,7 @@ function SeatStep({
 
 export function PlanCompare({
   column,
+  contactHref = businessContactHref(),
   upgrade,
   busy,
   trial = false,
@@ -334,6 +331,7 @@ export function PlanCompare({
 }: {
   /** The current plan's column (the invite trial is Team, #2113). */
   column: Column;
+  contactHref?: string;
   /** Start the existing upgrade flow; absent: no buttons (can't buy here). */
   upgrade?: (tier: "team", seats?: number) => void;
   busy: boolean;
@@ -443,7 +441,7 @@ export function PlanCompare({
                 ) : i > rank && c === "business" ? (
                   // #2404: Business has no checkout; it is by contact only.
                   <Button variant="outline" asChild>
-                    <a href={BUSINESS_CONTACT_URL}>Contact us</a>
+                    <a href={contactHref}>Contact us</a>
                   </Button>
                 ) : i > rank && c === "team" ? (
                   <Button

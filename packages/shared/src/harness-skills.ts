@@ -8,11 +8,16 @@ export const HARNESSES = [
   "claude",
   "codex",
   "opencode",
+  "cyberstrike",
   "pi",
   "omp",
   "hermes",
   "openclaw",
   "antigravity",
+  "freehand",
+  "t3code",
+  "kimi-work",
+  "gemini-cli",
 ] as const;
 export type Harness = (typeof HARNESSES)[number];
 
@@ -38,6 +43,11 @@ export const harnessSkills: Record<Harness, HarnessSkill> = {
   },
   opencode: {
     skillPath: "~/.config/opencode/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `oa_bus_${tool}`,
+  },
+  // OpenCode v1 fork using the same in-process plugin and `oa_bus_` tool prefix.
+  cyberstrike: {
+    skillPath: "~/.config/cyberstrike/skills/open-artifacts/SKILL.md",
     busToolName: (tool) => `oa_bus_${tool}`,
   },
   // The extension's tools carry an `oabus_` prefix (packages/bus-adapter-pi/assets/oa-bus.ts, #1448).
@@ -67,6 +77,26 @@ export const harnessSkills: Record<Harness, HarnessSkill> = {
     skillPath: "~/.gemini/config/skills/open-artifacts/SKILL.md",
     busToolName: (tool) =>
       `call_mcp_tool(ServerName="oa_bus", ToolName="${tool}")`,
+  },
+  // FreeHand: skills live in $FREEHAND_HOME/skills/<name>/SKILL.md (default ~/.freehand).
+  freehand: {
+    skillPath: "~/.freehand/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `freehand mcp call oa_bus ${tool} '<json>'`,
+  },
+  // Kimi Work uses the desktop app's daimon profile, separate from Kimi Code CLI.
+  "kimi-work": {
+    skillPath:
+      "~/Library/Application Support/kimi-desktop/daimon-share/daimon/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `mcp__oa_bus__${tool}`,
+  },
+  "gemini-cli": {
+    skillPath: "~/.gemini/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `mcp_oa_bus_${tool}`,
+  },
+  // T3 Code: skills live in $T3CODE_HOME/skills/<name>/SKILL.md (default ~/.t3).
+  t3code: {
+    skillPath: "~/.t3/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `mcp__oa_bus__${tool}`,
   },
 };
 

@@ -17,10 +17,12 @@ import { daemonHabits } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import {
+  CODEX_REFUSALS,
   type CodexControlThread,
   codexAttestor,
   isSubagent,
   type Proc,
+  parseLsofLockedHolders,
 } from "../src/codex-attest.ts";
 import { MAX_CONTROL_READS } from "../src/codex-control.ts";
 import {
@@ -287,6 +289,76 @@ describe("codexAttestor fresh unmaterialized TUI discovery (#3027)", () => {
       attestor.sweep([{ thread: THREAD_FRESH, pid: APP_PID }], true),
     ).toEqual(new Set());
   });
+
+  it.each([false, true])(
+    "rechecks a fresh Darwin writer with blank l and LCK when the rollout arrives (early hello %s)",
+    (early) => {
+      const w = makeWorld();
+      writeLock(w.codexDir, THREAD_FRESH);
+      w.state.locks.set(THREAD_FRESH, [APP_PID]);
+      w.state.control.set(THREAD_FRESH, {
+        id: THREAD_FRESH,
+        cwd: CWD,
+        source: "vscode",
+        threadSource: "user",
+        parentThreadId: null,
+        attachedToThreadId: null,
+        ephemeral: false,
+        status: "idle",
+      });
+      let flags = "GR,W,LCK;CX";
+      const attestor = codexAttestor({
+        home: w.codexDir,
+        platform: "darwin",
+        procs: w.procs,
+        holdersOf: w.holdersOf,
+        holding: (pairs, continuing = []) =>
+          pairs.map(({ pid, file }) => {
+            const out = `p${APP_PID}\nf45\nl \n${flags}\nn${file}\n`;
+            return (
+              parseLsofLockedHolders(out, new Set(continuing))
+                .get(file)
+                ?.has(pid) ?? false
+            );
+          }),
+      });
+      const h = hello({
+        agent_ref: THREAD_FRESH,
+        kind: "codex",
+        pid: ADAPTER_PID,
+        codex: { thread_id: THREAD_FRESH, call_id: "call_self", ppid: APP_PID },
+      });
+      // A cold hello cannot take an uncorroborated LCK for proof.
+      expect(attestor.attestNow(h)).toEqual({
+        ok: false,
+        reason: CODEX_REFUSALS.notLoaded,
+      });
+      expect(
+        attestor.discover(new Set(), undefined, w.state.control),
+      ).toHaveLength(1);
+      if (early)
+        expect(attestor.attestNow(h)).toEqual({
+          ok: false,
+          reason: CODEX_REFUSALS.callNotFound,
+        });
+      writeRollout(w.codexDir, THREAD_FRESH, { call: "call_self" });
+      expect(attestor.attestNow(h)).toEqual({
+        ok: true,
+        pid: APP_PID,
+        cwd: CWD,
+      });
+      expect(attestor.attestNow(h).ok).toBe(false);
+      const live = [{ thread: THREAD_FRESH, pid: APP_PID, live: true }];
+      flags = "GR,W;CX";
+      expect(attestor.sweep(live, true).size).toBe(0);
+      flags = "GR,W,LCK;CX";
+      expect(attestor.sweep(live, true).size).toBe(0);
+      expect(attestor.attestNow(h)).toEqual({
+        ok: false,
+        reason: CODEX_REFUSALS.notLoaded,
+      });
+    },
+  );
 
   it("refuses a control-reported thread whose writer lock is not held by a live codex process", () => {
     const w = makeWorld();

@@ -4,8 +4,10 @@ import {
   type Format,
   NAVIGATE_PATH_RE,
   type OnboardingProgress,
+  onPrintShortcut,
   type Page,
   type ShellToArtifact,
+  type StreamFrame,
 } from "@oa/shared";
 import {
   type Bridge,
@@ -13,6 +15,9 @@ import {
   RuntimeError,
   type Schemas,
 } from "./bridge.js";
+import { installDesignFrame } from "./design-frame.js";
+import { installPaletteRelay } from "./palette-frame.js";
+import { installSlideFrame } from "./slide-frame.js";
 
 /** A db.query page; `restarted` is set when it is the first page again after cursor_stale. */
 export type QueryPage = Page<DataDoc> & { restarted?: true };
@@ -21,7 +26,8 @@ export { RuntimeError, type RuntimeErrorCode } from "./bridge.js";
 
 export type Theme = "light" | "dark";
 export type Viewer = { email: string; name: string | null };
-export type { OnboardingProgress };
+export type { OnboardingProgress, StreamFrame };
+export type StreamStatus = "connected" | "offline";
 /**
  * A subscribe() delivery. `resync: true` (with empty docs/deleted) means the
  * live connection was re-established and changes may have been missed:
@@ -83,6 +89,23 @@ export interface OpenArtifacts {
   };
   theme: Theme;
   onTheme(cb: (t: Theme) => void): () => void;
+  /**
+   * Subscribe to a live telemetry stream declared in `capabilities.streams` (#3998).
+   * Host-mediated over the viewer bridge; inherits artifact viewer auth.
+   */
+  stream(
+    name: string,
+    onFrame: (frame: StreamFrame) => void,
+    opts?: { onStatus?: (status: StreamStatus) => void; onReady?: () => void },
+  ): () => void;
+  /**
+   * Send an allowlisted action ID back to the connected stream producer (#3998).
+   * Server-verified editors/owners only (never viewers or anonymous).
+   */
+  streamAction(
+    name: string,
+    payload: { action: string },
+  ): Promise<{ ok: true }>;
 }
 
 declare global {
@@ -113,13 +136,33 @@ export type RuntimeOptions = {
   signal?: AbortSignal;
   /** Whether a click came from the user (default: `isTrusted`; jsdom can't make one). */
   isTrusted?: (e: Event) => boolean;
+  /** Trusted app origin override for privileged bridge commands (tests). */
+  appOrigin?: string;
 };
 
-const scriptSrc =
+function parseTrustedOrigin(
+  raw: string | null | undefined,
+): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:"
+      ? u.origin
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const currentScriptEl =
   typeof document !== "undefined" &&
   document.currentScript instanceof HTMLScriptElement
-    ? document.currentScript.src
-    : "";
+    ? document.currentScript
+    : null;
+const scriptSrc = currentScriptEl ? currentScriptEl.src : "";
+const scriptAppOrigin = parseTrustedOrigin(
+  currentScriptEl?.getAttribute("data-oa-app-origin"),
+);
 
 function lazy<T>(file: string | undefined): () => Promise<T> {
   return () => {
@@ -138,7 +181,9 @@ function pageKind(): Format {
   const v = document
     .querySelector('meta[name="oa-format"]')
     ?.getAttribute("content");
-  return v === "markdown" || v === "code" || v === "pdf" ? v : "html";
+  return v === "markdown" || v === "code" || v === "pdf" || v === "design"
+    ? v
+    : "html";
 }
 
 function systemTheme(): Theme {
@@ -242,13 +287,37 @@ function restoreScroll(
 /** Builds the SDK over a fresh bridge and announces it with `hello` (html pages). */
 export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   const loadSchemas = opts.loadSchemas ?? lazy<Schemas>(SCHEMAS);
-  const bridge: Bridge = createBridge(loadSchemas);
+  const trustedAppOrigin =
+    parseTrustedOrigin(opts.appOrigin) ??
+    scriptAppOrigin ??
+    parseTrustedOrigin(
+      typeof document !== "undefined"
+        ? document
+            .querySelector('meta[name="oa-app-origin"]')
+            ?.getAttribute("content")
+        : undefined,
+    );
+  const bridge: Bridge = createBridge(loadSchemas, trustedAppOrigin);
   const kind = pageKind();
+  if (kind === "html" && bridge.nonce && !bridge.raw)
+    installSlideFrame(bridge.nonce, opts.signal);
+  if (kind === "html" && bridge.nonce && !bridge.raw)
+    installDesignFrame(bridge.nonce, opts.signal);
+  if (bridge.nonce && !bridge.raw)
+    installPaletteRelay(bridge.nonce, opts.signal);
   const themeCbs = new Set<(t: Theme) => void>();
   const subs = new Map<string, Set<(e: ChangeEvent) => void>>();
   /** One subscription ack per collection; every subscriber chains on it. */
   const ackReady = new Map<string, Promise<unknown>>();
   const queues = new Map<string, Promise<void>>();
+  const streamSubs = new Map<
+    string,
+    Set<{
+      onFrame: (frame: StreamFrame) => void;
+      onStatus?: (status: StreamStatus) => void;
+    }>
+  >();
+  const streamAckReady = new Map<string, Promise<unknown>>();
   let welcomed: () => void = () => {};
   const ready = new Promise<void>((r) => {
     welcomed = r;
@@ -374,16 +443,42 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
     bridge.send({ oa: 1, type: "open", url: u.href });
   };
 
+  // The PDF renderer hands the browser the original file for printing.
+  const stopPrint =
+    bridge.raw || kind === "pdf"
+      ? undefined
+      : onPrintShortcut(() => window.print());
   bridge.on((m) => {
-    if (m.type === "welcome") {
+    if (m.type === "print" && kind !== "pdf") window.print();
+    else if (m.type === "welcome") {
       appOrigin = m.appOrigin;
       setTheme(m.theme);
       welcomed();
     } else if (m.type === "theme") setTheme(m.theme);
     else if (m.type === "scroll.to") restoreScroll(m.top, m.max, onScroll);
     else if (m.type === "thumb.request") {
-      if (kind === "html") void snapshot();
+      if (kind === "html" || kind === "design") void snapshot();
     } else if (m.type === "event") {
+      if (m.event === "stream.frame") {
+        for (const sub of [...(streamSubs.get(m.name) ?? [])]) {
+          try {
+            sub.onFrame(m.frame);
+          } catch (err) {
+            console.error(err);
+          }
+        }
+        return;
+      }
+      if (m.event === "stream.status") {
+        for (const sub of [...(streamSubs.get(m.name) ?? [])]) {
+          try {
+            sub.onStatus?.(m.status);
+          } catch (err) {
+            console.error(err);
+          }
+        }
+        return;
+      }
       if (!subs.has(m.collection)) return;
       const prev = queues.get(m.collection) ?? Promise.resolve();
       // Queued behind pending deliveries so a resync is never overtaken by older changes.
@@ -537,6 +632,47 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
         themeCbs.delete(cb);
       };
     },
+    stream(name, onFrame, streamOpts) {
+      let set = streamSubs.get(name);
+      if (!set) {
+        set = new Set();
+        streamSubs.set(name, set);
+        const mine = set;
+        const ack = bridge.call("stream.subscribe", { name });
+        streamAckReady.set(name, ack);
+        void ack.catch((e) => {
+          if (streamSubs.get(name) === mine) streamSubs.delete(name);
+          if (streamAckReady.get(name) === ack) streamAckReady.delete(name);
+          ignore(e);
+        });
+      }
+      const entry = { onFrame, onStatus: streamOpts?.onStatus };
+      set.add(entry);
+      const own = set;
+      let live = true;
+      void streamAckReady.get(name)?.then(
+        () => {
+          if (!live) return;
+          try {
+            streamOpts?.onReady?.();
+          } catch (e) {
+            ignore(e);
+          }
+        },
+        () => {},
+      );
+      return () => {
+        live = false;
+        if (!own.delete(entry) || own.size > 0 || streamSubs.get(name) !== own)
+          return;
+        streamSubs.delete(name);
+        streamAckReady.delete(name);
+        bridge.call("stream.unsubscribe", { name }).catch(ignore);
+      };
+    },
+    streamAction(name, payload) {
+      return bridge.call("stream.action", { name, action: payload.action });
+    },
   };
 
   if (!bridge.raw) document.addEventListener("click", onClick, true);
@@ -578,6 +714,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   }
   opts.signal?.addEventListener("abort", () => {
     stopInteract();
+    stopPrint?.();
     removeEventListener("scroll", onScroll);
     removeEventListener("resize", onScroll);
     document.removeEventListener("selectionchange", onEngage);
@@ -601,13 +738,22 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
       )
       .catch(() => {});
   // #2426 B: `[data-oa-ask]` slots for the shell's ask cards (html pages; inert without a shell that knows protocol 8).
-  if (!bridge.raw && kind === "html")
+  if (!bridge.raw && (kind === "html" || kind === "markdown"))
     void loadSchemas()
-      .then((s) => s.createAskSlots?.(bridge, opts.signal))
+      .then((s) => {
+        s.createAskSlots?.(bridge, opts.signal);
+        s.createInlineEdit?.(bridge, kind, opts.signal, {
+          get: () => api.theme,
+          on: (cb) => {
+            themeCbs.add(cb);
+            return () => themeCbs.delete(cb);
+          },
+        });
+      })
       .catch(() => {});
   if (bridge.raw) welcomed();
   // Renderer pages (markdown/code/pdf) send their own hello.
-  else if (kind === "html") bridge.hello(kind);
+  else if (kind === "html" || kind === "design") bridge.hello(kind);
   return api;
 }
 

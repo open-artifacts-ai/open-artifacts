@@ -45,7 +45,7 @@ import { skillDir } from "../src/steps/skill.ts";
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
 const put = (path: string, text: string) => {
-  mkdirSync(join(path, ".."), { recursive: true });
+  mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
   writeFileSync(path, text);
 };
 const openclaw = PLUGIN_HARNESSES.find(

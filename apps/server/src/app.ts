@@ -1,4 +1,4 @@
-import { AUTH, planOf } from "@oa/shared";
+import { AUTH, workerPlanOf } from "@oa/shared";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { withBrokerProps } from "./auth/broker-transport.js";
@@ -11,7 +11,7 @@ import {
   ROUTE_POLICY,
 } from "./auth/route-policy.js";
 import { readSession, sessionCookieName } from "./auth/session.js";
-import { authProviders } from "./auth/sign-in.js";
+import { authProvidersLive } from "./auth/sign-in.js";
 import { withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
 import { reportSeatsAfter, SEAT_ROUTES } from "./billing/seats.js";
@@ -19,6 +19,7 @@ import { ApiError, errorJson, toErrorResponse } from "./http/errors.js";
 import {
   type AppEnv,
   csrf,
+  execCtx,
   readOnlyCap,
   sameOrigin,
   securityHeaders,
@@ -26,6 +27,7 @@ import {
 } from "./http/middleware.js";
 import { cancelUnreadOnRefusal } from "./http/unread-body.js";
 import { LLMS_PATH, serveLlms } from "./mcp/llms.js";
+import { isMemoryEnabled } from "./mcp/oauth-api.js";
 import { mountOAuthCopy } from "./mcp/oauth-copy.js";
 import { oauthStoreHealth } from "./mcp/oauth-store.js";
 import {
@@ -35,8 +37,15 @@ import {
   serveSkillPart,
 } from "./mcp/skill.js";
 import { serveUpgrade, UPGRADE_PATH } from "./mcp/upgrade.js";
+import {
+  AASA_PATH,
+  serveAssociation,
+} from "./routes/apple-app-site-association.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
+import { within } from "./services/bus.js";
+import { memberIndexKick } from "./services/member-index.js";
+import { recallMode } from "./services/user-word-recall.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
 import { VERSION } from "./version.gen.js";
 
@@ -64,7 +73,7 @@ export const methodNotAllowed = () =>
 // reserved for platform internals: a JSON 404, never the SPA, except POST
 // /__oa/oauth-store/copy where it is on (mcp/oauth-copy.ts).
 const WORKER_PREFIX =
-  /^\/(api|auth|oauth|\.well-known|mcp|_oa|__oa|__test|bus|webhooks)(\/|$)/;
+  /^\/(api|auth|oauth|\.well-known|mcp|_oa|__oa|__test|bus|webhooks)(\/|$)|^\/memory\/mcp(\/|$)/;
 
 // Text and Markdown files the Worker doesn't serve (/robots.txt, /skill.md,
 // /upgrade.md and /llms.txt are routes, matched before the fallback): a plain
@@ -101,6 +110,9 @@ const SESSION_PATHS = [
   "/oauth/*",
   "/mcp",
   "/mcp/*",
+  // #1217 the memory connection: same session and OAuth rules as /mcp.
+  "/memory/mcp",
+  "/memory/mcp/*",
   // #1291 the bus approval page and the member's /bus page (#1300) read the
   // cookie session. Not /bus/* as a whole: /bus/device and /bus/connect
   // carry no session (connect's Bearer is a machine token, not a PAT).
@@ -115,6 +127,10 @@ const SESSION_PATHS = [
   // #1346 the reach confirm page, the same.
   "/bus/reach/confirm",
   "/bus/reach/confirm/*",
+  // #3998 Slice 3b the stream key approval page, the same.
+  "/bus/stream-keys/approve/*",
+  // #3997 Slice 2: slugged artifact URLs authorize before serving or 308.
+  "/:atHandle{@[^/]+}/:slug",
 ] as const;
 
 // PUT R.upload(id) is authorized by its signature: no session, no CSRF.
@@ -150,6 +166,27 @@ function seatsReport(): MiddlewareHandler<AppEnv> {
   };
 }
 
+/**
+ * After a write under /api that answered below 400, drain the membership
+ * index outbox in waitUntil (hosted only; cloud #849 Slice 3). Fire and
+ * forget: it never throws and never changes the response.
+ */
+function memberIndexAfterWrite(): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    await next();
+    const m = c.req.method;
+    if (m === "GET" || m === "HEAD" || m === "OPTIONS") return;
+    if (c.res.status >= 400 || !c.req.path.startsWith("/api/")) return;
+    let ctx: Pick<ExecutionContext, "waitUntil"> | undefined;
+    try {
+      ctx = c.executionCtx;
+    } catch {
+      ctx = undefined;
+    }
+    memberIndexKick(c.env, ctx);
+  };
+}
+
 /** `extraPolicy`: rules for routes a custom `mount` adds (tests). */
 export function createApp(
   mount: (app: AppType) => void = mountRoutes,
@@ -180,6 +217,7 @@ export function createApp(
   // Hosted billing (#2580): after any write that can move the member count
   // (and any sign-in), report it when it changed (billing/seats.ts).
   app.use(mw(seatsReport()));
+  app.use(mw(memberIndexAfterWrite()));
   app.use(mw(securityHeaders()));
   // Every route's access rule (auth/route-policy.ts), before any other
   // middleware or handler: an unlisted route is 404 before anything runs.
@@ -196,13 +234,24 @@ export function createApp(
   // KV writes are off; one D1 read, no writes (no counts, no keys), and null
   // when D1 can't be read.
   app.get("/healthz", async (c) => {
+    // Only the CLI asks for setup hints. Ordinary health probes never wait
+    // for Quonfig. A slow or unavailable flag service must not fail doctor.
+    c.header("Vary", "X-OA-Bus-Capabilities", { append: true });
+    const wantsMemory = c.req.header("X-OA-Bus-Capabilities") === "memory";
+    if (wantsMemory) c.header("Cache-Control", "no-store");
+    const memory = wantsMemory
+      ? within(isMemoryEnabled(c.env, execCtx(c)), 250).catch(() => false)
+      : false;
     const installId = c.env.INSTALL_ID?.trim();
     const oauthStore = await oauthStoreHealth(c.env);
     return c.json({
       ok: true,
-      plan: planOf(c.env.PLAN),
+      plan: workerPlanOf(c.env),
       version: VERSION,
       oauthStore,
+      // Whether list_user_decisions can match by meaning right now.
+      recall: await recallMode(c.env),
+      ...((await memory) === true ? { memory: true } : {}),
       // Only where hooks are on (the redline bundle); absent means off, so
       // production's /healthz bytes are unchanged.
       ...(hooks && hooks.testHooksOn(c.env) ? { testHooks: true } : {}),
@@ -211,6 +260,7 @@ export function createApp(
   });
   app.get("/robots.txt", (c) => c.text(APP_ROBOTS));
   // Public, outside SESSION_PATHS: no session read, no D1.
+  app.get(AASA_PATH, serveAssociation);
   // /__test/* (P5 hooks): before any session read; 404 unless enabled.
   if (hooks) hooks.mountTestHooks(app);
   // POST /__oa/oauth-store/copy (#1008): before any session read; 404
@@ -220,16 +270,17 @@ export function createApp(
   app.get(SKILL_PART_PATH, serveSkillPart);
   app.get(UPGRADE_PATH, serveUpgrade);
   app.get(LLMS_PATH, serveLlms);
-  // Public sign-in offering (#359 AuthProviders): config only, before the
-  // /auth/* session middleware, so it never touches D1.
-  app.get(AUTH.providers, (c) => {
+  // Public sign-in offering (#359 AuthProviders): config only when no
+  // link-only provider is configured; otherwise reads per-instance settings.
+  app.get(AUTH.providers, async (c) => {
     c.header("cache-control", "no-store");
-    return c.json(authProviders(c.env));
+    return c.json(await authProvidersLive(c.env));
   });
   // Ordering: GET (and HEAD, which Hono routes to GET handlers) match above
   // first; app.all only catches the remaining methods.
   app.all("/healthz", methodNotAllowed);
   app.all("/robots.txt", methodNotAllowed);
+  app.all(AASA_PATH, methodNotAllowed);
   app.all(SKILL_PATH, methodNotAllowed);
   app.all(SKILL_PART_PATH, methodNotAllowed);
   app.all(UPGRADE_PATH, methodNotAllowed);
@@ -259,7 +310,7 @@ export function createApp(
     const text = TEXT_FILE.test(path);
     if (text && !bundle) return textNotFound();
     // PUBLIC_HOME: a signed-out visitor at exactly "/" goes to a public
-    // artifact. Signed in = a valid session cookie (HMAC only, no D1).
+    // artifact. Signed in = a valid session cookie (including the revocation check).
     if (
       c.env.PUBLIC_HOME &&
       new URL(c.req.url).pathname === "/" &&

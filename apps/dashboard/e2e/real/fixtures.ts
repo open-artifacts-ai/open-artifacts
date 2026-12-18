@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import {
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   watch,
@@ -14,6 +15,7 @@ import {
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
   AUTH,
@@ -22,6 +24,7 @@ import {
   type PublishResult,
   R,
   type Role,
+  TIER_FEATURES,
   type TokenCreated,
 } from "@oa/shared";
 import { test as base, expect, type Page } from "@playwright/test";
@@ -51,6 +54,59 @@ const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const SERVER = join(ROOT, "apps/server");
 const WRANGLER = join(SERVER, "node_modules/.bin/wrangler");
 
+const isSqliteBusy = (err: unknown) => {
+  if (!err || typeof err !== "object") return false;
+  const e = err as {
+    message?: unknown;
+    stderr?: unknown;
+    stdout?: unknown;
+  };
+  const text = `${String(e.message ?? "")}\n${String(e.stderr ?? "")}\n${String(e.stdout ?? "")}`;
+  return /SQLITE_BUSY|database is locked/i.test(text);
+};
+
+/** Run a callback against the disposable local D1 SQLite database with a busy timeout. */
+export function withLocalD1<T>(fn: (db: DatabaseSync) => T): T {
+  const dir = process.env.OA_E2E_LOCAL_STORE_DIR;
+  if (!dir) throw new Error("Missing local Playwright store");
+  const d1Dir = join(dir, "state/v3/d1/miniflare-D1DatabaseObject");
+  const file = readdirSync(d1Dir).find((name) => name.endsWith(".sqlite"));
+  if (!file) throw new Error(`Missing local D1 database in ${d1Dir}`);
+  const db = new DatabaseSync(join(d1Dir, file), { timeout: 15_000 });
+  try {
+    db.exec("PRAGMA busy_timeout = 15000;");
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Run a fixture command against the disposable local D1 and R2 stores. */
+export function runLocalWrangler(...args: string[]) {
+  const dir = process.env.OA_E2E_LOCAL_STORE_DIR;
+  if (!dir) throw new Error("Missing local Playwright store");
+  const maxAttempts = 6;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return execFileSync(
+        WRANGLER,
+        [
+          ...args,
+          "--local",
+          "-c",
+          join(dir, "wrangler.json"),
+          "--persist-to",
+          join(dir, "state"),
+        ],
+        { cwd: SERVER, encoding: "utf8", env: { ...devEnv(), CI: "1" } },
+      );
+    } catch (err) {
+      if (attempt < maxAttempts && isSqliteBusy(err)) continue;
+      throw err;
+    }
+  }
+}
+
 const run = (cmd: string, args: string[], cwd = ROOT) =>
   execFileSync(cmd, args, { cwd, stdio: "inherit", env: devEnv() });
 
@@ -77,6 +133,7 @@ export function devConfig(): Record<string, unknown> {
     ACCESS_TEAM_DOMAIN,
     ACCESS_CLIENT_ID: "e2e-client",
     CF_ACCOUNT_ID: "e2e-account",
+    RECALL_INDEX: "oa-e2e-recall",
   };
   const raw = readFileSync(join(SERVER, "wrangler.template.jsonc"), "utf8");
   const filled = raw.replace(/\{\{(\w+)\}\}/g, (_, k: string) => {
@@ -88,7 +145,11 @@ export function devConfig(): Record<string, unknown> {
   // Custom-domain routes would make wrangler dev rewrite the request host.
   delete cfg.routes;
   delete cfg.triggers;
-  cfg.main = join(SERVER, cfg.main);
+  // Workers AI and Vectorize have no local simulation: the suite runs keyword-only.
+  delete cfg.ai;
+  delete cfg.vectorize;
+  const hosted = process.env.OA_E2E_HOSTED === "1";
+  cfg.main = join(SERVER, hosted ? "test/hosted-e2e.ts" : cfg.main);
   cfg.assets.directory = join(SERVER, cfg.assets.directory);
   for (const db of cfg.d1_databases)
     db.migrations_dir = join(SERVER, db.migrations_dir);
@@ -106,11 +167,57 @@ export function devConfig(): Record<string, unknown> {
     // A test-only page that frames /a/<id>/full (artifact-links.spec, embed mode).
     EMBED_ORIGINS: EMBEDDER,
     EMBED_ALLOW_SAME_SITE: "1",
-    // The spaces suite (playwright.spaces.config.ts): a direct-sign-in install
-    // (only those report features in Me) with hosted features on.
-    ...(process.env.OA_E2E_FEATURES
-      ? { FEATURES: process.env.OA_E2E_FEATURES, AUTH_PROVIDERS: "email" }
-      : {}),
+    // The spaces suite (playwright.spaces.config.ts) also passes OA_E2E_FEATURES
+    // for a direct-sign-in install with hosted features on.
+    FLAG_OVERRIDES: [
+      // The isolated real-test install exercises native Design and Slides in the full suite.
+      // Explicit config/environment overrides below can still turn them off.
+      "design.enabled=true",
+      "design.html_artboards=true",
+      "slides.enabled=true",
+      // Exercise the hosted viewer's Info panel (#4826).
+      hosted && "viewer.top_nav_v2=true",
+      // #4296: readable links (/@<handle>/<slug>) for slug-urls.spec.ts. Off
+      // is proved by the server tests and the mocked e2e/slug-urls-4296 spec.
+      "artifacts.slug_urls=true",
+      // #4790: exercise Inbox and viewer permalinks against real comment IDs.
+      "comments.permalinks=true",
+      // #4730: real stream and link Asks in the bell and both Inbox layouts.
+      "asks.system=true",
+      "artifacts.streams=true",
+      // #4263: the first-party React runtime at /_oa/react-v1/ for
+      // react-runtime-4263.spec.ts. Off is the server tests' (404 on every path).
+      "artifacts.react_runtime=true",
+      typeof cfg.vars?.FLAG_OVERRIDES === "string"
+        ? cfg.vars.FLAG_OVERRIDES
+        : "",
+      process.env.OA_E2E_FLAG_OVERRIDES ?? "",
+    ]
+      .filter(Boolean)
+      .join(","),
+    FEATURES: [
+      typeof cfg.vars?.FEATURES === "string" ? cfg.vars.FEATURES : "",
+      process.env.OA_E2E_FEATURES ?? "",
+    ]
+      .filter(Boolean)
+      .join(","),
+    ...(process.env.OA_E2E_FEATURES ? { AUTH_PROVIDERS: "email" } : {}),
+    // Keep the template's PLAN=free: HOSTED alone must select Workers Paid
+    // on both /healthz and /me, even with a stale provisioned plan (#4829).
+    ...(hosted && {
+      HOSTED: "1",
+      TIER: "team",
+      FEATURES: [
+        ...TIER_FEATURES.team,
+        "usage_off",
+        // Allow hosted runs to provision the same optional bus as self-host.
+        process.env.OA_E2E_FEATURES,
+      ]
+        .filter(Boolean)
+        .join(","),
+      AUTH_PROVIDERS: "email",
+      AUTH_DOMAIN_JOIN: "invite",
+    }),
     ACCESS_CLIENT_SECRET: secret(),
     // Random per run. globalSetup puts it in the env first, so a spec can mint
     // a signed link the way the server does (share-optout.spec.ts).
@@ -252,6 +359,9 @@ export async function startServer(): Promise<() => Promise<void>> {
       throw new Error(
         `fixtures: wrangler dev is not healthy after Ready\n${readFileSync(logPath, "utf8")}`,
       );
+    // Playwright workers can seed archived fixtures directly in this run's
+    // local store. The running app has no fixture-seeding endpoint.
+    process.env.OA_E2E_LOCAL_STORE_DIR = dir;
     return async () => {
       const gone = exited
         ? Promise.resolve(true)
@@ -363,3 +473,7 @@ export { expect };
 /** The artifact iframe in the viewer. */
 export const artifactFrame = (page: Page) =>
   page.frameLocator("iframe.oa-vframe");
+
+/** macOS WebKit uses Option+Tab to include buttons in keyboard traversal. */
+export const controlTabKey = (browserName: string) =>
+  browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";

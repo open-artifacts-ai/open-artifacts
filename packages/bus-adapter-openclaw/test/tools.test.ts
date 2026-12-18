@@ -1,3 +1,4 @@
+import { TOOLS } from "@oa/bus-adapter-claude-code";
 import { describe, expect, it } from "vitest";
 import { toolsFor } from "../src/tools.ts";
 import { Hub, newBus } from "./support.ts";
@@ -18,7 +19,9 @@ describe("tools", () => {
       "oabus_following",
     ]);
     const send = tools.find((t) => t.name === "oabus_send_message");
-    expect(send?.description).toBe("Send a message to another agent by name.");
+    expect(send?.description).toBe(
+      TOOLS.find((t) => t.name === "send_message")?.description,
+    );
     expect(send?.parameters).toMatchObject({ required: ["to", "text"] });
   });
 

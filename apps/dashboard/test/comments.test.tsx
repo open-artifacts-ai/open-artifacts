@@ -29,6 +29,7 @@ import {
   installHarness,
   lastClient,
   mount,
+  mountHosted,
   server,
   wait,
 } from "./harness";
@@ -951,7 +952,7 @@ describe("comments: actions", () => {
     expect(within(c).getAllByText("Whole page").length).toBeGreaterThan(0);
   });
 
-  it("#2118: the composer card shows its hint and Comment button before focus", async () => {
+  it("#2118: the composer card shows its hint and Comment button before focus, without Record as a decision or HTML Pin controls", async () => {
     mount(viewerPath(OWNED));
     const c = await col();
     expect(
@@ -962,6 +963,60 @@ describe("comments: actions", () => {
     expect(c.querySelector("[data-send-hint]")?.textContent).toMatch(
       /(⌘|Ctrl) Enter to send/,
     );
+    expect(
+      within(c).queryByRole("checkbox", { name: "Record as a decision" }),
+    ).toBeNull();
+    expect(within(c).queryByRole("button", { name: "Pin" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Comment on an element" }),
+    ).toBeNull();
+  });
+
+  it("renders a legacy element-anchored thread safely in the sidebar without a pin badge", async () => {
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: "t-legacy-el",
+              anchor: {
+                kind: "element",
+                version: 1,
+                path: "#pricing > h2:nth-of-type(1)",
+                label: "heading: Pricing",
+                x: 0.5,
+                y: 0.5,
+              },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-11-05T12:00:00Z",
+              comments: [
+                {
+                  id: "c-legacy-el",
+                  body: "Legacy pinned feedback",
+                  author: { kind: "user", id: "u1", name: "Ada", me: true },
+                  createdAt: "2026-11-05T12:00:00Z",
+                  editedAt: null,
+                  typed: true,
+                  can: { edit: true, delete: true },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    expect(
+      await within(c).findByText("Legacy pinned feedback"),
+    ).toBeInTheDocument();
+    expect(within(c).getByText("heading: Pricing")).toBeInTheDocument();
+    expect(c.querySelector("[data-pin-number]")).toBeNull();
   });
 
   it("#2118: Ctrl+Enter sends the note", async () => {
@@ -1112,6 +1167,40 @@ describe("comments: actions", () => {
     await within(c).findByText(/No comments yet/);
     expect(within(c).queryByText(/\d+ open/)).toBeNull();
   });
+
+  it.each(["self-hosted", "hosted"])(
+    "keeps Reply blue beside outline Resolve and Reopen (%s)",
+    async (mode) => {
+      (mode === "hosted" ? mountHosted : mount)(viewerPath(OWNED));
+      const c = await col();
+      fireEvent.click(
+        await within(c).findByRole("button", { name: "Show resolved (1)" }),
+      );
+      for (const action of ["Resolve", "Reopen"]) {
+        const status = within(c).getByRole("button", { name: action });
+        const card = within(status.closest("[data-thread]") as HTMLElement);
+        const pair = () => {
+          expect(card.getByRole("button", { name: action })).toHaveAttribute(
+            "data-variant",
+            "outline",
+          );
+          const reply = card.getByRole("button", { name: "Reply" });
+          expect(reply).toHaveClass(
+            "bg-[var(--oa-accent)]",
+            "text-[var(--oa-accent-text)]",
+            "hover:bg-[var(--oa-accent-fg)]",
+          );
+          return reply;
+        };
+        fireEvent.click(pair());
+        expect(pair()).toBeDisabled();
+        fireEvent.change(card.getByRole("textbox", { name: "Reply" }), {
+          target: { value: "Done" },
+        });
+        expect(pair()).toBeEnabled();
+      }
+    },
+  );
 
   it("replies, and resolves from the reply box", async () => {
     const posts = calls("POST");
@@ -1315,7 +1404,7 @@ describe("comments: actions", () => {
     fireEvent.change(box, { target: { value: "hello @O" } });
     await wait(50);
     expect(agentCalls).toHaveLength(1);
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("P2: the column opens on its own with no threads, and an explicit close sticks", async () => {
@@ -1381,8 +1470,10 @@ describe("comments: actions", () => {
     const row = screen.getByRole("button", { name: "Comment" })
       .parentElement as HTMLElement;
     const names = [...row.querySelectorAll("button")].map((b) => b.textContent);
-    expect(names).toEqual(["Cancel", "Comment"]);
-    expect(row.className).toContain("ml-auto");
+    expect(names.slice(-2)).toEqual(["Cancel", "Comment"]);
+    expect(
+      within(row).queryByRole("checkbox", { name: "Record as a decision" }),
+    ).toBeNull();
     expect(screen.getByRole("button", { name: "Comment" }).className).toContain(
       "--oa-accent",
     );
@@ -2279,7 +2370,9 @@ describe("comments: review round 1", () => {
     expect(line.className).not.toMatch(/flex-wrap/);
     expect(when.className).toMatch(/whitespace-nowrap/);
     expect(when.className).toMatch(/shrink-0/);
-    expect(line.querySelector("b")?.className).toMatch(/truncate/);
+    expect(line.querySelector("[data-author-name]")?.className).toMatch(
+      /truncate/,
+    );
     expect(forEl.className).toMatch(/truncate/);
     // #1789 (Design): "for <person>" is its own line under the name row.
     expect(line.contains(forEl)).toBe(false);
@@ -2584,7 +2677,7 @@ describe("comments: the quote stays highlighted while writing (#1834)", () => {
   it("keeps it until the posted thread arrives, then the thread paints itself", async () => {
     const posts = calls("POST");
     mount(viewerPath(OWNED));
-    const c = await col();
+    await col();
     await hello();
     await act(async () => opts.at(-1)?.onCommentSelect(quote("Landing")));
     const box = await screen.findByRole("textbox", { name: "Add a comment" });
@@ -2615,7 +2708,7 @@ describe("comments: the quote stays highlighted while writing (#1834)", () => {
       ),
     );
     mount(viewerPath(OWNED));
-    const c = await col();
+    await col();
     await hello();
     await act(async () => opts.at(-1)?.onCommentSelect(quote("Landing")));
     const box = await screen.findByRole("textbox", { name: "Add a comment" });

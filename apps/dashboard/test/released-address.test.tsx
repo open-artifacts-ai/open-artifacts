@@ -328,7 +328,7 @@ it("Details names the owner, and the personal space, without the address", async
   noAddress();
 });
 
-it("Details starts someone else's personal space with A former member", async () => {
+it("Details starts someone else's personal folder with A former member", async () => {
   const hosted = createHandlers({ hosted: true });
   mountHosted(
     `${viewerPath(LANDING)}?panel=open&tab=details`,
@@ -356,11 +356,11 @@ it("Details starts someone else's personal space with A former member", async ()
     ],
   );
   expect(
-    await screen.findByText("A former member's personal space"),
+    await screen.findByText("A former member's personal folder"),
   ).toBeVisible();
 });
 
-it("a named owner's personal space keeps their name", () => {
+it("a named owner's personal folder keeps their name", () => {
   expect(
     personNameAtStart({ email: `removed+${PAT}@invalid`, name: "Pat Deleted" }),
   ).toBe("Pat Deleted");
@@ -387,55 +387,6 @@ it("Versions names the creator without the address", async () => {
   const list = await screen.findByRole("list", { name: "Versions" });
   await waitFor(() => expect(list).toHaveTextContent("Former member"));
   noAddress();
-});
-
-it("space People names a released member, with no address line", async () => {
-  mountHosted("/settings/spaces?space=SpEngNpQrSt2uVwX", true, undefined, [
-    releasedRefs(
-      /\/api\/v1\/spaces\/[^/]+\/members/,
-      ["user"],
-      (u) => u.email === "bob@example.com",
-    ),
-  ]);
-  const people = await screen.findByRole("region", { name: "People" });
-  await within(people).findByText("Former member");
-  noAddressAnywhere();
-});
-
-it("a kept removal names a former member once, then says them", async () => {
-  const hosted = createHandlers({ hosted: { directory: "frozen" } });
-  mountHosted(
-    "/settings/spaces?space=SpEngNpQrSt2uVwX",
-    { directory: "frozen" },
-    undefined,
-    [
-      http.get(/\/api\/v1\/spaces\/[^/]+\/members/, async ({ request }) => {
-        const res = await getResponse(hosted, request);
-        if (!res?.ok) return res;
-        return HttpResponse.json(
-          swap(
-            await res.json(),
-            ["user"],
-            (u) => u.email === "bob@example.com",
-          ) as never,
-        );
-      }),
-    ],
-  );
-  const people = await screen.findByRole("region", { name: "People" });
-  await within(people).findByText("Former member");
-  fireEvent.pointerDown(
-    within(people).getByRole("button", { name: "More for Former member" }),
-    { button: 0, pointerType: "mouse" },
-  );
-  fireEvent.click(
-    await screen.findByRole("menuitem", { name: "Remove from Engineering…" }),
-  );
-  const d = await screen.findByRole("alertdialog");
-  expect(d).toHaveTextContent(
-    "A former member loses access to Engineering within a minute. If sync comes back and eng@ still includes them, they get Editor again.",
-  );
-  expect(d.textContent?.match(/a former member/gi)).toHaveLength(1);
 });
 
 it("a sentence's start capitalises: A former member", () => {

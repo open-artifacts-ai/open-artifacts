@@ -9,6 +9,9 @@ packages:
 allowBuilds:
   "@swc/core": false
   core-js-pure: false
+  electron-winstaller: false
   esbuild: false
   msw: false
   workerd: false
+patchedDependencies:
+  '@cloudflare/workers-oauth-provider@1.2.3': patches/@cloudflare__workers-oauth-provider@1.2.3.patch

@@ -10,6 +10,7 @@ import {
 } from "../api/contract";
 import { errorCopy } from "../api/errorCopy";
 import { safeNext } from "../auth/safeNext";
+import { useInstanceName } from "../layout/useDocumentTitle";
 import { requestLinkedCode } from "./codeLink";
 import { Turnstile, type TurnstileHandle } from "./Turnstile";
 
@@ -84,14 +85,15 @@ const codesOff = (e: unknown) =>
   e instanceof ApiClientError && e.status === 503 && e.code !== "cpu_limit";
 
 /** `details.reason` on 401 from the code verify route (`CodeVerifyFailureDetails`); the UI shows no try counts. */
-type VerifyFailure = "invalid_code" | "expired" | "no_pending";
+type VerifyFailure = "invalid_code" | "expired" | "no_pending" | "seat_limit";
 
 const verifyFailure = (details: unknown): VerifyFailure | null => {
   if (!details || typeof details !== "object") return null;
   const { reason } = details as { reason?: unknown };
   return reason === "invalid_code" ||
     reason === "expired" ||
-    reason === "no_pending"
+    reason === "no_pending" ||
+    reason === "seat_limit"
     ? reason
     : null;
 };
@@ -116,6 +118,10 @@ type Pending = {
   resendAfter: number;
   codeLength: number;
 };
+
+/** #2580: a new person at the login domains, past the join's seat limit (OA Product's words). */
+export const SEAT_LIMIT = (name: string) =>
+  `${name} isn't taking new members by itself right now. Ask an owner or admin for an invite.`;
 
 /**
  * The emailed-code steps: the address, then the 8-digit code. `next` is
@@ -145,16 +151,19 @@ export function CodeSignIn({
   /** "trial": codes are the main way in. "guest": the `?method=code` page next to Google. */
   variant?: "trial" | "guest";
   /**
-   * #2590 G2: a guest Google turned away. The address is the server's (the
-   * oa_glink cookie); the page shows it masked and asks for a code with
-   * { link: true }, never the address itself.
+   * #2590 G2: a guest Google (or Microsoft/GitHub/Apple, #3087) turned away.
+   * The address is the server's (the oa_glink cookie); the page shows it masked
+   * and asks for a code with { link: true }, never the address itself — except
+   * for Apple "Hide my email" (`relay: true`), where the user enters their real
+   * invited address to confirm.
    */
-  link?: { maskedEmail: string };
+  link?: { maskedEmail: string; relay?: boolean };
   /** "Use a different email" leaves the page (the link mode has no field). */
   onStartOver?: () => void;
   /** The send button's words, when the page names them. */
   submitLabel?: string;
 }) {
+  const instance = useInstanceName();
   const [pending, setPending] = useState<Pending | null>(null);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -225,6 +234,7 @@ export function CodeSignIn({
       const res = link
         ? await requestLinkedCode({
             next: body.next ?? "/",
+            ...(link.relay ? { email: address } : {}),
             ...(token ? { turnstileToken: token } : {}),
           })
         : await requestCode(body);
@@ -304,6 +314,12 @@ export function CodeSignIn({
           // No (or a stale) request in this browser: back to the address, kept.
           backToEmail();
           setError("Start again: enter your email to get a code.");
+          return;
+        }
+        if (failure === "seat_limit") {
+          // #2580: the join is full; a new code won't help, an invite will.
+          backToEmail();
+          setError(SEAT_LIMIT(instance));
           return;
         }
         setCode("");
@@ -447,7 +463,9 @@ export function CodeSignIn({
   }
 
   // #2590 G2: the address is the server's; show it, send for it.
-  if (link)
+  // Apple "Hide my email" (`link.relay`) falls through to the email input form
+  // below so the user can enter their real invited email address (#3087).
+  if (link && !link.relay)
     return (
       <form
         onSubmit={(e) => {

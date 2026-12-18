@@ -12,7 +12,10 @@ export const OWN_PLACEHOLDER = "Say what you'd like instead";
 /** The card's own option: never an id the agent could post, never sent to the server. */
 export const OWN_ID = "__own";
 
-type Opt = { id: string; label: string; detail?: string };
+type Opt = Pick<
+  import("@oa/shared").AskOption,
+  "id" | "label" | "detail" | "picture"
+>;
 
 /** The options as the card draws them: the ask's own, then "Something else" last. */
 export const optionsWithOwn = <O extends Opt>(ask: { options: O[] }) => [

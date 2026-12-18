@@ -1,4 +1,9 @@
 import type { DirectoryBinding, Member } from "@oa/shared";
+import {
+  canOffboardOwnerSql,
+  configuredOwnerEmail,
+} from "../billing/contact.js";
+import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
@@ -24,7 +29,7 @@ import { readBinding } from "./store.js";
 //   suspension is applied at once).
 // - Google unreachable: the sign-in proceeds on last-sync access (fail
 //   static), unless the install is in customer_mismatch. Any other failure
-//   (a D1 read, a write) refuses, fail closed. The org owner is never
+//   (a D1 read, a write) refuses, fail closed. A protected owner is never
 //   refused (break-glass, T18 limits their routes); during a mismatch they
 //   get in without a group diff.
 // - Groups: the targets (mapped or restricted) the user belongs to, through
@@ -46,8 +51,9 @@ export class SignInRefused extends Error {
   }
 }
 
-/** The bound directory id, and whether this is the org owner (break-glass). */
-const SUBJECT_OF = `select i.subject, u.role = 'owner' as owner from identities i
+/** The bound directory id, and whether the last-owner or billing exemption applies. */
+const SUBJECT_OF = `select i.subject, (u.role = 'owner' and u.status = 'active'
+    and not ${canOffboardOwnerSql("u.id", "?2", "?3")}) as owner from identities i
   join users u on u.id = i.user_id
   where i.provider = 'google' and i.user_id = ?1 and i.directory_bound = 1`;
 const STATE = "select value from directory_state where key = ?1";
@@ -106,7 +112,7 @@ export async function directorySignIn(
   let bound: { subject: string; owner: number } | null;
   try {
     bound = await stmt(env.DB, SUBJECT_OF)
-      .bind(user.id)
+      .bind(user.id, billingOn(env) ? 1 : 0, configuredOwnerEmail(env))
       .first<{ subject: string; owner: number }>();
   } catch (e) {
     logWarn("directory_signin_read", e);
@@ -115,7 +121,7 @@ export async function directorySignIn(
   if (!bound) return;
   const owner = !!bound.owner;
   const sub = bound.subject;
-  // From here a failure refuses everyone but the org owner (break-glass,
+  // From here a failure refuses everyone but a protected owner (break-glass,
   // T18 limits their routes), except Google being unreachable outside
   // customer_mismatch (fail static).
   let mismatch = false;
@@ -129,8 +135,12 @@ export async function directorySignIn(
     // No live binding (never connected, or a first connect waiting for its
     // owner): nothing to check against. A reconnect waiting for confirm
     // keeps the live binding enforced (P2.5 #15).
-    if (!binding || !sealed) return;
     mismatch = state === "customer_mismatch";
+    if (!binding || !sealed) {
+      // Disconnect keeps a mismatch tombstone until a new binding is confirmed.
+      if (mismatch && !owner) throw new SignInRefused("customer_mismatch");
+      return;
+    }
     let u: GoogleUser | null = null;
     let token = "";
     let direct: string[] | null = null;
@@ -145,10 +155,12 @@ export async function directorySignIn(
       // Groups only for this customer's active user: the gone, customer and
       // suspended checks below never wait on (or get skipped by) userGroups.
       if (
+        !mismatch &&
         u &&
         u.id === sub &&
         u.customerId === binding.customerId &&
         !u.suspended &&
+        !u.deleted &&
         mode === "google"
       ) {
         direct = [];
@@ -167,11 +179,14 @@ export async function directorySignIn(
       logWarn("directory_signin_unreachable", e);
       return;
     }
-    // The owner is never suspended or removed; during a mismatch (or another
+    // A protected owner stays active; during a mismatch (or another
     // customer's answer) they get in without a group diff.
-    if (owner && (mismatch || !u || u.customerId !== binding.customerId))
+    if (
+      owner &&
+      (mismatch || !u || u.deleted || u.customerId !== binding.customerId)
+    )
       return;
-    if (!u) throw new SignInRefused("gone");
+    if (!u || u.deleted) throw new SignInRefused("gone");
     // Google sub == directory user id, and the binding's customer only.
     if (u.id !== sub || u.customerId !== binding.customerId)
       throw new SignInRefused("customer_mismatch");
@@ -187,7 +202,10 @@ export async function directorySignIn(
       ).catch((e) => logWarn("directory_signin_suspend", e));
       throw new SignInRefused("suspended");
     }
-    if (mismatch || !direct) return;
+    // Even a healthy answer for this one subject cannot clear an instance
+    // mismatch. Protected owners returned above without a group diff.
+    if (mismatch) throw new SignInRefused("customer_mismatch");
+    if (!direct) return;
     await signInGroups(env, binding, user.id, sub, direct, partial, token, ctx);
   } catch (e) {
     if (e instanceof SignInRefused) throw e;

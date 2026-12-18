@@ -3,12 +3,17 @@ import { z } from "zod";
 export const AGENT_KINDS = [
   "claude-code",
   "opencode",
+  "cyberstrike",
   "pi",
   "omp",
   "hermes",
   "openclaw",
   "codex",
   "antigravity",
+  "freehand",
+  "t3code",
+  "kimi-work",
+  "gemini-cli",
 ] as const;
 export const AgentKindSchema = z.enum(AGENT_KINDS);
 export type AgentKind = z.infer<typeof AgentKindSchema>;

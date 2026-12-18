@@ -38,7 +38,9 @@ describe("GET and PUT /me/notification-prefs", () => {
     const g = await api(app, R.meNotificationPrefs, a.cookie);
     expect(g.status).toBe(200);
     expect(await g.json()).toEqual(DEFAULT_PREFS);
+    // #3024 step 3: the browser switch off is Nothing, whatever else is sent.
     const next = prefs({
+      interrupt: "none",
       needsYou: { inApp: true, browser: false },
       updates: { inApp: true, browser: true },
       browserAllAsks: false,
@@ -62,6 +64,7 @@ describe("GET and PUT /me/notification-prefs", () => {
     expect(Object.keys(changes).sort()).toEqual([
       "browser",
       "browserAllAsks",
+      "interrupt",
       "lockScreenDetail",
       "quietHours",
       "timeZone",
@@ -75,12 +78,7 @@ describe("GET and PUT /me/notification-prefs", () => {
           .first<{ n: number }>()
       )?.n,
     ).toBe(0);
-    // An old row with Updates on still reads off.
-    await E.DB.prepare(
-      "update notification_prefs set updates_browser = 1 where user_id = ?",
-    )
-      .bind(a.userId)
-      .run();
+    // Updates still read off.
     expect(
       (
         (await (
@@ -101,6 +99,36 @@ describe("GET and PUT /me/notification-prefs", () => {
     // An unchanged save writes no audit row.
     await put(a.cookie, { ...next, quietHours: null });
     expect((await mine(a.userId)).results).toHaveLength(2);
+  });
+
+  it("a row written before the level existed reads by its old browser switch (#3024)", async () => {
+    const off = await mk("legacy-off");
+    const on = await mk("legacy-on");
+    for (const [id, browser] of [
+      [off.userId, 0],
+      [on.userId, 1],
+    ] as const)
+      await E.DB.prepare(
+        `insert into notification_prefs (user_id, needs_you_browser, browser_all_asks, time_zone, lock_detail, updated_at)
+         values (?, ?, 1, 'UTC', 0, ?)`,
+      )
+        .bind(id, browser, Date.now())
+        .run();
+    const read = async (cookie: string) =>
+      (await (await api(app, R.meNotificationPrefs, cookie)).json()) as {
+        interrupt: string;
+        needsYou: { browser: boolean };
+        pausedUntil: string | null;
+      };
+    expect(await read(off.cookie)).toMatchObject({
+      interrupt: "none",
+      needsYou: { browser: false },
+      pausedUntil: null,
+    });
+    expect(await read(on.cookie)).toMatchObject({
+      interrupt: "mentions",
+      needsYou: { browser: true },
+    });
   });
 
   it("is each person's own", async () => {

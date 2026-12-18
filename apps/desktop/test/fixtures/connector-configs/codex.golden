@@ -1,0 +1,17 @@
+# Codex settings
+model = "o4-mini"
+
+# Keep the GitHub server
+[mcp_servers.github]
+command = "npx"
+args = ["-y", "github-mcp"]
+
+[features]
+fast_mode = true
+
+[mcp_servers.open-artifacts]
+command = "oa-bus"
+args = [ "mcp", "open-artifacts", "--instance", "https://artifacts.example.com" ]
+
+[mcp_servers.open-artifacts.env]
+OA_DESKTOP_CLIENT = "codex"

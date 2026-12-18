@@ -106,9 +106,18 @@ export function mentionPeopleHandlers(next: HttpHandler[]): HttpHandler[] {
     http.post(
       "*/api/v1/artifacts/:id/mention-candidates",
       async ({ request }) => {
-        const body = (await request.json().catch(() => null)) as {
+        const body = (await request
+          .clone()
+          .json()
+          .catch(() => null)) as {
           q?: string;
+          passFor?: unknown;
         } | null;
+        if (body?.passFor)
+          return (
+            (await getResponse(next, request)) ??
+            HttpResponse.json({ items: [] })
+          );
         const q = body?.q?.trim() ?? "";
         if (q.length > 40)
           return HttpResponse.json(

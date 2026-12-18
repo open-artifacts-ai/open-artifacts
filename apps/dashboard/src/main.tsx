@@ -1,3 +1,4 @@
+import "./zod-config";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
@@ -7,8 +8,16 @@ import { isEmbed, lockToPath } from "./embed";
 import { parseHostedParam } from "./hostedParam";
 import { agentAsksOn, forYouVariant } from "./mockForYou";
 import { router } from "./router";
+import { installThemeSync } from "./theme";
+import { installFileDropGuard } from "./upload/fileDrag";
 import "./styles.css";
 import "./shadcn.css";
+
+// #4332: before anything renders or awaits, so no moment of the app's life
+// (boot, /me hydration, a route without a DropZone) lets Chrome open a
+// dropped file in the tab.
+installFileDropGuard();
+installThemeSync();
 
 /** Dev-only: serve the API from in-browser MSW handlers. Dead-code-eliminated from production builds. */
 async function startMocks() {
@@ -20,10 +29,12 @@ async function startMocks() {
   const [
     { setupWorker },
     { createArtifactEvents, createHandlers, fixtures },
+    { parseFlagOverrides },
     { HttpResponse, getResponse, http, ws },
   ] = await Promise.all([
     import("msw/browser"),
     import("@oa/shared/mocks"),
+    import("@oa/shared"),
     import("msw"),
   ]);
   const params = new URLSearchParams(location.search);
@@ -31,11 +42,19 @@ async function startMocks() {
     import.meta.env.VITE_MOCK_QUOTA === "1" || params.get("mock") === "quota";
   const extra = [];
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
-  // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly: viewed without edit.
+  // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly / doc-commenter / doc-viewer.
   const docMock = params.get("mock");
-  if (docMock === "doc" || docMock === "doc-readonly") {
+  const isDocMock =
+    docMock === "doc" ||
+    docMock === "doc-readonly" ||
+    docMock === "doc-commenter" ||
+    docMock === "doc-viewer";
+  if (isDocMock) {
     const { setMockDoc } = await import("./viewer/doc/docMock");
-    setMockDoc(fixtures.artifacts[0]?.id ?? null, docMock === "doc-readonly");
+    setMockDoc(fixtures.artifacts[0]?.id ?? null, docMock !== "doc", {
+      commenter: docMock === "doc-commenter",
+      noComment: docMock === "doc-viewer",
+    });
     // &versions=doc (#1100): the doc's history as the room saves it, one of
     // each kind: named, automatic (a person's, an agent's), the save before
     // an agent's edit, and a restore.
@@ -224,8 +243,9 @@ async function startMocks() {
       }),
     );
   }
-  // #2590 (PROVISIONAL): a guest's artifact says who shared it (`sharedBy`);
-  // &sharedBy=none answers null. #2702: as the server does, the guest's own
+  // #2590/#3619: a guest's artifact says who shared it (`sharedBy`, now a
+  // real @oa/shared field); &sharedBy=none answers without it, as the server
+  // does for a guest who reached the page another way. #2702: as the server does, the guest's own
   // share decides can.comment (&share=viewer: View only; else Can comment).
   if (role === "guest")
     extra.push(
@@ -245,8 +265,9 @@ async function startMocks() {
             dataWrite: false,
             comment: params.get("share") !== "viewer",
           },
-          sharedBy:
-            params.get("sharedBy") === "none" ? null : { name: "Ada Lovelace" },
+          ...(params.get("sharedBy") === "none"
+            ? {}
+            : { sharedBy: { name: "Ada Lovelace" } }),
         });
       }),
     );
@@ -476,6 +497,11 @@ async function startMocks() {
         restricted === "solo-paused-member",
       ),
     );
+  }
+  // ?mock=streams[&streams=empty] (with &flags=artifacts.streams): Settings › Connections with the live telemetry streams card; see mockStreams.ts.
+  if (params.get("mock") === "streams") {
+    const { streamsHandlers } = await import("./mockStreams");
+    extra.push(...streamsHandlers(params.get("streams") === "empty"));
   }
   // ?mock=transfer-error (with ?hosted=1): a transfer's counts fail to load.
   if (params.get("mock") === "transfer-error")
@@ -814,17 +840,137 @@ async function startMocks() {
         }),
       ),
     );
+  // Mock-only: MSW's own beforeunload listener posts CLIENT_CLOSED and drops
+  // this client from mockServiceWorker.js before Blink cancels in-flight
+  // requests, letting them bypass MSW and hit Vite's dev proxy (502
+  // ECONNREFUSED). Register before setupWorker().start() so in-flight mock
+  // fetches and pending API images abort first (listeners run in registration
+  // order). If another beforeunload listener (such as DocEditor's unsaved-edit
+  // guard) prompts and the user cancels, restore a fresh controller and
+  // re-activate MSW with mockServiceWorker.js (holding fetches until
+  // MOCKING_ENABLED) so subsequent /api requests stay intercepted instead of
+  // bypassing MSW to Vite's dev proxy.
+  const startOptions = { onUnhandledRequest: "bypass" } as const;
+  let worker: ReturnType<typeof setupWorker> | null = null;
+  let workerStarted = false;
+  let mswReady: Promise<void> | null = null;
+  let unload = new AbortController();
+  let pageHidden = false;
+  let pendingBeforeUnload: BeforeUnloadEvent | null = null;
+  const beforeUnloadPrompted = (event: BeforeUnloadEvent) =>
+    event.defaultPrevented ||
+    (typeof event.returnValue === "string" && event.returnValue !== "");
+  const resetUnload = () => {
+    pendingBeforeUnload = null;
+    const current = new AbortController();
+    unload = current;
+    if (!worker || !workerStarted) return;
+    const activeWorker = worker;
+    const prev = mswReady;
+    const next = (async () => {
+      await prev?.catch(() => {});
+      if (pageHidden || unload !== current || current.signal.aborted) return;
+      activeWorker.stop();
+      await activeWorker.start(startOptions);
+    })();
+    const p = next.then(() => {
+      if (mswReady === p) mswReady = null;
+    });
+    // Prevent unhandled rejections if recovery fails or the page tears down,
+    // while keeping the rejected promise in mswReady so fetches stay gated.
+    p.catch(() => {});
+    mswReady = p;
+  };
+  window.addEventListener("pagehide", () => {
+    pageHidden = true;
+    pendingBeforeUnload = null;
+    unload.abort();
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      pageHidden = false;
+      resetUnload();
+    }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    const current = unload;
+    pendingBeforeUnload = event;
+    current.abort();
+    for (const img of document.querySelectorAll<HTMLImageElement>(
+      'img[src^="/api/"]',
+    )) {
+      if (!img.complete) img.removeAttribute("src");
+    }
+    window.setTimeout(() => {
+      if (!pageHidden && unload === current && beforeUnloadPrompted(event)) {
+        resetUnload();
+      }
+    }, 0);
+  });
   // Mock-only: the mocks treat unauthenticated requests as anonymous, and a service worker
   // can't see the cookie header, so authenticate with a bearer token instead.
   // Like the cookie it stands in for, it never rides on a credentials:"omit" request.
   const realFetch = window.fetch.bind(window);
   // ?mock=signed-out (#2080): no token, so every request is anonymous.
-  const signedOut = params.get("mock") === "signed-out";
+  const signedOut =
+    params.get("mock") === "signed-out" || params.get("as") === "signed-out";
   window.fetch = (input, init) => {
-    const req = new Request(input, init);
+    if (
+      !pageHidden &&
+      unload.signal.aborted &&
+      pendingBeforeUnload &&
+      pendingBeforeUnload.eventPhase === Event.NONE &&
+      beforeUnloadPrompted(pendingBeforeUnload)
+    ) {
+      resetUnload();
+    }
+    if (unload.signal.aborted) {
+      return Promise.reject(
+        new DOMException("The operation was aborted.", "AbortError"),
+      );
+    }
+    // Explicit { signal: null } clears input.signal per Fetch/WebIDL;
+    // omitted or undefined inherits input.signal when input is a Request.
+    const callerSignal =
+      init?.signal === null
+        ? undefined
+        : (init?.signal ??
+          (input instanceof Request ? input.signal : undefined));
+    const signal = callerSignal
+      ? AbortSignal.any([callerSignal, unload.signal])
+      : unload.signal;
+    const req = new Request(input, { ...init, signal });
     if (!signedOut && req.credentials !== "omit")
       req.headers.set("Authorization", "Bearer mock");
-    return realFetch(req);
+    const ready = mswReady;
+    if (!ready) return realFetch(req);
+    return new Promise<Response>((resolve, reject) => {
+      const abort = () =>
+        reject(
+          signal.reason !== undefined
+            ? signal.reason
+            : new DOMException("The operation was aborted.", "AbortError"),
+        );
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener("abort", abort, { once: true });
+      ready.then(
+        () => {
+          signal.removeEventListener("abort", abort);
+          if (signal.aborted) {
+            abort();
+            return;
+          }
+          realFetch(req).then(resolve, reject);
+        },
+        (err) => {
+          signal.removeEventListener("abort", abort);
+          reject(err);
+        },
+      );
+    });
   };
   // The R.events socket; e2e drives it through window.__oaEvents.
   const events = createArtifactEvents();
@@ -840,6 +986,12 @@ async function startMocks() {
   const hostedRaw =
     params.get("hosted") ?? copiedHostedParam(location.pathname);
   const mainHandlers = createHandlers({
+    commentGuestShare:
+      role === "guest"
+        ? params.get("share") === "viewer"
+          ? "viewer"
+          : "commenter"
+        : undefined,
     quotaExceeded,
     emailEnabled,
     plan: params.get("mock")?.startsWith("paid") ? "paid" : "free",
@@ -880,6 +1032,10 @@ async function startMocks() {
         : false,
     // ?mock=asks (#1535): the "Landing page" artifact carries two asks.
     // &asks=1: the same asks with another mock (e.g. ?mock=doc, #1100).
+    optionPicture: params.get("optionPicture") === "1",
+    // ?mock=asks&pictured=1 (#3804): the pictured ask cards of the Pictures in Comments mock.
+    picturedAsks: params.get("pictured") === "1",
+    picturedViewer: params.get("pv") ?? undefined,
     commentAsks:
       params.get("mock") === "asks" ||
       params.get("mock") === "own-words" ||
@@ -888,9 +1044,57 @@ async function startMocks() {
     // ?mock=askslots (#2426 B): asks in the page's data-oa-ask slots (the page is dev/mock-askslots.html).
     askSlots: params.get("mock") === "askslots",
     // ?mock=deciders (#2381): asks in each decider state.
-    commentDeciders: params.get("mock") === "deciders",
+    commentDeciders:
+      params.get("mock") === "deciders" ||
+      params.get("matrix") === "1" ||
+      params.get("deciders") === "1",
+    commentPass:
+      params.get("mock") === "pass-on"
+        ? params.has("overflow")
+          ? "overflow"
+          : "short"
+        : undefined,
+    commentMatrix: params.get("matrix") === "1",
+    commentBarsAs: params.get("barsas") ?? undefined,
+    // &signoff=waiting (#3798): also the "everyone signs off: waiting" card.
+    commentSignoffWaiting:
+      params.get("signoff") === "waiting" ||
+      params.get("signoff") === "viewers",
+    // &signoff=viewers (#3798 audit): the sign-off card as each viewer sees it.
+    commentSignoffViewers: params.get("signoff") === "viewers",
+    // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
+    flags: parseFlagOverrides(params.get("flags") ?? undefined),
+    // &flags=labs.early_access=1,memory.enabled=1 (#4336): Settings >
+    // Experimental's Always-on limit; &memlimit=10000 a stored override,
+    // &memusage=14200 the usage, &memceiling=150000 the install ceiling,
+    // &memfail=1 every limit save refused, &memhold=1 every save held.
+    // &ea=memory.enabled (#4308): the workspace's own Early Access opt-ins.
+    ...(params.has("ea") && {
+      earlyAccess: { enabled: (params.get("ea") ?? "").split(",") as never },
+    }),
+    memoryAlwaysOn: {
+      ...(params.has("memlimit") && {
+        override: Number(params.get("memlimit")),
+      }),
+      ...(params.has("memusage") && {
+        usageChars: Number(params.get("memusage")),
+      }),
+      ...(params.has("memceiling") && {
+        ceiling: Number(params.get("memceiling")),
+      }),
+      failPatch: params.get("memfail") === "1",
+      holdPatch: params.get("memhold") === "1",
+    },
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
     commentDecisions: params.get("mock") === "decisions",
+    // ?mock=inbox-decisions (#4358): 84 seeded rows for past decision searches;
+    // ?mock=inbox-decisions-503 fails its list call to show the retry state.
+    ...(params.get("mock") === "inbox-decisions" && {
+      inboxDecisions: "seed" as const,
+    }),
+    ...(params.get("mock") === "inbox-decisions-503" && {
+      inboxDecisions: "fail" as const,
+    }),
     // ?mock=withdrawn (#2511): asks in each withdrawn state.
     commentWithdrawn: params.get("mock") === "withdrawn",
     // ?mock=agents (#1822): agent-authored comments, linked and not.
@@ -905,7 +1109,8 @@ async function startMocks() {
     // ?mock=markdown (#2338): agent comments with markdown and a hostile one.
     commentMarkdown: params.get("mock") === "markdown",
     // ?mock=signed-out (#2080): a signed-out viewer on the public "Landing page", where only signed-in people may comment.
-    commentersSignedIn: params.get("mock") === "signed-out",
+    commentersSignedIn:
+      params.get("mock") === "signed-out" || params.get("as") === "signed-out",
     // ?mock=bus (#1293): the bus is on, with machines and agents.
     bus: params.get("mock") === "bus" || forYouVariant(params) === "handover",
     awayName: params.get("mock") === "bus" && params.has("awayName"),
@@ -1005,16 +1210,38 @@ async function startMocks() {
   // e2e (#1100): window.__oaDocVersion makes the doc's GET answer that
   // currentVersion, so a test can watch the version pill tick after the room
   // says a version was saved.
-  if (docMock === "doc" || docMock === "doc-readonly") {
+  if (isDocMock) {
     const docId = fixtures.artifacts[0]?.id;
     extra.push(
       http.get(`*/api/v1/artifacts/${docId}`, async ({ request }) => {
         const res = await getResponse(mainHandlers, request);
         if (!res) return undefined;
-        const body = (await res.json()) as { currentVersion: number };
+        const body = (await res.json()) as {
+          currentVersion: number;
+          access?: string;
+          shareRole?: string;
+          can?: Record<string, boolean>;
+        };
         const v = (window as unknown as { __oaDocVersion?: number })
           .__oaDocVersion;
-        return HttpResponse.json(v ? { ...body, currentVersion: v } : body);
+        const next = {
+          ...body,
+          ...(v ? { currentVersion: v } : {}),
+          ...(docMock === "doc-commenter"
+            ? {
+                access: "viewer",
+                shareRole: "commenter",
+                can: { ...(body.can ?? {}), edit: false, comment: true },
+              }
+            : docMock === "doc-viewer"
+              ? {
+                  access: "viewer",
+                  shareRole: "viewer",
+                  can: { ...(body.can ?? {}), edit: false, comment: false },
+                }
+              : {}),
+        };
+        return HttpResponse.json(next);
       }),
       // e2e (#1100): a doc restore also reaches the local doc room, which
       // applies it for every open editor, as the real room does.
@@ -1037,6 +1264,14 @@ async function startMocks() {
           return res;
         },
       ),
+      // e2e (#4142): &agents=none simulates empty-bus state (zero live oa-bus agents).
+      ...(params.get("agents") === "none"
+        ? [
+            http.get("*/api/v1/artifacts/:id/agents", () =>
+              HttpResponse.json([]),
+            ),
+          ]
+        : []),
       // e2e (#1100): window.__oaMe401 makes /me answer 401, as once the
       // session has ended, so the doc room's sign-in check sees it.
       http.get("*/api/v1/me", () =>
@@ -1117,6 +1352,16 @@ async function startMocks() {
         ...mainHandlers,
       ]),
     );
+  // ?viewers=1 (#3796 viewer matrix): one ask per viewer and state, read-only.
+  if (params.get("viewers") === "1")
+    extra.unshift(
+      ...(await import("./mockViewers")).viewersHandlers([
+        ...extra,
+        ...mainHandlers,
+      ]),
+    );
+  // The default team: none (the agent-asks mock below, unshifted ahead of it, lists them).
+  extra.unshift((await import("./mockTeammates")).emptyTeammatesHandler());
   // #2577 s2 (mock): teammates, memberId on shares, the first-setup question (&asked=1: already answered).
   if (agentAsksOn(params))
     extra.unshift(
@@ -1152,14 +1397,17 @@ async function startMocks() {
       ),
     );
   }
-  await setupWorker(
-    ...extra,
-    ...mainHandlers,
-    ...events.handlers,
-    seenUrls,
-  ).start({
-    onUnhandledRequest: "bypass",
-  });
+  // Native <img> requests (such as artifact thumbnails) bypass window.fetch,
+  // so attach the mock bearer token here when signed in (never on credentials:"omit").
+  extra.push(
+    ...(await import("./mockThumbnail")).thumbnailAuthHandlers(
+      mainHandlers,
+      signedOut,
+    ),
+  );
+  worker = setupWorker(...extra, ...mainHandlers, ...events.handlers, seenUrls);
+  await worker.start(startOptions);
+  workerStarted = true;
 }
 
 await startMocks();

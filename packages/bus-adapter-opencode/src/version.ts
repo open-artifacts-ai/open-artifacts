@@ -11,6 +11,9 @@ export type Exec = (
  */
 export const MIN_PROMPT_ID_VERSION = "2.0.0";
 
+/** The first OpenCode line with the in-process plugin loader (`plugins/*.js`). */
+export const MIN_OPENCODE_V1_VERSION = "1.0.0";
+
 const SEMVER = /(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?/;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strips ANSI colour codes
@@ -58,4 +61,13 @@ export function compareVersions(a: string, b: string): number | undefined {
 export function supportsPromptId(version: string | undefined): boolean {
   if (version === undefined) return false;
   return (compareVersions(version, MIN_PROMPT_ID_VERSION) ?? -1) >= 0;
+}
+
+/** True for OpenCode 1.x (`>= 1.0.0` and `< 2.0.0`), which uses the v1 in-process plugin. */
+export function supportsOpenCodeV1(version: string | undefined): boolean {
+  if (version === undefined) return false;
+  return (
+    (compareVersions(version, MIN_OPENCODE_V1_VERSION) ?? -1) >= 0 &&
+    !supportsPromptId(version)
+  );
 }

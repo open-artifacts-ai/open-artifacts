@@ -2,6 +2,7 @@ import { ASK_SLOT_KEY, ASK_SLOTS_MAX, type AskSlot } from "@oa/shared";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { installCache } from "../install-cache.js";
 
 /**
  * #2536: 5-second per-viewer cache for GET /api/v1/artifacts/:id/ask-slots.
@@ -11,16 +12,26 @@ import { ApiError } from "../http/errors.js";
  */
 export const ASK_SLOTS_CACHE_TTL_MS = 5_000;
 const ASK_SLOTS_CACHE_MAX = 500;
-const slotCache = new Map<
-  string,
-  { artifactId: string; items: AskSlot[]; expiresAt: number }
->();
+export type CachedAskSlotEntry = {
+  slot: AskSlot;
+  /** Every home artifact ID traversed to resolve this slot (initial, intermediate replacements, and final home). */
+  homes: string[];
+};
+const slotCacheFor = installCache(
+  () =>
+    new Map<
+      string,
+      { artifactId: string; entries: CachedAskSlotEntry[]; expiresAt: number }
+    >(),
+);
 
-export function getCachedAskSlots(
+export function getCachedAskSlotsEntries(
   artifactId: string,
   userId: string,
   now = Date.now(),
-): AskSlot[] | null {
+  env?: Env,
+): CachedAskSlotEntry[] | null {
+  const slotCache = slotCacheFor(env);
   const k = `${artifactId}:${userId}`;
   const hit = slotCache.get(k);
   if (!hit) return null;
@@ -28,7 +39,17 @@ export function getCachedAskSlots(
     slotCache.delete(k);
     return null;
   }
-  return hit.items;
+  return hit.entries;
+}
+
+export function getCachedAskSlots(
+  artifactId: string,
+  userId: string,
+  now = Date.now(),
+  env?: Env,
+): AskSlot[] | null {
+  const entries = getCachedAskSlotsEntries(artifactId, userId, now, env);
+  return entries ? entries.map((e) => e.slot) : null;
 }
 
 export function setCachedAskSlots(
@@ -36,24 +57,42 @@ export function setCachedAskSlots(
   userId: string,
   items: AskSlot[],
   now = Date.now(),
+  homesByKey?: ReadonlyMap<string, readonly string[]>,
+  env?: Env,
 ): void {
+  const slotCache = slotCacheFor(env);
   if (slotCache.size >= ASK_SLOTS_CACHE_MAX) {
     const oldest = slotCache.keys().next().value;
     if (oldest !== undefined) slotCache.delete(oldest);
   }
+  const entries: CachedAskSlotEntry[] = items.map((slot) => {
+    const homes = homesByKey?.get(slot.key);
+    return {
+      slot,
+      homes: homes
+        ? [...new Set([...homes, slot.home.artifactId])]
+        : [slot.home.artifactId],
+    };
+  });
   slotCache.set(`${artifactId}:${userId}`, {
     artifactId,
-    items,
+    entries,
     expiresAt: now + ASK_SLOTS_CACHE_TTL_MS,
   });
 }
 
 /** Drops cached slot responses for `artifactId` (either as showing page or as a home page). */
-export function invalidateAskSlotsCache(artifactId: string): void {
+/** Drops every cached list (a folder trash touches many pages; the cache lives 5 seconds). */
+export function invalidateAskSlotsCacheAll(env?: Env): void {
+  slotCacheFor(env).clear();
+}
+
+export function invalidateAskSlotsCache(artifactId: string, env?: Env): void {
+  const slotCache = slotCacheFor(env);
   for (const [k, entry] of slotCache) {
     if (
       entry.artifactId === artifactId ||
-      entry.items.some((s) => s.home.artifactId === artifactId)
+      entry.entries.some((e) => e.homes.includes(artifactId))
     ) {
       slotCache.delete(k);
     }
@@ -71,6 +110,7 @@ export async function assertSlotAvailable(
 ): Promise<void> {
   if (!ASK_SLOT_KEY.test(key))
     throw new ApiError("bad_request", "Slot key must match [a-z0-9-]{1,64}.");
+  // page-read-ok: writer slot write check
   const { results } = await stmt(
     env.DB,
     "select slot_key from artifact_ask_slots where artifact_id = ?",
@@ -130,5 +170,5 @@ export async function insertOwnAskSlot(
     }
     throw e;
   }
-  invalidateAskSlotsCache(input.artifactId);
+  invalidateAskSlotsCache(input.artifactId, env);
 }

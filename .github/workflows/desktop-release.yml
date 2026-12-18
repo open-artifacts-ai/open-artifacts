@@ -1,0 +1,294 @@
+name: Desktop Release (Signed .dmg & .exe)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Source ref (signing and publishing use commits on main)"
+        type: string
+        default: main
+        required: true
+      publish:
+        description: "Publish verified installers to desktop-stable"
+        type: boolean
+        default: false
+      require_mac_signing:
+        description: "Require Developer ID and notarization (disable for unsigned rehearsals)"
+        type: boolean
+        default: true
+      require_win_signing:
+        description: "Require Authenticode signing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-stable-${{ inputs.publish && 'publish' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      mac: ${{ steps.signing.outputs.mac }}
+      win: ${{ steps.signing.outputs.win }}
+    steps:
+      - name: Reject missing or partial credentials before building
+        id: signing
+        env:
+          REQUIRE_MAC: ${{ inputs.require_mac_signing || inputs.publish }}
+          REQUIRE_WIN: ${{ inputs.require_win_signing }}
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          check_credentials() {
+            local platform=$1 required=$2 key count=0
+            shift 2
+            for key do
+              if [[ -n "${!key//[[:space:]]/}" ]]; then count=$((count+1)); fi
+            done
+            if [[ "$count" == "$#" ]]; then
+              echo "$platform=true" >> "$GITHUB_OUTPUT"
+            elif [[ "$required" == true || "$count" != 0 ]]; then
+              echo "::error::Missing or incomplete $platform signing credentials"
+              exit 1
+            else
+              echo "$platform=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          check_credentials mac "$REQUIRE_MAC" APPLE_CERT_P12_BASE64 APPLE_CERT_PASSWORD \
+            APPLE_SIGNING_IDENTITY APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID
+          check_credentials win "$REQUIRE_WIN" WIN_CERT_PFX_BASE64 WIN_CERT_PASSWORD
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin one commit and protect signing keys from unreviewed refs
+        id: source
+        env:
+          SIGNING: ${{ steps.signing.outputs.mac == 'true' || steps.signing.outputs.win == 'true' }}
+        run: |
+          if [[ "$SIGNING" == true ]]; then
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "::error::Signing requires a commit from main"
+              exit 1
+            }
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  mac:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Build and verify Electron before importing credentials
+        run: |
+          test "$(node -p process.arch)" = "$ARCH"
+          pnpm install --frozen-lockfile
+          pnpm --filter @oa/desktop... run build
+          pnpm --filter @oa/desktop run stage:bus
+          pnpm --filter @oa/desktop run ensure:electron
+      - name: Import Developer ID and notarization credentials
+        if: needs.prepare.outputs.mac == 'true'
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/oa-sign"
+          mkdir "$dir"
+          keychain="$dir/signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          printf '%s' "$APPLE_CERT_P12_BASE64" | /usr/bin/base64 --decode > "$dir/developer.p12"
+          security import "$dir/developer.p12" -k "$keychain" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | /usr/bin/base64 --decode > "$dir/notary.p8"
+          xcrun notarytool store-credentials "oa-notary" --key "$dir/notary.p8" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" --keychain "$keychain"
+          rm -P -f "$dir/developer.p12" "$dir/notary.p8"
+      - name: Package macOS
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SIGNING: ${{ needs.prepare.outputs.mac }}
+        run: |
+          if [[ "$SIGNING" == true ]]; then
+            export APPLE_NOTARY_KEYCHAIN_PROFILE=oa-notary
+            export APPLE_NOTARY_KEYCHAIN_PATH="$RUNNER_TEMP/oa-sign/signing.keychain-db"
+          fi
+          pnpm --filter @oa/desktop run package:mac --arch "$ARCH"
+      - name: Remove signing credentials
+        if: always()
+        run: |
+          dir="$RUNNER_TEMP/oa-sign"
+          keychain="$dir/signing.keychain-db"
+          rm -P -f "$dir/developer.p12" "$dir/notary.p8"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+      - name: Verify Developer ID, Gatekeeper and notarization
+        if: needs.prepare.outputs.mac == 'true'
+        run: |
+          cd "apps/desktop/release/mac-$ARCH"
+          codesign --verify --deep --strict --verbose=2 "Open Artifacts.app"
+          codesign --verify --strict --verbose=2 ./*.dmg
+          spctl --assess --type execute --verbose=4 "Open Artifacts.app"
+          spctl --assess --type open --context context:primary-signature --verbose=4 ./*.dmg
+          xcrun stapler validate "Open Artifacts.app"
+          xcrun stapler validate ./*.dmg
+      - name: Smoke-test the packaged app and disk image
+        run: |
+          node apps/desktop/scripts/verify-packaged-mac.mjs --arch "$ARCH"
+          node apps/desktop/scripts/desktop-release.mjs "mac-$ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: |
+            apps/desktop/release/mac-${{ matrix.arch }}/*.dmg
+            apps/desktop/release/mac-${{ matrix.arch }}/*.dmg.sha256
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @oa/desktop... run build
+      - run: pnpm --filter @oa/desktop run stage:bus
+      - run: pnpm --filter @oa/desktop run ensure:electron
+      - name: Import Authenticode certificate
+        if: needs.prepare.outputs.win == 'true'
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$tool) { throw 'Windows SDK signtool.exe not found' }
+          $pfx = Join-Path $env:RUNNER_TEMP oa.pfx
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
+          $password = ConvertTo-SecureString $env:WIN_CERT_PASSWORD -AsPlainText -Force
+          $certs = @(Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My)
+          $certs.Thumbprint | Set-Content "$env:RUNNER_TEMP\oa-certs.txt"
+          Remove-Item -LiteralPath $pfx -Force
+          $signer = @($certs | Where-Object HasPrivateKey)
+          if ($signer.Count -ne 1) { throw 'Expected one signing certificate with a private key' }
+          "WIN_SIGNTOOL_PATH=$($tool.FullName)" >> $env:GITHUB_ENV
+          "WIN_SIGN_THUMBPRINT=$($signer[0].Thumbprint)" >> $env:GITHUB_ENV
+      - name: Package the app and per-user NSIS installer
+        run: pnpm --filter @oa/desktop run package:win --installer
+      - name: Verify the shipped installer and its app
+        if: needs.prepare.outputs.win == 'true'
+        run: |
+          $dir = 'apps/desktop/release/win-x64'
+          $setup = Get-Item "$dir/*-setup.exe"
+          foreach ($file in @("$dir/Open Artifacts/Open Artifacts.exe", $setup.FullName)) {
+            & $env:WIN_SIGNTOOL_PATH verify /pa /v $file
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            if ($sig.SignerCertificate.Thumbprint -ne $env:WIN_SIGN_THUMBPRINT -or !$sig.TimeStamperCertificate) {
+              throw 'Wrong Authenticode signer or missing timestamp'
+            }
+          }
+      - name: Remove temporary certificate and private key
+        if: always()
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP oa.pfx
+          if (Test-Path $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          $list = "$env:RUNNER_TEMP\oa-certs.txt"
+          if (Test-Path $list) {
+            foreach ($id in Get-Content $list) {
+              $cert = "Cert:\CurrentUser\My\$id"
+              if (Test-Path -LiteralPath $cert) {
+                Remove-Item -LiteralPath $cert -DeleteKey -Force
+              }
+            }
+            Remove-Item -LiteralPath $list -Force
+          }
+      - name: Check installer name, SHA-256 and per-user install lifecycle
+        timeout-minutes: 5
+        run: ./apps/desktop/scripts/verify-packaged-win.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: win-x64
+          path: |
+            apps/desktop/release/win-x64/*-setup.exe
+            apps/desktop/release/win-x64/*-setup.exe.sha256
+          if-no-files-found: error
+
+  publish-release:
+    if: inputs.publish == true
+    needs: [prepare, mac, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Build the shared download parser
+        run: |
+          pnpm --filter open-artifacts --filter @oa/shared install --frozen-lockfile --ignore-scripts
+          pnpm --filter @oa/shared build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: apps/desktop/release
+      - name: Verify, publish and check desktop-stable with gh release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+        run: node apps/desktop/scripts/desktop-release.mjs --publish

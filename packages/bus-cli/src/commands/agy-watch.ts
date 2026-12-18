@@ -11,6 +11,7 @@ import {
   findAgy,
   isAgy,
   type Proc,
+  ProcStartUnknownError,
   procStartOf,
   readAgyConversation,
   readAgyWatch,
@@ -317,12 +318,15 @@ export async function agyWatch(
   }
   const selfStart = deps.procStart(deps.pid);
   const prior = readAgyWatch(ctx.home, agy);
-  if (
-    prior &&
-    prior.pid !== deps.pid &&
-    prior.agyStart === agyStart &&
-    deps.procStart(prior.pid) === prior.procStart
-  ) {
+  let priorLive = false;
+  if (prior && prior.pid !== deps.pid && prior.agyStart === agyStart) {
+    try {
+      priorLive = deps.procStart(prior.pid) === prior.procStart;
+    } catch (e) {
+      if (!(e instanceof ProcStartUnknownError)) throw e;
+    }
+  }
+  if (priorLive) {
     deps.log("oa-bus agy-watch: already running for this session.");
     return 0;
   }
@@ -330,7 +334,12 @@ export async function agyWatch(
   const sent = new AgySentIds(ctx.home, agy, agyStart);
   const gone = new AbortController();
   const stopCheck = deps.every(AGY_CHECK_MS, () => {
-    if (deps.procStart(agy) !== agyStart) gone.abort();
+    try {
+      if (deps.procStart(agy) !== agyStart) gone.abort();
+    } catch (e) {
+      // #3583: transient ps timeout (e.g. macOS sleep/wake) is inconclusive; retry on the next tick.
+      if (!(e instanceof ProcStartUnknownError)) throw e;
+    }
   });
   const cleanup = () => {
     stopCheck();
@@ -351,8 +360,10 @@ export async function agyWatch(
   const hand = async (f: AgyDeliver, via: DaemonClient) => {
     const id = f.msg_id;
     if (handing.has(id)) return;
-    // Only the conversation the hook recorded for this agy process, ever.
-    const conv = readAgyConversation(ctx.home, agy);
+    // Only a conversation the hook recorded for this agy process, ever (#3593:
+    // any one it joined, not only the one shown last; the push names its
+    // conversation and agentapi sends to it by id).
+    const conv = readAgyConversation(ctx.home, agy, f.conversation_id);
     if (
       !conv ||
       conv.procStart !== agyStart ||
@@ -488,10 +499,15 @@ const backoff = (n: number) =>
   BACKOFF_MS[Math.min(n, BACKOFF_MS.length - 1)] as number;
 
 /**
- * The agy binary to call: the agy process's own when ps names its path, else
- * `agy` on the PATH agy passed down.
+ * The Antigravity binary to call for `agentapi`: the host process's own path
+ * when ps names it (CLI `agy` or Desktop `language_server`), else
+ * `ANTIGRAVITY_AGENTAPI_EXE` when Antigravity passed an absolute one, else
+ * `agy` on PATH.
  */
 function agyBinary(agy: number, deps: AgyWatchDeps): string {
   const name = deps.proc(agy)?.name;
-  return name?.startsWith("/") && isAgy(name) ? name : "agy";
+  if (name?.startsWith("/") && isAgy(name)) return name;
+  const exe = deps.env.ANTIGRAVITY_AGENTAPI_EXE;
+  if (exe?.startsWith("/") && isAgy(exe)) return exe;
+  return "agy";
 }

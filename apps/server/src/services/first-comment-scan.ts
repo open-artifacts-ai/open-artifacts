@@ -19,6 +19,10 @@
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import {
+  backfillInboxThreads,
+  dedupLegacyUserWords,
+} from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
 import {
   commentedKey,
@@ -27,6 +31,7 @@ import {
   FIRST_COMMENT_SCAN_STARTED_KEY,
   KEEP_EARLIEST_TYPED_COMMENT,
 } from "./onboarding-firsts.js";
+import { backfillUserWords } from "./user-words.js";
 
 // Each page takes one DO read and at most one D1 write, alongside the other cron work.
 export const FIRST_COMMENT_SCAN_BATCH = 8;
@@ -64,7 +69,7 @@ export async function scanFirstComments(
   try {
     const { results: marks } = await stmt(
       env.DB,
-      "select key, value from settings where key in (?1, ?2, ?3)",
+      "select key, value from settings where key in (?1, ?2, ?3, 'user_words_backfill', 'user_words_mirror_backfill', 'user_words_ask_state_backfill', 'inbox_threads_backfill')",
     )
       .bind(
         FIRST_COMMENT_SCAN_DONE_KEY,
@@ -73,6 +78,49 @@ export async function scanFirstComments(
       )
       .all<{ key: string; value: string }>();
     const mark = (k: string) => marks.find((r) => r.key === k)?.value;
+    // Historical comment indexes share this idle marker read.
+    if (mark("inbox_threads_backfill") !== undefined)
+      await backfillInboxThreads(env).catch((error) =>
+        logWarn("inbox_threads_backfill_failed", {
+          code: error instanceof Error ? error.name : "error",
+        }),
+      );
+    const words = mark("user_words_backfill");
+    if (words)
+      await backfillUserWords(env, words).catch((error) =>
+        logWarn("user_words_backfill_failed", {
+          code: error instanceof Error ? error.name : "error",
+        }),
+      );
+    // #4549: once no pass is running, re-project every page so decision rows
+    // gain their ask state. The marker hands over in one batch, never twice.
+    if (
+      words === undefined &&
+      mark("user_words_ask_state_backfill") !== undefined
+    )
+      await env.DB.batch([
+        stmt(
+          env.DB,
+          `insert into settings (key, value) select 'user_words_backfill', ?1
+          where exists (select 1 from settings where key = 'user_words_ask_state_backfill')
+          on conflict (key) do nothing`,
+        ).bind(JSON.stringify({ artifactId: "", after: 0 })),
+        stmt(
+          env.DB,
+          "delete from settings where key = 'user_words_ask_state_backfill'",
+        ),
+      ]).catch((error) =>
+        logWarn("user_words_ask_state_backfill_failed", {
+          code: error instanceof Error ? error.name : "error",
+        }),
+      );
+    const mirrorDedup = mark("user_words_mirror_backfill");
+    if (words === undefined && mirrorDedup !== undefined)
+      await dedupLegacyUserWords(env, mirrorDedup).catch((error) =>
+        logWarn("user_words_mirror_backfill_failed", {
+          code: error instanceof Error ? error.name : "error",
+        }),
+      );
     if (mark(FIRST_COMMENT_SCAN_DONE_KEY) !== undefined) return;
     // When the scan began: a person created after it has no older comment to
     // find, so their first_comment need not wait for the scan (analytics.ts).

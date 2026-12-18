@@ -1,0 +1,110 @@
+/* #4845, d1mHmzHX6hXEuDSM v1. Keep the action clear of long project names. */
+.oa-mem-folder-bar:has(.oa-mem-connect) .oa-mem-folder-title-wrap {
+  flex: 1;
+}
+
+.oa-mem-folder-bar:has(.oa-mem-connect) h1 {
+  max-width: calc(100% - 32px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oa-mem-connect {
+  flex: none;
+}
+
+dialog.oa-mem-connector {
+  margin: auto;
+  box-sizing: border-box;
+  max-width: calc(100vw - 24px);
+  width: 560px;
+  max-height: calc(100dvh - 28px);
+  border: 1px solid var(--oa-border);
+  border-radius: 14px;
+  color: var(--oa-text);
+  background: var(--oa-surface);
+  overflow: auto;
+  box-shadow: 0 12px 40px #0002;
+  padding: 20px;
+}
+
+.oa-mem-connector::backdrop {
+  background: #12192366;
+}
+
+.oa-mem-close {
+  position: absolute;
+  right: 13px;
+  top: 13px;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 20px;
+  color: var(--oa-text-muted);
+}
+
+.oa-mem-close:hover {
+  background: var(--oa-surface-2);
+}
+
+.oa-mem-connector h2 {
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  padding-right: 24px;
+}
+
+#oa-mem-connect-lead {
+  margin: 6px 0 16px;
+}
+
+.oa-mem-connector [data-slot="tab-rule"] {
+  overflow: hidden;
+}
+
+.oa-mem-connect-footer {
+  margin-top: 16px;
+  border-top: 1px solid var(--oa-divider);
+  padding-top: 12px;
+}
+
+.oa-mem-connect-footer a {
+  font-weight: 550;
+  color: var(--oa-accent);
+  cursor: pointer;
+}
+
+@media (max-width: 600px) {
+  .oa-mem-folder-bar:has(.oa-mem-connect) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: start;
+  }
+
+  .oa-mem-folder-bar:has(.oa-mem-connect) .oa-mem-folder-title-wrap {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .oa-mem-folder-bar:has(.oa-mem-connect) h1 {
+    max-width: 100%;
+  }
+
+  .oa-mem-folder-bar:has(.oa-mem-connect) .oa-mem-badge {
+    grid-column: 1 / -1;
+    width: max-content;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .oa-mem-btn.oa-mem-connect {
+    min-height: 38px;
+  }
+
+  dialog.oa-mem-connector {
+    padding: 16px;
+  }
+}

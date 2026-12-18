@@ -25,12 +25,15 @@ import {
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { Link, Lock } from "lucide-react";
 import { useId, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { useAuthProviders } from "../../api/auth";
 import { ApiClientError } from "../../api/client";
 import type { ShareRecipient } from "../../api/contract";
-import { errorCopy } from "../../api/errorCopy";
+import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
+import { useArtifactInheritedShares } from "../../api/folders";
 import {
   qk,
   useDeleteShare,
@@ -40,6 +43,7 @@ import {
   useShares,
 } from "../../api/queries";
 import { useMyTeammates } from "../../api/teammates";
+import { useFlag } from "../../api/useFlag";
 import { useSingleFlight } from "../../api/useSingleFlight";
 import { emailEnabled } from "../../auth/emailEnabled";
 import { useCan } from "../../auth/permissions";
@@ -49,6 +53,7 @@ import {
   useSignInDomains,
 } from "../../auth/reach";
 import { useMe } from "../../auth/useMe";
+import { MemoryLockedShare } from "../../folders/MemoryLockedShare";
 import { endDate, firstName } from "../../foryou/held";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
 import { CopyLink } from "../../layout/CopyLink";
@@ -60,6 +65,10 @@ import { toast } from "../../layout/toast";
 import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
+import { Delivery, OutsideOff, sharingGuidance } from "../../sharing/Delivery";
+import { ShareInheritanceNotice } from "../attachments/ShareInheritanceNotice";
+import { ReadableLink } from "./ReadableLink";
+import { ShareV2 } from "./ShareV2";
 import {
   type NotEmailed,
   notEmailedLine,
@@ -150,6 +159,43 @@ export const parseEmail = (raw: string) => {
   return r.success ? r.data : null;
 };
 
+// Shares accept only email. Only admins can resolve a member's exact
+// handle, and only from the active directory, never a display name.
+export function useInviteRecipient(
+  value: string,
+  compact: boolean,
+  people: boolean,
+  admin: boolean,
+  domains: readonly string[],
+) {
+  const email = parseEmail(value);
+  const lookup = compact && people && admin;
+  const members = useMembers(
+    undefined,
+    admin && (domains.length === 0 || (people && !!email) || lookup),
+  );
+  const active =
+    lookup && members.isSuccess
+      ? members.data.filter(
+          (m) =>
+            m.handle &&
+            m.role !== "guest" &&
+            (m.status ?? "active") === "active",
+        )
+      : [];
+  const handles = active.length > 0;
+  const handle = value.trim().toLowerCase();
+  const byHandle = handle.startsWith("@")
+    ? active.find((m) => `@${m.handle?.toLowerCase()}` === handle)
+    : undefined;
+  return {
+    memberList: members.data,
+    handles,
+    checkingHandle: lookup && handle.startsWith("@") && members.isFetching,
+    typed: byHandle ? parseEmail(byHandle.email) : email,
+  };
+}
+
 const TEXT = "text-[length:var(--oa-text-sm)]";
 const CONTROL = `h-[30px] ${TEXT}`;
 const H3 = "mb-[6px] text-[length:var(--oa-text-sm)] font-semibold";
@@ -167,15 +213,22 @@ const MEMBERS_PAGE = "/settings/members";
 function RecipientLine({
   email,
   reason,
+  status,
   admin,
   domains,
 }: {
   email: string;
   reason: ShareRecipient["reason"];
+  /** A removed or suspended person (#3633): an admin restores them. */
+  status?: ShareRecipient["status"];
   /** The caller is an org owner or admin, so may invite members. */
   admin: boolean;
   domains: string;
 }) {
+  if (status === "removed")
+    return `${email} was removed from this team, so they can't open this. An admin can restore them in Settings › Members.`;
+  if (status === "suspended")
+    return `${email}'s account is suspended, so they can't open this. An admin can restore it in Settings › Members.`;
   return reason === "needs_invite" ? (
     admin ? (
       <>
@@ -242,9 +295,35 @@ function RoleSelect({
 export function Share({
   artifact,
   usedCaps,
+  compact = false,
 }: {
+  compact?: boolean;
   artifact: ArtifactSummary;
   /** #3037: the live data boxes this page's code has used (the frame's calls). */
+  usedCaps?: ReadonlySet<keyof Capabilities>;
+}) {
+  const panelV2 = useFlag("share.panel_v2");
+  const attachmentsOn = useFlag("artifacts.attachments");
+  const inner = panelV2 ? (
+    <ShareV2 compact={compact} artifact={artifact} usedCaps={usedCaps} />
+  ) : (
+    <ShareV1 compact={compact} artifact={artifact} usedCaps={usedCaps} />
+  );
+  return (
+    <>
+      {attachmentsOn && <ShareInheritanceNotice artifact={artifact} />}
+      {inner}
+    </>
+  );
+}
+
+function ShareV1({
+  artifact,
+  usedCaps,
+  compact = false,
+}: {
+  compact?: boolean;
+  artifact: ArtifactSummary;
   usedCaps?: ReadonlySet<keyof Capabilities>;
 }) {
   const { id } = artifact;
@@ -258,10 +337,23 @@ export function Share({
   const space = artifact.space;
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
-  const shares = useShares(id, people);
+  const foldersEnabled = useFlag("folders.enabled");
+  const slugEnabled = useFlag("artifacts.slug_urls");
+  const memoryEnabled = useFlag("memory.enabled");
+  const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
+  const shares = useShares(id, people && !memoryLocked);
+  const inheritedShares = useArtifactInheritedShares(
+    id,
+    people && !memoryLocked,
+  );
+  const inheritedRows =
+    foldersEnabled && people
+      ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
+      : [];
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
+  const roleChange = usePutShare(id);
   const del = useDeleteShare(id);
   // A 409 on a visibility change: the choice reverts to the server's value.
   const [conflict, setConflict] = useState(false);
@@ -292,6 +384,11 @@ export function Share({
     limit?: number;
     /** With sender_paused (#2662, #2741): when the sharer's pause ends (ISO). */
     pausedUntil?: string;
+    /**
+     * How many ways in the server listed (0: nothing admits them, #3620).
+     * Null when the server didn't say (older than `reach`).
+     */
+    ways: number | null;
     /** How they sign in, from the server (older servers omit it). */
     with: string | null;
     /** The role returned by the server. */
@@ -300,6 +397,29 @@ export function Share({
   const domains = useSignInDomains();
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
+  const crossInstance = useFlag("sharing.cross_instance");
+  const outsideOff = crossInstance && me?.instance.outsideSharing === false;
+  const navigate = useNavigate();
+  /** A refused share or role change. Outside sharing off (#4272) says where
+      it's turned on, with a link for the owner who can. */
+  const failShare = (x: unknown, title: string) => {
+    const off = outsideSharingOff(x, me);
+    if (!off) return fail(x, title);
+    const link = off.link;
+    toast({
+      title,
+      description: off.text,
+      tone: "danger",
+      ...(link
+        ? {
+            action: {
+              label: link.label,
+              onClick: () => void navigate({ to: link.to } as never),
+            },
+          }
+        : {}),
+    });
+  };
   const install = me?.instance.name ?? "";
   const sends = emailEnabled(me);
   const domainList = useSignInDomainList();
@@ -313,10 +433,13 @@ export function Share({
   // With no login domains, an address is outside unless it's a known member
   // (#2590). Only owners and admins can list members. Also read when typing an
   // address so the #2577 share tick box names the person rather than their email.
-  const typed = parseEmail(email);
-  const listMembers =
-    isOrgAdmin(me) && (domainList.length === 0 || (people && !!typed));
-  const memberList = useMembers(undefined, listMembers).data;
+  const { typed, memberList, handles, checkingHandle } = useInviteRecipient(
+    email,
+    compact,
+    people,
+    isOrgAdmin(me),
+    domainList,
+  );
   const known = memberList
     ? new Set(
         memberList
@@ -328,11 +451,13 @@ export function Share({
     : null;
   const typedOutside =
     outsideAddress(
-      email,
+      typed ?? email,
       domainList,
       isOrgAdmin(me) && domainList.length === 0 ? known : null,
     ) === true;
-  const outsideNote = typedOutside ? outsideLine(email.trim(), methods) : null;
+  const outsideNote = typedOutside
+    ? outsideLine(typed ?? email.trim(), methods)
+    : null;
   // #2577: sharing for editing with a teammate can also let them ask the caller's agents here.
   // The box shows only on a server that has the list routes; the person is
   // known (memberId) once the share is saved.
@@ -365,14 +490,15 @@ export function Share({
       : null;
 
   const save = (p: ArtifactPatch) =>
-    patch.mutate(p, { onError: (e) => fail(e, "Couldn't save") });
+    void patch.mutateAsync(p).catch((e) => fail(e, "Couldn't save"));
   // One request per action: a double click or Enter can't send two.
+  const visibility = usePatchArtifact(id);
   const visOnce = useSingleFlight();
   const inviteOnce = useSingleFlight();
   const removeOnce = useSingleFlight();
   const commitVisibility = (v: Visibility) =>
     visOnce((done) =>
-      patch.mutate(
+      visibility.mutate(
         { visibility: v },
         {
           onSettled: done,
@@ -389,7 +515,8 @@ export function Share({
   const setCap = (k: (typeof CAPS)[number][0], on: boolean) =>
     save({ capabilities: { [k]: on } });
   const invite = () => {
-    const e = parseEmail(email);
+    if (checkingHandle) return;
+    const e = typed;
     setInvalid(!e);
     if (!e) return;
     // Only what is ticked on screen for this address.
@@ -451,17 +578,33 @@ export function Share({
               ...(r.notEmailed ? { notEmailed: r.notEmailed } : {}),
               ...(r.limit !== undefined ? { limit: r.limit } : {}),
               ...(r.pausedUntil ? { pausedUntil: r.pausedUntil } : {}),
+              // #3620: an empty reach.ways is a real answer (nothing admits
+              // them), told apart from an older server's silence.
+              ways: r.reach ? r.reach.ways.length : null,
               with: signInWith(r.signInMethods),
               role: r.role,
             });
           },
-          onError: (x) => fail(x, "Couldn't share"),
+          onError: (x) => failShare(x, "Couldn't share"),
         },
       ),
     );
   };
   // location.origin is the app host, which is where viewerPath lives.
   const link = location.origin + viewerPath(id);
+  /**
+   * Why the box after a share warns instead of promising a way in (#3620).
+   * The server's recipient reason first; then an empty `reach.ways`, the same
+   * answer from a server that names no reason (a removed member: `ways` [],
+   * `signInMethods` [], no recipient, while the box said they'd get a
+   * one-time code). Both lists must be empty: an older server's `ways` named
+   * no Access way, so it was [] on an Access install whose `signInMethods`
+   * still admits them (#4256 adds "access").
+   * Absent `reach` is an older server, not an answer about them.
+   */
+  const cantSignIn =
+    shared?.recipient?.reason ??
+    (shared && shared.ways === 0 && !shared.with ? "no_sign_in_method" : null);
   const copy = () => {
     const failed = () =>
       toast({
@@ -476,11 +619,19 @@ export function Share({
       .then(() => toast({ title: "Link copied", tone: "success" }), failed);
   };
 
+  if (memoryLocked) {
+    return (
+      <div className="oa-share flex flex-col gap-[var(--oa-space-4)]">
+        <MemoryLockedShare flat variant="page" />
+      </div>
+    );
+  }
+
   return (
     <div className="oa-share flex flex-col gap-[var(--oa-space-4)]">
       {/* #189/#193: toggle, helper text 8px below, then the action row 16px
           after it. The accent marks the chosen visibility. */}
-      <section>
+      <section hidden={compact}>
         <h3 id="oa-share-vis" className={H3}>
           General access
         </h3>
@@ -512,7 +663,7 @@ export function Share({
                         : `oa-access-${v}-line`
                     }
                     className="mt-[3px] size-[14px] flex-none accent-[var(--oa-accent)] outline-none"
-                    onChange={() => !patch.isPending && setPending(v)}
+                    onChange={() => !visibility.isPending && setPending(v)}
                   />
                   <span className="flex min-w-0 flex-col">
                     <span
@@ -550,8 +701,8 @@ export function Share({
             id="oa-share-public-off"
             className={`mt-[var(--oa-space-1)] ${MUTED}`}
           >
-            Sharing by link is off for {space.name}. A space manager can turn it
-            on.
+            Sharing by link is off for {space.name}. A folder manager can turn
+            it on.
           </p>
         )}
         {vis && changed && (
@@ -559,8 +710,8 @@ export function Share({
             <Button
               size="sm"
               className={CONTROL}
-              disabled={patch.isPending}
-              aria-busy={patch.isPending || undefined}
+              disabled={visibility.isPending}
+              aria-busy={visibility.isPending || undefined}
               // #2509: Anyone with the link applies like the others, with no confirm.
               onClick={() => commitVisibility(staged)}
             >
@@ -570,7 +721,7 @@ export function Share({
               variant="ghost"
               size="sm"
               className={CONTROL}
-              disabled={patch.isPending}
+              disabled={visibility.isPending}
               onClick={() => setPending(null)}
             >
               Cancel
@@ -579,9 +730,18 @@ export function Share({
         )}
       </section>
 
+      {!compact && slugEnabled && (
+        <section>
+          <ReadableLink artifact={artifact} />
+        </section>
+      )}
+
+      {people && outsideOff && me && (
+        <OutsideOff workspace={me.instance.name} />
+      )}
       {people && (
         <section>
-          <h3 className={H3}>Add people</h3>
+          {!compact && <h3 className={H3}>Add people</h3>}
           <form
             className="flex flex-wrap items-center gap-[var(--oa-space-2)]"
             noValidate
@@ -591,27 +751,35 @@ export function Share({
             }}
           >
             <Input
-              type="email"
-              aria-label="Email"
-              placeholder="name@example.com"
+              type={handles ? "text" : "email"}
+              aria-label={handles ? "Email or @handle" : "Email"}
+              placeholder={
+                handles
+                  ? "Invite by email or @handle…"
+                  : compact
+                    ? "Invite by email…"
+                    : "name@example.com"
+              }
               value={email}
               aria-invalid={invalid}
-              className={`basis-full ${CONTROL} md:${TEXT}`}
+              className={`${compact && !email ? "min-w-0 flex-1" : "basis-full"} ${CONTROL} md:${TEXT}`}
               onChange={(e) => {
                 setEmail(e.target.value);
                 setInvalid(false);
               }}
             />
-            <RoleSelect label="Invite role" value={pick} onChange={setRole} />
+            {(!compact || email) && (
+              <RoleSelect label="Invite role" value={pick} onChange={setRole} />
+            )}
             <Button
               type="submit"
-              variant="outline"
+              variant={compact ? "default" : "outline"}
               size="sm"
-              className={CONTROL}
-              disabled={put.isPending}
+              className={compact ? `${CONTROL} compact-invite` : CONTROL}
+              disabled={put.isPending || checkingHandle}
               aria-busy={put.isPending || undefined}
             >
-              Add
+              {compact ? "Invite" : "Add"}
             </Button>
           </form>
           {invalid && (
@@ -619,7 +787,9 @@ export function Share({
               role="alert"
               className="mt-[var(--oa-space-2)] mb-0 text-destructive"
             >
-              Enter a valid email address.
+              {handles
+                ? "Enter a valid email or an active member’s exact @handle."
+                : "Enter a valid email address."}
             </p>
           )}
           {showTick && (
@@ -649,63 +819,69 @@ export function Share({
               {noTickReason}
             </p>
           )}
-          {outsideNote && (
+          {!crossInstance && outsideNote && (
             <p className={`mt-[var(--oa-space-3)] mb-0 ${MUTED}`}>
               {outsideNote}
             </p>
           )}
-          <p className={`mt-[var(--oa-space-3)] ${MUTED}`}>
-            {sends
-              ? "We'll email them a link. You can also copy it and send it yourself."
-              : "We won't email them about this share. Copy the link and send it yourself."}
+          <p
+            hidden={compact && !email}
+            className={`mt-[var(--oa-space-3)] ${MUTED}`}
+          >
+            {crossInstance
+              ? sharingGuidance(outsideOff)
+              : sends
+                ? "We'll email them a link. You can also copy it and send it yourself."
+                : "We won't email them about this share. Copy the link and send it yourself."}
           </p>
         </section>
       )}
 
-      <section>
-        {shared?.recipient?.reason === "workspace_only" ? (
-          // #2590: a note, not a warning: the share is saved and works if
-          // the address is a Google account; the link is worth sending.
-          <div className="mb-[var(--oa-space-4)] [&_p]:mb-[var(--oa-space-2)]">
-            <Notice
-              tone="info"
-              title={`Shared with ${shared.email}`}
-              onDismiss={() => setShared(null)}
-            >
-              <p>{workspaceOnlyNote(shared.email)}</p>
-              {isOrgAdmin(me) && (
+      {shared && (
+        <section>
+          {cantSignIn === "workspace_only" ? (
+            // #2590: a note, not a warning: the share is saved and works if
+            // the address is a Google account; the link is worth sending.
+            <div className="[&_p]:mb-[var(--oa-space-2)]">
+              <Notice
+                tone="info"
+                title={`Shared with ${shared.email}`}
+                onDismiss={() => setShared(null)}
+              >
+                <p>{workspaceOnlyNote(shared.email)}</p>
+                {isOrgAdmin(me) && (
+                  <p>
+                    {WORKSPACE_ONLY_ADMIN.before}
+                    <AppLink href="/settings/login" className="underline">
+                      {WORKSPACE_ONLY_ADMIN.link}
+                    </AppLink>
+                    {WORKSPACE_ONLY_ADMIN.after}
+                  </p>
+                )}
+                <CopyLink link={link} label="Artifact link" />
+              </Notice>
+            </div>
+          ) : cantSignIn ? (
+            // They can't sign in yet: one warning box, and no link that won't work for them.
+            <div>
+              <Notice
+                tone="warning"
+                title={`Shared with ${shared.email}.`}
+                onDismiss={() => setShared(null)}
+              >
                 <p>
-                  {WORKSPACE_ONLY_ADMIN.before}
-                  <AppLink href="/settings/login" className="underline">
-                    {WORKSPACE_ONLY_ADMIN.link}
-                  </AppLink>
-                  {WORKSPACE_ONLY_ADMIN.after}
+                  <RecipientLine
+                    email={shared.email}
+                    reason={cantSignIn as ShareRecipient["reason"]}
+                    status={shared.recipient?.status}
+                    admin={isOrgAdmin(me)}
+                    domains={domains}
+                  />
                 </p>
-              )}
-              <CopyLink link={link} label="Artifact link" />
-            </Notice>
-          </div>
-        ) : shared?.recipient ? (
-          // They can't sign in yet: one warning box, and no link that won't work for them.
-          <div className="mb-[var(--oa-space-4)]">
-            <Notice
-              tone="warning"
-              title={`Shared with ${shared.email}.`}
-              onDismiss={() => setShared(null)}
-            >
-              <p>
-                <RecipientLine
-                  email={shared.email}
-                  reason={shared.recipient.reason as ShareRecipient["reason"]}
-                  admin={isOrgAdmin(me)}
-                  domains={domains}
-                />
-              </p>
-            </Notice>
-          </div>
-        ) : (
-          shared && (
-            <div className="mb-[var(--oa-space-4)] [&_p]:mb-[var(--oa-space-2)]">
+              </Notice>
+            </div>
+          ) : (
+            <div className="[&_p]:mb-[var(--oa-space-2)]">
               <Notice
                 // Amber when no email went for a reason the server named (#2620).
                 tone={shared.notEmailed ? "warning" : "success"}
@@ -735,8 +911,10 @@ export function Share({
                 <CopyLink link={link} label="Artifact link" />
               </Notice>
             </div>
-          )
-        )}
+          )}
+        </section>
+      )}
+      <section hidden={compact}>
         <h3 className={H3}>People</h3>
         <ul className="flex flex-col gap-[var(--oa-space-2)] p-0">
           <li className={PERSON}>
@@ -758,10 +936,9 @@ export function Share({
                 label={`Role for ${s.email}`}
                 value={s.role}
                 onChange={(r) =>
-                  put.mutate(
-                    { email: s.email, role: r },
-                    { onError: (x) => fail(x, "Couldn't change role") },
-                  )
+                  void roleChange
+                    .mutateAsync({ email: s.email, role: r })
+                    .catch((x) => failShare(x, "Couldn't change role"))
                 }
                 onRemove={() =>
                   removeOnce((done) =>
@@ -801,44 +978,86 @@ export function Share({
                 key={s.email}
                 className="flex flex-col gap-[var(--oa-space-2)]"
               >
-                <div className={PERSON}>
+                <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-[var(--oa-space-2)]">
                   <UserAvatar name={null} email={s.email} />
-                  {caption ? (
-                    <span
-                      className="min-w-0 flex-1 [overflow-wrap:anywhere]"
-                      title={s.email}
-                    >
-                      {s.email}
-                    </span>
-                  ) : (
-                    <>
-                      <span className={NAME} title={s.email}>
-                        {s.email}
-                      </span>
-                      {controls}
-                    </>
-                  )}
-                </div>
-                {caption && (
-                  // Wraps only where the line can't hold them, under about 340px.
-                  <div className="flex flex-wrap items-center justify-between gap-x-[var(--oa-space-2)] gap-y-[var(--oa-space-1)]">
-                    <span className={`whitespace-nowrap ${MUTED}`}>
+                  <span className="truncate" title={s.email}>
+                    {s.email}
+                  </span>
+                  {controls}
+                  {caption && (
+                    <span className="col-start-2 text-muted-foreground [overflow-wrap:anywhere]">
                       {caption}
                     </span>
-                    <div className="ml-auto flex items-center gap-[var(--oa-space-2)]">
-                      {controls}
-                    </div>
-                  </div>
-                )}
-                {note && (
-                  <p role="status" className="m-0 text-muted-foreground">
-                    {note}
-                  </p>
-                )}
+                  )}
+                  {note && (
+                    <p
+                      role="status"
+                      className="col-start-2 col-end-4 mt-[var(--oa-space-2)] mb-0 text-muted-foreground"
+                    >
+                      {note}
+                    </p>
+                  )}
+                </div>
+                {crossInstance && !outsideOff && <Delivery row={s} />}
               </li>
             );
           })}
+          {inheritedRows.map((s) => (
+            <li
+              key={`inh:${s.email}:${s.from?.id ?? "hidden"}:${s.role}:${s.createdAt}`}
+              data-inherited-share=""
+              className={PERSON}
+            >
+              <UserAvatar name={null} email={s.email} />
+              <div className="min-w-0 flex-1">
+                <span className="block truncate" title={s.email}>
+                  {s.email}
+                </span>
+                <span className="block truncate text-[length:var(--oa-text-xs)] text-muted-foreground">
+                  {s.from ? `from ${s.from.name}` : "Inherited access"}
+                </span>
+              </div>
+              <span className="inline-flex flex-none items-center gap-1 text-muted-foreground">
+                <Lock className="size-3.5" aria-hidden="true" />
+                <span>{shareRoleLabel(s.role)}</span>
+              </span>
+            </li>
+          ))}
         </ul>
+        {foldersEnabled && people && inheritedShares.hasNextPage && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="justify-self-start"
+            disabled={inheritedShares.isFetchingNextPage}
+            onClick={() => void inheritedShares.fetchNextPage()}
+          >
+            {inheritedShares.isFetchingNextPage
+              ? "Loading…"
+              : "Load more folder access"}
+          </Button>
+        )}
+        {foldersEnabled && people && inheritedShares.isError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
+          >
+            <span>Could not load folder access</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void (inheritedShares.isFetchNextPageError
+                  ? inheritedShares.fetchNextPage()
+                  : inheritedShares.refetch())
+              }
+            >
+              Retry
+            </Button>
+          </div>
+        )}
         {shares.isError && (
           <LoadError
             title="Couldn't load who it's shared with."
@@ -854,17 +1073,13 @@ export function Share({
       </section>
 
       {/* Absent: a server without comments (older than #1496). */}
-      {artifact.comments !== undefined && (
+      {!compact && artifact.comments !== undefined && (
         <section>
-          <CommentsChoice
-            artifact={artifact}
-            disabled={!vis || patch.isPending}
-            onSave={save}
-          />
+          <CommentsChoice artifact={artifact} disabled={!vis} onSave={save} />
         </section>
       )}
 
-      <section>
+      <section hidden={compact}>
         <h3 className={H3}>Live data</h3>
         {/* #3037: usage marks only where a page's own code runs. */}
         {CAPS.map(([k, label, hint]) => {
@@ -878,7 +1093,7 @@ export function Share({
                 describedBy={`oa-cap-${k}-hint`}
                 label={label}
                 checked={artifact.capabilities[k]}
-                disabled={!vis || patch.isPending}
+                disabled={!vis}
                 onCheckedChange={(on) => setCap(k, on)}
               />
               <small id={`oa-cap-${k}-hint`} className="oa-muted">
@@ -921,7 +1136,6 @@ export function Share({
                 onValueChange={(w) =>
                   w &&
                   w !== artifact.dataWriters &&
-                  !patch.isPending &&
                   save({ dataWriters: w as DataWriters })
                 }
               >
@@ -929,7 +1143,6 @@ export function Share({
                   <ToggleGroupItem
                     key={o.value}
                     value={o.value}
-                    disabled={patch.isPending}
                     className={`px-[var(--oa-space-3)] ${CONTROL}`}
                   >
                     {o.label}
@@ -951,10 +1164,10 @@ export function Share({
       <Button
         variant="outline"
         size="sm"
-        className={`w-full ${CONTROL}`}
+        className={compact ? "self-start h-7 text-xs" : `w-full ${CONTROL}`}
         onClick={copy}
       >
-        Copy link
+        {compact && <Link size={13} />}Copy link
       </Button>
     </div>
   );

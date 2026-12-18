@@ -7,8 +7,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectDaemon } from "../src/client.ts";
 import { Hello } from "../src/frames.ts";
 import { serveDaemon } from "../src/server.ts";
+import { tmpSock } from "./helpers.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "ob-ipc-"));
+const testPath = (name: string) =>
+  process.platform === "win32" ? tmpSock(name) : join(dir, name);
 const served: { close: () => Promise<void> | void }[] = [];
 afterEach(async () => {
   await Promise.all(served.splice(0).map((s) => s.close()));
@@ -33,7 +36,7 @@ const okHello = () => ({
 
 describe("local socket round trip", () => {
   it("is 0600, greets a hello, and answers a request by id", async () => {
-    const path = join(dir, "daemon.sock");
+    const path = testPath("daemon.sock");
     const server = await serveDaemon({
       path,
       onHello: okHello,
@@ -42,7 +45,8 @@ describe("local socket round trip", () => {
     });
     served.push(server);
     expect(server.mode).toBe(0o600);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32")
+      expect(statSync(path).mode & 0o777).toBe(0o600);
 
     const client = await connectDaemon({ path, hello: hello() });
     served.push({ close: () => client.close() });
@@ -52,20 +56,23 @@ describe("local socket round trip", () => {
     });
   });
 
-  it("chmods a pre-existing parent dir to 0700", async () => {
-    const parent = join(dir, "pre");
-    mkdirSync(parent, { mode: 0o755 });
-    const server = await serveDaemon({
-      path: join(parent, "d.sock"),
-      onHello: okHello,
-      onFrame: () => undefined,
-    });
-    served.push(server);
-    expect(statSync(parent).mode & 0o777).toBe(0o700);
-  });
+  it.skipIf(process.platform === "win32")(
+    "chmods a pre-existing parent dir to 0700",
+    async () => {
+      const parent = join(dir, "pre");
+      mkdirSync(parent, { mode: 0o755 });
+      const server = await serveDaemon({
+        path: join(parent, "d.sock"),
+        onHello: okHello,
+        onFrame: () => undefined,
+      });
+      served.push(server);
+      expect(statSync(parent).mode & 0o777).toBe(0o700);
+    },
+  );
 
   it("closes the connection when the first frame is not hello", async () => {
-    const path = join(dir, "bad.sock");
+    const path = testPath("bad.sock");
     served.push(
       await serveDaemon({ path, onHello: okHello, onFrame: () => undefined }),
     );
@@ -89,7 +96,7 @@ describe("local socket round trip", () => {
   });
 
   it("answers invalid JSON with bad_frame", async () => {
-    const path = join(dir, "json.sock");
+    const path = testPath("json.sock");
     served.push(
       await serveDaemon({ path, onHello: okHello, onFrame: () => undefined }),
     );
@@ -109,7 +116,7 @@ describe("local socket round trip", () => {
   });
 
   it("attributes a request to the helloed agent even if the frame names another", async () => {
-    const path = join(dir, "attr.sock");
+    const path = testPath("attr.sock");
     const seen: { ref: string; frame: unknown }[] = [];
     served.push(
       await serveDaemon({
@@ -141,7 +148,7 @@ describe("local socket round trip", () => {
   });
 
   it("rejects pending requests when the socket closes", async () => {
-    const path = join(dir, "pend.sock");
+    const path = testPath("pend.sock");
     const server = await serveDaemon({
       path,
       onHello: okHello,
@@ -157,7 +164,7 @@ describe("local socket round trip", () => {
   });
 
   it("clears the hello timeout once answered", async () => {
-    const path = join(dir, "timer.sock");
+    const path = testPath("timer.sock");
     served.push(
       await serveDaemon({ path, onHello: okHello, onFrame: () => undefined }),
     );

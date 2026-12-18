@@ -5,7 +5,7 @@
 // each install a stub of this class in ctx.props, valid for that one request.
 //
 // The gate is the identity: it sets x-oa-gate-install to its own install, and
-// billing reads and writes only that row. It forwards six fixed routes, never
+// billing reads and writes only that row. It forwards seven fixed routes, never
 // a caller-chosen host, query or header beyond the three below. On /checkout
 // and /portal it also sets x-oa-gate-app-host to its own props.appHost.
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -45,7 +45,8 @@ export const BILLING_GATE_ROUTES: Readonly<
   Record<"GET" | "POST", readonly string[]>
 > = {
   GET: ["/tier", "/health"],
-  POST: ["/trial/start", "/usage", "/checkout", "/portal"],
+  // /seats: the per-member count (#2580); without it every report stopped here.
+  POST: ["/trial/start", "/usage", "/seats", "/checkout", "/portal"],
 };
 
 /** The routes that carry the gate's app host (Stripe redirect URLs). */

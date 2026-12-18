@@ -2,30 +2,51 @@ import {
   AgentViaSchema,
   AudienceFilterSchema,
   FormatSchema,
+  InboxSearchGroupSchema,
+  InboxSearchScopeSchema,
+  InboxSearchSortSchema,
+  LABS_EARLY_ACCESS_FLAG,
+  OwnerIdsSchema,
   type Role,
+  SETTINGS_DIRECTORY_FLAG,
+  SearchQuerySchema,
+  SignInViaSchema,
 } from "@oa/shared";
 import {
   createRootRoute,
   createRoute,
   createRouter,
+  Navigate,
   type RouterHistory,
   redirect,
   useParams,
   useSearch,
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
+import { useTopFolders } from "./api/folders";
+import { useFlag, useFlagState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
+import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
-import type { AgentsTab } from "./bus/nav";
+import { FolderView } from "./folders/FolderView";
+import { MemoryOnboarding } from "./folders/MemoryOnboarding";
+import { Preferences } from "./handoff/Handoff";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
+import { trackInboxVisits } from "./inbox/inboxHistory";
+import {
+  type InboxUrlSearch,
+  legacyDecisionsSearch,
+  normalizePageParam,
+} from "./inbox/searchModel";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
 import { Archived } from "./library/Archived";
 import { Library } from "./library/Library";
 import { SearchPage } from "./library/Search";
 import type { Scope } from "./library/useLibraryQuery";
+import { parseLibraryView } from "./library/viewPreference";
 import { NoAccess } from "./pages/NoAccess";
 import { NotFound } from "./pages/NotFound";
 import { RenderError } from "./pages/RenderError";
@@ -33,7 +54,9 @@ import { SignIn } from "./pages/SignIn";
 import { useNoAgentsPage } from "./settings/AgentSetupCard";
 import { Connections } from "./settings/Agents";
 import { AuditLog, AuditLogNoAccess } from "./settings/AuditLog";
+import { AgentsSettings } from "./settings/agents/AgentsSettings";
 import { Directory } from "./settings/Directory";
+import { ExperimentalSettings } from "./settings/ExperimentalSettings";
 import { Instance } from "./settings/Instance";
 import { Integrations, type IntegrationsSearch } from "./settings/Integrations";
 import { Login } from "./settings/Login";
@@ -42,12 +65,12 @@ import { Notifications } from "./settings/Notifications";
 import { Plan } from "./settings/Plan";
 import { Profile } from "./settings/Profile";
 import { Gate, SettingsLayout } from "./settings/SettingsLayout";
-import { canAdminSpaces } from "./settings/spaces/access";
-import { Spaces } from "./settings/spaces/Spaces";
 import { Usage } from "./settings/Usage";
 import { Trash } from "./trash/Trash";
 import { Diff } from "./viewer/Diff";
+import { PresenterConsole } from "./viewer/PresenterConsole";
 import { Shell } from "./viewer/Shell";
+import { SlugRoute } from "./viewer/SlugRoute";
 
 // Placeholders; later tasks replace each with the real page.
 function Placeholder({ title }: { title: string }) {
@@ -81,7 +104,11 @@ const library = (path: string, scope: Scope) =>
     path,
     validateSearch: (s: Record<string, unknown>) => {
       const format = FormatSchema.safeParse(s.format);
-      const view = s.view === "grid" || s.view === "list" ? s.view : undefined;
+      const view = parseLibraryView(s.view);
+      const sort =
+        s.sort === "updated" || s.sort === "created" || s.sort === "title"
+          ? s.sort
+          : undefined;
       const via = AgentViaSchema.safeParse(s.agentVia);
       const audience = AudienceFilterSchema.safeParse(s.audience);
       return {
@@ -90,7 +117,11 @@ const library = (path: string, scope: Scope) =>
         ...(via.success && { agentVia: via.data }),
         ...(str(s.space) && { space: str(s.space) }),
         ...(audience.success && { audience: audience.data }),
-        ...(s.filter === "needs_answer" && { filter: s.filter }),
+        // #4339: ?asks=for_me; the older ?filter=needs_answer reads as it.
+        ...((s.asks === "for_me" || s.filter === "needs_answer") && {
+          asks: "for_me" as const,
+        }),
+        ...(sort && { sort }),
         ...(view && { view }),
       };
     },
@@ -104,22 +135,65 @@ function ViewerRoute() {
   return <Shell id={id} v={n} />;
 }
 
-/** Chromeless: the artifact alone, current version, same access as /a/$id. */
+/** Only the native iPhone viewer can request a fixed, chromeless version.
+ * The ordinary fullscreen link still follows the newest version. */
 function FullRoute() {
   const { id } = useParams({ strict: false }) as { id: string };
-  return <Shell id={id} chromeless />;
+  const { embed, v } = useSearch({ strict: false }) as {
+    embed?: unknown;
+    v?: unknown;
+  };
+  return embed === "ios" &&
+    typeof v === "string" &&
+    /^[1-9]\d*$/.test(v) &&
+    Number.isSafeInteger(Number(v)) ? (
+    <ReaderVersion id={id} version={Number(v)} />
+  ) : (
+    <Shell id={id} chromeless />
+  );
+}
+
+function ReaderVersion({ id, version }: { id: string; version: number }) {
+  const actions = useFlagState("mobile.native_actions");
+  const comments = useFlag("mobile.native_comments");
+  // Don't briefly display the latest page under an earlier version's label.
+  if (actions === null) return null;
+  return (
+    <Shell id={id} chromeless v={actions && comments ? version : undefined} />
+  );
+}
+
+function PresenterRoute() {
+  const on = useFlagState("slides.enabled");
+  const { id, v } = useParams({ strict: false }) as { id: string; v: string };
+  // A fragment keeps the random session token out of server logs and Referer.
+  const session = new URLSearchParams(location.hash.replace(/^#/, "")).get(
+    "session",
+  );
+  const version = Number(v);
+  if (
+    !Number.isSafeInteger(version) ||
+    version < 1 ||
+    !session ||
+    !/^[A-Za-z0-9_-]{22,128}$/.test(session)
+  )
+    return <NotFound />;
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  return <PresenterConsole id={id} version={version} session={session} />;
 }
 
 /** `/sign-in`: the SPA owns the chooser and the code forms. */
 function SignInRoute() {
-  const { error, next, method, via, link, dead } = useSearch({
+  const { error, next, method, via, link, relay, dead } = useSearch({
     strict: false,
   }) as {
     error?: string;
     next?: string;
     method?: string;
-    via?: "access" | "google";
+    via?: string;
     link?: string;
+    relay?: string;
     dead?: string;
   };
   return (
@@ -130,6 +204,7 @@ function SignInRoute() {
       method={method}
       via={via}
       link={link === "1"}
+      relay={relay === "1"}
     />
   );
 }
@@ -147,17 +222,111 @@ function DiffRoute() {
   return <Diff key={`${id}:${a}:${b}`} id={id} from={a} to={b} />;
 }
 
-const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
+/** #1499: folder view, strictly gated behind Quonfig `folders.enabled` (fail closed when off). */
+function FolderRoute() {
+  const on = useFlagState("folders.enabled");
+  const { folderId } = useParams({ strict: false }) as { folderId: string };
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  return <FolderView key={folderId} folderId={folderId} />;
+}
+
+/** #4384: /memory route, gated behind memory.enabled (fail closed when off). */
+function MemoryRoute() {
+  const on = useFlagState("memory.enabled");
+  const topQ = useTopFolders(undefined, { enabled: on === true });
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  const sealed = topQ.data?.pages
+    .flatMap((p) => p.items)
+    .find((f) => f.kind === "sealed");
+  if (topQ.isPending)
+    return (
+      <div className="mx-auto max-w-[960px] p-6" aria-busy="true">
+        <div
+          className="oa-ft-shimmer-line"
+          style={{ width: 160, height: 22 }}
+        />
+        <div
+          className="oa-ft-shimmer-line mt-4"
+          style={{ width: "60%", height: 14 }}
+        />
+      </div>
+    );
+  if (sealed) return <FolderView key={sealed.id} folderId={sealed.id} />;
+  return <MemoryOnboarding />;
+}
+const memory = route("/memory", MemoryRoute);
+
+const folder = (path: string) =>
+  createRoute({
+    getParentRoute: () => root,
+    path,
+    validateSearch: (s: Record<string, unknown>) => {
+      const format = FormatSchema.safeParse(s.format);
+      const view = parseLibraryView(s.view);
+      const sort =
+        s.sort === "updated" || s.sort === "created" || s.sort === "title"
+          ? s.sort
+          : undefined;
+      const audience = AudienceFilterSchema.safeParse(s.audience);
+      return {
+        ...(format.success && { format: format.data }),
+        ...(str(s.agent) && { agent: str(s.agent) }),
+        ...(audience.success && { audience: audience.data }),
+        ...(sort && { sort }),
+        ...(view && { view }),
+        // #4339 / #4382: "Needs my answer" and full Library filters at every folder depth.
+        ...(s.asks === "for_me" && { asks: "for_me" as const }),
+      };
+    },
+    component: FolderRoute,
+  });
+
+const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates"]);
 const inbox = createRoute({
   getParentRoute: () => root,
   path: "/inbox",
-  validateSearch: (s: Record<string, unknown>) => ({
-    ...(typeof s.tab === "string" &&
-      INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
-  }),
+  beforeLoad: ({ location }) => {
+    const raw = location.search as Record<string, unknown>;
+    if (raw.tab === "decisions" || raw.scope === "decisions") {
+      throw redirect({
+        to: "/inbox",
+        search: legacyDecisionsSearch(raw),
+        replace: true,
+      });
+    }
+  },
+  validateSearch: (s: Record<string, unknown>): InboxUrlSearch => {
+    const scope = InboxSearchScopeSchema.safeParse(s.scope);
+    const sort = InboxSearchSortSchema.safeParse(s.sort);
+    const group = InboxSearchGroupSchema.safeParse(s.group);
+    const page = normalizePageParam(s.page);
+    return {
+      ...(typeof s.tab === "string" &&
+        INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
+      ...(typeof s.q === "string" && s.q.length > 0 && { q: s.q }),
+      ...(scope.success && { scope: scope.data }),
+      ...(sort.success && { sort: sort.data }),
+      ...(group.success && { group: group.data }),
+      ...(page !== undefined && { page }),
+    };
+  },
   component: function InboxRoute() {
-    const { tab } = useSearch({ strict: false }) as { tab?: InboxTab };
-    return <InboxPage tab={tab} />;
+    const search = useSearch({ strict: false }) as InboxUrlSearch;
+    return <InboxPage tab={search.tab} urlSearch={search} />;
+  },
+});
+
+const decisions = createRoute({
+  getParentRoute: () => root,
+  path: "/decisions",
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: "/inbox",
+      search: legacyDecisionsSearch(search as Record<string, unknown>),
+      replace: true,
+    } as never);
   },
 });
 
@@ -166,7 +335,21 @@ const search = createRoute({
   path: "/search",
   validateSearch: (s: Record<string, unknown>) => ({
     q: s.q == null ? "" : String(s.q),
+    owner: str(s.owner),
+    owners: OwnerIdsSchema.safeParse(s.owners).data,
+    formats: str(s.formats),
+    format: FormatSchema.safeParse(s.format).data,
+    scope: SearchQuerySchema.shape.scope.safeParse(s.scope).data,
+    agent: str(s.agent),
+    agentVia: AgentViaSchema.safeParse(s.agentVia).data,
+    madeByAgent: String(s.madeByAgent) === "true" || undefined,
+    updatedSince: str(s.updatedSince),
+    updatedBefore: str(s.updatedBefore),
+    sort: SearchQuerySchema.shape.sort.safeParse(s.sort).data,
+    // #4339: "Needs my answer".
+    asks: s.asks === "for_me" ? ("for_me" as const) : undefined,
     ...(str(s.space) && { space: str(s.space) }),
+    ...(str(s.folderId) && { folderId: str(s.folderId) }),
   }),
   component: SearchPage,
 });
@@ -199,24 +382,137 @@ function BusRoute({ children }: { children: React.ReactNode }) {
   return ok ? children : <NotFound />;
 }
 
-/** #1293: the Agents sidebar page's tabs; `?in=` scopes the roster, `?ns=` opens a namespace. */
-const agents = (path: AgentsTab) =>
+/**
+ * #3533 slice 1: the Agents page's Namespaces and Roles and access tabs moved
+ * to Settings › Agents. #3933 PR 2 moves them back into the consolidated
+ * Agents view when `agents.consolidated_view` is on: `/agents/roles` and
+ * `/agents/projects` become real sub-tabs, and the old `/agents/namespaces`
+ * link lands on Projects. With the flag off (the default), every one of them
+ * keeps its old destination in Settings › Agents, keeping `?ns=` and
+ * `?proposal=` exactly as they were. Anyone the bus pages are closed to still
+ * gets Not found, and no bus call.
+ */
+const agentsSubTab = (
+  path: string,
+  tab: AgentsTab,
+  /** The Settings › Agents section the old link landed on (flag off). */
+  hash: "projects" | "roles",
+) =>
   createRoute({
     getParentRoute: () => root,
     path,
     validateSearch: (s: Record<string, unknown>) => ({
-      ...(str(s.in) && { in: str(s.in) }),
       ...(str(s.ns) && { ns: str(s.ns) }),
+      ...(str(s.proposal) && { proposal: str(s.proposal) }),
     }),
-    component: function AgentsRoute() {
-      const q = useSearch({ strict: false }) as { in?: string; ns?: string };
+    component: function AgentsSubTabRoute() {
+      const ok = useCanUseBus();
+      const on = useFlagState("agents.consolidated_view");
+      const q = useSearch({ strict: false }) as {
+        ns?: string;
+        proposal?: string;
+      };
+      if (ok === null || on === null) return null;
+      if (!ok) return <NotFound />;
+      if (!on)
+        return (
+          <Navigate
+            to="/settings/agents"
+            search={{
+              ...(q.ns && { ns: q.ns }),
+              ...(q.proposal && { proposal: q.proposal }),
+            }}
+            hash={hash}
+            replace
+          />
+        );
       return (
-        <BusRoute>
-          <AgentsPage tab={path} scope={q.in} ns={q.ns} />
-        </BusRoute>
+        <AgentsTabs
+          tab={tab}
+          ns={q.ns}
+          proposal={tab === "roles" ? q.proposal : undefined}
+        />
       );
     },
   });
+
+/**
+ * #3533 slice 2: the Agents page, one list with its details panel. #3933 PR 2
+ * turns it into the consolidated view's Sessions tab when the flag is on.
+ * `?in=` still scopes the list to a project.
+ */
+const agents = createRoute({
+  getParentRoute: () => root,
+  path: "/agents",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(str(s.in) && { in: str(s.in) }),
+  }),
+  component: function AgentsRoute() {
+    const on = useFlagState("agents.consolidated_view");
+    const q = useSearch({ strict: false }) as { in?: string };
+    if (on === null) return null;
+    return (
+      <BusRoute>
+        {on ? (
+          <AgentsTabs tab="sessions" scope={q.in} />
+        ) : (
+          <AgentsPage scope={q.in} />
+        )}
+      </BusRoute>
+    );
+  },
+});
+
+/** `/agents/sessions`: the consolidated view's default tab (flag on), else the existing page. */
+const sessions = createRoute({
+  getParentRoute: () => root,
+  path: "/agents/sessions",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(str(s.in) && { in: str(s.in) }),
+  }),
+  component: function AgentsSessionsRoute() {
+    const on = useFlagState("agents.consolidated_view");
+    const q = useSearch({ strict: false }) as { in?: string };
+    if (on === null) return null;
+    return (
+      <BusRoute>
+        {on ? (
+          <AgentsTabs tab="sessions" scope={q.in} />
+        ) : (
+          <AgentsPage scope={q.in} />
+        )}
+      </BusRoute>
+    );
+  },
+});
+
+/**
+ * Settings › Agents (#3533): empty for anyone the bus pages are closed to.
+ * #3933 PR 2: with the consolidated view on, this page is gone and redirects
+ * to Agents › Roles, keeping `?ns=` and `?proposal=` (so a handover link
+ * still lands on its card).
+ */
+function AgentsSettingsRoute() {
+  const q = useSearch({ strict: false }) as { ns?: string; proposal?: string };
+  const on = useFlagState("agents.consolidated_view");
+  if (on === null) return null;
+  return (
+    <BusRoute>
+      {on ? (
+        <Navigate
+          to="/agents/roles"
+          search={{
+            ...(q.ns && { ns: q.ns }),
+            ...(q.proposal && { proposal: q.proposal }),
+          }}
+          replace
+        />
+      ) : (
+        <AgentsSettings ns={q.ns} />
+      )}
+    </BusRoute>
+  );
+}
 
 /** Settings › Machines: full, revoke-only for a capped member with a machine left (#1447), else Not found. */
 function MachinesRoute() {
@@ -246,26 +542,6 @@ const gated = (
       </Gate>
     ),
   });
-/** Hosted only; org admins and members who manage a space. Guests go to /shared. */
-function SpacesRoute() {
-  const state = useMe();
-  if (state.status !== "authed") return null;
-  const role = state.me.user.role;
-  const ok = canAdminSpaces(state.me);
-  return (
-    <Gate
-      allow={ok ? [role] : []}
-      redirects={{
-        guest: "/shared",
-        member: "/settings/connections",
-        owner: "/settings/connections",
-        admin: "/settings/connections",
-      }}
-    >
-      <Spaces />
-    </Gate>
-  );
-}
 /** Revoke-only with nothing to revoke: no Connections page, so Profile, the first tab. */
 function ConnectionsRoute() {
   const none = useNoAgentsPage();
@@ -276,6 +552,55 @@ function ConnectionsRoute() {
       redirects={{ guest: "/shared", member: to, owner: to, admin: to }}
     >
       <Connections />
+    </Gate>
+  );
+}
+/**
+ * #4308: Settings > Experimental. Not found while labs.early_access is off
+ * (the API 404s too); with it on, owners and admins only, as Instance.
+ */
+function ExperimentalRoute() {
+  const on = useFlagState(LABS_EARLY_ACCESS_FLAG);
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  return (
+    <Gate
+      allow={ADMINS}
+      redirects={{ guest: "/shared", member: "/settings/connections" }}
+    >
+      <ExperimentalSettings />
+    </Gate>
+  );
+}
+/**
+ * Settings > Directory: hidden behind `settings.directory` (Refs #4838).
+ * While off, redirect cleanly to `/settings/profile` (guests go to `/shared`)
+ * without mounting Directory or calling `/api/v1/directory`.
+ */
+function DirectoryRoute() {
+  const on = useFlagState(SETTINGS_DIRECTORY_FLAG);
+  if (on === null) return null;
+  if (!on) {
+    return (
+      <Gate
+        allow={[]}
+        redirects={{
+          guest: "/shared",
+          member: "/settings/profile",
+          owner: "/settings/profile",
+          admin: "/settings/profile",
+        }}
+      >
+        {null}
+      </Gate>
+    );
+  }
+  return (
+    <Gate
+      allow={ADMINS}
+      redirects={{ guest: "/shared", member: "/settings/connections" }}
+    >
+      <Directory />
     </Gate>
   );
 }
@@ -365,12 +690,15 @@ const routeTree = root.addChildren([
   library("/shared", "shared"),
   library("/team", "team"),
   inbox,
+  decisions,
   search,
   archived,
   trash,
-  agents("/agents"),
-  agents("/agents/namespaces"),
-  agents("/agents/roles"),
+  agents,
+  sessions,
+  agentsSubTab("/agents/namespaces", "projects", "projects"),
+  agentsSubTab("/agents/roles", "roles", "roles"),
+  agentsSubTab("/agents/projects", "projects", "projects"),
   // #3293: Share notices are gone; old links land on Agents.
   createRoute({
     getParentRoute: () => root,
@@ -382,9 +710,17 @@ const routeTree = root.addChildren([
   route("/a/$id", ViewerRoute),
   route("/a/$id/v/$v", ViewerRoute),
   route("/a/$id/full", FullRoute),
+  route("/a/$id/v/$v/presenter", PresenterRoute),
   route("/a/$id/diff/$from/$to", DiffRoute),
+  // #3997, #4296: readable links. The `@` prefix keeps it off every other
+  // two-segment path; the server has already gated it on artifacts.slug_urls.
+  route("/@{$handle}/$slug", SlugRoute),
+  folder("/f/$folderId"),
+  folder("/folders/$folderId"),
+  memory,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
+    gated("/settings/preferences", [...ADMINS, "member"], "/", Preferences),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),
     // #2864: no passkey UI, so Security is gone; old links land on Profile.
     createRoute({
@@ -399,28 +735,38 @@ const routeTree = root.addChildren([
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/spaces",
-      component: SpacesRoute,
+      beforeLoad: () => {
+        throw redirect({ to: "/", replace: true, search: {} } as never);
+      },
     }),
-    gated("/settings/directory", ADMINS, "/settings/connections", Directory),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/directory",
+      component: DirectoryRoute,
+    }),
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/connections",
       component: ConnectionsRoute,
     }),
-    // #1293: Settings › Agents is now Connections; old links keep working.
+    // #3533: Settings › Agents is a page again, holding what the Agents page
+    // no longer carries. It was #1293's redirect to Connections until now;
+    // Connections itself is unchanged.
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/agents",
-      beforeLoad: ({ location }) => {
-        throw redirect({
-          to: "/settings/connections",
-          search: location.search,
-          hash: location.hash,
-          replace: true,
-        } as never);
-      },
+      validateSearch: (s: Record<string, unknown>) => ({
+        ...(str(s.ns) && { ns: str(s.ns) }),
+        ...(str(s.proposal) && { proposal: str(s.proposal) }),
+      }),
+      component: AgentsSettingsRoute,
     }),
     gated("/settings/instance", ADMINS, "/settings/connections", Instance),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/experimental",
+      component: ExperimentalRoute,
+    }),
     integrations,
     // Owners and admins, also while the plan locks the instance.
     gated("/settings/plan", ADMINS, "/settings/connections", Plan),
@@ -443,11 +789,14 @@ const routeTree = root.addChildren([
       const error = typeof s.error === "string" ? s.error : undefined;
       const next = str(s.next);
       const method = s.method === "code" ? "code" : undefined;
-      // Which sign-in refused a no_access (#799); anything else is dropped.
-      const via = s.via === "access" || s.via === "google" ? s.via : undefined;
+      // Which sign-in refused a no_access (#799, #3087); anything else is dropped.
+      const parsedVia = SignInViaSchema.safeParse(s.via);
+      const via = parsedVia.success ? parsedVia.data : undefined;
       // #2590 G2: link=1 (the server holds a refused guest's address);
       // anything else is dropped. Never an address in the URL.
       const link = s.link === "1" || s.link === 1 ? "1" : undefined;
+      // #3087: relay=1 (Apple Hide My Email private relay when codes are off).
+      const relay = s.relay === "1" || s.relay === 1 ? "1" : undefined;
       // #3029: the dashboard's own redirect from a path it has no route for.
       const dead = s.dead === "1" || s.dead === 1 ? "1" : undefined;
       return {
@@ -457,6 +806,7 @@ const routeTree = root.addChildren([
         ...(method && { method }),
         ...(via && { via }),
         ...(link && { link }),
+        ...(relay && { relay }),
       };
     },
     component: SignInRoute,
@@ -464,8 +814,8 @@ const routeTree = root.addChildren([
   route("*", NotFound),
 ]);
 
-export const createAppRouter = (history?: RouterHistory) =>
-  createRouter({
+export const createAppRouter = (history?: RouterHistory) => {
+  const app = createRouter({
     routeTree,
     history,
     parseSearch,
@@ -473,6 +823,9 @@ export const createAppRouter = (history?: RouterHistory) =>
     // A page that throws renders this in the layout's outlet, never a blank app.
     defaultErrorComponent: RenderError,
   });
+  if (app.history) trackInboxVisits(app.history);
+  return app;
+};
 
 export const router = createAppRouter();
 

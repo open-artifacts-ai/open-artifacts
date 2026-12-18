@@ -1,21 +1,47 @@
-import { planOf } from "@oa/shared";
+import { type WorkerPlanEnv, workerPlanOf } from "@oa/shared";
 import { logAuth } from "../auth/audit.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
-import { type GoneReason, runtimeStub } from "./do.js";
+import {
+  closeRuntimeTargets,
+  MAX_CLOSE,
+  type TargetResult,
+} from "../page-reads/index.js";
+import type { GoneReason } from "./do.js";
 import { presenceStub } from "./presence.js";
+
+export { closeRuntimeTargets, MAX_CLOSE, type TargetResult };
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 
-/** At most this many artifact DOs are signalled per call (best effort). */
-export const MAX_CLOSE = 50;
+/**
+ * Revokes every OAuth grant (KV, outside D1) one user holds, as outbox work
+ * (kind `grants`): ok when the revocation ran to the end, not ok when it
+ * threw (the entry stays and is tried again). Never throws.
+ */
+export async function revokeGrantsResult(
+  env: Env,
+  userId: string,
+): Promise<TargetResult> {
+  try {
+    const { revokeAllGrants } = await import("../mcp/oauth-api.js");
+    const { complete } = await revokeAllGrants(env, userId);
+    return { id: userId, ok: complete };
+  } catch (e) {
+    logError("revoke_grants_failed", e);
+    return { id: userId, ok: false };
+  }
+}
 
 /**
- * Closes the live-data sockets (4403) of each artifact's runtime DO after an
- * access change (share revoked, visibility changed, deleted, member removed).
- * Subscribers reconnect through the shell, which re-checks access. Runs in
- * waitUntil when a context is given; never throws. `gone` is the R.events
- * frame's reason: "deleted" for a soft delete, "changed" otherwise.
+ * Fire-and-forget form of closeRuntimeTargets: runs in waitUntil when a
+ * context is given, so the response never waits on it. Never throws.
+ */
+/**
+ * Closes runtime sockets for `ids`. Runs in waitUntil when `ctx` is given;
+ * when `ctx` is omitted (e.g. direct-share downgrades/revocations, #4201),
+ * awaits closure synchronously with retries on failed targets so connected
+ * sockets stop receiving live broadcasts immediately. Never throws.
  */
 export async function closeRuntimeSockets(
   env: Pick<Env, "ARTIFACT_RUNTIME" | "DOC_ROOM" | "DB">,
@@ -24,45 +50,17 @@ export async function closeRuntimeSockets(
   ctx?: Ctx,
   gone: GoneReason = "changed",
 ): Promise<void> {
-  const targets = [...new Set(ids)].slice(0, MAX_CLOSE);
-  const all = Promise.allSettled([
-    ...targets.map((id) => runtimeStub(env, id).closeSockets(reason, gone)),
-    closeDocRooms(env, targets, reason, gone),
-  ]).then((rs) => {
-    for (const r of rs)
-      if (r.status === "rejected") logError("close_sockets_failed", r.reason);
-  });
+  const run = async () => {
+    let pending = [...new Set(ids)];
+    const attempts = ctx ? 1 : 3;
+    for (let attempt = 0; attempt < attempts && pending.length > 0; attempt++) {
+      const results = await closeRuntimeTargets(env, pending, reason, gone);
+      pending = results.filter((r) => !r.ok).map((r) => r.id);
+    }
+  };
+  const all = run().catch((e) => logError("close_sockets_failed", e));
   if (ctx) ctx.waitUntil(all);
   else await all;
-}
-
-/**
- * The doc rooms (#1100) among `ids` close too: 4403, or 4404 for a deleted
- * doc. One D1 read picks the docs, so no room is created for a plain artifact.
- * Unbound DOC_ROOM: nothing to close.
- */
-async function closeDocRooms(
-  env: Pick<Env, "DOC_ROOM" | "DB">,
-  ids: readonly string[],
-  reason: string,
-  gone: GoneReason,
-): Promise<void> {
-  const rooms = env.DOC_ROOM;
-  if (!rooms || ids.length === 0) return;
-  const marks = ids.map(() => "?").join(",");
-  const { results } = await env.DB.prepare(
-    `SELECT id FROM artifacts WHERE doc = 1 AND id IN (${marks})`,
-  )
-    .bind(...ids)
-    .all<{ id: string }>();
-  const rs = await Promise.allSettled(
-    results.map((r) =>
-      rooms
-        .get(rooms.idFromName(r.id))
-        .closeSockets(reason, gone === "deleted" ? "deleted" : "changed"),
-    ),
-  );
-  for (const r of rs) if (r.status === "rejected") throw r.reason;
 }
 
 /** Retries of a failed UserPresence.closeAll call inside revokeUserLive. */
@@ -89,15 +87,42 @@ export async function revokeUserLive(
   reason: string,
   ctx?: Ctx,
 ): Promise<void> {
-  const run = (async () => {
+  const run = revokeUserLiveResult(env, userId, reason).then(
+    () => undefined,
+    (e) => logError("revoke_user_live_failed", e),
+  );
+  if (ctx) {
+    try {
+      ctx.waitUntil(run);
+      return;
+    } catch (e) {
+      logError("revoke_user_live_failed", e);
+    }
+  }
+  await run;
+}
+
+/**
+ * revokeUserLive's work, with a result: ok when the user's presence DO
+ * acknowledged closeAll, not ok when it never did (the retries and the
+ * markRevoked fallback of revokeUserLive still ran, so new accepts are
+ * refused, but open sockets wait for their TTL) or the binding is missing.
+ * Never throws.
+ */
+export async function revokeUserLiveResult(
+  env: Pick<Env, "USER_PRESENCE">,
+  userId: string,
+  reason: string,
+): Promise<TargetResult> {
+  try {
     if (!env.USER_PRESENCE) {
       logError("presence_unbound", new Error("USER_PRESENCE is not bound"));
-      return;
+      return { id: userId, ok: false };
     }
     for (let attempt = 0; ; attempt++) {
       try {
         await presenceStub(env, userId)?.closeAll(reason);
-        return;
+        return { id: userId, ok: true };
       } catch (e) {
         if (attempt >= REVOKE_RETRIES) {
           logError("revoke_user_live_failed", e);
@@ -109,16 +134,10 @@ export async function revokeUserLive(
     }
     logAuth({ evt: "presence_revoke_failed", uid: userId });
     await presenceStub(env, userId)?.markRevoked();
-  })().catch((e) => logError("revoke_user_live_failed", e));
-  if (ctx) {
-    try {
-      ctx.waitUntil(run);
-      return;
-    } catch (e) {
-      logError("revoke_user_live_failed", e);
-    }
+  } catch (e) {
+    logError("revoke_user_live_failed", e);
   }
-  await run;
+  return { id: userId, ok: false };
 }
 
 /** Users revoked concurrently per page by revokeUsersLive. */
@@ -134,8 +153,8 @@ export const REVOKE_PAGE = 50;
  */
 export const REVOKE_FANOUT_CAP = { free: 20, paid: 450 } as const;
 
-export const revokeFanoutCap = (env: Pick<Env, "PLAN">): number =>
-  REVOKE_FANOUT_CAP[planOf(env.PLAN)];
+export const revokeFanoutCap = (env: WorkerPlanEnv): number =>
+  REVOKE_FANOUT_CAP[workerPlanOf(env)];
 
 /**
  * revokeUserLive for many users after a space-wide narrowing (a mapping
@@ -151,7 +170,7 @@ export const revokeFanoutCap = (env: Pick<Env, "PLAN">): number =>
  * the response never waits on it. Never throws.
  */
 export async function revokeUsersLive(
-  env: Pick<Env, "USER_PRESENCE" | "PLAN">,
+  env: Pick<Env, "USER_PRESENCE"> & WorkerPlanEnv,
   userIds: readonly string[],
   reason: string,
   ctx?: Ctx,

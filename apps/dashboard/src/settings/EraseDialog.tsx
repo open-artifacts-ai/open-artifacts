@@ -106,8 +106,8 @@ export function EraseDialog({
           <p className="m-0">
             This deletes what's left of {first}'s account: their name and email,
             logins, agent connections and tokens, the shares they received, and
-            their space roles. It can't be undone, and they can't be restored
-            afterwards.
+            their shared folder roles. It can't be undone, and they can't be
+            restored afterwards.
           </p>
           <p className="m-0">
             What stays: work they published, shown as from a former member;

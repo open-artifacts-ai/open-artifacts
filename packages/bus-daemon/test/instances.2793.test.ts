@@ -1,7 +1,9 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,6 +19,7 @@ import {
   instanceFile,
   instancesDir,
   listInstances,
+  renewInstance,
   saveInstance,
 } from "../src/instances.ts";
 
@@ -117,6 +120,33 @@ describe("instance key file checks (#2793 S1b)", () => {
     expect(listInstances(h).map((i) => i.name)).toEqual(["work"]);
   });
 
+  it("renewal requires an existing secondary with the same name and address", () => {
+    const h = scratch();
+    expect(() => renewInstance(c, h)).toThrow(/no instance/);
+    expect(() => renewInstance({ ...c, name: "main" }, h)).toThrow(
+      /no instance/,
+    );
+    saveInstance(c, h);
+    const file = instanceFile(c.name, h);
+    const marker = join(instancesDir(h), "work.revoked");
+    writeFileSync(marker, "{}");
+    const before = readFileSync(file, "utf8");
+    expect(() => renewInstance({ ...c, hub: `${c.hub}/different` }, h)).toThrow(
+      /changed/,
+    );
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(existsSync(marker)).toBe(true);
+    expect(() => credentialsFor(c.name, h)).toThrow(/login --instance/);
+    const fresh = `oa_machine_${"c".repeat(32)}`;
+    renewInstance({ ...c, hub: `${c.hub}/`, machine_token: fresh }, h);
+    expect(credentialsFor(c.name, h)).toMatchObject({
+      hub: c.hub,
+      machine_token: fresh,
+    });
+    expect(existsSync(marker)).toBe(false);
+    expect(() => saveInstance(c, h)).toThrow(/already exists/);
+  });
+
   posixOnly("refuses a symlinked key file", () => {
     const h = scratch();
     saveInstance(c, h);
@@ -125,6 +155,8 @@ describe("instance key file checks (#2793 S1b)", () => {
     rmSync(instanceFile("work", h));
     symlinkSync(real, instanceFile("work", h));
     expect(() => credentialsFor("work", h)).toThrow(/not a link/);
+    expect(() => renewInstance(c, h)).toThrow(/not a link/);
+    expect(readFileSync(real, "utf8")).toBe("{}");
     expect(listInstances(h).find((i) => i.name === "work")?.hub).toBe("");
   });
 
@@ -138,6 +170,7 @@ describe("instance key file checks (#2793 S1b)", () => {
     rmSync(join(h, "instances"), { recursive: true });
     symlinkSync(elsewhere, join(h, "instances"));
     expect(() => credentialsFor("work", h)).toThrow(/real folder/);
+    expect(() => renewInstance(c, h)).toThrow(/real folder/);
     expect(() =>
       saveInstance({ ...c, name: "two", hub: "https://t.example.com" }, h),
     ).toThrow(/real folder/);

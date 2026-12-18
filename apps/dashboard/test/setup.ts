@@ -36,6 +36,25 @@ if (!Element.prototype.scrollIntoView)
   Element.prototype.scrollIntoView = () => {};
 
 // Sonner keeps toasts in module state; start each test with none.
+// Also clear #3999 comment draft / mention recency storage between tests so
+// unsent drafts or picks in one test never leak into the next.
 afterEach(() => {
   toast.dismiss();
+  for (const store of [window.sessionStorage, window.localStorage]) {
+    try {
+      const drop: string[] = [];
+      for (let i = 0; i < store.length; i++) {
+        const k = store.key(i);
+        if (
+          k?.startsWith("oa:comment-draft:") ||
+          k?.startsWith("oa:recent-mentions:")
+        ) {
+          drop.push(k);
+        }
+      }
+      for (const k of drop) store.removeItem(k);
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }
 });

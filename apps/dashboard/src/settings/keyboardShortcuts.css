@@ -1,0 +1,88 @@
+/* #4662, smTHJnQqMLvDuzdW v1, web Profile card. */
+.oa-shortcut {
+  -webkit-font-smoothing: antialiased;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid light-dark(#e0e4ea, #2a303b);
+  border-radius: 13px;
+  background: light-dark(#fff, #1b1f27);
+  color: light-dark(#15181c, #eef1f6);
+  font:
+    400 13.5px / 1.45 -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    "Segoe UI",
+    Inter,
+    sans-serif;
+}
+@media (max-width: 600px) {
+  .oa-shortcut {
+    padding: 16px;
+  }
+}
+.oa-shortcut strong {
+  font-size: 14px;
+}
+.oa-shortcut p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: light-dark(#464e59, #b8c0ce);
+}
+.oa-shortcut .keySwitch {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 10px;
+}
+.oa-shortcut .keySwitch:focus-visible {
+  outline: 2px solid light-dark(#1d45b8, #a4b9ff);
+  outline-offset: 3px;
+}
+.oa-shortcut .keySwitch i {
+  width: 36px;
+  height: 21px;
+  padding: 3px;
+  border-radius: 22px;
+  display: flex;
+  background: light-dark(#656e7b, #8993a3);
+  align-items: center;
+}
+.oa-shortcut .keySwitch i::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  background: white;
+  border-radius: 100%;
+  box-shadow: 0 1px 3px #0003;
+}
+.oa-shortcut .keySwitch[aria-checked="true"] i {
+  background: light-dark(#1d45b8, #a4b9ff);
+  justify-content: flex-end;
+}
+.oa-shortcut .warnA {
+  grid-column: 1 / -1;
+  color: light-dark(#be2f1c, #ff7f6b);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+.oa-shortcut .warnA button {
+  min-width: 44px;
+  min-height: 44px;
+  flex: none;
+  padding: 5px;
+  cursor: pointer;
+  text-decoration: underline;
+  font-weight: 600;
+}

@@ -5,12 +5,17 @@ it("accepts exactly the known kinds", () => {
   expect(AGENT_KINDS).toEqual([
     "claude-code",
     "opencode",
+    "cyberstrike",
     "pi",
     "omp",
     "hermes",
     "openclaw",
     "codex",
     "antigravity",
+    "freehand",
+    "t3code",
+    "kimi-work",
+    "gemini-cli",
   ]);
   for (const k of AGENT_KINDS) expect(AgentKindSchema.parse(k)).toBe(k);
   expect(AgentKindSchema.safeParse("cursor").success).toBe(false);

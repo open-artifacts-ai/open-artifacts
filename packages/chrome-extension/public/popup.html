@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Artifacts</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="popup">
+    <header class="header">
+      <h1>Open Artifacts</h1>
+      <button id="options-btn" type="button" class="icon-btn" title="Extension Options">Options</button>
+    </header>
+
+    <div class="field">
+      <label for="instance-select">Instance</label>
+      <select id="instance-select"></select>
+    </div>
+
+    <div id="auth-banner" class="banner warning" hidden></div>
+
+    <div class="field">
+      <label for="folder-select">Folder</label>
+      <select id="folder-select">
+        <option value="">My Artifacts (root)</option>
+      </select>
+    </div>
+
+    <div id="version-banner" class="version-row" hidden>
+      <span class="hint">Previously captured — will publish next version.</span>
+      <label class="checkbox">
+        <input id="publish-as-new" type="checkbox">
+        <span>Publish as new</span>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="capture-btn" type="button" class="primary">Capture Page (Private)</button>
+      <button id="folder-upload-btn" type="button">Publish Local Folder…</button>
+    </div>
+
+    <div id="status" class="status" hidden></div>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

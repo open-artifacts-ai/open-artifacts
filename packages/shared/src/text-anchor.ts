@@ -1,4 +1,9 @@
-import { ANCHOR_LIMITS, type BlockHint, type TextAnchor } from "./anchor.js";
+import {
+  ANCHOR_LIMITS,
+  BLOCK_ID_RE,
+  type BlockHint,
+  type TextAnchor,
+} from "./anchor.js";
 
 // Pure text anchoring over a flat string (UTF-16 offsets, as in JS strings).
 // No DOM, no dependencies. The runtime maps DOM ranges to these offsets.
@@ -65,6 +70,7 @@ export function createTextAnchor(
   end: number,
   version: number,
   block?: BlockHint,
+  blockId?: string,
 ): TextAnchor {
   let s = snap(text, Math.max(0, Math.min(start, text.length)), -1);
   let e = snap(text, Math.max(s, Math.min(end, text.length)), 1);
@@ -81,6 +87,7 @@ export function createTextAnchor(
     suffix: text.slice(e, se),
   };
   if (block && Object.keys(block).length > 0) anchor.block = block;
+  if (blockId && BLOCK_ID_RE.test(blockId)) anchor.blockId = blockId;
   return anchor;
 }
 

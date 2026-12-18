@@ -29,6 +29,7 @@ const inHub = <R>(h: Stub, fn: (i: BusHub, s: DurableObjectState) => R) =>
 const clock = (h: Stub, ms: number) =>
   inHub(h, (i) => BusHub.setTestClock(i, ms));
 const MIN = 60_000;
+const HOUR = 60 * MIN;
 
 /** Seeds one agent row (and its away reservation when closed). */
 const seed = (
@@ -81,10 +82,15 @@ const exists = (h: Stub, id: string) =>
         .one().n === 1,
   );
 const alarms = async (h: Stub, n: number) => {
-  // Seeded rows arm nothing: arm the alarm as a close would.
-  await inHub(h, (_, s) => s.storage.setAlarm(Date.now() + 1));
+  // Seeded rows arm nothing: arm the alarm as a close would. An hour out, so
+  // workerd never fires it on its own (#2583): a 1 ms alarm could start by
+  // itself, so runDurableObjectAlarm found none to run and the count read the
+  // rows mid-pass. runDurableObjectAlarm runs it now, whatever its time.
+  await inHub(h, (_, s) => s.storage.setAlarm(Date.now() + HOUR));
   for (let k = 0; k < n; k++) {
-    await runDurableObjectAlarm(h);
+    const ran = await runDurableObjectAlarm(h);
+    // The first pass always runs: the alarm above is still set.
+    if (k === 0) expect(ran).toBe(true);
     // The alarm's own writes land before it resolves; what it started (index
     // calls, recorded writes) is done when the hub is idle.
     await idleOf(h);
@@ -392,6 +398,11 @@ describe("role holders and named-by-words (#2311)", () => {
     expect(isDefaultAgentName("pi-2", "pi", false)).toBe(true);
     expect(isDefaultAgentName("codex-4-5", "codex", false)).toBe(true);
     expect(isDefaultAgentName("hermes-4", "hermes", false)).toBe(true);
+    for (const kind of ["kimi-work", "gemini-cli"]) {
+      expect(isDefaultAgentName(`${kind}-2`, kind, false)).toBe(true);
+      expect(isDefaultAgentName(`${kind}-docs`, kind, false)).toBe(false);
+      expect(isDefaultAgentName(`${kind}-2`, "codex", false)).toBe(false);
+    }
     for (const n of ["pi-docs", "codex-reviewer", "hermes-myrepo", "agent-x"])
       expect(isDefaultAgentName(n, n.split("-")[0] ?? "", false)).toBe(false);
   });

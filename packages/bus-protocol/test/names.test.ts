@@ -191,8 +191,16 @@ describe("reserved bus names", () => {
       ["...", "agent"],
       // letters or digits outside ASCII: no half-names
       ["\u65e5\u672c\u8a9e", "agent"],
-      ["caf\u00e9 (2)", "agent"],
       ["\u65e5\u672c Owner", "agent"],
+      // #1706: accented Latin folds to plain ASCII instead of falling back
+      ["caf\u00e9 (2)", "cafe 2"],
+      ["Caf\u00e9 \u00fcber", "Cafe uber"],
+      ["Caf\u00e9 \u00fcber (v2)!", "Cafe uber v2"],
+      ["Backend: #1583", "Backend 1583"],
+      ["Stra\u00dfe 2", "Strasse 2"],
+      ["S\u00f8ren Kierkegaard", "Soren Kierkegaard"],
+      ["\ufb01le name", "file name"],
+      ["\uff21\uff22\uff23", "ABC"],
       // still refused after cleaning
       ["(1.2.3.4)", "agent"],
       ["Open(Bus)", "agent"],
@@ -225,6 +233,9 @@ describe("reserved bus names", () => {
       "OA Owner (2)",
       "a@b.com",
       "Owner \u{1F680}",
+      // #1706: folding a letter is dropping the character it was written with,
+      // so the folded name is a different name (no away-address reclaim).
+      "caf\u00e9",
     ])
       expect(droppedRefusedChars(x), x).toBe(true);
     for (const x of [
@@ -235,7 +246,6 @@ describe("reserved bus names", () => {
       "x".repeat(80),
       "OA Owner",
       "()",
-      "caf\u00e9",
     ])
       expect(droppedRefusedChars(x), x).toBe(false);
   });

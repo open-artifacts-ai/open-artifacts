@@ -1,0 +1,28 @@
+{
+  "numStartups": 12,
+  "theme": "dark",
+  "mcpServers": {
+    "github": {
+      "type": "http",
+      "url": "https://mcp.example.com/github"
+    },
+    "open-artifacts": {
+      "command": "oa-bus",
+      "args": [
+        "mcp",
+        "open-artifacts",
+        "--instance",
+        "https://artifacts.example.com"
+      ],
+      "type": "stdio",
+      "env": {
+        "OA_DESKTOP_CLIENT": "claude-code"
+      }
+    }
+  },
+  "projects": {
+    "/Users/sam/code/acme": {
+      "allowedTools": []
+    }
+  }
+}

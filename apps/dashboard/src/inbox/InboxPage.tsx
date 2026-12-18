@@ -1,14 +1,16 @@
+import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { type MouseEvent, useMemo, useState } from "react";
+import { type MouseEvent, useState } from "react";
+import { useFlagState } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
-import { useInbox, useMarkRead, useReadAll } from "../foryou/api";
+import { useInbox, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
 import {
-  agoText,
   backText,
   contextLine,
   safePath,
+  serverReview,
   unread,
   waitMs,
 } from "../foryou/model";
@@ -16,8 +18,11 @@ import { WaitMark } from "../foryou/waiting";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { MEASURE } from "../settings/ui";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { useRestoreInboxScroll } from "./inboxHistory";
+import { SearchableInbox } from "./SearchableInbox";
+import type { InboxUrlSearch } from "./searchModel";
 
-export type InboxTab = "needs-you" | "updates" | "decisions";
+export type InboxTab = "needs-you" | "updates";
 
 const TAB =
   "relative inline-flex h-[34px] flex-none cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] font-medium whitespace-nowrap text-muted-foreground transition-colors after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-foreground after:opacity-0 hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-ring aria-selected:text-foreground aria-selected:after:opacity-100";
@@ -25,44 +30,7 @@ const TAB =
 const BADGE =
   "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--oa-sunken)] px-1.5 font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]";
 
-/** Extracts the question body from an ask item's server-formatted text (`"{name} asks: {question}"`). */
-export function askQuestion(x: InboxItem): string {
-  if (x.actor) {
-    const prefix = `${x.actor.name} asks: `;
-    if (x.text.startsWith(prefix)) return x.text.slice(prefix.length);
-  }
-  return x.text;
-}
-
-/** Who asked: person or agent, and for whom when an agent acts for someone. */
-export function askerLabel(actor: InboxItem["actor"]): string {
-  if (!actor) return "Someone";
-  if (actor.kind === "agent" && actor.for)
-    return `${actor.name} for ${actor.for}`;
-  return actor.name;
-}
-
-/** Open asks addressed to the caller, deduplicated and sorted newest first. */
-export function waitingOnMeAsks(
-  needsYou: readonly InboxItem[],
-  later: readonly InboxItem[],
-): InboxItem[] {
-  const seen = new Set<string>();
-  const out: InboxItem[] = [];
-  for (const x of [...needsYou, ...later]) {
-    if (x.kind !== "ask" || seen.has(x.id)) continue;
-    seen.add(x.id);
-    out.push(x);
-  }
-  out.sort((a, b) =>
-    b.createdAt > a.createdAt
-      ? 1
-      : b.createdAt < a.createdAt
-        ? -1
-        : a.id.localeCompare(b.id),
-  );
-  return out;
-}
+export { askerLabel } from "./askerLabel";
 
 function useOpenHref() {
   const navigate = useNavigate();
@@ -75,7 +43,7 @@ function useOpenHref() {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
       return;
     e.preventDefault();
-    void navigate({ href: to });
+    void navigate(serverReview(to) ?? { href: to });
   };
 }
 
@@ -97,25 +65,35 @@ function Avatar({ x }: { x: InboxItem }) {
   );
 }
 
-export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
+export function InboxPage({
+  tab = "needs-you",
+  urlSearch,
+}: {
+  tab?: InboxTab;
+  urlSearch?: InboxUrlSearch;
+}) {
+  // Wait for /me: the flag's compiled default is on (GA), so useFlag's pre-/me
+  // fallback would mount SearchableInbox, and fire search calls, on a
+  // kill-switched install before /me says off.
+  const searchV2 = useFlagState(INBOX_SEARCH_V2_FLAG);
+  if (searchV2 === null) return null;
+  if (searchV2) {
+    return <SearchableInbox urlSearch={urlSearch ?? { tab }} />;
+  }
+  return <LegacyInboxPage tab={tab} />;
+}
+
+function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
   useDocumentTitle("Inbox");
   const navigate = useNavigate();
   const openHref = useOpenHref();
   const list = useInbox(true);
-  const markRead = useMarkRead();
   const readAll = useReadAll();
   const [showLater, setShowLater] = useState(false);
 
   const inbox = list.inbox;
-  const openAsks = useMemo(
-    () => (inbox ? waitingOnMeAsks(inbox.needsYou, inbox.later) : []),
-    [inbox],
-  );
-  const updates = useMemo(
-    () =>
-      inbox ? inbox.updates.filter((x) => x.kind !== "away" || !x.readAt) : [],
-    [inbox],
-  );
+  useRestoreInboxScroll(!!inbox);
+  const updates = inbox?.updates ?? [];
   const anyUnread = updates.some(unread);
 
   const setTab = (next: InboxTab) => {
@@ -170,18 +148,6 @@ export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
           <span>Updates</span>
           {inbox && inbox.counts.unreadUpdates > 0 && (
             <span className={BADGE}>{inbox.counts.unreadUpdates}</span>
-          )}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "decisions"}
-          className={TAB}
-          onClick={() => setTab("decisions")}
-        >
-          <span>Decisions</span>
-          {openAsks.length > 0 && (
-            <span className={BADGE}>{openAsks.length}</span>
           )}
         </button>
       </div>
@@ -305,7 +271,7 @@ export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
             </div>
           )}
         </section>
-      ) : tab === "updates" ? (
+      ) : (
         <section aria-label="Updates">
           {updates.length === 0 && !list.hasNextPage ? (
             <p className="m-0 rounded-xl border border-[var(--oa-border)] bg-[var(--oa-surface)] px-5 py-8 text-center text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
@@ -327,13 +293,12 @@ export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                     <div className="min-w-0">
                       <a
                         href={href}
-                        onClick={(e) => {
-                          if (isUnread) markRead.mutate([x.id]);
-                          openHref(e, x.href);
-                        }}
+                        onClick={(e) => openHref(e, x.href)}
                         className="block leading-[1.35] text-[var(--oa-text)] no-underline outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-[var(--oa-focus)] focus-visible:after:ring-inset"
                       >
-                        <span className={isUnread ? "font-medium" : undefined}>
+                        <span
+                          className={isUnread ? "font-semibold" : "font-normal"}
+                        >
                           {x.text}
                         </span>
                         {isUnread && !away && (
@@ -366,65 +331,6 @@ export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                   </Button>
                 </li>
               )}
-            </ul>
-          )}
-        </section>
-      ) : (
-        <section aria-label="Decisions">
-          {/* biome-ignore lint/a11y/useSemanticElements: filter pill group without fieldset border */}
-          <div
-            role="group"
-            aria-label="Decision filter"
-            className="mb-[var(--oa-space-4)] flex flex-wrap gap-[var(--oa-space-2)]"
-          >
-            <button
-              type="button"
-              aria-pressed="true"
-              className="h-7 rounded-full border border-transparent bg-[var(--oa-accent)] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] text-[var(--oa-accent-text)]"
-            >
-              Waiting on me
-            </button>
-          </div>
-          {openAsks.length === 0 ? (
-            <p className="m-0 rounded-xl border border-[var(--oa-border)] bg-[var(--oa-surface)] px-5 py-8 text-center text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
-              No open asks waiting on you.
-            </p>
-          ) : (
-            <ul
-              aria-label="Open asks waiting on you"
-              className="m-0 list-none overflow-hidden rounded-xl border border-[var(--oa-border)] bg-[var(--oa-surface)] p-0"
-            >
-              {openAsks.map((x) => {
-                const href = safePath(x.href) ?? "/";
-                const pageTitle = x.artifact?.title ?? "Untitled page";
-                return (
-                  <li
-                    key={x.id}
-                    data-decision-ask={x.id}
-                    className="relative grid grid-cols-[24px_1fr] gap-3 border-b border-[var(--oa-divider)] px-4 py-3 text-[14px] last:border-b-0 hover:bg-[var(--oa-sunken)]"
-                  >
-                    <Avatar x={x} />
-                    <div className="min-w-0">
-                      <a
-                        href={href}
-                        onClick={(e) => openHref(e, x.href)}
-                        className="block leading-[1.35] font-medium text-[var(--oa-text)] no-underline outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-[var(--oa-focus)] focus-visible:after:ring-inset"
-                      >
-                        {askQuestion(x)}
-                      </a>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-[var(--oa-text-muted)]">
-                        <span className="font-medium text-[var(--oa-text-2)]">
-                          {pageTitle}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{askerLabel(x.actor)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{agoText(x.createdAt)}</span>
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
             </ul>
           )}
         </section>

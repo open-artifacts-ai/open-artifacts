@@ -20,6 +20,24 @@ export type SvgMark = {
 export type PngMark = { png: string };
 export type AgentMark = SvgMark | PngMark;
 
+// Local MCP clients that are not agent kinds on the hub. Keep these out
+// of agentMark()'s product lookup so the Agents and landing rows are unchanged.
+export const DESKTOP_MARKS = {
+  // Desktop Design of Record vQTVTdUg4jCYSzYw, Variation A.
+  "VS Code": {
+    viewBox: "0 0 24 24",
+    fill: "#007ACC",
+    mono: false,
+    body: '<path d="M17.5 1.8L7.6 10.9 3.5 7.7 1.8 8.6v6.8l1.7.9 4.1-3.2 9.9 9.1 4.7-2.2V4L17.5 1.8zm0 5.3v9.8L11.2 12l6.3-4.9z"/>',
+  },
+  // Official compact symbol, https://windsurf.com/brand
+  Windsurf: {
+    viewBox: "0 0 1024 1024",
+    mono: true,
+    body: '<path d="M897.246 286.869H889.819C850.735 286.808 819.017 318.46 819.017 357.539V515.589C819.017 547.15 792.93 572.716 761.882 572.716C743.436 572.716 725.02 563.433 714.093 547.85L552.673 317.304C539.28 298.16 517.486 286.747 493.895 286.747C457.094 286.747 423.976 318.034 423.976 356.657V515.619C423.976 547.181 398.103 572.746 366.842 572.746C348.335 572.746 329.949 563.463 319.021 547.881L138.395 289.882C134.316 284.038 125.154 286.93 125.154 294.052V431.892C125.154 438.862 127.285 445.619 131.272 451.34L309.037 705.2C319.539 720.204 335.033 731.344 352.9 735.392C397.616 745.557 438.77 711.135 438.77 667.278V508.406C438.77 476.845 464.339 451.279 495.904 451.279H495.995C515.02 451.279 532.857 460.562 543.785 476.145L705.235 706.661C718.659 725.835 739.327 737.218 763.983 737.218C801.606 737.218 833.841 705.9 833.841 667.308V508.376C833.841 476.815 859.41 451.249 890.975 451.249H897.276C901.233 451.249 904.43 448.053 904.43 444.097V294.021C904.43 290.065 901.233 286.869 897.276 286.869H897.246Z"/>',
+  },
+} as const satisfies Record<string, AgentMark>;
+
 /** By app name, as the server's product names them. */
 export const AGENT_MARKS = {
   "Claude Code": {
@@ -67,6 +85,18 @@ export const AGENT_MARKS = {
     viewBox: "0 0 24 24",
     mono: true,
     body: '<path d="M12 1.5l9.5 9.5-3.2 3.2L12 7.9l-6.3 6.3-3.2-3.2z"/><circle cx="12" cy="19.5" r="3"/>',
+  },
+  /** FreeHand: a flowing freehand pen stroke above a baseline dot, in the text colour. */
+  FreeHand: {
+    viewBox: "0 0 24 24",
+    mono: true,
+    body: '<path d="M3.5 17.5c2.5-6.2 5.2-10.5 7.4-10.5 1.8 0 1.4 5.2 3.2 5.2 1.7 0 4.1-3.8 6.4-7.7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="19.5" cy="18" r="2.2"/>',
+  },
+  /** T3 Code: geometric T3 monogram, in the text colour. */
+  "T3 Code": {
+    viewBox: "0 0 24 24",
+    mono: true,
+    body: '<path d="M2 5h10v2.6H8.3V19H5.7V7.6H2zM13.5 5h5.8c1.6 0 2.7 1.1 2.7 2.6v1.8c0 1.1-.6 2-1.6 2.5 1.1.5 1.8 1.5 1.8 2.7v1.8c0 1.6-1.2 2.6-2.9 2.6h-5.8v-2.5h5.4c.5 0 .8-.3.8-.8v-1.2c0-.6-.4-1-1.1-1h-4v-2.4h3.9c.6 0 1-.4 1-.9V8.3c0-.5-.3-.8-.8-.8h-5.2z"/>',
   },
   /** Our own tile: a bold "o" knocked out of a filled square, in the text colour. */
   "oh-my-pi": {

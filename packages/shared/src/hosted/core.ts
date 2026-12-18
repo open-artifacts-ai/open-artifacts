@@ -29,8 +29,13 @@ export type MySpace = z.infer<typeof MySpaceSchema>;
 export const MemberStatusSchema = z.enum(["active", "suspended", "removed"]);
 export type MemberStatus = z.infer<typeof MemberStatusSchema>;
 
-/** Linked sign-in identities (Member.identities); admins may reset "google". */
-export const IdentityProviderSchema = z.enum(["google"]);
+/** Linked sign-in identities (Member.identities); admins may reset a specific provider. */
+export const IdentityProviderSchema = z.enum([
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+]);
 export type IdentityProvider = z.infer<typeof IdentityProviderSchema>;
 
 /** A directory group, keyed by Google's stable group id (never the email). */
@@ -209,12 +214,22 @@ export type InstanceDirectory = z.infer<typeof InstanceDirectorySchema>;
 
 export const SignInModeSchema = z.enum(["access", "direct"]);
 export type SignInMode = z.infer<typeof SignInModeSchema>;
-export const SignInProviderIdSchema = z.enum(["access", "google", "email"]);
+export const SignInProviderIdSchema = z.enum([
+  "access",
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+  "email",
+]);
 export type SignInProviderId = z.infer<typeof SignInProviderIdSchema>;
 
 /** The order sign-in methods are named in (emails and UI copy). */
 export const SIGN_IN_METHOD_ORDER: readonly SignInProviderId[] = [
   "google",
+  "microsoft",
+  "github",
+  "apple",
   "access",
   "email",
 ];
@@ -241,6 +256,9 @@ export type InstanceSignIn = z.infer<typeof InstanceSignInSchema>;
 export const AuthMethodSchema = z.enum([
   "access",
   "google",
+  "microsoft",
+  "github",
+  "apple",
   "code",
   "pat",
   "oauth",
@@ -364,6 +382,8 @@ export const ArtifactCanSchema = z.object({
   move: z.boolean(),
   /** Live-data and storage writes, role-wise (the artifact still needs the capability). False for guests and restricted members, and for viewers when the artifact's dataWriters is "editors"; other viewers keep it. */
   dataWrite: z.boolean(),
+  /** #4201: may read comments and asks (absent: older server or anonymous public viewer). */
+  readComments: z.boolean().optional(),
   /** #682: may comment (absent: the shell derives it from who is viewing). */
   comment: z.boolean().optional(),
 });
@@ -377,6 +397,11 @@ export type HostedAccessLevel = "viewer" | "editor" | "manager" | "owner";
  * `cap`: the caller's cap; a capped caller gets viewer actions minus data writes.
  * `dataWriters`: the artifact's (#681); "editors" takes data writes from
  * viewers, and so does leaving it out (fail closed).
+ * `commenterPath`: a grant path's word is Commenter. A capped guest then keeps
+ * the live-data write where the page lets viewers write, as the server's can()
+ * allows it (#1499).
+ * `sealed`: the page is in a sealed folder (memory): it is never shared, made
+ * team or public, moved or transferred, so those four flags are false.
  */
 export function artifactCan(
   level: HostedAccessLevel,
@@ -384,22 +409,27 @@ export function artifactCan(
     personal: boolean;
     cap?: CapReason | null;
     dataWriters?: "editors" | "viewers";
+    commenterPath?: boolean;
+    sealed?: boolean;
   },
 ): ArtifactCan {
   const capped = opts.cap != null;
   const write = !capped && level !== "viewer";
   const full = !capped && (level === "manager" || level === "owner");
+  const out = full && opts.sealed !== true;
+  const viewersWrite = (opts.dataWriters ?? "editors") === "viewers";
   return {
     edit: write,
-    share: full,
-    setVisibility: full,
+    share: out,
+    setVisibility: out,
     delete: full,
-    transfer: full && level === "owner" && opts.personal,
-    move: full,
+    transfer: out && level === "owner" && opts.personal,
+    move: out,
     // Undefined dataWriters reads as "editors" (fail closed), as the
-    // server's can() does.
-    dataWrite:
-      !capped &&
-      ((opts.dataWriters ?? "editors") === "viewers" || level !== "viewer"),
+    // server's can() does. A capped guest writes only through a Commenter
+    // path, where viewers may write.
+    dataWrite: capped
+      ? opts.cap === "guest" && opts.commenterPath === true && viewersWrite
+      : viewersWrite || level !== "viewer",
   };
 }

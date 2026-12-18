@@ -97,7 +97,7 @@ describe("GET R.members setup", () => {
 });
 
 describe("invited-by and the inbox line", () => {
-  it("an invite writes invited-by; R.onboarding names the inviter; completing tells the inviter exactly once", async () => {
+  it("an invite writes invited-by; R.onboarding names the inviter; completing writes no inbox line (#3024)", async () => {
     const o = await login(`own-${tag()}@example.com`, "owner");
     const a = await login(`adm-${tag()}@example.com`, "admin");
     await env.DB.prepare(
@@ -153,31 +153,20 @@ describe("invited-by and the inbox line", () => {
     const inbox = async (c: string) =>
       (await (await api(app, R.meInbox, c)).json()) as Inbox;
     const mine2 = await inbox(a.cookie);
-    const lines = mine2.updates.filter((u) => u.kind === "member_set_up");
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({
-      level: "update",
-      artifact: null,
-      actor: { kind: "user", id },
-    });
-    expect(lines[0]?.text).toMatch(/ is set up in /);
-    expect(mine2.counts.unreadUpdates).toBe(1);
-    // Not the owner's: the inviter's alone.
-    expect(
-      (await inbox(o.cookie)).updates.filter((u) => u.kind === "member_set_up"),
-    ).toHaveLength(0);
+    // #3024 step 5: no "is set up" line for the inviter, or anyone.
+    expect(mine2.updates).toEqual([]);
+    expect(mine2.counts.unreadUpdates).toBe(0);
+    expect((await inbox(o.cookie)).updates).toEqual([]);
     expect(
       (
         await env.DB.prepare(
-          "select count(*) n from settings where key like 'inbox:member_set_up:%' and key like ?1",
-        )
-          .bind(`%:${id}`)
-          .first<{ n: number }>()
+          "select count(*) n from settings where key like 'inbox:member_set_up:%'",
+        ).first<{ n: number }>()
       )?.n,
-    ).toBe(1);
+    ).toBe(0);
   });
 
-  it("with no inviter it goes to the owner", async () => {
+  it("with no inviter nothing goes to the owner either (#3024)", async () => {
     const o = await login(`own-${tag()}@example.com`, "owner");
     // Only one active owner row matters: the oldest. Make this one the oldest.
     await env.DB.prepare("update users set created_at = 1 where id = ?1")
@@ -189,11 +178,9 @@ describe("invited-by and the inbox line", () => {
       body: { completed: true },
     });
     const inbox = (await (await api(app, R.meInbox, o.cookie)).json()) as Inbox;
-    expect(
-      inbox.updates.filter(
-        (u) => u.kind === "member_set_up" && u.actor?.id === m.userId,
-      ),
-    ).toHaveLength(1);
+    // #3024 step 5: nothing is written for the owner either.
+    expect(inbox.updates).toEqual([]);
+    expect(inbox.counts.unreadUpdates).toBe(0);
   });
 });
 

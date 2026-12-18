@@ -54,10 +54,11 @@ test("in the room: a newer version keeps the editor node and the caret", async (
       ),
     )
     .toBe(1);
-  // Wait for hello (edit) AND initial sync ("saved") so initial focus placement
+  // Wait for hello (edit) AND initial sync so initial focus placement
   // has completed before we position the caret (#3329).
   await expect(page.getByRole("toolbar")).toBeVisible();
-  await expect(page.locator('.oa-docstate[data-state="saved"]')).toBeVisible();
+  await expect(page.locator(".ProseMirror")).toBeFocused();
+  await expect(page.locator(".oa-docstate")).toHaveCount(0);
   const prose = page.locator(".ProseMirror");
   const bold = page.getByRole("button", { name: "Bold" });
   const caret = () =>

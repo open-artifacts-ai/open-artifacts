@@ -23,18 +23,27 @@ export function bellName({ count, dot }: BellState): string {
 /** The counts as the list stands (after a change made here, before the server answers). */
 export const countsOf = (i: Pick<Inbox, "needsYou" | "updates">) => ({
   needsYou: i.needsYou.length,
-  unreadUpdates: i.updates.filter((x) => x.readAt === null).length,
+  unreadUpdates: i.updates.filter((x) => x.kind !== "away" && x.readAt === null)
+    .length,
 });
 
-/** Only an item with one obvious action (a button on its row) may be put off, and only once. */
+/** Only a pending decision can be put off. Role transfers have their own expiry. */
 export const canLater = (x: InboxItem) =>
   x.level === "needs_you" &&
-  x.kind === "mention" &&
-  !x.later &&
-  !x.backFromLater;
+  (x.kind === "ask" || x.kind === "request") &&
+  (!x.later || !!x.backFromLater);
 
 export const unread = (x: InboxItem) =>
   x.level === "update" && x.readAt === null;
+
+/** Extracts the question body from an ask item's server-formatted text (`"{name} asks: {question}"`). */
+export function askQuestion(x: InboxItem): string {
+  if (x.actor) {
+    const prefix = `${x.actor.name} asks: `;
+    if (x.text.startsWith(prefix)) return x.text.slice(prefix.length);
+  }
+  return x.text;
+}
 
 /** The comment an ask item is about ("ask:<commentId>"). */
 export const askComment = (x: InboxItem) =>
@@ -47,21 +56,62 @@ export const waitMs = (x: InboxItem, now = Date.now()) => {
   return Number.isNaN(t) ? undefined : Math.max(0, now - t);
 };
 
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+
 /**
  * The same-origin path for an item's href, or null. The contract already
  * refuses others; this re-checks before any navigation (a tab or newline is
- * stripped by URL parsers, so "/\t/evil.example" resolves off-site).
+ * stripped by URL parsers, so "/\t/evil.example" resolves off-site, and
+ * normalized paths starting with "//" act as protocol-relative off-origin URLs).
  */
 export function safePath(
   href: string,
   origin = location.origin,
 ): string | null {
+  if (
+    !href ||
+    hasControlChar(href) ||
+    !href.startsWith("/") ||
+    href.startsWith("//") ||
+    href.startsWith("/\\") ||
+    href.includes("\\")
+  ) {
+    return null;
+  }
   try {
     const u = new URL(href, origin);
     if (u.origin !== origin) return null;
+    if (
+      !u.pathname.startsWith("/") ||
+      u.pathname.startsWith("//") ||
+      u.pathname.startsWith("/\\") ||
+      u.pathname.includes("\\") ||
+      hasControlChar(u.pathname)
+    ) {
+      return null;
+    }
     return `${u.pathname}${u.search}${u.hash}`;
   } catch {
     return null;
+  }
+}
+
+// After safePath, send only Worker-served system confirmations to the
+// browser. Entering the SPA first would leave a fragment-only navigation
+// on the same document, so the confirmation page would never load.
+export function serverReview(href: string) {
+  if (
+    /^\/bus\/stream-keys\/approve\/[\w-]+$/.test(href) ||
+    /^\/bus\/links\/confirm#system:link_[\w-]+$/.test(href) ||
+    /^\/bus\/reach\/confirm#system:reach_[\w-]+$/.test(href)
+  ) {
+    return { href, reloadDocument: true };
   }
 }
 
@@ -134,6 +184,7 @@ export function contextLine(x: InboxItem, now = Date.now()): string {
   const on = `on "${title}"`;
   switch (x.kind) {
     case "ask": {
+      if (!title.trim()) return when;
       const who = x.actor ? `${x.actor.name} asks · ${on}` : on;
       return waitMs(x, now) !== undefined ? who : `${who} · ${when}`;
     }
@@ -147,7 +198,7 @@ export function contextLine(x: InboxItem, now = Date.now()): string {
       return x.away ? awayText(x.away) : when;
     case "mention": {
       // #2570: the comment's quote first, when the server sends it; nothing when not.
-      const quote = (x as { excerpt?: string }).excerpt;
+      const quote = x.excerpt;
       return quote ? `"${quote}" · ${on} · ${when}` : `${on} · ${when}`;
     }
     default:

@@ -155,7 +155,7 @@ describe("withdrawHeld (#2175)", () => {
     expect(row.n).toBe(1);
     expect(JSON.parse(row.fa as string)).toEqual([s.ack("artX", "c1")]);
     expect(row.text).toBe(
-      "New comment on artifact artX. Read it with list_comments.",
+      "New comment on artifact artX. No thread identified. Do not fetch all threads.",
     );
   });
 
@@ -347,7 +347,7 @@ describe("withdrawHeld (#2175)", () => {
     await call(s, ["c2"]);
     const [row] = await rows(s);
     expect(row.text).toBe(
-      "New comment on artifact artX. Read it with list_comments.\nhttps://x.test/a/artX\nTail line.",
+      "New comment on artifact artX. No thread identified. Do not fetch all threads.\nhttps://x.test/a/artX\nTail line.",
     );
   });
 });
@@ -473,7 +473,7 @@ describe("withdrawHeld follow-ups (#2211, #2205)", () => {
     expect(row.ref).toBe("artX");
     expect(row.fa).toBeNull();
     expect(row.text).toBe(
-      "New comment on artifact artX. Read it with list_comments.",
+      "New comment on artifact artX. No thread identified. Do not fetch all threads.",
     );
   });
 
@@ -517,6 +517,42 @@ describe("withdrawHeld follow-ups (#2211, #2205)", () => {
       "artX:q2:answered",
       "artX:q4:answered",
     ]);
+  });
+
+  it("withdraws a held decision notice (an answer target) of a listed ask (#3797)", async () => {
+    const s = await setup();
+    await put(s, {
+      ckey: "artX:q1:answered",
+      ack: s.ack("artX", "q1", "answer@2026-12-04T10:00:00.000Z", "answer"),
+    });
+    await put(s, {
+      ckey: "artX:q2:answered",
+      ack: s.ack("artX", "q2", "answer@2026-12-04T10:00:00.000Z", "answer"),
+    });
+    await call(s, ["q1"]);
+    expect((await rows(s)).map((r) => r.ckey)).toEqual(["artX:q2:answered"]);
+  });
+
+  it("withdraws a decision notice that folded an older decision's ack (#3797)", async () => {
+    const s = await setup();
+    await put(s, {
+      ckey: "artX:q1:answered",
+      ack: s.ack("artX", "q1", "answer@2026-12-04T10:05:00.000Z", "answer"),
+      foldAcks: [
+        s.ack("artX", "q1", "answer@2026-12-04T10:00:00.000Z", "answer"),
+      ],
+      foldN: 1,
+    });
+    await put(s, {
+      ckey: "artX:q2:answered",
+      ack: s.ack("artX", "q2", "answer@2026-12-04T10:05:00.000Z", "answer"),
+      foldAcks: [
+        s.ack("artX", "q2", "answer@2026-12-04T10:00:00.000Z", "answer"),
+      ],
+      foldN: 1,
+    });
+    await call(s, ["q1"]);
+    expect((await rows(s)).map((r) => r.ckey)).toEqual(["artX:q2:answered"]);
   });
 
   it("the alarm sweeps records past their hour, and keeps fresh ones", async () => {

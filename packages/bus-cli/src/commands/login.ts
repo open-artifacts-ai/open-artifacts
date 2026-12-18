@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   renameSync,
@@ -10,8 +12,16 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { markLoginActive } from "@oa/bus-daemon";
 import {
+  canonicalAddress,
+  instanceAt,
+  instanceFile,
+  listInstances,
+  markLoginActive,
+  renewInstance,
+} from "@oa/bus-daemon";
+import {
+  BUS_CMD,
   BUS_ROUTES,
   DeviceCodeRequestSchema,
   DeviceCodeResponseSchema,
@@ -21,6 +31,7 @@ import {
   verificationUriMatches,
 } from "@oa/bus-protocol";
 import { type Deps, realDeps } from "../deps.ts";
+import { originOf } from "../machine.ts";
 import { defaultMachineLabel } from "../machine-label.ts";
 
 /** What install renders as the transcript; without it, login prints plain lines. */
@@ -53,10 +64,9 @@ type LoginArgs = {
   /** Waits between /bus/device attempts (transcript state 6: 2, 4, 8 s). Default: one attempt. */
   codeRetryMs?: number[];
   events?: Partial<LoginEvents>;
-  /**
-   * `oa-bus add`: no redirect is followed (a 3xx ends the login), and the
-   * approved key goes to `save` instead of machine.json.
-   */
+  /** Install continues with main's adapters and service, so it cannot renew a secondary. */
+  mainOnly?: boolean;
+  /** Added instances refuse redirects and save their key outside machine.json. */
   noRedirect?: boolean;
   save?: (r: { hub: string; label: string; machineToken: string }) => void;
   /** For the default label (macOS scutil); platform is for tests. */
@@ -94,14 +104,40 @@ export type LoginResult = {
   label: string;
   hub: string;
   home: string;
+  /** When renewing an added instance, the actual destination of its key. */
+  instanceFile?: string;
 };
 
-/** A 3xx answer during `oa-bus add`: the key and the code stay with the address that was typed. */
+/** A 3xx answer when adding or renewing an instance. */
 export class RedirectRefused extends Error {}
 
 const POLL_MAX_BACKOFF_MS = 30_000;
 
 const normalizeHub = (hub: string) => hub.replace(/\/+$/, "");
+
+export class DifferentMain extends Error {}
+
+/** Match an added address (including its path) before falling back to main's origin. */
+function loginTarget(home: string, hub: string) {
+  const instances = listInstances(home);
+  const address = canonicalAddress(hub);
+  if (address) {
+    const match = instanceAt(address, instances);
+    if (match) return { ...match, hub: address };
+  }
+  const main = instances.find((i) => i.main);
+  if (main?.hub) {
+    if (originOf(main.hub) !== originOf(hub))
+      throw new DifferentMain("Main is already set to a different instance.");
+    return main;
+  }
+  // listInstances leaves unreadable addresses blank. Never treat one as a fresh install.
+  if (lstatSync(join(home, "machine.json"), { throwIfNoEntry: false }))
+    throw new Error("Cannot verify the main address in machine.json.");
+  if (instances.some((i) => !i.main && !i.hub))
+    throw new Error("Cannot verify the addresses of the added instances.");
+  return undefined;
+}
 
 /**
  * Exactly the instance's approval page, `<origin>/bus/approve`, with no code
@@ -116,7 +152,7 @@ function checkVerificationUri(uri: string, hub: string): string {
   return uri;
 }
 
-function writeMachineFile(home: string, body: string) {
+function writeMachineFile(home: string, hub: string, body: string) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   chmodSync(home, 0o700);
   const tmp = join(home, `.machine.json.${randomBytes(8).toString("hex")}.tmp`);
@@ -131,12 +167,21 @@ function writeMachineFile(home: string, body: string) {
   closeSync(fd);
   try {
     chmodSync(tmp, 0o600);
-    // rename replaces a symlink at machine.json rather than following it.
-    renameSync(tmp, join(home, "machine.json"));
+    // Approval may take minutes. Recheck the destination and never replace a
+    // concurrent first login between the check and the write.
+    const target = loginTarget(home, hub);
+    const file = join(home, "machine.json");
+    if (target) {
+      if (!target.main) throw new Error("The login destination changed.");
+      renameSync(tmp, file);
+      return;
+    }
+    linkSync(tmp, file);
   } catch (e) {
     unlinkSync(tmp);
     throw e;
   }
+  unlinkSync(tmp);
 }
 
 async function post(
@@ -204,9 +249,32 @@ async function requestCode(
 
 /** While it waits for an approval, an update keeps its hands off (#2552). */
 export async function login(args: LoginArgs): Promise<LoginResult> {
+  // 'add' already selected a new name and owns its exclusive save.
+  const target = args.save ? undefined : loginTarget(args.home, args.hub);
   const done = markLoginActive(args.home);
   try {
-    return await loginInner(args);
+    if (!target || target.main) return await loginInner(args);
+    if (args.mainOnly)
+      throw new Error(
+        `Use ${BUS_CMD} login --instance <url> to renew an added instance.`,
+      );
+    const result = await loginInner({
+      ...args,
+      hub: target.hub,
+      noRedirect: true,
+      save: ({ hub, label, machineToken }) =>
+        renewInstance(
+          {
+            name: target.name,
+            hub,
+            label,
+            machine_id: "",
+            machine_token: machineToken,
+          },
+          args.home,
+        ),
+    });
+    return { ...result, instanceFile: instanceFile(target.name, args.home) };
   } finally {
     done();
   }
@@ -303,6 +371,7 @@ async function loginInner(args: LoginArgs): Promise<LoginResult> {
         else {
           writeMachineFile(
             args.home,
+            hub,
             `${JSON.stringify({ hub, label, machine_token: poll.machine_token }, null, 2)}\n`,
           );
           // Approved again: the daemon's revoked marker no longer holds.

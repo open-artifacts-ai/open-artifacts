@@ -3,20 +3,29 @@ import {
   AnonViewerSchema,
   type ArtifactSummary,
   type ArtifactToShell,
+  ASK_SLOT_WHEEL_MAX,
   ASK_SLOTS_MAX,
+  type BridgeInlineEditPatch,
   type Capabilities,
   DataChangeSchema,
   DataDocSchema,
   type ErrorCode,
+  type InlineEditLocator,
+  type InlineEditRemoteFocusEntry,
+  isNavigationKey,
   LIMITS,
   METHOD_CAPABILITY,
   type OnboardingProgress,
   OnboardingSchema,
   PageSchema,
   PROTOCOL_ASK_MARK,
+  PROTOCOL_ASK_SLOT_WHEEL,
   PROTOCOL_ASK_SLOTS,
+  PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_INLINE_EDIT,
+  PROTOCOL_LIVE_ASKS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
   PROTOCOL_SHELL_ANNOUNCES,
@@ -32,6 +41,8 @@ import {
   StorageEntrySchema,
   StorageKeySchema,
   type StorageSetBody,
+  StreamActionResultSchema,
+  StreamViewerWireSchema,
   setupSteps,
 } from "@oa/shared";
 import type { z } from "zod";
@@ -47,6 +58,13 @@ import {
 } from "./anonId";
 import { frameLoad, loadArtifactFrame } from "./frame";
 import { clampRetryHint } from "./liveEvents";
+import {
+  parseSlideState,
+  postSlideFrameCommand,
+  type SlideCommand,
+  type SlideState,
+  type SlideTarget,
+} from "./slides";
 
 /** #2632: what the shell knows of a member, for their Welcome's greeting. */
 export type WelcomeGreet = { firstName: string | null; org: string };
@@ -57,11 +75,20 @@ export type AskSlotRect = {
   y: number;
   width: number;
   height: number;
+  /** #4373: px occluded at top by a sticky/fixed bar inside the iframe. */
+  clipTop?: number;
+  /** #4373: px occluded at bottom by a sticky/fixed bar inside the iframe. */
+  clipBottom?: number;
 };
+export type ReportedAskSlot = Extract<
+  ArtifactToShell,
+  { type: "ask.slots" }
+>["slots"][number];
 type Viewer = { email: string; name: string | null };
 type Theme = "light" | "dark";
 
 export interface BridgeOptions {
+  liveAsks?: boolean;
   iframe: HTMLIFrameElement;
   /** The content URL: the bridge loads it into `iframe` with a fresh nonce. */
   url: string;
@@ -69,6 +96,27 @@ export interface BridgeOptions {
   version: number;
   /** This version's format; the artifact's own is only the current version's. */
   formatOf?: () => string | undefined;
+  /** Whether the `slides.enabled` runtime flag is on (read live; fails closed). */
+  slidesEnabled?: () => boolean;
+  /** Whether direct in-place inline editing (`artifacts.inline_edit`) is allowed on this view. */
+  inlineEditEnabled?: () => boolean;
+  /** Surgical leaf-text patches emitted from the sandboxed content frame (#4143). */
+  onInlineEditPatch?: (patches: BridgeInlineEditPatch[]) => void;
+  /** Inline edit activation/teardown confirmation from the frame (#4143). */
+  onInlineEditState?: (active: boolean, editableCount: number) => void;
+  /** Inline edit flush acknowledgement from the frame (#4143). */
+  onInlineEditFlushed?: (requestId: string, hasError?: boolean) => void;
+  /** Frame-side inline edit validation error (e.g. text > 32,768 chars) (#4143). */
+  onInlineEditError?: (code: string, message: string, leafId?: string) => void;
+  /** Clears a per-leaf frame-side validation error when the leaf reverts cleanly (#4143). */
+  onInlineEditErrorCleared?: (leafId: string) => void;
+  /** Immediate zero-debounce dirty signal from the frame on first edit keystroke (#4143). */
+  onInlineEditDirty?: (dirty: boolean) => void;
+  /** Live leaf focus/blur event from the frame for collaborator presence (#4143 Slice 3). */
+  onInlineEditFocus?: (
+    leafId: string | null,
+    locator?: InlineEditLocator | null,
+  ) => void;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -101,6 +149,13 @@ export interface BridgeOptions {
   onOpen?: (url: string) => void;
   /** The viewer first touched the artifact since this load (runtime `interacted`). */
   onInteracted?: () => void;
+  onSlideState?: (state: SlideState) => void;
+  /** Escape from the active slide iframe; the shell decides whether it is presenting. */
+  onSlideEscape?: () => void;
+  shortcutsEnabled?: boolean;
+  /** #4513: Cmd/Ctrl+K pressed inside the frame and not handled by the page. */
+  onPaletteOpen?: () => void;
+  onNavigationChord?: (key: string) => void;
   /** The document scrolled (runtime `scroll`, throttled). */
   onScroll?: (pos: ScrollPos) => void;
   /** Text selected or a field focused in the frame, or no longer. */
@@ -130,9 +185,12 @@ export interface BridgeOptions {
   /** A pointer went down in the frame (outside the runtime's own button). */
   onCommentAway?: () => void;
   /** #2426 B: where the page's `[data-oa-ask]` slots are, in frame-viewport pixels (a frame that said protocol 8 or more). */
-  onAskSlots?: (slots: { key: string; rect: AskSlotRect }[]) => void;
+  onAskSlots?: (slots: ReportedAskSlot[]) => void;
   onCommentPin?: (
-    pin: Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+    pin: Exclude<
+      Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+      { kind: "element" }
+    >,
     /** #2019: where the click landed, in frame-viewport pixels. */
     at?: { x: number; y: number },
   ) => void;
@@ -232,9 +290,19 @@ export function createBridge(opts: BridgeOptions) {
   /** The first token-less call that mints (writes, anon-id); others wait so one id is minted. */
   let minting: Promise<void> | null = null;
   const subs = new Map<string, Sub>();
+  const streamSubs = new Map<string, Sub>();
   let disposed = false;
+  let slidesActive = false;
   /** The frame's `hello` protocol, 0 until it says hello (#1698). */
   let frameProtocol = 0;
+  let shortcutsEnabled = opts.shortcutsEnabled ?? false;
+  const syncShortcuts = () => {
+    if (disposed || !frameProtocol) return;
+    iframe.contentWindow?.postMessage(
+      { oa: 1, type: "shortcuts.set", protocol: 1, enabled: shortcutsEnabled },
+      "*",
+    );
+  };
   let thumbPending = false;
   let lostFired = false;
   let inFlight = 0;
@@ -364,6 +432,110 @@ export function createBridge(opts: BridgeOptions) {
     if (--s.refs === 0) {
       stop(s);
       subs.delete(col);
+    }
+  };
+
+  const connectStream = (name: string, s: Sub) => {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const path = R.artifactStream(id, name);
+    const hint = isEmbed() ? `${path.includes("?") ? "&" : "?"}embed=1` : "";
+    const ws = new WebSocket(`${proto}//${location.host}${path}${hint}`);
+    s.ws = ws;
+    const hung = setTimeout(() => {
+      if (ws.readyState === WebSocket.CONNECTING) ws.close();
+    }, CONNECT_TIMEOUT_MS);
+    ws.onopen = () => {
+      clearTimeout(hung);
+      s.attempt = 0;
+      s.connected = true;
+      s.offline = false;
+      s.downSince = undefined;
+      lostFired = false;
+    };
+    ws.onmessage = (e) => {
+      if (typeof e.data !== "string") return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      const msg = StreamViewerWireSchema.safeParse(raw);
+      if (!msg.success) return;
+      if (msg.data.type === "frame") {
+        reply({
+          oa: 1,
+          type: "event",
+          event: "stream.frame",
+          name,
+          frame: {
+            seq: msg.data.seq,
+            ts: msg.data.ts,
+            data: msg.data.data,
+          },
+        });
+      } else {
+        reply({
+          oa: 1,
+          type: "event",
+          event: "stream.status",
+          name,
+          status: msg.data.producerConnected ? "connected" : "offline",
+        });
+      }
+    };
+    ws.onclose = (e) => {
+      clearTimeout(hung);
+      if (disposed || s.ws !== ws || s.refs <= 0) return;
+      s.ws = null;
+      if (e?.code === 4403 && !lostFired) {
+        lostFired = true;
+        onAccessLost?.();
+      }
+      s.downSince ??= Date.now();
+      if (
+        !s.offline &&
+        (!s.connected ||
+          s.attempt >= OFFLINE_AFTER_TRIES ||
+          Date.now() - s.downSince >= OFFLINE_AFTER_MS)
+      ) {
+        s.offline = true;
+        reply({
+          oa: 1,
+          type: "event",
+          event: "stream.status",
+          name,
+          status: "offline",
+        });
+      }
+      const hold =
+        e?.code === 4403 ? clampRetryHint(retryAfterFromClose(e.reason)) : 0;
+      const delay = Math.max(
+        hold,
+        Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** s.attempt++),
+      );
+      s.timer = setTimeout(() => {
+        if (!disposed && s.refs > 0) connectStream(name, s);
+      }, delay);
+    };
+  };
+
+  const subscribeStream = (name: string): boolean => {
+    let s = streamSubs.get(name);
+    if (!s) {
+      if (streamSubs.size >= MAX_SUBSCRIPTIONS) return false;
+      s = { ws: null, refs: 0, attempt: 0, connected: false, offline: false };
+      streamSubs.set(name, s);
+    }
+    if (s.refs++ === 0) connectStream(name, s);
+    return true;
+  };
+  const unsubscribeStream = (name: string) => {
+    const s = streamSubs.get(name);
+    if (!s || s.refs === 0) return;
+    if (--s.refs === 0) {
+      stop(s);
+      streamSubs.delete(name);
     }
   };
 
@@ -543,6 +715,38 @@ export function createBridge(opts: BridgeOptions) {
         return null;
       case "storage.list":
         return http.get(R.storage(id) + qs(p), KeyPage);
+      case "stream.subscribe":
+        if (!artifact.capabilities.streams?.includes(p.name))
+          throw new ApiClientError(
+            "capability_denied",
+            `Capability not declared for stream "${p.name}"`,
+            403,
+          );
+        if (!subscribeStream(p.name))
+          throw new ApiClientError(
+            "rate_limited",
+            "Too many subscriptions",
+            429,
+          );
+        return null;
+      case "stream.unsubscribe":
+        unsubscribeStream(p.name);
+        return null;
+      case "stream.action":
+        if (!artifact.capabilities.streams?.includes(p.name))
+          throw new ApiClientError(
+            "capability_denied",
+            `Capability not declared for stream "${p.name}"`,
+            403,
+          );
+        // Host-mediated POST inheriting viewer session cookies (never exposing credentials to artifact JS).
+        return api.send(
+          "POST",
+          R.artifactStreamAction(id, p.name),
+          { action: p.action },
+          StreamActionResultSchema,
+          abort.signal,
+        );
     }
   }
 
@@ -592,9 +796,72 @@ export function createBridge(opts: BridgeOptions) {
     }
   };
 
+  const format = () =>
+    opts.formatOf?.() ??
+    (opts.version === artifact.currentVersion ? artifact.format : undefined);
+  const isSlides = () =>
+    (opts.slidesEnabled?.() ?? false) && format() === "slides";
+  const isInlineEditable = () =>
+    (opts.inlineEditEnabled?.() ?? false) &&
+    (format() === "html" || format() === "markdown") &&
+    frameProtocol >= PROTOCOL_INLINE_EDIT;
+  const disableSlidesFrame = () => {
+    if (disposed || !slidesActive) return;
+    slidesActive = false;
+    postSlideFrameCommand(iframe, "disable");
+  };
+
   const handle = (e: MessageEvent) => {
     if (disposed) return;
     if (e.source !== iframe.contentWindow || e.origin !== "null") return;
+    if (
+      e.data?.oa === 1 &&
+      e.data.type === "slides.escape" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 4
+    ) {
+      if (isSlides()) {
+        slidesActive = true;
+        opts.onSlideEscape?.();
+      } else {
+        disableSlidesFrame();
+      }
+      return;
+    }
+    if (
+      shortcutsEnabled &&
+      e.data?.oa === 1 &&
+      e.data.type === "palette.open" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 4
+    ) {
+      opts.onPaletteOpen?.();
+      return;
+    }
+    if (
+      shortcutsEnabled &&
+      e.data?.oa === 1 &&
+      e.data.type === "shortcuts.navigate" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 5 &&
+      isNavigationKey(e.data.key)
+    ) {
+      opts.onNavigationChord?.(e.data.key);
+      return;
+    }
+    const slideState = parseSlideState(e.data, current.nonce);
+    if (slideState) {
+      if (isSlides()) {
+        slidesActive = true;
+        opts.onSlideState?.(slideState);
+      } else {
+        disableSlidesFrame();
+      }
+      return;
+    }
     const m = parseArtifactMessage(e.data);
     if (!m || m.nonce !== current.nonce) return;
     switch (m.type) {
@@ -612,21 +879,19 @@ export function createBridge(opts: BridgeOptions) {
         // #2408: a runtime adds newer fields only for a shell that says it knows them.
         // Only to a runtime that can read it (an older one would drop it).
         if (frameProtocol >= PROTOCOL_SHELL_ANNOUNCES)
-          reply({ oa: 1, type: "shell.protocol", protocol: PROTOCOL_VERSION });
+          reply({
+            oa: 1,
+            type: "shell.protocol",
+            protocol: opts.liveAsks ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
+          });
+        if (shortcutsEnabled) syncShortcuts();
         onHello?.();
         break;
       case "call":
         void handleCall(m);
         break;
       case "pdf.text":
-        if (
-          (opts.formatOf?.() ??
-            (opts.version === artifact.currentVersion
-              ? artifact.format
-              : undefined)) === "pdf" &&
-          m.version === opts.version
-        )
-          onPdfText(m.text);
+        if (format() === "pdf" && m.version === opts.version) onPdfText(m.text);
         break;
       case "thumb.ready": {
         if (!thumbPending) break;
@@ -655,18 +920,26 @@ export function createBridge(opts: BridgeOptions) {
         opts.onEngaged?.(m.engaged);
         break;
       case "comment.select":
-        opts.onCommentSelect?.(m.anchor);
+        if (!isSlides()) opts.onCommentSelect?.(m.anchor);
         break;
       case "comment.positions":
-        opts.onCommentPositions?.(m.positions, m.ghost);
+        if (!isSlides()) opts.onCommentPositions?.(m.positions, m.ghost);
         break;
       case "comment.open":
-        opts.onCommentOpen?.(m.id);
+        if (!isSlides()) opts.onCommentOpen?.(m.id);
         break;
       case "ask.slots":
         // #2426 B: only from a frame that said it knows slots (an older one has none to report).
         if (frameProtocol >= PROTOCOL_ASK_SLOTS)
-          opts.onAskSlots?.(m.slots.slice(0, ASK_SLOTS_MAX));
+          opts.onAskSlots?.(
+            m.slots
+              .filter(
+                (s) =>
+                  !s.kind ||
+                  (opts.liveAsks && frameProtocol >= PROTOCOL_LIVE_ASKS),
+              )
+              .slice(0, ASK_SLOTS_MAX),
+          );
         break;
       case "comment.escape":
         opts.onCommentEscape?.();
@@ -678,18 +951,53 @@ export function createBridge(opts: BridgeOptions) {
         opts.onCommentAway?.();
         break;
       case "comment.pin":
+        if ("kind" in m.pin) break;
         opts.onCommentPin?.(m.pin, m.at);
+        break;
+      case "inlineEdit.patch":
+        if (isInlineEditable()) opts.onInlineEditPatch?.(m.patches);
+        break;
+      case "inlineEdit.state":
+        if (isInlineEditable())
+          opts.onInlineEditState?.(m.active, m.editableCount);
+        break;
+      case "inlineEdit.flushed":
+        if (isInlineEditable())
+          opts.onInlineEditFlushed?.(m.requestId, m.hasError);
+        break;
+      case "inlineEdit.error":
+        if (isInlineEditable()) {
+          if (m.leafId !== undefined) {
+            opts.onInlineEditError?.(m.code, m.message, m.leafId);
+          } else {
+            opts.onInlineEditError?.(m.code, m.message);
+          }
+        }
+        break;
+      case "inlineEdit.errorCleared":
+        if (isInlineEditable()) opts.onInlineEditErrorCleared?.(m.leafId);
+        break;
+      case "inlineEdit.dirty":
+        if (isInlineEditable()) opts.onInlineEditDirty?.(m.dirty);
+        break;
+      case "inlineEdit.focus":
+        if (isInlineEditable()) {
+          opts.onInlineEditFocus?.(m.leafId, m.locator ?? null);
+        }
         break;
     }
   };
 
   const dispose = () => {
     disposed = true;
+    slidesActive = false;
     abort.abort();
     window.removeEventListener("message", onMessage);
     iframe.removeEventListener("load", onLoad);
     for (const s of subs.values()) stop(s);
     subs.clear();
+    for (const s of streamSubs.values()) stop(s);
+    streamSubs.clear();
   };
   const onLoad = () => {
     if (disposed) return;
@@ -713,6 +1021,21 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
+    setShortcuts(enabled: boolean) {
+      if (enabled === shortcutsEnabled) return;
+      shortcutsEnabled = enabled;
+      syncShortcuts();
+    },
+    slide(command: SlideCommand, target?: SlideTarget) {
+      if (disposed || !isSlides()) return;
+      if (postSlideFrameCommand(iframe, command, target)) slidesActive = true;
+    },
+    disableSlides() {
+      disableSlidesFrame();
+    },
+    print() {
+      reply({ oa: 1, type: "print" });
+    },
     requestThumbnail(): boolean {
       if (disposed) return false;
       thumbPending = true;
@@ -732,7 +1055,7 @@ export function createBridge(opts: BridgeOptions) {
     },
     /** Comments (#682): the mode, then the threads to draw (anchors and ids only, never text). */
     setCommentsMode(mode: "off" | "view" | "select" | "pin") {
-      reply({ oa: 1, type: "comments.mode", mode });
+      reply({ oa: 1, type: "comments.mode", mode: isSlides() ? "off" : mode });
     },
     setComments(
       threads: Extract<ShellToArtifact, { type: "comments.set" }>["threads"],
@@ -740,6 +1063,7 @@ export function createBridge(opts: BridgeOptions) {
         x: number;
         y: number;
         page?: number;
+        path?: string;
         badge?: Extract<
           ShellToArtifact,
           { type: "comments.set" }
@@ -748,6 +1072,7 @@ export function createBridge(opts: BridgeOptions) {
       /** The quote being written about, kept highlighted (#1834). */
       draft?: Extract<ShellToArtifact, { type: "comments.set" }>["draft"],
     ) {
+      if (isSlides()) return;
       reply({
         oa: 1,
         type: "comments.set",
@@ -755,6 +1080,7 @@ export function createBridge(opts: BridgeOptions) {
         // over one field it does not know, and every pin would vanish. Leave
         // out what that runtime cannot read; it draws the pins unmarked.
         threads: threads
+          .filter((t) => t.anchor.kind !== "element")
           .map((t) => {
             if (frameProtocol >= PROTOCOL_PIN_BADGE) return t;
             const { badge: _b, ...rest } = t;
@@ -769,8 +1095,18 @@ export function createBridge(opts: BridgeOptions) {
             if (frameProtocol >= PROTOCOL_PIN_CHANGED) return t;
             const { changed: _c, ...rest } = t;
             return rest;
+          })
+          .map((t) => {
+            if (
+              frameProtocol >= PROTOCOL_BLOCK_ANCHORS ||
+              t.anchor.kind !== "text" ||
+              !("blockId" in t.anchor)
+            )
+              return t;
+            const { blockId: _bid, ...anchor } = t.anchor;
+            return { ...t, anchor };
           }),
-        ...(ghost
+        ...(ghost && !ghost.path
           ? {
               ghost:
                 frameProtocol >= PROTOCOL_PIN_BADGE
@@ -779,7 +1115,14 @@ export function createBridge(opts: BridgeOptions) {
             }
           : {}),
         // Same rule as `changed`: only for a runtime that knows the field.
-        ...(draft && frameProtocol >= PROTOCOL_COMMENT_DRAFT ? { draft } : {}),
+        ...(draft && frameProtocol >= PROTOCOL_COMMENT_DRAFT
+          ? {
+              draft:
+                frameProtocol >= PROTOCOL_BLOCK_ANCHORS || !("blockId" in draft)
+                  ? draft
+                  : (({ blockId: _bid, ...rest }) => rest)(draft),
+            }
+          : {}),
       });
     },
     /** #1732: the reader tapped "Comment on selection"; the frame runs its own Comment path. */
@@ -796,12 +1139,93 @@ export function createBridge(opts: BridgeOptions) {
       if (frameProtocol >= PROTOCOL_ASK_SLOTS)
         reply({ oa: 1, type: "ask.slotSize", key, h });
     },
+    scrollAskSlot(
+      marker: ReportedAskSlot,
+      deltaX: number,
+      deltaY: number,
+      deltaMode: number,
+    ) {
+      if (
+        disposed ||
+        !iframe.contentWindow ||
+        frameProtocol < PROTOCOL_ASK_SLOT_WHEEL ||
+        !Number.isFinite(deltaX) ||
+        !Number.isFinite(deltaY) ||
+        (deltaMode !== 0 && deltaMode !== 1 && deltaMode !== 2)
+      )
+        return false;
+      const bound = (n: number) =>
+        Math.max(-ASK_SLOT_WHEEL_MAX, Math.min(ASK_SLOT_WHEEL_MAX, n));
+      reply({
+        oa: 1,
+        type: "ask.slotWheel",
+        key: marker.key,
+        instance: marker.instance,
+        deltaX: bound(deltaX),
+        deltaY: bound(deltaY),
+        deltaMode,
+      });
+      return true;
+    },
     focusComment(threadId: string) {
-      reply({ oa: 1, type: "comments.focus", id: threadId });
+      if (!isSlides()) reply({ oa: 1, type: "comments.focus", id: threadId });
     },
     /** After a live swap: scroll to the previous version's position. */
     scrollTo(pos: ScrollPos) {
       reply({ oa: 1, type: "scroll.to", top: pos.top, max: pos.max });
+    },
+    /** #4143: activate or tear down direct in-place leaf-text editing in the sandboxed frame. */
+    setInlineEditMode(active: boolean) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (active && !isInlineEditable()) return;
+      reply({ oa: 1, type: "inlineEdit.mode", active });
+    },
+    /** #4143: ask the sandboxed frame to flush any currently dirty edited leaf immediately. */
+    flushInlineEdit(requestId: string): boolean {
+      if (
+        disposed ||
+        frameProtocol < PROTOCOL_INLINE_EDIT ||
+        !iframe.contentWindow
+      ) {
+        return false;
+      }
+      try {
+        iframe.contentWindow.postMessage(
+          { oa: 1, type: "inlineEdit.flush", requestId },
+          "*",
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    /** #4143 Slice 3: apply a remote collaborator's live text edit inside the sandboxed frame. */
+    applyInlineEditRemotePatch(patch: {
+      leafId: string;
+      locator: InlineEditLocator;
+      afterText: string;
+      editorKey?: string;
+    }) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (!isInlineEditable()) return;
+      reply({
+        oa: 1,
+        type: "inlineEdit.remotePatch",
+        leafId: patch.leafId,
+        locator: patch.locator,
+        afterText: patch.afterText,
+        ...(patch.editorKey ? { editorKey: patch.editorKey } : {}),
+      });
+    },
+    /** #4143 Slice 3: render remote collaborator focus outlines & name pills inside the frame. */
+    setInlineEditRemoteFocus(editors: InlineEditRemoteFocusEntry[]) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (!isInlineEditable()) return;
+      reply({
+        oa: 1,
+        type: "inlineEdit.remoteFocus",
+        editors,
+      });
     },
   };
 }

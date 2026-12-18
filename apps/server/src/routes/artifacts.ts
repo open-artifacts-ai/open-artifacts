@@ -1,30 +1,75 @@
 import {
   ArtifactPatchSchema,
   CopyArtifactInputSchema,
+  DESIGN_CREATE_PATH,
+  DesignApplySchema,
+  DesignCreateSchema,
+  DesignInspectSchema,
+  DesignUndoSchema,
   DocSaveVersionBodySchema,
   EditDocBodySchema,
+  INLINE_EDIT_LIMITS,
+  INLINE_EDIT_SOURCE_LIMITS,
   INLINE_TOO_LARGE_MESSAGE,
+  InlineEditInputSchema,
+  InlineEditSourceInputSchema,
   isId,
   LIMITS,
   ListQuerySchema,
+  MemoryAlwaysOnToggleInputSchema,
+  MoveArtifactFolderInputSchema,
   MoveArtifactInputSchema,
+  PdfExportInputSchema,
+  PdfPageFormatSchema,
+  PinnedListQuerySchema,
   type PublishInput,
   PublishInputSchema,
   R,
+  RelinkAgentBodySchema,
+  SLIDES_EDIT_LIMITS,
+  SlidesEditInputSchema,
   TransferArtifactInputSchema,
   TrashQuerySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { authorize, caller, callerOf, requireUser } from "../auth/authz.js";
+import {
+  authorize,
+  caller,
+  callerOf,
+  capOfCaller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { isPubliclyServable } from "../auth/policy.js";
+import { mw } from "../auth/route-policy.js";
 import {
   contentViewer,
   publicPrefix,
   signContent,
 } from "../content/signing.js";
-import { jsonBody, readCapped } from "../http/body.js";
-import { ApiError, contentOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import {
+  cappedJson,
+  JSON_BODY_MAX,
+  PUBLISH_BODY_MAX,
+  readCapped,
+} from "../http/body.js";
+import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import { isMemoryEnabled } from "../mcp/oauth-api.js";
+import {
+  applyInlineEdit,
+  applyInlineEditSource,
+  applySlidesEdit,
+  assertInlineEditEligible,
+  authorizeInlineEdit,
+  authorizePage,
+  authorizeSlidesEdit,
+  connectInlineEditRoom,
+  readPresenterNotes,
+  touchViewerAgentLater,
+} from "../page-reads/index.js";
+import { ipKey } from "../runtime/routes.js";
+import { restViewerAgent } from "../runtime/viewer-presence-agent.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getSummary,
@@ -40,15 +85,34 @@ import {
   softDelete,
   undelete,
 } from "../services/artifacts.js";
-import { pageAgentFor } from "../services/comments.js";
+import { promote, withAttachmentFields } from "../services/attachments.js";
+import { linkedAgentOverride, pageAgentFor } from "../services/comments.js";
 import { copyArtifact } from "../services/copy.js";
 import {
+  commitDesign,
+  createDesign,
+  inspectDesign,
+} from "../services/design.js";
+import { requireDesignEnabled } from "../services/design-enabled.js";
+import {
+  authorizeDocEdit,
   editDoc,
   restoreDocVersion,
   saveDocVersion,
 } from "../services/doc-edit.js";
+import { listFolderChildren } from "../services/folder-read.js";
+import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
+import { withImportKeys } from "../services/import-keys.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
-import { putExtractedText } from "../services/search.js";
+import { setMemoryAlwaysOn } from "../services/memory.js";
+import {
+  isPdfExportEnabled,
+  mintPdfExport,
+  renderPdfExport,
+} from "../services/pdf-export.js";
+import { isPinsEnabled, listPinned, withPins } from "../services/pins.js";
+import { relinkAgent } from "../services/relink-agent.js";
+import { putExtractedText, search } from "../services/search.js";
 import {
   moveArtifact,
   requireSpaces,
@@ -64,7 +128,12 @@ import type { AppType } from "./index.js";
 // content: 413 with the upload hint, from Content-Length before it is read or
 // parsed, so an oversize burst costs no JSON.parse. (Text of control
 // characters, escaped 6×, can be refused under the limit; uploads take it.)
-const MAX_BODY = 2 * LIMITS.inlineBytes + 64 * 1024;
+const MAX_BODY = PUBLISH_BODY_MAX;
+const MAX_INLINE_EDIT_BODY =
+  2 * INLINE_EDIT_LIMITS.maxRequestTextBytes + 64 * 1024;
+const MAX_INLINE_EDIT_SOURCE_BODY =
+  2 * INLINE_EDIT_SOURCE_LIMITS.maxTotalBytes + 64 * 1024;
+const MAX_SLIDES_EDIT_BODY = 2 * SLIDES_EDIT_LIMITS.maxTotalBytes + 128 * 1024;
 const ARTIFACT = "/api/v1/artifacts/:id";
 const VERSIONS = `${ARTIFACT}/versions`;
 const VERSION_FILE = `${VERSIONS}/:v/files/*`;
@@ -122,6 +191,11 @@ const agentOf = (c: Context<AppEnv>): AgentAttr | null =>
 
 const notFound = () => new ApiError("not_found", "Not found");
 
+const designWriter = (c: Context<AppEnv>) => {
+  requireUser(c);
+  return requestCaller(c);
+};
+
 /** The :id param, or 404 for anything that isn't an id. */
 const idParam = (c: Context<AppEnv>): string => {
   const id = c.req.param("id");
@@ -158,12 +232,149 @@ const rfc5987 = (s: string) =>
   );
 
 export function mountArtifacts(app: AppType): void {
+  // Gate before parsing a new Design payload, including invalid input while off.
+  for (const path of [
+    DESIGN_CREATE_PATH,
+    `${ARTIFACT}/design`,
+    `${ARTIFACT}/design/undo`,
+  ])
+    app.use(
+      path,
+      mw(async (c, next) => {
+        await requireDesignEnabled(c.env, requestCaller(c), execCtx(c));
+        await next();
+      }),
+    );
+  app.post(DESIGN_CREATE_PATH, async (c) =>
+    c.json(
+      await createDesign(
+        c.env,
+        designWriter(c),
+        await cappedJson(c, DesignCreateSchema, PUBLISH_BODY_MAX),
+        agentOf(c),
+        execCtx(c),
+      ),
+      201,
+    ),
+  );
+  app.get(`${ARTIFACT}/design`, async (c) => {
+    const id = idParam(c);
+    const raw = c.req.query("version");
+    const input = DesignInspectSchema.safeParse({
+      id,
+      version: raw === undefined ? undefined : Number(raw),
+    });
+    if (!input.success)
+      throw new ApiError("bad_request", "Invalid design version.");
+    return c.json(
+      await inspectDesign(c.env, requestCaller(c), id, input.data.version),
+    );
+  });
+  app.post(`${ARTIFACT}/design`, async (c) =>
+    c.json(
+      await commitDesign(
+        c.env,
+        designWriter(c),
+        idParam(c),
+        await cappedJson(c, DesignApplySchema, PUBLISH_BODY_MAX),
+        agentOf(c),
+        execCtx(c),
+      ),
+    ),
+  );
+  app.post(`${ARTIFACT}/design/undo`, async (c) =>
+    c.json(
+      await commitDesign(
+        c.env,
+        designWriter(c),
+        idParam(c),
+        await cappedJson(c, DesignUndoSchema, PUBLISH_BODY_MAX),
+        agentOf(c),
+        execCtx(c),
+      ),
+    ),
+  );
+
   app.get(R.artifacts, async (c) => {
     const user = requireUser(c);
+    const excludeMemory = !interactiveSession(c);
+    // #3929: `?pinned=true` is the caller's pins (404 while library.pins is
+    // off, whatever its value, so the parameter reveals nothing).
+    const pinsOn = await isPinsEnabled(c.env, callerOf(user), execCtx(c));
+    if (c.req.query("pinned") !== undefined) {
+      if (!pinsOn) throw notFound();
+      const pq = PinnedListQuerySchema.safeParse(c.req.query());
+      if (!pq.success)
+        throw new ApiError("bad_request", "Invalid query", pq.error.issues);
+      return c.json(
+        await listPinned(c.env, requestCaller(c), pq.data, {
+          excludeMemory,
+          ctx: execCtx(c),
+        }),
+      );
+    }
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await list(c.env, callerOf(user), q.data));
+    /** #3929: `pinned` and `pinnedAt` on each page while library.pins is on. */
+    const pinned = async <P extends { items: { id: string }[] }>(page: P) => {
+      if (pinsOn) await withPins(c.env, callerOf(user), page.items, execCtx(c));
+      // #4263: the owner's importKey on each page while artifacts.react_runtime is on.
+      await withImportKeys(c.env, callerOf(user), page.items, execCtx(c));
+      return page;
+    };
+    // #1499, #4198: a folder's direct children (without `q`), or subtree search
+    // (with non-empty `q`, matching GET /api/v1/search?folderId=...&q=...). Off
+    // (the runtime flag) it is the same 404 as a folder the caller cannot open.
+    if (q.data.folderId !== undefined) {
+      if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+        throw notFound();
+      const queryText = q.data.q?.trim() ?? "";
+      if (queryText.length > 0) {
+        return c.json(
+          await pinned(
+            await search(
+              c.env,
+              callerOf(user),
+              queryText,
+              q.data.cursor,
+              q.data.limit,
+              q.data.spaceId,
+              q.data.agentVia,
+              {
+                folderId: q.data.folderId,
+                format: q.data.format,
+                owner: q.data.owner,
+                owners: q.data.owners,
+                updatedSince: q.data.updatedSince,
+                updatedBefore: q.data.updatedBefore,
+                madeByAgent: q.data.madeByAgent,
+                agent: q.data.agent,
+                sort: q.data.sort === "updated" ? "updated" : undefined,
+                includeAttachments: q.data.includeAttachments,
+                excludeMemory,
+              },
+            ),
+          ),
+        );
+      }
+      return c.json(
+        await pinned(
+          await listFolderChildren(
+            c.env,
+            callerOf(user),
+            q.data.folderId,
+            q.data,
+            { excludeMemory },
+          ),
+        ),
+      );
+    }
+    return c.json(
+      await pinned(
+        await list(c.env, callerOf(user), q.data, { excludeMemory }),
+      ),
+    );
   });
 
   // P4 item 9: what the caller may restore (services/trash.ts).
@@ -172,16 +383,31 @@ export function mountArtifacts(app: AppType): void {
     const q = TrashQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await listTrash(c.env, callerOf(user), q.data));
+    return c.json(
+      await listTrash(c.env, callerOf(user), q.data, execCtx(c), {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   app.get(ARTIFACT, async (c) => {
-    const who = caller(c);
-    const s = await getSummary(c.env, who, idParam(c));
+    const who = requestCaller(c);
+    const proof = await authorizePage(c.env, who, idParam(c), "view");
+    const s = await getSummary(c.env, proof);
+    // #3929: the caller's pin (pinned, pinnedAt) while library.pins is on.
+    await withPins(c.env, who, [s], execCtx(c));
+    // #4363: attachmentOnly and the readable parents while artifacts.attachments is on.
+    await withAttachmentFields(c.env, who, s, execCtx(c));
+    // #4263: the owner's importKey while artifacts.react_runtime is on.
+    await withImportKeys(c.env, who, [s], execCtx(c));
+    touchViewerAgentLater(c.env, execCtx(c), proof, await restViewerAgent(c));
     // #2610: the page's publishing agent, members only; a guest or a signed-out visitor gets none.
     if (who.kind !== "user" || hidesAgents(who)) return c.json(s);
     const pageAgent = await pageAgentFor(c.env, s, who.user.id);
-    return c.json(pageAgent ? { ...s, pageAgent } : s);
+    const la = await linkedAgentOverride(c.env, s.id, who.user.id);
+    const out = { ...s, ...(pageAgent ? { pageAgent } : {}) };
+    if (la !== undefined) (out as Record<string, unknown>).linkedAgent = la;
+    return c.json(out);
   });
 
   app.patch(ARTIFACT, async (c) => {
@@ -197,7 +423,12 @@ export function mountArtifacts(app: AppType): void {
     const p = ArtifactPatchSchema.safeParse(raw);
     if (!p.success)
       throw new ApiError("bad_request", "Invalid request body", p.error.issues);
-    return c.json(await patch(c.env, user, id, p.data, execCtx(c)));
+    // #4363: `attachmentOnly: false` promotes an attachment into the Library
+    // (edit on the page; a bad_request while artifacts.attachments is off).
+    const { attachmentOnly, ...rest } = p.data;
+    if (attachmentOnly !== undefined)
+      await promote(c.env, callerOf(user), id, execCtx(c));
+    return c.json(await patch(c.env, user, id, rest, execCtx(c)));
   });
 
   app.delete(ARTIFACT, async (c) => {
@@ -211,15 +442,67 @@ export function mountArtifacts(app: AppType): void {
     requireSpaces(c.env);
     const user = requireUser(c);
     const id = idParam(c);
-    const { spaceId } = await jsonBody(c, MoveArtifactInputSchema);
+    const { spaceId } = await cappedJson(
+      c,
+      MoveArtifactInputSchema,
+      JSON_BODY_MAX,
+    );
     return c.json(await moveArtifact(c.env, user, id, spaceId, execCtx(c)));
+  });
+
+  // #1499: same-space page move into/out of a folder (no spaces/plan gate in My Artifacts).
+  app.post(`${ARTIFACT}/folder`, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw new ApiError("not_found", "Not found");
+    const id = idParam(c);
+    const body = await cappedJson(
+      c,
+      MoveArtifactFolderInputSchema,
+      JSON_BODY_MAX,
+    );
+    return c.json(
+      await moveArtifactFolder(
+        c.env,
+        user,
+        id,
+        body,
+        { interactive: interactiveSession(c) },
+        execCtx(c),
+      ),
+    );
+  });
+
+  // #4478: the owner's row-menu Always-on toggle (browser session only).
+  app.post(`${ARTIFACT}/memory-always-on`, async (c) => {
+    const user = requireUser(c);
+    if (!interactiveSession(c))
+      throw new ApiError(
+        "human_session_required",
+        "Changing Always-on requires an interactive browser session.",
+      );
+    if (!(await isMemoryEnabled(c.env, execCtx(c), user)))
+      throw new ApiError("not_found", "Not found");
+    const id = idParam(c);
+    const { alwaysOn } = await cappedJson(
+      c,
+      MemoryAlwaysOnToggleInputSchema,
+      JSON_BODY_MAX,
+    );
+    return c.json(
+      await setMemoryAlwaysOn(c.env, user, id, alwaysOn, execCtx(c)),
+    );
   });
 
   app.post(`${ARTIFACT}/transfer`, async (c) => {
     requireSpaces(c.env);
     const user = requireUser(c);
     const id = idParam(c);
-    const { userId } = await jsonBody(c, TransferArtifactInputSchema);
+    const { userId } = await cappedJson(
+      c,
+      TransferArtifactInputSchema,
+      JSON_BODY_MAX,
+    );
     return c.json(await transferArtifact(c.env, user, id, userId, execCtx(c)));
   });
 
@@ -252,7 +535,14 @@ export function mountArtifacts(app: AppType): void {
         parsed.error.issues,
       );
     return c.json(
-      await copyArtifact(c.env, user, id, parsed.data, agentOf(c), execCtx(c)),
+      await copyArtifact(
+        c.env,
+        requestCaller(c),
+        id,
+        parsed.data,
+        agentOf(c),
+        execCtx(c),
+      ),
       201,
     );
   });
@@ -262,15 +552,17 @@ export function mountArtifacts(app: AppType): void {
   // with the artifact keeps its version consistent across a publish.
   app.get(`${ARTIFACT}/content-url`, async (c) => {
     const id = idParam(c);
-    const { artifact: a } = await authorize(
+    const who = caller(c);
+    const { artifact: a, sealed } = await authorize(
       c.env,
-      caller(c),
+      who,
       id,
       "content.mint",
     );
     const q = c.req.query("v");
     if (q !== undefined && !VERSION_NUM.test(q)) throw notFound();
     const v = q === undefined ? a.currentVersion : Number(q);
+    // page-read-ok: after-authorize content mint: authorize(content.mint) runs first; the versions row is immutable
     const exists = await c.env.DB.prepare(
       "select 1 as ok from versions where artifact_id = ? and version = ?",
     )
@@ -284,6 +576,7 @@ export function mountArtifacts(app: AppType): void {
       isPubliclyServable({
         visibility: a.visibility,
         deleted: a.deletedAt != null,
+        sealed,
       })
     )
       return c.json({
@@ -291,8 +584,7 @@ export function mountArtifacts(app: AppType): void {
         expiresAt: null,
         version: v,
       });
-    // Bound to the viewer (every install): the content host re-checks
-    // their status and epoch on every file (P3 T11).
+    // Bind the minting session's read cap as well as the viewer and epoch.
     const { prefix, exp } = await signContent(
       c.env,
       id,
@@ -300,12 +592,103 @@ export function mountArtifacts(app: AppType): void {
       Date.now(),
       LIMITS.signedUrlTtlSec,
       "frame",
-      contentViewer(c.env, c.var.user?.id, c.var.sessionEpoch),
+      contentViewer(
+        c.env,
+        c.var.user?.id,
+        c.var.sessionEpoch,
+        capOfCaller(who),
+      ),
     );
     return c.json({
       url: `${origin}${prefix}__view`,
       expiresAt: new Date(exp * 1000).toISOString(),
       version: v,
+    });
+  });
+
+  // #3996: mint a short-lived (2h) capability-scoped PDF download URL.
+  // Gated behind Quonfig flag `artifacts.pdf_export` (404 when off).
+  app.post(`${ARTIFACT}/pdf`, async (c) => {
+    const who = caller(c);
+    if (!(await isPdfExportEnabled(c.env, who, execCtx(c)))) throw notFound();
+    const id = idParam(c);
+    const buf = await readCapped(c, MAX_PATCH);
+    let raw: unknown = {};
+    if (buf.byteLength > 0) {
+      const text = utf8Decoder.decode(buf).trim();
+      if (text.length > 0) {
+        try {
+          raw = JSON.parse(text);
+        } catch {
+          throw new ApiError("bad_request", "Invalid JSON body");
+        }
+      }
+    }
+    const parsed = PdfExportInputSchema.safeParse(raw);
+    if (!parsed.success)
+      throw new ApiError(
+        "bad_request",
+        "Invalid request body",
+        parsed.error.issues,
+      );
+    return c.json(
+      await mintPdfExport(
+        c.env,
+        who,
+        { id, ...parsed.data },
+        c.var.sessionEpoch,
+      ),
+    );
+  });
+
+  // #3996: capability-scoped PDF download (no session cookies needed; token
+  // binds id, version, format, landscape, exp, and optional viewer).
+  app.get(`${ARTIFACT}/pdf/download`, async (c) => {
+    const id = idParam(c);
+    const rl = c.env.RL_ANON;
+    if (!rl) {
+      if (c.env.ENVIRONMENT !== "dev")
+        throw new ApiError("storage_unavailable", "Rate limiter unavailable");
+    } else {
+      const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
+      const [byIp, byArt] = await Promise.all([
+        rl.limit({ key: `pdf:ip:${ip}` }),
+        rl.limit({ key: `pdf:art:${id}` }),
+      ]);
+      if (!byIp.success || !byArt.success)
+        throw new ApiError(
+          "rate_limited",
+          "Too many PDF exports; try again in a minute",
+        );
+    }
+    const token = c.req.query("token") ?? "";
+    const vRaw = c.req.query("v") ?? "";
+    const formatRaw = c.req.query("format") ?? "Letter";
+    const landscapeRaw = c.req.query("landscape") ?? "0";
+    if (!token || !VERSION_NUM.test(vRaw)) throw notFound();
+    const formatParsed = PdfPageFormatSchema.safeParse(formatRaw);
+    if (!formatParsed.success) throw notFound();
+    if (landscapeRaw !== "0" && landscapeRaw !== "1") throw notFound();
+    const { bytes, filename } = await renderPdfExport(
+      c.env,
+      {
+        id,
+        version: Number(vRaw),
+        format: formatParsed.data,
+        landscape: landscapeRaw === "1",
+        token,
+      },
+      execCtx(c),
+    );
+    const ascii = filename.replace(/[^\x20-\x7e]|["\\%;]/g, "_");
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Length": String(bytes.byteLength),
+        "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(filename)}`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
     });
   });
 
@@ -326,12 +709,23 @@ export function mountArtifacts(app: AppType): void {
     return c.json(
       await listVersionsWaiting(
         c.env,
-        caller(c),
+        requestCaller(c),
         id,
         b === undefined ? undefined : Number(b),
         w === undefined ? 0 : Number(w),
       ),
     );
+  });
+
+  app.get(`${VERSIONS}/:v/presenter-notes`, async (c) => {
+    const notes = await readPresenterNotes(
+      c.env,
+      requestCaller(c),
+      idParam(c),
+      versionParam(c),
+    );
+    c.header("Cache-Control", "private, no-store");
+    return c.json(notes);
   });
 
   app.get(VERSION_FILE, async (c) => {
@@ -362,24 +756,168 @@ export function mountArtifacts(app: AppType): void {
     const id = idParam(c);
     const v = versionParam(c);
     return c.json(
-      await restoreVersion(c.env, user, id, v, agentOf(c), execCtx(c)),
+      await restoreVersion(
+        c.env,
+        requestCaller(c),
+        id,
+        v,
+        agentOf(c),
+        execCtx(c),
+        await restViewerAgent(c),
+      ),
       201,
     );
   });
 
-  // #1100: agent edits to a doc, through its room (the REST twin of edit_doc).
+  // #4143: surgical inline text editing behind Quonfig `artifacts.inline_edit`.
+  // Interactive human owner/editor only (404 when flag off or non-viewable;
+  // 403 human_session_required for PAT / OAuth agent tokens; 403 forbidden for
+  // viewers/commenters/guests).
+  app.post(`${ARTIFACT}/inline-edit`, async (c) => {
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
+    const body = await cappedJson(
+      c,
+      InlineEditInputSchema,
+      MAX_INLINE_EDIT_BODY,
+    );
+    const result = await applyInlineEdit(c.env, proof, user, body, execCtx(c));
+    return c.json(result, result.coalesced ? 200 : 201);
+  });
+
+  // #4143 Slice 4: raw source editing (HTML/bundles, Markdown, code) behind
+  // Quonfig `artifacts.inline_edit` (interactive human Owner/Editor only).
+  app.post(`${ARTIFACT}/inline-edit/source`, async (c) => {
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
+    const body = await cappedJson(
+      c,
+      InlineEditSourceInputSchema,
+      MAX_INLINE_EDIT_SOURCE_BODY,
+    );
+    const result = await applyInlineEditSource(
+      c.env,
+      proof,
+      user,
+      body,
+      execCtx(c),
+    );
+    return c.json(result, result.coalesced ? 200 : 201);
+  });
+
+  // #4232: manual Slides bundle + presenterNotes editing behind Quonfig
+  // `slides.enabled` + `slides.manual_edit` (interactive human Owner/Editor only).
+  app.post(`${ARTIFACT}/slides/edit`, async (c) => {
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeSlidesEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Slide editing requires an interactive human browser session. Agents and API tokens cannot use slide edit.",
+      );
+    }
+    const body = await cappedJson(
+      c,
+      SlidesEditInputSchema,
+      MAX_SLIDES_EDIT_BODY,
+    );
+    const result = await applySlidesEdit(c.env, proof, user, body, execCtx(c));
+    return c.json(result, result.coalesced ? 200 : 201);
+  });
+
+  // #4143 Slice 3: real-time multi-editor sync & live presence WebSocket room
+  // behind Quonfig `artifacts.inline_edit` (interactive Owner/Editor only).
+  app.get(`${ARTIFACT}/inline-edit/ws`, async (c) => {
+    const origin = c.req.header("origin");
+    if (origin !== undefined && origin !== appOrigin(c.env)) {
+      throw new ApiError("csrf", "Cross-site request");
+    }
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
+    assertInlineEditEligible(proof);
+    if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
+      return c.text("Expected WebSocket upgrade", 426);
+    }
+    const authzAt = c.get("authzAt");
+    if (authzAt === undefined) {
+      throw new Error("authzAt not stamped (enforcePolicy)");
+    }
+    return connectInlineEditRoom(c.env, proof, user, authzAt);
+  });
+
+  // #1100, #4142: agent edits and tracked suggestions to a doc, through its room (the REST twin of edit_doc).
+  // Authorize BEFORE Zod body validation (peeking only at `suggest === true`)
+  // so non-editors sending malformed direct-edit bodies get 404/403 instead of 400.
   app.post(`${ARTIFACT}/doc/ops`, async (c) => {
     const user = requireUser(c);
     const id = idParam(c);
-    const body = await jsonBody(c, EditDocBodySchema);
-    return c.json(await editDoc(c.env, user, agentOf(c), id, body));
+    const exec = execCtx(c);
+    let raw: unknown;
+    let jsonOk = true;
+    try {
+      raw = await c.req.json();
+    } catch {
+      jsonOk = false;
+    }
+    const suggestMode =
+      jsonOk &&
+      raw !== null &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      (raw as { suggest?: unknown }).suggest === true;
+    const access = await authorizeDocEdit(
+      c.env,
+      callerOf(user),
+      user,
+      id,
+      suggestMode,
+      exec,
+    );
+    if (!jsonOk) throw new ApiError("bad_request", "Invalid JSON body");
+    const parsed = EditDocBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ApiError(
+        "bad_request",
+        "Invalid request body",
+        parsed.error.issues,
+      );
+    }
+    return c.json(
+      await editDoc(c.env, user, agentOf(c), id, parsed.data, exec, access),
+    );
   });
 
   // #1100, #2496: "Save version" on a doc, through its room.
   app.post(`${ARTIFACT}/doc/versions`, async (c) => {
     const user = requireUser(c);
     const id = idParam(c);
-    const body = await jsonBody(c, DocSaveVersionBodySchema);
+    const body = await cappedJson(c, DocSaveVersionBodySchema, JSON_BODY_MAX);
     return c.json(await saveDocVersion(c.env, user, agentOf(c), id, body), 201);
   });
 
@@ -454,7 +992,9 @@ export function mountArtifacts(app: AppType): void {
     const user = requireUser(c);
     const input = await publishInput(c);
     return c.json(
-      await publish(c.env, user, input, agentOf(c), execCtx(c), "create"),
+      await publish(c.env, user, input, agentOf(c), execCtx(c), "create", {
+        viewerAgent: await restViewerAgent(c),
+      }),
       201,
     );
   });
@@ -465,8 +1005,18 @@ export function mountArtifacts(app: AppType): void {
     if (!isId(id)) throw new ApiError("not_found", "Not found");
     const input = await publishInput(c, id);
     return c.json(
-      await publish(c.env, user, input, agentOf(c), execCtx(c), "version"),
+      await publish(c.env, user, input, agentOf(c), execCtx(c), "version", {
+        viewerAgent: await restViewerAgent(c),
+      }),
       201,
     );
+  });
+
+  app.put(`${ARTIFACT}/linked-agent`, async (c) => {
+    const user = requireUser(c);
+    const id = idParam(c);
+    const body = await cappedJson(c, RelinkAgentBodySchema, JSON_BODY_MAX);
+    await relinkAgent(c.env, user, id, body);
+    return c.body(null, 204);
   });
 }

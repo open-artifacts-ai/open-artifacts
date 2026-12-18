@@ -5,6 +5,7 @@ import { type Item as InboxItem, readItem } from "../src/foryou/contract";
 import {
   agoText,
   askComment,
+  askQuestion,
   awayText,
   backText,
   bellName,
@@ -60,7 +61,18 @@ describe("the bell", () => {
     expect(
       countsOf({
         needsYou: [item({ id: "a" })],
-        updates: [upd("u", false), upd("v", true)],
+        updates: [
+          upd("u", false),
+          upd("v", true),
+          item({
+            id: "away:2026-11-13T22:00:00.000Z",
+            level: "update",
+            kind: "away",
+            artifact: null,
+            actor: null,
+            readAt: null,
+          }),
+        ],
       }),
     ).toEqual({ needsYou: 1, unreadUpdates: 1 });
   });
@@ -74,27 +86,65 @@ describe("the bell", () => {
 });
 
 describe("Later", () => {
-  const mention = item({
+  const request = item({
     id: "itm:m",
-    kind: "mention",
+    kind: "request",
     actor: { kind: "user", name: "Sam Rivera", me: false },
   });
-  it("is offered once, and only on a single-action item", () => {
-    expect(canLater(mention)).toBe(true);
-    expect(canLater({ ...mention, backFromLater: true })).toBe(false);
+  it("is offered again on return, and only on a single-action item", () => {
+    expect(canLater(request)).toBe(true);
     expect(
-      canLater({ ...mention, later: { until: at(-60), used: true } }),
+      canLater({
+        ...request,
+        backFromLater: true,
+        later: { until: at(-60), used: true },
+      }),
+    ).toBe(true);
+    expect(
+      canLater({ ...request, later: { until: at(-60), used: true } }),
     ).toBe(false);
-    expect(canLater(item({ id: "ask:c1" }))).toBe(false);
+    expect(canLater(item({ id: "ask:c1", kind: "ask" }))).toBe(true);
+    expect(canLater(item({ id: "m", kind: "mention" }))).toBe(false);
     expect(canLater(upd("u", false))).toBe(false);
   });
 });
 
 describe("asks", () => {
+  it("removes only the exact asker prefix and preserves the question", () => {
+    const question = "What if Sam asks: ship it?";
+    const ask = item({ id: "ask:c1", text: `OA Manager asks: ${question}` });
+    expect(askQuestion(ask)).toBe(question);
+    expect(askQuestion({ ...ask, text: question })).toBe(question);
+    expect(askQuestion({ ...ask, actor: null })).toBe(ask.text);
+  });
+
   it("finds the comment from the item id", () => {
     expect(askComment(item({ id: "ask:c1" }))).toBe("c1");
     expect(askComment(item({ id: "itm:x", kind: "mention" }))).toBeNull();
   });
+
+  it("keeps the title for a page Ask without a named asker (#4730)", () => {
+    const ask = item({ id: "ask:c1", actor: null, urgency: "approval" });
+    expect(contextLine(ask, NOW)).toBe('on "Open Artifacts Asks" · 1 min ago');
+  });
+
+  it.each(["system:stream_key", "system:link_proposal"])(
+    "shows time alone for %s with no page or a blank title (#4730)",
+    (id) => {
+      const ask = item({
+        id,
+        artifact: null,
+        actor: null,
+        urgency: "approval",
+      });
+      expect(contextLine(ask, NOW)).toBe("1 min ago");
+      for (const title of ["", "  "]) {
+        expect(
+          contextLine({ ...ask, artifact: { id: "page", title } }, NOW),
+        ).toBe("1 min ago");
+      }
+    },
+  );
 
   it("takes the wait from the server's waitingSince, only when waiting", () => {
     const w = item({ id: "ask:c1", urgency: "waiting", waitingSince: at(4) });
@@ -117,8 +167,13 @@ describe("hrefs", () => {
   it("refuses anything that leaves the origin", () => {
     expect(safePath("/\t/evil.example", o)).toBeNull();
     expect(safePath("//evil.example/a", o)).toBeNull();
+    expect(safePath("//evil.com/x", o)).toBeNull();
+    expect(safePath("///evil.com/x", o)).toBeNull();
+    expect(safePath("/a/..//evil.com/x", o)).toBeNull();
+    expect(safePath("https://oa.example//evil.com/x", o)).toBeNull();
     expect(safePath("https://evil.example/", o)).toBeNull();
     expect(safePath("/\\evil.example", o)).toBeNull();
+    expect(safePath("/a\u0000/x", o)).toBeNull();
   });
 });
 
@@ -193,6 +248,9 @@ describe("words", () => {
     );
     expect(readItem({ ...raw, excerpt: "   " })?.excerpt).toBeUndefined();
     expect(readItem(raw)?.excerpt).toBeUndefined();
+    // The server cuts at 120 characters (code points): emoji count once, and the row stays.
+    const emoji = "🎉".repeat(119) + "…";
+    expect(readItem({ ...raw, excerpt: emoji })?.excerpt).toBe(emoji);
   });
 
   it("says when Later brings it back", () => {

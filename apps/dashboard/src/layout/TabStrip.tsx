@@ -55,7 +55,7 @@ export function TabStrip({
       el.scrollLeft = on.offsetLeft + on.offsetWidth - el.clientWidth;
   }, [tab]);
   return (
-    <div ref={box} className={`relative ${className}`}>
+    <div ref={box} className={`relative min-w-0 overflow-hidden ${className}`}>
       {children}
       {less && (
         <div

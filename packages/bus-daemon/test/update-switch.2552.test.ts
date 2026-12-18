@@ -6,6 +6,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -15,6 +16,7 @@ import {
   currentVersion,
   installVersion,
   loginActive,
+  loginFlagFile,
   markFailed,
   markLoginActive,
   queueReport,
@@ -570,6 +572,12 @@ describe("the updater loop (enabled by a test only)", () => {
       const done = markLoginActive(home);
       expect((await u.instructFromInstance("1.1.0")).kind).toBe("staged");
       expect(currentVersion(home)).toBe("1.0.0");
+      // Staging attaches a watcher to the active flag. Node 24's kqueue
+      // backend registers it at the next I/O poll (libuv#5443). Confirm
+      // the flag asynchronously before unlinking it, as a separate login
+      // process would, so the delete cannot precede registration.
+      const active = await readFile(loginFlagFile(home), "utf8");
+      expect(active.split(" ")[0]).toBe(String(process.pid));
       done();
       expect(await exit).toBe(1);
       expect(currentVersion(home)).toBe("1.1.0");

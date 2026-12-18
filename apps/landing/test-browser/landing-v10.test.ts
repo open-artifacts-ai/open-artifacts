@@ -1,0 +1,499 @@
+import { type Browser, chromium, type Page } from "playwright";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { createTestHarness } from "wrangler";
+
+const server = createTestHarness({
+  workers: [{ configPath: "./wrangler.jsonc" }],
+});
+let base: URL;
+let browser: Browser;
+beforeAll(async () => {
+  ({ url: base } = await server.listen());
+  browser = await chromium.launch();
+});
+afterAll(async () => {
+  await browser?.close();
+  await server.close();
+});
+
+it("keeps the board and written guides intact without a published video URL", async () => {
+  const page = await browser.newPage();
+  for (const path of [
+    "/",
+    "/docs/get-started/",
+    "/docs/asks-and-comments/",
+    "/docs/formats/",
+    "/docs/memory/",
+    "/docs/sharing/",
+  ]) {
+    await page.goto(new URL(path, base).href);
+    expect(
+      await page
+        .locator("#watch, #movie, .videoUnit, video, .transcript")
+        .count(),
+      path,
+    ).toBe(0);
+    if (path === "/") {
+      expect(await page.locator("#pause").isVisible()).toBe(true);
+      expect(await page.locator("[data-demo]").getAttribute("href")).toBe(
+        "#asks",
+      );
+    } else {
+      expect(await page.locator(".prose .lede").isVisible()).toBe(true);
+      expect(await page.locator(".prose h2").first().isVisible()).toBe(true);
+    }
+  }
+  await page.close();
+});
+
+for (const width of [1440, 390]) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    it(`renders the scenes under the deployed CSP at ${width}px in ${colorScheme}`, async () => {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        colorScheme,
+      });
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", (msg) => {
+        if (/content.security.policy/i.test(msg.text()))
+          errors.push(msg.text());
+      });
+      const response = await page.goto(base.href);
+      expect(await response?.headerValue("content-security-policy")).toContain(
+        "script-src 'self'",
+      );
+      await page.evaluate(() => document.fonts.ready);
+      expect(await page.locator("html").getAttribute("data-theme")).toBe(
+        colorScheme,
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBe(width);
+      expect(await page.locator("h1").textContent()).toBe(
+        "Where humans and agents get their best work done.",
+      );
+      expect(
+        await page.locator('.try, .notes-d, a[href*="/releases"]').count(),
+      ).toBe(0);
+      expect(await page.locator('a[href="/pricing"]').count()).toBe(3);
+      expect(await page.locator('a[href="/docs/get-started/"]').count()).toBe(
+        3,
+      );
+      await page.locator(".hero-top [data-theme-toggle]").click();
+      const other = colorScheme === "light" ? "dark" : "light";
+      expect(await page.evaluate(() => localStorage.getItem("oa-theme"))).toBe(
+        other,
+      );
+      await page.reload();
+      expect(await page.locator("html").getAttribute("data-theme")).toBe(other);
+      await page.locator("#pause").click();
+      expect(await page.locator("#pause").getAttribute("aria-label")).toBe(
+        "Play the demo",
+      );
+      await page.locator("#takeOver").click();
+      await page
+        .locator("#inbox")
+        .getByText("60 people", { exact: true })
+        .click();
+      expect(await page.locator(".choice p").first().textContent()).toContain(
+        "60 people",
+      );
+      expect(await page.locator("#totalDue").textContent()).toBe("$27,600");
+      expect(await page.locator("#guestVote").textContent()).toBe("60");
+      await page.locator("#propYes").click();
+      await page.locator("#prop [role=switch]").click();
+      expect(
+        await page.locator("#prop [role=switch]").getAttribute("aria-checked"),
+      ).toBe("false");
+      await page.locator('#busScene [data-s="5"]').click();
+      expect(await page.locator("#busCap").textContent()).toContain("Receipt.");
+      await page.locator("#signBtn").click();
+      await page.locator("#sign.done").waitFor();
+      expect(await page.locator("#sigN").textContent()).toBe("2 of 2");
+      await page.locator("#signAgain").click();
+      expect(await page.locator("#sigN").textContent()).toBe("1 of 2");
+      expect(errors).toEqual([]);
+      await page.close();
+    });
+
+    it(`compares all plans and changes billing at ${width}px in ${colorScheme}`, async () => {
+      const page = await browser.newPage({
+        viewport: { width, height: 844 },
+        colorScheme,
+        reducedMotion: "reduce",
+      });
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", (msg) => {
+        if (/content.security.policy/i.test(msg.text()))
+          errors.push(msg.text());
+      });
+      await page.goto(base.href);
+      await page.locator("#asks").evaluate((el) => el.scrollIntoView());
+      await page.locator("#bar.on").waitFor();
+      const stickyPricing = page.locator('#bar a[href="/pricing"]');
+      expect(await stickyPricing.textContent()).toBe("Pricing");
+      if (width === 1440) {
+        await stickyPricing.click();
+      } else {
+        expect(
+          await stickyPricing.evaluate((el) => getComputedStyle(el).display),
+        ).toBe("none");
+        await page.locator(".hero-top .nav-price").click();
+      }
+      await page.waitForURL(/\/pricing\/?$/);
+      await page.evaluate(() => document.fonts.ready);
+      expect(await page.locator("html").getAttribute("data-theme")).toBe(
+        colorScheme,
+      );
+      expect(await page.locator("h1").innerText()).toBe("Simple pricing.");
+      expect(await page.locator("body").textContent()).not.toMatch(
+        /invite-only|waitlist/i,
+      );
+      expect(await page.locator(".pp-note p").innerText()).toBe(
+        "Solo is free for 30 days, no card needed. Viewers and commenters are always free.",
+      );
+      expect(await page.locator(".pp-note a").getAttribute("href")).toBe(
+        "#compare",
+      );
+      expect(await page.locator(".pp-2 .pp-trial").innerText()).toBe(
+        "View and export 400 days of audit history.",
+      );
+      const prices = page.locator(".pp-rate b");
+      const monthly = ["$1/mo", "$10/mo", "$25/mo", "Free"];
+      expect(await prices.allTextContents()).toEqual(monthly);
+      expect(await page.locator("#self-host a").getAttribute("href")).toBe(
+        "/docs/setup/",
+      );
+      expect(await page.locator('a[href="/docs/get-started/"]').count()).toBe(
+        2,
+      );
+      expect(await page.locator(".pp-2 a").getAttribute("href")).toMatch(
+        /\/contact$/,
+      );
+      await page.locator("#year-offer").click();
+      expect(await prices.allTextContents()).toEqual([
+        "$10/yr",
+        "$100/yr",
+        "$250/yr",
+        "Free",
+      ]);
+      expect(await page.locator(".pp-bill").allTextContents()).toEqual([
+        "Save $2 a year",
+        "Save $20 a year",
+        "Save $50 a year",
+      ]);
+      expect(
+        await page.locator("[data-p=y]").getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(await page.locator("#pp-live").textContent()).toContain(
+        "Team $100/yr per creator",
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBe(width);
+      await page.locator("[data-p=m]").click();
+      expect(await prices.allTextContents()).toEqual(monthly);
+      await page.locator("[data-p=y]").click();
+      expect(await prices.first().textContent()).toBe("$10/yr");
+      expect(await page.locator("select, details, #studio").count()).toBe(0);
+      expect(await page.locator(".pp-wide").isVisible()).toBe(width > 390);
+      expect(await page.locator(".pp-compact").isVisible()).toBe(width === 390);
+      const table = page.locator("#compare table:visible");
+      expect(await table.innerText()).toContain("Shared folders");
+      expect(await table.innerText()).toContain("400 days");
+      const sync = table
+        .locator(width === 390 ? "tbody" : "tbody tr")
+        .filter({ hasText: "Google group sync" });
+      expect(
+        await sync
+          .locator('td[data-plan="2"], td[data-plan="3"]')
+          .allTextContents(),
+      ).toEqual(["Soon", "Soon"]);
+      if (width === 390) {
+        expect(await table.locator("tbody").count()).toBe(7);
+        expect(await page.locator(".pp-all li").count()).toBe(8);
+        await table
+          .locator("tbody")
+          .nth(2)
+          .evaluate((el) => el.scrollIntoView());
+        const headers = table.locator("thead th");
+        expect(await headers.allInnerTexts()).toEqual([
+          "Solo",
+          "Team",
+          "Business",
+          "Self-host",
+        ]);
+        expect(
+          await headers.evaluateAll((els) =>
+            els.map((el) => el.getBoundingClientRect().top),
+          ),
+        ).toEqual([0, 0, 0, 0]);
+      }
+      await page.locator("[data-theme-toggle]").click();
+      await page.locator(".hero-top > a").click();
+      await page.waitForURL(base.href);
+      expect(await page.locator("html").getAttribute("data-theme")).toBe(
+        colorScheme === "light" ? "dark" : "light",
+      );
+      expect(errors).toEqual([]);
+      await page.close();
+    });
+  }
+}
+
+it("preserves old deep links, search parameters and back navigation", async () => {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  await page.goto(base.href);
+  expect(await page.locator("#pause").isHidden()).toBe(true);
+  await page.locator("#hands").waitFor();
+  await page.goto(new URL("/?source=old#pricing", base).href).catch((error) => {
+    if (!String(error).includes("ERR_ABORTED")) throw error;
+  });
+  await page.waitForURL(/\/pricing\/?\?source=old$/);
+  expect(await page.locator("#pricing").textContent()).toContain(
+    "Shared folders",
+  );
+  await page.goBack();
+  await page.waitForURL(base.href);
+  await page.evaluate(() => {
+    location.hash = "self-host";
+  });
+  await page.waitForURL(/\/pricing\/?#self-host$/);
+  await page.locator("#self-host").waitFor();
+  await page.close();
+});
+
+async function mockInstallers(page: Page, installers: Record<string, string>) {
+  // Exercise the real compiled client with a deterministic release fixture.
+  await page.route(
+    (url) => ["/", "/pricing", "/pricing/"].includes(url.pathname),
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        /data-installers="[^"]*"/,
+        `data-installers='${JSON.stringify(installers)}'`,
+      );
+      await route.fulfill({ response, body });
+    },
+  );
+}
+
+it("keeps Home and Pricing browser-first without signed installers", async () => {
+  const page = await browser.newPage();
+  await mockInstallers(page, {});
+  for (const path of ["/", "/pricing/"]) {
+    await page.goto(new URL(path, base).href);
+    expect(await page.locator("[data-download]:visible").count()).toBe(0);
+    const closer = page.locator("#get .cta a:visible");
+    expect(await closer.allInnerTexts()).toEqual(["Open in your browser"]);
+    if (path === "/") {
+      expect(await page.locator("[data-demo]").isVisible()).toBe(true);
+      expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+    }
+  }
+  await page.close();
+});
+
+it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
+  "keeps the browser path on %s when only Mac installers are signed",
+  async (userAgent) => {
+    const page = await browser.newPage({
+      userAgent,
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: { platform: "Windows" },
+      });
+    });
+    await mockInstallers(page, {
+      "mac-arm64": "/apple.dmg",
+      "mac-x64": "/intel.dmg",
+    });
+    for (const path of ["/", "/pricing/"]) {
+      await page.goto(new URL(path, base).href);
+      expect(await page.locator("[data-download]:visible").count()).toBe(0);
+      expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual(
+        ["Open in your browser"],
+      );
+    }
+    await page.close();
+  },
+);
+
+it("reveals keyboard skip links on Home and Pricing", async () => {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  for (const [path, target] of [
+    ["/", "#main"],
+    ["/pricing/", "#plans"],
+  ]) {
+    await page.goto(new URL(path, base).href);
+    if (path === "/") {
+      expect(await page.locator("#bar nav").getAttribute("aria-label")).toBe(
+        "Page sections",
+      );
+      expect(await page.locator('nav[aria-label="Site"]').count()).toBe(1);
+    }
+    await page.keyboard.press("Tab");
+    const skip = page.locator("a.sr:focus-visible");
+    expect(await skip.getAttribute("href")).toBe(target);
+    expect(await skip.evaluate((el) => getComputedStyle(el).clipPath)).toBe(
+      "none",
+    );
+    expect((await skip.boundingBox())?.height).toBeGreaterThan(20);
+    await page.keyboard.press("Enter");
+    await page.waitForURL((url) => url.hash === target);
+  }
+  await page.close();
+});
+
+it("offers eligible installers in place when a Mac withholds its chip", async () => {
+  const page = await browser.newPage({
+    reducedMotion: "reduce",
+    userAgent: "Macintosh; Intel Mac OS X 10_15_7",
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgentData", {
+      value: { platform: "macOS" },
+    });
+  });
+  await mockInstallers(page, {
+    "mac-arm64": "/apple.dmg",
+    "mac-x64": "/intel.dmg",
+  });
+  for (const path of ["/", "/pricing/"]) {
+    await page.goto(new URL(path, base).href);
+    const triggers = page.locator('[data-download][aria-haspopup="dialog"]');
+    expect(await triggers.count()).toBe(path === "/" ? 2 : 1);
+    const dialog = page.getByRole("dialog", { name: "Choose your computer" });
+    for (const trigger of await triggers.all()) {
+      for (const action of ["Close", "Escape"]) {
+        await trigger.click();
+        await dialog.waitFor();
+        expect(await dialog.innerText()).toContain(
+          "On a Mac, check the chip or processor in About This Mac.",
+        );
+        expect(
+          await dialog
+            .locator("a")
+            .evaluateAll((links) =>
+              links.map((link) => link.getAttribute("href")),
+            ),
+        ).toEqual(["/apple.dmg", "/intel.dmg"]);
+        if (action === "Escape") await page.keyboard.press("Escape");
+        else await dialog.getByRole("button", { name: "Close" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        expect(
+          await trigger.evaluate((el) => el === document.activeElement),
+        ).toBe(true);
+        expect(new URL(page.url()).pathname).toBe(path);
+      }
+    }
+  }
+  await page.close();
+});
+
+it("keeps unsupported desktops and phones on the browser path", async () => {
+  for (const [platform, architecture, bitness] of [
+    ["Linux", "x86", "64"],
+    ["Chrome OS", "x86", "64"],
+    ["Windows", "arm", "64"],
+    ["Windows", "x86", "32"],
+    ["Android", "arm", "64"],
+  ]) {
+    const page = await browser.newPage({ userAgent: platform });
+    await page.addInitScript(
+      ({ platform, architecture, bitness }) => {
+        Object.defineProperty(navigator, "userAgentData", {
+          value: {
+            platform,
+            getHighEntropyValues: async () => ({ architecture, bitness }),
+          },
+        });
+      },
+      { platform, architecture, bitness },
+    );
+    await mockInstallers(page, {
+      "mac-arm64": "/apple.dmg",
+      "mac-x64": "/intel.dmg",
+      "win-x64": "/setup.exe",
+    });
+    for (const path of ["/", "/pricing/"]) {
+      await page.goto(new URL(path, base).href);
+      expect(await page.locator("[data-download]:visible").count()).toBe(0);
+      expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual(
+        ["Open in your browser"],
+      );
+      if (path === "/")
+        expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+    }
+    await page.close();
+  }
+});
+
+it("offers matching installers and a chooser for Macs with no chip hint", async () => {
+  for (const [platform, architecture, file] of [
+    ["macOS", "arm", "apple.dmg"],
+    ["macOS", "x86", "intel.dmg"],
+    ["Windows", "x86", "setup.exe"],
+    ["macOS", "", ""],
+  ]) {
+    const page = await browser.newPage({
+      userAgent:
+        platform === "macOS" ? "Macintosh; Intel Mac OS X 10_15_7" : platform,
+    });
+    await page.addInitScript(
+      ({ platform, architecture }) => {
+        Object.defineProperty(navigator, "userAgentData", {
+          value: {
+            platform,
+            getHighEntropyValues: async () => ({ architecture, bitness: "64" }),
+          },
+        });
+      },
+      { platform, architecture },
+    );
+    await mockInstallers(page, {
+      "mac-arm64": "/apple.dmg",
+      "mac-x64": "/intel.dmg",
+      "win-x64": "/setup.exe",
+    });
+    await page.goto(base.href);
+    const links = page.locator("[data-download]");
+    expect(
+      await links.evaluateAll((els) => els.map((e) => e.getAttribute("href"))),
+    ).toEqual(Array(2).fill(file ? `/${file}` : "/download/"));
+    expect(await page.locator("[data-demo]").isVisible()).toBe(true);
+    expect(await page.locator("[data-browser]").isHidden()).toBe(true);
+    expect(await links.first().isVisible()).toBe(true);
+    if (platform === "Windows") {
+      await page.evaluate(() => document.fonts.ready);
+      for (const [width, font, padding] of [
+        [1280, 13, 13],
+        [390, 12, 10],
+      ]) {
+        await page.setViewportSize({ width, height: 900 });
+        const styles = await links.first().evaluate((el) => ({
+          font: getComputedStyle(el).fontSize,
+          padding: getComputedStyle(el).paddingInline,
+          gap: getComputedStyle(el.parentElement!).gap,
+          nav: getComputedStyle(document.querySelector(".hero-top .nav a")!)
+            .fontWeight,
+        }));
+        expect(styles).toEqual({
+          font: font + "px",
+          padding: padding + "px",
+          gap: "6px",
+          nav: "500",
+        });
+      }
+    }
+    await page.goto(new URL("/pricing/", base).href);
+    expect(await links.getAttribute("href")).toBe(
+      file ? `/${file}` : "/download/",
+    );
+    expect(await links.isVisible()).toBe(true);
+    await page.close();
+  }
+});

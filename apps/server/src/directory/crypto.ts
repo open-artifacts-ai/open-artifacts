@@ -1,6 +1,7 @@
 import { authConfig } from "../auth/config.js";
 import { directoryKey } from "../auth/keys.js";
 import type { Env } from "../env.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import { b64urlDecode, b64urlEncode } from "../util/crypto.js";
 
 // The directory refresh token at rest (P3 T12). AES-GCM under the key derived
@@ -28,21 +29,19 @@ const installOf = (env: Env) => authConfig(env).installKey;
 const additionalData = (env: Env, version: string) =>
   enc.encode(`${installOf(env)}:${version}`);
 
-const aesKeys = new Map<string, Promise<CryptoKey>>();
+const aesKeys = new BoundedMemo<CryptoKey>();
 async function aesKey(env: Env): Promise<CryptoKey> {
   const raw = await directoryKey(env);
-  let k = aesKeys.get(raw);
-  if (!k) {
-    k = crypto.subtle.importKey(
-      "raw",
-      b64urlDecode(raw) ?? new Uint8Array(),
-      "AES-GCM",
-      false,
-      ["encrypt", "decrypt"],
-    );
-    k.catch(() => aesKeys.delete(raw));
-    aesKeys.set(raw, k);
-  }
+  const hit = aesKeys.get(raw);
+  if (hit) return hit;
+  const k = await crypto.subtle.importKey(
+    "raw",
+    b64urlDecode(raw) ?? new Uint8Array(),
+    "AES-GCM",
+    false,
+    ["encrypt", "decrypt"],
+  );
+  aesKeys.set(raw, k);
   return k;
 }
 

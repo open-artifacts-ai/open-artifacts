@@ -52,12 +52,12 @@ describe("AgentSetupCard bus", () => {
     expect(screen.getByLabelText("Setup prompt")).toHaveValue(INSTRUCTION());
   });
 
-  it("bus off: the intro is unchanged", async () => {
+  it("bus off: shows the default coding-agent note without the bus intro", async () => {
     server.use(withBus(false));
     mount("/settings/connections");
     expect(
       await screen.findByText(
-        "Paste this into any AI agent. It connects itself and asks you to approve it in your browser.",
+        "Also works in Claude Code, Cursor, Codex, OpenCode, and pi.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(BUS_INTRO)).toBeNull();
@@ -65,17 +65,26 @@ describe("AgentSetupCard bus", () => {
 });
 
 describe("AgentSetupCard", () => {
-  it("shows on Settings › Connections with the origin's llms.txt, and copies it", async () => {
+  it("shows both v3 cards on Settings › Connections with </> callout, /mcp URL, first prompt, and zero Chat Connector jargon", async () => {
     const writeText = clipboard();
     mount("/settings/connections");
     expect(
-      await screen.findByRole("heading", { name: "Set up with an agent" }),
+      await screen.findByRole("heading", {
+        name: "Connect Claude Desktop (</> Code) or Coding Agent",
+      }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(
-        "Paste this into any AI agent. It connects itself and asks you to approve it in your browser.",
-      ),
+      screen.getByRole("heading", {
+        name: "Connect Claude (Web / Mobile) or ChatGPT",
+      }),
     ).toBeInTheDocument();
+    expect(screen.getByText("Live @replies")).toBeInTheDocument();
+    expect(screen.getByText("No install")).toBeInTheDocument();
+    expect(
+      document.querySelector("[data-cd-strip] [data-cd-toggle]"),
+    ).not.toBeNull();
+    expect(document.body.textContent).not.toMatch(/chat connector/i);
+
     const field = screen.getByLabelText("Setup prompt");
     expect(field).toHaveValue(INSTRUCTION());
     expect(field).toHaveAttribute("readonly");
@@ -86,18 +95,149 @@ describe("AgentSetupCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy setup prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(INSTRUCTION()));
     expect(await screen.findByRole("button", { name: /Copied/ })).toBeTruthy();
+
+    const chatUrlField = screen.getByLabelText(
+      "Web and mobile connector address",
+    );
+    expect(chatUrlField).toHaveValue(fixtures.me.instance.mcpUrl);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy web and mobile connector URL" }),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(fixtures.me.instance.mcpUrl),
+    );
+
+    const firstPromptField = screen.getByLabelText("First chat prompt");
+    expect(firstPromptField).toHaveValue(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Copy first prompt" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+      ),
+    );
   });
 
-  it("a denied clipboard toasts the failure", async () => {
+  it("a denied clipboard toasts the failure when execCommand fallback also fails", async () => {
+    const prevExec = document.execCommand;
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
       configurable: true,
     });
-    mount("/settings/connections");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Copy setup prompt" }),
-    );
-    await screen.findByText(/couldn't copy/i);
+    Object.defineProperty(document, "execCommand", {
+      value: vi.fn().mockReturnValue(false),
+      configurable: true,
+    });
+    try {
+      mount("/settings/connections");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Copy setup prompt" }),
+      );
+      await screen.findByText(/couldn't copy/i);
+      expect(screen.queryByRole("button", { name: /^Copied$/ })).toBeNull();
+    } finally {
+      Object.defineProperty(document, "execCommand", {
+        value: prevExec,
+        configurable: true,
+      });
+    }
+  });
+
+  it("clears the Copied state when an immediate retry fails after a successful copy", async () => {
+    const prevExec = document.execCommand;
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(document, "execCommand", {
+      value: vi.fn().mockReturnValue(false),
+      configurable: true,
+    });
+    try {
+      mount("/settings/connections");
+      const copyBtn = await screen.findByRole("button", {
+        name: "Copy setup prompt",
+      });
+
+      // Freeze setTimeout/clearTimeout after initial mount so the 2000ms reset
+      // timer cannot fire and mask a missing clear on immediate failure.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+      try {
+        await act(async () => {
+          fireEvent.click(copyBtn);
+          await Promise.resolve();
+        });
+        const copiedBtn = screen.getByRole("button", { name: /^Copied$/ });
+        const copiedTimerIdx = setTimeoutSpy.mock.calls.findIndex(
+          ([, delay]) => delay === 2000,
+        );
+        expect(copiedTimerIdx).toBeGreaterThanOrEqual(0);
+        const copiedTimer = setTimeoutSpy.mock.results[copiedTimerIdx]?.value;
+
+        clearTimeoutSpy.mockClear();
+        await act(async () => {
+          fireEvent.click(copiedBtn);
+          await Promise.resolve();
+          // Flush Sonner's 0ms toast delivery without advancing toward the
+          // 2000ms Copied reset timer.
+          vi.advanceTimersByTime(0);
+        });
+
+        // Assert synchronously with 0ms elapsed on the fake clock: Copied must
+        // clear immediately on failure and cancel the pending 2000ms timer.
+        expect(screen.getByText(/couldn't copy/i)).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /^Copied$/ })).toBeNull();
+        expect(
+          screen.getByRole("button", { name: "Copy setup prompt" }),
+        ).toBeInTheDocument();
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(copiedTimer);
+      } finally {
+        setTimeoutSpy.mockRestore();
+        clearTimeoutSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    } finally {
+      Object.defineProperty(document, "execCommand", {
+        value: prevExec,
+        configurable: true,
+      });
+    }
+  });
+
+  it("falls back to textarea + document.execCommand when navigator.clipboard is unavailable or fails", async () => {
+    const prevExec = document.execCommand;
+    const exec = vi.fn().mockReturnValue(true);
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    Object.defineProperty(document, "execCommand", {
+      value: exec,
+      configurable: true,
+    });
+    try {
+      mount("/settings/connections");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Copy setup prompt" }),
+      );
+      await waitFor(() => expect(exec).toHaveBeenCalledWith("copy"));
+      expect(
+        await screen.findByRole("button", { name: /^Copied$/ }),
+      ).toBeTruthy();
+      expect(screen.queryByText(/couldn't copy/i)).toBeNull();
+    } finally {
+      Object.defineProperty(document, "execCommand", {
+        value: prevExec,
+        configurable: true,
+      });
+    }
   });
 
   it("shows in the empty Mine library, keeping the Settings link", async () => {
@@ -236,7 +376,14 @@ describe("AgentSetupCard", () => {
     await screen.findByRole("heading", { name: "Connected apps" });
     await meLoaded();
     expect(
-      screen.queryByRole("heading", { name: "Set up with an agent" }),
+      screen.queryByRole("heading", {
+        name: "Connect Claude Desktop (</> Code) or Coding Agent",
+      }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("heading", {
+        name: "Connect Claude (Web / Mobile) or ChatGPT",
+      }),
     ).toBeNull();
     expect(screen.queryByRole("heading", { name: "MCP server" })).toBeNull();
     expect(screen.queryByLabelText("MCP server URL")).toBeNull();

@@ -1,5 +1,5 @@
 // Connections: Disconnect Google Workspace for a frozen directory (#2149).
-import { BUSINESS_CONTACT_URL, type Me } from "@oa/shared";
+import { type Me, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
@@ -7,10 +7,29 @@ import {
   calls,
   findVisibleToast,
   installHarness,
-  mountHosted,
+  mountHosted as mountHostedDefault,
 } from "./harness";
 
 installHarness();
+
+const mountHosted: typeof mountHostedDefault = (
+  path,
+  opts = true,
+  me,
+  overrides = [],
+) =>
+  mountHostedDefault(
+    path,
+    opts,
+    (m) => {
+      const next: Me = {
+        ...m,
+        flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+      };
+      return me ? me(next) : next;
+    },
+    overrides,
+  );
 
 const TEAM = {
   tier: "team" as const,
@@ -36,7 +55,9 @@ it("frozen Team owner: the row shows with the button", async () => {
   // #2404: "Business" goes to Contact us, not the Plan page.
   expect(screen.getByRole("link", { name: "Business" })).toHaveAttribute(
     "href",
-    BUSINESS_CONTACT_URL,
+    expect.stringContaining(
+      "https://signup.open-artifacts.app/contact?source=dashboard",
+    ),
   );
 });
 
@@ -116,4 +137,13 @@ it("a failed disconnect toasts and keeps the row", async () => {
   fireEvent.click(within(d).getByRole("button", { name: "Disconnect" }));
   await findVisibleToast(/Couldn't disconnect/);
   expect(screen.getByRole("button", BUTTON)).toBeVisible();
+});
+
+it("hidden when settings.directory is off (default, Refs #4838)", async () => {
+  mountHostedDefault("/settings/connections", FROZEN);
+  await screen.findByRole("heading", { name: "MCP server" });
+  expect(
+    screen.queryByRole("heading", { name: "Google Workspace" }),
+  ).toBeNull();
+  expect(screen.queryByRole("button", BUTTON)).toBeNull();
 });

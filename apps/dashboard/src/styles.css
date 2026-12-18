@@ -27,7 +27,7 @@ body {
    devices and phone viewports while keeping pinch zoom (no maximum-scale=1)
    and desktop typography intact. Unlayered so it beats Tailwind font-size
    utilities; wrapped in :where() (specificity 0) so larger unlayered fields
-   such as .oa-doc-title keep their size. */
+   keep their size. */
 @media (pointer: coarse), (hover: none), (max-width: 767px) {
   :where(
     input:not(

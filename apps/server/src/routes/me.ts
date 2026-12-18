@@ -1,6 +1,7 @@
 import {
   InboxLaterBodySchema,
   InboxMuteBodySchema,
+  InboxMuteKindSchema,
   InboxReadBodySchema,
   LIMITS,
   MCP_PATH,
@@ -10,9 +11,10 @@ import {
   type NoticeId,
   PersonHandleSchema,
   parseTier,
-  planOf,
   R,
+  SYSTEM_ASKS_FLAG,
   type Tier,
+  workerPlanOf,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
@@ -23,7 +25,10 @@ import {
   planOfMember,
   requireUser,
 } from "../auth/authz.js";
+import { authConfig } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
+import { requireFreshReauth } from "../auth/reauth.js";
+import { clearSessionCookie } from "../auth/session.js";
 import { instanceFeatures, instanceSignIn } from "../auth/sign-in.js";
 import { creatorCount, monthOf } from "../billing/creators.js";
 import { refreshPlan } from "../billing/store.js";
@@ -34,20 +39,24 @@ import {
   readThawNotice,
 } from "../directory/health.js";
 import { emailEnabled, takeAll } from "../email/send.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { logWarn } from "../log.js";
+import { markArtifactInboxUpdatesRead } from "../page-reads/index.js";
 import { busHub, busOn } from "../services/bus.js";
+import { listMyDecisions } from "../services/decisions.js";
 import { docsState } from "../services/docs-available.js";
-import {
-  deferItem,
-  inboxOf,
-  needsYouCount,
-  unreadUpdateCount,
-} from "../services/inbox.js";
+import { listSignInMethods, removeSignInMethod } from "../services/identity.js";
+import { deferItem, inboxOf, meInboxCounts } from "../services/inbox.js";
 import { markAllRead, markRead } from "../services/inbox-items.js";
-import { addMute, listMutes, removeMute } from "../services/inbox-mutes.js";
+import {
+  addMute,
+  listMutes,
+  removeMute,
+  removeMuteBy,
+} from "../services/inbox-mutes.js";
 import { getSettingsKv, toSettings } from "../services/members.js";
 import { dismissNotice, meNotices } from "../services/notices.js";
 import { getPrefs, putPrefs } from "../services/notification-prefs.js";
@@ -56,11 +65,15 @@ import {
   instanceOwnerName,
   markListensAsked,
 } from "../services/onboarding.js";
+import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "../services/outside.js";
 import { handleAvailability } from "../services/person-handles.js";
 import { instanceUpdate, RELEASE_KEY } from "../services/release.js";
 import { directoryMode, mySharedSpaces, spacesOn } from "../services/spaces.js";
+import { systemAsksOn } from "../services/system-ask-bindings.js";
+import { systemInboxAccess } from "../services/system-asks.js";
 import { listTeammates } from "../services/teammates.js";
 import { getProfile, type Profile, setDisplayName } from "../services/users.js";
+import { sharingHome } from "../services/xshare-in.js";
 import type { AppType } from "./index.js";
 
 /**
@@ -82,6 +95,8 @@ async function toMe(
   const kv = await getSettingsKv(c.env);
   const s = toSettings(kv);
   const appUrl = appOrigin(c.env);
+  // #3947: evaluated runtime rollout flags (booleans only; no rules/secrets).
+  const flags = await runtimeFlags(c.env, user, execCtx(c));
   const me: Me = {
     // The user's own name stays raw to them (#1894); others see a fallback.
     user: {
@@ -94,7 +109,7 @@ async function toMe(
       appUrl,
       mcpUrl: appUrl + MCP_PATH,
       emailEnabled: emailEnabled(c.env),
-      plan: planOf(c.env.PLAN),
+      plan: workerPlanOf(c.env),
       ...(docsState(c.env) ? { docs: docsState(c.env) } : {}),
       // Hosted tenants are upgraded by the platform: no self-host nudge
       // (review item 39).
@@ -104,6 +119,7 @@ async function toMe(
           : instanceUpdate(user.role, kv.get(RELEASE_KEY)),
     },
     ...profile,
+    flags,
   };
   // #2632: for a guest's "ask {owner} to make you a member"; nobody else gets the key.
   if (isGuestRole(user.role)) me.instanceOwner = await instanceOwnerName(c.env);
@@ -112,19 +128,21 @@ async function toMe(
   // Parity 2: one-time notices of guest shares, Access-only installs only.
   const notices = await meNotices(c.env, user, cap, kv);
   if (notices) me.notices = notices;
-  // #2512: the header badge, from one indexed query (no bus lookups). A
-  // failure leaves it out: /me still answers.
-  if (who0.kind === "user") {
+  // #2512: a badge failure leaves it out of /me without failing the request.
+  const memoryOpts = {
+    excludeMemory: !interactiveSession(c),
+    systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
+  };
+  const whoReq = requestCaller(c);
+  if (whoReq.kind === "user") {
     try {
-      me.inbox = {
-        needsYou: await needsYouCount(c.env, who0),
-        unreadUpdates: await unreadUpdateCount(c.env, who0),
-      };
+      me.inbox = await meInboxCounts(c.env, whoReq, memoryOpts);
     } catch (e) {
       logWarn("me_inbox_count_failed", e);
     }
   }
   const exp = c.var.sessionExp;
+  const isReadOnlyToken = c.var.tokenScope === "read";
   // Hosted billing: the plan as this request's user load read it (null off
   // hosted billing).
   const plan = planOfMember(user);
@@ -134,7 +152,7 @@ async function toMe(
   // P3 T13: only while a directory mode is on; health for owners and admins.
   const mode = directoryMode(c.env);
   if (mode !== "off") {
-    const admin = orgCan(user, "members.manage", { cap });
+    const admin = !isReadOnlyToken && orgCan(user, "members.manage", { cap });
     // Owners and admins also learn whether a binding exists (#2149, the same
     // D1 statement as health) and what the thaw puts back or put back (#2150,
     // its own read, run alongside).
@@ -160,7 +178,7 @@ async function toMe(
   }
   me.auth = {
     method: c.var.authMethod ?? "access",
-    readOnly: cap !== null,
+    readOnly: cap !== null || isReadOnlyToken,
     cap,
     expiresAt: exp === null ? null : new Date(exp).toISOString(),
   };
@@ -173,7 +191,7 @@ async function toMe(
   // read it. Billing details for the uncapped owner and admins, who also
   // refresh the tier on demand (at most once a minute, after the response).
   if (plan) {
-    const details = orgCan(user, "billing.manage", { cap });
+    const details = !isReadOnlyToken && orgCan(user, "billing.manage", { cap });
     me.instance.billing = {
       tier: plan.tier,
       status: details ? plan.status : null,
@@ -241,6 +259,15 @@ async function toMe(
   // Hosted M1 (#359): in every sign-in mode (Access-only included, parity 1),
   // so the dashboard reads one shape.
   me.instance.hosted = c.env.HOSTED === "1";
+  if (me.instance.hosted && flags["sharing.cross_instance"]) {
+    me.instance.outsideSharing = kv.has(OUTSIDE_SHARING_KEY)
+      ? kv.get(OUTSIDE_SHARING_KEY) === "true"
+      : await outsideSharingOn(c.env);
+    if (me.instance.outsideSharing && interactiveSession(c)) {
+      const home = await sharingHome(c.env, user.id, execCtx(c));
+      if (home) me.instance.sharingHomeUrl = home.url;
+    }
+  }
   // Hosted: the billing plan's tier when there is one (the same tier as
   // Me.instance.billing.tier; null for free, which has no Tier), else the
   // provisioned TIER. Features follow the same tier (featuresOf). Null off
@@ -255,9 +282,9 @@ async function toMe(
         : plan.tier
       : provisioned;
   // Owners also see why configured sign-in is off (AuthConfig.problems).
-  me.instance.signIn = instanceSignIn(
+  me.instance.signIn = await instanceSignIn(
     c.env,
-    orgCan(user, "signin.problems", { cap }),
+    !isReadOnlyToken && orgCan(user, "signin.problems", { cap }),
   );
   // #1291: the dashboard's bus tab follows the server's rule, never its own.
   // The request's member (it carries the cap), never PATCH's response-only
@@ -275,24 +302,89 @@ export function mountMe(app: AppType): void {
     return c.json(await toMe(c, user, await getProfile(c.env, user.id)));
   });
 
+  // #3087 slice 7: the caller's own sign-in methods. Any signed-in user,
+  // guests included; DELETE takes an interactive cookie session (a PAT or
+  // OAuth grant gets 404).
+  app.get(R.meSignInMethods, async (c) => {
+    const user = requireUser(c);
+    return c.json(
+      await listSignInMethods(c.env, authConfig(c.env), user, {
+        method: c.var.authMethod,
+      }),
+    );
+  });
+  app.delete("/api/v1/me/sign-in-methods/:provider", async (c) => {
+    const user = requireUser(c);
+    if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
+    // #3774: changing how you sign in needs a fresh sign-in.
+    requireFreshReauth(c);
+    const out = await removeSignInMethod(
+      c.env,
+      authConfig(c.env),
+      user,
+      {
+        method: c.var.authMethod,
+        epoch: c.var.sessionEpoch,
+        generation: c.var.sessionGeneration ?? null,
+      },
+      c.req.param("provider"),
+      execCtx(c),
+    );
+    if (out.signedOut) c.header("Set-Cookie", clearSessionCookie(c.env));
+    return c.json(out);
+  });
+
   // #2512: the "For you" inbox. Signed-in callers only, like /me; the list is
   // the caller's own, so no one reads another person's.
   app.get(R.meInbox, async (c) => {
-    requireUser(c);
-    const who = caller(c);
+    const user = requireUser(c);
+    const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
-    return c.json(await inboxOf(c.env, who, c.req.query("cursor")));
+    const flags = await runtimeFlags(c.env, user, execCtx(c));
+    return c.json(
+      await inboxOf(c.env, who, c.req.query("cursor"), {
+        permalinks: flags["comments.permalinks"],
+        excludeMemory: !interactiveSession(c),
+        systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
+        unreadOnly: c.req.query("unread") === "1",
+      }),
+    );
   });
 
-  // Mark items read by id (an update, or a mention): another person's ids and
-  // asks match nothing. Read-all clears updates only; a mention clears by id.
+  // #2456 Phase 2 Slice A: the caller's decisions and open asks across pages.
+  // Gated behind Quonfig `asks.phase2` (fails closed with 404 when off).
+  app.get(R.meDecisions, async (c) => {
+    const user = requireUser(c);
+    const flags = await runtimeFlags(c.env, user, execCtx(c));
+    if (!flags["asks.phase2"]) throw new ApiError("not_found", "Not found");
+    const who = requestCaller(c);
+    if (who.kind !== "user")
+      throw new ApiError("unauthorized", "Login required");
+    return c.json(
+      await listMyDecisions(c.env, who, {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
+  });
+
+  // Mark items read by id (an update, or a mention), or unread updates for a
+  // viewed artifact/thread: another person's ids and asks match nothing.
+  // Read-all clears updates only; a mention clears by id.
   app.post(R.meInboxRead, async (c) => {
     const user = requireUser(c);
     // A person in a browser only: never a personal token or an agent grant.
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const { ids } = await jsonBody(c, InboxReadBodySchema);
-    return c.json({ read: await markRead(c.env, user.id, ids) });
+    const body = await jsonBody(c, InboxReadBodySchema);
+    if ("ids" in body) {
+      return c.json({ read: await markRead(c.env, user.id, body.ids) });
+    }
+    const who = requestCaller(c);
+    if (who.kind !== "user")
+      throw new ApiError("unauthorized", "Login required");
+    return c.json({
+      read: await markArtifactInboxUpdatesRead(c.env, who, body),
+    });
   });
   // #2577: the other team members (id, name, initials; never an email), for
   // the person picker. Members only: a guest, or a capped caller, gets 403.
@@ -350,27 +442,37 @@ export function mountMe(app: AppType): void {
   // browser (never a token, a grant or an agent).
   app.get(R.meInboxMutes, async (c) => {
     const user = requireUser(c);
-    return c.json(await listMutes(c.env, user));
+    return c.json(
+      await listMutes(c.env, user, { excludeMemory: !interactiveSession(c) }),
+    );
   });
   app.post(R.meInboxMutes, async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    await addMute(c.env, user, await jsonBody(c, InboxMuteBodySchema));
+    return c.json(
+      await addMute(c.env, user, await jsonBody(c, InboxMuteBodySchema)),
+    );
+  });
+  // #2921: unmute a thread agent without its id (the page never has one).
+  app.delete(R.meInboxMutes, async (c) => {
+    const user = requireUser(c);
+    if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
+    await removeMuteBy(c.env, user, await jsonBody(c, InboxMuteBodySchema));
     return c.body(null, 204);
   });
   app.delete("/api/v1/me/inbox/mutes/:kind/:id", async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const kind = InboxMuteBodySchema.shape.kind.safeParse(c.req.param("kind"));
+    const kind = InboxMuteKindSchema.safeParse(c.req.param("kind"));
     if (!kind.success) throw new ApiError("bad_request", "Unknown kind");
     await removeMute(c.env, user.id, kind.data, c.req.param("id"));
     return c.body(null, 204);
   });
-  // #2762 "Later": put one Needs-you item off, once. A person in a browser only.
+  // #2762 "Later": set or replace a Needs-you wake time. A person in a browser only.
   app.post("/api/v1/me/inbox/:id/later", async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const who = caller(c);
+    const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
     const { until, timeZone } = await jsonBody(c, InboxLaterBodySchema);
@@ -384,8 +486,12 @@ export function mountMe(app: AppType): void {
         "rate_limited",
         "Too many changes. Try again shortly.",
       );
+    const id = c.req.param("id");
+    const access = /^(request|role|system):/.test(id)
+      ? systemInboxAccess(c, await systemAsksOn(c.env, user))
+      : undefined;
     return c.json(
-      await deferItem(c.env, who, c.req.param("id"), until, timeZone),
+      await deferItem(c.env, who, id, until, timeZone, Date.now(), access),
     );
   });
   app.post(R.meInboxReadAll, async (c) => {

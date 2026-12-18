@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 // The block between the markers is copied byte for byte into the Pi
@@ -28,22 +28,31 @@ export function canonicalHome(p: string): string {
   }
 }
 
+/** True for a Windows named pipe path (`\\.\pipe\...` or `\\?\pipe\...`). */
+export function isNamedPipePath(path: string): boolean {
+  return /^\\\\[.?]\\pipe\\/i.test(path);
+}
+
 /**
  * Why a socket folder must not be used, or null when it is safe. Another
  * local user could create it first, so it must be ours, a real folder (not a
  * symlink) and 0700. A missing folder is safe: the daemon creates it.
  */
-export function unsafeSocketDir(dir: string): string | null {
+export function unsafeSocketDir(
+  dir: string,
+  platform: string = process.platform,
+): string | null {
   let st: ReturnType<typeof lstatSync>;
   try {
     st = lstatSync(dir);
   } catch {
     return null;
   }
-  if (st.uid !== process.getuid?.()) return NOT_OURS;
+  const isWin = platform.startsWith("win32");
+  if (!isWin && st.uid !== process.getuid?.()) return NOT_OURS;
   if (st.isSymbolicLink()) return "is a symlink";
   if (!st.isDirectory()) return "is not a folder";
-  if ((st.mode & 0o777) !== 0o700)
+  if (!isWin && (st.mode & 0o777) !== 0o700)
     return `is open to other users (mode ${(st.mode & 0o777).toString(8)})`;
   return null;
 }
@@ -60,7 +69,7 @@ export function socketBase(
 ): string {
   if (platform !== "linux") return "/tmp";
   try {
-    if (lstatSync(runDir).isDirectory() && !unsafeSocketDir(runDir))
+    if (lstatSync(runDir).isDirectory() && !unsafeSocketDir(runDir, platform))
       return runDir;
   } catch {}
   return "/tmp";
@@ -77,36 +86,122 @@ export function shortSocketDir(home: string): string {
 
 const fits = (p: string) => Buffer.byteLength(p) <= MAX_SOCKET_PATH;
 
-/** Where the daemon listens: `<home>/daemon.sock`, unless that is too long for a unix socket. */
-export function daemonSocketPath(home: string): string {
+const normalizeWindowsHome = (home: string): string =>
+  canonicalHome(home).replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+
+/** Per-user 32-byte random secret mixed into Windows named-pipe names to prevent local squatting. */
+export const PIPE_SECRET_FILE = "pipe-secret";
+const PIPE_SECRET_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * Reads `<home>/pipe-secret` without creating or overwriting any files.
+ * Returns `null` when missing or malformed; throws if the path is a symlink or
+ * not a regular file. Only the daemon creates and rotates `pipe-secret`.
+ */
+export function readPipeSecret(home: string): string | null {
+  const file = join(canonicalHome(home), PIPE_SECRET_FILE);
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(file);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw e;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`${file} is not a regular file`);
+  }
+  const text = readFileSync(file, "utf8").trim();
+  return PIPE_SECRET_RE.test(text) ? text : null;
+}
+
+/** Derives the Windows named-pipe path `\\.\pipe\oa-bus-<24hex>` for `home` and `secret`. */
+export function windowsDaemonPipePath(home: string, secret: string): string {
+  const hash = createHash("sha256")
+    .update(`${secret}\0${normalizeWindowsHome(home)}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `\\\\.\\pipe\\oa-bus-${hash}`;
+}
+
+/**
+ * Where the daemon listens: `\\.\pipe\oa-bus-<hash>` on Windows (keyed with
+ * `<home>/pipe-secret`, read-only on clients), else `<home>/daemon.sock` unless
+ * that is too long for a unix socket.
+ */
+export function daemonSocketPath(
+  home: string,
+  platform: string = process.platform,
+  secret?: string,
+): string {
+  if (platform.startsWith("win32")) {
+    const sec = secret ?? readPipeSecret(home);
+    if (!sec) {
+      // No daemon has written pipe-secret yet: return a fresh unguessable
+      // non-existent pipe name so clients fail with ENOENT without creating
+      // pipe-secret or dialing a predictable squat target.
+      return `\\\\.\\pipe\\oa-bus-none-${randomBytes(12).toString("hex")}`;
+    }
+    return windowsDaemonPipePath(home, sec);
+  }
   const plain = join(canonicalHome(home), "daemon.sock");
   return fits(plain) ? plain : join(shortSocketDir(home), "daemon.sock");
 }
 
+/** Windows named-pipe path for a Claude return sink, keyed with the per-user pipe secret. */
+export function claudeReturnPipePath(
+  socketsDir: string,
+  baseName: string,
+  secret: string,
+): string {
+  const hash = createHash("sha256")
+    .update(`${secret}\0${normalizeWindowsHome(socketsDir)}\0${baseName}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `\\\\.\\pipe\\oa-bus-ret-${hash}`;
+}
+
 /** Claude's return sockets (`<8 hex>.sock`): under the home, or the short folder when they would not fit. */
-export function claudeReturnDir(home: string): string {
+export function claudeReturnDir(
+  home: string,
+  platform: string = process.platform,
+): string {
   const dir = join(canonicalHome(home), "claude-return");
+  if (platform.startsWith("win32")) return dir;
   return fits(join(dir, "00000000.sock"))
     ? dir
     : join(shortSocketDir(home), "claude-return");
 }
 
 /** Whether the daemon socket or the Claude return sockets live in the short folder. */
-export function shortDirInUse(home: string): boolean {
+export function shortDirInUse(
+  home: string,
+  platform: string = process.platform,
+): boolean {
+  if (platform.startsWith("win32")) return false;
   const dir = shortSocketDir(home);
-  return [daemonSocketPath(home), claudeReturnDir(home)].some((p) =>
-    p.startsWith(`${dir}/`),
-  );
+  return [
+    daemonSocketPath(home, platform),
+    claudeReturnDir(home, platform),
+  ].some((p) => p.startsWith(`${dir}/`));
 }
 
 /** Why the daemon socket for `home` must not be dialed or bound, or null. */
-export function socketDirProblem(home: string): string | null {
+export function socketDirProblem(
+  home: string,
+  platform: string = process.platform,
+): string | null {
+  if (platform.startsWith("win32")) return null;
+  const sock = daemonSocketPath(home, platform);
+  if (isNamedPipePath(sock)) return null;
   const dir = shortSocketDir(home);
-  if (dirname(daemonSocketPath(home)) !== dir) return null;
-  const why = unsafeSocketDir(dir);
+  if (dirname(sock) !== dir) return null;
+  const why = unsafeSocketDir(dir, platform);
   return why && `${dir} ${why}`;
 }
 // </socket-path>
+
+export { rotatePipeSecret } from "@oa/bus-ipc";
 
 /**
  * Creates socket folder `dir` (0700, never recursive, never a chmod that

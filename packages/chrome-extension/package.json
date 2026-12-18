@@ -1,0 +1,23 @@
+{
+  "name": "@oa/chrome-extension",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "zip": "node scripts/build.mjs --zip",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "esbuild": "0.28.2",
+    "happy-dom": "^20.14.6",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

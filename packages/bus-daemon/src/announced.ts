@@ -43,6 +43,13 @@ const EntrySchema = z.strictObject({
       procStart: z.string().min(1).max(64),
     })
     .optional(),
+  /** A replaced Codex chat may keep its writer lock until this server exits. */
+  retiredCodex: z
+    .strictObject({
+      pid: z.number().int().positive(),
+      start: z.string().min(1).max(100),
+    })
+    .optional(),
 });
 export type AnnouncedRef = z.infer<typeof EntrySchema>;
 

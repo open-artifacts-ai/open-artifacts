@@ -13,7 +13,7 @@ const SCREENS = [
   "/a/Cd5fGhJkLm6nPqRs",
   "/a/Ef7hJkLmNp8qRsTv?panel=open&tab=share",
   "/settings/login?hosted=1",
-  "/settings/directory?hosted=1",
+  "/settings/directory?hosted=1&flags=settings.directory",
 ];
 
 test("axe smoke: the main screens have no serious violations", async ({

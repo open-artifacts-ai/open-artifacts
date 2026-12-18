@@ -7,7 +7,7 @@ name: release-cadence
 on:
   # Events only, no timer (cloud #264). Every change that can make the release
   # PR ready is an event here:
-  # - CI and pr-title completing: the release PR's required checks, so it is
+  # - CI, pr-title and Desktop completing: these also run on release PRs, so it is
   #   queued the moment every required check goes green. Any event (another
   #   PR's CI too) reads the required checks on the release head's SHA
   #   (checks: read), so a release CI event replaced in the one-slot
@@ -17,7 +17,7 @@ on:
   # (check_suite does not fire for Actions suites, so workflow_run stands in.)
   workflow_dispatch:
   workflow_run:
-    workflows: [release-please, CI, pr-title]
+    workflows: [release-please, CI, pr-title, "Desktop Build, E2E & Packaging"]
     types: [completed]
 permissions: {}
 concurrency:

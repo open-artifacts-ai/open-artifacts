@@ -3,7 +3,8 @@
 // access and offers the one fix; below it, held sweeps, restricted groups,
 // then the connection with Disconnect last. Copy: build spec t6cjQuskQ6zrZaJd
 // v5. Losing sync never cuts access, so `staleAt` is never shown.
-import { BUSINESS_CONTACT_URL, HELD_SNOOZE_REASON_MAX, R } from "@oa/shared";
+
+import { HELD_SNOOZE_REASON_MAX, R, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { displayName } from "@oa/ui";
 import {
   AlertDialog,
@@ -46,6 +47,7 @@ import {
   useSnoozeHeld,
   useUnsnoozeHeld,
 } from "../api/queries";
+import { useFlagState } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { LoadError } from "../layout/LoadError";
 import { Modal } from "../layout/Modal";
@@ -54,6 +56,7 @@ import { shownDirectoryMode } from "../layout/SyncBanner";
 import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
+import { businessContactHref } from "./businessContact";
 import { GroupPicker } from "./GroupPicker";
 import {
   errorText,
@@ -385,7 +388,7 @@ function UpgradeLine() {
       {plan ? (
         <>
           <a
-            href={BUSINESS_CONTACT_URL}
+            href={businessContactHref(me)}
             className="underline underline-offset-2"
           >
             Contact us about Business
@@ -500,8 +503,8 @@ function StatusHeader({
           </p>
         )}
         <p>
-          Connect your Google Workspace so space access follows your Google
-          groups.
+          Connect your Google Workspace so shared folder access follows your
+          Google groups.
         </p>
         <p className={muted}>
           Read-only access to your users, groups, domains and admin activity
@@ -520,11 +523,11 @@ function StatusHeader({
         <p>
           {sync.lastSuccessAt ? (
             <>
-              Space memberships were kept as of <At iso={sync.lastSuccessAt} />{" "}
-              and are managed manually.
+              Shared folder memberships were kept as of{" "}
+              <At iso={sync.lastSuccessAt} /> and are managed manually.
             </>
           ) : (
-            "Space memberships are managed manually."
+            "Shared folder memberships are managed manually."
           )}
         </p>
         <UpgradeLine />
@@ -878,7 +881,7 @@ function HeldRow({
                 : `Google no longer lists ${h.wouldRemove} of the ${h.members} people in ${h.email}.`}{" "}
               {restricted
                 ? `Applying this lifts the restriction for ${people(h.wouldRemove)}.`
-                : `Applying this takes away what ${h.name} gives them in spaces, within a minute. Their artifacts stay where they are.`}
+                : `Applying this takes away what ${h.name} gives them in shared folders, within a minute. Their artifacts stay where they are.`}
             </p>
             <p>
               If this looks wrong, fix the group in Google Admin and leave it
@@ -962,7 +965,7 @@ function RestrictedRow({ g }: { g: RestrictedGroup }) {
               {g.memberCount === null
                 ? "Its members get"
                 : `${people(g.memberCount)} ${g.memberCount === 1 ? "gets" : "get"}`}{" "}
-              back the roles their spaces and groups give them. Anyone
+              back the roles their shared folders and groups give them. Anyone
               restricted manually stays restricted.
             </p>
           }
@@ -1136,16 +1139,22 @@ function Reauth() {
 const isReauth = (e: unknown) =>
   e instanceof ApiClientError && e.code === "reauth_required";
 
-/** #2009: directory sync off (Solo, or Team that never synced) has no page; an old link lands on Connections. */
+/** #2009, #4838: flag off lands on Profile; sync off lands on Connections. */
 export function Directory() {
   const state = useMe();
+  const directoryEnabled = useFlagState(SETTINGS_DIRECTORY_FLAG);
   const off =
     state.status === "authed" && shownDirectoryMode(state.me) === "off";
   const navigate = useNavigate();
   useEffect(() => {
-    if (off) void navigate({ to: "/settings/connections", replace: true });
-  }, [off, navigate]);
-  if (state.status !== "authed" || off) return null;
+    if (directoryEnabled === false) {
+      void navigate({ to: "/settings/profile", replace: true });
+    } else if (directoryEnabled === true && off) {
+      void navigate({ to: "/settings/connections", replace: true });
+    }
+  }, [directoryEnabled, off, navigate]);
+  if (state.status !== "authed" || directoryEnabled !== true || off)
+    return null;
   return <DirectoryPage />;
 }
 

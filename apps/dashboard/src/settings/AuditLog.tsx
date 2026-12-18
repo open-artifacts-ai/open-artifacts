@@ -12,7 +12,6 @@ import {
   type AuditEvent,
   type AuditVia,
   AuditViaSchema,
-  BUSINESS_CONTACT_URL,
   formatAuditActor,
   formatAuditDoneBy,
   formatAuditHow,
@@ -70,6 +69,7 @@ import { personName } from "../layout/person";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
+import { businessContactHref } from "./businessContact";
 import { MEASURE, muted, SettingsCard } from "./ui";
 
 export type AuditRangePreset = "today" | "7d" | "30d" | "400d" | "custom";
@@ -319,9 +319,9 @@ function buildDetailRows(e: AuditEvent, interactive: boolean): DetailRow[] {
   }
 
   if (e.target.type === "space" && e.display?.targetName) {
-    rows.push({ label: "Space", value: e.display.targetName });
+    rows.push({ label: "Shared folder", value: e.display.targetName });
   } else if (e.display?.spaceName && e.target.type !== "space") {
-    rows.push({ label: "Space", value: e.display.spaceName });
+    rows.push({ label: "Shared folder", value: e.display.spaceName });
   }
 
   if (e.target.type === "user" || e.target.type === "invite") {
@@ -609,13 +609,13 @@ function TargetPicker({
           <Input
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Filter pages, spaces, people…"
-            aria-label="Filter pages, spaces, or people"
+            placeholder="Filter pages, shared folders, people…"
+            aria-label="Filter pages, shared folders, or people"
             className={`h-8 ${TEXT_SM}`}
           />
           <div
             role="listbox"
-            aria-label="Pages, spaces, and people"
+            aria-label="Pages, shared folders, and people"
             className="max-h-[240px] overflow-y-auto"
           >
             {value ? (
@@ -632,13 +632,13 @@ function TargetPicker({
               </button>
             ) : null}
             {renderGroup("Pages", pages)}
-            {renderGroup("Spaces", spaces)}
+            {renderGroup("Shared folders", spaces)}
             {renderGroup("People", people)}
             {pages.length === 0 &&
             spaces.length === 0 &&
             people.length === 0 ? (
               <p className={`px-2 py-3 text-center ${muted}`}>
-                Pick a page, space, or person from the list.
+                Pick a page, shared folder, or person from the list.
               </p>
             ) : null}
           </div>
@@ -807,7 +807,13 @@ export function AuditLogNoAccess({ guest = false }: { guest?: boolean }) {
 
 // ---------------------------------------------------------------- Solo upsell
 
-function AuditLogUpsell({ tier }: { tier?: string }) {
+function AuditLogUpsell({
+  tier,
+  contactHref,
+}: {
+  tier?: string;
+  contactHref: string;
+}) {
   const onTeam = tier === "team" || tier === "trial";
   return (
     <div className="grid gap-[var(--oa-space-4)]">
@@ -817,7 +823,7 @@ function AuditLogUpsell({ tier }: { tier?: string }) {
         action={
           onTeam ? (
             <Button asChild size="sm" className={TEXT_SM}>
-              <a href={BUSINESS_CONTACT_URL}>Contact us about Business</a>
+              <a href={contactHref}>Contact us about Business</a>
             </Button>
           ) : (
             <Button asChild size="sm" className={TEXT_SM}>
@@ -1143,7 +1149,7 @@ export function AuditLog() {
 
   if (planError) {
     const tier = (planError.details as { tier?: string } | undefined)?.tier;
-    return <AuditLogUpsell tier={tier} />;
+    return <AuditLogUpsell tier={tier} contactHref={businessContactHref(me)} />;
   }
 
   // Group events under local day headers, preserving server newest-first order.
@@ -1329,7 +1335,7 @@ export function AuditLog() {
             and kept for 400 days; the rest opens with Business.
           </p>
           <Button asChild variant="outline" size="sm" className={TEXT_SM}>
-            <a href={BUSINESS_CONTACT_URL}>Contact us about Business</a>
+            <a href={businessContactHref(me)}>Contact us about Business</a>
           </Button>
         </div>
       ) : null}
@@ -1397,7 +1403,7 @@ export function AuditLog() {
                 </div>
                 <div className="grid gap-1">
                   <Label className="text-[length:var(--oa-text-xs)]">
-                    Page, space, or person
+                    Page, shared folder, or person
                   </Label>
                   <TargetPicker
                     value={search.target}

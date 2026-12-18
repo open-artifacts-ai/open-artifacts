@@ -60,6 +60,13 @@ const page1 = (title: string, spaceId?: string) => ({
   ...(spaceId ? { spaceId } : {}),
 });
 
+function rail(page: Page) {
+  return {
+    shared: page.getByRole("navigation", { name: "Shared folders" }),
+    personal: page.getByRole("navigation", { name: "My Artifacts" }),
+  };
+}
+
 /** The side panel on one tab (desktop width). */
 async function panel(page: Page, tab: "Details" | "Share") {
   await page.getByRole("button", { name: /^Version: / }).click();
@@ -74,14 +81,17 @@ test("a member sees their spaces in the sidebar", { tag: "@gate" }, async ({
     { spaceId: exec.id, role: "editor" },
   ]);
   await m.page.goto("/");
-  const nav = m.page.getByRole("navigation", { name: "Spaces" });
-  for (const name of ["Personal", eng.name, exec.name])
-    await expect(nav.getByRole("link", { name, exact: true })).toBeVisible();
-  await nav.getByRole("link", { name: exec.name, exact: true }).click();
+  const { shared, personal } = rail(m.page);
+  await expect(personal).toBeVisible();
+  for (const name of [eng.name, exec.name])
+    await expect(shared.getByRole("link", { name, exact: true })).toBeVisible();
+  await shared.getByRole("link", { name: exec.name, exact: true }).click();
   await expect(
     m.page.getByRole("heading", { level: 1, name: exec.name }),
   ).toBeVisible();
-  await expect(m.page.getByText("You're an editor")).toBeVisible();
+  await expect(
+    m.page.getByRole("button", { name: "New folder" }),
+  ).toBeVisible();
 });
 
 test("a viewer sees no edit controls, and the API refuses their publish", {
@@ -101,7 +111,7 @@ test("a viewer sees no edit controls, and the API refuses their publish", {
   await expect(
     page.getByRole("heading", { level: 1, name: eng.name }),
   ).toBeVisible();
-  await expect(page.getByText("You're a viewer")).toBeVisible();
+  await expect(page.getByText("View only")).toBeVisible();
   await expect(page.getByTestId("upload-files")).toHaveCount(0);
 
   await page.getByRole("link", { name: title }).first().click();
@@ -152,9 +162,9 @@ test("an editor publishes into t19-eng; a manager moves it to t19-exec", {
     buffer: Buffer.from(`# T19 ${RUN} plan\n`),
   });
   const d = page.getByRole("dialog", { name: "Create artifact" });
-  await expect(d.getByRole("combobox", { name: "Space" })).toHaveText(
-    new RegExp(eng.name),
-  );
+  await expect(
+    d.getByRole("combobox", { name: "Top-level folder" }),
+  ).toHaveText(new RegExp(eng.name));
   const title = `T19 ${RUN} plan`;
   await d.getByRole("textbox", { name: "Title" }).fill(title);
   const minted = page.waitForResponse(
@@ -236,7 +246,7 @@ test("public links off in t19-exec: Public is disabled, and anonymous /full gets
   await expect(stranger.locator("iframe.oa-vframe")).toHaveCount(0);
 });
 
-test("an admin never sees another person's personal space", {
+test("an admin never sees another person's personal folder", {
   tag: "@gate",
 }, async ({ browser }) => {
   const admin = await person(browser, "admin", "admin");
@@ -262,7 +272,7 @@ test("an admin never sees another person's personal space", {
     `${R.artifacts}?scope=space&spaceId=${encodeURIComponent(m.id)}`,
   );
   expect(await refusal(list, 400)).toBe("space_personal");
-  // Another person's personal space isn't visible to anyone else, admins
+  // Another person's personal folder isn't visible to anyone else, admins
   // included: getSpace's seeSpace answers 404 (apps/server/src/services/
   // spaces.ts visibleTo and seeSpace).
   expect((await api(admin, R.space(m.id))).status).toBe(404);
@@ -273,10 +283,15 @@ test("an admin never sees another person's personal space", {
   expect(found).toContain(own);
   expect(found).not.toContain(title);
 
-  // The UI: one Personal (their own), and the member's page nowhere.
+  // The UI: one personal space (their own), the member's nowhere, and the
+  // member's page nowhere.
   await admin.page.goto("/");
-  const nav = admin.page.getByRole("navigation", { name: "Spaces" });
-  await expect(nav.getByRole("link", { name: "Personal" })).toHaveCount(1);
+  const sidebar = rail(admin.page);
+  await expect(sidebar.personal).toBeVisible();
+  // No link anywhere on the page opens the member's personal folder.
+  await expect(
+    admin.page.locator(`a[href*="space=${encodeURIComponent(m.id)}"]`),
+  ).toHaveCount(0);
   // Their personal space by id: back to the admin's own Library.
   await admin.page.goto(`/?space=${m.id}`);
   await expect(admin.page).toHaveURL(`${A.app}/`);
@@ -287,13 +302,6 @@ test("an admin never sees another person's personal space", {
   // substring and is in this Library, so a substring match is always red.
   await expect(admin.page.getByText(title, { exact: true })).toHaveCount(0);
 });
-
-// Cut (#1251): 'a space named "Personal" is refused inline'. Covered by
-// apps/dashboard/test/spaces-admin.test.tsx ('create refuses "Personal" in any
-// case before sending', and 'a server 400 space_name_reserved shows the
-// reserved copy under the field') and apps/server/test/spaces.api.test.ts
-// ('"Personal" (trimmed, any case) is 400 space_name_reserved on create and
-// rename').
 
 test("Remove someone with personal artifacts: Departed lists them, and Transfer gives them to a successor", async ({
   browser,

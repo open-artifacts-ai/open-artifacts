@@ -1,9 +1,8 @@
-// #2762 "Later": a Needs-you item put off once. The rows hold (user, item id,
+// #2762 "Later": a Needs-you item put off. The rows hold (user, item id,
 // until); the item itself is still the open ask or held request, so nothing
 // here copies it. Never touches artifact_asks.
 
 import type { Env } from "../env.js";
-import { pushOn } from "./web-push.js";
 import { instantAt, wall } from "./zone-time.js";
 
 /**
@@ -30,58 +29,59 @@ export function laterUntil(
   );
 }
 
-/** "tomorrow at 8:00" or "at 14:30": when they will look, on their clock. */
+/**
+ * Human-readable time when the person will look at the snoozed item, on their
+ * clock in `zone`: `"at 14:30"` (same day), `"tomorrow at 8:00"` (next calendar
+ * day), or `"on Mon, Dec 14 at 8:00"` (any later date, adding the year when it
+ * differs from `now`). Appends `" UTC"` when `zone === "UTC"`.
+ */
 export function laterWhen(until: number, now: number, zone = "UTC"): string {
   const u = wall(until, zone);
   const n = wall(now, zone);
   const clock = `${u.h}:${String(u.mi).padStart(2, "0")}`;
+  const tzSuffix = zone === "UTC" ? " UTC" : "";
   const sameDay = u.y === n.y && u.mo === n.mo && u.d === n.d;
-  return `${sameDay ? "" : "tomorrow "}at ${clock}${zone === "UTC" ? " UTC" : ""}`;
+  if (sameDay) {
+    return `at ${clock}${tzSuffix}`;
+  }
+  const tomorrow = new Date(Date.UTC(n.y, n.mo - 1, n.d + 1));
+  const isTomorrow =
+    u.y === tomorrow.getUTCFullYear() &&
+    u.mo === tomorrow.getUTCMonth() + 1 &&
+    u.d === tomorrow.getUTCDate();
+  if (isTomorrow) {
+    return `tomorrow at ${clock}${tzSuffix}`;
+  }
+  const targetDate = new Date(Date.UTC(u.y, u.mo - 1, u.d));
+  const dateLabel = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(u.y !== n.y ? { year: "numeric" } : {}),
+  }).format(targetDate);
+  return `on ${dateLabel} at ${clock}${tzSuffix}`;
 }
 
 /** The person's put-off items: item id -> until (ms). */
 export async function laterRows(
   env: Env,
   userId: string,
+  itemIds: string[],
 ): Promise<Map<string, number>> {
   const { results } = await env.DB.prepare(
-    "select item_id, until from inbox_later where user_id = ?",
+    "select item_id, until from inbox_later where user_id = ? and item_id in (select value from json_each(?))",
   )
-    .bind(userId)
+    .bind(userId, JSON.stringify(itemIds))
     .all<{ item_id: string; until: number }>();
   return new Map(results.map((r) => [r.item_id, r.until]));
-}
-
-/**
- * Records the put-off. False: the item was put off before (once only), by the
- * primary key, so two taps race to one row.
- */
-export async function recordLater(
-  env: Env,
-  userId: string,
-  itemId: string,
-  until: number,
-  now: number,
-): Promise<boolean> {
-  const r = await env.DB.prepare(
-    "insert or ignore into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)",
-  )
-    .bind(userId, itemId, until, now)
-    .run();
-  if (pushOn(env) && r.meta.changes)
-    await env.ARTIFACT_RUNTIME.getByName(`push:${userId}`).pushEvent(
-      userId,
-      undefined,
-      until,
-    );
-  return (r.meta.changes ?? 0) > 0;
 }
 
 /**
  * The daily sweep: rows whose item is gone (the ask closed or deleted, the
  * held request gone) go. One statement.
  */
-export async function sweepInboxLater(env: Env, _now: number): Promise<number> {
+export async function sweepInboxLater(env: Env, now: number): Promise<number> {
   const r = await env.DB.prepare(
     `delete from inbox_later where
        (item_id like 'ask:%' and not exists (
@@ -96,7 +96,13 @@ export async function sweepInboxLater(env: Env, _now: number): Promise<number> {
           select 1 from inbox_items i
            where i.id = substr(inbox_later.item_id, 9)
              and i.user_id = inbox_later.user_id and i.read_at is null))
-       or (item_id not like 'ask:%' and item_id not like 'request:%' and item_id not like 'mention:%')`,
-  ).run();
+       or (item_id not like 'ask:%' and item_id not like 'request:%' and item_id not like 'mention:%'
+          and not exists (select 1 from ask_effects e where e.actor_id=inbox_later.user_id
+            and e.ask_artifact_id is null and e.status='pending' and e.expires_at>?1
+            and e.ask_ref=case when item_id like 'role:%' then 'system:role_'||substr(item_id,6)
+                           when item_id like 'system:%' then item_id end))`,
+  )
+    .bind(now)
+    .run();
   return r.meta.changes ?? 0;
 }

@@ -142,6 +142,7 @@ describe("the owner's switch", () => {
     expect(
       await admit(e, authConfig(e), {
         provider: "google",
+        emailVerified: true,
         subject: `sub-${email}`,
         email,
         name: "G",
@@ -206,7 +207,12 @@ describe("the owner's switch", () => {
     const email = uniq("out", "outside.example");
     const r = await s.share(email);
     expect(r.status).toBe(403);
-    expect((await errOf(r)).code).toBe("outside_sharing_off");
+    // #4272: names where the switch really is.
+    expect(await errOf(r)).toMatchObject({
+      code: "outside_sharing_off",
+      message:
+        "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
+    });
     expect(
       await env.DB.prepare("select 1 from shares where email = ?")
         .bind(email)
@@ -229,6 +235,7 @@ describe("the owner's switch", () => {
     const cfg = authConfig(e);
     const gmail = (email: string) => ({
       provider: "google" as const,
+      emailVerified: true,
       subject: `sub-${crypto.randomUUID()}`,
       email,
       name: "G",
@@ -260,8 +267,10 @@ describe("the owner's switch", () => {
       // Codes and the Google link.
       expect((await codeEligibility(e, cfg, made)).kind).toBe("none");
       expect((await codeEligibility(e, cfg, newRecipient)).kind).toBe("none");
-      expect((await linkEligibility(e, made)).kind).toBe("none");
-      expect((await linkEligibility(e, newRecipient)).kind).toBe("none");
+      expect((await linkEligibility(e, made, "google")).kind).toBe("none");
+      expect((await linkEligibility(e, newRecipient, "google")).kind).toBe(
+        "none",
+      );
       // An invited guest is not affected.
       expect(await admit(e, cfg, gmail(invited))).toMatchObject({
         ok: true,
@@ -343,6 +352,7 @@ describe("an existing Business instance that already shares outside", () => {
     expect(
       await admit(e, authConfig(e), {
         provider: "google",
+        emailVerified: true,
         subject: `sub-${email}`,
         email,
         name: "G",

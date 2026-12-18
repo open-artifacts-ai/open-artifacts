@@ -1,0 +1,508 @@
+import type { TabCapturePayload } from "./capture-content.ts";
+import { type PublishResult, sanitizeCommitMessage } from "./lib/api-client.ts";
+import { getValidAuthClient } from "./lib/auth-client.ts";
+import { CONTEXT_MENU_IDS, MAX_FILE_BYTES } from "./lib/constants.ts";
+import { sanitizeHtmlDocument } from "./lib/dom-sanitizer.ts";
+import {
+  assertFileSizeWithinLimit,
+  deriveFilename,
+  detectRawFileType,
+  readResponseBytesCapped,
+} from "./lib/file-capture.ts";
+import { signInWithOAuth } from "./lib/oauth.ts";
+import { renderSelectionHtml } from "./lib/selection-template.ts";
+import {
+  getActiveInstance,
+  getLastFolderId,
+  getUrlArtifactMapping,
+  listInstances,
+  setUrlArtifactMapping,
+  updateInstanceAuth,
+} from "./lib/storage.ts";
+import { assertInstanceTargetUrl } from "./lib/url.ts";
+
+export type BackgroundMessage =
+  | {
+      type: "CAPTURE_ACTIVE_TAB";
+      folderId?: string | null;
+      publishAsNew?: boolean;
+    }
+  | {
+      type: "START_OAUTH";
+      instanceId: string;
+    };
+
+export interface BackgroundResponse<T = unknown> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+}
+
+async function openInNextTab(
+  url: string,
+  sourceTab?: chrome.tabs.Tab,
+): Promise<void> {
+  const createProps: { url: string; index?: number; active: boolean } = {
+    url,
+    active: true,
+  };
+  if (typeof sourceTab?.index === "number") {
+    createProps.index = sourceTab.index + 1;
+  }
+  await chrome.tabs.create(createProps);
+}
+
+/**
+ * Executes `capture-content.js` inside the active tab via `chrome.scripting.executeScript`
+ * (using the `activeTab` grant) so `captureDomDocument` runs against the live rendered DOM
+ * with a real `Document` and `DOMParser`. Returns `null` if script injection is unavailable
+ * (e.g., Chrome's built-in PDF viewer).
+ */
+async function captureLiveTabViaScripting(
+  tabId: number,
+): Promise<TabCapturePayload | null> {
+  if (typeof chrome === "undefined" || !chrome.scripting?.executeScript) {
+    return null;
+  }
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["capture-content.js"],
+    });
+    const results = await chrome.scripting.executeScript<
+      Promise<TabCapturePayload | null>
+    >({
+      target: { tabId },
+      func: () => {
+        const fn = (
+          globalThis as typeof globalThis & {
+            __oaCaptureTabPage?: () => Promise<TabCapturePayload>;
+          }
+        ).__oaCaptureTabPage;
+        return fn ? fn() : Promise.resolve(null);
+      },
+    });
+    return (await results[0]?.result) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches a raw-file tab's bytes from inside the active tab via
+ * `chrome.scripting.executeScript` (activeTab grant, same-origin) so sites
+ * without CORS headers still succeed. Returns `null` if script injection is
+ * unavailable (e.g., Chrome's built-in PDF viewer).
+ */
+async function fetchRawTabViaScripting(
+  tabId: number,
+  tabUrl: string,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; contentType: string | null } | null> {
+  if (typeof chrome === "undefined" || !chrome.scripting?.executeScript) {
+    return null;
+  }
+  try {
+    const results = await chrome.scripting.executeScript<
+      Promise<{ base64: string; contentType: string | null } | null>,
+      [string, number]
+    >({
+      target: { tabId },
+      args: [tabUrl, maxBytes],
+      func: async (url: string, cap: number) => {
+        const res = await fetch(url, { credentials: "include" });
+        if (!res.ok) return null;
+        const cl = res.headers.get("content-length");
+        if (cl) {
+          const parsed = Number.parseInt(cl, 10);
+          if (Number.isFinite(parsed) && parsed > cap) {
+            throw new Error(
+              `File exceeds the ${Math.round(cap / (1024 * 1024))} MB limit.`,
+            );
+          }
+        }
+        const reader = res.body?.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        if (reader) {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            total += value.byteLength;
+            if (total > cap) {
+              await reader.cancel().catch(() => {});
+              throw new Error(
+                `File exceeds the ${Math.round(cap / (1024 * 1024))} MB limit.`,
+              );
+            }
+            chunks.push(value);
+          }
+        } else {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          if (buf.byteLength > cap) {
+            throw new Error(
+              `File exceeds the ${Math.round(cap / (1024 * 1024))} MB limit.`,
+            );
+          }
+          chunks.push(buf);
+          total = buf.byteLength;
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        let binary = "";
+        const chunkSize = 0x8000;
+        for (let i = 0; i < merged.length; i += chunkSize) {
+          binary += String.fromCharCode(...merged.subarray(i, i + chunkSize));
+        }
+        return {
+          base64: btoa(binary),
+          contentType: res.headers.get("content-type"),
+        };
+      },
+    });
+    const payload = await results[0]?.result;
+    if (!payload) return null;
+    const bin = atob(payload.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return { bytes, contentType: payload.contentType };
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("MB limit")) {
+      throw err;
+    }
+    return null;
+  }
+}
+
+/**
+ * Captures the active tab:
+ * - For web pages, runs `captureDomDocument` inside the live tab via `chrome.scripting.executeScript`
+ *   so the live rendered DOM is captured and DOM-sanitized without CORS issues.
+ * - For direct-file tabs (PDF, image, Markdown, CSV), stream-fetches with a strict 25 MB cap.
+ * - Uses `normalizedUrl -> artifactId` to publish as v2+ by default unless `publishAsNew` is true.
+ * - Validates `result.url` is same-origin + safe protocol before opening in the next tab.
+ */
+async function captureTab(
+  tab: chrome.tabs.Tab,
+  options: { folderId?: string | null; publishAsNew?: boolean } = {},
+): Promise<PublishResult> {
+  const instance = await getActiveInstance();
+  if (!instance) {
+    throw new Error(
+      "No Open Artifacts instance configured. Open Extension Options to add one.",
+    );
+  }
+  const client = await getValidAuthClient(instance);
+
+  const tabUrl = tab.url;
+  if (
+    !tabUrl ||
+    (!tabUrl.startsWith("http://") && !tabUrl.startsWith("https://"))
+  ) {
+    throw new Error("Only http:// and https:// tabs can be captured.");
+  }
+
+  const existingMapping = options.publishAsNew
+    ? null
+    : await getUrlArtifactMapping(instance.url, tabUrl);
+  const existingArtifactId = existingMapping?.artifactId;
+  const folderId =
+    options.folderId !== undefined
+      ? options.folderId
+      : await getLastFolderId(instance.url);
+
+  let result: PublishResult;
+  let pageTitle = (tab.title ?? "").trim() || tabUrl;
+  const commitMessage = sanitizeCommitMessage(
+    existingArtifactId ? `Updated from ${tabUrl}` : `Captured from ${tabUrl}`,
+  );
+
+  // If the URL doesn't obviously point to a raw file, try capturing the live rendered DOM first
+  const urlRawHint = detectRawFileType(tabUrl);
+  let scriptedCapture: TabCapturePayload | null = null;
+  if (!urlRawHint && typeof tab.id === "number") {
+    scriptedCapture = await captureLiveTabViaScripting(tab.id);
+  }
+
+  if (scriptedCapture && scriptedCapture.kind === "html") {
+    pageTitle = scriptedCapture.title.trim() || pageTitle;
+    const bytes = new TextEncoder().encode(scriptedCapture.html);
+    assertFileSizeWithinLimit(bytes.byteLength, "Captured page");
+    result = await client.publishFiles({
+      title: pageTitle,
+      format: "html",
+      entry: "index.html",
+      files: [
+        {
+          path: "index.html",
+          bytes,
+          contentType: "text/html; charset=utf-8",
+        },
+      ],
+      existingArtifactId,
+      folderId: existingArtifactId ? undefined : folderId,
+      message: commitMessage,
+    });
+  } else {
+    // Direct raw-file tab (PDF/image/MD/CSV) or fallback when scripting is unavailable.
+    // Try activeTab-compatible same-origin fetch inside the tab first; fall back to
+    // service-worker fetch (e.g. for Chrome's built-in PDF viewer).
+    let rawBytes: Uint8Array;
+    let contentTypeHeader: string | null =
+      scriptedCapture?.kind === "raw" ? scriptedCapture.contentType : null;
+
+    const scriptedRaw =
+      typeof tab.id === "number"
+        ? await fetchRawTabViaScripting(tab.id, tabUrl, MAX_FILE_BYTES)
+        : null;
+
+    if (scriptedRaw) {
+      rawBytes = scriptedRaw.bytes;
+      contentTypeHeader = scriptedRaw.contentType ?? contentTypeHeader;
+    } else {
+      let res: Response;
+      try {
+        res = await fetch(tabUrl, { credentials: "include" });
+      } catch {
+        throw new Error(
+          "Could not read this raw file tab (blocked by site permissions or CORS). Download the file and use 'Publish local folder…' instead.",
+        );
+      }
+      if (!res.ok) {
+        throw new Error(`Could not fetch tab content (HTTP ${res.status}).`);
+      }
+      contentTypeHeader = res.headers.get("content-type") ?? contentTypeHeader;
+      rawBytes = await readResponseBytesCapped(
+        res,
+        MAX_FILE_BYTES,
+        "Captured page",
+      );
+    }
+
+    const detectedRaw = detectRawFileType(tabUrl, contentTypeHeader);
+
+    if (detectedRaw) {
+      const filename = deriveFilename(tabUrl, detectedRaw.extension);
+      assertFileSizeWithinLimit(rawBytes.byteLength, filename);
+      result = await client.publishFiles({
+        title: pageTitle,
+        format: detectedRaw.format,
+        entry: filename,
+        files: [
+          {
+            path: filename,
+            bytes: rawBytes,
+            contentType: detectedRaw.contentType,
+          },
+        ],
+        existingArtifactId,
+        folderId: existingArtifactId ? undefined : folderId,
+        message: commitMessage,
+      });
+    } else {
+      const rawHtml = new TextDecoder().decode(rawBytes);
+      const sanitizedHtml = sanitizeHtmlDocument(rawHtml);
+      const bytes = new TextEncoder().encode(sanitizedHtml);
+      assertFileSizeWithinLimit(bytes.byteLength, "Captured page");
+      result = await client.publishFiles({
+        title: pageTitle,
+        format: "html",
+        entry: "index.html",
+        files: [
+          {
+            path: "index.html",
+            bytes,
+            contentType: "text/html; charset=utf-8",
+          },
+        ],
+        existingArtifactId,
+        folderId: existingArtifactId ? undefined : folderId,
+        message: commitMessage,
+      });
+    }
+  }
+
+  const safeResultUrl = assertInstanceTargetUrl(
+    instance.url,
+    result.url,
+    "artifact URL",
+  );
+
+  await setUrlArtifactMapping(instance.url, tabUrl, {
+    artifactId: result.id,
+    lastVersion: result.version,
+    title: result.title ?? pageTitle,
+    url: safeResultUrl,
+    updatedAt: new Date().toISOString(),
+  });
+
+  await openInNextTab(safeResultUrl, tab);
+  return { ...result, url: safeResultUrl };
+}
+
+async function captureSelection(
+  selectionText: string,
+  pageUrl: string | undefined,
+  tab?: chrome.tabs.Tab,
+): Promise<PublishResult> {
+  const instance = await getActiveInstance();
+  if (!instance) {
+    throw new Error(
+      "No Open Artifacts instance configured. Open Extension Options to add one.",
+    );
+  }
+  const client = await getValidAuthClient(instance);
+  const folderId = await getLastFolderId(instance.url);
+
+  const pageTitle = (tab?.title ?? "").trim() || "Captured Selection";
+  const html = renderSelectionHtml({
+    selectionText,
+    pageTitle,
+    sourceUrl: pageUrl ?? tab?.url,
+  });
+  const bytes = new TextEncoder().encode(html);
+
+  const result = await client.publishFiles({
+    title: `${pageTitle} (Selection)`.slice(0, 200),
+    format: "html",
+    entry: "index.html",
+    files: [
+      {
+        path: "index.html",
+        bytes,
+        contentType: "text/html; charset=utf-8",
+      },
+    ],
+    folderId,
+    message: sanitizeCommitMessage(
+      pageUrl ? `Selection from ${pageUrl}` : "Captured selection",
+    ),
+  });
+
+  const safeResultUrl = assertInstanceTargetUrl(
+    instance.url,
+    result.url,
+    "artifact URL",
+  );
+  await openInNextTab(safeResultUrl, tab);
+  return { ...result, url: safeResultUrl };
+}
+
+function registerContextMenus(): void {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: CONTEXT_MENU_IDS.captureSelection,
+      title: "Publish selection to Open Artifacts",
+      contexts: ["selection"],
+    });
+    chrome.contextMenus.create({
+      id: CONTEXT_MENU_IDS.capturePage,
+      title: "Publish page to Open Artifacts",
+      contexts: ["page"],
+    });
+    chrome.contextMenus.create({
+      id: CONTEXT_MENU_IDS.publishLocalFolder,
+      title: "Publish local folder…",
+      contexts: ["page", "action"],
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  registerContextMenus();
+});
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === CONTEXT_MENU_IDS.publishLocalFolder) {
+    void openInNextTab(chrome.runtime.getURL("folder-picker.html"), tab);
+    return;
+  }
+
+  if (info.menuItemId === CONTEXT_MENU_IDS.captureSelection) {
+    if (info.selectionText) {
+      void captureSelection(info.selectionText, info.pageUrl, tab).catch(
+        (err: unknown) => {
+          console.error(
+            "[Open Artifacts] Selection capture failed:",
+            err instanceof Error ? err.message : String(err),
+          );
+        },
+      );
+    }
+    return;
+  }
+
+  if (info.menuItemId === CONTEXT_MENU_IDS.capturePage && tab) {
+    void captureTab(tab).catch((err: unknown) => {
+      console.error(
+        "[Open Artifacts] Page capture failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    });
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const msg = message as BackgroundMessage | undefined;
+  if (!msg || typeof msg !== "object" || !("type" in msg)) {
+    return undefined;
+  }
+
+  if (msg.type === "CAPTURE_ACTIVE_TAB") {
+    void (async () => {
+      try {
+        const [tab] = await chrome.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        if (!tab) {
+          throw new Error("No active tab found.");
+        }
+        const data = await captureTab(tab, {
+          folderId: msg.folderId,
+          publishAsNew: msg.publishAsNew,
+        });
+        sendResponse({
+          ok: true,
+          data,
+        } satisfies BackgroundResponse<PublishResult>);
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        } satisfies BackgroundResponse);
+      }
+    })();
+    return true;
+  }
+
+  if (msg.type === "START_OAUTH") {
+    void (async () => {
+      try {
+        const instances = await listInstances();
+        const target = instances.find((i) => i.id === msg.instanceId);
+        if (!target) {
+          throw new Error("Instance not found.");
+        }
+        const auth = await signInWithOAuth(target.url);
+        await updateInstanceAuth(target.id, auth);
+        sendResponse({ ok: true } satisfies BackgroundResponse);
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        } satisfies BackgroundResponse);
+      }
+    })();
+    return true;
+  }
+
+  return undefined;
+});

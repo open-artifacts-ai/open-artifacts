@@ -165,7 +165,10 @@ export type EmailKind =
   | "directory"
   | "comment"
   | "passkey"
-  | "setup_reminder";
+  | "setup_reminder"
+  | "seat_limit"
+  | "signing_invite"
+  | "signing_complete";
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 class EmailTimeout extends Error {}

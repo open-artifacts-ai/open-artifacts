@@ -1,48 +1,64 @@
-// The "Space" select in the upload dialog (Design D4, 2026-10-22): Personal
-// first, then the shared spaces you can publish to, by name. Spaces you can't
-// publish to are hidden (canPublishTo); a capped caller gets none.
+// Copy and Upload offer Personal first, then writable shared roots by name.
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@oa/ui/shadcn";
 import { useId } from "react";
-import { canPublishTo, useHosted } from "../auth/permissions";
+import {
+  canPublishTo,
+  type Hosted,
+  sharedRoots,
+  useHosted,
+} from "../auth/permissions";
 import { sharedSpaceName } from "./label";
 
+export function publishTargets(hosted: Hosted) {
+  const { cap } = hosted;
+  const personalSpaceId = canPublishTo({ kind: "personal", myRole: null }, cap)
+    ? hosted.personalSpaceId
+    : null;
+  const shared = sharedRoots(hosted)
+    .filter((s) => canPublishTo(s, cap))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    personalSpaceId,
+    shared,
+    hasChoice: shared.length + Number(!!personalSpaceId) > 1,
+  };
+}
+
 export function SpacePicker({
+  targets,
   value,
   onChange,
-  label = "Space",
+  label = "Folder",
   help,
   disabled,
+  size = "sm",
 }: {
+  targets: ReturnType<typeof publishTargets>;
   value: string | undefined;
   onChange: (id: string) => void;
   label?: string;
   help?: string;
   disabled?: boolean;
+  /** "default" is 36px, the upload dialog's field height (#4329 DoR). */
+  size?: "sm" | "default";
 }) {
-  const { spaces, personalSpaceId, cap } = useHosted();
+  const { personalSpaceId, shared } = targets;
   const id = useId();
-  const options = [
-    ...(personalSpaceId && canPublishTo({ kind: "personal", myRole: null }, cap)
-      ? [{ value: personalSpaceId, label: "Personal" }]
-      : []),
-    ...spaces
-      .filter((s) => canPublishTo(s, cap))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((s) => ({ value: s.id, label: sharedSpaceName(s.name) })),
-  ];
   const helpText =
     help ??
     (value && value === personalSpaceId
-      ? "Only you can see it until you share it or move it to a space."
-      : "People in this space get access by their role.");
+      ? "Only you can see it until you share it or move it to a shared folder."
+      : "People in this shared folder get access by their role.");
   return (
-    <div>
+    <div className="min-w-0">
       <span
         id={`${id}-label`}
         className="up-entry-label mb-1 block text-[length:var(--oa-text-sm)] font-medium"
@@ -52,26 +68,47 @@ export function SpacePicker({
       <Select value={value ?? ""} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger
           aria-labelledby={`${id}-label`}
-          size="sm"
-          className="w-full text-[length:var(--oa-text-sm)]"
+          size={size}
+          className="w-full min-w-0 text-[length:var(--oa-text-sm)] *:data-[slot=select-value]:min-w-0"
         >
-          <SelectValue placeholder="Choose a space" />
+          <SelectValue placeholder="Choose a folder" />
         </SelectTrigger>
-        <SelectContent position="popper">
-          {options.map((o) => (
+        <SelectContent
+          position="popper"
+          className="w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-trigger-width)] [&_[data-radix-select-viewport]]:min-w-0"
+        >
+          {personalSpaceId && (
             <SelectItem
-              key={o.value}
-              value={o.value}
+              value={personalSpaceId}
               className="text-[length:var(--oa-text-sm)]"
             >
-              {o.label}
+              Personal
             </SelectItem>
-          ))}
+          )}
+          {shared.length > 0 && (
+            <SelectGroup>
+              <SelectLabel className="font-medium">Shared folders</SelectLabel>
+              {shared.map((s) => (
+                <SelectItem
+                  key={s.id}
+                  value={s.id}
+                  className="text-[length:var(--oa-text-sm)] *:[span]:last:min-w-0"
+                >
+                  <span
+                    className="min-w-0 whitespace-normal [overflow-wrap:anywhere] in-data-[slot=select-value]:truncate"
+                    title={sharedSpaceName(s.name)}
+                  >
+                    {sharedSpaceName(s.name)}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          )}
         </SelectContent>
       </Select>
       <small
         id={`${id}-help`}
-        className="up-help mt-1.5 block text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]"
+        className="up-help mt-1.5 block text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)] [overflow-wrap:anywhere]"
       >
         {helpText}
       </small>

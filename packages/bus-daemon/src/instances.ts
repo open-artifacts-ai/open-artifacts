@@ -11,10 +11,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { instanceSlug } from "@oa/bus-adapter-claude-code";
 import { BUS_CMD, isMachineToken } from "@oa/bus-protocol";
 import {
   type Config,
@@ -23,6 +26,7 @@ import {
   home,
   markerHolds,
   readConfig,
+  readMachineFileText,
   StartError,
 } from "./config.ts";
 
@@ -46,21 +50,21 @@ export const instanceChecks = {
 const posix = () => process.platform !== "win32";
 
 /**
- * instances/ must be a real directory (never a link), ours, mode 0700.
+ * instances/ must be a real directory (never a link), ours, mode 0700 (POSIX).
  * Throws a StartError; a missing folder throws ENOENT for the caller.
  */
 function checkDir(dir: string, fixMode = false): void {
-  if (!posix()) return;
-  const st = instanceChecks.lstat(dir);
+  const st = instanceChecks.lstat(dir, { bigint: true });
   if (st.isSymbolicLink() || !st.isDirectory())
     throw new StartError(
       "CREDENTIALS_UNREADABLE",
       `${dir} must be a real folder, not a link: remove it and run \`${BUS_CMD} add\` again`,
     );
+  if (!posix()) return;
   const uid = instanceChecks.uid();
-  if (uid !== undefined && st.uid !== uid)
+  if (uid !== undefined && BigInt(st.uid) !== BigInt(uid))
     throw new StartError("CREDENTIALS_UNREADABLE", `${dir} must belong to you`);
-  if (!fixMode && st.mode & 0o077)
+  if (!fixMode && (BigInt(st.mode) & 0o077n) !== 0n)
     throw new StartError(
       "CREDENTIALS_OPEN",
       `${dir} is open to other users: run \`chmod 700 ${dir}\``,
@@ -69,27 +73,30 @@ function checkDir(dir: string, fixMode = false): void {
 
 /** The text of one instance file, after the folder and file checks. Never follows a link. */
 function readInstanceFile(file: string): string {
-  if (!posix()) return readFileSync(file, "utf8");
   checkDir(dirname(file));
-  const st = instanceChecks.lstat(file);
-  if (st.isSymbolicLink() || !st.isFile())
+  const st = instanceChecks.lstat(file, { bigint: true });
+  const stDev = BigInt(st.dev);
+  const stIno = BigInt(st.ino);
+  if (st.isSymbolicLink() || !st.isFile() || stIno === 0n)
     throw new StartError(
       "CREDENTIALS_UNREADABLE",
       `${file} must be a regular file, not a link`,
     );
-  const uid = instanceChecks.uid();
-  if (uid !== undefined && st.uid !== uid)
-    throw new StartError(
-      "CREDENTIALS_UNREADABLE",
-      `cannot read ${file}: it must belong to you`,
-    );
-  if (st.mode & 0o077)
-    throw new StartError(
-      "CREDENTIALS_OPEN",
-      `${file} is readable by other users: run \`chmod 600 ${file}\``,
-    );
-  // O_NOFOLLOW closes the gap between the check and the read.
-  // O_NONBLOCK keeps a swapped-in FIFO from hanging the open.
+  if (posix()) {
+    const uid = instanceChecks.uid();
+    if (uid !== undefined && BigInt(st.uid) !== BigInt(uid))
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `cannot read ${file}: it must belong to you`,
+      );
+    if ((BigInt(st.mode) & 0o077n) !== 0n)
+      throw new StartError(
+        "CREDENTIALS_OPEN",
+        `${file} is readable by other users: run \`chmod 600 ${file}\``,
+      );
+  }
+  // O_NOFOLLOW (POSIX) + handle-identity binding (POSIX + win32) close the gap
+  // between the check and the read. O_NONBLOCK keeps a swapped-in FIFO from hanging.
   const fd = openSync(
     file,
     constants.O_RDONLY |
@@ -97,12 +104,27 @@ function readInstanceFile(file: string): string {
       (constants.O_NONBLOCK ?? 0),
   );
   try {
-    const fs = fstatSync(fd);
+    const fs = fstatSync(fd, { bigint: true });
     const owner = instanceChecks.uid();
     if (
       !fs.isFile() ||
-      (owner !== undefined && fs.uid !== owner) ||
-      fs.mode & 0o077
+      fs.ino === 0n ||
+      fs.dev !== stDev ||
+      fs.ino !== stIno ||
+      (posix() &&
+        ((owner !== undefined && fs.uid !== BigInt(owner)) ||
+          (fs.mode & 0o077n) !== 0n))
+    )
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} changed while it was being read: run \`${BUS_CMD} add\` again`,
+      );
+    const after = instanceChecks.lstat(file, { bigint: true });
+    if (
+      after.isSymbolicLink() ||
+      !after.isFile() ||
+      BigInt(after.dev) !== fs.dev ||
+      BigInt(after.ino) !== fs.ino
     )
       throw new StartError(
         "CREDENTIALS_UNREADABLE",
@@ -139,10 +161,10 @@ export function canonicalAddress(address: string): string | undefined {
   }
 }
 
-/** The address in machine.json, read raw: only to compare, never to connect. */
+/** The address in machine.json, read via checked descriptor: never follows a symlink. */
 function mainAddress(h: string): string | undefined {
   try {
-    const r = JSON.parse(readFileSync(join(h, "machine.json"), "utf8")) as {
+    const r = JSON.parse(readMachineFileText(h)) as {
       hub?: unknown;
     };
     return typeof r.hub === "string" ? r.hub : undefined;
@@ -204,6 +226,17 @@ export function listInstances(h: string = home()): Instance[] {
  */
 export function credentialsFor(name: string, h: string = home()): Config {
   if (name === MAIN_INSTANCE) return readConfig(h);
+  const c = readAddedConfig(name, h);
+  // A revoked key can be replaced, but must never be returned to a caller.
+  if (markerHolds(join(instancesDir(h), `${name}.revoked`), c.machine_token))
+    throw new StartError(
+      "REVOKED",
+      `instance ${name} was revoked by its hub: run \`${BUS_CMD} login --instance <url>\``,
+    );
+  return c;
+}
+
+function readAddedConfig(name: string, h: string): Config {
   if (nameProblem(name))
     throw new StartError("NOT_LOGGED_IN", `no instance named ${name}`);
   const file = instanceFile(name, h);
@@ -248,13 +281,6 @@ export function credentialsFor(name: string, h: string = home()): Config {
       `instance ${name} has a malformed machine token: run \`${BUS_CMD} add\` again`,
     );
   checkHub(r.hub);
-  // The hub refused this key: the daemon wrote the marker. A restart must not
-  // dial it again; a newer key (the marker names another token) is fine.
-  if (markerHolds(join(instancesDir(h), `${name}.revoked`), r.machine_token))
-    throw new StartError(
-      "NOT_LOGGED_IN",
-      `instance ${name} was revoked by its hub: run \`${BUS_CMD} add\` again`,
-    );
   return {
     hub: r.hub,
     machine_id: typeof r.machine_id === "string" ? r.machine_id : "",
@@ -310,16 +336,7 @@ export function addProblem(
 
 /** A name for an address that has none: the first label of its host, made fit. */
 export function suggestName(address: string, h: string = home()): string {
-  let base = "instance";
-  try {
-    const host = new URL(address).hostname.split(".")[0] ?? "";
-    const fit = host
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 28);
-    if (fit && fit !== MAIN_INSTANCE) base = fit;
-  } catch {}
+  const base = instanceSlug(address);
   let name = base;
   for (let n = 2; existsSync(instanceFile(name, h)); n++) name = `${base}-${n}`;
   return name;
@@ -339,6 +356,27 @@ export function saveInstance(
   // Check before chmod: chmod follows a link. Our own looser folder is fixed.
   checkDir(dir, true);
   chmodSync(dir, 0o700);
+  writeInstance(c, h, "add");
+}
+
+/** Re-approve an existing secondary only if its checked file still names this hub. */
+export function renewInstance(
+  c: Config & { name: string },
+  h: string = home(),
+): void {
+  const current = readAddedConfig(c.name, h);
+  if (canonicalAddress(current.hub) !== canonicalAddress(c.hub))
+    throw new Error(`instance ${c.name} changed during login`);
+  writeInstance({ ...c, hub: current.hub }, h, "renew");
+  rmSync(join(instancesDir(h), `${c.name}.revoked`), { force: true });
+}
+
+function writeInstance(
+  c: Config & { name: string },
+  h: string,
+  mode: "add" | "renew",
+): void {
+  const dir = instancesDir(h);
   const tmp = join(dir, `.${c.name}.${randomBytes(8).toString("hex")}.tmp`);
   const fd = openSync(tmp, "wx", 0o600);
   try {
@@ -364,6 +402,10 @@ export function saveInstance(
   closeSync(fd);
   try {
     chmodSync(tmp, 0o600);
+    if (mode === "renew") {
+      renameSync(tmp, instanceFile(c.name, h));
+      return;
+    }
     // linkSync refuses to overwrite, so a concurrent add of the same name loses.
     linkSync(tmp, instanceFile(c.name, h));
   } catch (e) {

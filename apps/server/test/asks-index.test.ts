@@ -30,7 +30,7 @@ import {
 import { follow } from "../src/services/follows.js";
 import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, viewerProof } from "./helpers.js";
 
 // #1623: the asks index behind asksForYou and filter=needs_answer.
 
@@ -79,7 +79,7 @@ async function mkArtifact() {
   for (const u of [reader, other])
     await api(app, R.shares(a.id), owner.cookie, {
       method: "PUT",
-      body: { email: u.email, role: "viewer" },
+      body: { email: u.email, role: "commenter" },
     });
   return a.id;
 }
@@ -213,11 +213,39 @@ describe("asksForYou", () => {
       { interactive: true },
       { canDecide: true, guest: false },
     );
-    await setStatus(E, id, t.id, who(owner), view(owner), "resolved");
-    await setStatus(E, id, t2.id, who(owner), view(owner), "resolved");
+    await setStatus(
+      E,
+      await viewerProof(E, view(owner), id, "comments.write"),
+      t.id,
+      who(owner),
+      view(owner),
+      "resolved",
+    );
+    await setStatus(
+      E,
+      await viewerProof(E, view(owner), id, "comments.write"),
+      t2.id,
+      who(owner),
+      view(owner),
+      "resolved",
+    );
     expect(await countFor(reader, id)).toBeUndefined();
-    await setStatus(E, id, t.id, who(owner), view(owner), "open");
-    await setStatus(E, id, t2.id, who(owner), view(owner), "open");
+    await setStatus(
+      E,
+      await viewerProof(E, view(owner), id, "comments.write"),
+      t.id,
+      who(owner),
+      view(owner),
+      "open",
+    );
+    await setStatus(
+      E,
+      await viewerProof(E, view(owner), id, "comments.write"),
+      t2.id,
+      who(owner),
+      view(owner),
+      "open",
+    );
     // t is open and unanswered again; t2 stays answered.
     expect(await countFor(reader, id)).toBe(1);
   });
@@ -382,7 +410,12 @@ describe("a failing index write", () => {
     expect(t.comments[0]?.ask).toBeTruthy();
     expect(await rows(id)).toEqual([]);
     expect(await countFor(reader, id)).toBeUndefined();
-    await listComments(E, id, "all", view(owner));
+    await listComments(
+      E,
+      await viewerProof(E, view(owner), id, "comments.read"),
+      "all",
+      view(owner),
+    );
     expect(await countFor(reader, id)).toBe(1);
   });
 
@@ -405,13 +438,18 @@ describe("a failing index write", () => {
     expect(c.ask?.picks?.[0]?.optionId).toBe("a");
     // Stale: still open in the index until it is repaired.
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(
+      E,
+      await viewerProof(E, view(owner), id, "comments.read"),
+      "all",
+      view(owner),
+    );
     expect(await countFor(reader, id)).toBeUndefined();
 
     const t2 = await ask(id, [reader]);
     const r = await setStatus(
       broken(),
-      id,
+      await viewerProof(broken(), view(owner), id, "comments.write"),
       t2.id,
       who(owner),
       view(owner),
@@ -419,7 +457,12 @@ describe("a failing index write", () => {
     );
     expect(r.status).toBe("resolved");
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(
+      E,
+      await viewerProof(E, view(owner), id, "comments.read"),
+      "all",
+      view(owner),
+    );
     expect(await countFor(reader, id)).toBeUndefined();
   });
 
@@ -435,7 +478,12 @@ describe("a failing index write", () => {
       true,
     );
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(
+      E,
+      await viewerProof(E, view(owner), id, "comments.read"),
+      "all",
+      view(owner),
+    );
     expect(await rows(id)).toEqual([]);
   });
 
@@ -451,6 +499,40 @@ describe("a failing index write", () => {
     ).json()) as CommentList;
     expect(l.threads).toHaveLength(1);
     expect(await countFor(reader, id)).toBe(1);
+  });
+});
+
+describe("a stored sign-off waits on no one (#4510)", () => {
+  it("is closed in the index on the next comments read, and keeps its votes", async () => {
+    const id = await mkArtifact();
+    const t = await ask(id, [reader]);
+    const cid = t.comments[0]?.id as string;
+    await runInDurableObject(
+      runtimeStub(E, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        state.storage.sql.exec(
+          "update comment_asks set shape = 'signoff' where comment_id = ?",
+          cid,
+        );
+      },
+    );
+    // Before the read, the index (written when it was posted) still counts it.
+    expect(await countFor(reader, id)).toBe(1);
+    type Me = { inbox?: { needsYou: number; openDecisions: number } };
+    const meOf = async () =>
+      ((await (await api(app, R.me, reader.cookie)).json()) as Me).inbox;
+    const before = await meOf();
+    const l = (await (
+      await api(app, R.comments(id), reader.cookie)
+    ).json()) as CommentList;
+    expect(l.threads[0]?.comments[0]?.ask?.shape).toBe("signoff");
+    expect(await countFor(reader, id)).toBeUndefined();
+    expect(await countFor(owner, id)).toBeUndefined();
+    const after = await meOf();
+    expect(after?.needsYou).toBe((before?.needsYou ?? 0) - 1);
+    expect(after?.openDecisions).toBe((before?.openDecisions ?? 0) - 1);
+    // The row stays (closed), so the record is not lost.
+    expect((await rows(id)).every((r) => r.open === 0)).toBe(true);
   });
 });
 
@@ -520,12 +602,22 @@ describe("review fixes", () => {
     const id = await mkArtifact();
     await ask(id, [reader]);
     const c = counting();
-    await listComments(c.env, id, "all", view(owner));
+    await listComments(
+      c.env,
+      await viewerProof(c.env, view(owner), id, "comments.read"),
+      "all",
+      view(owner),
+    );
     expect(c.n.batches).toBe(0);
     await E.DB.prepare("delete from artifact_asks where artifact_id = ?")
       .bind(id)
       .run();
-    await listComments(c.env, id, "all", view(owner));
+    await listComments(
+      c.env,
+      await viewerProof(c.env, view(owner), id, "comments.read"),
+      "all",
+      view(owner),
+    );
     expect(c.n.batches).toBe(1);
   });
 

@@ -124,10 +124,17 @@ describe("GET /me 401", () => {
 
   // Everything but /me answers the locked-out owner a plain 401, and the
   // shell's first render asks for the library before /me answers.
+  // /me waits on a gate the test opens once the library's 401 has landed (not
+  // a clock advance inside the handler: that act() overlaps findBy's own and
+  // stalls once the default-on folders nav renders a query meanwhile).
   it("a plain 401 elsewhere before /me answers doesn't log out", async () => {
+    let answerMe = () => {};
+    const meGate = new Promise<void>((r) => {
+      answerMe = r;
+    });
     mountHosted("/", stale, undefined, [
       http.get("*/api/v1/me", async () => {
-        await settle(150);
+        await meGate;
         return HttpResponse.json(
           {
             error: {
@@ -146,6 +153,10 @@ describe("GET /me 401", () => {
         ),
       ),
     ]);
+    await waitFor(() => expect(paths()).toContain(R.artifacts));
+    await settle();
+    expect(lastRedirect).not.toHaveBeenCalled();
+    answerMe();
     await card();
     expect(lastRedirect).not.toHaveBeenCalled();
   });

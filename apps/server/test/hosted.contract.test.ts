@@ -138,6 +138,7 @@ const hostedEnv = (o: ContractSetup["hosted"]): Env => {
     TIER: h.directory === "frozen" ? "team" : "business",
     INSTALL_ID: "inst-a",
     OWNER_EMAIL: U.ada.email,
+    FLAG_OVERRIDES: "folders.enabled=true",
     FEATURES: [
       "spaces",
       "content_revocation",
@@ -166,6 +167,7 @@ const offEnv = (): Env =>
   ({
     ...(env as object),
     OWNER_EMAIL: U.ada.email,
+    FLAG_OVERRIDES: "folders.enabled=true",
     FEATURES: "",
   }) as unknown as Env;
 

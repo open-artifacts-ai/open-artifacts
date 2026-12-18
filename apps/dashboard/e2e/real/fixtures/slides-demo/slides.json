@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "assets": [
+    "assets/fixture.woff2",
+    "assets/geist-cyrillic-ext-wght-normal.woff2",
+    "assets/geist-cyrillic-wght-normal.woff2",
+    "assets/geist-latin-ext-wght-normal.woff2",
+    "assets/geist-latin-wght-normal.woff2",
+    "assets/geist-vietnamese-wght-normal.woff2"
+  ],
+  "slides": [
+    {
+      "id": "cover",
+      "title": "Ideas into action.",
+      "text": "A sharper way forward. Turning clarity into momentum, one decision at a time.",
+      "alt": []
+    },
+    {
+      "id": "opportunity",
+      "title": "Great work starts with clear focus.",
+      "text": "When teams see the same signal, they move with confidence. Three times faster alignment. One shared direction.",
+      "alt": []
+    },
+    {
+      "id": "path",
+      "title": "From signal to story.",
+      "text": "Find the signal. Make the important thing impossible to miss. Shape the story. Give every decision a clear reason.",
+      "alt": []
+    },
+    {
+      "id": "closing",
+      "title": "Let's build what's next.",
+      "text": "Make the next move matter. Thank you.",
+      "alt": []
+    }
+  ]
+}

@@ -1,8 +1,14 @@
 import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scheduled } from "../src/cron.js";
-import { revokeAllGrants } from "../src/mcp/oauth-api.js";
+import {
+  NIGHTLY_BUDGET,
+  NIGHTLY_FOLDER_QUERIES,
+  NIGHTLY_OTHER_QUERIES,
+  RECOVERY_CRON,
+  scheduled,
+} from "../src/cron.js";
+import { oauthApi, revokeAllGrants } from "../src/mcp/oauth-api.js";
 import {
   BACKFILLED_KEY,
   COPY_GEN_KEY,
@@ -16,14 +22,18 @@ import {
   keyCompare,
   mapStoreError,
   OAUTH_SWEEP_QUERIES,
+  OAuthStoreMarkersError,
   type OAuthStoreMode,
   oauthEnv,
   resetOAuthStoreMarkers,
   sweepOAuthStore,
+  syncStoreMarkers,
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
-import { login } from "./helpers.js";
+import { CONFIRM_SWEEP_QUERIES } from "../src/services/confirm-effects.js";
+import { insertFolder } from "./folder-fixtures.js";
+import { deferred, login } from "./helpers.js";
 import {
   APP,
   authorizeUrl,
@@ -31,6 +41,7 @@ import {
   callWorker,
   E,
   MCP_URL,
+  MEMORY_URL,
   nextIp,
   pkce,
   REDIRECT,
@@ -162,9 +173,53 @@ async function connectAgent(e: unknown, who = email("agent")) {
   return { member, clientId, ...((await t.json()) as Tokens) };
 }
 
-const mcp = (e: unknown, token: string) =>
+/**
+ * A grant for /memory/mcp in `e`: register, complete the authorization through
+ * the provider's helpers (the consent screen refuses a memory request until
+ * its design exists), exchange the code.
+ */
+async function connectMemoryAgent(e: unknown, who = email("memory")) {
+  const member = await login(who);
+  const clientId = await register(e, "Memory Agent");
+  const { verifier, challenge } = await pkce();
+  const { redirectTo } = await oauthApi(e as never, true).completeAuthorization(
+    {
+      request: {
+        responseType: "code",
+        clientId,
+        redirectUri: REDIRECT,
+        scope: [],
+        state: "st4te",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        resource: MEMORY_URL,
+      },
+      userId: member.userId,
+      metadata: { clientName: "Memory Agent" },
+      scope: [],
+      props: {
+        userId: member.userId,
+        clientName: "Memory Agent",
+        issuedAt: Date.now(),
+      },
+    },
+  );
+  const code = new URL(redirectTo).searchParams.get("code") ?? "";
+  const t = await form(e, {
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: REDIRECT,
+    client_id: clientId,
+    code_verifier: verifier,
+    resource: MEMORY_URL,
+  });
+  expect(t.status).toBe(200);
+  return { member, clientId, ...((await t.json()) as Tokens) };
+}
+
+const mcp = (e: unknown, token: string, url = MCP_URL) =>
   callWorker(
-    new Request(MCP_URL, {
+    new Request(url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -328,8 +383,18 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * With the lapse's 5 that makes 30 on the merged tree. The GitHub delivery/event
  * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
  * github_deliveries, old github_events, and expired github_read_cache, making 33.
+ * The revoked-session sweep (#3874) adds one bounded delete query, making 34.
+ * The inline-edit superseded-key sweep (#4143) adds 1 query on an idle night
+ * and 2 worst case (SELECT + DELETE when keys are eligible), making
+ * NIGHTLY_OTHER_QUERIES = 36 worst case (35 idle). The folder lifecycle (#1499)
+ * adds 4 on an idle night: purgeFolders' one leaf select (1), the outbox
+ * backstop's one empty check (1), and sweepConfirmEffects' two deletes (2),
+ * making 39 idle. System Ask retention (#4730) adds one bounded delete,
+ * making 40 idle and NIGHTLY_OTHER_QUERIES = 37 worst case.
+ * Worst case on Free, with work for every one of them, is the slots of cron.ts:
+ * 37 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 50.
  */
-const NIGHTLY_QUERIES = 33;
+const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES - 1 + 4;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -409,6 +474,57 @@ describe("contract: the provider's flows in kv, dual and d1", () => {
     expect(results.d1).toEqual(results.kv);
   });
 
+  it("a memory grant: exchange, 200 at /memory/mcp, 401 at /mcp, refresh, revoke: identical", async () => {
+    const results: Record<string, unknown> = {};
+    for (const mode of MODES) {
+      await markBackfilled(); // kv cleared it; d1 needs it
+      const e = inMode(mode, { FLAG_OVERRIDES: "memory.enabled=1" });
+      const a = await connectMemoryAgent(e);
+      const steps: Record<string, unknown> = {};
+      steps.memory = (await mcp(e, a.access_token, MEMORY_URL)).status;
+      steps.main = (await mcp(e, a.access_token)).status;
+      const r1 = await refresh(e, a.clientId, a.refresh_token);
+      steps.refresh = r1.status;
+      const t1 = (await r1.json()) as Tokens;
+      steps.memoryAfterRefresh = (
+        await mcp(e, t1.access_token, MEMORY_URL)
+      ).status;
+      steps.mainAfterRefresh = (await mcp(e, t1.access_token)).status;
+      const listed = await grants(e, a.member.cookie);
+      steps.listed = listed.map((g) => g.clientName);
+      steps.revoke = (
+        await appCall(
+          e,
+          R.oauthClient(listed[0]?.grantId ?? ""),
+          a.member.cookie,
+          "DELETE",
+        )
+      ).status;
+      steps.memoryAfterRevoke = (
+        await mcp(e, t1.access_token, MEMORY_URL)
+      ).status;
+      const rr = await refresh(e, a.clientId, t1.refresh_token);
+      steps.refreshAfterRevoke = [
+        rr.status,
+        ((await rr.json()) as { error: string }).error,
+      ];
+      results[mode] = steps;
+    }
+    expect(results.kv).toEqual({
+      memory: 200,
+      main: 401,
+      refresh: 200,
+      memoryAfterRefresh: 200,
+      mainAfterRefresh: 401,
+      listed: ["Memory Agent"],
+      revoke: 204,
+      memoryAfterRevoke: 401,
+      refreshAfterRevoke: [400, "invalid_grant"],
+    });
+    expect(results.dual).toEqual(results.kv);
+    expect(results.d1).toEqual(results.kv);
+  });
+
   it("d1 writes D1 only; dual writes both; kv writes KV only", async () => {
     for (const mode of MODES) {
       await markBackfilled(); // kv cleared it; d1 needs it
@@ -423,6 +539,250 @@ describe("contract: the provider's flows in kv, dual and d1", () => {
         mode !== "d1",
       ]);
     }
+  });
+});
+
+describe("shared MCP sign-in (#3904)", () => {
+  // The provider charges tok:<client> after reading and verifying the grant.
+  // Hold there to force different requests to work from the same snapshot.
+  function barrier(clientId: string, count: number) {
+    let arrived = 0;
+    const ready = deferred<void>();
+    const gate = deferred<void>();
+    return {
+      allHere: ready.promise,
+      release: gate.resolve,
+      RL_ANON: {
+        async limit({ key }: { key: string }) {
+          if (key === `tok:${clientId}`) {
+            if (++arrived === count) ready.resolve();
+            await gate.promise;
+          }
+          return { success: true };
+        },
+      },
+    };
+  }
+
+  it.each(MODES)(
+    "%s: 15 sessions at expiry can persist replies in any order",
+    async (mode) => {
+      const e = inMode(mode);
+      const a = await connectAgent(e);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 86_401_000);
+      expect((await mcp(e, a.access_token)).status).toBe(401);
+      const { allHere, release, RL_ANON } = barrier(a.clientId, 15);
+      const requests = Array.from({ length: 15 }, () =>
+        refresh(isolate(mode, { RL_ANON }), a.clientId, a.refresh_token),
+      );
+      await allHere;
+      release();
+      const tokens = await Promise.all(
+        requests.map(async (request) => {
+          const r = await request;
+          expect(r.status).toBe(200);
+          return (await r.json()) as Tokens;
+        }),
+      );
+      expect(new Set(tokens.map((t) => t.access_token)).size).toBe(15);
+      expect(new Set(tokens.map((t) => t.refresh_token)).size).toBe(1);
+      const first = tokens[0] as Tokens;
+      expect(first.refresh_token).not.toBe(a.refresh_token);
+      // Any writer can finish last. Every access token must work too.
+      const calls = await Promise.all(
+        tokens.map((t) => mcp(e, t.access_token)),
+      );
+      expect(calls.map((r) => r.status)).toEqual(Array(15).fill(200));
+      // A previous-token retry after the commit must converge too.
+      const retry = await refresh(e, a.clientId, a.refresh_token);
+      expect(await retry.json()).toMatchObject({
+        refresh_token: first.refresh_token,
+      });
+      const next = await refresh(e, a.clientId, first.refresh_token);
+      expect(next.status).toBe(200);
+      expect(((await next.json()) as Tokens).refresh_token).not.toBe(
+        first.refresh_token,
+      );
+      // No extension of the provider's current/previous window.
+      const old = await refresh(e, a.clientId, a.refresh_token);
+      expect(old.status).toBe(400);
+      expect(await old.json()).toMatchObject({ error: "invalid_grant" });
+    },
+  );
+
+  it("only the current token can advance after a change of issuer key", async () => {
+    const e = inMode("d1");
+    const a = await connectAgent(e);
+    const res = await refresh(e, a.clientId, a.refresh_token);
+    expect(res.status).toBe(200);
+    const current = (await res.json()) as Tokens;
+    const record = await rowOf(
+      `rotation:${await grantKeyFor(a.member.userId)}`,
+    );
+    expect(record?.expires_at).toBeGreaterThan(nowS());
+    for (const token of [
+      a.refresh_token,
+      current.refresh_token,
+      current.access_token,
+    ])
+      expect(record?.value).not.toContain(token.split(":")[2]);
+    // As with a pre-upgrade random rotation, the old parent is genuine but
+    // cannot recreate this successor. Never let it replace the current one.
+    const changed = isolate("d1", { SESSION_SECRET: "changed".repeat(8) });
+    const previous = await refresh(changed, a.clientId, a.refresh_token);
+    expect(previous.status).toBe(503);
+    expect(await previous.json()).toMatchObject({
+      error: "temporarily_unavailable",
+    });
+    expect(
+      (await refresh(changed, a.clientId, current.refresh_token)).status,
+    ).toBe(200);
+  });
+
+  it.each(MODES)(
+    "%s: a late refresh cannot roll back a newer generation",
+    async (mode) => {
+      const e = inMode(mode);
+      const a = await connectAgent(e);
+      const { allHere, release, RL_ANON } = barrier(a.clientId, 1);
+      const late = refresh(
+        isolate(mode, { RL_ANON }),
+        a.clientId,
+        a.refresh_token,
+      );
+      await allHere;
+      const r1 = await refresh(e, a.clientId, a.refresh_token);
+      const t1 = (await r1.json()) as Tokens;
+      const r2 = await refresh(e, a.clientId, t1.refresh_token);
+      const t2 = (await r2.json()) as Tokens;
+      release();
+      const lost = await late;
+      expect(lost.status).toBe(503);
+      expect(await lost.json()).toMatchObject({
+        error: "temporarily_unavailable",
+      });
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect((await refresh(e, a.clientId, a.refresh_token)).status).toBe(400);
+      expect((await refresh(e, a.clientId, t2.refresh_token)).status).toBe(200);
+    },
+  );
+
+  function beforePut(cb: (key: string) => void | Promise<void>) {
+    return isolate("kv", {
+      OAUTH_KV: new Proxy(env.OAUTH_KV, {
+        get(t, p) {
+          if (p === "put")
+            return async (
+              key: string,
+              value: string,
+              opt: KVNamespacePutOptions,
+            ) => {
+              await cb(key);
+              return t.put(key, value, opt);
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      }),
+    });
+  }
+
+  it("only one KV grant write at expiry, even if it stalls through another rotation", async () => {
+    const e = inMode("kv");
+    const a = await connectAgent(e);
+    const stalled = deferred<void>();
+    const gate = deferred<void>();
+    let writes = 0;
+    const slow = beforePut(async (key) => {
+      if (key.startsWith("grant:") && ++writes === 1) {
+        stalled.resolve();
+        await gate.promise;
+      }
+    });
+    const delayed = refresh(slow, a.clientId, a.refresh_token);
+    await stalled.promise;
+    const sibling = await refresh(slow, a.clientId, a.refresh_token);
+    const t1 = (await sibling.json()) as Tokens;
+    const next = await refresh(slow, a.clientId, t1.refresh_token);
+    const t2 = (await next.json()) as Tokens;
+    gate.resolve();
+    const late = await delayed;
+    expect(sibling.status).toBe(200);
+    expect(next.status).toBe(200);
+    expect(writes).toBe(2);
+    expect(late.status).toBe(503);
+    expect((await refresh(e, a.clientId, a.refresh_token)).status).toBe(400);
+    expect((await refresh(e, a.clientId, t2.refresh_token)).status).toBe(200);
+  });
+
+  it.each(["grant:", "token:"])(
+    "revocation during the %s write wins over the in-flight refresh",
+    async (prefix) => {
+      const e = inMode("kv");
+      const a = await connectAgent(e);
+      const slow = beforePut(async (key) => {
+        if (key.startsWith(prefix))
+          await revokeAllGrants(e as never, a.member.userId);
+      });
+      const late = await refresh(slow, a.clientId, a.refresh_token);
+      expect(late.status).toBe(400);
+      expect(await late.json()).toMatchObject({ error: "invalid_grant" });
+      expect(await grants(e, a.member.cookie)).toEqual([]);
+      expect(
+        (await env.OAUTH_KV.list({ prefix: `token:${a.member.userId}:` })).keys,
+      ).toEqual([]);
+      expect((await refresh(e, a.clientId, a.refresh_token)).status).toBe(400);
+    },
+  );
+
+  it("a lost KV grant write can be retried and revoked at a stale edge", async () => {
+    const e = inMode("kv");
+    const a = await connectAgent(e);
+    const failing = beforePut((key) => {
+      if (key.startsWith("grant:")) throw new Error("KV PUT failed: 503");
+    });
+    expect((await refresh(failing, a.clientId, a.refresh_token)).status).toBe(
+      503,
+    );
+    const edge = isolate("kv", { OAUTH_KV: staleKv(env.OAUTH_KV) });
+    const first = await refresh(edge, a.clientId, a.refresh_token);
+    expect(first.status).toBe(200);
+    const t1 = (await first.json()) as Tokens;
+    const next = await refresh(edge, a.clientId, t1.refresh_token);
+    expect(next.status).toBe(200);
+    const t2 = (await next.json()) as Tokens;
+    expect((await refresh(edge, a.clientId, a.refresh_token)).status).toBe(400);
+    const revoked = await form(edge, {
+      token: t2.refresh_token,
+      token_type_hint: "refresh_token",
+      client_id: a.clientId,
+    });
+    expect(revoked.status).toBe(200);
+    expect((await refresh(edge, a.clientId, t2.refresh_token)).status).toBe(
+      400,
+    );
+    expect((await mcp(e, t1.access_token)).status).toBe(401);
+  });
+
+  it("a transient access-token write failure cannot burn a sibling's success", async () => {
+    const e = inMode("kv");
+    const a = await connectAgent(e);
+    const r = await refresh(e, a.clientId, a.refresh_token);
+    const winner = (await r.json()) as Tokens;
+    const failing = beforePut((key) => {
+      if (key.startsWith("token:")) throw new Error("KV PUT failed: 503");
+    });
+    const failed = await refresh(failing, a.clientId, a.refresh_token);
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({
+      error: "temporarily_unavailable",
+    });
+    expect((await mcp(e, winner.access_token)).status).toBe(200);
+    expect((await refresh(e, a.clientId, winner.refresh_token)).status).toBe(
+      200,
+    );
   });
 });
 
@@ -824,6 +1184,125 @@ describe("#769 and revocation", () => {
     expect(left?.n).toBe(1);
     await sweepOAuthStore(env, Date.now());
   });
+
+  /** One nightly run on Free (d1 mode, the OAuth backlog too) with its D1 counted. */
+  async function nightlyRun(day: number) {
+    const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
+    await env.DB.prepare(
+      "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
+    )
+      .bind(n, `token:nightly-${tag}:`, nowS() - 10)
+      .run();
+    const c = countingDb(env.DB);
+    const waits: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+    const f = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("", { status: 429 }));
+    try {
+      await scheduled(
+        { cron: RECOVERY_CRON, scheduledTime: Date.UTC(2026, 0, day, 3, 18) },
+        inMode("d1", { DB: c.db, PLAN: "free" }),
+        ctx,
+      );
+      expect(waits).toHaveLength(1);
+      const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
+      expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
+    } finally {
+      f.mockRestore();
+    }
+    await env.DB.prepare("delete from oauth_kv where key like ?")
+      .bind(`token:nightly-${tag}:%`)
+      .run();
+    return c;
+  }
+
+  const count = async (sql: string) =>
+    (await env.DB.prepare(sql).first<{ n: number }>())?.n ?? 0;
+
+  /** Work for every new nightly task, more than its slot on Free. */
+  async function seedFolderWork() {
+    const a = await connectAgent(inMode("d1"));
+    const old = Date.now() - 40 * 86_400_000;
+    // A trashed chain four levels deep: one level a night on Free.
+    let parent: string | undefined;
+    for (let i = 0; i < 4; i++)
+      parent = await insertFolder({
+        spaceId: a.member.userId,
+        createdBy: a.member.userId,
+        parentId: parent,
+        deletedAt: old,
+      });
+    // A backlog in the outbox, past what one night's slot closes.
+    await env.DB.prepare("delete from revoke_outbox").run();
+    await env.DB.prepare(
+      "insert into revoke_outbox (id, kind, target_id, reason, created_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < 200) select 'o' || x, 'artifact', 'page-' || x, 'folder_trash', ? from i",
+    )
+      .bind(Date.now())
+      .run();
+    // Expired confirm effects in both tables.
+    await env.DB.prepare(
+      "insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at) values ('t', 'anon', 'artifact', 'a', '', '', 1)",
+    ).run();
+    // Eligible expired inline-edit superseded key so its GC runs both SELECT + DELETE.
+    await env.DB.prepare(
+      "insert or ignore into artifacts (id, owner_id, title, format, visibility, current_version, created_at, updated_at) values ('nightly-gc-art', ?, 'Nightly GC', 'html', 'private', 1, 1, 1)",
+    )
+      .bind(a.member.userId)
+      .run();
+    await env.DB.prepare(
+      "insert or replace into inline_edit_superseded_keys (r2_key, artifact_id, superseded_at) values ('files/nightly-gc/expired-key', 'nightly-gc-art', 1)",
+    ).run();
+    return a;
+  }
+
+  it("the nightly cron on Free with more work than every new slot stays within 50 queries and leaves each remainder", async () => {
+    expect(
+      NIGHTLY_OTHER_QUERIES +
+        CONFIRM_SWEEP_QUERIES +
+        NIGHTLY_FOLDER_QUERIES.free,
+    ).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    await seedFolderWork();
+    const trashed = () =>
+      count("select count(*) n from folders where deleted_at is not null");
+    const before = await trashed();
+    const c = await nightlyRun(1);
+    expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    // The purge took one level (its slot), the rest waits for tomorrow.
+    expect(before - (await trashed())).toBe(1);
+    // The backstop had 1 left (< BACKSTOP_FIXED=2) after the purge's pass,
+    // so it ran zero queries and left the backlog for the alarm.
+    expect(await count("select count(*) n from revoke_outbox")).toBe(200);
+    // The confirm-effects and inline-edit superseded-key sweeps took their rows.
+    expect(await count("select count(*) n from confirm_effects")).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from inline_edit_superseded_keys where r2_key = 'files/nightly-gc/expired-key'",
+      ),
+    ).toBe(0);
+  });
+
+  it("a night with nothing to purge gives the backstop one drain run inside its slot, and the rest of the backlog waits", async () => {
+    await env.DB.prepare("delete from folders").run();
+    await env.DB.prepare("delete from revoke_outbox").run();
+    await env.DB.prepare(
+      "insert into revoke_outbox (id, kind, target_id, reason, created_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < 200) select 'o' || x, 'artifact', 'page-' || x, 'folder_trash', ? from i",
+    )
+      .bind(Date.now())
+      .run();
+    const c = await nightlyRun(2);
+    expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    // One run of DRAIN_TARGETS.free (40) closed what it could; the rest stays.
+    expect(await count("select count(*) n from revoke_outbox")).toBeGreaterThan(
+      0,
+    );
+    expect(await count("select count(*) n from revoke_outbox")).toBeLessThan(
+      200,
+    );
+  });
 });
 
 // ------------------------------------------------------------ query budget
@@ -852,9 +1331,11 @@ describe("D1 queries per invocation", () => {
     }
     const c = countingDb(env.DB);
     await revokeAllGrants(inMode("d1", { DB: c.db }) as never, user);
-    // 2 snapshot reads (grants, tokens) and 2 batched tombstone writes.
+    // 2 snapshot reads (grants, tokens) and 2 batched tombstone writes, plus
+    // the two statements (batched) that end the MCP gateway's grants for this
+    // user: the revoked_at update and the per-user cutoff upsert (#849).
     expect(c.sqls.length).toBeLessThanOrEqual(50);
-    expect(c.sqls.length).toBe(4);
+    expect(c.sqls.length).toBe(6);
     const left = await env.DB.prepare(
       "select count(*) n from oauth_kv where (key like ? or key like ?) and (expires_at is null or expires_at > ?)",
     )
@@ -879,6 +1360,23 @@ describe("D1 queries per invocation", () => {
     // [oauth_kv queries, every D1 query] for a warm tools/list: the token
     // read is the only addition; the rest (the member lookup) is the same in
     // every mode.
+    expect(counts).toEqual({ kv: [0, 1], dual: [1, 2], d1: [1, 2] });
+  });
+
+  it("one /memory/mcp request: the same oauth_kv queries per mode", async () => {
+    const counts: Record<string, [number, number]> = {};
+    for (const mode of MODES) {
+      await markBackfilled(); // kv cleared it; d1 needs it
+      const a = await connectMemoryAgent(
+        inMode(mode, { FLAG_OVERRIDES: "memory.enabled=1" }),
+      );
+      const c = countingDb(env.DB);
+      const e = inMode(mode, { DB: c.db, FLAG_OVERRIDES: "memory.enabled=1" });
+      expect((await mcp(e, a.access_token, MEMORY_URL)).status).toBe(200);
+      c.sqls.length = 0;
+      expect((await mcp(e, a.access_token, MEMORY_URL)).status).toBe(200);
+      counts[mode] = [c.oauthKv().length, c.sqls.length];
+    }
     expect(counts).toEqual({ kv: [0, 1], dual: [1, 2], d1: [1, 2] });
   });
 });
@@ -912,6 +1410,20 @@ describe("d1 with no OAUTH_KV binding", () => {
       backfilled: true,
       kvWritesOffSince: expect.any(Number),
     });
+  });
+
+  it("a memory grant works with OAUTH_KV deleted from env", async () => {
+    const e = noKv({ FLAG_OVERRIDES: "memory.enabled=1" });
+    await markBackfilled();
+    const a = await connectMemoryAgent(e);
+    expect((await mcp(e, a.access_token, MEMORY_URL)).status).toBe(200);
+    expect((await mcp(e, a.access_token)).status).toBe(401);
+    const r = await refresh(e, a.clientId, a.refresh_token);
+    expect(r.status).toBe(200);
+    const t = (await r.json()) as Tokens;
+    expect((await mcp(e, t.access_token, MEMORY_URL)).status).toBe(200);
+    await revokeAllGrants(e as never, a.member.userId);
+    expect((await mcp(e, t.access_token, MEMORY_URL)).status).toBe(401);
   });
 
   it("kv or dual with no binding fails clearly (503), never silently", async () => {
@@ -1095,6 +1607,149 @@ describe("leaving d1 is refused", () => {
     expect(await offSince()).toBeNull();
     resetOAuthStoreMarkers();
     expect((await robots(inMode("kv"))).status).toBe(200);
+  });
+
+  it("starting a mode transition invalidates the cached mode before syncMarkers settles", async () => {
+    let markerReads = 0;
+    let notifyD1Started!: () => void;
+    const d1Started = new Promise<void>((r) => {
+      notifyD1Started = r;
+    });
+    let releaseD1!: () => void;
+    const d1Gate = new Promise<void>((r) => {
+      releaseD1 = r;
+    });
+
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => {
+            const prepared = t.prepare(sql);
+            if (!/^select key, value from settings/.test(sql)) return prepared;
+            return new Proxy(prepared, {
+              get(st, sp) {
+                if (sp === "bind")
+                  return (...args: unknown[]) => {
+                    const bound = st.bind(...args);
+                    return new Proxy(bound, {
+                      get(bt, bp) {
+                        if (bp === "all")
+                          return async () => {
+                            const readIndex = ++markerReads;
+                            if (readIndex === 2) {
+                              notifyD1Started();
+                              await d1Gate;
+                            }
+                            return bt.all();
+                          };
+                        const v = Reflect.get(bt, bp);
+                        return typeof v === "function" ? v.bind(bt) : v;
+                      },
+                    });
+                  };
+                const v = Reflect.get(st, sp);
+                return typeof v === "function" ? v.bind(st) : v;
+              },
+            });
+          };
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. Prime and confirm the `dual` cache hit.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(1);
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(1);
+
+    // 2. Start transitioning to `d1` and hold it unsettled mid-flight.
+    const d1Transition = syncStoreMarkers(inMode("d1", { DB: db }));
+    await d1Started;
+    expect(markerReads).toBe(2);
+
+    // 3. An overlapping `dual` caller must re-read D1 markers, not reuse stale cache.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(3);
+
+    // 4. Let the `d1` transition complete cleanly.
+    releaseD1();
+    await d1Transition;
+  });
+
+  it("late d1 stamp invalidates a dual cache entry that settled while d1 was paused", async () => {
+    let markerReads = 0;
+    let notifyBeforeStamp!: () => void;
+    const beforeStamp = new Promise<void>((r) => {
+      notifyBeforeStamp = r;
+    });
+    let releaseStamp!: () => void;
+    const stampGate = new Promise<void>((r) => {
+      releaseStamp = r;
+    });
+
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => {
+            const prepared = t.prepare(sql);
+            const isMarkerRead = /^select key, value from settings/.test(sql);
+            const isStampWrite = /^insert into settings/.test(sql);
+            if (!isMarkerRead && !isStampWrite) return prepared;
+            return new Proxy(prepared, {
+              get(st, sp) {
+                if (sp === "bind")
+                  return (...args: unknown[]) => {
+                    const bound = st.bind(...args);
+                    return new Proxy(bound, {
+                      get(bt, bp) {
+                        if (isMarkerRead && bp === "all")
+                          return async () => {
+                            markerReads++;
+                            return bt.all();
+                          };
+                        if (isStampWrite && bp === "run")
+                          return async () => {
+                            notifyBeforeStamp();
+                            await stampGate;
+                            return bt.run();
+                          };
+                        const v = Reflect.get(bt, bp);
+                        return typeof v === "function" ? v.bind(bt) : v;
+                      },
+                    });
+                  };
+                const v = Reflect.get(st, sp);
+                return typeof v === "function" ? v.bind(st) : v;
+              },
+            });
+          };
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. Start `d1` and pause it right before it stamps KV_WRITES_OFF.
+    const d1Sync = syncStoreMarkers(inMode("d1", { DB: db }));
+    await beforeStamp;
+    expect(markerReads).toBe(1);
+
+    // 2. Run `dual` while `d1` is paused: no stamp yet, so `dual` succeeds and caches.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(2);
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(2);
+
+    // 3. Release `d1` to stamp KV_WRITES_OFF and finish; its stale gen must invalidate `synced`.
+    releaseStamp();
+    await d1Sync;
+    expect(await offSince()).not.toBeNull();
+
+    // 4. The next `dual` call must re-read markers (not hit stale cache) and refuse.
+    await expect(syncStoreMarkers(inMode("dual", { DB: db }))).rejects.toThrow(
+      /OAUTH_STORE=dual is refused/,
+    );
+    expect(markerReads).toBe(3);
   });
 });
 
@@ -1593,6 +2248,31 @@ function failingStoreDb(err: Error) {
 }
 
 describe("a storage error on the token endpoint (#2155)", () => {
+  it("a storage failure in the token check at /mcp and /memory/mcp: the same 503 with Retry-After", async () => {
+    const failure = new Error("D1_ERROR: Network connection lost.");
+    for (const url of [MCP_URL, MEMORY_URL]) {
+      const { s, db } = failingStoreDb(failure);
+      const e = inMode("d1", {
+        DB: db,
+        ...(url === MEMORY_URL ? { FLAG_OVERRIDES: "memory.enabled=1" } : {}),
+      });
+      await markBackfilled();
+      const a =
+        url === MCP_URL ? await connectAgent(e) : await connectMemoryAgent(e);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      s.armed = true;
+      const r = await mcp(e, a.access_token, url);
+      s.armed = false;
+      warn.mockRestore();
+      expect(r.status, url).toBe(503);
+      expect(r.headers.get("retry-after")).toBe("2");
+      expect(((await r.json()) as { error: string }).error).toBe(
+        "temporarily_unavailable",
+      );
+      expect((await mcp(e, a.access_token, url)).status).toBe(200);
+    }
+  });
+
   it("D1 network lost: 503 temporarily_unavailable with Retry-After, no secrets logged", async () => {
     const { s, db } = failingStoreDb(
       new Error("D1_ERROR: Network connection lost."),
@@ -1630,5 +2310,219 @@ describe("a storage error on the token endpoint (#2155)", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(exchange(e, clientId, code, verifier)).rejects.toThrow(/boom/);
     err.mockRestore();
+  });
+});
+
+describe("syncStoreMarkers cross-request resilience", () => {
+  it("a hanging first readMarkers call does not poison synced cache", async () => {
+    let reads = 0;
+    let signalFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      signalFirstStarted = resolve;
+    });
+    const wrapStmt = (
+      st: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(t, p) {
+          if (p === "bind")
+            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+          if (p === "all" && sql.includes("from settings"))
+            return (...a: unknown[]) => {
+              reads++;
+              if (reads === 1) {
+                signalFirstStarted();
+                return new Promise(() => {});
+              }
+              return (Reflect.get(t, p) as (...x: unknown[]) => unknown).apply(
+                t,
+                a,
+              );
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => wrapStmt(t.prepare(sql), sql);
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    const e = inMode("d1", { DB: db });
+
+    // Request 1 starts readMarkers() and never settles (simulates an aborted Request 0).
+    void syncStoreMarkers(e);
+    await firstStarted;
+    expect(reads).toBe(1);
+
+    // Request 2 completes cleanly and populates synced.
+    await syncStoreMarkers(e);
+    expect(reads).toBe(2);
+
+    // Request 3 hits synced cache with zero extra D1 reads.
+    await syncStoreMarkers(e);
+    expect(reads).toBe(2);
+  });
+
+  it("a stale out-of-order dual completion cannot overwrite a newer d1 transition", async () => {
+    let reads = 0;
+    let signalDualSnapshotted!: () => void;
+    const dualSnapshotted = new Promise<void>((resolve) => {
+      signalDualSnapshotted = resolve;
+    });
+    let releaseStaleDual!: () => void;
+    const staleDualGate = new Promise<void>((resolve) => {
+      releaseStaleDual = resolve;
+    });
+
+    const wrapStmt = (
+      st: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(t, p) {
+          if (p === "bind")
+            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+          if (p === "all" && sql.includes("from settings"))
+            return async (...a: unknown[]) => {
+              reads++;
+              const result = await (
+                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
+              ).apply(t, a);
+              if (reads === 1) {
+                signalDualSnapshotted();
+                await staleDualGate;
+              }
+              return result;
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => wrapStmt(t.prepare(sql), sql);
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. `dual` snapshots markers (KV_WRITES_OFF unset) and pauses before returning.
+    const staleDual = syncStoreMarkers(inMode("dual", { DB: db }));
+    await dualSnapshotted;
+    expect(reads).toBe(1);
+
+    // 2. `d1` runs to completion and stamps KV_WRITES_OFF.
+    await syncStoreMarkers(inMode("d1", { DB: db }));
+    expect(reads).toBe(2);
+    expect(await offSince()).not.toBeNull();
+
+    // 3. Stale `dual` finishes with its pre-d1 snapshot; must NOT overwrite `synced`.
+    releaseStaleDual();
+    await staleDual;
+
+    // 4. Subsequent `dual` must NOT hit stale cache and MUST re-read markers and reject.
+    await expect(syncStoreMarkers(inMode("dual", { DB: db }))).rejects.toThrow(
+      OAuthStoreMarkersError,
+    );
+    expect(reads).toBe(3);
+  });
+
+  it("stale d1 completion advances generation so a second in-flight dual caller cannot repopulate synced", async () => {
+    let reads = 0;
+    const gate = () => {
+      let open!: () => void;
+      const done = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return { open, done };
+    };
+    const d1BeforeStamp = gate();
+    const releaseD1Stamp = gate();
+    const dual1Snapshotted = gate();
+    const releaseDual1 = gate();
+    const dual2Snapshotted = gate();
+    const releaseDual2 = gate();
+
+    const wrapStmt = (
+      st: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(t, p) {
+          if (p === "bind")
+            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+          if (p === "all" && sql.includes("from settings"))
+            return async (...a: unknown[]) => {
+              reads++;
+              const n = reads;
+              const result = await (
+                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
+              ).apply(t, a);
+              if (n === 2) {
+                dual1Snapshotted.open();
+                await releaseDual1.done;
+              } else if (n === 3) {
+                dual2Snapshotted.open();
+                await releaseDual2.done;
+              }
+              return result;
+            };
+          if (p === "run" && sql.includes("insert into settings"))
+            return async (...a: unknown[]) => {
+              d1BeforeStamp.open();
+              await releaseD1Stamp.done;
+              return (
+                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
+              ).apply(t, a);
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => wrapStmt(t.prepare(sql), sql);
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. `d1` reads markers and pauses before stamping KV_WRITES_OFF.
+    const d1Call = syncStoreMarkers(inMode("d1", { DB: db }));
+    await d1BeforeStamp.done;
+    expect(reads).toBe(1);
+
+    // 2. `dual-1` and `dual-2` both snapshot markers before `d1` stamps.
+    const dual1 = syncStoreMarkers(inMode("dual", { DB: db }));
+    await dual1Snapshotted.done;
+    const dual2 = syncStoreMarkers(inMode("dual", { DB: db }));
+    await dual2Snapshotted.done;
+    expect(reads).toBe(3);
+
+    // 3. `dual-1` finishes and caches `dual`.
+    releaseDual1.open();
+    await dual1;
+
+    // 4. `d1` stamps KV_WRITES_OFF and finishes (clears `synced` and advances `gen`).
+    releaseD1Stamp.open();
+    await d1Call;
+    expect(await offSince()).not.toBeNull();
+
+    // 5. `dual-2` finishes with its pre-stamp snapshot; must NOT repopulate `synced`.
+    releaseDual2.open();
+    await dual2;
+
+    // 6. Next `dual` call must re-read D1 markers and refuse.
+    await expect(syncStoreMarkers(inMode("dual", { DB: db }))).rejects.toThrow(
+      OAuthStoreMarkersError,
+    );
+    expect(reads).toBe(4);
   });
 });

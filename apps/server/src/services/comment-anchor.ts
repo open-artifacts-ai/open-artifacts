@@ -1,5 +1,18 @@
-import { CONTEXT_CHARS, planOf } from "@oa/shared";
+import {
+  CONTEXT_CHARS,
+  DESIGN_PREVIEW,
+  DESIGN_SOURCE,
+  DesignSourceSchema,
+  projectDesignComponents,
+  type WorkerPlanEnv,
+  workerPlanOf,
+} from "@oa/shared";
 import { decodeHTML } from "entities";
+import {
+  decodeVersionFormat,
+  VERSION_FORMAT_STORAGE,
+  type VersionFormatStorage,
+} from "../db/artifact-format.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { sha256Sink } from "../util/digest.js";
@@ -39,7 +52,7 @@ const HIDDEN =
 /** Raw text a browser shows as written: no character references are decoded (#1738). */
 const RAW = "xmp, plaintext";
 /** Elements that break a line: a space on both sides, so words don't fuse. */
-const BLOCKS =
+export const BLOCKS =
   "p, div, li, ul, ol, dl, dt, dd, h1, h2, h3, h4, h5, h6, br, hr, tr, td, th, table, section, article, header, footer, nav, aside, main, blockquote, pre, figure, figcaption, form, fieldset, address";
 
 /**
@@ -181,8 +194,6 @@ const notIn = () =>
 /** An entry over this is never parsed for verification (the quote is accepted with its context capped, not checked). */
 export const MAX_VERIFY_BYTES = 5 * 1024 * 1024;
 
-type VersionRow = { format: string | null; manifest: string };
-
 /**
  * Whether version `version` of the artifact exists; when its format is html,
  * its entry's static visible text is searched for the quote. Returns the
@@ -198,42 +209,73 @@ type VersionRow = { format: string | null; manifest: string };
 export async function verifyQuote(
   env: Pick<Env, "DB" | "FILES">,
   artifactId: string,
-  artifactFormat: string,
   version: number,
-  q: Quote,
+  q: Quote & { elementId?: string },
 ): Promise<{ prefix: string; suffix: string } | null> {
   const row = await env.DB.prepare(
-    "select format, manifest, entry from versions where artifact_id = ? and version = ?",
+    `select v.manifest, v.entry, ${VERSION_FORMAT_STORAGE}
+     from versions v join artifacts a on a.id = v.artifact_id
+     where v.artifact_id = ? and v.version = ?`,
   )
     .bind(artifactId, version)
-    .first<VersionRow & { entry: string }>();
+    .first<VersionFormatStorage & { manifest: string; entry: string }>();
   if (!row) throw notIn();
-  if ((row.format ?? artifactFormat) !== "html") return null;
+  const format = decodeVersionFormat(row);
+  if (format === "slides")
+    throw new ApiError(
+      "invalid_anchor",
+      "Slides support whole-deck notes only.",
+    );
+  if (q.elementId && format !== "design") throw notIn();
+  if (format !== "html" && format !== "design") return null;
   const unchecked = capContext(q);
+  const path = q.elementId
+    ? DESIGN_SOURCE
+    : format === "design"
+      ? DESIGN_PREVIEW
+      : row.entry;
   const entry = (
     JSON.parse(row.manifest) as { path: string; key: string; size?: number }[]
-  ).find((e) => e.path === row.entry);
-  if (entry && (entry.size ?? 0) > MAX_VERIFY_BYTES) return unchecked;
+  ).find((e) => e.path === path);
+  if (entry && (entry.size ?? 0) > MAX_VERIFY_BYTES) {
+    if (format === "design") throw notIn();
+    return unchecked;
+  }
   const body = entry ? await env.FILES.get(entry.key) : null;
-  if (body && body.size > MAX_VERIFY_BYTES) return unchecked;
+  if (body && body.size > MAX_VERIFY_BYTES) {
+    if (format === "design") throw notIn();
+    return unchecked;
+  }
   if (!body) throw notIn();
+  if (q.elementId) {
+    const source = DesignSourceSchema.parse(await body.json());
+    const value =
+      source.native &&
+      projectDesignComponents(source.native).layer(q.elementId)?.label;
+    if (value && normalizeText(value) === normalizeText(q.exact))
+      return { prefix: "", suffix: "" };
+    throw notIn();
+  }
   const text = normalizeText(await visibleText(body.body));
-  return findQuote(text, q) ?? unchecked;
+  const found = findQuote(text, q);
+  if (!found && format === "design") throw notIn();
+  return found ?? unchecked;
 }
 
 /** The format of a version, or null when it does not exist. */
 export async function versionFormat(
   env: Pick<Env, "DB">,
   artifactId: string,
-  artifactFormat: string,
   version: number,
 ): Promise<string | null> {
   const row = await env.DB.prepare(
-    "select format from versions where artifact_id = ? and version = ?",
+    `select ${VERSION_FORMAT_STORAGE}
+     from versions v join artifacts a on a.id = v.artifact_id
+     where v.artifact_id = ? and v.version = ?`,
   )
     .bind(artifactId, version)
-    .first<{ format: string | null }>();
-  return row ? (row.format ?? artifactFormat) : null;
+    .first<VersionFormatStorage>();
+  return row ? decodeVersionFormat(row) : null;
 }
 
 /** The pin hash lookup's answer: the version's entry sha256, null (unknown), or missing version. */
@@ -249,7 +291,7 @@ export type EntryHash = { hash: string | null } | null;
  * answers `hash: null` (unknown) with no R2 read only when the digest is absent.
  */
 export async function versionEntryHash(
-  env: Pick<Env, "DB" | "FILES" | "PLAN">,
+  env: Pick<Env, "DB" | "FILES"> & WorkerPlanEnv,
   artifactId: string,
   version: number,
 ): Promise<EntryHash> {
@@ -267,7 +309,7 @@ export async function versionEntryHash(
   const e = list.find((m) => m.path === row.entry);
   if (!e) return null;
   if (e.digest) return { hash: e.digest };
-  if (planOf(env.PLAN) !== "paid") return { hash: null };
+  if (workerPlanOf(env) !== "paid") return { hash: null };
   const obj = await env.FILES.get(e.key);
   if (!obj) return null;
   const sink = sha256Sink();

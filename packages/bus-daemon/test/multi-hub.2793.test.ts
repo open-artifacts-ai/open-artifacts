@@ -11,7 +11,14 @@ import type { WebSocket } from "ws";
 import { writeFolders } from "../src/folders.ts";
 import { credentialsFor } from "../src/instances.ts";
 import { writeApprovals } from "../src/namespaces.ts";
-import { daemonHarness, deliverFrame, stopAll, wsServer } from "./helpers.ts";
+import {
+  daemonHarness,
+  deliverFrame,
+  PROBE,
+  probeWs,
+  stopAll,
+  wsServer,
+} from "./helpers.ts";
 
 afterEach(stopAll);
 
@@ -23,11 +30,12 @@ const FUTURE = "2999-01-01T07:00:00Z";
 
 /** A hub that records every upgrade header and every frame the daemon writes. */
 async function fakeHub() {
-  const { wss, url } = await wsServer();
+  const { wss, url, upgradeAttempts, rejectUpgrades } = await wsServer();
   const upgrades: (string | undefined)[] = [];
   const raw: string[] = [];
   let sock: WebSocket | undefined;
   wss.on("connection", (ws, req) => {
+    if (req.url === PROBE) return;
     upgrades.push(req.headers.authorization);
     sock = ws;
     ws.on("message", (d) => {
@@ -40,13 +48,21 @@ async function fakeHub() {
     raw.map((t) => JSON.parse(t) as { type: string; [k: string]: unknown });
   return {
     origin: url.replace(/\/hub$/, ""),
+    url,
     upgrades,
+    upgradeAttempts,
     raw,
     frames,
     of: (type: string) => frames().filter((f) => f.type === type),
     send: (f: object) =>
       (sock as WebSocket).send(JSON.stringify({ v: 1, ...f })),
-    close: (code: number) => (sock as WebSocket).close(code),
+    close: (code: number, reason?: string) =>
+      (sock as WebSocket).close(code, reason),
+    rejectUpgrades,
+    revoke: (code = 4403, reason = "revoked") => {
+      rejectUpgrades(401);
+      (sock as WebSocket).close(code, reason);
+    },
     everything: () => [...upgrades, ...raw].join("\n"),
   };
 }
@@ -117,6 +133,55 @@ async function setup(over: Parameters<typeof daemonHarness>[0] = {}) {
 }
 
 describe("one daemon, two hubs (#2793 S3)", () => {
+  it("adds a newly enrolled Desktop instance without restarting or moving a live session", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ob-4847-"));
+    const dir = join(home, "instances");
+    const h = await daemonHarness({
+      instancesHome: home,
+      homeLookup: byFolder,
+      statusRosterMs: 10,
+    });
+    const hubB = await fakeHub();
+    await h.adapter("refA", { cwd: "/a/work" });
+    await h.next("agent_up");
+    const status = (attachInstance?: string) =>
+      daemonStatus({ path: h.socketPath, attachInstance, timeoutMs: 3000 });
+    const live = h.daemon.hub;
+    mkdirSync(dir, { mode: 0o700 });
+    const file = join(dir, "b.json");
+    writeFileSync(file, "{", { mode: 0o600 });
+    expect((await status("b")).instances).toBeUndefined();
+    writeFileSync(
+      file,
+      JSON.stringify({
+        name: "b",
+        hub: hubB.origin,
+        label: "laptop",
+        machine_id: M("B"),
+        machine_token: TOKEN_B,
+      }),
+    );
+    expect((await status()).instances).toBeUndefined();
+    expect((await status("main")).instances).toBeUndefined();
+    await status("b");
+    await vi.waitFor(() => expect(h.daemon.hubs.get("b")?.open).toBe(true));
+    const reply = await status("b");
+    expect(reply.instances?.find((i) => i.name === "b")).toMatchObject({
+      machine_id: M("B"),
+      link: "connected",
+    });
+    expect(JSON.stringify(reply)).not.toContain(TOKEN_B);
+    await h.adapter("refB", { cwd: "/b/work" });
+    await vi.waitFor(() => expect(hubB.of("agent_up")).toHaveLength(1));
+    expect(hubB.of("agent_up")[0]).toMatchObject({ agent_ref: "refB" });
+    expect(h.daemon.agents.byRef("refA")?.instance).toBe("main");
+    expect(h.daemon.hub).toBe(live);
+    expect(h.upgrades).toHaveLength(1);
+    expect(hubB.upgrades).toEqual([`Bearer ${TOKEN_B}`]);
+    expect(hubB.everything()).not.toContain(TOKEN_A);
+    expect(h.raw.join("\n")).not.toContain(TOKEN_B);
+  });
+
   it("each key goes only to its own hub, in every upgrade header and every frame", async () => {
     const { h, hubB } = await setup();
     await h.next("agent_up");
@@ -212,14 +277,24 @@ describe("one daemon, two hubs (#2793 S3)", () => {
   });
 
   it("revoking hub B closes B only, writes its marker, and A still delivers", async () => {
-    const { h, hubB, home, mail } = await setup();
+    const { h, hubB, home, mail, b } = await setup();
     const bHub = h.daemon.hubs.get("b");
-    hubB.close(4403);
+    hubB.revoke();
     await vi.waitFor(() =>
       expect(existsSync(join(home, "instances", "b.revoked"))).toBe(true),
     );
     expect(bHub?.open).toBe(false);
     expect(h.daemon.hub.open).toBe(true);
+    for (const type of ["self", "list", "set_status", "following"] as const) {
+      const reply = await b.request({ type, row: true, state: "working" });
+      expect(reply).toMatchObject({
+        type: "error",
+        code: "instance_revoked",
+        message:
+          "This instance revoked this machine's access. Ask the user to run `oa-bus login --instance <url>` with that instance's address to re-approve it.",
+      });
+      expect(JSON.stringify(reply)).not.toContain(TOKEN_B);
+    }
     h.toDaemon(deliverFrame(M("e"), "refA"));
     await vi.waitFor(() => expect(h.of("ack")).toHaveLength(1));
     expect(mail.map((m) => m.ref)).toEqual(["refA"]);
@@ -237,11 +312,89 @@ describe("one daemon, two hubs (#2793 S3)", () => {
       mkdtempSync(join(tmpdir(), "ob-2793-rv-")),
       "revoked",
     );
-    const { h, hubB } = await setup({ onRevoked, revokedFile });
-    h.hubSock()?.close(4403);
+    const { h, hubB, a } = await setup({ onRevoked, revokedFile });
+    h.revoke();
     await vi.waitFor(() => expect(onRevoked).toHaveBeenCalled());
+    process.exitCode = 0;
+    expect(await a.request({ type: "self", row: true })).toMatchObject({
+      type: "error",
+      code: "machine_revoked",
+      message:
+        "This machine's access to Open Artifacts was revoked. Ask the user to run `oa-bus install` to re-approve it.",
+    });
     expect(h.daemon.hubs.get("b")?.open).toBe(true);
     expect(hubB.upgrades).toHaveLength(1);
+  });
+
+  it("PAT revocation (closeAll 1012 or legacy 4403) reconnects main and secondary instance without writing .revoked markers (#4833)", async () => {
+    const onRevoked = vi.fn();
+    const revokedFile = join(
+      mkdtempSync(join(tmpdir(), "ob-4833-rv-")),
+      "revoked",
+    );
+    const { h, hubB, home, mail } = await setup({ onRevoked, revokedFile });
+    const bRevokedFile = join(home, "instances", "b.revoked");
+
+    // 1. Upgraded server closes both main and secondary with 1012 ("access changed").
+    h.hubSock()?.close(1012, "access changed");
+    hubB.close(1012, "access changed");
+    await h.next("hello", 2);
+    await vi.waitFor(() => expect(hubB.of("hello")).toHaveLength(2));
+    expect(h.daemon.hub.open).toBe(true);
+    expect(h.daemon.hubs.get("b")?.open).toBe(true);
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(existsSync(revokedFile)).toBe(false);
+    expect(existsSync(bRevokedFile)).toBe(false);
+
+    // 2. Legacy server closing with 4403 ("access changed") also reconnects
+    // without writing .revoked when /bus/connect still accepts the machine token.
+    h.hubSock()?.close(4403, "access changed");
+    hubB.close(4403, "access changed");
+    await h.next("hello", 3);
+    await vi.waitFor(() => expect(hubB.of("hello")).toHaveLength(3));
+    expect(h.daemon.hub.open).toBe(true);
+    expect(h.daemon.hubs.get("b")?.open).toBe(true);
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(existsSync(revokedFile)).toBe(false);
+    expect(existsSync(bRevokedFile)).toBe(false);
+
+    // Neither instance reports revoked in status, and both still deliver.
+    const st = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    expect(st.instances?.every((i) => !i.revoked)).toBe(true);
+    h.toDaemon(deliverFrame(M("a"), "refA"));
+    hubB.send(deliverFrame(M("b"), "refB"));
+    await vi.waitFor(() => expect(h.of("ack")).toHaveLength(1));
+    await vi.waitFor(() => expect(hubB.of("ack")).toHaveLength(1));
+    expect(mail.map((m) => m.ref).sort()).toEqual(["refA", "refB"]);
+
+    // 3. Real machine revocation (HTTP 401 on reconnect) still writes .revoked.
+    hubB.revoke();
+    await vi.waitFor(() => expect(existsSync(bRevokedFile)).toBe(true));
+    const stAfterB = await daemonStatus({
+      path: h.socketPath,
+      timeoutMs: 3000,
+    });
+    expect(stAfterB.instances?.find((i) => i.name === "b")?.revoked).toBe(true);
+    expect(stAfterB.instances?.find((i) => i.name === "main")?.revoked).toBe(
+      false,
+    );
+
+    h.revoke();
+    await vi.waitFor(() => expect(onRevoked).toHaveBeenCalledOnce());
+    process.exitCode = 0;
+    expect(existsSync(revokedFile)).toBe(true);
+
+    // Fence both hubs and confirm each saw 3 accepted upgrades + at most 1 rejected 401.
+    await probeWs(hubB.url);
+    await probeWs(
+      `ws://127.0.0.1:${(h.wss.address() as { port: number }).port}/hub`,
+    );
+    expect(hubB.upgradeAttempts.map((a) => a.status)).toEqual([
+      101, 101, 101, 401,
+    ]);
+    expect(h.upgradeAttempts.map((a) => a.status)).toEqual([
+      101, 101, 101, 401,
+    ]);
   });
 
   it("an owner_away command from B is ignored; from main it works", async () => {
@@ -510,6 +663,11 @@ describe("review fixes (#2793 S3)", () => {
     await h.next("agent_up");
     expect(h.daemon.hubs.get("b")).toBeUndefined();
     expect(hubB.upgrades).toEqual([]);
+    const client = await h.adapter("revoked", { cwd: "/b/proj" });
+    expect(await client.request({ type: "self", row: true })).toMatchObject({
+      type: "error",
+      code: "instance_revoked",
+    });
     expect(logs.some((l) => l.includes("revoked by its hub"))).toBe(true);
     // A marker for an older key is stale: a newer key is used.
     writeFileSync(

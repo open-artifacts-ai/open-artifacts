@@ -1,14 +1,15 @@
-import { LIMITS } from "@oa/shared";
+import { type CapReason, LIMITS } from "@oa/shared";
 import { contentKey } from "../auth/keys.js";
+import { capsReads } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 
 /** Clock-skew allowance on top of the TTL when rejecting far-future exps. */
 const SKEW_SEC = 60;
 const TOKEN = /^([1-9]\d{0,11})\.([A-Za-z0-9_-]{43})$/;
-/** `{exp}.{uid}.{epoch}.{sig}`: uid a user id (isId), epoch users.session_epoch. */
+/** A trailing r on the epoch binds a mint-time read cap into the MAC. */
 const VIEWER_TOKEN =
-  /^([1-9]\d{0,11})\.([1-9A-HJ-NP-Za-km-z]{16})\.(0|[1-9]\d{0,9})\.([A-Za-z0-9_-]{43})$/;
+  /^([1-9]\d{0,11})\.([1-9A-HJ-NP-Za-km-z]{16})\.(0|[1-9]\d{0,9})(r?)\.([A-Za-z0-9_-]{43})$/;
 
 /**
  * What a signed URL may do. "frame" (the default): the viewer iframe and its
@@ -24,7 +25,7 @@ export type SignMode = "frame" | "dl";
  * `epoch`. Every status change bumps the epoch, so an unsuspend never revives
  * a URL minted before the suspension.
  */
-export type ContentViewer = { uid: string; epoch: number };
+export type ContentViewer = { uid: string; epoch: number; readCapped?: true };
 
 /**
  * The viewer to bind into a minted /c/ token: the signed-in user at their
@@ -37,11 +38,12 @@ export function contentViewer(
   _env: Env,
   uid: string | null | undefined,
   epoch: number | null | undefined,
+  cap?: CapReason | null,
 ): ContentViewer | null {
   if (!uid) return null;
   if (epoch == null)
     throw new Error("content_revocation: a logged-in viewer needs an epoch");
-  return { uid, epoch };
+  return capsReads(cap) ? { uid, epoch, readCapped: true } : { uid, epoch };
 }
 
 /**
@@ -57,6 +59,9 @@ export const CAPTURE_MAX_TTL_SEC = 120;
 /** Content tokens and capture headers: the "oa:content-url" subkey (never the upload one). */
 const signingKey = (env: Env) => contentKey(env, "oa:content-url");
 
+const epochField = (viewer: ContentViewer) =>
+  `${viewer.epoch}${viewer.readCapped ? "r" : ""}`;
+
 /**
  * The mode is in the MAC: a frame token can't be turned into dl. So is the
  * viewer: a uid-bound token can't be cut down to the two-part form or moved
@@ -71,7 +76,7 @@ const payload = (
 ) => {
   const base =
     mode === "frame" ? `${id}:${v}:${exp}` : `${id}:${v}:${exp}:${mode}`;
-  return viewer ? `${base}:u:${viewer.uid}:${viewer.epoch}` : base;
+  return viewer ? `${base}:u:${viewer.uid}:${epochField(viewer)}` : base;
 };
 const capturePayload = (id: string, v: number, exp: number) =>
   `${id}:${v}:${exp}:capture`;
@@ -97,7 +102,7 @@ export async function signContent(
     payload(id, v, exp, mode, viewer),
   );
   const t = viewer
-    ? `${exp}.${viewer.uid}.${viewer.epoch}.${sig}`
+    ? `${exp}.${viewer.uid}.${epochField(viewer)}.${sig}`
     : `${exp}.${sig}`;
   return { prefix: `/c/${t}/${id}/v${v}/`, exp };
 }
@@ -151,15 +156,18 @@ function inWindow(exp: number, maxTtl: number, now: number): boolean {
 }
 
 /** A content token's parts: two-part (viewer null) or uid-bound. */
-function parseContentToken(token: string, now: number) {
-  const t = window_(token, LIMITS.signedUrlTtlSec, now);
-  if (t) return { ...t, viewer: null };
+function parseContentToken(token: string) {
+  const t = TOKEN.exec(token);
+  if (t) return { exp: Number(t[1]), sig: t[2] ?? "", viewer: null };
   const m = VIEWER_TOKEN.exec(token);
   if (!m) return null;
   const exp = Number(m[1]);
-  if (!inWindow(exp, LIMITS.signedUrlTtlSec, now)) return null;
-  const viewer: ContentViewer = { uid: m[2] ?? "", epoch: Number(m[3]) };
-  return { exp, sig: m[4] ?? "", viewer };
+  const viewer: ContentViewer = {
+    uid: m[2] ?? "",
+    epoch: Number(m[3]),
+    ...(m[4] ? { readCapped: true } : {}),
+  };
+  return { exp, sig: m[5] ?? "", viewer };
 }
 
 /**
@@ -178,8 +186,8 @@ export async function verifyContentToken(
   dl: boolean,
   now = Date.now(),
 ): Promise<{ mode: SignMode; viewer: ContentViewer | null } | null> {
-  const t = parseContentToken(token, now);
-  if (!t) return null;
+  const t = parseContentToken(token);
+  if (!t || !inWindow(t.exp, LIMITS.signedUrlTtlSec, now)) return null;
   const mode: SignMode = dl ? "dl" : "frame";
   const ok = await hmacVerify(
     await signingKey(env),
@@ -202,18 +210,12 @@ export async function isExpiredContentToken(
   v: number,
   now = Date.now(),
 ): Promise<boolean> {
-  const two = TOKEN.exec(token);
-  const four = two ? null : VIEWER_TOKEN.exec(token);
-  if (!two && !four) return false;
-  const exp = Number((two ?? four)?.[1]);
-  if (exp > Math.floor(now / 1000)) return false;
-  const viewer: ContentViewer | null = four
-    ? { uid: four[2] ?? "", epoch: Number(four[3]) }
-    : null;
+  const t = parseContentToken(token);
+  if (!t || t.exp > Math.floor(now / 1000)) return false;
   return hmacVerify(
     await signingKey(env),
-    payload(id, v, exp, "frame", viewer),
-    (two ? two[2] : four?.[4]) ?? "",
+    payload(id, v, t.exp, "frame", t.viewer),
+    t.sig,
   );
 }
 

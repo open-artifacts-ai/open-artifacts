@@ -34,13 +34,15 @@ export const LISTENS_EMPTY =
 const shortDate = (ms: number) =>
   new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
-/** "All pages my agents work on", `"Launch status" only`, `Pages in the "Launch" space`. */
+/** "All pages my agents work on", `"Launch status" only`, `Pages in the "Launch" shared folder`. */
 export const scopeLine = (e: ListenEntry) =>
   e.scope === "all"
     ? "All pages my agents work on"
     : e.scope === "page"
       ? `"${e.artifact?.title ?? "A page"}" only`
-      : `Pages in the "${e.space?.name ?? "a"}" space`;
+      : e.space
+        ? `Pages in the "${e.space.name}" shared folder`
+        : "Pages in a shared folder";
 
 /** "until 15 Feb", or "ended 2 Nov" once it has passed. */
 export const endLine = (e: ListenEntry, now = Date.now()) =>

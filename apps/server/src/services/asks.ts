@@ -1,12 +1,15 @@
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
-import type {
-  StoredComment,
-  StoredParty,
-  StoredThread,
+import {
+  latestPicks,
+  type StoredComment,
+  type StoredParty,
+  type StoredThread,
 } from "../runtime/comments-store.js";
 import { queueAskPush } from "./push.js";
+
+export { latestPicks };
 
 /**
  * The asks index (#1623): artifact_asks, in D1, so the library can count and
@@ -293,11 +296,14 @@ export const reconcileAsks = (
       for (const c of t.comments) {
         // A withdrawn or replaced ask is gone from the index and the inbox (#2511).
         if (!c.ask || c.ask.withdrawn || c.ask.replacedBy) continue;
-        const decider = c.ask.decider ?? c.author.ref;
+        const decider = c.ask.shape
+          ? undefined
+          : (c.ask.decider ?? c.author.ref);
         const info = askInfo(c);
         const heldOwners = new Set(
           (c.held ?? []).filter((h) => h.state === "held").map((h) => h.owner),
         );
+        const votes = latestPicks(c.ask.history ?? []);
         for (const who of rowPeople(c.ask.to, decider, info.confirm)) {
           if (heldOwners.has(who)) {
             keepHeld.set(`${c.id}|${who}`, { t: t.id, c: c.id, who });
@@ -305,10 +311,16 @@ export const reconcileAsks = (
           }
           // The decision closes it for all; a weigh-in only for the one who made it (#2381).
           const answered =
-            c.ask.answer || c.ask.history?.some((p) => p.by.ref === who)
+            c.ask.answer ||
+            (who !== decider && votes.some((p) => p.by.ref === who))
               ? 1
               : 0;
-          const open = t.status === "open" && !answered ? 1 : 0;
+          // #4510: a stored sign-off has no way to be answered any more (no buttons),
+          // so it never waits on anyone: its row stays, closed. The DO keeps the votes.
+          const open =
+            t.status === "open" && !answered && c.ask.shape !== "signoff"
+              ? 1
+              : 0;
           want.set(`${c.id}|${who}`, {
             thread_id: t.id,
             comment_id: c.id,

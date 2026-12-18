@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
@@ -12,9 +12,12 @@ import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
+  claudeReturnPipePath,
   InjectError,
   inject,
+  isNamedPipePath,
   MAX_SOCKET_PATH,
+  readPipeSecret,
 } from "@oa/bus-adapter-claude-code";
 import { formatAgeStamp } from "@oa/bus-ipc";
 import { isId, LIMITS, newMsgId } from "@oa/bus-protocol";
@@ -66,6 +69,7 @@ type Sink = {
  * write: otherwise they could swap it and read every injected message.
  */
 export function unsafeClaudeSocket(path: string): string | null {
+  if (isNamedPipePath(path) || process.platform === "win32") return null;
   const uid = process.getuid?.();
   let sock: ReturnType<typeof lstatSync>;
   try {
@@ -169,11 +173,18 @@ function readReturnIndex(file: string): ReturnIndex {
  * (session, namespace, peer) binds the same path after any restart. One
  * already taken by another key falls back to a random name.
  */
-function returnName(key: string, taken: Set<string>): string {
+export function returnName(
+  key: string,
+  taken: Set<string>,
+  toPath?: (name: string) => string,
+): string {
   const name = createHash("sha256").update(key).digest("hex").slice(0, 8);
-  return [...taken].some((p) => p.endsWith(`/${name}.sock`))
-    ? randomUUID().slice(0, 8)
-    : name;
+  const collides = toPath
+    ? taken.has(toPath(name))
+    : [...taken].some(
+        (p) => p.endsWith(`/${name}.sock`) || p.endsWith(`\\${name}.sock`),
+      );
+  return collides ? randomUUID().slice(0, 8) : name;
 }
 
 /** The return-socket folder failed its check: refuse, never bind in it. */
@@ -189,6 +200,15 @@ const NOTICE_KEY = "\u0000notice";
 export type ClaudeTransportOptions = {
   /** Return sockets live here: 0700, each socket 0600. */
   socketsDir: string;
+  /** Bus home used to load `<busHome>/pipe-secret` on Windows. Defaults to `dirname(socketsDir)`. */
+  busHome?: string;
+  /** Platform override for cross-platform unit tests; defaults to `process.platform`. */
+  platform?: string;
+  /**
+   * Explicit per-user pipe secret override (static string in tests) or getter
+   * returning the live daemon's freshly rotated Windows pipe secret.
+   */
+  pipeSecret?: string | (() => string | undefined);
   /** Where to inject for a session right now; null when the session is gone. */
   target: (ref: string) => { socketPath: string; peerToken: string } | null;
   /**
@@ -271,6 +291,8 @@ export class ClaudeTransport {
 
   /** Why every delivery is refused, when the transport cannot work at all. */
   readonly #disabled: string | undefined;
+  /** Ephemeral per-daemon-instance secret mixed into Windows Claude return pipes. */
+  readonly #instancePipeSecret = randomBytes(32).toString("hex");
 
   constructor(private readonly opts: ClaudeTransportOptions) {
     this.#held = opts.heldFile ? new HeldStore(opts.heldFile) : undefined;
@@ -598,18 +620,45 @@ export class ClaudeTransport {
     revived?: ReturnEntry,
     fromId?: string,
   ) {
-    const path = join(
-      this.opts.socketsDir,
-      `${notice ? randomUUID().slice(0, 8) : returnName(key, this.#pathsInUse())}.sock`,
-    );
-    if (this.opts.prepareDir) {
-      const unsafe = this.opts.prepareDir(this.opts.socketsDir);
-      if (unsafe) throw new UnsafeDir(unsafe);
-    } else {
-      mkdirSync(this.opts.socketsDir, { recursive: true, mode: 0o700 });
-      chmodSync(this.opts.socketsDir, 0o700);
+    const usePipe = (this.opts.platform ?? process.platform) === "win32";
+    let sec = "";
+    if (usePipe) {
+      if (typeof this.opts.pipeSecret === "string") {
+        sec = this.opts.pipeSecret;
+      } else {
+        const daemonSec =
+          typeof this.opts.pipeSecret === "function"
+            ? this.opts.pipeSecret()
+            : readPipeSecret(
+                this.opts.busHome ?? dirname(this.opts.socketsDir),
+              );
+        // Mix a fresh per-pipe random nonce so local users cannot predict and
+        // squat on return pipe names; because the path is non-deterministic
+        // across restarts, `revive()` skips revival on win32.
+        const nonce = randomBytes(16).toString("hex");
+        sec = daemonSec
+          ? `${daemonSec}:${this.#instancePipeSecret}:${nonce}`
+          : `${this.#instancePipeSecret}:${nonce}`;
+      }
     }
-    rmSync(path, { force: true });
+    const pathFor = (name: string) =>
+      usePipe
+        ? claudeReturnPipePath(this.opts.socketsDir, name, sec)
+        : join(this.opts.socketsDir, `${name}.sock`);
+    const baseName = notice
+      ? randomUUID().slice(0, 8)
+      : returnName(key, this.#pathsInUse(), pathFor);
+    const path = pathFor(baseName);
+    if (!usePipe) {
+      if (this.opts.prepareDir) {
+        const unsafe = this.opts.prepareDir(this.opts.socketsDir);
+        if (unsafe) throw new UnsafeDir(unsafe);
+      } else {
+        mkdirSync(this.opts.socketsDir, { recursive: true, mode: 0o700 });
+        chmodSync(this.opts.socketsDir, 0o700);
+      }
+      rmSync(path, { force: true });
+    }
     this.#paths.set(key, path);
     const conns = new Set<Socket>();
     const sink: Sink = {
@@ -636,9 +685,13 @@ export class ClaudeTransport {
     };
     await new Promise<void>((resolve, reject) => {
       sink.server.once("error", reject);
-      sink.server.listen(path, () => resolve());
+      if (usePipe) {
+        sink.server.listen({ path, exclusive: true }, () => resolve());
+      } else {
+        sink.server.listen(path, () => resolve());
+      }
     });
-    chmodSync(path, 0o600);
+    if (!usePipe) chmodSync(path, 0o600);
     return sink;
   }
 
@@ -654,6 +707,11 @@ export class ClaudeTransport {
    */
   async revive(agentRef: string): Promise<void> {
     if (this.#closed || this.#disabled) return;
+    // On Windows, return pipes mix the rotated daemon pipe-secret with a fresh
+    // per-pipe random nonce (#4274) so local users cannot squat on predictable
+    // pipe names. A revived pipe would bind a brand-new path that no prior
+    // Claude process holds, so skip revival on win32.
+    if ((this.opts.platform ?? process.platform) === "win32") return;
     const entries = this.#index("read") ?? {};
     await Promise.all(
       Object.values(entries)
@@ -767,5 +825,5 @@ export class ClaudeTransport {
 async function shut(sink: Sink): Promise<void> {
   for (const c of sink.conns) c.destroy();
   await new Promise<void>((r) => sink.server.close(() => r()));
-  rmSync(sink.path, { force: true });
+  if (!isNamedPipePath(sink.path)) rmSync(sink.path, { force: true });
 }

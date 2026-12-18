@@ -57,6 +57,20 @@ for (const [w, h] of [
     await expect(field).toBeFocused();
     // And it is in view, not below the panel's edge.
     await expect(field).toBeInViewport({ ratio: 1 });
+    await expect(card.getByRole("group", { name: "Post type" })).toHaveCount(0);
+    await expect(
+      card.getByRole("checkbox", { name: "Record as a decision" }),
+    ).toHaveCount(0);
+    const submit = page
+      .locator("[data-oa-actions]")
+      .getByRole("button", { name: "Reply", exact: true });
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    const bounds = await card.boundingBox();
+    const button = await submit.boundingBox();
+    if (!bounds || !button) throw new Error("Missing thread or Reply button");
+    expect(button.x + button.width).toBeLessThanOrEqual(
+      bounds.x + bounds.width + 1,
+    );
     // The thread's top did not jump under the header.
     const top = await card.evaluate((el) => el.getBoundingClientRect().top);
     expect(top).toBeLessThan(0);

@@ -1,0 +1,72 @@
+---
+import Asks from "../components/landing/Asks.astro";
+import Bus from "../components/landing/Bus.astro";
+import Closer from "../components/landing/Closer.astro";
+import DownloadDialog from "../components/landing/DownloadDialog.astro";
+import Facts from "../components/landing/Facts.astro";
+import Footer from "../components/landing/Footer.astro";
+import Hero from "../components/landing/Hero.astro";
+import LiveWork from "../components/landing/LiveWork.astro";
+import Memory from "../components/landing/Memory.astro";
+import Overview from "../components/landing/Overview.astro";
+import Signatures from "../components/landing/Signatures.astro";
+import Statement from "../components/landing/Statement.astro";
+import ThemeToggle from "../components/landing/ThemeToggle.astro";
+import Wordmark from "../components/landing/Wordmark.astro";
+import PageHead from "../components/PageHead.astro";
+import { HOME_DESCRIPTION, HOME_TITLE, OG_ALT } from "../lib/copy";
+import { landingDownloads, signup } from "../lib/landing";
+import { gatesFor } from "../lib/release";
+import { videos } from "../lib/videos";
+import "@oa/ui/fonts.css";
+import "../styles/landing.css";
+
+const downloads = await landingDownloads();
+const overview = videos.get("/");
+---
+
+<!doctype html>
+<html lang="en" data-landing="v10">
+  <head>
+    <PageHead title={HOME_TITLE} description={HOME_DESCRIPTION}
+      fallbacks={gatesFor("index")} ogPath="/og-home.png" ogAlt={OG_ALT} />
+    <script is:inline src="/landing-init.js"></script>
+  </head>
+  <body data-installers={JSON.stringify(downloads)}>
+<a class="sr" href="#main">Skip to content</a>
+
+<header class="bar" id="bar">
+  <a href="#top" aria-label="Open Artifacts, back to top"><Wordmark /></a>
+  <nav class="nav" aria-label="Page sections">
+    <a class="hide-s" href="#asks">Asks</a>
+    <a class="hide-s" href="#memory">Memory</a>
+    <a class="hide-s" href="#bus">Bus</a>
+    <a class="hide-s" href="#live">Live work</a>
+    <a class="hide-s" href="/pricing">Pricing</a>
+    <a class="hide-s" target="_blank" rel="noopener" href="/docs/get-started/">Docs</a>
+    <ThemeToggle />
+    <a class="btn btn-ink btn-sm" href="#get">Get started</a>
+  </nav>
+</header>
+
+<main class="tiles" id="main">
+
+  <Hero signup={signup}>
+    {overview && <Overview video={overview} />}
+  </Hero>
+  <Statement />
+  <Asks />
+  <Memory />
+  <Bus />
+  <LiveWork />
+  <Signatures />
+  <Facts />
+  <Closer />
+</main>
+
+<Footer />
+
+<script src="../components/landing/scenes.js"></script>
+<DownloadDialog />
+  </body>
+</html>

@@ -1,6 +1,6 @@
 // A query error never reads as "no results": each list says it couldn't load,
 // with Retry, instead of an empty list or "No matching …".
-import { R, viewerPath } from "@oa/shared";
+import { R, SETTINGS_DIRECTORY_FLAG, viewerPath } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
@@ -25,8 +25,6 @@ installHarness();
 Element.prototype.hasPointerCapture ??= () => false;
 Element.prototype.scrollIntoView ??= () => {};
 
-const ENG = "SpEngNpQrSt2uVwX";
-const ENG_PAGE = `/settings/spaces?space=${ENG}`;
 const notFound = (path: string) =>
   http.get(`*${path}`, () =>
     HttpResponse.json(
@@ -35,27 +33,6 @@ const notFound = (path: string) =>
     ),
   );
 const region = (name: string) => screen.findByRole("region", { name });
-
-// -- Part 1: Add people
-
-it("Add people: a failed search shows the error with Retry, not No one found", async () => {
-  mountHosted(ENG_PAGE, true, undefined, [notFound(R.spaceCandidates(ENG))]);
-  fireEvent.click(
-    within(await region("People")).getByRole("button", { name: "Add people" }),
-  );
-  const d = await screen.findByRole("dialog", {
-    name: "Add people to Engineering",
-  });
-  const box = within(d).getByRole("combobox", { name: "People" });
-  fireEvent.change(box, { target: { value: "da" } });
-  const alert = await within(d).findByRole("alert");
-  expect(alert).toHaveTextContent("Couldn't load the people you can add.");
-  expect(within(alert).getByRole("button", { name: "Retry" })).toBeVisible();
-  // The search stays, so Retry runs it again.
-  expect(box).toHaveValue("da");
-  expect(within(d).queryByRole("option")).toBeNull();
-  expect(d).not.toHaveTextContent("Pick at least one person.");
-});
 
 // -- Part 2: GroupPicker
 
@@ -77,35 +54,13 @@ it("GroupPicker: a failed search says so, not No matching groups", async () => {
 
 // -- Part 3: the sweep
 
-it("Spaces: a failed list says so, not 0 shared spaces", async () => {
-  mountHosted("/settings/spaces", true, undefined, [notFound(R.spaces)]);
-  const card = await region("Spaces");
-  expect(await within(card).findByRole("alert")).toHaveTextContent(
-    "Couldn't load spaces.",
-  );
-  expect(card).not.toHaveTextContent("0 shared spaces");
-});
-
-it("Every space: failed groups say so", async () => {
-  mountHosted("/settings/spaces", true, undefined, [notFound(R.orgMappings)]);
-  const card = await region("Every space");
-  expect(await within(card).findByRole("alert")).toHaveTextContent(
-    "Couldn't load the groups for every space.",
-  );
-});
-
-it("Who gets access: failed groups say so", async () => {
-  mountHosted(ENG_PAGE, true, undefined, [notFound(R.spaceMappings(ENG))]);
-  const card = await region("Who gets access");
-  expect(await within(card).findByRole("alert")).toHaveTextContent(
-    "Couldn't load this space's groups.",
-  );
-});
-
 it("Restricted groups: a failed list says so", async () => {
-  mountHosted("/settings/directory", true, undefined, [
-    notFound(R.restrictedGroups),
-  ]);
+  mountHosted(
+    "/settings/directory",
+    true,
+    (m) => ({ ...m, flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true } }),
+    [notFound(R.restrictedGroups)],
+  );
   const card = await region("Restricted groups");
   expect(await within(card).findByRole("alert")).toHaveTextContent(
     "Couldn't load restricted groups.",
@@ -145,11 +100,13 @@ const openTransfer = async () => {
 it("Transfer: failed spaces say so, not an empty picker", async () => {
   mountHosted("/settings/members", true, undefined, [notFound(R.spaces)]);
   const d = await openTransfer();
-  fireEvent.click(within(d).getByRole("radio", { name: /To a space/ }));
+  fireEvent.click(within(d).getByRole("radio", { name: /To a shared folder/ }));
   expect(await within(d).findByRole("alert")).toHaveTextContent(
-    "Couldn't load spaces.",
+    "Couldn't load shared folders.",
   );
-  expect(within(d).queryByRole("combobox", { name: "Space" })).toBeNull();
+  expect(
+    within(d).queryByRole("combobox", { name: "Shared folder" }),
+  ).toBeNull();
 });
 
 it("Transfer: failed people say so, not an empty picker", async () => {
@@ -204,7 +161,9 @@ it("Transfer: the space picker offers spaces past the first page", async () => {
     }),
   ]);
   const d = await openTransfer();
-  fireEvent.click(within(d).getByRole("radio", { name: /To a space/ }));
-  fireEvent.click(await within(d).findByRole("combobox", { name: "Space" }));
+  fireEvent.click(within(d).getByRole("radio", { name: /To a shared folder/ }));
+  fireEvent.click(
+    await within(d).findByRole("combobox", { name: "Shared folder" }),
+  );
   expect(await screen.findByRole("option", { name: "Zeta" })).toBeVisible();
 });

@@ -207,3 +207,7 @@ The bench scripts live in the Platform lead's scratchpad: `publish-bench.sh`
 (mixed and spaced runs, knobs `SCEN`, `REPS`, `PUB_SLEEP`, `GAP`) and
 `get-bench.sh`. They need the staging member PAT and a `wrangler` login. Ask
 the Platform lead to run them after any change on a hot path.
+
+### Native Design image snapshot (verification pending)
+
+Native upload images use one checked-size body capture, bounded to 25 MiB per image and processed sequentially through SHA, structural parsing and fresh-key PUT. Keep, inline/render and image payload retain the 100 MiB publish total; server-rendered bytes retain 256 KiB. Incoming chunks, parser and crypto overhead are additional memory. This source contract is not a heap/CPU or platform PASS. Existing logical live-manifest billing is not physical raw/copied/orphan reservation; concurrent and unknown-outcome orphan retention remain unproved. No admission, stage charge or GC mechanism is implied.

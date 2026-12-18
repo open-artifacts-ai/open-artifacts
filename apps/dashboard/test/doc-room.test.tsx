@@ -49,6 +49,7 @@ describe("doc room status", () => {
     const room = open();
     fake.connect();
     type(room, "hi");
+    expect(room.getSnapshot().pendingWrites).toBe(true);
     expect(room.getSnapshot().status).toBe("saving");
     vi.advanceTimersByTime(UPDATE_BATCH_MS);
     expect(fake.sentUpdates).toHaveLength(1);
@@ -56,8 +57,10 @@ describe("doc room status", () => {
     (fake.ws as { bufferedAmount: number }).bufferedAmount = 10;
     vi.advanceTimersByTime(200);
     expect(room.getSnapshot().status).toBe("saving");
+    expect(room.getSnapshot().pendingWrites).toBe(true);
     (fake.ws as { bufferedAmount: number }).bufferedAmount = 0;
     vi.advanceTimersByTime(200);
+    expect(room.getSnapshot().pendingWrites).toBeFalsy();
     expect(room.getSnapshot().status).toBe("saved");
     room.destroy();
   });
@@ -67,9 +70,11 @@ describe("doc room status", () => {
     fake.connect();
     fake.disconnect();
     expect(room.getSnapshot().status).toBe("offline");
+    expect(room.getSnapshot().pendingWrites).toBeFalsy();
     type(room, "offline edit");
     vi.advanceTimersByTime(UPDATE_BATCH_MS + 200);
     expect(room.getSnapshot().status).toBe("offline");
+    expect(room.getSnapshot().pendingWrites).toBe(true);
     fake.connect(false);
     expect(room.getSnapshot().status).toBe("saving");
     fake.synced = true;
