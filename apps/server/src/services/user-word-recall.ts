@@ -1,7 +1,7 @@
 import { parseFlagOverrides, SEMANTIC_RECALL_FLAG } from "@oa/shared";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
-import { logWarn } from "../log.js";
+import { logInfo, logWarn } from "../log.js";
 
 /**
  * Recall by meaning over a user's recorded words (list_user_decisions with q).
@@ -63,7 +63,7 @@ export const RECALL_PAUSE_KEY = "user_words_embed_paused_until";
 export const RECALL_DAILY_LIMIT = 512;
 const RECALL_COUNTER = "recall:embeddings";
 /** The meaning list gets about this long before the keyword list stands alone. */
-export const RECALL_BUDGET_MS = 1500;
+export const RECALL_BUDGET_MS = 4000;
 export const RECALL_TOP_K = 100;
 // #4726, 256d EmbeddingGemma 2 replay: unrelated questions reached
 // 0.7544. At 0.76, 30/35 targets cleared the cutoff and fusion found
@@ -133,7 +133,7 @@ export type Recall = {
   mode: "hybrid";
   index: Vectorize;
   readonly remaining: number;
-  embed(texts: string[]): Promise<number[][]>;
+  embed(texts: string[], onEmbed?: () => void): Promise<number[][]>;
 };
 
 export class RecallPaused extends Error {}
@@ -194,7 +194,7 @@ export async function recallAccess(
       get remaining() {
         return remaining;
       },
-      async embed(texts) {
+      async embed(texts, onEmbed) {
         if (hosted)
           remaining = await reserveInputs(
             env.DB,
@@ -203,6 +203,7 @@ export async function recallAccess(
             day,
             now,
           );
+        onEmbed?.();
         return embed(env, texts);
       },
     };
@@ -325,11 +326,67 @@ export async function embedUserWords(
 export async function embedQuery(
   recall: Recall,
   text: string,
+  onEmbed?: () => void,
 ): Promise<number[]> {
-  const [vector] = await recall.embed([
-    RECALL_QUERY_PREFIX + text.slice(0, MAX_CHARS),
-  ]);
+  const [vector] = await recall.embed(
+    [RECALL_QUERY_PREFIX + text.slice(0, MAX_CHARS)],
+    onEmbed,
+  );
   return vector as number[];
+}
+
+/** One MCP deadline and one embedding across all scopes. Query time is
+ * wall time through the slowest parallel lookup, excluding D1 rechecks. */
+export async function withQueryVector<T>(
+  recall: Recall,
+  tool: "memory_search" | "list_user_decisions",
+  text: string,
+  lookup: (vector: number[]) => Promise<T>,
+): Promise<T> {
+  const start = Date.now();
+  let embedding: number | undefined;
+  let querying: number | undefined;
+  let outcome: "timeout" | "error" | "ok" = "error";
+  const timeout = new Error("recall_timeout");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      outcome = "timeout";
+      reject(timeout);
+    }, RECALL_BUDGET_MS);
+  });
+  const run = async () => {
+    const vector = await embedQuery(recall, text, () => {
+      // A late reservation must not start another remote call.
+      if (outcome === "timeout") throw timeout;
+      embedding = Date.now();
+    });
+    if (outcome === "timeout") throw timeout;
+    querying = Date.now();
+    return lookup(vector);
+  };
+  try {
+    const result = await Promise.race([run(), budget]);
+    outcome = "ok";
+    return result;
+  } finally {
+    clearTimeout(timer);
+    const end = Date.now();
+    logInfo("semantic_recall_timing", {
+      tool,
+      outcome,
+      stage:
+        querying !== undefined
+          ? "query"
+          : embedding !== undefined
+            ? "embed"
+            : "reserve",
+      reserveMs: (embedding ?? end) - start,
+      embedMs: (querying ?? end) - (embedding ?? end),
+      queryMs: end - (querying ?? end),
+      totalMs: end - start,
+    });
+  }
 }
 
 /** Nearest IDs, best first. D1 still checks access and revision. */
@@ -337,7 +394,7 @@ export async function meaningIds(
   recall: Recall,
   userId: string,
   q: {
-    text: string;
+    queryVector: number[];
     minScore?: number;
     artifactId?: string;
     sinceMs?: number;
@@ -347,8 +404,6 @@ export async function meaningIds(
     guest?: boolean;
     /** What to search: recorded words (default) or memory pages (#4452). */
     source?: "word" | "page";
-    /** The query already embedded (embedQuery), so one search embeds once. */
-    queryVector?: Promise<number[]>;
   },
 ): Promise<string[]> {
   const { index } = recall;
@@ -363,29 +418,14 @@ export async function meaningIds(
       ...(q.sinceMs !== undefined ? { $gte: q.sinceMs } : {}),
       ...(q.beforeMs !== undefined ? { $lt: q.beforeMs } : {}),
     };
-  const run = async () => {
-    const vector = await (q.queryVector ?? embedQuery(recall, q.text));
-    const found = await index.query(vector, {
-      topK: RECALL_TOP_K,
-      returnMetadata: "none",
-      filter: filter as VectorizeVectorMetadataFilter,
-    });
-    return found.matches
-      .filter((m) => m.score >= (q.minScore ?? MEMORY_MIN_SCORE))
-      .map((m) => m.id);
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const budget = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error("recall_timeout")),
-      RECALL_BUDGET_MS,
-    );
+  const found = await index.query(q.queryVector, {
+    topK: RECALL_TOP_K,
+    returnMetadata: "none",
+    filter: filter as VectorizeVectorMetadataFilter,
   });
-  try {
-    return await Promise.race([run(), budget]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return found.matches
+    .filter((m) => m.score >= (q.minScore ?? MEMORY_MIN_SCORE))
+    .map((m) => m.id);
 }
 
 type Ranked = {
@@ -423,4 +463,11 @@ export function fuseRanks<T extends Ranked>(lists: T[][], k = 10): T[] {
         cmp(a.item.kind, b.item.kind),
     )
     .map((e) => e.item);
+}
+
+export function fallbackReason(e: unknown): string {
+  if (isAllowanceError(e)) return "allowance";
+  return e instanceof Error && e.message === "recall_timeout"
+    ? "timeout"
+    : "error";
 }

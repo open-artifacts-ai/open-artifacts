@@ -204,7 +204,9 @@ export function devConfig(): Record<string, unknown> {
       .filter(Boolean)
       .join(","),
     ...(process.env.OA_E2E_FEATURES ? { AUTH_PROVIDERS: "email" } : {}),
-    // Keep the template's PLAN=free: HOSTED alone must select Workers Paid
+    // Live Docs needs a paid self-host. Leave other installs on the template.
+    ...(!hosted && process.env.OA_E2E_PLAN === "paid" && { PLAN: "paid" }),
+    // Keep the template's PLAN=free on hosted: HOSTED alone must select Workers Paid
     // on both /healthz and /me, even with a stale provisioned plan (#4829).
     ...(hosted && {
       HOSTED: "1",

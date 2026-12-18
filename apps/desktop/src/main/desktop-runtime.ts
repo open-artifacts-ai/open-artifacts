@@ -113,6 +113,7 @@ export interface DesktopWindowHost {
   maximize(): void;
   close(): void;
   focus(): void;
+  focusActiveTab?(): void;
   showLinkNotice?(reason: "invalid" | "mismatch"): void;
   getContentBounds(): { width: number; height: number };
   sendToChrome(
@@ -1605,16 +1606,22 @@ export function createDesktopRuntime(
       show("workspace");
       return;
     }
-    if (action === "next" || action === "previous") {
+    const digit = /^tab-([1-9])$/.exec(action)?.[1];
+    if (digit || action === "next" || action === "previous") {
       const tabs = tabManager.listTabs();
-      const index = tabs.findIndex((t) => t.id === tab?.id);
-      const target =
-        tabs[
-          (index + (action === "next" ? 1 : -1) + tabs.length) % tabs.length
-        ];
-      if (target) wrappedTabManager.activateTab(target.id);
+      let target: DesktopTabSummary | undefined;
+      if (digit) {
+        target = digit === "9" ? tabs.at(-1) : tabs[Number(digit) - 1];
+      } else {
+        const index = tabs.findIndex((t) => t.id === tab?.id);
+        const step = action === "next" ? 1 : -1;
+        target = tabs[(index + step + tabs.length) % tabs.length];
+      }
+      if (!target) return;
+      wrappedTabManager.activateTab(target.id);
       sendTabs();
       show("workspace");
+      opts.windowHost.focusActiveTab?.();
       return;
     }
     if (action === "import") {

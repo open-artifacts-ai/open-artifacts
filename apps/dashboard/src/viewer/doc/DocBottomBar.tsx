@@ -813,7 +813,8 @@ function AskAgentComposer({
               side="top"
               align="start"
               sideOffset={8}
-              className="oa-fb-menu min-w-[216px]"
+              collisionPadding={8}
+              className="oa-fb-menu min-w-[216px] max-w-(--radix-dropdown-menu-content-available-width)"
               data-ask-target-menu=""
             >
               <DropdownMenuLabel className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
