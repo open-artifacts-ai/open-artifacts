@@ -21,6 +21,7 @@ import {
 import {
   completeDirectoryApplyFixture,
   direct,
+  settlePendingPostCutoffDemands,
   TEST_BROKER_KEY,
 } from "./auth-helpers.js";
 import { type FakeDirectory, routeOrigin } from "./fixtures/fake-directory.js";
@@ -270,9 +271,11 @@ export async function startTenantRetirementFixture(e: Env, customer: string) {
 /** A finite sequence of real owned frames; never a production alarm loop. */
 export async function completeTenantRetirementFixture(e: Env) {
   for (let frame = 0; frame < 512; frame++) {
-    const customer = await e.DB.prepare(
-      "select value from directory_state where key='tenant.retire'",
-    ).first<string>("value");
+    const state = await e.DB.prepare(
+      `select (select value from directory_state where key='tenant.retire') customer,
+        (select json_extract(value,'$.phase') from directory_state where key='tenant.retire-journal') phase`,
+    ).first<{ customer: string | null; phase: string | null }>();
+    const customer = state?.customer ?? null;
     if (!customer) {
       if (
         await e.DB.prepare(
@@ -282,19 +285,13 @@ export async function completeTenantRetirementFixture(e: Env) {
         throw new Error("unowned_retirement_fixture");
       return;
     }
-    const result = await completeDirectoryApplyFixture(e, async () => {
-      const budget = maintenanceBudget(e.DB, 47);
-      const value = await withMaintenanceBudget(budget, () =>
-        retireTenant(e, customer),
-      );
-      if (
-        budget.census.rejected ||
-        budget.held ||
-        budget.census.statements > 40
-      )
-        throw new Error("retirement_fixture_frame_exceeded_bound");
-      return value;
-    });
+    if (state?.phase !== "scan") await settlePendingPostCutoffDemands(e);
+    const budget = maintenanceBudget(e.DB, 47);
+    const result = await withMaintenanceBudget(budget, () =>
+      retireTenant(e, customer),
+    );
+    if (budget.census.rejected || budget.held || budget.census.statements > 40)
+      throw new Error("retirement_fixture_frame_exceeded_bound");
     if (result.done) return;
   }
   throw new Error("retirement_fixture_did_not_complete");

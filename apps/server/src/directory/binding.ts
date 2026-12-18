@@ -5,6 +5,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
+import { isPendingPostCutoffGrantDemand } from "../mcp/oauth-receipts.js";
 import { audit } from "../services/audit.js";
 import { SYSTEM_ACTOR, setUserStatus } from "../services/members.js";
 import { type GoogleUser, listUsers } from "./google.js";
@@ -207,6 +208,7 @@ export async function bindPage(
   // leave 'active', so the next read returns the rest. Bounded by the page
   // (a row that fails to change can't loop forever).
   const ids = JSON.stringify(suspended);
+  let pendingCutoff: unknown;
   for (let i = 0; i <= Math.ceil(suspended.length / SUSPEND_BATCH); i++) {
     const { results } = await stmt(env.DB, SUSPENDED_LINKED)
       .bind(ids)
@@ -214,16 +216,25 @@ export async function bindPage(
     if (results.length === 0) break;
     for (const r of results) {
       guard();
-      await setUserStatus(
-        env,
-        r.id,
-        "suspended",
-        "directory_suspend",
-        SYSTEM_ACTOR,
-        o.ctx,
-      );
+      try {
+        await setUserStatus(
+          env,
+          r.id,
+          "suspended",
+          "directory_suspend",
+          SYSTEM_ACTOR,
+          o.ctx,
+        );
+      } catch (error) {
+        if (isPendingPostCutoffGrantDemand(error)) {
+          pendingCutoff ??= error;
+          continue;
+        }
+        throw error;
+      }
     }
   }
+  if (pendingCutoff !== undefined) throw pendingCutoff;
   // A previous attempt may already have applied the status cutoff before
   // returning pending. Do not advance this Google page past its durable work.
   const pending = await env.DB.prepare(`select 1 from settings s

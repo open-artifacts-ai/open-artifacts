@@ -3,6 +3,7 @@ import { retryingKv } from "../db/retry.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logError, logWarn } from "../log.js";
+import { canonicalD1 } from "../services/maintenance-budget.js";
 import { OAuthEffects, settleOAuthBranches } from "./oauth-effects.js";
 import {
   refreshGrantKeySQL,
@@ -601,7 +602,7 @@ export async function oauthStoreAuthority(env: Env) {
   validateMarkers(env, mode, rollbackOn(env), markers);
   const state = parseAuthorityState(snapshot.authority);
   if (state.mode !== mode || state.rollback !== rollbackOn(env)) {
-    synced.delete(env.DB);
+    synced.delete(canonicalD1(env.DB));
     throw new OAuthStoreMarkersError(
       "OAuth store authority changed. Retry the owned work.",
     );
@@ -2098,7 +2099,7 @@ async function syncMarkers(
   // in flight. It owns the cache generation; this zero-write completion must
   // neither overwrite that cache nor claim receipt authority. Every receipt
   // still obtains a fresh exact authority snapshot before any owned effect.
-  const current = requested.get(db);
+  const current = requested.get(canonicalD1(db));
   if (
     out.every((part) => part.meta.changes === 0) &&
     current &&
@@ -2134,33 +2135,34 @@ let requested = new WeakMap<
  */
 async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
   const rollback = rollbackOn(env);
-  const hit = synced.get(env.DB);
+  const dbKey = canonicalD1(env.DB);
+  const hit = synced.get(dbKey);
   if (hit && hit.mode === mode && hit.rollback === rollback) return;
-  const prev = requested.get(env.DB);
+  const prev = requested.get(dbKey);
   let gen: number;
   if (!prev || prev.mode !== mode || prev.rollback !== rollback) {
-    synced.delete(env.DB);
+    synced.delete(dbKey);
     gen = (prev?.gen ?? 0) + 1;
-    requested.set(env.DB, { mode, rollback, gen });
+    requested.set(dbKey, { mode, rollback, gen });
   } else {
     gen = prev.gen;
   }
   try {
     await syncMarkers(env, mode, rollback, gen);
   } catch (err) {
-    const cur = requested.get(env.DB);
+    const cur = requested.get(dbKey);
     if (cur?.gen !== gen) {
-      synced.delete(env.DB);
-      if (cur) requested.set(env.DB, { ...cur, gen: cur.gen + 1 });
+      synced.delete(dbKey);
+      if (cur) requested.set(dbKey, { ...cur, gen: cur.gen + 1 });
     }
     throw err;
   }
-  const cur = requested.get(env.DB);
+  const cur = requested.get(dbKey);
   if (cur?.gen === gen) {
-    synced.set(env.DB, { mode, rollback });
+    synced.set(dbKey, { mode, rollback });
   } else {
-    synced.delete(env.DB);
-    if (cur) requested.set(env.DB, { ...cur, gen: cur.gen + 1 });
+    synced.delete(dbKey);
+    if (cur) requested.set(dbKey, { ...cur, gen: cur.gen + 1 });
   }
 }
 
@@ -2192,7 +2194,7 @@ export async function syncStoreMarkers(
   // The mutation entry starts a new request, never an old cached authority.
   // Static GETs keep the existing lazy KV behavior. Maintenance stages use
   // their unchanged bounded cold check, not this HTTP-only refresh.
-  if (options.fresh) synced.delete(env.DB);
+  if (options.fresh) synced.delete(canonicalD1(env.DB));
   if (mode === "kv" && !options.fresh) return;
   await checkMarkers(env, mode);
 }

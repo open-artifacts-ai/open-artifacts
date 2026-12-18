@@ -139,8 +139,11 @@ beforeEach(async () => {
     env.DB.prepare("delete from directory_members"),
     env.DB.prepare("delete from directory_groups"),
     env.DB.prepare("delete from audit_events"),
-    // Owners from earlier tests would be emailed too.
+    // Owners and directory-bound identities from earlier tests share one D1.
     env.DB.prepare("update users set role = 'member' where role = 'owner'"),
+    env.DB.prepare(
+      "update identities set directory_bound = 0 where directory_bound = 1",
+    ),
   ]);
   await inDo(async (s) => {
     for (const t of ["kv", "seen", "dirty", "held"])

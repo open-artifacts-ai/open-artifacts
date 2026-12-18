@@ -2,6 +2,24 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 
+const d1Underlying = new WeakMap<D1Database, D1Database>();
+
+/** Record a transparent maintenance/retry D1 wrapper so isolate caches key on the underlying DB. */
+export function registerD1Wrapper(wrapper: D1Database, underlying: D1Database) {
+  d1Underlying.set(wrapper, canonicalD1(underlying));
+}
+
+/** Unwrap maintenance/retry D1 proxies to the underlying D1Database identity for isolate caches. */
+export function canonicalD1(db: D1Database): D1Database {
+  let cur = db;
+  for (let i = 0; i < 8; i++) {
+    const next = d1Underlying.get(cur);
+    if (!next || next === cur) return cur;
+    cur = next;
+  }
+  return cur;
+}
+
 /** Submitted SQL statements, not D1 calls, rows, or reserved capacity. */
 export interface MaintenanceCensus {
   statements: number;
@@ -105,8 +123,8 @@ export function maintenanceBudget(db: D1Database, softLimit = 48) {
     originals.set(out, raw);
     return out;
   };
-  const database = (limit: number, unit?: Unit) =>
-    new Proxy(db, {
+  const database = (limit: number, unit?: Unit) => {
+    const wrapped = new Proxy(db, {
       get(target, key) {
         if (key === "prepare")
           return (sql: string) => statement(target.prepare(sql), limit, unit);
@@ -128,6 +146,9 @@ export function maintenanceBudget(db: D1Database, softLimit = 48) {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
+    registerD1Wrapper(wrapped, db);
+    return wrapped;
+  };
   const reservation = (unit: Unit, parent?: Unit): MaintenanceReservation => ({
     DB: database(softLimit, unit),
     get remaining() {
@@ -259,8 +280,10 @@ export async function maintenanceUnit<T>(
       : budget.reserve(statements);
   if (!reservation) return { admitted: false };
   try {
+    const unitEnv = withRetries({ ...env, DB: reservation.DB });
+    registerD1Wrapper(unitEnv.DB, reservation.DB);
     const value = await currentUnit.run({ budget, reservation }, () =>
-      fn(withRetries({ ...env, DB: reservation.DB })),
+      fn(unitEnv),
     );
     reservation.release();
     return { admitted: true, value };

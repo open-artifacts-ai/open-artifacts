@@ -186,6 +186,76 @@ export async function establishDeletedShareCutoff(
   }
 }
 
+async function settlePostCutoffDemandKey(
+  e: Env,
+  key: string,
+  opts: { sync?: boolean; pendingCount?: number } = {},
+) {
+  if (opts.sync !== false) {
+    // A fresh invocation prepares the configured canonical mode before
+    // entering its owned stage; no rollback override or raw binding changes.
+    const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+    await syncStoreMarkers(e, { fresh: true });
+  }
+  const api = await import("../src/mcp/oauth-receipts.js");
+  const { maintenanceBudget, withMaintenanceBudget } = await import(
+    "../src/services/maintenance-budget.js"
+  );
+  // The canonical stages have fair global selectors. A result for another
+  // user is not this target's completion: drive bounded frames until this
+  // exact demand has its own positive self-contained receipt.
+  const pendingCount =
+    opts.pendingCount ??
+    Number(
+      await e.DB.prepare(
+        "select count(*) n from settings where (key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;') or (key>='oauth:user-retirement:' and key<'oauth:user-retirement;')",
+      ).first("n"),
+    );
+  const maxFrames = 64 + pendingCount * 32;
+  const runStage = async (
+    bound: number,
+    fn: () => Promise<
+      | { admitted: false }
+      | { admitted: true; value: { outcome: string; error?: unknown } }
+    >,
+  ) => {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, bound), fn);
+    if (!out.admitted) throw new Error("cutoff_stage_not_admitted");
+    if (out.value.error !== undefined) throw out.value.error;
+    return out.value.outcome;
+  };
+  const stageDone: Record<string, Set<string>> = {
+    retire: new Set(["empty", "pending", "writers-drained"]),
+    effects: new Set(["empty", "pending", "cleanup-complete"]),
+    terminal: new Set(["empty", "pending", "handoff-released"]),
+  };
+  let frames = 0;
+  while (frames < maxFrames) {
+    const admitted = await withMaintenanceBudget(
+      maintenanceBudget(e.DB, 35),
+      () => api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
+    );
+    frames++;
+    if (!admitted.admitted) throw new Error("cutoff_admission_failed");
+    if (admitted.value.error !== undefined) throw admitted.value.error;
+    if ("demandComplete" in admitted.value && admitted.value.demandComplete)
+      return;
+    for (const [name, bound, fn] of [
+      ["retire", 40, () => api.advanceCutoffUserGrantRetirement(e)],
+      ["effects", 43, () => api.advanceCutoffUserGrantEffects(e)],
+      ["terminal", 33, () => api.advanceUserGrantTerminal(e)],
+    ] as const) {
+      const stop = stageDone[name] as Set<string>;
+      while (frames < maxFrames) {
+        const outcome = await runStage(bound, fn);
+        frames++;
+        if (stop.has(outcome)) break;
+      }
+    }
+  }
+  throw new Error("cutoff_never_reported_definitive_completion");
+}
+
 /** Real separate bounded normal stages for tests that require definitive deletion. */
 export async function settlePostCutoffDemand(
   e: Env,
@@ -199,51 +269,34 @@ export async function settlePostCutoffDemand(
     | "outbox"
     | "identity-reset",
 ) {
-  // A fresh invocation prepares the configured canonical mode before
-  // entering its owned stage; no rollback override or raw binding changes.
-  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
-  await syncStoreMarkers(e, { fresh: true });
-  const api = await import("../src/mcp/oauth-receipts.js");
-  const { maintenanceBudget, withMaintenanceBudget } = await import(
-    "../src/services/maintenance-budget.js"
-  );
   const key = await e.DB.prepare(
     "select key from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')=? limit 1",
   )
     .bind(userId, purpose)
     .first<string>("key");
   if (!key) throw new Error("expected_pending_cutoff_before_real_stage_driver");
-  // The canonical stages have fair global selectors. A result for another
-  // user is not this target's completion: drive bounded frames until this
-  // exact demand has its own positive self-contained receipt.
-  const pendingCount = Number(
+  await settlePostCutoffDemandKey(e, key);
+}
+
+/** Settle all currently recorded OAuth cutoff demands in real bounded stages. */
+export async function settlePendingPostCutoffDemands(e: Env): Promise<number> {
+  const rows = (
     await e.DB.prepare(
-      "select count(*) n from settings where (key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;') or (key>='oauth:user-retirement:' and key<'oauth:user-retirement;')",
-    ).first("n"),
-  );
-  for (let frame = 0; frame < 32 + pendingCount * 16; frame++) {
-    const admitted = await withMaintenanceBudget(
-      maintenanceBudget(e.DB, 35),
-      () => api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
-    );
-    if (!admitted.admitted) throw new Error("cutoff_admission_failed");
-    if (admitted.value.error !== undefined) throw admitted.value.error;
-    if ("demandComplete" in admitted.value && admitted.value.demandComplete)
-      return;
-    for (const [bound, run] of [
-      [40, () => api.advanceCutoffUserGrantRetirement(e)],
-      [43, () => api.advanceCutoffUserGrantEffects(e)],
-      [33, () => api.advanceUserGrantTerminal(e)],
-    ] as const) {
-      const out = await withMaintenanceBudget(
-        maintenanceBudget(e.DB, bound),
-        run,
-      );
-      if (!out.admitted) throw new Error("cutoff_stage_not_admitted");
-      if (out.value.error !== undefined) throw out.value.error;
-    }
+      "select key from settings where key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;' order by key",
+    ).all<{ key: string }>()
+  ).results;
+  if (!rows.length) return 0;
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(e, { fresh: true });
+  let remaining = rows.length;
+  for (const row of rows) {
+    await settlePostCutoffDemandKey(e, row.key, {
+      sync: false,
+      pendingCount: remaining,
+    });
+    remaining--;
   }
-  throw new Error("cutoff_never_reported_definitive_completion");
+  return rows.length;
 }
 
 /** Explicit directory fixture workflow, never installed on the raw API helper.
@@ -268,18 +321,10 @@ export async function completeDirectoryApplyFixture<T>(
     }
     if (error !== undefined && !isPendingPostCutoffGrantDemand(error))
       throw error;
-    const rows = (
-      await e.DB.prepare(
-        "select value from settings where key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;' order by key",
-      ).all<{ value: string }>()
-    ).results;
-    if (!rows.length) {
+    const settled = await settlePendingPostCutoffDemands(e);
+    if (!settled) {
       if (error !== undefined) throw error;
       return value as T;
-    }
-    for (const row of rows) {
-      const demand = JSON.parse(row.value);
-      await settlePostCutoffDemand(e, demand.cutoff.id, demand.purpose);
     }
     await afterPending?.();
   }
