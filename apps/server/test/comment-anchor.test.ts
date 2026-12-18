@@ -309,7 +309,7 @@ describe("verifyQuote and checkAnchor", () => {
       verifyQuote(env, id, 9, { exact: "Hello" }),
     ).rejects.toMatchObject({ code: "anchor_not_in_version" });
   });
-  it("keeps a valid relative-position pair on a stored Doc anchor", async () => {
+  it("rejects named roots even when canonically encoded on a Doc", async () => {
     const doc = new Y.Doc();
     const value = btoa(
       String.fromCharCode(
@@ -323,12 +323,13 @@ describe("verifyQuote and checkAnchor", () => {
     );
     doc.destroy();
     const yjs = { from: value, to: value };
-    const result = await checkAnchor(
-      env,
-      { ...art(mdId, "markdown"), doc: 1 },
-      { kind: "text", exact: "Hi", prefix: "", suffix: "", yjs },
-    );
-    expect(result.anchor).toHaveProperty("yjs", yjs);
+    await expect(
+      checkAnchor(
+        env,
+        { ...art(mdId, "markdown"), doc: 1 },
+        { kind: "text", exact: "Hi", prefix: "", suffix: "", yjs },
+      ),
+    ).rejects.toThrow("Invalid Yjs relative position");
   });
   it("other formats get schema validation only", async () => {
     const r = await checkAnchor(env, art(mdId, "markdown"), {

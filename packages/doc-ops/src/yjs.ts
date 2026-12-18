@@ -54,6 +54,9 @@ function notReady(): EditResult {
 export interface EditOptions {
   /** Cap on the doc's Yjs state, in bytes. Defaults to MAX_DOC_BYTES. */
   maxBytes?: number;
+  /** Caller owns a disposable copy and discards it on any error. */
+  disposable?: boolean;
+  onPlanned?: (doc: ReturnType<typeof yXmlFragmentToDoc>) => void;
   /** Transaction origin, so the room can tell an agent's edit from others. */
   origin?: unknown;
   /** When set, apply operations as tracked suggestion marks (#4142). */
@@ -100,7 +103,7 @@ export function applyDocOps(
 ): EditResult {
   if (hasPendingDocUpdates(ydoc)) return notReady();
   const limit = options.maxBytes ?? MAX_DOC_BYTES;
-  const size = Y.encodeStateAsUpdate(ydoc).byteLength;
+  const initial = options.disposable ? null : Y.encodeStateAsUpdate(ydoc);
   const fragment = docFragment(ydoc);
   const before = yXmlFragmentToDoc(fragment);
   const planned = applyOpsToDoc(
@@ -109,21 +112,23 @@ export function applyDocOps(
     options.suggest ? { suggest: options.suggest } : undefined,
   );
   if (!planned.ok) return planned;
-  if (size > limit) return tooLarge(size, limit);
-  // Measure a disposable candidate: attributes and marks count as storage too.
-  const candidate = new Y.Doc();
-  try {
-    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(ydoc));
-    candidate.clientID = ydoc.clientID;
-    updateYFragment(candidate, docFragment(candidate), planned.doc, {
-      mapping: new Map(),
-      isOMark: new Map(),
-    });
-    if (hasPendingDocUpdates(candidate)) return notReady();
-    const measured = Y.encodeStateAsUpdate(candidate).byteLength;
-    if (measured > limit) return tooLarge(measured, limit);
-  } finally {
-    candidate.destroy();
+  if (initial) {
+    if (initial.byteLength > limit) return tooLarge(initial.byteLength, limit);
+    // Measure a disposable candidate: attributes and marks count as storage too.
+    const candidate = new Y.Doc();
+    try {
+      Y.applyUpdate(candidate, initial);
+      candidate.clientID = ydoc.clientID;
+      updateYFragment(candidate, docFragment(candidate), planned.doc, {
+        mapping: new Map(),
+        isOMark: new Map(),
+      });
+      if (hasPendingDocUpdates(candidate)) return notReady();
+      const measured = Y.encodeStateAsUpdate(candidate).byteLength;
+      if (measured > limit) return tooLarge(measured, limit);
+    } finally {
+      candidate.destroy();
+    }
   }
   const diffStart = before.content.findDiffStart(planned.doc.content);
   const diffEnd = before.content.findDiffEnd(planned.doc.content);
@@ -143,6 +148,12 @@ export function applyDocOps(
       isOMark: new Map(),
     });
   }, options.origin);
+  if (options.disposable) {
+    if (hasPendingDocUpdates(ydoc)) return notReady();
+    const measured = Y.encodeStateAsUpdate(ydoc).byteLength;
+    if (measured > limit) return tooLarge(measured, limit);
+  }
+  options.onPlanned?.(planned.doc);
   if (options.suggest && planned.suggestionIds) {
     const idSet = new Set(planned.suggestionIds);
     const authorId = options.suggest.authorId;

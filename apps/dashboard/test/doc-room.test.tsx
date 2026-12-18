@@ -1151,24 +1151,27 @@ describe("opaque prehello connection delay", () => {
   });
 });
 
-it("a rejected update clears negotiated acknowledgments instead of staying saving", () => {
-  const room = open();
-  fake.autoHello = {
-    type: "hello",
-    role: "edit",
-    bytes: 0,
-    cap: 2097152,
-    version: 1,
-    updateAcks: true,
-  };
-  fake.connect();
-  type(room, "too large");
-  vi.advanceTimersByTime(UPDATE_BATCH_MS + 100);
-  expect(room.getSnapshot().status).toBe("saving");
-  fake.frame('{"type":"error","code":"doc_too_large"}');
-  expect(room.getSnapshot()).toMatchObject({
-    error: "doc_too_large",
-    status: "saved",
-  });
-  room.destroy();
-});
+it.each(["doc_too_large", "forbidden"])(
+  "%s a rejected update clears negotiated acknowledgments instead of staying saving",
+  (code) => {
+    const room = open();
+    fake.autoHello = {
+      type: "hello",
+      role: "edit",
+      bytes: 0,
+      cap: 2097152,
+      version: 1,
+      updateAcks: true,
+    };
+    fake.connect();
+    type(room, "too large");
+    vi.advanceTimersByTime(UPDATE_BATCH_MS + 100);
+    expect(room.getSnapshot().status).toBe("saving");
+    fake.frame(JSON.stringify({ type: "error", code }));
+    expect(room.getSnapshot()).toMatchObject({
+      error: code,
+      status: "saved",
+    });
+    room.destroy();
+  },
+);

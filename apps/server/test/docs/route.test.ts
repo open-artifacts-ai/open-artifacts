@@ -534,7 +534,10 @@ it("stamps trusted viewer visibility and identity and ignores forged room header
       );
       expect(
         attachments.some(
-          (a) => a.named === named && a.viewerId === viewerId && !a.name,
+          (a) =>
+            a.named === named &&
+            a.viewerId === viewerId &&
+            a.name !== "private label",
         ),
       ).toBe(true);
       expect(attachments.some((a) => a.viewerId === "forged")).toBe(false);

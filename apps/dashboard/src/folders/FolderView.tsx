@@ -195,6 +195,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const hosted = useHosted();
   const { spaces, personalSpaceId, soloPaused } = hosted;
   const foldersEnabled = useFlag("folders.enabled");
+  const docsEnabled = useDocsCreationAllowed();
   const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useFlag("design.enabled");
@@ -391,7 +392,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const createNewPage = async () => {
     if (!folder || creatingDoc) return;
     setMobileNewOpen(false);
-    if (docs !== "on") {
+    if (!docsEnabled || docs !== "on") {
       filePickerRef.current?.click();
       return;
     }

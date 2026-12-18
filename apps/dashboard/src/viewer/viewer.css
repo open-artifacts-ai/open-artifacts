@@ -719,11 +719,76 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 /* "Comment" over a selection (#1100), centred on it. */
 .oa-doc-selcomment {
   position: absolute;
-  z-index: 5;
+  z-index: 40;
   transform: translateX(-50%);
+}
+.oa-doc-note-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--oa-border);
+  border-radius: 6px;
+  padding: 4px 10px;
   background: var(--oa-surface);
-  box-shadow: var(--oa-shadow-md, 0 2px 8px rgb(0 0 0 / 0.15));
-  border-radius: var(--radius, 6px);
+  color: var(--oa-text);
+}
+.oa-doc-pill {
+  --ink: #15181c;
+  position: relative;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 0;
+  background: var(--ink);
+  color: #fff;
+  font:
+    600 13.5px / 1.55 Geist,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow:
+    0 8px 28px rgba(20, 24, 30, 0.16),
+    0 1px 3px rgba(20, 24, 30, 0.12);
+}
+.oa-doc-pill::after {
+  content: "";
+  position: relative;
+  left: 50%;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  background: var(--ink);
+  transform: translateX(-50%) rotate(45deg);
+  border-radius: 2px;
+}
+.oa-doc-pill.below::after {
+  bottom: auto;
+  top: -5px;
+}
+:root[data-theme="dark"] .oa-doc-pill {
+  --ink: #e9ebee;
+  color: #1c1f23;
+  box-shadow:
+    0 10px 32px rgba(0, 0, 0, 0.55),
+    0 0 0 1px #3b414a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-doc-pill {
+    --ink: #e9ebee;
+    color: #1c1f23;
+    box-shadow:
+      0 10px 32px rgba(0, 0, 0, 0.55),
+      0 0 0 1px #3b414a;
+  }
 }
 .oa-doc-scroll {
   flex: 1;
@@ -1564,24 +1629,40 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 /* #2535: inline comment & Ask text anchors in collaborative docs. */
 .oa-doc-anchor {
-  background-color: color-mix(in srgb, #f59e0b 20%, transparent);
-  border-bottom: 1.5px solid color-mix(in srgb, #f59e0b 65%, transparent);
-  border-radius: 2px;
+  background: rgba(255, 200, 0, 0.35);
   cursor: pointer;
 }
 .oa-doc-anchor-ask {
-  background-color: color-mix(in srgb, #2563eb 18%, transparent);
-  border-bottom-color: color-mix(in srgb, #2563eb 70%, transparent);
+  background: rgba(245, 158, 11, 0.45);
+  text-decoration: underline 2px #b45309;
 }
-.oa-doc-anchor-active {
-  background-color: color-mix(in srgb, #f59e0b 38%, transparent);
-}
-.oa-doc-anchor-ask.oa-doc-anchor-active {
-  background-color: color-mix(in srgb, #2563eb 32%, transparent);
-}
+.oa-doc-anchor-active,
 .oa-doc-anchor-draft {
-  background-color: color-mix(in srgb, #f59e0b 28%, transparent);
-  border-bottom-style: dashed;
+  background: rgba(255, 160, 0, 0.6);
+}
+.oa-doc-ask-chip {
+  position: absolute;
+  margin-top: -16px;
+  height: 14px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: #e0a000;
+  color: #1b1300;
+  font:
+    700 10.5px / 14px system-ui,
+    sans-serif;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+:root[data-theme="dark"] .oa-doc-ask-chip {
+  background: #f2b51d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-doc-ask-chip {
+    background: #f2b51d;
+  }
 }
 .oa-doc-ask-popover {
   position: absolute;

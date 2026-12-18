@@ -32,7 +32,7 @@ describe("doc creation switch", () => {
   it("DOC_SWITCH.creation is on by default across free, paid, and hosted deployments", () => {
     expect(DOC_SWITCH.creation).toBe(true);
     for (const e of [{}, { PLAN: "free" }, { PLAN: "paid" }, { HOSTED: "1" }]) {
-      expect(docsAvailable(e)).toBe(true);
+      expect(docsAvailable(e, { "docs.enabled": true })).toBe(true);
       expect(
         docsState(e, { ...DEFAULT_RUNTIME_FLAGS, "docs.enabled": true }),
       ).toBe("on");

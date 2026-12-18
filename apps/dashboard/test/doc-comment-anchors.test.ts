@@ -1,4 +1,8 @@
-import { docToYXmlFragment, markdownToDoc } from "@oa/doc-schema";
+import {
+  docToYXmlFragment,
+  markdownToDoc,
+  resolvePosition,
+} from "@oa/doc-schema";
 import type { CommentThread } from "@oa/shared";
 import { EditorState } from "@tiptap/pm/state";
 import type { DecorationSet, EditorView } from "@tiptap/pm/view";
@@ -282,4 +286,67 @@ it("cancels stale chunks on remote/config changes and cancels remaining work on 
     ydoc.destroy();
     vi.useRealTimers();
   }
+});
+
+it("rejects unrelated ranges and never creates attacker-named roots", () => {
+  const { pmDoc, ydoc } = makeDocPair("Alpha target omega.");
+  const original = buildDocAnchor(pmDoc, ydoc, 1, 19)!;
+  expect(
+    resolveDocAnchor(pmDoc, ydoc, { ...original, exact: "target" }),
+  ).toEqual({ from: 7, to: 13 });
+  const name = btoa(
+    String.fromCharCode(
+      ...Y.encodeRelativePosition(
+        new Y.RelativePosition(null, "foreign", null, 0),
+      ),
+    ),
+  );
+  expect(
+    resolveDocAnchor(pmDoc, ydoc, {
+      ...original,
+      exact: "missing",
+      yjs: { from: name, to: name },
+    }),
+  ).toBeNull();
+  expect(ydoc.share.has("foreign")).toBe(false);
+});
+
+it("does not flatten orphan text in the keystroke transaction", () => {
+  const { pmDoc, ydoc } = makeDocPair("An edited paragraph.");
+  const work = vi.fn();
+  const plugin = createCommentAnchorsPlugin(() => ({
+    ydoc,
+    selectedThreadId: null,
+    draftAnchor: null,
+    onWork: work,
+    threads: [
+      {
+        id: "old",
+        status: "open",
+        comments: [],
+        anchor: { kind: "text", exact: "gone", prefix: "", suffix: "" },
+      } as unknown as CommentThread,
+    ],
+  }));
+  const state = EditorState.create({ doc: pmDoc, plugins: [plugin] });
+  work.mockClear();
+  state.apply(state.tr.insertText("!", 3));
+  expect(work).toHaveBeenCalledExactlyOnceWith({
+    flattened: 0,
+    resolved: 0,
+    mapped: 0,
+  });
+});
+
+it("maps server append boundaries without accepting named comment roots", () => {
+  const { pmDoc, ydoc, frag } = makeDocPair("First\n\nSecond");
+  const end = Y.createRelativePositionFromTypeIndex(frag, 2);
+  const start = Y.createRelativePositionFromTypeIndex(frag, 1);
+  expect(resolvePosition(pmDoc, ydoc, frag, end)).toBeNull();
+  expect(resolvePosition(pmDoc, ydoc, frag, start, true)).toBe(
+    pmDoc.firstChild?.nodeSize,
+  );
+  expect(resolvePosition(pmDoc, ydoc, frag, end, true)).toBe(
+    pmDoc.content.size,
+  );
 });

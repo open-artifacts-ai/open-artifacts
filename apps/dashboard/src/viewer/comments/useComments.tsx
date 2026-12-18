@@ -190,6 +190,8 @@ export type CommentsApi = {
   /** Esc in the frame: leaves pin mode (page code can send it; it only ever leaves). */
   onEscape: () => void;
   /** #1732: text is selected in the frame and the reader may comment on it (Select mode). */
+  heldQuote?: SelectionAnchor | null;
+  onDocSelection?: (anchor: SelectionAnchor | null) => void;
   hasSelection: boolean;
   /** The frame's selection state (a hint from page code; only ever offers the tap). */
   onSelection: (has: boolean) => void;
@@ -728,13 +730,24 @@ export function useCommentsController({
     // Only where the reader may comment, in Select mode; page code can send this any time.
     setSelected(has && mayRef.current && modeRef.current === "select");
   }, []);
+  const docSelection = useRef<SelectionAnchor | null>(null);
+  const onDocSelection = useCallback(
+    (anchor: SelectionAnchor | null) => {
+      docSelection.current = anchor;
+      onSelection(!!anchor);
+    },
+    [onSelection],
+  );
   const commentOnSelection = useCallback(() => {
-    getBridge()?.commentOnSelection?.();
+    if (docSelection.current) {
+      onSelect(docSelection.current);
+      docSelection.current = null;
+    } else getBridge()?.commentOnSelection?.();
     setSelected(false);
     // Also open the list: page code can claim a selection, so the header
     // button must still reach comments when the frame has nothing to quote.
     surface.current();
-  }, [getBridge]);
+  }, [getBridge, onSelect]);
   // A mode change or a lost right drops the offer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on these
   useEffect(() => setSelected(false), [mode, mayComment, enabled]);
@@ -882,6 +895,8 @@ export function useCommentsController({
       onEscape,
       hasSelection: selected,
       onSelection,
+      onDocSelection,
+      heldQuote,
       commentOnSelection,
       dropDraft,
       onAway,
@@ -944,6 +959,8 @@ export function useCommentsController({
       onEscape,
       selected,
       onSelection,
+      onDocSelection,
+      heldQuote,
       commentOnSelection,
       dropDraft,
       onAway,

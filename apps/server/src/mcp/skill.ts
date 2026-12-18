@@ -112,7 +112,7 @@ export function formatFeaturesOf(
   env: Parameters<typeof docsAvailable>[0],
   flags: Partial<RuntimeFlags>,
 ): FormatFeatures {
-  const docs = docsAvailable(env);
+  const docs = docsAvailable(env, flags);
   return {
     docs,
     docCreation: docsCreationOpenFor(env, flags),
@@ -139,7 +139,7 @@ const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
 
 /** Parts whose rendered output and ETag depend on runtime feature flags. */
 const isFlagAwarePart = (part: SkillPart): boolean =>
-  part === "files" || part === "tools" || part === "import";
+  part === "setup" || part === "files" || part === "tools" || part === "import";
 
 /**
  * The doc-gated tool section (edit_doc) and the tool count, per install: kept
@@ -298,8 +298,8 @@ export async function renderSkill(
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
-  const docs = docsAvailable(env);
   const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
+  const docs = docsAvailable(env, resolvedFlags);
   const features = formatFeaturesOf(env, resolvedFlags);
   const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}|${harness ?? ""}`;
   const hit = memo.get(key);
@@ -394,11 +394,11 @@ export async function renderSkillPart(
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
-  const docs = docsAvailable(env);
   const flagAware = isFlagAwarePart(part);
   const resolvedFlags = flagAware
     ? (flags ?? (await skillRuntimeFlags(env)))
     : {};
+  const docs = docsAvailable(env, resolvedFlags);
   const features = formatFeaturesOf(env, resolvedFlags);
   // Neutral parts do not evaluate rollout flags or vary their cache.
   // Keep creation guidance only in the flag-aware files/tools/import parts.
@@ -442,7 +442,9 @@ export const skillEtag = (
   const baseHash = spaces ? SKILL_HASH : SKILL_HASH_NO_SPACES;
   const on = busOn(env);
   const note = harnessNote(harness, on);
-  const docs = docsAvailable(env) ? "-docs" : "";
+  const docs = docsAvailable(env, flags ?? offlineFlags(env as Env))
+    ? "-docs"
+    : "";
   const bus = on ? "-bus" : "";
   const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
   const hash =
@@ -468,7 +470,12 @@ export const skillPartEtag = (
   const baseHash = spaces
     ? SKILL_PART_HASHES[part]
     : SKILL_PART_HASHES_NO_SPACES[part];
-  const docs = docsAvailable(env) ? "-docs" : "";
+  const docs = docsAvailable(
+    env,
+    isFlagAwarePart(part) ? (flags ?? offlineFlags(env as Env)) : {},
+  )
+    ? "-docs"
+    : "";
   const bus = busOn(env) ? "-bus" : "";
   const flagAware = isFlagAwarePart(part);
   const features = flagAware

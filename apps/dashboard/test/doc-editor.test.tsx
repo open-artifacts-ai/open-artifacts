@@ -150,7 +150,7 @@ describe("toolbar", () => {
     });
   };
 
-  it("has labelled icon buttons for the formatting set", () => {
+  it("has labelled icon buttons for the v1 set and nothing else", () => {
     setup();
     const names = screen
       .getAllByRole("button")
@@ -161,38 +161,23 @@ describe("toolbar", () => {
       "Heading 3",
       "Bold",
       "Italic",
-      "Strikethrough",
       "Link",
       "Bulleted list",
       "Numbered list",
       "Task list",
-      "Blockquote",
-      "Horizontal rule",
       "Inline code",
       "Code block",
     ]);
   });
 
-  it("puts a thin divider before the code buttons, after the block/list controls", () => {
+  it("puts a thin divider before the code buttons, after the lists", () => {
     setup();
     const bar = screen.getByRole("toolbar");
     const seps = [...bar.querySelectorAll(".oa-doc-sep")];
     expect(seps).toHaveLength(2);
     expect(seps[1].nextElementSibling).toHaveAttribute("data-tool", "code");
-    expect(seps[1].previousElementSibling).toHaveAttribute("data-tool", "hr");
+    expect(seps[1].previousElementSibling).toHaveAttribute("data-tool", "task");
     expect(seps[1]).toHaveAttribute("aria-hidden", "true");
-  });
-
-  it("shows code language selector only inside a code block and updates language attr", () => {
-    const editor = setup();
-    expect(screen.queryByLabelText("Code language")).toBeNull();
-    act(() => {
-      editor.chain().focus().toggleCodeBlock().run();
-    });
-    const select = screen.getByLabelText("Code language") as HTMLSelectElement;
-    expect(select.value).toBe("");
-    fireEvent.change(select, { target: { value: "typescript" } });
-    expect(editor.getAttributes("codeBlock").language).toBe("typescript");
   });
 
   it("hasMoreToTheRight: only when it overflows and is not at the end", () => {
@@ -702,7 +687,7 @@ describe("DocEditor", () => {
         docToYXmlFragment(markdownToDoc(quotes.join("\n\n")).doc, fragment);
       }, provider),
     );
-    await settle(32);
+    await settle(182);
     expect(document.querySelectorAll(".oa-doc-anchor")).toHaveLength(500);
     rerender(
       <DocEditor
@@ -730,7 +715,7 @@ describe("DocEditor", () => {
     expect(prose).toHaveAttribute("contenteditable", "true");
     expect(prose).toHaveTextContent("target-000");
     unmount();
-    await settle(32);
+    await settle(182);
     expect(document.querySelector(".oa-doc-anchor")).toBeNull();
   });
 

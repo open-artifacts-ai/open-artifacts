@@ -11,7 +11,7 @@ import {
 } from "../../src/services/docs-available.js";
 import { getUser } from "../../src/services/users.js";
 import { api, login } from "../helpers.js";
-import { close, connect, textOf, tool } from "../mcp-helpers.js";
+import { close, connect, tool } from "../mcp-helpers.js";
 
 const app = createApp();
 let owner: { cookie: string; userId: string };
@@ -106,8 +106,8 @@ describe("Docs creation rollout versus stored-doc capability", () => {
       const off = await api(app, `/skill/${part}.md`, null, {}, e);
       expect(off.status).toBe(200);
       const offText = await off.text();
-      expect(offText).toContain("New Docs creation is off.");
-      if (part === "tools") expect(offText).toContain("### edit_doc");
+      expect(offText).not.toContain("New Docs creation is off.");
+      if (part === "tools") expect(offText).not.toContain("### edit_doc");
       const on = await api(
         app,
         `/skill/${part}.md`,
@@ -121,7 +121,7 @@ describe("Docs creation rollout versus stored-doc capability", () => {
     },
   );
 
-  it.each(["setup", "agents", "live-data"] as const)(
+  it.each(["agents", "live-data"] as const)(
     "%s remains rollout-neutral with consistent ETags",
     async (part) => {
       DOC_SWITCH.creation = true;
@@ -247,7 +247,7 @@ describe("Docs creation rollout versus stored-doc capability", () => {
     },
   );
 
-  it("off rejects creation/copy while an existing doc remains readable, editable and saveable", async () => {
+  it("Free off rejects creation, copy, existing sockets, edits, saves and edit_doc", async () => {
     DOC_SWITCH.creation = true;
     env.FLAG_OVERRIDES = "docs.enabled";
     const made = await api(app, R.artifacts, owner.cookie, {
@@ -281,48 +281,41 @@ describe("Docs creation rollout versus stored-doc capability", () => {
     const socket = await api(app, R.doc(id), owner.cookie, {
       headers: { Upgrade: "websocket", Origin: "http://app.localhost" },
     });
-    expect(socket.status).toBe(101);
-    socket.webSocket!.accept();
-    socket.webSocket!.close();
+    expect(socket.status).toBe(400);
     const restEdit = await api(app, R.docOps(id), owner.cookie, {
       method: "POST",
       body: {
         ops: [{ op: "replace", quote: "Friday", with: "Sunday" }],
       },
     });
-    expect(restEdit.status).toBe(200);
+    expect(restEdit.status).toBe(400);
     const save = await api(app, R.docSaveVersion(id), owner.cookie, {
       method: "POST",
       body: { name: "Existing while off" },
     });
-    expect(save.status).toBe(201);
+    expect(save.status).toBe(400);
     const pat = await createPat(env, owner.userId, "Rollout");
     const client = await connect(pat.token);
     try {
       const tools = (await client.listTools()).tools;
-      expect(tools.some((t) => t.name === "edit_doc")).toBe(true);
+      expect(tools.some((t) => t.name === "edit_doc")).toBe(false);
       expect(
         JSON.stringify(
           tools.find((t) => t.name === "list_artifacts")?.inputSchema,
         ),
-      ).toContain('"doc"');
+      ).not.toContain('"doc"');
       expect(
         JSON.stringify(
           tools.find((t) => t.name === "publish_artifact")?.inputSchema,
         ),
       ).not.toContain('"doc"');
-      const edit = await tool(client, "edit_doc", {
-        id,
-        ops: [{ op: "replace", quote: "Sunday", with: "Monday" }],
-      });
-      expect(edit.isError, textOf(edit)).not.toBe(true);
       const get = await tool(client, "get_artifact", {
         id,
         includeContent: true,
       });
       expect(get.isError).not.toBe(true);
       expect((get.structuredContent as { content?: string }).content).toContain(
-        "Monday",
+        "Friday",
       );
     } finally {
       await close(client);

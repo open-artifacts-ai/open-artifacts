@@ -2,9 +2,10 @@ import { DOC_STATE_SV_MAX_BYTES } from "@oa/shared";
 import { HTTPException } from "hono/http-exception";
 import { accessLevel } from "../auth/authz.js";
 import type { Env } from "../env.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { docsUnavailable } from "../services/doc-format.js";
-import { docsAvailable } from "../services/docs-available.js";
+import { docsCreationEnabled } from "../services/docs-available.js";
 import { b64urlDecode } from "../util/crypto.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 
@@ -26,7 +27,7 @@ export async function readDocState(
       "This artifact is not a doc, so it has no live state. Read its files from its current version instead.",
       { path: "id", reason: "not_a_doc" },
     );
-  if (!docsAvailable(env)) throw docsUnavailable();
+  if (!(await docsCreationEnabled(env, who.user))) throw docsUnavailable();
   const rooms = env.DOC_ROOM;
   if (!rooms)
     throw new HTTPException(503, { message: "doc rooms unavailable" });
@@ -62,4 +63,23 @@ export async function readDocState(
     );
   }
   return { ...res, version: r.artifact.currentVersion };
+}
+
+/** Validate comment metadata against the live room, never expose its contents. */
+export async function matchesLiveQuote(
+  env: Env,
+  request: RequestCaller,
+  id: string,
+  from: Uint8Array,
+  to: Uint8Array,
+  exact: string,
+) {
+  const who = requestCallerOf(request);
+  const flags = await runtimeFlags(env, flagUserOf(who), undefined, {
+    allowStale: false,
+  });
+  const rooms = env.DOC_ROOM;
+  if (!rooms || !flags["docs.enabled"] || !(await accessLevel(env, who, id)))
+    return false;
+  return rooms.get(rooms.idFromName(id)).matchesQuote(from, to, exact);
 }

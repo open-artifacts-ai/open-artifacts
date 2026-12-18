@@ -1134,7 +1134,7 @@ it("Free daily socket budget refuses without storage growth and resets at UTC da
     await runInDurableObject(stub, (room, state) => {
       (room as unknown as { now: () => number }).now = () => 1800000000000;
       state.storage.sql.exec(
-        "INSERT INTO free_write_budget (id, day, updates) VALUES (1, ?, 2000)",
+        "INSERT INTO meta (k,v) VALUES ('free_edit', ? || ':1600')",
         Math.floor(1800000000000 / 86400000),
       );
     });
@@ -1201,6 +1201,7 @@ describe("awareness wire authorization", () => {
             name: "Private editor",
             user: {
               name: "Private editor",
+              kind: "agent",
               linked: true,
               animal: { id: "secret" },
             },
@@ -1216,6 +1217,12 @@ describe("awareness wire authorization", () => {
       "name",
       "Private editor",
     );
+    expect(member.awareness.getStates().get(322)?.user).toEqual({
+      kind: "user",
+      cid: 322,
+      name: "Someone",
+      color: "#6b7280",
+    });
     const projected = outsider.awareness.getStates().get(322);
     expect(projected).toEqual({
       cursor: { anchor: null, head: null },
@@ -1223,4 +1230,34 @@ describe("awareness wire authorization", () => {
     });
     expect(JSON.stringify(projected)).not.toContain("Private editor");
   });
+});
+
+it("isolates Free suggestion credits and tolerates corrupt cursor snapshots", async () => {
+  const prior = env.PLAN;
+  try {
+    (env as { PLAN?: string }).PLAN = "free";
+    const stub = roomStub();
+    await runInDurableObject(stub, (r, state) => {
+      const room = r as unknown as {
+        reloadState: () => void;
+        takeFreeWrite: (suggest: boolean) => boolean;
+        serverClientId: () => number;
+      };
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO meta(k,v) VALUES ('agent_cursors','{bad'),('server_client',1879048192)",
+      );
+      room.reloadState();
+      expect(room.serverClientId()).not.toBe(0x70000000);
+      for (let i = 0; i < 400; i++) expect(room.takeFreeWrite(true)).toBe(true);
+      expect(room.takeFreeWrite(true)).toBe(false);
+      expect(room.takeFreeWrite(false)).toBe(true);
+      expect(
+        state.storage.sql
+          .exec("SELECT k FROM meta WHERE k LIKE 'free_%'")
+          .toArray(),
+      ).toHaveLength(2);
+    });
+  } finally {
+    (env as { PLAN?: string }).PLAN = prior;
+  }
 });

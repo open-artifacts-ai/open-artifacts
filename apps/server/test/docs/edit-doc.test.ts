@@ -1216,3 +1216,154 @@ it("restores migrated agent cursor deadlines and clears them when importing a ro
     await closeOrdinaryClients(source, [peer]);
   }
 });
+
+it.each([false, true])(
+  "rechecks socket clocks and the 2 MB cap after before_agent (full=%s)",
+  async (full) => {
+    const room = await fresh();
+    const peer = await connect(room);
+    try {
+      write(peer, "Ship on Friday. A dirty paragraph.");
+      await peer.ping();
+      const sv = Y.encodeStateVector(peer.doc);
+      peer.doc.transact(
+        () => write(peer, "Ship on Friday. New socket text."),
+        "remote",
+      );
+      const out = encoding.createEncoder();
+      encoding.writeVarUint(out, 0);
+      syncProtocol.writeUpdate(out, Y.encodeStateAsUpdate(peer.doc, sv));
+      const frame = encoding.toUint8Array(out).slice().buffer;
+      await runInDurableObject(room.stub, (r, state) => {
+        const target = r as unknown as {
+          doSave: (arg: unknown) => Promise<unknown>;
+          snapBytes: number;
+          storedBytes: () => number;
+        };
+        const save = target.doSave.bind(r);
+        target.doSave = async (arg) => {
+          target.doSave = save;
+          const result = await save(arg);
+          // Deliver the next writer frame while the before_agent save is still in flight.
+          await r.webSocketMessage(state.getWebSockets()[0]!, frame);
+          if (full) target.snapBytes += DOC_MAX_BYTES - target.storedBytes();
+          return result;
+        };
+      });
+      const response = await post(room.id, { ops: REPLACE });
+      expect(response.status).toBe(full ? 413 : 200);
+      const clock = await runInDurableObject(room.stub, (_, state) => {
+        const row = state.storage.sql
+          .exec<{ v: ArrayBuffer }>("SELECT v FROM meta WHERE k='sv'")
+          .one();
+        return Y.decodeStateVector(new Uint8Array(row.v)).get(
+          peer.doc.clientID,
+        );
+      });
+      expect(clock).toBe(
+        Y.decodeStateVector(Y.encodeStateVector(peer.doc)).get(
+          peer.doc.clientID,
+        ),
+      );
+      expect(mdOf(peer)).toContain("New socket text.");
+    } finally {
+      await closeOrdinaryClients(room, [peer]);
+    }
+  },
+);
+
+it("paid flag off edits without agent presence, cursor rows or edit frames", async () => {
+  const room = await fresh();
+  const peer = await connect(room);
+  const carets = agentCaretFrames(peer);
+  const old = env.FLAG_OVERRIDES;
+  try {
+    env.FLAG_OVERRIDES = "docs.enabled=false";
+    expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+    await peer.ping();
+    expect(carets).toHaveLength(0);
+    expect(peer.frames.some((f) => f.type === "agent_edit")).toBe(false);
+    expect(
+      await runInDurableObject(room.stub, (_, state) =>
+        state.storage.sql
+          .exec("SELECT v FROM meta WHERE k='agent_cursors'")
+          .toArray(),
+      ),
+    ).toEqual([]);
+  } finally {
+    env.FLAG_OVERRIDES = old;
+    await closeOrdinaryClients(room, [peer]);
+  }
+});
+
+it("binds live comments to the exact selected text and the viewer flag", async () => {
+  const room = await fresh("Hello world.");
+  const peer = await connect(room);
+  const old = env.FLAG_OVERRIDES;
+  try {
+    const text = (docFragment(peer.doc).get(0) as Y.XmlElement).get(
+      0,
+    ) as Y.XmlText;
+    const pos = (i: number) =>
+      btoa(
+        String.fromCharCode(
+          ...Y.encodeRelativePosition(
+            Y.createRelativePositionFromTypeIndex(text, i),
+          ),
+        ),
+      );
+    const comment = (exact: string, end = 5) =>
+      api(app, R.comments(room.id), owner.cookie, {
+        method: "POST",
+        body: {
+          body: "Review this",
+          anchor: {
+            kind: "text",
+            exact,
+            prefix: "",
+            suffix: "",
+            yjs: { from: pos(0), to: pos(end) },
+          },
+        },
+      });
+    env.FLAG_OVERRIDES = "docs.enabled=false";
+    expect((await comment("Hello")).status).toBe(400);
+    env.FLAG_OVERRIDES = "docs.enabled=true";
+    expect((await comment("world")).status).toBe(400);
+    expect((await comment("Hello", 11)).status).toBe(400);
+    expect((await comment("Hello")).status).toBe(201);
+  } finally {
+    env.FLAG_OVERRIDES = old;
+    await closeOrdinaryClients(room, [peer]);
+  }
+});
+
+it("Free edit_doc spends the direct room budget and refuses exhausted credits", async () => {
+  const prior = env.PLAN;
+  try {
+    (env as { PLAN?: string }).PLAN = "free";
+    const room = await fresh();
+    expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+    await runInDurableObject(room.stub, (r, state) => {
+      const reserved = state.storage.sql
+        .exec<{ v: string }>("SELECT v FROM meta WHERE k='free_edit'")
+        .one().v;
+      const day = Math.floor(room.clock.t / 86400000);
+      expect(reserved).toBe(`${day}:16`);
+      state.storage.sql.exec(
+        "UPDATE meta SET v=? WHERE k='free_edit'",
+        `${day}:1600`,
+      );
+      (r as unknown as { credits: Map<string, unknown> }).credits.clear();
+    });
+    expect(
+      (
+        await post(room.id, {
+          ops: [{ op: "replace", quote: "Monday", with: "Tuesday" }],
+        })
+      ).status,
+    ).toBe(429);
+  } finally {
+    (env as { PLAN?: string }).PLAN = prior;
+  }
+});

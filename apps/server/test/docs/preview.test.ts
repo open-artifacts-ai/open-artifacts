@@ -84,7 +84,7 @@ describe("DOCS_PREVIEW on a deployment", () => {
 
   it("with DOCS_PREVIEW=1 on a free install, creation is also allowed", async () => {
     await as({ PLAN: "free", DOCS_PREVIEW: "1" }, async () => {
-      expect(docsAvailable(env as never)).toBe(true);
+      expect(docsAvailable(env as never, { "docs.enabled": true })).toBe(true);
       const r = await mkDoc();
       expect(r.status, await r.clone().text()).toBe(201);
       expect((await me()).docs).toBe("on");

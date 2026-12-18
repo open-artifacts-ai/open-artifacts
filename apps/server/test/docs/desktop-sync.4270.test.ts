@@ -618,7 +618,7 @@ describe(`GET .../doc/state (${DESKTOP_LOCAL_SYNC_FLAG})`, () => {
   });
 
   it.each(["free", undefined, "paid"])(
-    "keeps authorized stored-doc socket/state access when docs.enabled=false on plan %s",
+    "gates authorized stored-doc socket/state access when docs.enabled=false on plan %s",
     async (plan) => {
       const id = await mkDoc();
       const prior = (env as { PLAN?: string }).PLAN;
@@ -629,19 +629,25 @@ describe(`GET .../doc/state (${DESKTOP_LOCAL_SYNC_FLAG})`, () => {
         FLAG_OVERRIDES: `${DESKTOP_APP_FLAG},${DESKTOP_LOCAL_SYNC_FLAG},docs.enabled=false`,
       } as Env;
       try {
-        const desk = await joined(id, owner.token, { e: closed });
-        try {
-          expect(desk.hello.role).toBe("edit");
-          desk.edit({
-            op: "insert",
-            at: "end",
-            markdown: "Still collaborative.",
-          });
-          await desk.ping();
-          const got = await state(id, owner.token, closed);
-          expect(readDoc(await docFrom(got))).toContain("Still collaborative.");
-        } finally {
-          desk.ws.close();
+        if (plan !== "paid") {
+          expect((await state(id, owner.token, closed)).status).toBe(400);
+        } else {
+          const desk = await joined(id, owner.token, { e: closed });
+          try {
+            expect(desk.hello.role).toBe("edit");
+            desk.edit({
+              op: "insert",
+              at: "end",
+              markdown: "Still collaborative.",
+            });
+            await desk.ping();
+            const got = await state(id, owner.token, closed);
+            expect(readDoc(await docFrom(got))).toContain(
+              "Still collaborative.",
+            );
+          } finally {
+            desk.ws.close();
+          }
         }
         const create = await api(
           app,

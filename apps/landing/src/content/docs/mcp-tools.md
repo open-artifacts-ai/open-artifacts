@@ -55,7 +55,7 @@ Entry bytes must match the format. Text must be UTF-8, a PDF must start with `%P
 
 ## Docs
 
-Collaborative Docs creation is available on hosted installs and Workers Paid self-hosts, and on Workers Free self-hosts when the instance enables the `docs.enabled` rollout. Existing Docs remain accessible under their existing permissions when new creation is off. Use `publish_artifact` with `format: "doc"` and optional Markdown `content` to create a Doc. A whole-content publish to an existing Doc fails with use_edit_doc.
+Collaborative Docs creation is available on hosted installs and Workers Paid self-hosts, and on Workers Free self-hosts when the instance enables the `docs.enabled` rollout. On Workers Free the same flag controls live access to existing Docs and edit_doc. Use `publish_artifact` with `format: "doc"` and optional Markdown `content` to create a Doc. A whole-content publish to an existing Doc fails with use_edit_doc.
 
 Read the Doc with `get_artifact` first. Call `edit_doc` with its `id` and 1 to 50 operations in `ops`. The server applies them together or leaves the Doc unchanged. Pass the `expectedVersion` you read to refuse a stale edit. On version_conflict, read again before retrying.
 

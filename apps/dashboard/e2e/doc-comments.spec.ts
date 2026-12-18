@@ -135,10 +135,12 @@ async function committedComment(page: Page, response: Response) {
     observation?.observer.disconnect();
     return observation?.samples ?? [];
   });
-  // Pending rows retain readable full-opacity text as well as busy semantics.
+  // Pending rows retain the approved dimmed appearance as well as busy semantics.
   expect(samples.length).toBeGreaterThan(0);
   expect(
-    samples.every((sample) => sample.opacity === "1" && sample.busy === "true"),
+    samples.every(
+      (sample) => sample.opacity === "0.6" && sample.busy === "true",
+    ),
   ).toBe(true);
 }
 

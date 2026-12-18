@@ -31,6 +31,7 @@ import {
   buildDocAnchor,
   COMMENT_ANCHORS_KEY,
   type CommentAnchorsConfig,
+  isOpenAsk,
 } from "./commentAnchors";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
@@ -220,6 +221,8 @@ export interface DocEditorProps {
    * + quote fallback) for the anchored comment composer. Absent where the
    * viewer can't comment.
    */
+  onDocPositions?: CommentAnchorsConfig["onPositions"];
+  onTouchSelection?: (anchor: SelectionAnchor | null) => void;
   onCommentSelection?: (anchor: SelectionAnchor) => void;
   /** Existing image comments quote their Markdown line in the page composer. */
   onCommentImage?: (quote: string) => void;
@@ -426,6 +429,8 @@ function Loaded({
   fullActions,
   fresh = false,
   onCommentSelection,
+  onTouchSelection,
+  onDocPositions,
   onCommentImage,
   commentThreads,
   selectedThreadId = null,
@@ -475,6 +480,7 @@ function Loaded({
     snap.ended === null &&
     // "You can read, and editing comes back when it reconnects."
     !snap.reconnecting;
+  const [answerError, setAnswerError] = useState<string | null>(null);
   const [inlineAsk, setInlineAsk] = useState<{
     threadId: string;
     top: number;
@@ -493,15 +499,12 @@ function Loaded({
     threads: enhancements ? (commentThreads ?? []) : [],
     selectedThreadId,
     draftAnchor: enhancements ? draftAnchor : null,
+    onPositions: onDocPositions,
     onSelectThread: (threadId, el) => {
-      onSelectThread?.(threadId);
+      setAnswerError(null);
       const thread = (commentThreads ?? []).find((t) => t.id === threadId);
       const hasAsk =
-        thread?.status === "open" &&
-        thread?.comments.some(
-          (c) =>
-            !!c.ask && !c.ask.withdrawn && !c.ask.replacedBy && !c.ask.closed,
-        );
+        thread?.status === "open" && thread.comments.some(isOpenAsk);
       if (!commentsVisible && hasAsk && page.current) {
         const r = el.getBoundingClientRect();
         const h = page.current.getBoundingClientRect();
@@ -514,6 +517,7 @@ function Loaded({
           ),
         });
       } else {
+        onSelectThread?.(threadId);
         setInlineAsk(null);
       }
     },
@@ -963,6 +967,8 @@ function Loaded({
             <SelectionComment
               page={page}
               root={docRoot}
+              enhancements={enhancements}
+              onTouchSelection={onTouchSelection}
               onComment={onCommentSelection}
               anchorOf={(s) => {
                 if (!editor || !s.anchorNode || !s.focusNode) return null;
@@ -984,13 +990,7 @@ function Loaded({
               const thread = (commentThreads ?? []).find(
                 (t) => t.id === inlineAsk.threadId,
               );
-              const askComment = thread?.comments.find(
-                (c) =>
-                  !!c.ask &&
-                  !c.ask.withdrawn &&
-                  !c.ask.replacedBy &&
-                  !c.ask.closed,
-              );
+              const askComment = thread?.comments.find(isOpenAsk);
               if (!thread || thread.status !== "open" || !askComment)
                 return null;
               return (
@@ -1011,11 +1011,20 @@ function Loaded({
                       <XIcon aria-hidden="true" />
                     </Button>
                   </div>
+                  {answerError && <div role="alert">{answerError}</div>}
                   <AskBlock
                     artifactId={artifactId}
                     thread={thread}
                     c={askComment}
-                    guest={outsider}
+                    guest={guest}
+                    outsider={outsider}
+                    body={
+                      <div className="whitespace-pre-wrap break-words">
+                        {askComment.body}
+                      </div>
+                    }
+                    openCard={() => onSelectThread?.(thread.id)}
+                    onAnswerError={setAnswerError}
                   />
                 </div>
               );

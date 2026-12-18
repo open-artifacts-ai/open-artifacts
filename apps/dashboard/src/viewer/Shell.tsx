@@ -3307,7 +3307,7 @@ function Viewer({
                   guest={cmt.guest}
                   viewerId={meId ?? null}
                   viewer={viewer}
-                  outsider={!authed || role === "guest" || !!readOnly}
+                  outsider={!authed || role === "guest"}
                   suggestingEnabled={showDocSuggestions}
                   docMode={effectiveDocMode}
                   onAskPosted={
@@ -3326,11 +3326,15 @@ function Viewer({
                   onVersion={onDocVersion}
                   onCurrentVersion={onDocCurrentVersion}
                   enhancements={docsRollout}
+                  onTouchSelection={cmt.onDocSelection}
+                  onDocPositions={cmt.onPositions}
                   commentThreads={commentsOn ? cmt.threads : undefined}
                   commentsVisible={listShown}
                   selectedThreadId={cmt.active}
                   draftAnchor={
-                    cmt.draft && "anchor" in cmt.draft ? cmt.draft.anchor : null
+                    cmt.draft && "anchor" in cmt.draft
+                      ? cmt.draft.anchor
+                      : (cmt.heldQuote ?? null)
                   }
                   onSelectThread={(threadId) => cmt.onOpen(threadId)}
                   onCommentImage={

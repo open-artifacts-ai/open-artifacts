@@ -83,7 +83,7 @@ it("removes inline asks when resolved, replaced or already visible in comments",
   expect(
     await screen.findByRole("dialog", { name: "Inline ask" }),
   ).toBeInTheDocument();
-  expect(onSelectThread).toHaveBeenCalledWith("t1");
+  expect(onSelectThread).not.toHaveBeenCalled();
   view.rerender(
     <DocEditor
       {...base}

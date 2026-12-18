@@ -310,7 +310,10 @@ describe("skill.md drift", () => {
         onTools.map((t) => t.name).sort(),
       );
       expect(offTools.map((t) => t.name).sort()).toEqual(
-        onTools.map((t) => t.name).sort(),
+        onTools
+          .map((t) => t.name)
+          .filter((n) => n !== "edit_doc")
+          .sort(),
       );
       for (const t of onTools) {
         const line =
@@ -340,7 +343,9 @@ describe("skill.md drift", () => {
     );
     // The default test install has neither spaces nor GitHub reads.
     // Doc-gated tools join the skill once the doc switch is open.
-    const docs = docsAvailable(env as never) ? 0 : DOC_GATED_TOOLS.length;
+    const docs = docsAvailable(env as never, { "docs.enabled": true })
+      ? 0
+      : DOC_GATED_TOOLS.length;
     const n = TOOL_DEFS.length - GITHUB_TOOLS.length - 1 - docs;
     const setupMd = await skillPart("setup");
     // Count declarations, so an unrelated limit such as "25 MB" is ignored.
@@ -1314,7 +1319,7 @@ describe("GET /skill.md", () => {
       skillEtag(offEnv, undefined, await skillRuntimeFlags(offEnv)),
     );
     expect(off.headers.get("etag")).not.toBe(etag);
-    expect(await off.text()).toContain("New Docs creation is off");
+    expect(await off.text()).not.toContain("edit_doc");
     const nm = await get(`${APP}/skill.md`, {
       headers: { "if-none-match": etag ?? "" },
     });
@@ -1462,7 +1467,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         { PLAN: "free", HOSTED: "1" },
       ]) {
         const e = E(over);
-        expect(docsAvailable(e)).toBe(true);
+        expect(docsAvailable(e, { "docs.enabled": true })).toBe(true);
         const toolsMd = await skillPart("tools", e);
         const setupMd = await skillPart("setup", e);
         expect(toolSections(toolsMd).has("edit_doc")).toBe(true);
@@ -1590,7 +1595,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         await checkParity(
           "free",
           { PLAN: "free", HOSTED: "" },
-          true,
+          creation,
           creation,
           creation,
         );
@@ -1772,9 +1777,9 @@ describe("import skill part and MCP resource (#1627)", () => {
       expect(on.headers.get("etag")).not.toBe(off.headers.get("etag"));
       const onText = await on.text();
       const offText = await off.text();
-      expect(offText).toContain("New Docs creation is off.");
+      expect(offText).not.toContain("edit_doc");
       expect(onText).not.toContain("New Docs creation is off.");
-      expect(offText.replace("\nNew Docs creation is off.\n", "")).toBe(onText);
+      expect(offText).toBe(onText);
       expect(offText.includes("/_oa/react-v1/")).toBe(react);
     },
   );

@@ -55,8 +55,8 @@ describe("the gate: hosted, Workers Paid, and Workers Free SQLite DO", () => {
   it("docsAvailable by deployment", () => {
     expect(docsAvailable({ HOSTED: "1" })).toBe(true);
     expect(docsAvailable({ PLAN: "paid" })).toBe(true);
-    expect(docsAvailable({ PLAN: "free" })).toBe(true);
-    expect(docsAvailable({})).toBe(true);
+    expect(docsAvailable({ PLAN: "free" })).toBe(false);
+    expect(docsAvailable({})).toBe(false);
   });
 
   it("a self-host on PLAN=free: allowed via SQLite DO", async () => {

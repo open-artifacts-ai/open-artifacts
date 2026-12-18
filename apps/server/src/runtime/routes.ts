@@ -36,7 +36,6 @@ import {
   interactiveSession,
   planOfMember,
   planRefusal,
-  requireAccess,
 } from "../auth/authz.js";
 import {
   can,
@@ -54,8 +53,11 @@ import { refuseViewOnly } from "../billing/plan.js";
 import {
   DOC_FLAG_USER_HEADER,
   DOC_MAX_BYTES,
+  DOC_NAME_HEADER,
+  DOC_NAMED_HEADER,
   DOC_ROLE_HEADER,
   DOC_VERSION_HEADER,
+  DOC_VIEWER_HEADER,
   type DocRole,
 } from "../docs/room.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
@@ -759,8 +761,10 @@ export function mountRuntime(app: AppType): void {
         "bad_request",
         'This artifact is not a doc. Use GET /api/v1/artifacts/:id/events for live versions, or create a doc with format "doc".',
       );
-    if (!docsAvailable(c.env))
-      throw docCreationOpen(c.env) ? docsNeedPaid() : docsUnavailable();
+    const docFlags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
+      allowStale: false,
+    });
+    if (!docsAvailable(c.env, docFlags)) throw docsUnavailable();
     const rooms = c.env.DOC_ROOM;
     if (!rooms)
       throw new HTTPException(503, { message: "doc rooms unavailable" });
@@ -802,18 +806,39 @@ export function mountRuntime(app: AppType): void {
     }
     return rooms
       .get(rooms.idFromName(artifactId))
-      .fetch("https://runtime.invalid/doc", {
-        headers: {
-          Upgrade: "websocket",
-          [ACTOR_HEADER]: actor,
-          [AUTHZ_AT_HEADER]: String(authzAt),
-          [DOC_ROLE_HEADER]: role,
-          [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
-          ...(role === "suggest" && who.kind === "user"
-            ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
-            : {}),
+      .fetch(
+        `https://runtime.invalid/doc${c.req.query("acks") === "1" ? "?acks=1" : ""}`,
+        {
+          headers: {
+            Upgrade: "websocket",
+            [ACTOR_HEADER]: actor,
+            [AUTHZ_AT_HEADER]: String(authzAt),
+            [DOC_ROLE_HEADER]: role,
+            [DOC_NAMED_HEADER]:
+              !hidesAgents(who) &&
+              who.kind === "user" &&
+              namedEvents(
+                who.user,
+                r.level,
+                r.artifact.visibility as Visibility,
+              )
+                ? "1"
+                : "0",
+            ...(who.kind === "user"
+              ? {
+                  [DOC_NAME_HEADER]: encodeURIComponent(
+                    (who.user.name || "Someone").slice(0, 80),
+                  ),
+                  [DOC_VIEWER_HEADER]: who.user.id,
+                }
+              : {}),
+            [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+            ...(role !== "read" && who.kind === "user"
+              ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
+              : {}),
+          },
         },
-      });
+      );
   });
 
   // The doc's live Yjs state over REST (#4270), served by the DocRoom DO: for

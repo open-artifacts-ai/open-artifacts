@@ -51,6 +51,7 @@ import {
   storeCall as call,
   decisionSubscriptionsEnabled,
   designBoardInVersion,
+  matchesLiveQuote,
   type PageProof,
   pageOf,
   pagePublisher,
@@ -389,21 +390,26 @@ export async function checkAnchor(
   beforeVerify?: () => Promise<void>,
   /** #4540: whether this caller has `design.html_artboards`; artboard pins fail closed without it. */
   artboardPins?: () => Promise<boolean>,
+  request?: RequestCaller,
 ): Promise<CheckedAnchor> {
   const p = anchorInputSchema.safeParse(raw);
   if (!p.success)
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
   const input = p.data;
+  const positions: Uint8Array[] = [];
   if (input.kind === "text" && input.yjs) {
     if (a.doc !== 1)
       throw new ApiError(
         "invalid_anchor",
         "Yjs anchors are available on docs only",
       );
+
     for (const value of [input.yjs.from, input.yjs.to]) {
       try {
         const bytes = Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
         const position = Y.decodeRelativePosition(bytes);
+        if (position.tname !== null) throw new Error("Named root");
+        positions.push(bytes);
         const encoded = Y.encodeRelativePosition(position);
         if (
           encoded.length !== bytes.length ||
@@ -493,6 +499,19 @@ export async function checkAnchor(
     };
   }
   await beforeVerify?.();
+  if (
+    input.yjs &&
+    (!request ||
+      !(await matchesLiveQuote(
+        env as Env,
+        request,
+        a.id,
+        positions[0]!,
+        positions[1]!,
+        input.exact,
+      )))
+  )
+    throw new ApiError("invalid_anchor", "Live quote unavailable or changed");
   const found = await verifyQuote(env, a.id, version, input);
   // An html page's own code receives the anchor in the frame: its free-text
   // block hint is never stored.
@@ -3600,6 +3619,7 @@ async function addThreadInner(
     take,
     async () =>
       viewer.caller ? isDesignHtmlArtboardsEnabled(env, viewer.caller) : false,
+    viewer.caller,
   );
   if (!taken) await take();
   const page0 =

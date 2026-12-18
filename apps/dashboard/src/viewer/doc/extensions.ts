@@ -1,4 +1,4 @@
-import { isAllowedHref } from "@oa/doc-schema";
+import { isAllowedHref, resolvePosition } from "@oa/doc-schema";
 import { Extension, type Extensions } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
@@ -13,7 +13,6 @@ import {
   type CommentAnchorsConfig,
   commentAnchorsExtension,
   decodeRelPos,
-  relPosToPmPos,
 } from "./commentAnchors";
 import {
   CaretActivity,
@@ -335,8 +334,20 @@ function agentEditHighlightExtension(
               const frag = ydoc.getXmlFragment("default");
               const decos: Decoration[] = [];
               for (const entry of active.values()) {
-                const a = relPosToPmPos(state.doc, ydoc, frag, entry.from);
-                const b = relPosToPmPos(state.doc, ydoc, frag, entry.to);
+                const a = resolvePosition(
+                  state.doc,
+                  ydoc,
+                  frag,
+                  entry.from,
+                  true,
+                );
+                const b = resolvePosition(
+                  state.doc,
+                  ydoc,
+                  frag,
+                  entry.to,
+                  true,
+                );
                 if (a !== null && b !== null && a < b) {
                   decos.push(
                     Decoration.inline(a, b, {
@@ -399,8 +410,14 @@ export function collabExtensions(opts: {
     CollaborationCaret.configure({
       provider: opts.provider,
       user: { ...opts.user, cid: opts.ydoc.clientID },
-      render: (u) => renderCaret(u, opts.outsider, activity),
-      selectionRender: (u) => renderSelection(u, opts.outsider),
+      render: (u) =>
+        u.kind === "agent" && opts.highlightsEnabled?.() === false
+          ? document.createElement("span")
+          : renderCaret(u, opts.outsider, activity),
+      selectionRender: (u) =>
+        u.kind === "agent" && opts.highlightsEnabled?.() === false
+          ? {}
+          : renderSelection(u, opts.outsider),
     }),
     caretFlags(opts.provider, activity),
     ...(opts.mentionKeyHandlerRef

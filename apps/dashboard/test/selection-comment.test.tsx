@@ -105,7 +105,7 @@ describe("SelectionComment", () => {
     });
   });
 
-  it("sits above the selection with a mouse, below it on a touch screen", () => {
+  it("sits above the selection with a mouse, defers to the shell on touch", () => {
     const { select } = setup();
     select();
     expect(
@@ -113,7 +113,7 @@ describe("SelectionComment", () => {
         screen.getByRole("button", { name: "Comment" })
           .parentElement as HTMLElement
       ).style.top,
-    ).toBe("60px");
+    ).toBe("56px");
     document.getSelection()?.removeAllRanges();
     act(() => {
       document.dispatchEvent(new Event("selectionchange"));
@@ -126,15 +126,8 @@ describe("SelectionComment", () => {
         removeEventListener() {},
       }) as unknown as MediaQueryList) as typeof window.matchMedia;
     select();
-    // Below: the selection's bottom (120) plus 8.
-    expect(
-      (
-        screen.getByRole("button", { name: "Comment" })
-          .parentElement as HTMLElement
-      ).style.top,
-    ).toBe("128px");
+    expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
   });
-
   it("ignores a selection outside the doc", () => {
     setup();
     const out = document.createElement("p");
@@ -154,11 +147,6 @@ describe("SelectionComment", () => {
     const { select } = setup();
     select(0, 0);
     const button = screen.getByRole("button", { name: "Comment" });
-    expect(button.className).toContain("bg-[var(--oa-surface)]");
-    expect(button.className).toContain("dark:bg-[var(--oa-surface)]");
-    expect(button.className).toContain("hover:bg-[var(--oa-surface-2)]");
-    expect(button.className).toContain("dark:hover:bg-[var(--oa-surface-2)]");
-    expect(button.className).not.toContain("dark:bg-input/30");
-    expect(button.className).not.toContain("dark:hover:bg-input/50");
+    expect(button).toHaveClass("oa-doc-pill");
   });
 });

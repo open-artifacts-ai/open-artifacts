@@ -494,7 +494,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         isLiveDoc &&
         path === "doc.json" &&
         input.includeContent &&
-        docsAvailable(env);
+        docsAvailable(env, t.flags);
       if (!file && !virtualLiveDocJson) throw notFound();
       // #4363: attachmentOnly, readable parents and the page's attachments
       // as this caller may see them, while artifacts.attachments is on.
@@ -518,7 +518,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         // materialize live doc.json even when the saved version only has doc.md).
         if (isLiveDoc) {
           const rooms = env.DOC_ROOM;
-          if (rooms && docsAvailable(env)) {
+          if (rooms && docsAvailable(env, t.flags)) {
             const live = await rooms
               .get(rooms.idFromName(input.id))
               [path === "doc.json" ? "json" : "markdown"]()
@@ -604,7 +604,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool(
     "list_artifacts",
-    toolConfig("list_artifacts", sp, docsAvailable(env)),
+    toolConfig("list_artifacts", sp, docsAvailable(env, t.flags)),
     (input) =>
       guard(async () => {
         if (
@@ -964,7 +964,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   );
 
   // #1100, #4142: offered only where docs are (as publish_artifact's doc format is).
-  if (docsAvailable(env))
+  if (docsAvailable(env, t.flags))
     server.registerTool("edit_doc", toolConfig("edit_doc", sp), (input) =>
       guard(async () => {
         const { id, ...body } = input;

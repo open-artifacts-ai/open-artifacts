@@ -950,6 +950,12 @@ export function createDocRoom(
               to: f.to,
             });
         }
+        if (frame.type === "error" && awaitingAcks > 0) {
+          awaitingAcks = 0;
+          hydratedAckPosition = 0;
+          if (frame.code === "rate_limited" || frame.code === "bad_update")
+            publish();
+        }
         // rate_limited and bad_update (#2154) come just before a 1013 or 1007
         // close, which the close handler answers; they say nothing themselves.
         if (
@@ -960,8 +966,6 @@ export function createDocRoom(
           error = typeof frame.code === "string" ? frame.code : "error";
           fullFromHello = false;
           if (error === DOC_TOO_LARGE_CODE) {
-            awaitingAcks = 0;
-            hydratedAckPosition = 0;
             if (unacknowledgedHydratedDiff || pendingHydratedDiff)
               unsent = false;
             unacknowledgedHydratedDiff = null;
