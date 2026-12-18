@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.535.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.535.2...v0.535.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop,notifications:** add Desktop notifications settings card with local test ([#5143](https://github.com/open-artifacts-ai/open-artifacts/issues/5143)) ([84bb9bd](https://github.com/open-artifacts-ai/open-artifacts/commit/84bb9bd36213d8e33a8b742541751576e410b26f))
+
 ## [0.535.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.535.1...v0.535.2) (2026-12-18)
 
 
