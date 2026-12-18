@@ -133,6 +133,7 @@ import {
 import { CommentPictures } from "./pictures/view";
 import { PICTURE_WORDS } from "./pictures/words";
 import { besideWidth, placeBeside } from "./pinPlacement";
+import { useReactionError } from "./ReactionCard";
 import { useRoving } from "./roving";
 import {
   pairSuggestionThreads,
@@ -1926,6 +1927,7 @@ function CommentRow({
   c,
   root,
   toggleReaction,
+  reactionError,
   allProblems,
   replyHere,
 }: {
@@ -1934,6 +1936,7 @@ function CommentRow({
   c: CommentT;
   root: boolean;
   toggleReaction: ReturnType<typeof useToggleReaction>["mutate"];
+  reactionError?: React.ReactNode;
   /** The thread's new delivery problems per comment, computed once in ThreadCard. */
   allProblems: ReturnType<typeof newProblems>;
   /** #3042: open this thread's reply box (the card focuses it, not its own top). */
@@ -2200,6 +2203,7 @@ function CommentRow({
           viewerId={api.viewerId}
           onToggle={react}
         />
+        {reactionError}
         <Delivery
           c={c}
           guest={api.guest}
@@ -2313,6 +2317,9 @@ function ThreadCard({
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
   const reaction = useToggleReaction(api.artifactId, api.guest);
+  const reactionError = useReactionError(
+    api.reactionCards ? reaction.failed : undefined,
+  );
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
   // and the scroll, so the card does not jump to its top and steal the focus.
@@ -2592,6 +2599,7 @@ function ThreadCard({
               thread={t}
               c={first}
               toggleReaction={reaction.mutate}
+              reactionError={reactionError(first.id)}
               allProblems={allProblems}
               root
               replyHere={replyHere}
@@ -2623,6 +2631,7 @@ function ThreadCard({
                   thread={t}
                   c={c}
                   toggleReaction={reaction.mutate}
+                  reactionError={reactionError(c.id)}
                   allProblems={allProblems}
                   root={false}
                   replyHere={replyHere}
@@ -2631,15 +2640,7 @@ function ThreadCard({
             </ul>
           )}
         </div>
-        {api.reactionCards && reaction.failed && (
-          <p
-            role="status"
-            data-reaction-error=""
-            className="ml-8 text-[12px] text-destructive"
-          >
-            Couldn’t save your reaction. Try again.
-          </p>
-        )}
+        {reactionError()}
         {statusErr != null && (
           <p role="alert" className={`${TXT} text-destructive`}>
             {statusErr}

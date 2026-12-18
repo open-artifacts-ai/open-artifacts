@@ -11,6 +11,11 @@ import {
 import { trayFlag } from "./inbox-tray";
 import { mcpWithToken } from "./mcp-client";
 
+test.afterEach(async ({ page }) => {
+  // The Inbox flag override can still be fetching /me after a toggle.
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 async function discussion(page: Page, pat: string) {
   const { id } = await publishViaApi(pat, {
     title: "Three days in the Dolomites",
@@ -49,11 +54,36 @@ async function discussion(page: Page, pat: string) {
     react,
     url: `/a/${id}?panel=open&tab=comments`,
     path: R.commentReactions(id, thread.id, commentId),
+    replies: R.commentReplies(id, thread.id),
   };
 }
 
 const eyes = (page: Page) => page.locator('[data-reaction-pill="👀"]');
 const card = (page: Page) => page.locator("[data-reaction-card]");
+const refuseReaction = (page: Page, path: string) =>
+  page.route(`**${path}`, (route) =>
+    route.fulfill({
+      status: 403,
+      json: { error: { code: "forbidden", message: "Read only" } },
+    }),
+  );
+
+async function expectClearOfError(page: Page) {
+  // The card must not cover the error or protrude past the right edge.
+  await expect
+    .poll(() =>
+      card(page).evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const error = document
+          .querySelector("[data-reaction-error]")
+          ?.getBoundingClientRect();
+        return (
+          box.right <= innerWidth - 12 && !!error && box.bottom <= error.top
+        );
+      }),
+    )
+    .toBe(true);
+}
 
 test("the viewer and Inbox inspect real agent and human reactions and keep Escape local", async ({
   page,
@@ -129,35 +159,53 @@ test("the quick bar leaves the last pill reachable and a refused click keeps its
   await page.setViewportSize({ width: 1280, height: 480 });
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await page.goto(url);
+  await page.clock.install();
   const pill = page.locator('[data-reaction-pill="✅"]');
   await pill.hover();
   await expect(card(page).locator("strong")).toHaveText("Product");
   await expect(card(page)).toBeInViewport({ ratio: 1 });
-  await page.route(`**${path}`, (route) =>
-    route.fulfill({
-      status: 403,
-      json: { error: { code: "forbidden", message: "Read only" } },
-    }),
-  );
+  await refuseReaction(page, path);
   await pill.click();
   const error = page.getByText("Couldn’t save your reaction. Try again.");
-  await expect(error).toBeVisible();
+  await expect(error).toBeInViewport({ ratio: 1 });
+  // The pane moving the pill out from under the pointer fires pointerleave.
+  await page.clock.fastForward(140);
+  await expect(pill).toBeInViewport({ ratio: 1 });
+  await expect(card(page)).toBeInViewport({ ratio: 1 });
   await expect(pill).toHaveAttribute("aria-pressed", "false");
   await expect(card(page).locator("strong")).toHaveText("Product");
-  // The card must not cover the error or protrude past the right edge.
-  await expect
-    .poll(() =>
-      card(page).evaluate((el) => {
-        const box = el.getBoundingClientRect();
-        const error = document
-          .querySelector("[data-reaction-error]")
-          ?.getBoundingClientRect();
-        return (
-          box.right <= innerWidth - 12 && !!error && box.bottom <= error.top
-        );
-      }),
-    )
-    .toBe(true);
+  await expectClearOfError(page);
+});
+
+test("a refusal stays beside the affected pill above a long reply", async ({
+  page,
+  member,
+}) => {
+  const { url, path, replies } = await discussion(page, member.pat);
+  const reply = await page.request.post(replies, {
+    headers: { "X-OA-Request": "1" },
+    data: { body: "Added it to the last stop on day three. ".repeat(28) },
+  });
+  await expect(reply).toBeOK();
+  await page.setViewportSize({ width: 1280, height: 480 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await refuseReaction(page, path);
+  await page.goto(url);
+  const pill = eyes(page);
+  // Start near the upper edge, where the card would cover a new error.
+  await pill.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await pill.hover();
+  await expect(card(page)).toBeVisible();
+  await pill.click();
+  const row = page.locator("[data-comment]").first();
+  await expect(
+    row.getByText("Couldn’t save your reaction. Try again."),
+  ).toBeInViewport({ ratio: 1 });
+  await expect(pill).toBeInViewport({ ratio: 1 });
+  await expect(pill).toHaveAttribute("aria-pressed", "false");
+  await expect(card(page)).toBeInViewport({ ratio: 1 });
+  await expect(card(page).locator("strong")).toHaveText("Product");
+  await expectClearOfError(page);
 });
 
 test("signed-out readers can inspect the server's masked actor without a write", async ({
@@ -268,11 +316,12 @@ test.describe("touch inspection", () => {
       await expect(card(page).locator("strong")).toHaveText("Product");
       await expect(
         page.getByText("Couldn’t save your reaction. Try again."),
-      ).toBeVisible();
+      ).toBeInViewport({ ratio: 1 });
+      await expect(pill).toBeInViewport({ ratio: 1 });
+      await expect(card(page)).toBeInViewport({ ratio: 1 });
       expect(writes).toBe(1);
     } finally {
       refuse();
-      await page.unrouteAll({ behavior: "ignoreErrors" });
     }
   });
 });

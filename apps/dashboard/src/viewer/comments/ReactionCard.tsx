@@ -36,20 +36,24 @@ function describe(r: CommentReaction, viewerId?: string | null) {
   };
 }
 
+const INSET = 12;
+const GAP = 6;
+const cardHeight = (pop: HTMLElement) => pop.scrollHeight + 2; // Both borders.
+
 /** #4994 · vPBeD2iVMhtqfPXi. The scroller bounds the card without clipping
  * it. Measure the actual wrapped text, including both borders. */
 function place(pill: HTMLElement, pop: HTMLElement, rail: HTMLElement | null) {
   const a = pill.getBoundingClientRect();
   const r = rail?.getBoundingClientRect();
   const vv = window.visualViewport;
-  const top = Math.max(r?.top ?? 0, vv?.offsetTop ?? 0) + 12;
-  const bottom = Math.min(r?.bottom ?? Infinity, viewBottom()) - 12;
-  const left = Math.max(r?.left ?? 0, vv?.offsetLeft ?? 0) + 12;
+  const top = Math.max(r?.top ?? 0, vv?.offsetTop ?? 0) + INSET;
+  const bottom = Math.min(r?.bottom ?? Infinity, viewBottom()) - INSET;
+  const left = Math.max(r?.left ?? 0, vv?.offsetLeft ?? 0) + INSET;
   const right =
     Math.min(
       r?.right ?? Infinity,
       vv ? vv.offsetLeft + vv.width : window.innerWidth,
-    ) - 12;
+    ) - INSET;
   if (
     !a.width ||
     !a.height ||
@@ -60,11 +64,10 @@ function place(pill: HTMLElement, pop: HTMLElement, rail: HTMLElement | null) {
   )
     return false;
   pop.style.maxWidth = `${Math.min(252, right - left)}px`;
-  const up = a.top - 6 - top;
-  const down = bottom - a.bottom - 6;
-  const height = pop.scrollHeight + 2;
-  // A refusal sits after the thread. Keep it readable even when it's
-  // immediately below the last pill.
+  const up = a.top - GAP - top;
+  const down = bottom - a.bottom - GAP;
+  const height = cardHeight(pop);
+  // An inline refusal can sit immediately below this pill.
   const error = pill
     .closest("[data-thread]")
     ?.querySelector("[data-reaction-error]");
@@ -72,11 +75,81 @@ function place(pill: HTMLElement, pop: HTMLElement, rail: HTMLElement | null) {
     (down < height && up > down) ||
     (up >= height &&
       !!error &&
-      error.getBoundingClientRect().top < a.bottom + 6 + height);
+      error.getBoundingClientRect().top < a.bottom + GAP + height);
   pop.style.maxHeight = `${Math.max(36, above ? up : down)}px`;
-  pop.style.top = `${above ? a.top - 6 - pop.offsetHeight : a.bottom + 6}px`;
+  pop.style.top = `${above ? a.top - GAP - pop.offsetHeight : a.bottom + GAP}px`;
   pop.style.left = `${Math.max(left, Math.min(right - pop.offsetWidth, a.left))}px`;
   return true;
+}
+
+/** Prefer the end of the thread, as in the mock. If revealing the refusal
+ * would scroll the pill away, put it directly under that comment's reactions. */
+export function useReactionError(failed?: {
+  comment: string;
+  emoji: CommentReactionEmoji;
+}) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [inline, setInline] = useState<typeof failed>();
+  const inlineId = failed === inline ? failed?.comment : undefined;
+  useLayoutEffect(() => {
+    const error = ref.current;
+    const box = scrollerOf(error);
+    if (!failed || !error || !box) return;
+    const head = box.querySelector<HTMLElement>("[data-comments-header]");
+    const foot = box.querySelector<HTMLElement>("[data-oa-action-outlet]");
+    const bounds = box.getBoundingClientRect();
+    const top = Math.max(
+      bounds.top + (head?.offsetHeight ?? 0),
+      window.visualViewport?.offsetTop ?? 0,
+    );
+    const bottom = Math.min(
+      bounds.bottom - (foot?.offsetHeight ?? 0),
+      viewBottom(),
+    );
+    const rect = error.getBoundingClientRect();
+    const delta =
+      rect.bottom > bottom ? Math.ceil(rect.bottom - bottom) + 8 : 0;
+    const row = error
+      .closest("[data-thread]")
+      ?.querySelector(`[data-comment="${CSS.escape(failed.comment)}"]`);
+    const pill = row?.querySelector(`[data-reaction-pill="${failed.emoji}"]`);
+    const anchor = (
+      pill ??
+      row?.querySelector("[data-reaction-pills]") ??
+      row
+    )?.getBoundingClientRect();
+    if (!inlineId && delta > 0 && anchor && anchor.top - delta < top + INSET) {
+      setInline(failed);
+      return;
+    }
+    // At the top edge the card would cover a nearby error. Make room
+    // for the flip above the pill, keeping the 6px gap and 12px inset.
+    const card = pill?.hasAttribute("data-open")
+      ? document.querySelector<HTMLElement>("[data-reaction-card]")
+      : null;
+    if (card && anchor) {
+      const space = cardHeight(card) + GAP;
+      if (
+        rect.top < anchor.bottom + space &&
+        anchor.top - space < top + INSET
+      ) {
+        box.scrollTop -= Math.ceil(top + INSET + space - anchor.top);
+        return;
+      }
+    }
+    if (delta) box.scrollTop += delta;
+  }, [failed, inlineId]);
+  return (comment?: string) =>
+    failed && comment === inlineId ? (
+      <p
+        ref={ref}
+        role="status"
+        data-reaction-error=""
+        className={`${inlineId ? "mt-1" : "ml-8"} text-[12px] text-destructive`}
+      >
+        Couldn’t save your reaction. Try again.
+      </p>
+    ) : null;
 }
 
 /** A zero-count pill disappears. Keep focus in its row, including when a
@@ -204,7 +277,9 @@ export function ReactionPill({
     if (e.pointerType !== "mouse") return;
     window.clearTimeout(leave.current);
     leave.current = window.setTimeout(() => {
-      if (!anchor?.matches(":focus-visible")) show(null);
+      // Scrolling a refusal into view can move a focused pill out from
+      // under a stationary mouse. Keep the card until focus leaves too.
+      if (anchor !== document.activeElement) show(null);
     }, 140);
   }
 

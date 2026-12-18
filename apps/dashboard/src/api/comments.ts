@@ -1501,7 +1501,7 @@ export const useToggleReaction = (id: string, guest = false) => {
   const mutationKey = reactionKey(id);
   // The mutation observer only reports the last call. A different emoji
   // can still fail while that call is in flight.
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<ReactionTarget>();
   const mut = useMutation<
     ToggleReactionResult,
     ApiClientError,
@@ -1510,7 +1510,7 @@ export const useToggleReaction = (id: string, guest = false) => {
   >({
     mutationKey,
     onMutate: (v) => {
-      setFailed(false);
+      setFailed(undefined);
       const current = qc
         .getQueryData<CommentList>(commentsKey(id))
         ?.threads.find((t) => t.id === v.thread)
@@ -1546,7 +1546,7 @@ export const useToggleReaction = (id: string, guest = false) => {
       );
     },
     // The pending overlay drops on error, exposing the latest confirmed list.
-    onError: () => setFailed(true),
+    onError: (_, target) => setFailed(target),
     onSettled: () => {
       void refreshComments(qc, id);
     },
