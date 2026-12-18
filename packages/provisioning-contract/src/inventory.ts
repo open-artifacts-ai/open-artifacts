@@ -10,6 +10,8 @@ export const HostModeSchema = z
   .enum(["serving", "paused", "closed"])
   .nullable();
 
+export const InstallTopologySchema = z.enum(["dedicated", "shared"]);
+
 /**
  * One install. `appHost` and `contentHost` come from its hosts row, so they
  * are null together for an install that has none yet (a create before its
@@ -24,6 +26,8 @@ export const InventoryInstallSchema = z
     /** From install_status. */
     state: InstallStateSchema,
     testHooks: z.boolean(),
+    /** Older inventory writers omit this. Absence is not evidence of a dedicated Worker. */
+    topology: InstallTopologySchema.optional(),
     mode: HostModeSchema,
   })
   .refine((r) => (r.appHost === null) === (r.contentHost === null), {

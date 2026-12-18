@@ -1,4 +1,9 @@
-import { OnboardingEventSchema, OnboardingPatchSchema, R } from "@oa/shared";
+import {
+  OnboardingEventSchema,
+  OnboardingPatchSchema,
+  R,
+  RATE_PREFIX,
+} from "@oa/shared";
 import type { Context } from "hono";
 import {
   caller,
@@ -48,7 +53,7 @@ export function mountOnboarding(app: AppType): void {
     // unmetered telemetry when the limiter isn't available.
     const limit = c.env.RL_ANON;
     if (!limit) return c.body(null, 204);
-    if (!(await limit.limit({ key: `onboarding-events:u:${user.id}` })).success)
+    if (!(await limit.limit({ key: RATE_PREFIX.onboarding + user.id })).success)
       throw new ApiError("rate_limited", "Too many requests", undefined, {
         "retry-after": "60",
       });

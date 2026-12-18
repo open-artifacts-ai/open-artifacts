@@ -72,3 +72,11 @@ check `PRAGMA foreign_key_check`, and remove the staging tables before
 commit. The executable example is in
 `apps/server/test/node/decisions-rebuild.test.ts`; inventory other children
 of `artifacts` separately when writing the migration.
+
+## Hosted contract
+
+For rate limits, route authentication, hook refusals, Worker bindings,
+Durable Object introductions or server migrations, follow the
+[hosted contract guide](contracts/README.md). Run `pnpm generate-hosted-contract`
+and `pnpm check-hosted-contract` to identify the changes that need a
+compatibility and test disposition in the same PR.

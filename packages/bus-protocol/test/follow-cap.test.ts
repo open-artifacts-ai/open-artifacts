@@ -38,6 +38,24 @@ describe("follow capability", () => {
     }
   });
 
+  it("only accepts explicit ask_answered subscriptions with no claimed identity", () => {
+    for (const type of ["follow", "unfollow"]) {
+      const f = { v: 1, id: "a", type, artifact: "folder:abc", from_ref: "s1" };
+      const events = ["ask_answered"];
+      expect(client({ ...f, events })).toBe(true);
+      for (const invalid of [
+        [],
+        ["changed"],
+        ["ask_answered", "commented"],
+        [...events, ...events],
+        "ask_answered",
+        null,
+      ])
+        expect(client({ ...f, events: invalid })).toBe(false);
+      expect(client({ ...f, events, subscriber: "role:another" })).toBe(false);
+    }
+  });
+
   it("an artifact is 1 to 2048 well-formed characters, and from_ref is required", () => {
     const base = { v: 1, id: "f", from_ref: "s1", type: "follow" };
     expect(client({ ...base, artifact: "" })).toBe(false);

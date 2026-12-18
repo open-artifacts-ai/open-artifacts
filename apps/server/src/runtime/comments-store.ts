@@ -36,7 +36,7 @@ create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
-  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text, memory_proposal text, irreversible integer
+  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text, memory_proposal text, irreversible integer, notify text
 );
 create index if not exists comment_asks_thread on comment_asks (thread_id);
 create table if not exists comment_ask_picks (
@@ -177,7 +177,13 @@ export type StoredAsk = {
   options: AskOption[];
   recommended?: { optionId: string; why: string };
   to: StoredParty[];
+  /** Immutable same-member roster entries. Never addressees or participants. */
+  notify?: StoredAgent[];
   answer?: {
+    /** Server-only, scoped to this pick. Never inherited by a later pick. */
+    disclosed?: true;
+    /** IDs the bus accepted for this decision, for unsend and work choices. */
+    recipients?: string[];
     optionId: string;
     /** #2895: the decision is the decider's own words (optionId is ""). */
     ownWords?: string;
@@ -550,6 +556,7 @@ type AskRow = {
   options: string;
   recommended: string | null;
   addressees: string;
+  notify: string | null;
   answer: string | null;
   confirm: string | null;
   decider: string | null;
@@ -681,6 +688,7 @@ const askOf = (r: AskRow): StoredAsk => ({
       }
     : {}),
   to: JSON.parse(r.addressees) as StoredParty[],
+  ...(r.notify ? { notify: JSON.parse(r.notify) as StoredAgent[] } : {}),
   ...(r.handoffs
     ? { handoffs: JSON.parse(r.handoffs) as StoredAsk["handoffs"] }
     : {}),
@@ -710,7 +718,7 @@ function attachExtras(
   const ids = JSON.stringify(threadIds);
   const byId = new Map(comments.map((c) => [c.id, c]));
   for (const r of sql.exec<AskRow>(
-    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.irreversible, t.status
+    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.irreversible, a.notify, t.status
      from comment_asks a join comment_threads t on t.id = a.thread_id
      where a.thread_id in (select value from json_each(?))`,
     ids,
@@ -1030,8 +1038,8 @@ export function insertExtras(
   }
   if (x.ask)
     sql.exec(
-      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action, memory_proposal, irreversible)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action, memory_proposal, irreversible, notify)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       commentId,
       threadId,
       x.ask.question,
@@ -1046,6 +1054,7 @@ export function insertExtras(
       x.ask.shape === "signoff" ? (x.ask.signoffAction ?? null) : null,
       x.ask.memoryProposal ? JSON.stringify(x.ask.memoryProposal) : null,
       x.ask.irreversible ? 1 : null,
+      x.ask.notify ? JSON.stringify(x.ask.notify) : null,
     );
   const put = (kind: "mention" | "asker" | "asked", p: StoredAgent) =>
     sql.exec(
@@ -2087,7 +2096,7 @@ export function askRow(
     .exec<
       AskRow & { status: string; author: string; edited_at: string | null }
     >(
-      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.irreversible, t.status, c.author, c.edited_at
+      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.irreversible, a.notify, t.status, c.author, c.edited_at
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,

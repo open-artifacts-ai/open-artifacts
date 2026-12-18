@@ -30,6 +30,7 @@ import { LoadError } from "../layout/LoadError";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { PAGE } from "../library/ui";
+import { useMemorySetup } from "../settings/useMemorySetup";
 import { Tip } from "../viewer/comments/threadAgents";
 import "../library/dndContextMenu.css";
 import "./memoryUi.css";
@@ -477,6 +478,7 @@ export function MemoryFolderView({
   isOwner: boolean;
 }) {
   const meta = folder.memory;
+  const canSetUp = useMemorySetup();
   const scope =
     meta?.scope ?? (folder.parentId === null ? "global" : "project");
   const alwaysOnCount = meta?.alwaysOnCount ?? 0;
@@ -868,9 +870,13 @@ export function MemoryFolderView({
           <div className="oa-mem-empty-box" data-memory-empty="">
             <b>No memories yet</b>
             <p>
-              Connect an agent to <code>/memory/mcp</code> and ask it to
-              remember a rule or project decision. Everything saved here stays
-              private to you.
+              {canSetUp && (
+                <>
+                  Connect an agent to <code>/memory/mcp</code> and ask it to
+                  remember a rule or project decision.{" "}
+                </>
+              )}
+              Everything saved here stays private to you.
             </p>
           </div>
         )}

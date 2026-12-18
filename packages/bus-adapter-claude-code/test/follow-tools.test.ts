@@ -58,6 +58,45 @@ describe("follow tools: shape", () => {
 });
 
 describe("follow tools: requests", () => {
+  it("prefixes decision-only targets even for older daemons and refuses unknown filters", async () => {
+    const d = daemon(() => ({
+      type: "followed",
+      ...entry,
+      artifact_id: "artifact:abc",
+    }));
+    const r = await call(
+      "follow",
+      { target: "abc", events: ["ask_answered"] },
+      d,
+    );
+    expect(d.frames).toEqual([
+      {
+        type: "follow",
+        artifact: "artifact:abc",
+        events: ["ask_answered"],
+        late: true,
+      },
+    ]);
+    expect(r.content).toEqual([
+      { type: "text", text: followText(URL_A, "artifact:abc") },
+    ]);
+    expect(followText(URL_A, "artifact:abc")).toContain("ask_answered only");
+    await call(
+      "unfollow",
+      { target: "space:abc", events: ["ask_answered"] },
+      d,
+    );
+    expect(d.frames[1]).toMatchObject({
+      type: "unfollow",
+      artifact: "space:abc",
+      events: ["ask_answered"],
+    });
+    expect(
+      (await call("follow", { target: "abc", events: ["edited"] }, d)).isError,
+    ).toBe(true);
+    expect(d.frames).toHaveLength(2);
+  });
+
   it("follow sends the artifact only (never an address) and says what the agent gets", async () => {
     const d = daemon(() => ({ type: "followed", ...entry }));
     const r = await call(

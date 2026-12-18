@@ -47,6 +47,7 @@ import {
   parseGithubLogin,
   parseGithubRepoFullName,
   parseGithubTarget,
+  RATE_PREFIX,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { authConfig } from "../auth/config.js";
@@ -54,6 +55,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import { ASK_FOLLOW_COUNT } from "../page-reads/index.js";
 import { sha256Hex, sha256HexBytes } from "../util/crypto.js";
 import { audit, userActor } from "./audit.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
@@ -665,6 +667,7 @@ const INSERT_GITHUB_FOLLOW = `insert into github_follows
   where (
     (select count(*) from follows where user_id = ?1)
     + (select count(*) from github_follows where user_id = ?1)
+    + ${ASK_FOLLOW_COUNT}
   ) < ?9
   on conflict do nothing
   returning created_at as createdAt`;
@@ -1031,7 +1034,9 @@ export async function handleGithubWebhook(
   // 4. Rate limit per installation.
   const rl = env.RL_GITHUB_WEBHOOK ?? env.RL_ANON_WRITES;
   if (rl) {
-    const key = `gh-wh:${authConfig(env).installKey}:inst:${installationId ?? "none"}`;
+    const key =
+      RATE_PREFIX.githubWebhook +
+      `${authConfig(env).installKey}:inst:${installationId ?? "none"}`;
     if (!(await rl.limit({ key })).success) {
       logInfo("github_webhook_rate_limited", { installationId });
       return { status: 429 };

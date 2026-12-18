@@ -120,6 +120,16 @@ const key = z.string().regex(COMMENT_KEY_RE);
 export const KeyRefSchema = z.object({ key });
 export type KeyRef = z.infer<typeof KeyRefSchema>;
 
+// #5062. Only opaque, artifact-scoped roster keys. No owner, authority,
+// display name or bus address can be supplied by an Ask author.
+const notifyKey = z
+  .string()
+  .regex(/^(?:agent:|role:[1-9A-HJ-NP-Za-km-z]{16}:)[0-9a-f]{32}$/);
+const notifyDisplay = z
+  .array(z.strictObject({ key: notifyKey, name: z.string().min(1).max(64) }))
+  .min(1)
+  .max(ASK_TO_MAX);
+
 /**
  * #2263: the risky action an option carries out, named by the agent that
  * wrote the ask. The server turns the actions an ask names, and the member's
@@ -245,6 +255,8 @@ export const CommentAskSchema = z
     options: askOptions,
     recommended: askRecommended,
     to: z.array(CommentAuthorSchema),
+    /** Read-only handoff recipients for the asker's own member. Never voters. */
+    notify: notifyDisplay.optional(),
     /** #2381: who decides. Absent on a client built before it: read the asker's own user. */
     decider: CommentAuthorSchema.optional(),
     /** #2381: set when the asker named someone other than its own user as decider: the asker, as an author. */
@@ -327,10 +339,12 @@ export const CommentAskSchema = z
         /**
          * #1797: your user's yes, computed for the caller by the server: typed,
          * picked by the caller's own person, on an ask the caller's own person
-         * wrote (as themselves or through an agent). Never set by a client.
+         * wrote (as themselves or through an agent). Agent reads require
+         * authorship or a server-verified role disclosed on the original card.
+         * Never set by a client or inherited through a follow.
          */
         yes: z.boolean(),
-        /** The posting agent may follow this named teammate’s work choice. */
+        /** An action-free work choice for the asker or a verified recipient. Never approval. */
         workChoice: z.literal(true).optional(),
       })
       .optional(),
@@ -579,7 +593,7 @@ export const CompactAnswerSchema = z.object({
   at: z.string(),
   by: z.string(),
   yes: z.boolean(),
-  /** The posting agent may follow this named teammate’s work choice. */
+  /** An action-free work choice for the asker or a verified recipient. Never approval. */
   workChoice: z.literal(true).optional(),
 });
 export type CompactAnswer = z.infer<typeof CompactAnswerSchema>;
@@ -661,6 +675,12 @@ export const AskInputSchema = z
       }),
     recommended: askRecommended,
     to: z.array(KeyRefSchema).min(1).max(ASK_TO_MAX),
+    /** Same-user roles or linked sessions to notify only when decided. */
+    notify: z
+      .array(z.strictObject({ key: notifyKey }))
+      .min(1)
+      .max(ASK_TO_MAX)
+      .optional(),
     /** #2381: a person (member who can edit the page) who decides. Default: the asker's own user. Never on an ask that names an action. */
     decider: KeyRefSchema.extend({
       /** #3801: why this person decides. Only with a decider other than the asker's own user (400 otherwise); trimmed, 1 to 280 characters, one line. */
@@ -755,6 +775,9 @@ export type ReplyBody = z.infer<typeof ReplyBodySchema>;
 
 /** POST R.commentAnswer body. */
 export const AnswerBodySchema = z.object({
+  /** #5062. Only the interactive card that showed both the author and
+   * these recipients may echo the exact list. Omitted on older clients. */
+  displayedNotify: notifyDisplay.optional(),
   reason: z.string().trim().min(1).max(280).optional(),
   /** Append to this answer timestamp only. */
   addToAnswer: z.string().min(1).max(40).optional(),
@@ -876,6 +899,8 @@ export type ListUserDecisionsInput = z.infer<
 /** #2688: the catch-up read. Timestamps are ISO 8601 with a zone (for example 2026-11-19T10:00:00Z). */
 export const ListCommentsInputSchema = z.strictObject({
   id: IdSchema,
+  /** #5062. Return only eligible keys for ask.notify on this page. */
+  notifyTargets: z.literal(true).optional(),
   status: z.enum(["open", "resolved", "all"]).optional(),
   /** Only threads with an ask of yours whose answer came after this time. */
   answeredSince: SinceIso.optional(),

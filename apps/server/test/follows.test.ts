@@ -19,9 +19,10 @@ import {
   vi,
 } from "vitest";
 import { createApp } from "../src/app.js";
-import { callerOf as memberCaller } from "../src/auth/authz.js";
+import { accessLevel, callerOf as memberCaller } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { ApiError, appOrigin } from "../src/http/errors.js";
+import { decisionFollowers, trashFolder } from "../src/page-reads/index.js";
 import {
   patch,
   publish,
@@ -47,6 +48,7 @@ import {
 import { eraseMember } from "../src/services/members.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { api, login, requestCallerFor as mintTestCaller } from "./helpers.js";
 
 const app = createApp();
@@ -159,6 +161,160 @@ describe("shouldNotifyFollower (the one rule for `changed`)", () => {
   });
   it("the publishing member too: yes (#1292, the user's decision)", () => {
     expect(shouldNotifyFollower("a", "a")).toBe(true);
+  });
+});
+
+describe("decision subscriptions (#5062)", () => {
+  const env = {
+    ...E,
+    FLAG_OVERRIDES: "asks.decision_subscriptions=true,folders.enabled=true",
+  };
+  const to = agent("Lead");
+  const opts = {
+    subscriber: `agent:${"c".repeat(64)}`,
+    events: ["ask_answered"],
+  } as const;
+
+  it("uses only the caller's visible folder trail, even when a direct page grant remains", async () => {
+    const owner = await mk("tree-owner");
+    const reader = await mk("tree-reader");
+    const seed = { spaceId: owner.userId, createdBy: owner.userId };
+    const root = await insertFolder(seed);
+    const child = await insertFolder({ ...seed, parentId: root });
+    const sealed = await insertFolder({ ...seed, kind: "sealed" });
+    const id = await create(
+      owner,
+      { folderId: child, comments: "everyone" },
+      env,
+    );
+    await putShare(env, owner.member, id, {
+      email: reader.email,
+      role: "commenter",
+    });
+    const caller = memberCaller(reader.member);
+    const destinations = async () => {
+      const access = await accessLevel(env, caller, id);
+      if (!access) throw new Error("Missing direct page grant");
+      return decisionFollowers(env, caller, access);
+    };
+    for (const target of [
+      `folder:${root}`,
+      `space:${owner.userId}`,
+      `folder:${sealed}`,
+    ])
+      await expect(
+        follow(env, reader.userId, to, target, opts),
+      ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      follow(env, owner.userId, to, `folder:${sealed}`, opts),
+    ).rejects.toMatchObject({ code: "not_found" });
+    const grant = await insertShareRow({
+      resourceId: root,
+      granteeId: reader.email,
+      createdBy: owner.userId,
+      role: "editor",
+    });
+    await follow(env, reader.userId, to, `folder:${root}`, opts);
+    await follow(env, owner.userId, to, id, opts);
+    expect(await destinations()).toEqual([opts.subscriber]);
+    await env.DB.prepare("delete from share_rows where id=?").bind(grant).run();
+    expect(await destinations()).toEqual([]);
+    await follow(env, reader.userId, to, id, opts);
+    expect(await destinations()).toEqual([opts.subscriber]);
+    await env.DB.prepare("update artifacts set comments=0 where id=?")
+      .bind(id)
+      .run();
+    expect(await destinations()).toEqual([]);
+    await expect(
+      follow(env, reader.userId, to, id, opts),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("keeps decision follows separate from page traffic, independent of display names", async () => {
+    const u = await mk("queue");
+    const id = await create(u, { comments: "everyone" }, env);
+    const first = await follow(env, u.userId, to, id, opts);
+    const other = { ...opts, subscriber: `role:${newId()}` };
+    expect(await follow(env, u.userId, to, first.url, opts)).toEqual(first);
+    expect(await following(env, u.userId, to, other)).toEqual([]);
+    expect(await following(env, u.userId, agent("Renamed"), opts)).toEqual([
+      first,
+    ]);
+    expect(await followRows(id)).toBe(0);
+    expect((await unfollow(env, u.userId, to, id, other)).removed).toBe(false);
+    await follow(env, u.userId, to, id);
+    expect(
+      (await following(env, u.userId, to, opts))
+        .map((row) => row.artifactId)
+        .sort(),
+    ).toEqual([id, `artifact:${id}`].sort());
+    expect((await unfollow(env, u.userId, to, id, opts)).removed).toBe(true);
+    expect(
+      (await following(env, u.userId, to, opts)).map((row) => row.artifactId),
+    ).toEqual([id]);
+    for (const bad of [
+      `https://other.invalid/a/${id}`,
+      `folder:${id}`,
+      "space:unknown",
+      "https://github.com/x/y/pull/42",
+    ])
+      await expect(follow(env, u.userId, to, bad, opts)).rejects.toMatchObject({
+        code: "not_found",
+      });
+  });
+
+  it("removes a trashed scope and leaves unrelated scopes in place", async () => {
+    const u = await mk("trash");
+    const folder = await insertFolder({
+      spaceId: u.userId,
+      createdBy: u.userId,
+    });
+    const id = await create(u, { comments: "everyone", folderId: folder }, env);
+    await follow(env, u.userId, to, id, opts);
+    await follow(env, u.userId, to, `folder:${folder}`, opts);
+    await follow(env, u.userId, to, `space:${u.userId}`, opts);
+    await softDelete(env, u.member, id);
+    expect(
+      (await following(env, u.userId, to, opts))
+        .map((row) => row.artifactId)
+        .sort(),
+    ).toEqual([`folder:${folder}`, `space:${u.userId}`]);
+    const nested = await insertFolder({
+      spaceId: u.userId,
+      createdBy: u.userId,
+      parentId: folder,
+    });
+    const nestedPage = await create(
+      u,
+      { comments: "everyone", folderId: nested },
+      env,
+    );
+    await follow(env, u.userId, to, `folder:${nested}`, opts);
+    await follow(env, u.userId, to, nestedPage, opts);
+    expect(await trashFolder(env, u.member, folder)).toEqual({ pages: 1 });
+    expect(
+      (await following(env, u.userId, to, opts)).map((row) => row.artifactId),
+    ).toEqual([`space:${u.userId}`]);
+  });
+
+  it("shares the quota with ordinary and GitHub follows and preserves idempotence at the cap", async () => {
+    const u = await mk("quota");
+    const id = await create(u, { comments: "everyone" }, env);
+    const first = await follow(env, u.userId, to, id, opts);
+    await env.DB.batch(
+      Array.from({ length: FOLLOW_LIMIT - 1 }, (_, i) =>
+        env.DB.prepare(
+          "insert into follows (user_id,artifact_id,namespace,agent_name,created_at) values (?,?,'ns',?,?)",
+        ).bind(u.userId, id, `a${i}`, i),
+      ),
+    );
+    expect(await follow(env, u.userId, to, id, opts)).toEqual(first);
+    await expect(follow(env, u.userId, to, id)).rejects.toMatchObject({
+      code: "follow_limit",
+    });
+    await expect(
+      follow(env, u.userId, to, `space:${u.userId}`, opts),
+    ).rejects.toMatchObject({ code: "follow_limit" });
   });
 });
 

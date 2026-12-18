@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "hosted-contract.test.ts checks regeneration, legacy rate keys and refusal cases. staging-fixtures.test.ts covers old readers and guarded transitions.",
+  "changes": ["add hosted.v1"]
+}

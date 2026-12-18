@@ -347,7 +347,12 @@ async function checkAxe(page: Page) {
 
 function buildSearchPayload(
   url: URL,
-  opts?: { paginate?: boolean; forceError?: boolean; empty?: boolean },
+  opts?: {
+    paginate?: boolean;
+    forceError?: boolean;
+    empty?: boolean;
+    updates?: InboxSearchItem[];
+  },
 ): InboxSearchResponse {
   const q = url.searchParams.get("q") ?? "";
   const scope = (url.searchParams.get("scope") ??
@@ -397,7 +402,7 @@ function buildSearchPayload(
   } else if (scope === "updates") {
     items = q.includes("type:mention")
       ? [{ ...UPDATE_1, kind: "mention" }]
-      : [UPDATE_1];
+      : (opts?.updates ?? [UPDATE_1]);
   } else if (scope === "decisions" || scope === "all") {
     const changed = parsed.filters.is.includes("changed");
     items = decisionHistory.filter(
@@ -476,6 +481,7 @@ async function mockInboxEnv(
     searchV2: boolean;
     foldersEnabled?: boolean;
     paginate?: boolean;
+    updates?: InboxSearchItem[];
     failSearch?: boolean;
     palette?: boolean;
   },
@@ -514,7 +520,7 @@ async function mockInboxEnv(
         });
       }
       return route.fulfill({
-        json: buildSearchPayload(url, { paginate: opts.paginate }),
+        json: buildSearchPayload(url, opts),
       });
     }
     if (url.pathname === R.inboxFacets) {
@@ -594,6 +600,73 @@ for (const vp of [
       ).toBe(0);
       await saveShot(page, `two-${scene}${vp.width}${theme}`);
     };
+
+    test(`#5044 unread edge stays distinct from selection, focus and Needs you at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(vp);
+      await page.emulateMedia({ colorScheme: theme });
+      await page.addInitScript(() =>
+        localStorage.setItem("oa:shortcuts", "on"),
+      );
+      await mockInboxEnv(page, {
+        searchV2: true,
+        updates: [
+          UPDATE_1,
+          {
+            ...UPDATE_1,
+            id: "u_2",
+            text: "Read note",
+            readAt: UPDATE_1.createdAt,
+          },
+        ],
+      });
+      await page.goto("/inbox?mock=off");
+      const edge = { pseudo: "before" } as const;
+      const needs = page.locator(".oa-ib-row.needs").first();
+      const amber =
+        theme === "light" ? "rgb(232, 178, 44)" : "rgb(201, 154, 30)";
+      await expect(needs).toHaveCSS(
+        "box-shadow",
+        `${amber} 3px 0px 0px 0px inset`,
+      );
+      await expect(needs).toHaveCSS("content", "none", edge);
+
+      await page.getByRole("tab", { name: /Updates/ }).click();
+      const row = page.locator('[data-inbox-search-row="u_1"]');
+      const read = page.locator('[data-inbox-search-row="u_2"]');
+      const accent =
+        theme === "light" ? "rgb(35, 80, 208)" : "rgb(127, 156, 255)";
+      await expect(row).toHaveCSS("background-color", accent, edge);
+      await expect(row).toHaveCSS("left", "0px", edge);
+      await expect(row.locator("[data-unread-dot]")).toHaveCount(0);
+      const tint = await row.evaluate(
+        (el) => getComputedStyle(el).backgroundColor,
+      );
+      await expect(read).not.toHaveCSS("background-color", tint);
+      await page.locator('[data-inbox-group="page"]').click();
+      await expect(page.locator(".oa-ib-list-box")).toHaveCSS(
+        "overflow",
+        "clip",
+      );
+      await page.locator(".oa-ib-grp-toggle").click();
+      await expect(row).toHaveCSS("left", "0px", edge);
+      await expect(row).toHaveCSS("width", "4px", edge);
+      await expect(read).toHaveCSS("content", "none", edge);
+      await page.keyboard.press("j");
+      await expect(row).toHaveCSS("outline-width", "2px");
+      await expect(row).toHaveCSS("left", "4px", edge);
+      await expect(row).toHaveCSS("background-color", tint);
+      await page.keyboard.press("x");
+      await expect(row.getByRole("checkbox")).toBeChecked();
+      await expect(row).not.toHaveCSS("background-color", tint);
+      await expect(row).toHaveCSS("background-color", accent, edge);
+      await page.keyboard.press("j");
+      await expect(read).toHaveCSS("outline-width", "2px");
+      await expect(read).toHaveCSS("box-shadow", "none");
+      await expect(read).toHaveCSS("content", "none", edge);
+      await expect(row).toHaveCSS("left", "0px", edge);
+    });
 
     test(`#4986 row metadata wraps without separators and filters by project at ${vp.label} ${theme}`, async ({
       page,
@@ -1409,7 +1482,8 @@ for (const source of ["Open", "title", "keyboard", "legacy", "bell"] as const) {
           ? '[data-inbox-item="u_1"]'
           : '[data-inbox-search-row="u_1"]',
     );
-    await expect(row.locator("[data-unread-dot]")).toBeVisible();
+    const unreadLink = row.getByRole("link", { name: /, unread$/ });
+    await expect(unreadLink).toBeVisible();
     if (source === "keyboard") {
       await page.keyboard.press("j");
       await expect(row).toHaveAttribute("data-focused", "true");
@@ -1422,7 +1496,7 @@ for (const source of ["Open", "title", "keyboard", "legacy", "bell"] as const) {
       await link.click({ modifiers: ["ControlOrMeta"] });
       await (await opened).close();
       expect(reads).toEqual([]);
-      await expect(row.locator("[data-unread-dot]")).toBeVisible();
+      await expect(unreadLink).toBeVisible();
       await link.click();
     }
     // a_docs has no Viewer fixture. The route changes, but the thread never loads.

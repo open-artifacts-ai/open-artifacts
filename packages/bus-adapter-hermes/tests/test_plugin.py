@@ -237,6 +237,17 @@ class Tools(unittest.TestCase):
             [{"type": "follow", "artifact": "https://x.test/a/abc"}],
         )
 
+    def test_follow_decisions_only(self):
+        entry = {"artifact_id": "artifact:abc", "url": "https://x.test/a/abc", "followed_at": "2026-11-09T10:00:00.000Z"}
+        ctx, _, _, link = plugin({"follow": {"type": "followed", **entry}})
+        out = call(ctx, "oabus_follow", {"target": "abc", "events": ["ask_answered"]}, session_id="root-1")
+        self.assertIn("ask_answered only", out)
+        self.assertEqual(link.requests[0]["events"], ["ask_answered"])
+        self.assertEqual(link.requests[0]["artifact"], "artifact:abc")
+        bad = call(ctx, "oabus_follow", {"target": "abc", "events": []}, session_id="root-1")
+        self.assertIn("ask_answered", json.loads(bad)["error"])
+        self.assertEqual(len(link.requests), 1)
+
     def test_unfollow_and_following(self):
         entry = {"artifact_id": "abc", "url": "https://x.test/a/abc", "followed_at": "2026-11-09T10:00:00.000Z"}
         ctx, *_ = plugin({"unfollow": {"type": "unfollowed", "removed": False}, "following": {"type": "follows", "follows": [entry]}})

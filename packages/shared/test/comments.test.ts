@@ -434,6 +434,25 @@ describe("asks and mentions (#1535)", () => {
     expect(R.artifactAgents("a")).toBe("/api/v1/artifacts/a/agents");
   });
 
+  it("accepts only bounded, opaque notify keys, never caller-asserted identities or permissions", () => {
+    const agent = { key: `agent:${"b".repeat(32)}` };
+    const role = { key: `role:123456789ABCDEFG:${"a".repeat(32)}` };
+    const valid = (notify: unknown) =>
+      AskInputSchema.safeParse({ ...ask("me"), notify }).success;
+    expect(valid([agent, role])).toBe(true);
+    for (const v of [
+      [],
+      [{}],
+      [{ key: "me" }],
+      [{ key: "Manager" }],
+      [{ ...role, yes: true }],
+      [{ ...agent, name: "Manager" }],
+      [{ key: "role:123" }],
+      Array(11).fill(agent),
+    ])
+      expect(valid(v)).toBe(false);
+  });
+
   it("bounds on asks, options and keys; recommended must be an option", () => {
     expect(AskInputSchema.safeParse(ask("agent:codex")).success).toBe(true);
     const bad = (a: unknown) => AskInputSchema.safeParse(a).success;

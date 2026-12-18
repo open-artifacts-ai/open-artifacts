@@ -399,17 +399,24 @@ describe("dashboard onboarding signals (#5032)", () => {
     expect(JSON.stringify(events)).not.toContain("Secret");
   });
 
-  it("distinguishes Memory prompt copies from copying an MCP URL", async () => {
+  it("counts both Memory prompts and excludes the manual MCP URL", async () => {
     const copy = copyStub();
     const events = setup("/memory");
-    fireEvent.click(await screen.findByRole("button", { name: "Copy URL" }));
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+    fireEvent.click(await screen.findByText("Set up manually"));
+    fireEvent.click(screen.getByRole("button", { name: "Copy URL" }));
+    fireEvent.click(screen.getByText("2. Save your first memory"));
+    for (const button of screen.getAllByRole("button", {
+      name: "Copy prompt",
+    })) {
+      fireEvent.click(button);
+    }
     await waitFor(() =>
       expect(events).toEqual([
         { event: "onboarding_prompt_copied", source: "memory", surface: "web" },
+        { event: "onboarding_prompt_copied", source: "memory", surface: "web" },
       ]),
     );
-    expect(copy).toHaveBeenCalledTimes(2);
+    expect(copy).toHaveBeenCalledTimes(3);
   });
 
   it("counts a connection prompt after clipboard success, and ignores a failed copy", async () => {

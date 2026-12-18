@@ -1,4 +1,8 @@
-import { type CommentAuthor, PRESENCE_PALETTE_SIZE } from "@oa/shared";
+import {
+  type AnimalId,
+  type CommentAuthor,
+  PRESENCE_PALETTE_SIZE,
+} from "@oa/shared";
 import { Bot } from "lucide-react";
 import { AppMark, agentLocation, tidyToken } from "../../bus/AgentApp";
 import { AnimalIcon } from "../presence/animals";
@@ -27,36 +31,50 @@ export function initials(name: string): string {
 const linkedFace = (a: CommentAuthor) =>
   a.kind === "agent" && a.linked === true && a.animal ? a.animal : null;
 
-/** The tile itself: a linked agent's animal in a palette square, or the dashed
- * outline robot (no animal, no colour) when it is not linked. `small` is the
- * inline size for chips and lines. */
-function AgentTile({
+// #5047, Dufk4JXUDc94dpo2. Strokes scale with the SVG. The dashed border
+// needs more room than a solid tile, so the robot has its own size.
+const TILES = {
+  16: {
+    box: "size-4 rounded-sm",
+    glyph: "size-[15px]",
+    stroke: 2.4,
+    bot: "size-3",
+  },
+  20: {
+    box: "size-5 rounded-md",
+    glyph: "size-[19px]",
+    stroke: 2.25,
+    bot: "size-[15px]",
+  },
+  24: {
+    box: "size-6 rounded-md",
+    glyph: "size-6",
+    stroke: 2,
+    bot: "size-[18px]",
+  },
+  28: {
+    box: "size-7 rounded-md",
+    glyph: "size-[26px]",
+    stroke: 2,
+    bot: "size-[21px]",
+  },
+  48: {
+    box: "size-12 rounded-[10px]",
+    glyph: "size-10",
+    stroke: 2,
+    bot: "size-9",
+  },
+};
+
+/** A linked agent's animal in a palette square, or the dashed robot. */
+export function AgentTile({
   animal,
-  small = false,
-  medium = false,
-  large = false,
+  size = 24,
 }: {
   animal: { id: string; color: number } | null;
-  small?: boolean;
-  /** 20px, for the participants group (#2174). */
-  medium?: boolean;
-  /** 48px, for the profile card (#3939). */
-  large?: boolean;
+  size?: keyof typeof TILES;
 }) {
-  const box = large
-    ? "size-12 rounded-[10px]"
-    : medium
-      ? "size-5 rounded-md"
-      : small
-        ? "size-4 rounded"
-        : "size-6 rounded-md";
-  const glyph = large
-    ? "size-6"
-    : medium
-      ? "size-3"
-      : small
-        ? "size-2.5"
-        : "size-3.5";
+  const { box, glyph, stroke, bot } = TILES[size];
   if (animal) {
     const n = PRESENCE_PALETTE_SIZE;
     const color = `var(--oa-presence-${((animal.color % n) + n) % n})`;
@@ -69,7 +87,11 @@ function AgentTile({
         style={{ backgroundColor: color }}
         className={`flex ${box} shrink-0 items-center justify-center text-white`}
       >
-        <AnimalIcon id={animal.id as never} className={glyph} />
+        <AnimalIcon
+          id={animal.id as AnimalId}
+          className={glyph}
+          strokeWidth={stroke}
+        />
       </span>
     );
   }
@@ -80,7 +102,7 @@ function AgentTile({
       data-linked="false"
       className={`flex ${box} shrink-0 items-center justify-center border border-dashed border-muted-foreground bg-transparent text-muted-foreground`}
     >
-      <Bot className={glyph} />
+      <Bot className={bot} strokeWidth={2.2} />
     </span>
   );
 }
@@ -109,9 +131,7 @@ export function PartyFace({
   if (guest || (p.linked === undefined && !robot)) return null;
   return (
     <AgentTile
-      small={!medium && !large}
-      medium={medium}
-      large={large}
+      size={large ? 48 : medium ? 20 : 16}
       animal={p.linked && p.animal ? p.animal : null}
     />
   );
@@ -176,9 +196,7 @@ export function AuthorFace({
   return (
     <AgentTile
       animal={linkedFace(a)}
-      small={small}
-      medium={medium}
-      large={large}
+      size={large ? 48 : medium ? 20 : small ? 16 : 24}
     />
   );
 }

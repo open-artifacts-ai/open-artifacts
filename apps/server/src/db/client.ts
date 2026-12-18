@@ -31,6 +31,7 @@ const PAGE_LINKED = [
   "pushPending",
   "uploads",
   "follows",
+  "askFollows",
   "commentPictures",
   "chatPictures",
   "spaces",

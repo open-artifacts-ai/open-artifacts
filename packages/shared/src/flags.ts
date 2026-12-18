@@ -236,6 +236,7 @@ export const RUNTIME_FLAGS = [
   FOLDER_PROJECT_LINKS_FLAG,
   BULK_MCP_MOVE_FLAG,
   "asks.undo_send",
+  "asks.decision_subscriptions",
   THEME_PICKER_FLAG,
   SETTINGS_DIRECTORY_FLAG,
 ] as const;
@@ -319,6 +320,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [FOLDER_PROJECT_LINKS_FLAG]: false,
   [BULK_MCP_MOVE_FLAG]: false,
   "asks.undo_send": false,
+  "asks.decision_subscriptions": false,
   [THEME_PICKER_FLAG]: false,
   [SETTINGS_DIRECTORY_FLAG]: false,
 };
@@ -381,6 +383,7 @@ export const RuntimeFlagsSchema = z.object({
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
   "asks.undo_send": z.boolean().default(false),
+  "asks.decision_subscriptions": z.boolean().default(false),
   [THEME_PICKER_FLAG]: z.boolean().default(false),
   [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
 });
@@ -579,6 +582,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
   "asks.undo_send": { tier: "internal" },
+  "asks.decision_subscriptions": { tier: "internal" },
   [THEME_PICKER_FLAG]: { tier: "internal" },
   [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
 };

@@ -1,0 +1,85 @@
+/* #5007, H3SFMmsjWNxnSvJm. */
+[data-memory-web="true"] .oa-mem-ob-btn-copy.primary:not(.is-copied) {
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  border-color: transparent;
+}
+[data-memory-web="true"] .primary:hover {
+  filter: brightness(0.93);
+}
+[data-memory-web="true"] .oa-mem-ob-btn-copy {
+  height: 32px;
+}
+[data-memory-web="true"] .oa-mem-ob-prompt-text {
+  user-select: all;
+  line-height: 1.55;
+}
+[data-memory-web="true"] details summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+}
+[data-memory-web="true"] summary::-webkit-details-marker {
+  display: none;
+}
+[data-memory-web="true"] .manual {
+  margin-top: 9px;
+}
+[data-memory-web="true"] .manual summary {
+  font-weight: 550;
+  color: var(--oa-accent-fg);
+  font-size: 13px;
+  width: fit-content;
+}
+[data-memory-web="true"] .starter summary {
+  justify-content: space-between;
+  margin-bottom: 0;
+}
+[data-memory-web="true"] .starter summary svg {
+  color: var(--oa-text-muted);
+}
+[data-memory-web="true"] details[open] > summary svg {
+  transform: rotate(90deg);
+}
+[data-memory-web="true"] details[open] > summary {
+  margin-bottom: 10px;
+}
+[data-memory-web="true"] .oa-mem-ob-privacy {
+  margin-top: 18px;
+}
+[data-memory-web="true"] .oa-mem-connect {
+  display: inline-flex;
+  align-items: center;
+  color: var(--oa-accent-fg);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  min-height: 30px;
+}
+[data-memory-web="true"] .oa-mcp-message:not(:empty) {
+  margin-top: 6px;
+}
+@media (max-width: 639px) {
+  [data-memory-web="true"] .oa-mem-ob-wrap {
+    padding: 9px 0 25px;
+  }
+  [data-memory-web="true"] .oa-mem-ob-btn-copy,
+  [data-memory-web="true"] details summary {
+    min-height: 38px;
+  }
+  [data-memory-web="true"] .oa-mem-ob-card-title {
+    font-size: 14px;
+  }
+  [data-memory-web="true"] .oa-mem-ob-card-sub {
+    font-size: 13px;
+  }
+  [data-memory-web="true"] .oa-mem-ob-hero {
+    margin-bottom: 15px;
+  }
+  [data-memory-web="true"] .oa-mem-connect {
+    min-height: 40px;
+  }
+}

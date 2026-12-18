@@ -1215,6 +1215,24 @@ describe("follow tools (#1317)", () => {
     expect(sent(d)[0]).not.toHaveProperty("name");
   });
 
+  it("forwards decisions without falling back to an ordinary page follow", async () => {
+    const { d, p } = await at(() => ({
+      type: "followed",
+      ...entry,
+      artifact_id: "artifact:abc",
+    }));
+    expect(
+      await p.call("follow", { target: "abc", events: ["ask_answered"] }),
+    ).toBe(followText(entry.url, "artifact:abc"));
+    expect(sent(d)).toMatchObject([
+      { type: "follow", artifact: "artifact:abc", events: ["ask_answered"] },
+    ]);
+    await expect(
+      p.call("follow", { target: "abc", events: [] }),
+    ).rejects.toThrow("ask_answered");
+    expect(sent(d)).toHaveLength(1);
+  });
+
   it("unfollow says whether it was followed", async () => {
     const { p } = await at(() => ({ type: "unfollowed", removed: false }));
     expect(await p.call("unfollow", { artifact: "abc" })).toBe(

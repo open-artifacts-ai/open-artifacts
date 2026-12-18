@@ -96,6 +96,7 @@ import {
   scopeCapStatements,
   scopeFullRefusal,
   sharedByName,
+  trashDecisionFollows,
 } from "../page-reads/index.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
@@ -2158,6 +2159,7 @@ export async function softDelete(
     env.DB.prepare(
       `delete from follows where artifact_id = ? and exists (select 1 from artifacts where ${mine})`,
     ).bind(id, ...mineArgs),
+    trashDecisionFollows(env, a, now),
     ...(opts.extraStatements?.(now) ?? []),
   ]);
   if (!res[0]?.meta.changes) {
