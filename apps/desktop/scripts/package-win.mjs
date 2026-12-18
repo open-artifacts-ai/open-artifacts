@@ -14,6 +14,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
+import { hasPreloads, stagePreloads } from "./desktop-preloads.mjs";
 import {
   ensureElectronBinary,
   loadElectronManifest,
@@ -83,13 +84,11 @@ function installerPath(desktopRoot, version) {
 
 function ensureBuiltDist(desktopRoot) {
   const mainEntry = join(desktopRoot, "dist", "main", "electron-main.mjs");
-  const preloadEntry = join(desktopRoot, "dist", "preload", "entry.cjs");
   const rendererHtml = join(desktopRoot, "dist", "renderer", "index.html");
   if (
     existsSync(mainEntry) &&
-    existsSync(preloadEntry) &&
+    hasPreloads(desktopRoot) &&
     existsSync(join(desktopRoot, "dist", "main", "workspace.js")) &&
-    existsSync(join(desktopRoot, "dist", "preload", "tray.cjs")) &&
     existsSync(rendererHtml)
   ) {
     return;
@@ -254,17 +253,10 @@ async function stageWindowsApp(desktopRoot, version) {
     join(appDir, "dist", "main", "electron-main.mjs"),
   );
   copyFileSync(
-    join(desktopRoot, "dist", "preload", "entry.cjs"),
-    join(appDir, "dist", "preload", "entry.cjs"),
-  );
-  copyFileSync(
     join(desktopRoot, "dist", "main", "workspace.js"),
     join(appDir, "dist", "main", "workspace.js"),
   );
-  copyFileSync(
-    join(desktopRoot, "dist", "preload", "tray.cjs"),
-    join(appDir, "dist", "preload", "tray.cjs"),
-  );
+  stagePreloads(desktopRoot, appDir);
   cpSync(
     join(desktopRoot, "dist", "renderer"),
     join(appDir, "dist", "renderer"),

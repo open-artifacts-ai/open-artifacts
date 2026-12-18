@@ -73,6 +73,17 @@ describe("desktop IPC contract", () => {
     ).toThrow(IpcValidationError);
   });
 
+  it("allows Quick Open searches but blocks the old invisible Find command", () => {
+    const workspace = (action: string) =>
+      validateIpcRequest(
+        "app:workspace-action",
+        { action, query: "ridge" },
+        { sender: VALID_SENDER },
+      );
+    expect(workspace("search")).toEqual({ action: "search", query: "ridge" });
+    expect(() => workspace("find")).toThrow(IpcValidationError);
+  });
+
   it("rejects any filesystem path input on folders:pick-and-add", () => {
     expect(
       validateIpcRequest("folders:pick-and-add", {}, { sender: VALID_SENDER }),

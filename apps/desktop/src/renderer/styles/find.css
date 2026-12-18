@@ -1,0 +1,125 @@
+/* Desktop Find, uoPePrzfSr755chC. The native child is exactly the size
+   of this bar. Its breakpoint follows the parent workspace width. */
+.oa-find-root,
+.oa-find-root body,
+.oa-find-root #root {
+  background: transparent;
+  overflow: hidden;
+}
+
+.oa-find {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  background: var(--oa-surface);
+  border-radius: 10px;
+  box-shadow:
+    var(--oa-shadow-2),
+    0 7px 21px -8px #11192f38;
+}
+
+.oa-find-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-border);
+  padding: 0 9px;
+  border-radius: var(--oa-radius-md);
+  color: var(--oa-text-muted);
+  margin-right: 4px;
+}
+
+.oa-find-field:focus-within {
+  box-shadow: 0 0 0 3px var(--oa-accent-soft);
+  border-color: var(--oa-accent);
+  background: var(--oa-surface);
+}
+
+.oa-find-field svg {
+  flex: none;
+}
+
+.oa-find-field input {
+  border: 0;
+  outline: none;
+  padding: 0;
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  color: var(--oa-text);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.oa-find-field input::placeholder {
+  color: var(--oa-text-muted);
+}
+
+.oa-find-field output {
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-find-field output.none {
+  color: var(--oa-danger);
+}
+
+.oa-find button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  border-radius: 6px;
+  font-weight: 500;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  flex: none;
+  color: var(--oa-text-2);
+}
+
+.oa-find button:hover:enabled {
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+
+.oa-find button:active:enabled {
+  background: var(--oa-divider);
+}
+
+.oa-find button:focus-visible {
+  outline-offset: -2px;
+  outline: 2px solid var(--oa-focus);
+}
+
+.oa-find button:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.oa-find-sep {
+  height: 16px;
+  width: 1px;
+  background: var(--oa-divider);
+  margin: 0 3px;
+}
+
+.oa-find[data-compact] .oa-find-field {
+  gap: 5px;
+  padding: 0 7px;
+}
+
+.oa-find[data-compact] input {
+  font-size: 16px;
+}

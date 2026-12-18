@@ -1136,7 +1136,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     [bridge],
   );
   useEffect(() => {
-    if (!command || command === "find" || command === "commands") return;
+    if (!command || command === "commands") return;
     const folder =
       selectedFolder ??
       (command === "skipped"
@@ -1153,9 +1153,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     setCommand("");
   }, [command, selectedFolder, folders, handlePickFolder, bridge]);
   const dialogOpen =
-    !importState &&
-    !quitGuardDirtyTabs.length &&
-    (command === "find" || command === "commands");
+    !importState && !quitGuardDirtyTabs.length && command === "commands";
   useDialogFocusTrap(commandDialog, dialogOpen, closeCommand);
   const mod = os === "mac" ? "⌘" : "Ctrl+";
   const portal = useSettingsPortal(
@@ -1560,75 +1558,38 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               aria-labelledby="desktop-command"
               className="oa-native-dialog"
             >
-              <h2 id="desktop-command">
-                {command === "find" ? "Find in Page" : "Keyboard Shortcuts"}
-              </h2>
-              {command === "find" ? (
-                <form
-                  className="oa-dialog-actions"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const query = String(
-                      new FormData(event.currentTarget).get("query") ?? "",
-                    );
-                    closeCommand();
-                    void bridge?.app
-                      .workspace?.({ action: "find", query })
-                      .catch(() => undefined);
+              <h2 id="desktop-command">Keyboard Shortcuts</h2>
+              {Object.entries({
+                T: "New Tab",
+                N: "New Doc",
+                K: "Quick Open",
+                F: "Find in Page",
+                W: "Close Tab",
+                ",": "Settings",
+                "Shift+I": "Import Files",
+                "Shift+S": "Sync a Local Folder",
+              }).map(([key, label]) => (
+                <div
+                  key={key}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
                   }}
                 >
-                  <input
-                    aria-label="Find in Page"
-                    name="query"
-                    maxLength={200}
-                    style={{ minWidth: 0, flex: 1 }}
-                  />
-                  <button
-                    type="button"
-                    className="oa-btn sm"
-                    onClick={closeCommand}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" className="oa-btn accent sm">
-                    Find
-                  </button>
-                </form>
-              ) : (
-                <>
-                  {Object.entries({
-                    T: "New Tab",
-                    N: "New Doc",
-                    K: "Quick Open",
-                    F: "Find in Page",
-                    W: "Close Tab",
-                    ",": "Settings",
-                    "Shift+I": "Import Files",
-                    "Shift+S": "Sync a Local Folder",
-                  }).map(([key, label]) => (
-                    <div
-                      key={key}
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      {label}
-                      <kbd>
-                        {mod}
-                        {key}
-                      </kbd>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    className="oa-btn sm"
-                    onClick={closeCommand}
-                  >
-                    Done
-                  </button>
-                </>
-              )}
+                  {label}
+                  <kbd>
+                    {mod}
+                    {key}
+                  </kbd>
+                </div>
+              ))}
+              <button
+                type="button"
+                className="oa-btn sm"
+                onClick={closeCommand}
+              >
+                Done
+              </button>
             </div>
           </div>
         )}

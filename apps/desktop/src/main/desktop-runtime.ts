@@ -1591,7 +1591,7 @@ export function createDesktopRuntime(
       isWorkspaceDocument(contents, signedInOrigin())
     );
   }
-  async function command(action: string, query?: string) {
+  async function command(action: string) {
     const origin = signedInOrigin();
     if (!origin) return;
     const tab = activeTab();
@@ -1616,17 +1616,12 @@ export function createDesktopRuntime(
       await files.action({ action: "import" });
       return;
     }
-    if (
-      ["pick-folder", "skipped", "reveal", "find", "commands"].includes(
-        action,
-      ) &&
-      query === undefined
-    ) {
+    if (["pick-folder", "skipped", "reveal", "commands"].includes(action)) {
       opts.windowHost.focus();
       opts.windowHost.sendToChrome("app:state-changed", { command: action });
       return;
     }
-    if (!tab || tab.loadFailed) return;
+    if (!tab || tab.loadFailed || (action === "find" && !viewVisible)) return;
     const view = viewsByTabId.get(tab.id);
     if (!view?.workspaceContents || !isWorkspace(view.workspaceContents))
       return;
@@ -1636,7 +1631,7 @@ export function createDesktopRuntime(
       syncBoundsAndVisibility();
     }
     try {
-      await view.command?.(action, query);
+      await view.command?.(action);
     } catch {
       notice(
         action === "export"
@@ -2238,11 +2233,7 @@ export function createDesktopRuntime(
           show("workspace");
           return;
         }
-        if (req.action === "export" || req.action === "find")
-          return command(
-            req.action,
-            req.action === "find" ? req.query : undefined,
-          );
+        if (req.action === "export") return command(req.action);
         return files.action(req);
       },
       drop: (paths) => files.drop(paths),
