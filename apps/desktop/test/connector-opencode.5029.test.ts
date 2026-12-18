@@ -41,7 +41,10 @@ afterEach(() => {
 
 function homeDir() {
   const home = mkdtempSync(join(tmpdir(), "Desktop OpenCode 5029 "));
-  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  // Windows may still hold node.exe briefly after the final MCP probe exits.
+  cleanup.push(() =>
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 }),
+  );
   return home;
 }
 
