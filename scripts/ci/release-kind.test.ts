@@ -300,7 +300,9 @@ describe("release-kind: bad answers fail closed", () => {
       const w = { ...world, fail: { match: new RegExp(reEscape(frag)) } };
       const r = run(w, C);
       expect(r.go).toThrow(/could not read .* after 4 tries: HTTP 502/);
-      expect(r.waits).toEqual(RETRY_MS);
+      expect(r.waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual(
+        RETRY_MS,
+      );
     },
   );
   it("one bad gateway is retried and the run goes on", () => {
@@ -310,7 +312,9 @@ describe("release-kind: bad answers fail closed", () => {
     };
     const r = run(w, C);
     expect(r.go().isRelease).toBe(false);
-    expect(r.waits).toEqual([RETRY_MS[0]]);
+    expect(r.waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([
+      RETRY_MS[0],
+    ]);
   });
   it("non-JSON from the list or a PR read fails", () => {
     fails(

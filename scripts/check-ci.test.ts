@@ -1406,10 +1406,9 @@ describe("release-please", () => {
   });
 
   it("a stable release starts the cloud pin bump with an App token narrowed to that", () => {
-    // cloud #264: the bump no longer waits for the cloud repo's 6-hour timer.
     const job = wf("release-please.yml").jobs["cloud-pin-bump"];
     expect(job.needs).toEqual(["release-please"]);
-    expect(job.permissions).toEqual({});
+    expect(job.permissions).toEqual({ contents: "read" });
     expect(job.if).toContain(
       "needs.release-please.outputs.release_created == 'true'",
     );
@@ -1430,12 +1429,25 @@ describe("release-please", () => {
       "permission-actions": "write",
     });
     // The App token reaches only the dispatch, and it starts only pin-bump.
-    expect(job.steps).toHaveLength(2);
+    expect(JSON.stringify(job.steps.slice(2))).not.toContain(
+      "steps.app.outputs.token",
+    );
     expect(job.steps[1].run).toContain(
       "gh workflow run pin-bump.yml --repo open-artifacts-ai/open-artifacts-cloud --ref main",
     );
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
     expect(job.steps[1].env.GH_TOKEN).toBe("${{ steps.app.outputs.token }}");
+    const reader = job.steps.find((s: { id?: string }) => s.id === "reader");
+    expect(reader.with).toEqual({
+      ...Object.fromEntries(
+        Object.entries(app.with).filter(([k]) => k !== "permission-actions"),
+      ),
+      "permission-contents": "read",
+    });
+    const pin = job.steps.find((s: { id?: string }) => s.id === "pin");
+    expect(pin.env.CLOUD_TOKEN).toContain("steps.reader.outputs.token");
+    expect(pin.run).toContain("scripts/ci/verify-cloud-pin.ts");
+    expect(job.steps.at(-1).if).toBe("steps.pin.outputs.status == 'landed'");
   });
 
   it("release-please opens its PR with the release App token, so CI runs on it", () => {
@@ -1934,7 +1946,11 @@ describe("prod and staging tokens never cross", () => {
       expect(job.if).toContain("github.event_name == 'workflow_dispatch'");
       expect(job.if).toContain("github.ref == 'refs/heads/main'");
       // publish-npm (#2543): the build pins the published bus release.
-      expect(job.needs).toEqual(["release-please", "publish-npm"]);
+      expect(job.needs).toEqual([
+        "release-please",
+        "publish-npm",
+        "recover-npm",
+      ]);
       expect(job.if).not.toMatch(/event_name == 'push'/);
       expect(job.concurrency).toEqual({
         group: "prod",
@@ -2598,7 +2614,11 @@ describe("demo instance workflows", () => {
     const rp = wf("release-please.yml");
     const job = rp.jobs["deploy-demo"];
     it("runs in parallel with deploy-prod, only on a release and only when DEMO_ENABLED", () => {
-      expect([job.needs].flat()).toEqual(["release-please", "publish-npm"]);
+      expect([job.needs].flat()).toEqual([
+        "release-please",
+        "publish-npm",
+        "recover-npm",
+      ]);
       expect([rp.jobs["deploy-prod"].needs].flat()).not.toContain(
         "deploy-demo",
       );
@@ -2845,18 +2865,24 @@ describe("release-alert.yml", () => {
     expect(w.concurrency).toEqual({
       group: "release-alert",
       "cancel-in-progress": false,
+      queue: "max",
     });
   });
   const TITLE = "release-please failed";
   const SHA = "a".repeat(40);
   const OTHER = "b".repeat(40);
-  const issue = (number: number, title = TITLE) => ({ number, title });
+  const issue = (number: number, title = TITLE) => ({
+    number,
+    title,
+    body: "",
+    author: { login: "app/github-actions" },
+  });
   // The real shape of a run where only release-please failed (run
   // 42557712423): it is red and every job after it is skipped. With a
   // downstream list, release-please passed and those jobs ended as given.
   const DOWNSTREAM = ["deploy-landing", "deploy-prod", "publish-npm"];
-  const jobs = (...down: [string, string][]) => ({
-    jobs: [
+  const jobs = (...down: [string, string][]) => {
+    const list = [
       {
         name: "release-please",
         conclusion: down.length ? "success" : "failure",
@@ -2866,8 +2892,9 @@ describe("release-alert.yml", () => {
         conclusion: "skipped",
       })),
       ...down.map(([name, conclusion]) => ({ name, conclusion })),
-    ],
-  });
+    ].map((j) => ({ ...j, head_sha: SHA, run_id: 1, steps: [] }));
+    return { jobs: list, total_count: list.length };
+  };
   const alert = (
     conclusion: string,
     opts: {
@@ -2908,7 +2935,22 @@ describe("release-alert.yml", () => {
               op === "list"
                 ? JSON.stringify(opts.issues ?? [])
                 : op === "jobs"
-                  ? JSON.stringify(opts.jobs ?? jobs())
+                  ? JSON.stringify(
+                      opts.jobs ??
+                        (conclusion === "success"
+                          ? {
+                              jobs: [
+                                {
+                                  name: "release-please",
+                                  conclusion,
+                                  run_id: 1,
+                                  head_sha: opts.sha ?? SHA,
+                                },
+                              ],
+                              total_count: 1,
+                            }
+                          : jobs()),
+                    )
                   : "",
           };
         },
@@ -2929,7 +2971,9 @@ describe("release-alert.yml", () => {
     for (const fail of ["list", "jobs"] as const) {
       const r = alert("failure", { fail, times: 2 });
       expect(r.code).toBe(0);
-      expect(r.waits).toEqual([1000, 2000]);
+      expect(r.waits.map((ms) => Math.round(ms / 1000) * 1000)).toEqual([
+        1000, 2000,
+      ]);
       expect(r.writes).toHaveLength(1);
     }
     const lost = alert("failure", { fail: "write" });
@@ -2950,7 +2994,7 @@ describe("release-alert.yml", () => {
   it("lists open blocker issues with the exact arguments, once", () => {
     const r = alert("success");
     expect(r.calls.filter((c) => c.startsWith("issue list"))).toEqual([
-      "issue list --repo o/r --state open --label blocker --limit 100 --json number,title",
+      "issue list --repo o/r --state open --label blocker --limit 1000 --json number,title,body,author",
     ]);
   });
   it("reads the failed run's jobs from the event's jobs URL", () => {
@@ -2989,7 +3033,7 @@ describe("release-alert.yml", () => {
     expect(r.writes).toHaveLength(1);
     expect(r.writes[0]).toMatch(
       new RegExp(
-        `^issue create --repo o/r --title release-please failed at ${SHA} --label blocker --body .*deploy-prod.*close it if a newer release replaced it`,
+        `^issue create --repo o/r --title release-please failed at ${SHA} \\(deploy-prod\\) --label blocker --body .*deploy-prod.*successful check of this destination`,
       ),
     );
   });
@@ -3008,7 +3052,7 @@ describe("release-alert.yml", () => {
     expect(r.writes[0]).not.toContain(" at ");
   });
   it("a downstream failure again comments on that sha's issue", () => {
-    const t = `${TITLE} at ${SHA}`;
+    const t = `${TITLE} at ${SHA} (npm)`;
     const r = alert("failure", {
       jobs: jobs(["publish-npm", "failure"]),
       issues: [issue(7), issue(12, t)],
@@ -3023,13 +3067,12 @@ describe("release-alert.yml", () => {
       /^issue close 7 --repo o\/r --comment Green again: .*actions\/runs\/1/,
     );
   });
-  it("success closes the plain issue and the issue for its own sha", () => {
+  it("success closes the plain issue only when downstream proof is missing even at the same sha", () => {
     const r = alert("success", {
       issues: [issue(7), issue(12, `${TITLE} at ${SHA}`)],
     });
     expect(r.writes.map((c) => c.split(" ").slice(0, 3).join(" "))).toEqual([
       "issue close 7",
-      "issue close 12",
     ]);
   });
   it("a green run of another sha does not close a downstream failure's issue", () => {

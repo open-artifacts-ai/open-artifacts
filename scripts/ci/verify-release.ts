@@ -1,10 +1,20 @@
 // After a release deploys: prod /healthz and the landing's oa-version meta must
 // both show the released version, else open a `blocker` issue and fail.
+// Read-only deploy step: --tag vX.Y.Z --health-url https://<prod or demo>/healthz
 // Usage: node --experimental-strip-types scripts/ci/verify-release.ts --tag vX.Y.Z --repo owner/name [--demo-url URL] [--skip-prod] [--skip-landing]
-import { spawnSync } from "node:child_process";
+
 import { pathToFileURL } from "node:url";
+import { type Exec, execWith } from "./gh-read.ts";
+import { httpError, readWithRetry } from "./provider-read.ts";
+import { releaseBlockers } from "./release-blockers.ts";
+import { cmpSemver } from "./release-versions.ts";
+
+export type { Exec, ExecResult } from "./gh-read.ts";
+
+type Destination = "prod" | "landing" | "demo";
 
 const PROD = "https://artifacts.leourbina.com";
+const DEMO = "https://demo.open-artifacts.com";
 const SITE = "https://open-artifacts.com/";
 const TIMEOUT_MS = 180_000;
 const INTERVAL_MS = 10_000;
@@ -18,23 +28,6 @@ const NOT_LIVE_RE = new RegExp(`^Release v(${SEMVER}) not live(?::|$)`);
 const safeVersion = (v: unknown): string =>
   typeof v === "string" && SEMVER_RE.test(v) ? v : "no valid version";
 
-const triple = (v: string) =>
-  v.split("-")[0]?.split(".").map(Number) as [number, number, number];
-function cmp(a: string, b: string): number {
-  const [x, y] = [triple(a), triple(b)];
-  for (let i = 0; i < 3; i++) {
-    const d = (x[i] as number) - (y[i] as number);
-    if (d) return d;
-  }
-  return 0;
-}
-
-export type ExecResult = { code: number; stdout: string; stderr: string };
-export type Exec = (
-  cmd: string,
-  args: string[],
-) => ExecResult | Promise<ExecResult>;
-
 type Deps = {
   fetch: typeof fetch;
   sleep: (ms: number) => Promise<void>;
@@ -43,126 +36,122 @@ type Deps = {
 
 /** The `oa-version` meta tag's content, whatever the attribute order. */
 function metaVersion(html: string): string | null {
+  let version: string | null = null;
   for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
     const tag = m[0];
-    if (!/\bname\s*=\s*["']oa-version["']/i.test(tag)) continue;
-    return tag.match(/\bcontent\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
+    if (!/\sname\s*=\s*["']oa-version["']/i.test(tag)) continue;
+    if (version !== null) return "";
+    version = tag.match(/\scontent\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
   }
-  return null;
+  return version;
 }
 
-async function healthVersion(
+type Problem = { message: string; stale?: boolean };
+
+// Propagation of a valid older version can take minutes. A broken read gets
+// only the short provider budget and never re-enters the propagation loop.
+async function check(
   d: Deps,
-  base: string,
-  label: string,
+  destination: Destination,
+  url: string,
   want: string,
-): Promise<string | undefined> {
-  let res: Response;
-  try {
-    res = await d.fetch(`${base}/healthz`);
-  } catch {
-    return `${label} healthz unreachable`;
-  }
-  if (!res.ok) return `${label} healthz answered HTTP ${res.status}`;
+): Promise<Problem | undefined> {
+  const landing = destination === "landing";
+  const label = landing ? "landing" : `${destination} healthz`;
   let version: unknown;
   try {
-    version = ((await res.json()) as { version?: unknown }).version;
-  } catch {
-    return `${label} healthz did not answer JSON`;
+    version = await readWithRetry(async (signal) => {
+      const res = await d.fetch(url, {
+        signal,
+        redirect: "error",
+        cache: "no-store",
+      });
+      if (res.status !== 200) throw httpError(res, label);
+      if (landing) return metaVersion(await res.text());
+      const data = (await res.json()) as {
+        ok?: boolean;
+        version?: unknown;
+        errors?: unknown;
+      };
+      if (data?.ok !== true || "errors" in data) throw new Error("unhealthy");
+      return data.version;
+    }, d);
+  } catch (e) {
+    const status = (e as { status?: number })?.status;
+    const failure = status
+      ? `answered HTTP ${status}`
+      : e instanceof SyntaxError
+        ? "did not answer JSON"
+        : "unreachable or unhealthy";
+    return { message: `${label} ${failure}` };
   }
-  return version === want
-    ? undefined
-    : `${label} healthz reports ${safeVersion(version)}, expected ${want}`;
+  if (version === want) return;
+  if (landing && version === null)
+    return { message: "landing has no oa-version meta tag" };
+  const observed = safeVersion(version);
+  const subject = landing ? "landing oa-version is" : `${label} reports`;
+  return {
+    message: `${subject} ${observed}, expected ${want}`,
+    stale: SEMVER_RE.test(observed),
+  };
 }
 
-async function landingVersion(
-  d: Deps,
-  want: string,
-): Promise<string | undefined> {
-  let res: Response;
-  try {
-    res = await d.fetch(SITE);
-  } catch {
-    return "landing unreachable";
-  }
-  if (!res.ok) return `landing answered HTTP ${res.status}`;
-  const v = metaVersion(await res.text());
-  if (v === null) return "landing has no oa-version meta tag";
-  return v === want
-    ? undefined
-    : `landing oa-version is ${safeVersion(v)}, expected ${want}`;
-}
-
-/** Polls (up to 3 minutes by default) until every target shows the tag's version. */
+/** Polls valid stale versions for up to 3 minutes. Skips yield no proof. */
 export async function verifyRelease(
   o: Deps & {
     tag: string;
     demoUrl?: string;
-    /** deploy-prod skipped because prod is not installed: do not check it. */
     skipProd?: boolean;
-    /** deploy-landing did not succeed (it alerts on its own): do not check open-artifacts.com. */
     skipLanding?: boolean;
     timeoutMs?: number;
     intervalMs?: number;
   },
-): Promise<{ ok: boolean; problems: string[] }> {
+): Promise<{ ok: boolean; problems: string[]; verified: Destination[] }> {
   if (!TAG_RE.test(o.tag))
     throw new Error(`tag must look like vX.Y.Z, got ${JSON.stringify(o.tag)}`);
   const want = o.tag.slice(1);
-  const checks: [string, () => Promise<string | undefined>][] = [
-    ...(o.skipProd
-      ? []
-      : ([["prod", () => healthVersion(o, PROD, "prod", want)]] as [
-          string,
-          () => Promise<string | undefined>,
-        ][])),
-    ...(o.skipLanding
-      ? []
-      : ([["landing", () => landingVersion(o, want)]] as [
-          string,
-          () => Promise<string | undefined>,
-        ][])),
-    ...(o.demoUrl
-      ? ([
-          ["demo", () => healthVersion(o, o.demoUrl as string, "demo", want)],
-        ] as [string, () => Promise<string | undefined>][])
-      : []),
-  ];
+  const checks: [Destination, string][] = [];
+  if (!o.skipProd) checks.push(["prod", `${PROD}/healthz`]);
+  if (!o.skipLanding) checks.push(["landing", SITE]);
+  if (o.demoUrl) checks.push(["demo", `${o.demoUrl}/healthz`]);
   const start = o.now();
   const deadline = start + (o.timeoutMs ?? TIMEOUT_MS);
   const interval = o.intervalMs ?? INTERVAL_MS;
-  const last = new Map<string, string>();
+  const last = new Map<Destination, string>();
+  const verified: Destination[] = [];
   let pending = checks;
   for (;;) {
     const next: typeof checks = [];
-    for (const c of pending) {
-      const problem = await c[1]();
+    for (const [destination, url] of pending) {
+      const problem = await check(o, destination, url, want);
       if (problem) {
-        last.set(c[0], problem);
-        next.push(c);
-      } else last.delete(c[0]);
+        last.set(destination, problem.message);
+        if (problem.stale) next.push([destination, url]);
+      } else {
+        last.delete(destination);
+        verified.push(destination);
+      }
     }
+    if (!next.length || o.now() + interval > deadline)
+      return { ok: !last.size, problems: [...last.values()], verified };
     pending = next;
-    if (!pending.length) return { ok: true, problems: [] };
-    if (o.now() + interval > deadline)
-      return {
-        ok: false,
-        problems: pending.map((c) => last.get(c[0]) as string),
-      };
     await o.sleep(interval);
   }
 }
 
-async function gh(exec: Exec, args: string[]): Promise<string> {
-  const r = await exec("gh", args);
-  if (r.code !== 0)
-    throw new Error(
-      `gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim() || `exit ${r.code}`}`,
-    );
-  return r.stdout;
+// Legacy titles may contain more than one problem. Require positive proof
+// for every named destination. Unrecognized or truncated text stays open.
+const PROBLEM = new RegExp(
+  `^(?:(?:prod|demo) healthz|landing) (?:unreachable(?: or unhealthy)?|answered HTTP [1-5][0-9]{2}|did not answer JSON|has no oa-version meta tag|(?:reports|oa-version is) (?:${SEMVER}|no valid version), expected ${SEMVER})$`,
+);
+function destinations(title: string): string[] {
+  return title
+    .slice(title.indexOf(": ") + 2)
+    .split("; ")
+    .map((p) => (PROBLEM.test(p) ? p.split(" ")[0] : "unknown"))
+    .sort();
 }
 
-/** Opens (or comments on) the `blocker` issue "Release vX.Y.Z not live: <what>". */
 export async function reportNotLive(o: {
   exec: Exec;
   repo: string;
@@ -175,115 +164,80 @@ export async function reportNotLive(o: {
   const clean = (p: string) => p.replace(/[^\w .,;:()'-]/g, "?").slice(0, 200);
   const title = `${prefix} ${o.problems.map(clean).join("; ")}`;
   const body = [
-    `${o.tag} was released and deployed, but the live checks do not show it:`,
+    `${o.tag} was released, but the live checks do not show it:`,
     "",
-    ...o.problems.map((p) => `- ${p}`),
+    ...o.problems.map((p) => `- ${clean(p)}`),
   ].join("\n");
-  const existing: { number: number; title: string }[] = JSON.parse(
-    await gh(o.exec, [
-      "issue",
-      "list",
-      "--repo",
-      o.repo,
-      "--label",
-      "blocker",
-      "--state",
-      "open",
-      "--json",
-      "number,title",
-      "--limit",
-      "50",
-    ]),
-  );
-  const same = existing.find((i) => i.title.startsWith(prefix));
-  if (same) {
-    await gh(o.exec, [
-      "issue",
-      "comment",
-      String(same.number),
-      "--repo",
-      o.repo,
-      "--body",
-      `Still not live:\n\n${body}`,
-    ]);
-    return;
-  }
-  await gh(o.exec, [
-    "label",
-    "create",
-    "blocker",
-    "--repo",
-    o.repo,
-    "--force",
-    "--color",
-    "B60205",
-    "--description",
-    "A release or deploy is stuck",
-  ]);
-  await gh(o.exec, [
-    "issue",
-    "create",
-    "--repo",
-    o.repo,
-    "--title",
-    title,
-    "--body",
-    body,
-    "--label",
-    "blocker",
-  ]);
+  const blockers = releaseBlockers(o.repo, o.exec);
+  const same = blockers
+    .list()
+    .find(
+      (i) =>
+        i.title.startsWith(prefix) &&
+        destinations(i.title).join() === destinations(title).join(),
+    );
+  if (same) blockers.comment(same.number, `Still not live:\n\n${body}`);
+  else blockers.open(title, body);
 }
 
-/** Closes the open "Release vX not live" issues for this tag or an older one, once this tag is verified live. */
 export async function closeNotLive(o: {
   exec: Exec;
   repo: string;
   tag: string;
+  verified: readonly Destination[];
 }): Promise<number[]> {
   if (!TAG_RE.test(o.tag))
     throw new Error(`tag must look like vX.Y.Z, got ${JSON.stringify(o.tag)}`);
-  const open: { number: number; title: string }[] = JSON.parse(
-    await gh(o.exec, [
-      "issue",
-      "list",
-      "--repo",
-      o.repo,
-      "--label",
-      "blocker",
-      "--state",
-      "open",
-      "--json",
-      "number,title",
-      "--limit",
-      "50",
-    ]),
-  );
+  if (!o.verified.length) return [];
+  const blockers = releaseBlockers(o.repo, o.exec);
   const closed: number[] = [];
-  for (const i of open) {
+  const version = o.tag.slice(1);
+  for (const i of blockers.list()) {
     const v = NOT_LIVE_RE.exec(i.title)?.[1];
-    if (!v || cmp(v, o.tag.slice(1)) > 0) continue;
-    await gh(o.exec, [
-      "issue",
-      "close",
-      String(i.number),
-      "--repo",
-      o.repo,
-      "--comment",
-      `${o.tag} verified live. Closing.`,
-    ]);
+    if (
+      !v ||
+      (v !== version &&
+        (v.includes("-") ||
+          version.includes("-") ||
+          cmpSemver(v, version) >= 0))
+    )
+      continue;
+    const targets = destinations(i.title);
+    const covered = (d: string) => o.verified.some((t) => t === d);
+    if (!targets.every(covered)) continue;
+    // The old deduplication key was just the tag. A later reply could add
+    // failures from destinations absent from the title.
+    const reports = blockers.reports(i.number);
+    if (!reports) continue;
+    const replies = reports.flatMap((body) => {
+      const [intro, ...problems] = body.split("\n- ");
+      if (
+        !intro.startsWith(`Still not live:\n\nv${v} was released`) ||
+        !problems.length
+      )
+        return ["unknown"];
+      return destinations(`reply: ${problems.join("; ")}`);
+    });
+    if (!replies.every(covered)) continue;
+    blockers.close(
+      i.number,
+      `${o.tag} verified live on ${[...new Set([...targets, ...replies])].join(", ")}.`,
+    );
     closed.push(i.number);
   }
   return closed;
 }
 
-const realExec: Exec = (cmd, args) => {
-  const r = spawnSync(cmd, args, { encoding: "utf8" });
-  return {
-    code: r.status ?? 1,
-    stdout: r.stdout ?? "",
-    stderr: r.stderr ?? "",
-  };
-};
+// Only a successful deployment with an actual serving check can supersede an
+// earlier alert. A held, skipped or failed job supplies no proof.
+export function deployed(
+  verified: Destination[],
+  env: NodeJS.ProcessEnv,
+): Destination[] {
+  return verified.filter((d) => env[`DEPLOYED_${d.toUpperCase()}`] === "true");
+}
+
+const realExec = execWith();
 
 async function main(argv: string[]) {
   const arg = (f: string) => {
@@ -292,12 +246,34 @@ async function main(argv: string[]) {
   };
   const tag = arg("--tag");
   const repo = arg("--repo");
-  if (!tag || !repo) {
+  const health = arg("--health-url");
+  if (!tag || (!repo && !health)) {
     console.error(
       "usage: verify-release.ts --tag vX.Y.Z --repo owner/name [--demo-url URL] [--skip-prod] [--skip-landing]",
     );
     return 2;
   }
+  const deps = {
+    fetch,
+    sleep: (ms: number) => new Promise<void>((res) => setTimeout(res, ms)),
+    now: Date.now,
+  };
+  if (health) {
+    if (health !== `${PROD}/healthz` && health !== `${DEMO}/healthz`)
+      throw new Error("unexpected release host");
+    const demo = health === `${DEMO}/healthz`;
+    const r = await verifyRelease({
+      ...deps,
+      tag,
+      skipProd: demo,
+      skipLanding: true,
+      demoUrl: demo ? DEMO : undefined,
+    });
+    if (!r.ok) throw new Error(r.problems.join("; "));
+    console.log(`${health} serves ${tag}`);
+    return 0;
+  }
+  if (!repo) return 2;
   const skipLanding = argv.includes("--skip-landing");
   if (skipLanding)
     console.log(
@@ -308,20 +284,23 @@ async function main(argv: string[]) {
     demoUrl: arg("--demo-url"),
     skipProd: argv.includes("--skip-prod"),
     skipLanding,
-    fetch,
-    sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
-    now: Date.now,
+    ...deps,
   });
-  if (r.ok) {
-    console.log(`${tag} is live`);
-    const closed = await closeNotLive({ exec: realExec, repo, tag });
-    if (closed.length)
-      console.log(`closed not-live issues: ${closed.join(", ")}`);
-    return 0;
+  if (r.verified.length)
+    console.log(`${tag} verified on ${r.verified.join(", ")}`);
+  if (!r.ok) {
+    for (const p of r.problems) console.error(`not live: ${p}`);
+    await reportNotLive({ exec: realExec, repo, tag, problems: r.problems });
   }
-  for (const p of r.problems) console.error(`not live: ${p}`);
-  await reportNotLive({ exec: realExec, repo, tag, problems: r.problems });
-  return 1;
+  const closed = await closeNotLive({
+    exec: realExec,
+    repo,
+    tag,
+    verified: deployed(r.verified, process.env),
+  });
+  if (closed.length)
+    console.log(`closed not-live issues: ${closed.join(", ")}`);
+  return r.ok ? 0 : 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

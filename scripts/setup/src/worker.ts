@@ -20,25 +20,49 @@ type Settings = {
 };
 
 type Binding = NonNullable<Settings["bindings"]>[number];
+type BindingCheck = (bindings: Binding[]) => void;
 
 /** A Worker's bindings; undefined when it does not exist (404), [] when the read had none. */
 export async function scriptBindings(
   api: Ctx["api"],
   name: string,
   accountId: string,
+  validate?: BindingCheck,
 ): Promise<Binding[] | undefined> {
   const path = `/accounts/${accountId}/workers/scripts/${encodeURIComponent(name)}/settings`;
-  const settings = await api<Settings>("GET", path).catch((e) => {
-    if ((e as { status?: number }).status === 404) return undefined;
-    throw e;
-  });
+  const settings = await api
+    .read<Settings>(path, (result) => {
+      const { bindings } = result;
+      if (
+        typeof result !== "object" ||
+        Array.isArray(result) ||
+        (bindings !== undefined &&
+          (!Array.isArray(bindings) ||
+            bindings.some(
+              (b) =>
+                typeof b?.name !== "string" ||
+                !b.name ||
+                typeof b.type !== "string" ||
+                !b.type,
+            )))
+      )
+        throw new Error("malformed Worker bindings");
+      validate?.(bindings ?? []);
+    })
+    .catch((e) => {
+      if ((e as { status?: number }).status === 404) return undefined;
+      throw e;
+    });
   // A 200 without bindings is a partial read, not "no Worker".
   return settings && (settings.bindings ?? []);
 }
 
 /** The live Worker's bindings; undefined when no Worker exists (404). */
-export const workerBindings = (ctx: Ctx, accountId: string) =>
-  scriptBindings(ctx.api, ctx.opts.name, accountId);
+export const workerBindings = (
+  ctx: Ctx,
+  accountId: string,
+  validate?: BindingCheck,
+) => scriptBindings(ctx.api, ctx.opts.name, accountId, validate);
 
 /**
  * The live Worker's plain-text vars, from `GET .../workers/scripts/{name}/settings`.

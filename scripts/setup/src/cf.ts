@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { readWithRetry } from "../../ci/provider-read.ts";
 
 export type ExecResult = { code: number; stdout: string; stderr: string };
 export type Exec = (
@@ -291,29 +292,54 @@ type Envelope<T> = {
 /** Cloudflare v4 client. Token: CLOUDFLARE_API_TOKEN, else `wrangler auth token`. */
 export function makeApi(deps: Deps, wrangler: Wrangler, initial?: string) {
   let token = initial || deps.env.CLOUDFLARE_API_TOKEN;
-  const call = async <T>(method: string, path: string, body?: unknown) => {
+  const call = async <T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ) => {
     token ??= await wranglerToken(wrangler);
     const res = await deps.fetch(`${API}${path}`, {
       method,
+      signal,
       headers: {
         authorization: `Bearer ${token}`,
         "content-type": "application/json",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const json = (await res.json().catch(() => ({}))) as Envelope<T>;
-    if (!res.ok || !json.success) {
+    const json = (await res.json().catch((e) => {
+      if (res.ok && !(e instanceof SyntaxError)) throw e;
+      return {};
+    })) as Envelope<T>;
+    if (
+      !res.ok ||
+      (signal && res.status !== 200) ||
+      json?.success !== true ||
+      (json.errors !== undefined &&
+        (!Array.isArray(json.errors) || json.errors.length > 0))
+    ) {
       const msg =
-        json.errors?.map((e) => e.message).join("; ") || res.statusText;
+        (Array.isArray(json?.errors) &&
+          json.errors.map((e) => e?.message).join("; ")) ||
+        res.statusText;
       throw Object.assign(
         new Error(`${method} ${path}: ${res.status} ${msg}`),
-        { status: res.status },
+        { status: res.status, headers: res.headers },
       );
     }
     return json;
   };
   const api = async <T>(method: string, path: string, body?: unknown) =>
     (await call<T>(method, path, body)).result as T;
+  // Only callers explicitly reading settings opt in. Never replay a deploy.
+  const read = <T>(path: string, validate: (result: T) => void) =>
+    readWithRetry(async (signal) => {
+      const { result } = await call<T>("GET", path, undefined, signal);
+      if (result == null) throw new Error(`GET ${path}: missing result`);
+      validate(result);
+      return result;
+    }, deps);
   /** GETs a paged list: stops on a short page or at `total_pages`. */
   const all = async <T>(path: string): Promise<T[]> => {
     const out: T[] = [];
@@ -330,6 +356,6 @@ export function makeApi(deps: Deps, wrangler: Wrangler, initial?: string) {
     }
     return out;
   };
-  return Object.assign(api, { all });
+  return Object.assign(api, { all, read });
 }
 export type Api = ReturnType<typeof makeApi>;
