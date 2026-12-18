@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.533.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.3...v0.533.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **onboarding:** refresh the first Library page and correct copy and handle feedback ([#5095](https://github.com/open-artifacts-ai/open-artifacts/issues/5095)) ([87f253c](https://github.com/open-artifacts-ai/open-artifacts/commit/87f253c5dbdbc00815ad360dfbeab22197daeb46))
+
 ## [0.533.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.2...v0.533.3) (2026-12-18)
 
 
