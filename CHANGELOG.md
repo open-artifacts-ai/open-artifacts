@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.534.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.0...v0.534.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** keep the Windows bus responsive during Codex and OpenCode verification ([#5096](https://github.com/open-artifacts-ai/open-artifacts/issues/5096)) ([3daee50](https://github.com/open-artifacts-ai/open-artifacts/commit/3daee50513a4c66f8770e79f6ae5814d1af2acc2))
+
 ## [0.534.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.4...v0.534.0) (2026-12-18)
 
 
