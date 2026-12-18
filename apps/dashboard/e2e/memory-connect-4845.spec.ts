@@ -42,9 +42,15 @@ const project: FolderDetail = {
 };
 const url = fixtures.me.instance.appUrl + MEMORY_MCP_PATH;
 
-async function install(page: Page, hosted: boolean, enabled: boolean) {
+async function install(
+  page: Page,
+  hosted: boolean,
+  enabled: boolean,
+  bus = false,
+) {
   const handlers = createHandlers({
     hosted,
+    bus,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
       "memory.enabled": enabled,
@@ -101,10 +107,73 @@ async function install(page: Page, hosted: boolean, enabled: boolean) {
       body: (await res?.text()) ?? "",
     });
   });
+  return routes;
 }
 
 for (const hosted of [false, true]) {
   const mode = hosted ? "hosted" : "self-hosted";
+  test(`${mode} connects from the web starter and dismisses both Memory hints together (#5007)`, async ({
+    page,
+    context,
+  }) => {
+    const routes = await install(page, hosted, true, true);
+    const grants = routes.get(R.oauthClients);
+    routes.set(R.folders, { items: [], nextCursor: null });
+    routes.set(R.oauthClients, [
+      { ...fixtures.oauthClients[0], resource: "/mcp" },
+    ]);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto("/agents?mock=off");
+    await page.getByRole("button", { name: "Open Memory" }).click();
+    const setup = page.getByRole("heading", {
+      name: "1. Connect an agent to Memory",
+    });
+    await expect(setup).toBeVisible();
+    await page.getByRole("button", { name: "Copy prompt" }).click();
+    await expect(page.getByText("Copied", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      `Set up Open Artifacts Memory for me. Follow ${new URL(page.url()).origin}/llms.txt`,
+    );
+    await expect(setup).toBeVisible();
+    await page.getByText("Set up manually").click();
+    await expect(page.getByRole("tab")).toHaveCount(9);
+    await expect(page.getByLabel("Memory MCP URL")).toHaveValue(url);
+    await page.getByRole("tab", { name: "Codex CLI" }).click();
+    await page.getByRole("radio", { name: "Token" }).click();
+    await expect(page.getByRole("tabpanel")).toContainText(
+      "[mcp_servers.open-artifacts-memory]",
+    );
+    await page.getByText("2. Save your first memory").click();
+    await expect(page.getByText(/^Remember as a global/)).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.goto("/settings/connections?mock=off");
+    await page.getByRole("button", { name: "Set up Memory" }).click();
+    const toggle = page.getByRole("radio", { name: "Memory (/memory/mcp)" });
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    const dismiss = page.getByRole("button", {
+      name: "Dismiss Memory suggestion",
+    });
+    await dismiss.click();
+    await expect(dismiss).toHaveCount(0);
+    await expect(toggle).toBeChecked();
+    await page.goto("/agents?mock=off");
+    await expect(page.getByLabel("Find an agent")).toBeVisible();
+    await expect(dismiss).toHaveCount(0);
+    await page.goto("/memory?mock=off");
+    await expect(setup).toBeVisible();
+    routes.set(R.oauthClients, grants);
+    await page.reload();
+    await page.getByRole("button", { name: "Connect another agent" }).click();
+    await expect(
+      page.getByRole("dialog").getByText("load_memory"),
+    ).toBeVisible();
+    await expect(setup).toHaveCount(0);
+  });
+
   test(`${mode} connects from both folders and keeps grant filtering independent`, async ({
     page,
     context,

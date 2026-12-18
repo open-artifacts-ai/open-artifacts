@@ -9,7 +9,7 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
-import { useRef, useState } from "react";
+import { type Ref, useRef, useState } from "react";
 import { useFrozen } from "../auth/permissions";
 import { TabStrip } from "../layout/TabStrip";
 import { snippets, tokenFile } from "./snippets";
@@ -172,10 +172,12 @@ export function McpSetup({
   mcpUrl,
   mode,
   startOnMemory = false,
+  memoryToggleRef,
 }: {
   mcpUrl: string;
   mode: "main" | "choose" | "memory";
   startOnMemory?: boolean;
+  memoryToggleRef?: Ref<HTMLButtonElement>;
 }) {
   const frozen = useFrozen();
   const [memorySelected, setMemorySelected] = useState(startOnMemory);
@@ -225,7 +227,11 @@ export function McpSetup({
             <ToggleGroupItem value="main" className={segment}>
               Main (/mcp)
             </ToggleGroupItem>
-            <ToggleGroupItem value="memory" className={segment}>
+            <ToggleGroupItem
+              ref={memoryToggleRef}
+              value="memory"
+              className={segment}
+            >
               Memory (/memory/mcp)
             </ToggleGroupItem>
           </ToggleGroup>
