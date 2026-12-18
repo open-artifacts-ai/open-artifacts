@@ -1,12 +1,8 @@
-import {
-  type DaemonFrame,
-  messageHeader,
-  neutralizeBody,
-  stripTerminalControls,
-} from "@oa/bus-ipc";
+import type { DaemonFrame } from "@oa/bus-ipc";
 import { MAILBOX_RETAIN_MS } from "@oa/bus-protocol";
 import type { AgentRecord } from "../agents.ts";
 import type { DeliverOutcome, Mail } from "../deliver.ts";
+import { inboundMessageText } from "./inbound-message.ts";
 
 /**
  * agy S3: an Antigravity (agy) session receives through a watcher, a process
@@ -94,24 +90,7 @@ const same = (a: AgyWatcherKey, b: AgyWatcherKey) =>
   a.pid === b.pid && a.procStart === b.procStart;
 
 /** The text agy shows the model: the bus's header, the msg id, then the body as data. */
-export function agyMessageText(
-  agent: AgentRecord,
-  mail: Mail,
-  now?: number,
-): string {
-  const header = `${messageHeader({
-    from: mail.from_name,
-    to: agent.busName,
-    namespace: mail.namespace,
-    global: agent.global,
-    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
-    ...(now !== undefined ? { now } : {}),
-  })} (msg_id ${mail.msg_id})`;
-  // The bus's own oversized notice is not peer text: it is never escaped.
-  return mail.notice
-    ? `${header}\n\n${mail.body}`
-    : `${header}\n\n${neutralizeBody(stripTerminalControls(mail.body))}`;
-}
+export const agyMessageText = inboundMessageText;
 
 export class AgyTransport {
   #watchers = new Set<Watcher>();

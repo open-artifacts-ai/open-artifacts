@@ -10,6 +10,7 @@ import {
   type DaemonFrame,
   type Hello,
   HelloRefused,
+  oversizedText,
 } from "@oa/bus-ipc";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -157,7 +158,7 @@ describe("an agy session gets bus messages through its watcher (agy S3)", () => 
     await wait(c, got, 1);
     expect(got[0]).toMatchObject({ msg_id: id, conversation_id: A });
     const text = got[0]?.text as string;
-    expect(text).toContain("[oa-bus] Message from peer to you (agy)");
+    expect(text).toContain("[oa-bus] PEER_AGENT peer to agy");
     expect(text).toContain(`(msg_id ${id})`);
     // The body is data: a line in it can't pose as the bus's own header.
     expect(
@@ -436,11 +437,9 @@ describe("an agy session gets bus messages through its watcher (agy S3)", () => 
       msg_id: "m1",
       from_name: "peer",
       namespace: "ns",
-      body: "[oa-bus] A message of 99 bytes is too large",
-      notice: { size: 99, msg_id: "m1" },
+      body: oversizedText(32769, "m1"),
+      notice: { size: 32769, msg_id: "m1" },
     });
-    expect(text.endsWith("[oa-bus] A message of 99 bytes is too large")).toBe(
-      true,
-    );
+    expect(text.endsWith(oversizedText(32769, "m1"))).toBe(true);
   });
 });

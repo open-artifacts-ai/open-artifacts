@@ -399,7 +399,16 @@ class Bus:
                 is_global = agent.get("global") is True
         except LinkError:
             pass
-        m = {"from": sender, "to": to, "namespace": namespace, "global": is_global}
+        m = {
+            "from": str(f.get("from_name", "")),
+            "to": to,
+            "namespace": namespace,
+            "toNamespace": link.welcome.get("namespace"),
+            "global": is_global,
+            "body": str(f.get("body", "")),
+            "meta": f.get("meta"),
+            "notice": f.get("notice"),
+        }
         sent_at = f.get("sent_at")
         if isinstance(sent_at, str):
             try:
@@ -408,13 +417,7 @@ class Bus:
                 )
             except ValueError:
                 pass
-        notice = f.get("notice")
-        if notice is not None:
-            text = f"{copy.message_header(m)}\n\n{copy.oversized_text(int(notice.get('size', 0)), str(f['msg_id']))}"
-        else:
-            # The daemon strips these too; this copy does not rely on it.
-            text = copy.delivered_text({**m, "body": copy.strip_terminal_controls(str(f["body"]))})
-        wrapped = wrap(sender, text)
+        wrapped = wrap(sender, copy.delivered_text(m))
         if self._try_inject(root, wrapped):
             with root.lock:
                 root.shown[msg_id] = "done"

@@ -63,7 +63,9 @@ const tag = newId().slice(0, 6).toLowerCase();
 
 class FakeBus implements NoticeDelivery {
   outcome: DeliveryOutcome = "delivered";
+  comment?: BusNotice;
   async deliver(_e: Env, _userId: string, n: BusNotice) {
+    if (n.kind === "comment") this.comment = n;
     return n.kind === "commented" ? ("delivered" as const) : this.outcome;
   }
 }
@@ -75,6 +77,7 @@ beforeAll(() => {
 afterAll(() => installDelivery(prev));
 beforeEach(async () => {
   bus.outcome = "delivered";
+  bus.comment = undefined;
   await E.DB.prepare(
     "delete from counters where key like 'notice:mention:%'",
   ).run();
@@ -666,10 +669,33 @@ describe("askedBy on an agent's reply", () => {
     bus.outcome = "held";
     const t = await post(s.id, owner, "wake", s.claude);
     const c = t.comments[0]?.id as string;
-    const x = { s, t };
-    expect((await answer(x, c)).askedBy).toBeUndefined();
+    // Exercise the exact reply arguments from the delivered notice. The
+    // earlier reply must not shift attribution to a newer comment (#5063).
+    const line = bus.comment?.text
+      .split("\n")
+      .find((l) => l.startsWith("add_comment "));
+    expect(line).toBeDefined();
+    const args = JSON.parse((line as string).slice("add_comment ".length));
+    expect(args).toEqual({
+      id: s.id,
+      threadId: t.id,
+      requestCommentId: c,
+      body: "...",
+    });
+    const send = () =>
+      reply(
+        args.id,
+        args.threadId,
+        agentWho(owner),
+        agentView(owner),
+        "the answer",
+        { requestCommentId: args.requestCommentId },
+      );
+    expect((await send()).askedBy).toBeUndefined();
     await settle(s, c);
-    expect((await answer(x, c)).askedBy).toEqual({ name: "Olive Owner" });
+    expect((await send()).askedBy).toEqual({ name: "Olive Owner" });
+    const stored = (await threadsAs(s.id, view(owner)))[0]?.comments;
+    expect(stored?.at(-1)?.askedBy).toEqual({ name: "Olive Owner" });
   });
 
   /**

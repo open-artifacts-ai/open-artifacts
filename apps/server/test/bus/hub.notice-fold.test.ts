@@ -119,6 +119,49 @@ async function comeBack(s: S, caps: string[] = ACK) {
 }
 
 describe("comment notice folding (#1752)", () => {
+  it("binds the sole actionable call and metadata to the latest owner request (#5063)", async () => {
+    const caps = [...ACK, BUS_CAPS.noticeMeta];
+    const s = await setup(caps);
+    const art = newId();
+    const latest = newId();
+    const threadId = newId();
+    await seedNoticeArtifact(art, s.m.userId);
+    const earlier = [newId(), newId()];
+    for (const c of [...earlier, latest]) {
+      expect(
+        await notifyAgent(
+          e,
+          art,
+          1,
+          c === latest ? threadId : newId(),
+          c,
+          "mention",
+          s.to,
+          true,
+          c === latest ? "Which build passed?" : "Earlier request",
+        ),
+      ).toBe("held");
+    }
+    const f = await waitFor(await comeBack(s, caps), "deliver");
+    expect(f.meta).toMatchObject({
+      kind: "comment",
+      artifact_id: art,
+      thread_id: threadId,
+      comment_id: latest,
+    });
+    const text = f.body ?? "";
+    expect(text).toContain(
+      `add_comment ${JSON.stringify({ id: art, threadId, requestCommentId: latest, body: "..." })}\n`,
+    );
+    expect(text.match(/^add_comment /gm)).toHaveLength(1);
+    expect(text.split(art)).toHaveLength(3);
+    expect(text).not.toContain("Earlier request");
+    for (const c of earlier) expect(text).not.toContain(c);
+    expect(text).toMatch(
+      /\nPlus 2 earlier comments on this page\. Read only a named thread\.$/,
+    );
+  });
+
   it("folds an artifact's comments into one waiting notice that counts them", async () => {
     const s = await setup();
     const art = `art${++seq}`;
@@ -130,18 +173,18 @@ describe("comment notice folding (#1752)", () => {
     const d = await comeBack(s);
     const f = await waitFor(d, "deliver");
     expect(f.body).toContain(
-      `2 more comments on artifact ${art}. Read only a named thread.`,
+      `Plus 2 earlier comments on this page. Read only a named thread.`,
     );
   });
 
-  it("says '1 more comment' for a single fold", async () => {
+  it("says '1 earlier comment' for a single fold", async () => {
     const s = await setup();
     const art = `art${++seq}`;
     await send(s, art, "c1");
     await send(s, art, "c2");
     const f = await waitFor(await comeBack(s), "deliver");
     expect(f.body).toContain(
-      `\n1 more comment on artifact ${art}. Read only a named thread.`,
+      `\nPlus 1 earlier comment on this page. Read only a named thread.`,
     );
   });
 
@@ -154,7 +197,8 @@ describe("comment notice folding (#1752)", () => {
     const d = await comeBack(s);
     const a = await waitFor(d, "deliver");
     const b = await waitFor(d, "deliver");
-    for (const f of [a, b]) expect(f.body ?? "").not.toContain("more comment");
+    for (const f of [a, b])
+      expect(f.body ?? "").not.toContain("earlier comment");
     expect([a.body, b.body].some((t) => t?.includes("your user"))).toBe(true);
   });
 
@@ -234,7 +278,7 @@ describe("comment notice folding (#1752)", () => {
     expect(await s.hub.deliverNotice(mk("c2"))).toBe("held");
     const f = await waitFor(d, "deliver");
     expect(f.body).toContain(
-      `\n1 more comment on artifact ${art}. Read only a named thread.`,
+      `\nPlus 1 earlier comment on this page. Read only a named thread.`,
     );
     expect(await rows(s)).toEqual([]);
     expect(await targetState(art, "c1")).toBe("queued");
@@ -297,7 +341,7 @@ describe("comment notice folding (#1752)", () => {
       ),
     );
     const f = await waitFor(await comeBack(s), "deliver");
-    expect(f.body).not.toContain("more comment");
+    expect(f.body).not.toContain("earlier comment");
   });
 
   it("asker and thread_reply notices of the two tiers never share a slot", async () => {

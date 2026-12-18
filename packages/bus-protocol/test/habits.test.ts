@@ -51,6 +51,9 @@ describe("the brief rules (#3043)", () => {
       "Human threads allow only clarification or one final answer. Never echo in chat.",
     );
     expect(BRIEF_RULES).toContain("One round per blocker, one verdict line.");
+    expect(BRIEF_RULES).toContain(
+      "If needed, use list_comments only with the named threadId.",
+    );
   });
 
   it("forbids blocking harness prompts and keeps bus messages flowing (#4887)", () => {

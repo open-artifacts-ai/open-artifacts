@@ -1,0 +1,93 @@
+// #5063 · vMchwaAXqYZ81YdT v2. Count the complete model-visible string.
+// With Python tiktoken 0.13.0 installed, remeasure both tokenizers with
+// OA_MEASURE_TOKENS=1 pnpm exec vitest run scripts/test/bus-notice-cost.test.ts
+import { execFileSync } from "node:child_process";
+import { expect, it } from "vitest";
+import { commentNoticeText } from "../../apps/server/src/services/comment-notice.ts";
+import { wrap } from "../../packages/bus-adapter-openclaw/src/wrap.ts";
+import { deliveredText } from "../../packages/bus-ipc/src/copy.ts";
+import {
+  commentMail,
+  legacyBody,
+  legacyHeader,
+} from "../../packages/bus-ipc/test/notice-sample.ts";
+
+const { meta, from_name: from, msg_id: msgId, namespace } = commentMail;
+const body = commentNoticeText(
+  "thread_reply",
+  1,
+  `https://hq.open-artifacts.app/a/${meta.artifact_id}`,
+  {
+    artifactId: meta.artifact_id,
+    threadId: meta.thread_id,
+    commentId: meta.comment_id,
+  },
+  true,
+  undefined,
+  "Which build passed?",
+);
+const delivery = { from, to: "freehand-2", namespace, meta, body };
+const oldPrompt = `${legacyHeader}\n\n${legacyBody}`;
+const oldMarked = `${legacyHeader} (msg_id ${msgId})\n\n${legacyBody}`;
+const prompt = deliveredText(delivery);
+const marked = deliveredText({ ...delivery, msgId });
+const inbox = (s: string) => `[inbox from ${from}] ${s}`;
+const native = (s: string) => wrap(from, s, "uds:/tmp/bus/return.sock");
+
+// The five distinct envelopes used by the 15 paths. Transport JSON and
+// separate ID fields outside a model's text are never part of these costs.
+const samples = [
+  [inbox(oldMarked), inbox(marked)],
+  [oldMarked, marked],
+  [oldPrompt, prompt],
+  [wrap(from, oldPrompt), wrap(from, prompt)],
+  [native(legacyBody), native(deliveredText({ ...delivery, native: true }))],
+];
+
+it("keeps the fixed reply and saves 258 bytes, or 201 inside the native envelope", () => {
+  expect(body).toBe(commentMail.body);
+  expect(samples.map((pair) => pair.map((s) => Buffer.byteLength(s)))).toEqual([
+    [862, 604],
+    [834, 576],
+    [808, 550],
+    [920, 662],
+    [842, 641],
+  ]);
+});
+
+// Keep the normal suite offline. The optional encoder downloads its ranks
+// on first use and is not a dependency of any bus package.
+if (process.env.OA_MEASURE_TOKENS === "1") {
+  it("remeasures the fixed reply in o200k_base and cl100k_base", () => {
+    const result = execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import json, sys, tiktoken
+pairs = json.load(sys.stdin)
+def measure(enc):
+    return [[len(enc.encode_ordinary(text)) for text in pair] for pair in pairs]
+print(json.dumps([measure(tiktoken.get_encoding(name)) for name in ("o200k_base", "cl100k_base")]))
+`,
+      ],
+      { input: JSON.stringify(samples), encoding: "utf8" },
+    );
+    expect(JSON.parse(result)).toEqual([
+      [
+        [284, 187],
+        [277, 180],
+        [265, 169],
+        [293, 197],
+        [273, 188],
+      ],
+      [
+        [293, 192],
+        [286, 185],
+        [273, 173],
+        [301, 201],
+        [280, 191],
+      ],
+    ]);
+  });
+}

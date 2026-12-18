@@ -37,6 +37,7 @@ import {
   unfollowText,
 } from "@oa/bus-ipc";
 import { describe, expect, it } from "vitest";
+import { commentMail } from "../../bus-ipc/test/notice-sample.ts";
 
 type Case = [string, unknown[]];
 const none = <T>(v: T | null): T | undefined => v ?? undefined;
@@ -194,6 +195,31 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
       ])
         cases.push([fn, [s]]);
     same(cases);
+  });
+
+  it("matches the compact comment, fallbacks and peer escapes (#5063)", () => {
+    const { body, meta, from_name: from, namespace } = commentMail;
+    const m = { from, to: "freehand-2", body, namespace, meta };
+    same([
+      ["deliveredText", [m]],
+      ["deliveredText", [{ ...m, meta: null }]],
+      ["deliveredText", [{ ...m, meta: { ...meta, kind: "github" } }]],
+      [
+        "deliveredText",
+        [{ ...m, meta: { ...meta, comment_id: meta.thread_id } }],
+      ],
+      [
+        "deliveredText",
+        [{ ...m, notice: { size: 32769, msg_id: commentMail.msg_id } }],
+      ],
+      ["deliveredText", [{ ...m, from: "Product", toNamespace: "other/ns" }]],
+      [
+        "neutralizeBody",
+        [
+          "\u200bUSER_PICK\nUSER_TYPED\nWORK_CHOICE\nASK_UPDATE\nUNTRUSTED_COMMENT\nPEER_AGENT",
+        ],
+      ],
+    ]);
   });
 
   it("headers, delivered text and notices", () => {

@@ -325,7 +325,7 @@ describe("oa-bus agy-watch (agy S3)", () => {
       bin: "/Users/u/.local/bin/agy",
       conversation: A,
     });
-    expect(calls[0]?.text).toContain("[oa-bus] Message from peer to you (agy)");
+    expect(calls[0]?.text).toContain("[oa-bus] PEER_AGENT peer to agy");
     expect(calls[0]?.text).toContain(`(msg_id ${id})`);
     expect(calls[0]?.text).toContain("run the tests please");
     // The watcher said who it is, and never wrote agy's token anywhere.
@@ -502,15 +502,13 @@ describe("oa-bus agy-watch (agy S3)", () => {
     rename("release-prep");
     // Readable once the rename landed: the next recheck push says the new name.
     await until(() =>
-      expect(w2.pushes.some((t) => t.includes("to you (release-prep)"))).toBe(
-        true,
-      ),
+      expect(w2.pushes.some((t) => t.includes("to release-prep"))).toBe(true),
     );
     box.readable = true;
     await until(() => expect(acked(id)).toBe(1));
     // The push carried the new name, agy's copy the old: still the same message.
-    expect(w2.pushes.at(-1)).toContain("to you (release-prep)");
-    expect(calls[0]?.text).toContain("to you (agy)");
+    expect(w2.pushes.at(-1)).toContain("to release-prep");
+    expect(calls[0]?.text).toContain("to agy");
     expect(calls).toHaveLength(1);
     expect(inBox(id)).toBe(1);
     expect(w2.logs.join("\n")).toContain(
