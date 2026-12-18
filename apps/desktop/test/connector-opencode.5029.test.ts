@@ -109,7 +109,7 @@ function fixture(version = "1.19.6") {
   let workspace = origin;
   const events = new EventEmitter();
   const engine = createConnectorEngine({
-    env: { homeDir: home },
+    env: { homeDir: home, appData: join(home, "AppData", "Roaming") },
     platform: process.platform,
     resources,
     bus: {
