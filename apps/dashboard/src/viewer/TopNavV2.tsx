@@ -47,7 +47,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Fragment, type ReactNode, useContext, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ApiClientError, api } from "../api/client";
 import { apiFetch } from "../api/dashboardBuild";
 import { useViewerPin } from "../api/pins";
@@ -82,7 +89,11 @@ import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
 import { EditableTitle } from "./TitleBar";
 import { VisibilityBadge } from "./ui";
+import type { Swapped } from "./useLiveVersions";
 import { useOfferUndo } from "./useOfferUndo";
+
+/** Brief auto-reload confirmation duration on the version chip (#5215 / #5214). */
+export const UPDATED_CUE_MS = 4_000;
 
 type Command = {
   label: string;
@@ -110,6 +121,8 @@ export function TopNavV2({
   onVersions,
   presence,
   live,
+  swapped,
+  onClearSwapped,
   newer = false,
   gone = false,
   comments,
@@ -163,6 +176,8 @@ export function TopNavV2({
   versionsOpen: boolean;
   onVersions: () => void;
   live?: ReactNode;
+  swapped?: Swapped | null;
+  onClearSwapped?: (version: number) => void;
   presence?: ReactNode;
   newer?: boolean;
   gone?: boolean;
@@ -224,6 +239,52 @@ export function TopNavV2({
   const bar2 = useRef<HTMLDivElement>(null);
   const [sheet, setSheet] = useState(false);
   const mobilePublisher = useRef<HTMLButtonElement>(null);
+  const older = newer || (explicitVersion && version < artifact.currentVersion);
+  const prevVersionRef = useRef({
+    id: artifact.id,
+    version,
+    explicitVersion,
+  });
+  const [localUpdated, setLocalUpdated] = useState<number | null>(null);
+  useEffect(() => {
+    const prev = prevVersionRef.current;
+    prevVersionRef.current = { id: artifact.id, version, explicitVersion };
+    if (swapped !== undefined) {
+      setLocalUpdated(null);
+      return;
+    }
+    if (
+      prev.id === artifact.id &&
+      !prev.explicitVersion &&
+      !explicitVersion &&
+      version > prev.version
+    ) {
+      setLocalUpdated(version);
+    } else if (prev.id !== artifact.id || explicitVersion) {
+      setLocalUpdated(null);
+    }
+  }, [artifact.id, version, explicitVersion, swapped]);
+  const swappedForVersion =
+    swapped !== undefined
+      ? swapped !== null && swapped.version === version
+      : localUpdated === version;
+  const updatedCue = !older && !gone && swappedForVersion;
+  useEffect(() => {
+    if (!updatedCue) return;
+    const v = version;
+    const id = setTimeout(() => {
+      if (swapped !== undefined) onClearSwapped?.(v);
+      else setLocalUpdated((cur) => (cur === v ? null : cur));
+    }, UPDATED_CUE_MS);
+    return () => clearTimeout(id);
+  }, [updatedCue, version, swapped, onClearSwapped]);
+  const onVersionChipClick = () => {
+    if (updatedCue) {
+      if (swapped !== undefined) onClearSwapped?.(version);
+      else setLocalUpdated(null);
+    }
+    onVersions();
+  };
   const pStage = usePublisherStage(
     bar2,
     bar2Left,
@@ -235,6 +296,8 @@ export function TopNavV2({
       pin?.pinned,
       org,
       version,
+      older,
+      updatedCue,
       publisher?.agent?.name ?? publisher?.person.id ?? "",
     ].join("|"),
   );
@@ -480,25 +543,65 @@ export function TopNavV2({
         ]
       : []),
   ];
+  const newVersionButton = older && !gone && (
+    <button
+      type="button"
+      className="vbtn newVersion"
+      title="Open the latest version"
+      onClick={() =>
+        explicitVersion
+          ? navigateInTray
+            ? navigateInTray({ v: undefined })
+            : go(viewerPath(artifact.id))
+          : onLatest?.()
+      }
+    >
+      New version
+    </button>
+  );
+  const canOpenVersions = authed && !outsider;
+  const versionChipClass = `vchip${older ? " older" : updatedCue ? " updated" : ""}`;
+  const versionChipBody = older ? (
+    <>
+      <span className="vdot" aria-hidden="true" />
+      <span aria-hidden="true">v{version}</span>
+      <span className="sr-only">{`Version ${version}, not the latest`}</span>
+    </>
+  ) : updatedCue ? (
+    <>
+      <span className="vdot" aria-hidden="true" />
+      Updated to v{version}
+    </>
+  ) : (
+    `v${version}`
+  );
+  const versionChip = canOpenVersions ? (
+    <button
+      type="button"
+      className={versionChipClass}
+      data-versions-chip=""
+      aria-label={
+        older
+          ? undefined
+          : updatedCue
+            ? `Updated to v${version}, the latest version`
+            : `v${version}, the latest version`
+      }
+      aria-expanded={versionsOpen}
+      aria-controls={versionsOpen ? VERSIONS_PANEL_ID : undefined}
+      title="Version history"
+      disabled={gone}
+      onClick={onVersionChipClick}
+    >
+      {versionChipBody}
+    </button>
+  ) : (
+    <span className={versionChipClass} data-versions-readonly="">
+      {versionChipBody}
+    </span>
+  );
   const actions = (
     <>
-      {(newer || (explicitVersion && version < artifact.currentVersion)) &&
-        !gone && (
-          <button
-            type="button"
-            className="vbtn newVersion"
-            title="Open the latest version"
-            onClick={() =>
-              explicitVersion
-                ? navigateInTray
-                  ? navigateInTray({ v: undefined })
-                  : go(viewerPath(artifact.id))
-                : onLatest?.()
-            }
-          >
-            New version
-          </button>
-        )}
       {!phone && inlineEdit && (
         <button
           type="button"
@@ -512,6 +615,8 @@ export function TopNavV2({
           {inlineEdit.active ? "Editing" : "Edit"}
         </button>
       )}
+      {!phone && newVersionButton}
+      {!phone && !embedded && versionChip}
       {!phone && (
         <>
           <span className="vsep" />
@@ -911,7 +1016,17 @@ export function TopNavV2({
         {phone && authed && <ForYouBell className="bell-pill" />}
       </div>
       {phone && !editingTitle && docSync}
-      <div className="mob-row sub">{phone && actions}</div>
+      <div className="mob-row sub">
+        {phone && (
+          <>
+            <div className="mob-sub-left">
+              {versionChip}
+              {newVersionButton}
+            </div>
+            <div className="mob-sub-right">{actions}</div>
+          </>
+        )}
+      </div>
     </div>
   );
   return (
@@ -959,6 +1074,7 @@ export function TopNavV2({
             </TooltipProvider>
           )}
           {!phone && !editingTitle && docSync}
+          {!phone && embedded && versionChip}
           <VisibilityBadge
             visibility={artifact.visibility}
             org={org}
@@ -986,7 +1102,11 @@ export function TopNavV2({
           )}
         </div>
 
-        <div ref={bar2Right} className="flex shrink-0 items-center gap-[5px]">
+        <div
+          ref={bar2Right}
+          data-topnav-actions=""
+          className="flex shrink-0 items-center gap-[5px]"
+        >
           {!phone && actions}
           {embedded?.openFull}
         </div>
