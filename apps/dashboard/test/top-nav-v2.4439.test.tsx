@@ -154,7 +154,7 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
       within(bar2).getByRole("link", { name: "Open full screen" }),
     ).toBeInTheDocument();
 
-    // Bar 2: title + Share + Comments + More right, no duplicate Version or Full screen.
+    // Bar 2: title + version chip in right actions + Share + Comments + More.
     expect(
       within(bar2).getByRole("heading", { name: TITLE }),
     ).toBeInTheDocument();
@@ -164,7 +164,11 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
     expect(
       within(bar2).getByRole("button", { name: "More actions" }),
     ).toBeInTheDocument();
-    expect(bar2.querySelector("[data-versions-chip]")).toBeNull();
+    const versionChip = bar2.querySelector(
+      "[data-topnav-actions] [data-versions-chip]",
+    );
+    expect(versionChip).not.toBeNull();
+    expect(versionChip).toHaveTextContent(`v${FIRST_ARTIFACT.currentVersion}`);
   });
 
   it.each([true, false])(

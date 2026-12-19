@@ -69,6 +69,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "tabs:retry",
   "tabs:open-externally",
   "auth:start-sign-in",
+  "auth:reopen-browser",
   "auth:cancel-sign-in",
   "auth:sign-out",
   "auth:status",
@@ -301,6 +302,7 @@ function schemaForChannel(
     case "tabs:go-back":
     case "tabs:go-forward":
     case "tabs:list":
+    case "auth:reopen-browser":
     case "auth:cancel-sign-in":
     case "auth:sign-out":
     case "auth:retry":

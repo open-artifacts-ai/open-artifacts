@@ -58,6 +58,7 @@ export interface ConnectorItemState {
   readonly configured?: boolean;
   readonly localVerified?: boolean;
   readonly memoryFailed?: boolean;
+  readonly canRestart?: boolean;
   readonly error?: string;
   readonly proof?: { artifactId?: string; delivered: boolean };
   readonly id: ConnectorId | "gemini";

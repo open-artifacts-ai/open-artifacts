@@ -233,11 +233,11 @@ for (const width of [390, 1280]) {
     await expect(
       page.locator(".oa-vlayer:not([inert]) iframe.oa-vframe"),
     ).not.toHaveAttribute("src", before ?? "", { timeout: LIVE_MS });
-    await expect(
-      page.locator(".oa-lchip-done").filter({
-        hasText: width < 640 ? "Updated" : `Updated to v${v}`,
-      }),
-    ).toBeVisible({ timeout: LIVE_MS });
+    const chip = page.locator(".oa-vlayer:not([inert]) [data-versions-chip]");
+    await expect(chip).toHaveClass(/\bvchip\b.*\bupdated\b/, {
+      timeout: LIVE_MS,
+    });
+    await expect(chip).toContainText(`Updated to v${v}`);
     await expect(latest).toHaveCount(0);
     await loaded(page);
     expect(await frame.getAttribute("src")).not.toBe(before);

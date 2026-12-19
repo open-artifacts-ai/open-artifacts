@@ -187,7 +187,12 @@ import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
 import { useDesignCommit, useDesignCommitState } from "./useDesignCommit";
 import { useEditSource } from "./useEditSource";
 import { useInlineEdit } from "./useInlineEdit";
-import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
+import {
+  type FrameState,
+  type Gone,
+  type Swapped,
+  useLiveVersions,
+} from "./useLiveVersions";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
 import { dismissToast, toast } from "../layout/toast";
@@ -367,6 +372,8 @@ function Viewer({
   viewState,
   presence,
   slot,
+  swapped = null,
+  onClearSwapped,
   newer = false,
   onLatest,
   gone = null,
@@ -419,6 +426,8 @@ function Viewer({
   viewState: Held<PanelView>;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
+  swapped?: Swapped | null;
+  onClearSwapped?: (version: number) => void;
   presence?: ReactNode;
   newer?: boolean;
   onLatest?: () => void;
@@ -2980,13 +2989,13 @@ function Viewer({
                     }
                     properties={native ? undefined : propertiesToggle}
                     live={
-                      <>
-                        {slot}
-                        {isDoc && (docStatus || versionNote) && (
-                          <DocState label={docStatus} note={versionNote} />
-                        )}
-                      </>
+                      isDoc &&
+                      (docStatus || versionNote) && (
+                        <DocState label={docStatus} note={versionNote} />
+                      )
                     }
+                    swapped={swapped}
+                    onClearSwapped={onClearSwapped}
                     newer={newer && effectiveVersion < newest}
                     gone={gone !== null}
                     docMode={
@@ -4212,7 +4221,7 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     />
   ) : (
     <TitleLive
-      held={topNavV2 ? null : live.held}
+      held={live.held}
       swapped={live.swapped}
       onView={live.view}
       onExpire={live.clearSwapped}
@@ -4267,6 +4276,8 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
               meId={authed ? me.me.user.id : null}
               shown={shown}
               slot={shown ? slot : undefined}
+              swapped={shown ? live.swapped : null}
+              onClearSwapped={live.clearSwapped}
               presence={
                 shown && !live.gone && live.presence && presenceFor ? (
                   <ViewerPresence

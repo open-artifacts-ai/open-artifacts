@@ -233,7 +233,11 @@ describe("TopNavV2 at 390px (#4505)", () => {
     await within(bar).findByRole("button", { name: /^Comments/ });
     expect(bar.querySelector("[data-asks-for-you]")).toBeNull();
     expect(within(bar).getByRole("button", { name: "Share" })).toBeTruthy();
-    expect(within(bar).queryByRole("button", { name: /^v\d/ })).toBeNull();
+    const versionChip = within(bar).getByRole("button", {
+      name: `v${LANDING.currentVersion}, the latest version`,
+    });
+    expect(versionChip).toHaveAttribute("data-versions-chip", "");
+    expect(versionChip).toHaveTextContent(`v${LANDING.currentVersion}`);
   });
 
   it("N asks: the ask pill and Comments both stay in the bar", async () => {

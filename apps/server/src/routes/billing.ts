@@ -1,10 +1,13 @@
 import {
+  AiCreditsAutoReloadPatchSchema,
+  AiCreditsCheckoutInputSchema,
   BillingCheckoutInputSchema,
   type BillingUrl,
   type BillingUsage,
   R,
 } from "@oa/shared";
 import { z } from "zod";
+import { getAiCreditsView, updateAutoReloadConfig } from "../ai/credits.js";
 import {
   caller,
   capOfCaller,
@@ -13,8 +16,13 @@ import {
   requireUser,
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
+import {
+  createAiTopupCheckout,
+  syncAutoReloadToBilling,
+  syncConfirmedAiTopups,
+} from "../billing/ai-credits-sync.js";
 import { creatorCount, monthOf, sendUsage } from "../billing/creators.js";
-import { billingActive } from "../billing/plan.js";
+import { billingActive, billingOn } from "../billing/plan.js";
 import { memberCount } from "../billing/seats.js";
 import {
   BillingUnavailableError,
@@ -62,6 +70,23 @@ function requireBillingManager(c: Parameters<typeof requireUser>[0]) {
   const user = requireUser(c);
   if (
     !billingActive(c.env) ||
+    !interactiveSession(c) ||
+    !orgCan(user, "billing.manage", { cap: capOfCaller(caller(c)) })
+  )
+    throw new ApiError("not_found", "Not found");
+  return user;
+}
+
+/**
+ * Hosted AI credits billing routes (#5212): hosted only (HOSTED=1), org owner
+ * or admin (plan cap included so they can top up), interactive cookie session
+ * only (PATs, OAuth grants and MCP agents get 404). Runtime flag
+ * `agents.hosted_ai` is enforced by ROUTE_POLICY before this runs.
+ */
+function requireHostedAiBillingManager(c: Parameters<typeof requireUser>[0]) {
+  const user = requireUser(c);
+  if (
+    !billingOn(c.env) ||
     !interactiveSession(c) ||
     !orgCan(user, "billing.manage", { cap: capOfCaller(caller(c)) })
   )
@@ -208,5 +233,72 @@ export function mountBilling(app: AppType): void {
       logWarn("billing_usage_failed", undefined, { why });
       throw unavailable();
     }
+  });
+
+  // #5212: Hosted AI credit balance, monthly allowance, auto-reload config,
+  // and BillingGate-mediated prepaid top-up checkout & confirmed-grant sync.
+  // All four routes are gated behind Quonfig `agents.hosted_ai` (404 when OFF).
+  app.get(R.billingAiCredits, async (c) => {
+    requireHostedAiBillingManager(c);
+    const limitRaw = c.req.query("limit");
+    let ledgerLimit: number | undefined;
+    if (limitRaw !== undefined && limitRaw !== "") {
+      if (!/^[1-9]\d{0,2}$/.test(limitRaw)) {
+        throw new ApiError("bad_request", "Invalid limit query parameter");
+      }
+      ledgerLimit = Math.min(100, Number(limitRaw));
+    }
+    // Best-effort sync of confirmed grants from private billing via BillingGate.
+    await syncConfirmedAiTopups(c.env, { strict: false });
+    return c.json(await getAiCreditsView(c.env, { ledgerLimit }));
+  });
+
+  app.post(R.billingAiCreditsCheckout, async (c) => {
+    const user = requireHostedAiBillingManager(c);
+    const { packUsd } = await jsonBody(c, AiCreditsCheckoutInputSchema);
+    return c.json(
+      await createAiTopupCheckout(c.env, {
+        packUsd,
+        userId: user.id,
+      }),
+    );
+  });
+
+  app.post(R.billingAiCreditsSync, async (c) => {
+    requireHostedAiBillingManager(c);
+    return c.json(await syncConfirmedAiTopups(c.env, { strict: true }));
+  });
+
+  app.patch(R.billingAiCreditsAutoReload, async (c) => {
+    const user = requireHostedAiBillingManager(c);
+    const patch = await jsonBody(c, AiCreditsAutoReloadPatchSchema);
+    const current = await getAiCreditsView(c.env);
+    const nextPackUsd = patch.packUsd ?? current.autoReload.packUsd;
+    const nextThreshold =
+      patch.thresholdMicroUsd ?? current.autoReload.thresholdMicroUsd;
+    const nextMonthlyCap =
+      patch.monthlyCapMicroUsd ?? current.autoReload.monthlyCapMicroUsd;
+    if (patch.enabled && nextMonthlyCap < nextPackUsd * 1_000_000) {
+      throw new ApiError(
+        "bad_request",
+        "monthlyCapMicroUsd must be at least one reload pack",
+        { path: "monthlyCapMicroUsd" },
+      );
+    }
+    await syncAutoReloadToBilling(c.env, {
+      enabled: patch.enabled,
+      thresholdMicroUsd: nextThreshold,
+      packUsd: nextPackUsd,
+      monthlyCapMicroUsd: nextMonthlyCap,
+      userId: user.id,
+    });
+    return c.json(
+      await updateAutoReloadConfig(c.env, {
+        enabled: patch.enabled,
+        thresholdMicroUsd: nextThreshold,
+        packUsd: nextPackUsd,
+        monthlyCapMicroUsd: nextMonthlyCap,
+      }),
+    );
   });
 }

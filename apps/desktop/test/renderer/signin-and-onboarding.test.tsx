@@ -97,6 +97,16 @@ describe("SignInView (first run v1)", () => {
     expect(screen.getByRole("textbox")).toHaveFocus();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByText("Welcome to Open Artifacts")).toBeVisible();
+
+    // Signup errors must not disguise failures as "Setup paused" and must offer Sign in.
+    rerender(<SignInView {...props} mode="error" />);
+    expect(screen.queryByText("Setup paused")).toBeNull();
+    expect(screen.getByText("Couldn’t finish setup")).toBeVisible();
+    expect(
+      screen.getByText(/couldn’t finish connecting your workspace/i),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(props.onModeChange).toHaveBeenCalledWith("input");
   });
 
   it("renders neutral Browser Handoff on both platforms with destination, Unreachable Error, Cancelled, and Windows caption controls", () => {
@@ -469,21 +479,29 @@ describe("OnboardingConnectView (Variation A v4)", () => {
     expect(onConnect).toHaveBeenCalledWith("codex", "repair");
   });
 
-  it("keeps the Windows titlebar and explains a failed reopen", () => {
+  it("keeps the Windows titlebar, hides unsupported Reopen Claude, and guides manual restart", () => {
     const onWindowClose = vi.fn();
+    const onRestartApp = vi.fn();
+    const onRedetect = vi.fn();
     renderOnboarding(
       [
         app("claude-desktop", "Claude Desktop", "restart_needed", {
-          restartFailed: true,
-          note: "Quit and reopen Claude Desktop to finish connecting.",
+          localVerified: true,
+          canRestart: false,
         }),
       ],
-      { os: "win", onWindowClose },
+      { os: "win", onWindowClose, onRestartApp, onRedetect },
     );
-    expect(screen.getByText(/Quit and reopen Claude Desktop/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Reopen Claude" })).toBeNull();
+    expect(
+      screen.getByText(
+        /Quit and reopen Claude Desktop so its new tools appear/,
+      ),
+    ).toBeVisible();
     expect(screen.queryByText(/Prove publish/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Close window" }));
     expect(onWindowClose).toHaveBeenCalledOnce();
+    expect(onRestartApp).not.toHaveBeenCalled();
   });
 
   it("keeps the picked folder's name in view: home reads as ~, the middle gives way, the full path is the tooltip", () => {

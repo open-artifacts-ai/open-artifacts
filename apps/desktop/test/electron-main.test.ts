@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import {
   mkdirSync,
@@ -2577,5 +2578,122 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     });
     expect(windows.windowOptions[0]).not.toHaveProperty("trafficLightPosition");
     expect(windows.insertCSS).not.toHaveBeenCalled();
+  });
+
+  it("reuses the active signup URL and state nonce on auth:reopen-browser and returns the provisioned workspace origin on post-signup exchange failure", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const openedUrls: string[] = [];
+    let firstOpenedResolve!: () => void;
+    const firstOpened = new Promise<void>((resolve) => {
+      firstOpenedResolve = resolve;
+    });
+
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      openedUrls.push(url);
+      if (openedUrls.length === 1) firstOpenedResolve();
+    });
+    mock.electron.session = {
+      fromPartition: () => ({
+        cookies: { set: vi.fn(async () => {}), remove: vi.fn(async () => {}) },
+      }),
+    };
+    const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+      webSessionCookie: {
+        name: "__Host-oa_session",
+        value: "test",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+      } as const,
+      sessionToken: "tok_signup_ok",
+      instanceOrigin,
+    }));
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+      fetchFn: async () => Response.json({ flags: {} }),
+    });
+    expect(booted).not.toBeNull();
+
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const startSignIn = mock.ipcHandlers.get("auth:start-sign-in");
+    const reopenBrowser = mock.ipcHandlers.get("auth:reopen-browser");
+    expect(startSignIn).toBeDefined();
+    expect(reopenBrowser).toBeDefined();
+
+    const signupPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://signup.open-artifacts.app",
+    });
+    await firstOpened;
+    const initialUrl = openedUrls[0] ?? "";
+    expect(initialUrl).toMatch(
+      /^https:\/\/signup\.open-artifacts\.app\/#desktop=[\w-]{32}\.[\w-]{43}$/,
+    );
+
+    // Reopening the browser reuses the exact same URL and state nonce.
+    await expect(reopenBrowser?.(ipcEvent, {})).resolves.toEqual({ ok: true });
+    expect(openedUrls).toEqual([initialUrl, initialUrl]);
+
+    // Completing from the first browser tab still succeeds.
+    const nonce =
+      new URL(initialUrl).hash.slice("#desktop=".length).split(".")[0] ?? "";
+    const mac = createHmac("sha256", nonce).update("acme").digest("base64url");
+    const callbackUrl = `open-artifacts://auth/callback?code=signup_ok&state=${mac}.acme`;
+    for (const listener of mock.appListeners.get("open-url") ?? []) {
+      listener({ preventDefault() {} }, callbackUrl);
+    }
+
+    await expect(signupPromise).resolves.toEqual({
+      ok: true,
+      instanceOrigin: "https://acme.open-artifacts.app",
+    });
+    expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
+
+    // When token exchange fails after signup callback, return structured error + known origin.
+    openedUrls.length = 0;
+    let secondOpenedResolve!: () => void;
+    const secondOpened = new Promise<void>((resolve) => {
+      secondOpenedResolve = resolve;
+    });
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      openedUrls.push(url);
+      if (openedUrls.length === 1) secondOpenedResolve();
+    });
+    exchangeAuthCode.mockRejectedValueOnce(
+      new Error("Desktop PKCE token exchange failed (500)"),
+    );
+    const failedSignup = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://signup.open-artifacts.app",
+    });
+    await secondOpened;
+    const secondNonce =
+      new URL(openedUrls[0] ?? "").hash
+        .slice("#desktop=".length)
+        .split(".")[0] ?? "";
+    const secondMac = createHmac("sha256", secondNonce)
+      .update("beta")
+      .digest("base64url");
+    for (const listener of mock.appListeners.get("open-url") ?? []) {
+      listener(
+        { preventDefault() {} },
+        `open-artifacts://auth/callback?code=signup_fail&state=${secondMac}.beta`,
+      );
+    }
+    await expect(failedSignup).resolves.toEqual({
+      ok: false,
+      reason: "error",
+      instanceOrigin: "https://beta.open-artifacts.app",
+    });
+
+    // With no active session, auth:reopen-browser returns { ok: false }.
+    await expect(reopenBrowser?.(ipcEvent, {})).resolves.toEqual({ ok: false });
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
   });
 });

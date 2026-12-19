@@ -76,6 +76,7 @@ export interface DesktopIpcHandlers {
   };
   readonly auth: {
     startSignIn(instanceOrigin: string): Promise<unknown>;
+    reopenSignIn?(): Promise<{ ok: boolean }> | { ok: boolean };
     cancelSignIn?(): Promise<void> | void;
     retry(): Promise<boolean>;
     getLoadError?(): DesktopLoadError | undefined;
@@ -192,9 +193,17 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
           );
         } catch (error) {
           if (error instanceof SignInError)
-            return { ok: false, reason: error.reason };
+            return {
+              ok: false,
+              reason: error.reason,
+              ...(error.instanceOrigin
+                ? { instanceOrigin: error.instanceOrigin }
+                : {}),
+            };
           throw error;
         }
+      case "auth:reopen-browser":
+        return (await opts.auth.reopenSignIn?.()) ?? { ok: false };
       case "auth:cancel-sign-in":
         await opts.auth.cancelSignIn?.();
         return { ok: true };

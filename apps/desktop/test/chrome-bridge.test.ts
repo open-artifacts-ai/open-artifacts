@@ -69,6 +69,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.app.quit();
     await bridge.auth.retry();
     await bridge.auth.startSignIn("https://artifacts.example.com");
+    await bridge.auth.reopenBrowser();
     await bridge.auth.cancelSignIn();
     await bridge.auth.signOut();
     await bridge.auth.status();

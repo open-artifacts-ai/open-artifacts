@@ -26,7 +26,6 @@ import {
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeQueryClient } from "../src/api/queryClient";
-import { TitleLive } from "../src/viewer/LiveChip";
 import { TopNavV2 } from "../src/viewer/TopNavV2";
 import { DEBOUNCE_MS } from "../src/viewer/useLiveVersions";
 import { installClock, settle } from "./clock";
@@ -336,7 +335,7 @@ describe("live version auto-reload (#5214)", () => {
   });
 });
 
-describe("TopNavV2 live slot rendering (#5214)", () => {
+describe("TopNavV2 updated version chip & live slot rendering (#5214 / #5223)", () => {
   function renderTopNavV2(props: Partial<Parameters<typeof TopNavV2>[0]> = {}) {
     const qc = makeQueryClient();
     const rootRoute = createRootRoute({
@@ -350,14 +349,9 @@ describe("TopNavV2 live slot rendering (#5214)", () => {
           onPrint={vi.fn()}
           versionsOpen={false}
           onVersions={vi.fn()}
-          live={
-            <TitleLive
-              held={null}
-              swapped={{ version: 3, prev: 2 }}
-              onView={vi.fn()}
-              onExpire={vi.fn()}
-            />
-          }
+          swapped={{ version: 3, prev: 2 }}
+          onClearSwapped={vi.fn()}
+          live={<span>Doc synced</span>}
           {...props}
         />
       ),
@@ -373,17 +367,24 @@ describe("TopNavV2 live slot rendering (#5214)", () => {
     );
   }
 
-  it("renders Updated to vN in Bar 1 on desktop", async () => {
+  it("renders Updated to vN once via [data-versions-chip].vchip.updated on desktop and DocState in Bar 1", async () => {
     renderTopNavV2();
     const bar1 = await waitFor(() => {
       const el = document.querySelector<HTMLElement>("[data-topnav-bar1]");
       if (!el) throw new Error("Missing Bar 1");
       return el;
     });
-    expect(within(bar1).getByText("Updated to v3")).toBeTruthy();
+    expect(within(bar1).getByText("Doc synced")).toBeTruthy();
+    expect(within(bar1).queryByText("Updated to v3")).toBeNull();
+    const chip = document.querySelector<HTMLElement>("[data-versions-chip]");
+    expect(chip).not.toBeNull();
+    expect(chip?.className).toContain("vchip");
+    expect(chip?.className).toContain("updated");
+    expect(chip?.textContent).toContain("Updated to v3");
+    expect(screen.getAllByText(/Updated to v3/)).toHaveLength(1);
   });
 
-  it("renders Updated status in mobile bar at 390px", async () => {
+  it("renders Updated to vN via [data-versions-chip].vchip.updated in mobile bar at 390px", async () => {
     vi.spyOn(window, "matchMedia").mockImplementation(
       (q: string) =>
         ({
@@ -400,13 +401,17 @@ describe("TopNavV2 live slot rendering (#5214)", () => {
         if (!el) throw new Error("Missing mobile bar");
         return el;
       });
-      expect(within(mob).getByText("Updated")).toBeTruthy();
+      const chip = mob.querySelector<HTMLElement>("[data-versions-chip]");
+      expect(chip).not.toBeNull();
+      expect(chip?.className).toContain("updated");
+      expect(chip?.textContent).toContain("Updated to v3");
+      expect(within(mob).getByText("Doc synced")).toBeTruthy();
     } finally {
       vi.restoreAllMocks();
     }
   });
 
-  it("renders Updated to vN in Bar 2 when embedded (tray viewer)", async () => {
+  it("renders live (DocState) and single Updated chip in Bar 2 when embedded (tray viewer)", async () => {
     renderTopNavV2({
       embedded: {
         controls: null,
@@ -418,6 +423,11 @@ describe("TopNavV2 live slot rendering (#5214)", () => {
       if (!el) throw new Error("Missing Bar 2");
       return el;
     });
-    expect(within(bar2).getByText("Updated to v3")).toBeTruthy();
+    expect(within(bar2).getByText("Doc synced")).toBeTruthy();
+    const chip = bar2.querySelector<HTMLElement>("[data-versions-chip]");
+    expect(chip).not.toBeNull();
+    expect(chip?.className).toContain("updated");
+    expect(chip?.textContent).toContain("Updated to v3");
+    expect(screen.getAllByText(/Updated to v3/)).toHaveLength(1);
   });
 });

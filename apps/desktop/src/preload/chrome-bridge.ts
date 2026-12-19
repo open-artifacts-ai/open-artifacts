@@ -55,6 +55,7 @@ export interface ChromeDesktopApi {
   };
   readonly auth: {
     readonly startSignIn: (instanceOrigin: string) => Promise<unknown>;
+    readonly reopenBrowser?: () => Promise<unknown>;
     readonly retry?: () => Promise<unknown>;
     readonly cancelSignIn?: () => Promise<unknown>;
     readonly signOut: () => Promise<unknown>;
@@ -168,6 +169,7 @@ export function createChromeBridge(
         invoke("auth:start-sign-in", {
           instanceOrigin: clampString(instanceOrigin, MAX_ORIGIN_LEN),
         }),
+      reopenBrowser: () => invoke("auth:reopen-browser", {}),
       cancelSignIn: () => invoke("auth:cancel-sign-in", {}),
       signOut: () => invoke("auth:sign-out", {}),
       status: () => invoke("auth:status", {}),

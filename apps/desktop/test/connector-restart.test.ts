@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canRestartConnectorApp,
   claudeDesktopRunning,
   MAC_RESTARTABLE_APPS,
   QUIT_COMMAND_TIMEOUT_MS,
@@ -90,6 +91,10 @@ describe("restartConnectorApp (#4270, Product's rules for the Restart button)", 
     for (const app of Object.values(MAC_RESTARTABLE_APPS)) {
       expect(app?.appPath).toMatch(/^\/Applications\/[^/]+\.app$/);
     }
+    expect(canRestartConnectorApp("claude-desktop", "darwin")).toBe(true);
+    expect(canRestartConnectorApp("claude-desktop", "win32")).toBe(false);
+    expect(canRestartConnectorApp("claude-desktop", "linux")).toBe(false);
+    expect(canRestartConnectorApp("codex", "darwin")).toBe(false);
   });
 
   it("asks the app to quit, waits until it is gone, then reopens it", async () => {

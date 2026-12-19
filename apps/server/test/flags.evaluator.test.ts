@@ -114,6 +114,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "asks.decision_subscriptions": false,
       "settings.theme_picker": false,
       "settings.directory": false,
+      "agents.hosted_ai": false,
     });
   });
 
