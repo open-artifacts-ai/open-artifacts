@@ -1,3 +1,4 @@
+import { HOSTED_AI_AGENT_HANDLE } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useState } from "react";
 import {
@@ -5,8 +6,8 @@ import {
   isSelfHostedAiLimitError,
   modelWeightOf,
   parseCreditsExhaustedError,
+  resolveHostedAiModelName,
   useAiCredits,
-  useAssistantPrefs,
   useHostedAiAsk,
   useHostedAiDraft,
 } from "../api/ai";
@@ -55,16 +56,11 @@ export function HostedAiEmptyLibraryCard({
   const canManageBilling =
     hosted && (me?.user.role === "owner" || me?.user.role === "admin");
   const planTier = me?.instance.billing?.tier ?? "free";
-  const isPaidPlan =
-    planTier === "solo" || planTier === "team" || planTier === "business";
 
-  const { prefs, setPrefs } = useAssistantPrefs(me?.user.id);
   const creditsQ = useAiCredits(canManageBilling);
   const draft = useHostedAiDraft();
 
   const [prompt, setPrompt] = useState("");
-  const [renameOpen, setRenameOpen] = useState(false);
-  const [renameDraft, setRenameDraft] = useState(prefs.name);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [exhausted, setExhausted] = useState<{
     planTier: typeof planTier;
@@ -72,9 +68,8 @@ export function HostedAiEmptyLibraryCard({
     canUpgrade: boolean;
   } | null>(null);
 
-  const atHandle = `@${prefs.name}`;
-  const modelKey =
-    !isPaidPlan && prefs.model !== "deepseek" ? "deepseek" : prefs.model;
+  const atHandle = HOSTED_AI_AGENT_HANDLE;
+  const modelKey = "deepseek" as const;
   const weight = modelWeightOf(modelKey, creditsQ.data?.modelCreditWeights);
   const knownExhausted =
     hosted &&
@@ -118,13 +113,6 @@ export function HostedAiEmptyLibraryCard({
     }
   };
 
-  const saveRename = (e: React.FormEvent) => {
-    e.preventDefault();
-    const next = setPrefs({ name: renameDraft });
-    setRenameDraft(next.name);
-    setRenameOpen(false);
-  };
-
   return (
     <section
       className="oa-ai-draft-card"
@@ -134,49 +122,7 @@ export function HostedAiEmptyLibraryCard({
       <div className="oa-ai-draft-top">
         <HostedAiMark size="xl" />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h3>Start your first page with {atHandle}</h3>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-[22px] px-1 text-[11.5px] text-[var(--oa-accent-fg)]"
-              aria-expanded={renameOpen}
-              onClick={() => {
-                setRenameDraft(prefs.name);
-                setRenameOpen((v) => !v);
-              }}
-            >
-              Rename
-            </Button>
-          </div>
-          {renameOpen && (
-            <form
-              className="mt-1.5 flex flex-wrap items-center gap-1.5"
-              onSubmit={saveRename}
-            >
-              <input
-                type="text"
-                maxLength={24}
-                value={renameDraft}
-                aria-label="Your assistant name"
-                onChange={(e) => setRenameDraft(e.target.value)}
-                className="oa-ai-asst-name-inp h-7 w-[160px] text-[12.5px]"
-              />
-              <Button type="submit" size="sm" className="h-7">
-                Save name
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7"
-                onClick={() => setRenameOpen(false)}
-              >
-                Cancel
-              </Button>
-            </form>
-          )}
+          <h3>Start your first page with {atHandle}</h3>
           <p>
             Your personal built-in assistant. Draft a first Live Doc right here,
             or create any blank page from <b>+ New</b>.
@@ -227,7 +173,7 @@ export function HostedAiEmptyLibraryCard({
 
       {draft.isPending && (
         <HostedAiStreamLine
-          label={`Drafting v1 with ${atHandle} (${weight === 1 ? "DeepSeek v4.1 Flash" : modelKey})…`}
+          label={`Drafting v1 with ${atHandle} (${resolveHostedAiModelName(modelKey)})…`}
         />
       )}
 
@@ -297,7 +243,6 @@ export function BlankDocAssistantPrompt({
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
 
-  const { prefs, setPrefs } = useAssistantPrefs(me?.user.id);
   const creditsQ = useAiCredits(canManageBilling);
   const ask = useHostedAiAsk(artifactId);
 
@@ -307,9 +252,8 @@ export function BlankDocAssistantPrompt({
 
   if (!visible && !ask.isPending && !exhausted) return null;
 
-  const atHandle = `@${prefs.name}`;
-  const modelKey =
-    !isPaidPlan && prefs.model !== "deepseek" ? "deepseek" : prefs.model;
+  const atHandle = HOSTED_AI_AGENT_HANDLE;
+  const modelKey = "deepseek" as const;
   const knownExhausted =
     hosted &&
     creditsQ.data !== undefined &&
@@ -365,8 +309,9 @@ export function BlankDocAssistantPrompt({
           {hosted ? (
             <HostedAiModelPicker
               model={modelKey}
-              onChange={(next) => setPrefs({ model: next })}
+              onChange={() => {}}
               isPaidPlan={isPaidPlan}
+              canManageBilling={canManageBilling}
               creditsRemaining={creditsQ.data?.totalRemainingCredits}
               weights={creditsQ.data?.modelCreditWeights}
               ariaLabel="Choose model for this draft"

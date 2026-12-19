@@ -2,6 +2,7 @@ import {
   AgentViaSchema,
   AudienceFilterSchema,
   FormatSchema,
+  HOSTED_AI_FLAG,
   InboxSearchGroupSchema,
   InboxSearchScopeSchema,
   InboxSearchSortSchema,
@@ -22,6 +23,7 @@ import {
   useParams,
   useSearch,
 } from "@tanstack/react-router";
+import { HostedAssistantSettingsCard } from "./ai/HostedAssistantSettingsCard";
 import { hasFeature } from "./api/contract";
 import { useTopFolders } from "./api/folders";
 import { useFlag, useFlagState } from "./api/useFlag";
@@ -42,6 +44,7 @@ import {
 } from "./inbox/searchModel";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
+import { AppLink } from "./library/AppLink";
 import { Archived } from "./library/Archived";
 import { Library } from "./library/Library";
 import { SearchPage } from "./library/Search";
@@ -496,7 +499,27 @@ const sessions = createRoute({
 function AgentsSettingsRoute() {
   const q = useSearch({ strict: false }) as { ns?: string; proposal?: string };
   const on = useFlagState("agents.consolidated_view");
-  if (on === null) return null;
+  const hostedAiOn = useFlagState(HOSTED_AI_FLAG);
+  const canUseBus = useCanUseBus();
+  if (on === null || hostedAiOn === null || canUseBus === null) return null;
+  if (hostedAiOn && !q.ns && !q.proposal && (on || !canUseBus)) {
+    return (
+      <div className="grid min-w-0 gap-[var(--oa-space-5)]">
+        <HostedAssistantSettingsCard />
+        {canUseBus && on && (
+          <p className="m-0 text-[12.5px] text-[var(--oa-text-muted)]">
+            Manage roles, projects, and sessions in{" "}
+            <AppLink
+              href="/agents/roles"
+              className="text-[var(--oa-accent-fg)] hover:underline"
+            >
+              Agents →
+            </AppLink>
+          </p>
+        )}
+      </div>
+    );
+  }
   return (
     <BusRoute>
       {on ? (

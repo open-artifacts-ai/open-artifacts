@@ -45,6 +45,8 @@ export interface HostedAiModelOption {
   shortName: string;
   description: string;
   paidOnly: boolean;
+  /** Phase 1 runs DeepSeek v4.1 Flash only; frontier options display the locked rate ladder as Coming soon. */
+  comingSoon?: boolean;
 }
 
 export const HOSTED_AI_MODEL_OPTIONS: readonly HostedAiModelOption[] = [
@@ -56,11 +58,12 @@ export const HOSTED_AI_MODEL_OPTIONS: readonly HostedAiModelOption[] = [
     paidOnly: false,
   },
   {
-    key: "sonnet",
-    name: "Sonnet 5.5",
-    shortName: "Sonnet 5.5",
-    description: "Frontier writing, synthesis, and coding",
+    key: "luna",
+    name: "Luna",
+    shortName: "Luna",
+    description: "Fast multimodal reasoning and design feedback",
     paidOnly: true,
+    comingSoon: true,
   },
   {
     key: "terra",
@@ -68,13 +71,15 @@ export const HOSTED_AI_MODEL_OPTIONS: readonly HostedAiModelOption[] = [
     shortName: "GPT Terra",
     description: "Deep planning, structured analysis, and reviews",
     paidOnly: true,
+    comingSoon: true,
   },
   {
-    key: "luna",
-    name: "Luna",
-    shortName: "Luna",
-    description: "Fast multimodal reasoning and design feedback",
+    key: "sonnet",
+    name: "Sonnet 5.5",
+    shortName: "Sonnet 5.5",
+    description: "Frontier writing, synthesis, and coding",
     paidOnly: true,
+    comingSoon: true,
   },
 ] as const;
 
@@ -273,16 +278,30 @@ export function useHostedAiDraft() {
   });
 }
 
-/** Invoke the built-in assistant on an existing artifact or Live Doc. */
+/** True when a comment text clearly indicates a hosted AI credit exhaustion reply. */
+export function isCreditsExhaustedMessage(
+  body: string | null | undefined,
+): boolean {
+  if (!body) return false;
+  return /out of (?:hosted )?ai credits|insufficient (?:ai )?credits|hosted_ai_credits_exhausted|credit balance.*(?:0|exhausted|empty)/i.test(
+    body,
+  );
+}
+
+/** Invoke the built-in assistant on an existing artifact or Live Doc (supports real AbortSignal cancellation). */
 export function useHostedAiAsk(artifactId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: HostedAiAskInput) =>
+    mutationFn: ({
+      signal,
+      ...input
+    }: HostedAiAskInput & { signal?: AbortSignal }) =>
       api.send(
         "POST",
         `/api/v1/artifacts/${encodeURIComponent(artifactId)}/ai/ask`,
         input,
         HostedAiAskResultSchema,
+        signal,
       ),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: commentsKey(artifactId) });

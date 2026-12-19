@@ -1,10 +1,9 @@
+import { HOSTED_AI_AGENT_HANDLE, HOSTED_AI_AGENT_NAME } from "@oa/shared";
 import {
   HOSTED_AI_MODEL_OPTIONS,
   modelWeightOf,
   useAiCredits,
-  useAssistantPrefs,
 } from "../api/ai";
-import { useOAuthClients } from "../api/queries";
 import { useMe } from "../auth/useMe";
 import { AppLink } from "../library/AppLink";
 import { SettingsCard } from "../settings/ui";
@@ -13,8 +12,8 @@ import "./hostedAi.css";
 
 /**
  * Settings -> Agents / Assistant configuration card ported from DoR v8 Section 3.
- * Lets each member rename their built-in @Assistant handle, pick their preferred
- * model on paid plans, and set optional default instructions.
+ * Phase 1 runs DeepSeek v4.1 Flash under @Assistant; custom handles, frontier models,
+ * instructions, and outbound connectors are displayed honestly as Coming soon.
  */
 export function HostedAssistantSettingsCard() {
   const meState = useMe();
@@ -26,23 +25,7 @@ export function HostedAssistantSettingsCard() {
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
 
-  const { prefs, setPrefs } = useAssistantPrefs(me?.user.id);
   const creditsQ = useAiCredits(canManageBilling);
-  const oauthQ = useOAuthClients();
-  const connectors = (oauthQ.data ?? []).map((g) => ({
-    id: g.grantId,
-    name: g.clientName || "Connected app",
-    mode: "ask" as const,
-  }));
-
-  const toggleConnector = (id: string) => {
-    const cur = prefs.enabledConnectors;
-    const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
-    setPrefs({ enabledConnectors: next });
-  };
-
-  const selectedModel =
-    !isPaidPlan && prefs.model !== "deepseek" ? "deepseek" : prefs.model;
   const creditsLeft = creditsQ.data?.totalRemainingCredits;
   const exhausted = typeof creditsLeft === "number" && creditsLeft <= 0;
 
@@ -60,7 +43,7 @@ export function HostedAssistantSettingsCard() {
           <span className="oa-ai-model-tag ok">Self-hosted AI active</span>
         ) : isPaidPlan ? (
           <span className="oa-ai-model-tag acc">
-            Paid tier · All models unlocked
+            Paid tier · DeepSeek active
           </span>
         ) : (
           <span className="oa-ai-model-tag">Free tier · DeepSeek default</span>
@@ -82,15 +65,22 @@ export function HostedAssistantSettingsCard() {
                 id="oa-assistant-handle"
                 className="oa-ai-asst-name-inp"
                 type="text"
-                maxLength={24}
-                value={prefs.name}
-                onChange={(e) => setPrefs({ name: e.target.value })}
+                readOnly
+                value={HOSTED_AI_AGENT_NAME}
+                aria-describedby="oa-assistant-handle-note"
               />
               <span className="oa-ai-model-tag ok">Default</span>
+              <span
+                id="oa-assistant-handle-note"
+                className="text-[11.5px] text-[var(--oa-text-muted)]"
+              >
+                Custom handles coming soon
+              </span>
             </div>
           </div>
           <span className="text-[12px] text-[var(--oa-text-muted)]">
-            Summon with <b className="text-[var(--oa-text)]">@{prefs.name}</b>
+            Summon with{" "}
+            <b className="text-[var(--oa-text)]">{HOSTED_AI_AGENT_HANDLE}</b>
           </span>
         </div>
 
@@ -116,9 +106,9 @@ export function HostedAssistantSettingsCard() {
                   )}
                 </span>
               </span>
-              {!isPaidPlan && (
+              {!isPaidPlan && canManageBilling && (
                 <span className="text-[12px] text-[var(--oa-text-muted)]">
-                  Upgrade to Solo, Team, or Business to switch models ·{" "}
+                  Upgrade to Solo, Team, or Business for higher allowances ·{" "}
                   <AppLink
                     href="/settings/plan"
                     className="text-[var(--oa-accent-fg)] hover:underline"
@@ -135,8 +125,8 @@ export function HostedAssistantSettingsCard() {
               aria-label="Assistant model"
             >
               {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
-                const disabled = !isPaidPlan && opt.paidOnly;
-                const checked = opt.key === selectedModel;
+                const disabled = Boolean(opt.comingSoon);
+                const checked = opt.key === "deepseek";
                 const weight = modelWeightOf(
                   opt.key,
                   creditsQ.data?.modelCreditWeights,
@@ -155,12 +145,17 @@ export function HostedAssistantSettingsCard() {
                       value={opt.key}
                       checked={checked}
                       disabled={disabled}
-                      onChange={() => {
-                        if (!disabled) setPrefs({ model: opt.key });
-                      }}
+                      onChange={() => {}}
                     />
                     <div>
-                      <b>{opt.name}</b>
+                      <b>
+                        {opt.name}
+                        {opt.comingSoon && (
+                          <span className="ml-1.5 rounded-full bg-[var(--oa-sunken)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
+                            Coming soon
+                          </span>
+                        )}
+                      </b>
                       <small>{opt.description}</small>
                     </div>
                     <span className="oa-ai-credit-pill">
@@ -178,37 +173,12 @@ export function HostedAssistantSettingsCard() {
             <span className="text-[12.5px] font-semibold text-[var(--oa-text)]">
               Connectors
             </span>
-            <AppLink href="/settings/connections">
-              Manage connectors in Settings →
-            </AppLink>
+            <span className="oa-ai-model-tag">Coming soon</span>
           </div>
-          {connectors.length > 0 ? (
-            <div className="oa-ai-conn-toggles">
-              {connectors.map((c) => {
-                const pressed = prefs.enabledConnectors.includes(c.id);
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className="oa-ai-conn-chip"
-                    aria-pressed={pressed}
-                    onClick={() => toggleConnector(c.id)}
-                  >
-                    <span className="oa-ai-conn-chk" aria-hidden="true">
-                      {pressed ? "✓" : ""}
-                    </span>
-                    <span>{c.name}</span>
-                    <span className="font-[450] opacity-70">({c.mode})</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="m-0 text-[12px] text-[var(--oa-text-muted)]">
-              No connectors linked yet. Connect an app in Connections to attach
-              it to @{prefs.name}.
-            </p>
-          )}
+          <p className="m-0 text-[12px] text-[var(--oa-text-muted)]">
+            Outbound app connectors (such as issue trackers and repositories)
+            will appear here soon.
+          </p>
         </div>
 
         <div className="oa-ai-inst-field">
@@ -218,10 +188,9 @@ export function HostedAssistantSettingsCard() {
           <input
             id="oa-assistant-instructions"
             type="text"
-            maxLength={500}
-            value={prefs.instructions}
-            placeholder="e.g. Keep summaries concise and use tables for options"
-            onChange={(e) => setPrefs({ instructions: e.target.value })}
+            disabled
+            value=""
+            placeholder="Custom instructions coming soon"
           />
         </div>
       </div>

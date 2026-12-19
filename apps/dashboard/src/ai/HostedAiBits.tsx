@@ -128,9 +128,10 @@ export function HostedAiStreamLine({
 
 /** Inline per-turn model picker (`DeepSeek v4.1 Flash ▾`) for Ask bar & Blank doc prompt. */
 export function HostedAiModelPicker({
-  model,
+  model: _model,
   onChange,
   isPaidPlan,
+  canManageBilling = false,
   creditsRemaining,
   weights,
   menuDirection = "up",
@@ -139,6 +140,8 @@ export function HostedAiModelPicker({
   model: AiModelCreditFamily;
   onChange: (next: AiModelCreditFamily) => void;
   isPaidPlan: boolean;
+  /** True only for hosted workspace owners/admins who can open Settings -> Plan & Billing. */
+  canManageBilling?: boolean;
   creditsRemaining?: number | null;
   weights?: Partial<Record<AiModelCreditFamily, number>>;
   menuDirection?: "up" | "down";
@@ -166,8 +169,7 @@ export function HostedAiModelPicker({
     };
   }, [open]);
 
-  const effectiveKey: AiModelCreditFamily =
-    !isPaidPlan && model !== "deepseek" ? "deepseek" : model;
+  const effectiveKey: AiModelCreditFamily = "deepseek";
   const current =
     HOSTED_AI_MODEL_OPTIONS.find((m) => m.key === effectiveKey) ??
     HOSTED_AI_MODEL_OPTIONS[0];
@@ -196,7 +198,8 @@ export function HostedAiModelPicker({
           aria-label="Select model"
         >
           {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
-            const disabled = !isPaidPlan && opt.paidOnly;
+            const disabled =
+              Boolean(opt.comingSoon) || (!isPaidPlan && opt.paidOnly);
             const checked = opt.key === effectiveKey;
             const w = modelWeightOf(opt.key, weights);
             return (
@@ -217,7 +220,14 @@ export function HostedAiModelPicker({
                   <span className="oa-ai-mp-check" aria-hidden="true">
                     {checked ? "✓" : ""}
                   </span>
-                  <span>{opt.name}</span>
+                  <span>
+                    {opt.name}
+                    {opt.comingSoon && (
+                      <span className="ml-1.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
+                        Coming soon
+                      </span>
+                    )}
+                  </span>
                 </span>
                 <span className="oa-ai-mp-cost">{w} cr</span>
               </button>
@@ -232,12 +242,20 @@ export function HostedAiModelPicker({
                   ? `AI credits: ${creditsRemaining.toLocaleString("en-US")} left`
                   : "Shared AI credit pool"}
               </span>
-              <AppLink href="/settings/plan">Billing →</AppLink>
+              {canManageBilling ? (
+                <AppLink href="/settings/plan">Billing →</AppLink>
+              ) : (
+                <span>Admin billing</span>
+              )}
             </div>
           ) : (
             <div className="oa-ai-mp-foot">
               <span>10 starter credits</span>
-              <AppLink href="/settings/plan">Upgrade →</AppLink>
+              {canManageBilling ? (
+                <AppLink href="/settings/plan">Upgrade →</AppLink>
+              ) : (
+                <span>Ask an admin</span>
+              )}
             </div>
           )}
         </div>
@@ -358,20 +376,18 @@ export function HostedAiCreditsExhaustedCard({
             >
               {compact ? "Buy 4,000 ($20)" : "Buy 4,000 ($20)"}
             </Button>
+            {canUpgrade && (
+              <Button size="sm" variant="outline" asChild>
+                <AppLink href="/settings/plan">
+                  {compact ? "Upgrade" : "Upgrade plan"}
+                </AppLink>
+              </Button>
+            )}
           </>
         ) : (
-          <Button size="sm" asChild>
-            <AppLink href="/settings/plan">
-              {compact ? "Buy 1,000 ($5)" : "Buy 1,000 credits ($5)"}
-            </AppLink>
-          </Button>
-        )}
-        {canUpgrade && (
-          <Button size="sm" variant="outline" asChild>
-            <AppLink href="/settings/plan">
-              {compact ? "Upgrade" : "Upgrade plan"}
-            </AppLink>
-          </Button>
+          <span className="text-[12px] text-[var(--oa-text-2)]">
+            Ask a workspace admin to add credits or upgrade.
+          </span>
         )}
         {compact && (
           <Button size="sm" variant="ghost" asChild>

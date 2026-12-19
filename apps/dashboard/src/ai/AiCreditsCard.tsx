@@ -7,12 +7,15 @@ import {
   microUsdToCredits,
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
+import { useRouterState } from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
 import {
   formatCreditCount,
   resolveHostedAiModelName,
   useAiCredits,
   useAiCreditsAutoReload,
   useAiCreditsCheckout,
+  useAiCreditsSync,
 } from "../api/ai";
 import { errorCopy } from "../api/errorCopy";
 import { useRedirect } from "../auth/redirect";
@@ -127,11 +130,58 @@ export function AiCreditsCard() {
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const hosted = me?.instance.hosted === true;
+  const canManageBilling =
+    hosted && (me?.user.role === "owner" || me?.user.role === "admin");
   const redirect = useRedirect();
 
-  const creditsQ = useAiCredits(hosted);
+  const creditsQ = useAiCredits(canManageBilling);
   const checkout = useAiCreditsCheckout();
+  const syncCredits = useAiCreditsSync();
   const autoReload = useAiCreditsAutoReload();
+  const syncedReturnRef = useRef(false);
+  const searchStr = useRouterState({
+    select: (s) => s.location.searchStr ?? "",
+  });
+
+  // Sync confirmed prepaid credit grants when returning from Stripe top-up checkout.
+  useEffect(() => {
+    if (!canManageBilling || syncedReturnRef.current) return;
+    if (typeof window === "undefined") return;
+    const rawSearch = searchStr || window.location.search;
+    const params = new URLSearchParams(rawSearch);
+    const returnedFromTopup =
+      params.get("ai_topup") === "success" ||
+      params.get("ai_credits") === "success" ||
+      params.get("topup") === "success";
+    if (!returnedFromTopup) return;
+    syncedReturnRef.current = true;
+    syncCredits.mutate(undefined, {
+      onSuccess: () => {
+        toast({ title: "AI credits updated." });
+      },
+      onSettled: () => {
+        params.delete("ai_topup");
+        params.delete("ai_credits");
+        params.delete("topup");
+        const nextQs = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ""}${window.location.hash}`;
+        window.history.replaceState(window.history.state, "", nextUrl);
+      },
+    });
+  }, [canManageBilling, searchStr, syncCredits]);
+
+  // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
+  if (meState.status === "loading" || (meState.status === "authed" && !me)) {
+    return (
+      <SettingsCard id="ai-credits-card" title="AI credits">
+        <div className="oa-ai-meters" aria-busy="true">
+          <Skeleton className="h-[92px] rounded-lg" />
+          <Skeleton className="h-[92px] rounded-lg" />
+        </div>
+      </SettingsCard>
+    );
+  }
+  if (!me) return null;
 
   if (!hosted) {
     return (

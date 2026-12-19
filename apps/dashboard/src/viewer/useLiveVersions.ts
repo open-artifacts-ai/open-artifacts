@@ -10,11 +10,11 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AiStatusFrame } from "../api/ai";
 import { ASK_SLOTS_KEY, invalidateAskSlots } from "../api/askSlots";
 import { ApiClientError, api } from "../api/client";
 import { commentsKey, commentsUnavailable } from "../api/comments";
 import { qk } from "../api/queries";
-import type { AiStatusFrame } from "../api/ai";
 import { connectArtifactEvents, type GoneReason, onWake } from "./liveEvents";
 import { createViewerPresence } from "./presence/roster";
 

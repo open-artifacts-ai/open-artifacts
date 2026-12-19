@@ -6,6 +6,7 @@ import {
   commentHref,
   DESIGN_HTML_ARTBOARDS_FLAG,
   DOCS_SUGGESTING_FLAG,
+  HOSTED_AI_FLAG,
   INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
   isExpiredMessage,
@@ -36,6 +37,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { AiStatusFrame } from "../api/ai";
 import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
 import { useEsigningFlag } from "../api/esigning";
@@ -75,7 +77,6 @@ import { AskSlots } from "./comments/AskSlots";
 import { createAskSlotStore } from "./comments/askSlotStore";
 import { isSendingAnswer } from "./comments/askState";
 import { asksForMe, nextAskFor } from "./comments/asks";
-import type { AiStatusFrame } from "../api/ai";
 import {
   CommentsBody,
   CompactComments,
@@ -4028,6 +4029,9 @@ const chromeOpen = () =>
     '[role="menu"],[role="dialog"]:not([data-inbox-tray]),[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing],.oa-ask-composer,[data-ask] textarea,[data-edit-source-pane],.ask-undo .snack:not(.sent)',
   ) !== null;
 
+const EMPTY_AI_STATUSES: ReadonlyMap<string, AiStatusFrame> = new Map();
+const AI_STATUS_STALE_MS = 60_000;
+
 function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   const q = useArtifact(id);
   // The comments column's open/closed choice outlives a version swap (each
@@ -4076,19 +4080,56 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   );
   const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   const presenceEnabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentHost = useRef<AgentController | null>(null);
-  const [aiStatuses, setAiStatuses] = useState<
-    ReadonlyMap<string, AiStatusFrame>
-  >(() => new Map());
-  const onAiStatus = useCallback((status: AiStatusFrame) => {
-    const key = status.threadId ?? "__page__";
-    setAiStatuses((prev) => {
-      const next = new Map(prev);
-      if (status.active) next.set(key, status);
-      else next.delete(key);
-      return next;
-    });
+  const [aiStatuses, setAiStatuses] =
+    useState<ReadonlyMap<string, AiStatusFrame>>(EMPTY_AI_STATUSES);
+  const aiStatusTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const clearAiStatuses = useCallback(() => {
+    for (const timer of aiStatusTimers.current.values()) clearTimeout(timer);
+    aiStatusTimers.current.clear();
+    setAiStatuses((prev) => (prev.size === 0 ? prev : EMPTY_AI_STATUSES));
   }, []);
+  useEffect(() => {
+    void id;
+    clearAiStatuses();
+    return clearAiStatuses;
+  }, [id, clearAiStatuses]);
+  useEffect(() => {
+    if (!hostedAiOn) clearAiStatuses();
+  }, [hostedAiOn, clearAiStatuses]);
+  const onAiStatus = useCallback(
+    (status: AiStatusFrame) => {
+      if (!hostedAiOn) return;
+      const key = status.threadId ?? "__page__";
+      const existing = aiStatusTimers.current.get(key);
+      if (existing) {
+        clearTimeout(existing);
+        aiStatusTimers.current.delete(key);
+      }
+      if (status.active) {
+        const timer = setTimeout(() => {
+          aiStatusTimers.current.delete(key);
+          setAiStatuses((prev) => {
+            if (!prev.has(key)) return prev;
+            const next = new Map(prev);
+            next.delete(key);
+            return next;
+          });
+        }, AI_STATUS_STALE_MS);
+        aiStatusTimers.current.set(key, timer);
+      }
+      setAiStatuses((prev) => {
+        const next = new Map(prev);
+        if (status.active) next.set(key, status);
+        else next.delete(key);
+        return next;
+      });
+    },
+    [hostedAiOn],
+  );
   const presenceFor =
     presenceEnabled && !embedded && !embed && me.status === "authed"
       ? `${me.me.user.id}/${me.me.user.role}/${me.me.auth?.cap ?? ""}`
@@ -4096,8 +4137,11 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   const live = useLiveVersions({
     id,
     onAgentRun: (run) => agentHost.current?.receive(run),
-    onAgentSync: () => agentHost.current?.sync(),
-    onAiStatus,
+    onAgentSync: () => {
+      agentHost.current?.sync();
+      clearAiStatuses();
+    },
+    onAiStatus: hostedAiOn ? onAiStatus : undefined,
     presenceFor,
     data,
     explicit: v,
@@ -4243,7 +4287,9 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     />
   );
   return (
-    <HostedAiStatusesContext.Provider value={aiStatuses}>
+    <HostedAiStatusesContext.Provider
+      value={hostedAiOn ? aiStatuses : EMPTY_AI_STATUSES}
+    >
       <div
         className="oa-vstack"
         data-reload-guard={inlineSaveInFlight ? "saving" : undefined}

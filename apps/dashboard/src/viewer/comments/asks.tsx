@@ -3500,6 +3500,7 @@ export function MentionMenu({
   assistantCreditsRemaining,
   assistantCreditWeight = 1,
   assistantModel,
+  onConfigureAssistant,
 }: {
   id: string;
   matches: readonly MentionEntry[];
@@ -3532,6 +3533,8 @@ export function MentionMenu({
   assistantCreditWeight?: number;
   /** #5213: active model id or family key for the badge. */
   assistantModel?: string | null;
+  /** #5213: optional SPA navigator for "Configure assistant →". */
+  onConfigureAssistant?: () => void;
 }) {
   const [pos, setPos] = useState<MentionMenuPos | null>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -3876,14 +3879,24 @@ export function MentionMenu({
       {matches.slice(from, to).map((a, j) => row(a, from + j))}
     </fieldset>
   );
-  // #3999: promoted recent entries sit in a leading `Recent` group; the
-  // remaining slice keeps contiguous People -> Roles -> Sessions runs (#3933).
-  const recentEnd = Math.max(0, Math.min(recentCount, matches.length));
+  // #5213: When `agents.hosted_ai` is on, CommentsBody orders any hosted agent
+  // rows strictly at the front of `matches`. Render in exact `matches` index
+  // order so activeOpt / ArrowUp / ArrowDown / Enter always match visual order 1:1.
+  let hostedEnd = 0;
+  if (hostedAi) {
+    while (
+      hostedEnd < matches.length &&
+      isHostedAiAgent(matches[hostedEnd] as MentionEntry)
+    ) {
+      hostedEnd += 1;
+    }
+  }
+  const hasHostedInMatches = hostedEnd > 0;
+  const recentEnd = Math.max(
+    hostedEnd,
+    Math.min(hostedEnd + recentCount, matches.length),
+  );
   const rest = matches.slice(recentEnd);
-  const hostedIdx = hostedAi
-    ? matches.findIndex((m) => isHostedAiAgent(m))
-    : -1;
-  const hasHostedInMatches = hostedIdx >= 0;
   const agentOffset = rest.findIndex((a) => !isPersonKey(a.key));
   const peopleEnd = recentEnd + (agentOffset < 0 ? rest.length : agentOffset);
   const roleOffset = rest.findIndex((a) => isRoleKey(a.key));
@@ -3928,68 +3941,28 @@ export function MentionMenu({
             ? `No one called "${query.trim()}" here`
             : "No agent works on this page with that name."}
         </p>
-      ) : hasHostedInMatches ? (
-        <>
-          <fieldset className="m-0 min-w-0 border-0 p-0">
-            <legend className="sr-only">Your built-in assistant</legend>
-            <p
-              aria-hidden="true"
-              className={`m-0 px-2.5 pt-1.5 pb-0.5 font-[family-name:var(--oa-font-mono)] text-[11px] tracking-[.06em] uppercase ${MUTED}`}
-            >
-              Your built-in assistant
-            </p>
-            {row(matches[hostedIdx] as MentionEntry, hostedIdx)}
-          </fieldset>
-          {(() => {
-            const otherLocal = matches
-              .map((m, idx) => ({ m, idx }))
-              .filter(({ m, idx }) => idx !== hostedIdx && !isPersonKey(m.key));
-            const otherPeople = matches
-              .map((m, idx) => ({ m, idx }))
-              .filter(({ m }) => isPersonKey(m.key));
-            return (
-              <>
-                {otherLocal.length > 0 && (
-                  <fieldset className="m-0 min-w-0 border-t border-border p-0">
-                    <legend className="sr-only">Connected local agents</legend>
-                    <p
-                      aria-hidden="true"
-                      className={`m-0 px-2.5 pt-1.5 pb-0.5 font-[family-name:var(--oa-font-mono)] text-[11px] tracking-[.06em] uppercase ${MUTED}`}
-                    >
-                      Connected local agents
-                    </p>
-                    {otherLocal.map(({ m, idx }) => row(m, idx))}
-                  </fieldset>
-                )}
-                {otherPeople.length > 0 && (
-                  <fieldset className="m-0 min-w-0 border-t border-border p-0">
-                    <legend className="sr-only">People</legend>
-                    <p
-                      aria-hidden="true"
-                      className={`m-0 px-2.5 pt-1.5 pb-0.5 font-[family-name:var(--oa-font-mono)] text-[11px] tracking-[.06em] uppercase ${MUTED}`}
-                    >
-                      People
-                    </p>
-                    {otherPeople.map(({ m, idx }) => row(m, idx))}
-                  </fieldset>
-                )}
-              </>
-            );
-          })()}
-        </>
       ) : (
         <>
-          {recentEnd > 0 && group("Recent", 0, recentEnd)}
+          {hostedEnd > 0 && group("Your built-in assistant", 0, hostedEnd)}
+          {recentEnd > hostedEnd && group("Recent", hostedEnd, recentEnd)}
           {peopleEnd > recentEnd && group("People", recentEnd, peopleEnd)}
           {presence &&
             peopleEnd < matches.length &&
-            group("Agents", peopleEnd, matches.length)}
+            group(
+              hasHostedInMatches ? "Connected local agents" : "Agents",
+              peopleEnd,
+              matches.length,
+            )}
           {!presence &&
             roleFrom < sessionFrom &&
             group("Roles", roleFrom, sessionFrom)}
           {!presence &&
             sessionFrom < matches.length &&
-            group("Sessions", sessionFrom, matches.length)}
+            group(
+              hasHostedInMatches ? "Connected local agents" : "Sessions",
+              sessionFrom,
+              matches.length,
+            )}
         </>
       )}
       {hostedAi && hasHostedInMatches && (
@@ -4012,7 +3985,24 @@ export function MentionMenu({
           ) : (
             <span>Using your self-hosted AI</span>
           )}
-          <a href="/settings/agents" onMouseDown={(e) => e.stopPropagation()}>
+          <a
+            href="/settings/agents"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              if (!onConfigureAssistant) return;
+              if (
+                e.defaultPrevented ||
+                e.button !== 0 ||
+                e.metaKey ||
+                e.ctrlKey ||
+                e.shiftKey ||
+                e.altKey
+              )
+                return;
+              e.preventDefault();
+              onConfigureAssistant();
+            }}
+          >
             Configure assistant →
           </a>
         </div>
