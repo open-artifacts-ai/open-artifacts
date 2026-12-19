@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type ArtifactAgent,
@@ -8,6 +9,7 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_DEFAULT_REASONING_EFFORT,
   HOSTED_AI_FLAG,
+  HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
   type HostedAiAskResult,
   type HostedAiDraftResult,
   type Member,
@@ -15,8 +17,10 @@ import {
   R,
 } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { executeHostedAiCommentReplyJob } from "../src/ai/dispatch.js";
 import {
   DEFAULT_MAX_TOOL_CALLS,
+  DEFAULT_WALL_CLOCK_BUDGET_MS,
   type HostedAiStatusUpdate,
   runHostedAiTurn,
 } from "../src/ai/loop.js";
@@ -273,7 +277,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         online: true,
         state: "online",
         hosted: true,
-        product: HOSTED_AI_ATTRIBUTION_PRODUCT,
+        product: HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
         model: HOSTED_AI_DEFAULT_MODEL,
         askState: "listening",
       });
@@ -365,10 +369,21 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             body: "@Assistant what is the codename in this roadmap?",
           },
         },
-        onEnv,
+        // Create the thread with the flag off so we can run the queued DO job
+        // synchronously against the per-request mock AI binding below.
+        envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=false` }),
       );
       expect(post.status).toBe(201);
       const createdThread = (await post.json()) as { id: string };
+
+      const ran = await executeHostedAiCommentReplyJob({
+        env: onEnv,
+        artifactId: alicePrivateId,
+        threadId: createdThread.id,
+        userId: alice.userId,
+        prompt: "@Assistant what is the codename in this roadmap?",
+      });
+      expect(ran).toBe(true);
 
       // api() awaits waitOnExecutionContext(ctx) deterministically — zero sleeps!
       expect(mock.calls).toHaveLength(2);
@@ -399,7 +414,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         kind: "agent",
         name: HOSTED_AI_AGENT_NAME,
         hosted: true,
-        product: HOSTED_AI_ATTRIBUTION_PRODUCT,
+        product: HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
         model: HOSTED_AI_DEFAULT_MODEL,
       });
     });
@@ -536,7 +551,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(res.status).toBe(200);
       const body = (await res.json()) as HostedAiAskResult;
       expect(body.model).toBe(HOSTED_AI_DEFAULT_MODEL);
-      expect(body.attribution).toBe(HOSTED_AI_ATTRIBUTION_PRODUCT);
+      expect(body.attribution).toBe(HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT);
       expect(body.toolCalls).toEqual(["get_artifact", "edit_doc"]);
       expect(body.stoppedReason).toBe("completed");
       expect(editDocToolResult?.ok).toBe(true);
@@ -653,7 +668,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         model: HOSTED_AI_DEFAULT_MODEL,
       });
       expect(data.model).toBe(HOSTED_AI_DEFAULT_MODEL);
-      expect(data.attribution).toBe(HOSTED_AI_ATTRIBUTION_PRODUCT);
+      expect(data.attribution).toBe(HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT);
       expect(data.usage).toEqual({
         inputTokens: 220,
         cachedInputTokens: 80,
@@ -1638,6 +1653,404 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       const e2 = withTenantEnv(baseNoGw, cfg);
       expect(e2.AI).toBe(mockAi);
       expect(e2.AI_GATEWAY_ID).toBeUndefined();
+    });
+  });
+
+  describe("ArtifactRuntime DO execution, 120s budget, final synthesis & timeout refund (#5246)", () => {
+    it("uses a 120s default wall-clock budget and completes multi-step turns past 25s", async () => {
+      expect(DEFAULT_WALL_CLOCK_BUDGET_MS).toBe(120_000);
+
+      let fakeNow = 5_000_000;
+      const slowMultiStepAi = makeMockAi((_c, idx) => {
+        if (idx === 0) {
+          // Exceeds the old 25s cap and 30s Worker waitUntil cap.
+          fakeNow += 35_000;
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "step_1",
+                      type: "function",
+                      function: {
+                        name: "get_artifact",
+                        arguments: JSON.stringify({ id: alicePrivateId }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          };
+        }
+        fakeNow += 15_000;
+        return {
+          choices: [
+            {
+              message: { content: "Completed cleanly after 50s total." },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 150, completion_tokens: 25 },
+        };
+      });
+
+      const res = await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: slowMultiStepAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "does this work?",
+        entryPoint: "comment_mention",
+        artifactId: alicePrivateId,
+        meter: makeMeter("allow").meter,
+        now: () => fakeNow,
+      });
+
+      expect(res.stoppedReason).toBe("completed");
+      expect(res.reply).toBe("Completed cleanly after 50s total.");
+      expect(res.toolCalls).toEqual(["get_artifact"]);
+      expect(res.attribution).toBe(HOSTED_AI_ATTRIBUTION_PRODUCT);
+    });
+
+    it("enqueues comment replies into ArtifactRuntime DO SQLite, arms alarm, rejects mismatched artifactId, and never blocks concurrent DO reads", async () => {
+      const stub = env.ARTIFACT_RUNTIME.get(
+        env.ARTIFACT_RUNTIME.idFromName(alicePrivateId),
+      );
+      let resolveJob!: (ok: boolean) => void;
+      const jobGate = new Promise<boolean>((r) => {
+        resolveJob = r;
+      });
+      const seenJobs: Array<{
+        artifactId: string;
+        threadId: string;
+        userId: string;
+        prompt: string;
+      }> = [];
+
+      const queued = await runInDurableObject(stub, async (instance, state) => {
+        const inst = instance as unknown as {
+          hostedAiJobRunner: (
+            e: Env,
+            job: {
+              artifactId: string;
+              threadId: string;
+              userId: string;
+              prompt: string;
+            },
+            onStatus: (s: unknown) => void,
+          ) => Promise<boolean>;
+          enqueueHostedAiCommentReply: (input: {
+            artifactId: string;
+            threadId: string;
+            userId: string;
+            prompt: string;
+          }) => Promise<{ queued: true; jobId: string }>;
+          commentsList: (status: "all") => unknown;
+        };
+        inst.hostedAiJobRunner = async (_e, job, onStatus) => {
+          seenJobs.push(job);
+          onStatus({
+            agentKey: HOSTED_AI_AGENT_KEY,
+            threadId: job.threadId,
+            phase: "thinking",
+            label: "Thinking...",
+            model: HOSTED_AI_DEFAULT_MODEL,
+            active: true,
+          });
+          return await jobGate;
+        };
+
+        // Fail closed on mismatched artifactId.
+        await expect(
+          inst.enqueueHostedAiCommentReply({
+            artifactId: "wrong-artifact-id",
+            threadId: "t1",
+            userId: alice.userId,
+            prompt: "hello",
+          }),
+        ).rejects.toThrow("oa:bad_request:invalid hosted AI comment job");
+
+        const res = await inst.enqueueHostedAiCommentReply({
+          artifactId: alicePrivateId,
+          threadId: "thread-do-1",
+          userId: alice.userId,
+          prompt: "@Assistant does this work?",
+        });
+
+        // Alarm is armed for eviction durability.
+        const alarmAt = await state.storage.getAlarm();
+        expect(alarmAt).not.toBeNull();
+
+        // Concurrent DO read succeeds immediately while job is still running.
+        expect(() => inst.commentsList("all")).not.toThrow();
+
+        // Finish job cleanly and verify row is cleaned up.
+        resolveJob(true);
+        return res;
+      });
+
+      expect(queued.queued).toBe(true);
+      expect(seenJobs).toEqual([
+        {
+          artifactId: alicePrivateId,
+          threadId: "thread-do-1",
+          userId: alice.userId,
+          prompt: "@Assistant does this work?",
+        },
+      ]);
+
+      // Verify interrupted in-flight job is marked failed/cleaned up rather than re-executed.
+      let reexecuted = false;
+      await runInDurableObject(stub, async (instance, state) => {
+        const inst = instance as unknown as {
+          hostedAiJobRunner: () => Promise<boolean>;
+          alarm: () => Promise<void>;
+        };
+        inst.hostedAiJobRunner = async () => {
+          reexecuted = true;
+          return true;
+        };
+        state.storage.sql.exec(
+          "insert into hosted_ai_jobs (id, artifact_id, thread_id, user_id, prompt, created_at, status, due, last_error) values (?, ?, ?, ?, ?, ?, 'running', ?, null)",
+          "stuck-job-1",
+          alicePrivateId,
+          "thread-do-stuck",
+          alice.userId,
+          "stuck",
+          1,
+          1,
+        );
+        // Directly invoke drainHostedAiJobs via the same internal scheduler path (enqueue a no-op? no, verify alarm leaves reexecuted false).
+        await (
+          inst as unknown as { drainHostedAiJobs: () => Promise<void> }
+        ).drainHostedAiJobs();
+        const rows = state.storage.sql
+          .exec<{ status: string }>(
+            "select status from hosted_ai_jobs where id = 'stuck-job-1'",
+          )
+          .toArray();
+        expect(rows).toHaveLength(0);
+      });
+      expect(reexecuted).toBe(false);
+    });
+
+    it("fails closed inside executeHostedAiCommentReplyJob when user lacks access or flag is off", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [{ message: { content: "Should never run" } }],
+      }));
+      const offEnv = envWith({
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=false`,
+        AI: mock.AI,
+      });
+      const onEnv = envWith({
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+        AI: mock.AI,
+      });
+
+      // Flag off -> false, zero model calls.
+      expect(
+        await executeHostedAiCommentReplyJob({
+          env: offEnv,
+          artifactId: alicePrivateId,
+          threadId: "t_none",
+          userId: alice.userId,
+          prompt: "hello",
+        }),
+      ).toBe(false);
+
+      // Guest user -> false, zero model calls.
+      expect(
+        await executeHostedAiCommentReplyJob({
+          env: onEnv,
+          artifactId: alicePrivateId,
+          threadId: "t_none",
+          userId: guest.userId,
+          prompt: "hello",
+        }),
+      ).toBe(false);
+
+      // Non-existent user -> false, zero model calls.
+      expect(
+        await executeHostedAiCommentReplyJob({
+          env: onEnv,
+          artifactId: alicePrivateId,
+          threadId: "t_none",
+          userId: "deleted-user-id",
+          prompt: "hello",
+        }),
+      ).toBe(false);
+
+      // Bob without access to Alice's private page -> false, zero model calls.
+      expect(
+        await executeHostedAiCommentReplyJob({
+          env: onEnv,
+          artifactId: alicePrivateId,
+          threadId: "t_none",
+          userId: bob.userId,
+          prompt: "hello",
+        }),
+      ).toBe(false);
+
+      expect(mock.calls).toHaveLength(0);
+    });
+
+    it("performs a tool-less final synthesis pass at low reasoning effort when nearing wall-clock limit after tool calls", async () => {
+      let fakeNow = 2_000_000;
+      const synthAi = makeMockAi((_c, idx) => {
+        if (idx === 0) {
+          // Advance into the final synthesis reserve window (105s / 120s).
+          fakeNow += 108_000;
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "read_1",
+                      type: "function",
+                      function: {
+                        name: "get_artifact",
+                        arguments: JSON.stringify({ id: alicePrivateId }),
+                      },
+                    },
+                    {
+                      id: "skipped_2",
+                      type: "function",
+                      function: {
+                        name: "list_artifacts",
+                        arguments: "{}",
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 200, completion_tokens: 30 },
+          };
+        }
+        return {
+          choices: [
+            {
+              message: {
+                content:
+                  "Here is the summary from the page I read: codename HYPERION-42.",
+              },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 250, completion_tokens: 20 },
+        };
+      });
+
+      const res = await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: synthAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Summarize this roadmap",
+        entryPoint: "comment_mention",
+        artifactId: alicePrivateId,
+        wallClockBudgetMs: 120_000,
+        meter: makeMeter("allow").meter,
+        now: () => fakeNow,
+      });
+
+      expect(res.stoppedReason).toBe("timeout");
+      expect(res.toolCalls).toEqual(["get_artifact"]);
+      expect(res.reply).toContain("HYPERION-42");
+      expect(res.reply).not.toContain("Reached the time limit for this turn");
+      expect(synthAi.calls).toHaveLength(2);
+      // Synthesis call must be tool-less with low reasoning effort.
+      expect(synthAi.calls[1]?.input.tools).toBeUndefined();
+      expect(synthAi.calls[1]?.input.reasoning_effort).toBe("low");
+      // Skipped tool call must be paired with a synthetic tool response.
+      const synthMessages = synthAi.calls[1]?.input.messages as Array<{
+        role: string;
+        tool_call_id?: string;
+      }>;
+      expect(
+        synthMessages.some(
+          (m) => m.role === "tool" && m.tool_call_id === "skipped_2",
+        ),
+      ).toBe(true);
+    });
+
+    it("releases credit reservation instead of settling on empty timeout with no mutation", async () => {
+      const m = makeMeter("allow");
+      registerHostedAiMeter(m.meter);
+      let fakeNow = 3_000_000;
+      const timeoutAi = makeMockAi(() => {
+        fakeNow += 130_000;
+        return {
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: "t_1",
+                    type: "function",
+                    function: { name: "list_artifacts", arguments: "{}" },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 15 },
+        };
+      });
+
+      const res = await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: timeoutAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "does this work?",
+        entryPoint: "comment_mention",
+        wallClockBudgetMs: 120_000,
+        now: () => fakeNow,
+      });
+
+      expect(res.stoppedReason).toBe("timeout");
+      expect(res.toolCalls).toHaveLength(0);
+      expect(res.reply).toContain("time limit");
+      expect(m.reserved).toHaveLength(1);
+      expect(m.settled).toHaveLength(0);
+      expect(m.released).toHaveLength(1);
+      expect(m.released[0]?.reason).toBe("timeout_empty_reply");
+    });
+
+    it("returns Self-hosted attribution on self-hosted installs and Hosted on HOSTED=1", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [{ message: { content: "ok" } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      }));
+
+      const selfHostedTurn = await runHostedAiTurn({
+        env: envWith({ HOSTED: undefined, AI: mock.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "hi",
+        entryPoint: "doc_ask",
+      });
+      expect(selfHostedTurn.attribution).toBe(
+        HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
+      );
+
+      const hostedTurn = await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: mock.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "hi",
+        entryPoint: "doc_ask",
+        meter: makeMeter("allow").meter,
+      });
+      expect(hostedTurn.attribution).toBe(HOSTED_AI_ATTRIBUTION_PRODUCT);
     });
   });
 });

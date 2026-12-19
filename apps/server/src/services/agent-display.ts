@@ -12,6 +12,7 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_KIND,
+  HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
   NAME_FILLERS,
   PRESENCE_PALETTE_SIZE,
   stripNameControls,
@@ -320,6 +321,8 @@ export type FaceViewer = {
    * join one agent's masked comments across artifacts (#1890).
    */
   outsider?: boolean;
+  /** Whether this install runs in hosted SaaS mode (`env.HOSTED === "1"`). */
+  hostedInstall?: boolean;
 };
 
 /**
@@ -530,14 +533,24 @@ export function agentFace(
       a.identity.identityId === HOSTED_AI_IDENTITY_ID;
     const product = productOf(a.identity.kind);
     const bus = plainAgentName(cleanName(a.identity.name) ?? "Agent", product);
+    const resolvedModel = a.model ?? HOSTED_AI_DEFAULT_MODEL;
+    const hostedProduct =
+      isHosted && !v.outsider && v.hostedInstall !== undefined
+        ? resolvedModel === HOSTED_AI_DEFAULT_MODEL
+          ? v.hostedInstall
+            ? HOSTED_AI_ATTRIBUTION_PRODUCT
+            : HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT
+          : `${v.hostedInstall ? "Hosted" : "Self-hosted"} · ${resolvedModel.split("/").pop() || resolvedModel}`
+        : undefined;
     return {
       ...base,
       name: v.guest && !me ? agentOwnedBy(owner, c) : bus,
       ...linkedFields(a.identity, v.outsider),
+      ...(hostedProduct ? { product: hostedProduct } : {}),
       ...(isHosted && !v.outsider
         ? {
             hosted: true as const,
-            model: a.model ?? HOSTED_AI_DEFAULT_MODEL,
+            model: resolvedModel,
           }
         : {}),
     };

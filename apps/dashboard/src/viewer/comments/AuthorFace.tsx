@@ -5,7 +5,7 @@ import {
 } from "@oa/shared";
 import { Bot } from "lucide-react";
 import { HostedAiMark } from "../../ai/HostedAiBits";
-import { isHostedAiAuthor } from "../../api/ai";
+import { formatModelBadge, isHostedAiAuthor } from "../../api/ai";
 import { AppMark, agentLocation, tidyToken } from "../../bus/AgentApp";
 import { AnimalIcon } from "../presence/animals";
 
@@ -225,15 +225,20 @@ export function AuthorFace({
 export function AuthorSub({
   a,
   askedBy,
+  hosted,
 }: {
   a: CommentAuthor;
   askedBy?: string;
+  hosted?: boolean;
 }) {
   if (a.kind !== "agent") return null;
   const isLinked = linkedFace(a) !== null;
-  const app = isLinked
-    ? a.product || (a.appKind ? tidyToken(a.appKind) : "")
-    : "";
+  const app =
+    hosted !== undefined && isHostedAiAuthor(a)
+      ? formatModelBadge(hosted, a.model)
+      : isLinked
+        ? a.product || (a.appKind ? tidyToken(a.appKind) : "")
+        : "";
   const lead = isLinked ? app : "not linked";
   const rest = [
     a.for ? `for ${a.for}` : "",

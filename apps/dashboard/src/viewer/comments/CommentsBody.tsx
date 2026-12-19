@@ -1941,7 +1941,8 @@ function Who({
 }) {
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const meQ = useMePassiveQuery();
-  const isHostedInstance = meQ.data?.instance.hosted === true;
+  const isHostedInstance =
+    meQ.data?.instance.hosted ?? a.product?.startsWith("Hosted · ") ?? false;
   const isAgent = a.kind === "agent";
   const isHostedAgent = hostedAiOn && isHostedAiAuthor(a);
   return (
@@ -2006,7 +2007,11 @@ function Who({
           />
         </p>
         {/* #1789/#1822: product (or "not linked") and "for <person>" on a muted line. */}
-        <AuthorSub a={a} askedBy={askedBy} />
+        <AuthorSub
+          a={a}
+          askedBy={askedBy}
+          hosted={isHostedAgent ? isHostedInstance : undefined}
+        />
       </div>
     </div>
   );

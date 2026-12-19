@@ -8,6 +8,7 @@ import {
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_KIND,
   HOSTED_AI_IDENTITY_NAMESPACE,
+  HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
 } from "@oa/shared";
 import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
@@ -16,10 +17,15 @@ import type { AgentAttr } from "../services/agent-usage.js";
 /** Maps known Workers AI model IDs to their server-verified display attribution. */
 export function hostedAiAttributionLabel(
   model: string = HOSTED_AI_DEFAULT_MODEL,
+  hosted = true,
 ): string {
-  if (model === HOSTED_AI_DEFAULT_MODEL) return HOSTED_AI_ATTRIBUTION_PRODUCT;
+  if (model === HOSTED_AI_DEFAULT_MODEL) {
+    return hosted
+      ? HOSTED_AI_ATTRIBUTION_PRODUCT
+      : HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT;
+  }
   const short = model.split("/").pop() || model;
-  return `Hosted · ${short}`;
+  return `${hosted ? "Hosted" : "Self-hosted"} · ${short}`;
 }
 
 /** Server-verified attribution for every comment, Ask, doc edit, and revision authored by the hosted agent. */
@@ -58,6 +64,7 @@ export function isHostedAiIdentity(
 /** Roster entry exposed by `GET /api/v1/artifacts/:id/agents` when `agents.hosted_ai` is ON. */
 export function hostedAiRosterEntry(
   model: string = HOSTED_AI_DEFAULT_MODEL,
+  hosted = true,
 ): ArtifactAgent {
   return {
     key: HOSTED_AI_AGENT_KEY,
@@ -65,7 +72,7 @@ export function hostedAiRosterEntry(
     online: true,
     state: "online",
     hosted: true,
-    product: hostedAiAttributionLabel(model),
+    product: hostedAiAttributionLabel(model, hosted),
     model,
     lastActiveAt: null,
     machine: null,

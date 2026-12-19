@@ -30,6 +30,7 @@ import {
   HELD_LAPSE_MS,
   isImmediateAsk,
   LIMITS,
+  newId,
   OWN_WORDS_MAX,
   type Page,
   type PassAskBody,
@@ -548,12 +549,25 @@ create table if not exists thumb_job (
 create table if not exists access_change (
   id integer primary key check (id = 1), at integer not null
 );
+create table if not exists hosted_ai_jobs (
+  id text primary key,
+  artifact_id text not null,
+  thread_id text not null,
+  user_id text not null,
+  prompt text not null,
+  created_at integer not null,
+  status text not null,
+  due integer not null,
+  last_error text
+);
 ${AGENT_RUN_SCHEMA}
 ${VIEWER_SCHEMA}
 ${COMMENTS_SCHEMA}`;
 
 /** presence_unbound is logged once per isolate on the accept path. */
 let unboundLogged = false;
+/** Lease duration for an in-flight hosted AI job before marking it interrupted (3 min). */
+const HOSTED_AI_JOB_LEASE_MS = 180_000;
 
 type SqlParam = string | number | null;
 
@@ -665,6 +679,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         this.pendingIndex()?.due,
         this.pendingThumbnail()?.due,
         this.pendingHeldRetry()?.due,
+        this.pendingHostedAiJobDue(),
         this.wordRetry()?.due,
         this.ctx.storage.kv.get<{ flushDueAt: number | null }>("ie:room")
           ?.flushDueAt,
@@ -2486,6 +2501,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
     const pendingHeld = this.pendingHeldRetry();
     if (pendingHeld) next = Math.min(next, pendingHeld.due);
+    if (this.hasDueHostedAiJob(now)) {
+      this.ctx.waitUntil(this.drainHostedAiJobs());
+    }
+    const pendingHostedAiDue = this.pendingHostedAiJobDue();
+    if (pendingHostedAiDue !== null) next = Math.min(next, pendingHostedAiDue);
     const pending = this.pendingIndex();
     if (pending) next = Math.min(next, pending.due);
     const pendingThumb = thumbs ? this.pendingThumbnail() : null;
@@ -3090,6 +3110,180 @@ export class ArtifactRuntime extends DurableObject<Env> {
         // closing socket
       }
     }
+  }
+
+  private hostedAiDraining = false;
+
+  /**
+   * Optional test override for executing queued `@Assistant` comment-reply jobs
+   * inside this DO (defaults to dynamic import of `executeHostedAiCommentReplyJob`).
+   */
+  hostedAiJobRunner: (
+    env: Env,
+    job: {
+      artifactId: string;
+      threadId: string;
+      userId: string;
+      prompt: string;
+    },
+    onStatus: (status: {
+      agentKey: string;
+      threadId?: string;
+      phase: string;
+      label: string;
+      model?: string;
+      active: boolean;
+    }) => void,
+  ) => Promise<boolean> = async (env, job, onStatus) => {
+    const { executeHostedAiCommentReplyJob } = await import(
+      "../ai/dispatch.js"
+    );
+    return executeHostedAiCommentReplyJob({
+      env,
+      artifactId: job.artifactId,
+      threadId: job.threadId,
+      userId: job.userId,
+      prompt: job.prompt,
+      onStatus,
+    });
+  };
+
+  private pendingHostedAiJobDue(): number | null {
+    this.ensureSchema();
+    const row = this.sql
+      .exec<{ due: number | null }>(
+        "select min(due) as due from hosted_ai_jobs where status = 'pending'",
+      )
+      .toArray()[0];
+    return typeof row?.due === "number" ? row.due : null;
+  }
+
+  private hasDueHostedAiJob(now: number): boolean {
+    this.ensureSchema();
+    const row = this.sql
+      .exec<{ n: number }>(
+        "select count(*) as n from hosted_ai_jobs where status = 'pending' and due <= ?",
+        now,
+      )
+      .toArray()[0];
+    return (row?.n ?? 0) > 0;
+  }
+
+  private claimNextHostedAiJob(now: number): {
+    id: string;
+    artifact_id: string;
+    thread_id: string;
+    user_id: string;
+    prompt: string;
+  } | null {
+    this.ensureSchema();
+    // Mark interrupted in-flight jobs failed rather than re-running and double-posting replies.
+    this.sql.exec(
+      "update hosted_ai_jobs set status = 'failed', last_error = 'interrupted' where status = 'running' and due <= ?",
+      now,
+    );
+    const row = this.sql
+      .exec<{
+        id: string;
+        artifact_id: string;
+        thread_id: string;
+        user_id: string;
+        prompt: string;
+      }>(
+        "select id, artifact_id, thread_id, user_id, prompt from hosted_ai_jobs where status = 'pending' and due <= ? order by created_at asc limit 1",
+        now,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    this.sql.exec(
+      "update hosted_ai_jobs set status = 'running', due = ? where id = ?",
+      now + HOSTED_AI_JOB_LEASE_MS,
+      row.id,
+    );
+    return row;
+  }
+
+  private async drainHostedAiJobs(): Promise<void> {
+    if (this.hostedAiDraining) return;
+    this.hostedAiDraining = true;
+    try {
+      while (true) {
+        const job = this.claimNextHostedAiJob(this.now());
+        if (!job) break;
+        try {
+          await this.hostedAiJobRunner(
+            this.env,
+            {
+              artifactId: job.artifact_id,
+              threadId: job.thread_id,
+              userId: job.user_id,
+              prompt: job.prompt,
+            },
+            (status) => this.broadcastAiStatus(status),
+          );
+          this.sql.exec("delete from hosted_ai_jobs where id = ?", job.id);
+        } catch (err) {
+          logWarn("hosted_ai_do_job_failed", err, {
+            artifactId: job.artifact_id,
+            threadId: job.thread_id,
+            jobId: job.id,
+          });
+          this.sql.exec("delete from hosted_ai_jobs where id = ?", job.id);
+        }
+      }
+      // Clean up any stale failed rows left behind by prior evictions.
+      this.sql.exec(
+        "delete from hosted_ai_jobs where status = 'failed' and due <= ?",
+        this.now(),
+      );
+    } finally {
+      this.hostedAiDraining = false;
+    }
+  }
+
+  /**
+   * #5246: RPC-only internal method to enqueue an asynchronous `@Assistant`
+   * comment-reply turn inside this ArtifactRuntime Durable Object (off the
+   * HTTP Worker's 30s `ctx.waitUntil` cap, zero new DO classes).
+   * Never exposed on public HTTP fetch routes. Does NOT hold
+   * `blockConcurrencyWhile` around AI inference I/O so concurrent comments and
+   * WebSockets continue flowing freely.
+   */
+  async enqueueHostedAiCommentReply(input: {
+    artifactId: string;
+    threadId: string;
+    userId: string;
+    prompt: string;
+  }): Promise<{ queued: true; jobId: string }> {
+    const expectedId = this.artifactId();
+    if (
+      !input ||
+      input.artifactId !== expectedId ||
+      typeof input.threadId !== "string" ||
+      !input.threadId.trim() ||
+      typeof input.userId !== "string" ||
+      !input.userId.trim() ||
+      typeof input.prompt !== "string" ||
+      !input.prompt.trim()
+    ) {
+      fail("bad_request", "invalid hosted AI comment job");
+    }
+    this.ensureSchema();
+    const jobId = newId();
+    const now = this.now();
+    this.sql.exec(
+      "insert into hosted_ai_jobs (id, artifact_id, thread_id, user_id, prompt, created_at, status, due, last_error) values (?, ?, ?, ?, ?, ?, 'pending', ?, null)",
+      jobId,
+      input.artifactId,
+      input.threadId,
+      input.userId,
+      input.prompt.slice(0, COMMENT_BODY_MAX),
+      now,
+      now,
+    );
+    await this.armAt(now);
+    this.ctx.waitUntil(this.drainHostedAiJobs());
+    return { queued: true, jobId };
   }
 
   private checkBody(body: string, allowEmpty = false): void {
@@ -4923,6 +5117,7 @@ type RpcMethods =
   | "dedupLegacyMirrors"
   | "commentsImport"
   | "broadcastAiStatus"
+  | "enqueueHostedAiCommentReply"
   | "destroy";
 
 /**
