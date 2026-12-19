@@ -57,12 +57,6 @@ import {
 import { pageCommand, presenterUrl } from "./page-commands.ts";
 import { sessionRevocations } from "./session-revocation.ts";
 import { startSignupHandoff } from "./signup-handoff.ts";
-import {
-  attachChildFrameSwipeRelay,
-  buildChildFrameHistoryUpdateScript,
-  type IsolatedWorldFrame,
-  SWIPE_RELAY_WORLD_ID,
-} from "./swipe-frame-relay.ts";
 import type { FrameNavigation } from "./tab-manager.ts";
 import { tabSession } from "./tab-session.ts";
 import { createTrayWindow, type Rect } from "./tray-window.ts";
@@ -189,12 +183,6 @@ export interface ElectronModuleLike {
     };
   };
 
-  webFrameMain?: {
-    fromId(
-      processId: number,
-      routingId: number,
-    ): IsolatedWorldFrame | null | undefined;
-  };
   clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
@@ -1439,6 +1427,9 @@ export async function bootElectronDesktop(
         slot = { owner: sender, rect };
         placeSettings();
       },
+      onWheelHistoryCommit: () => {
+        lastWheelCommitAt = Date.now();
+      },
       updateHistory: (back, forward) => {
         const menu = Menu?.getApplicationMenu?.();
         const previous = menu?.getMenuItemById("oa-back");
@@ -1492,7 +1483,6 @@ export async function bootElectronDesktop(
       const valid = () => !!runtimeRef?.isWorkspace(wc);
       find.watch(wc);
       let historyState = { canGoBack: false, canGoForward: false };
-      const relayFrames = new Set<IsolatedWorldFrame>();
       const document = workspaceDocument(
         wc,
         source,
@@ -1506,65 +1496,15 @@ export async function bootElectronDesktop(
           canGoForward: canGoForward === true,
         };
         document.setHistory(historyState);
-        const script = buildChildFrameHistoryUpdateScript(historyState);
-        for (const frame of Array.from(relayFrames)) {
-          if (frame.isDestroyed?.()) {
-            relayFrames.delete(frame);
-            continue;
-          }
-          void frame
-            .executeJavaScriptInIsolatedWorld?.(SWIPE_RELAY_WORLD_ID, [
-              { code: script },
-            ])
-            ?.catch(() => {
-              relayFrames.delete(frame);
-            });
-        }
       };
-      wc.on(
-        "did-frame-finish-load",
-        (_event, isMainFrame, frameProcessId, frameRoutingId) => {
-          if (isMainFrame || !valid()) return;
-          if (
-            typeof frameProcessId !== "number" ||
-            typeof frameRoutingId !== "number"
-          )
-            return;
-          const frame = electron.webFrameMain?.fromId(
-            frameProcessId,
-            frameRoutingId,
-          );
-          if (
-            !frame ||
-            frame === (wc.mainFrame as unknown as IsolatedWorldFrame) ||
-            relayFrames.has(frame)
-          )
-            return;
-          relayFrames.add(frame);
-          void attachChildFrameSwipeRelay({
-            frame,
-            mac: platform === "darwin",
-            isActive: () =>
-              valid() && !wc.isDestroyed() && relayFrames.has(frame),
-            getHistory: () => historyState,
-            onEvent: (ev) => {
-              if (!valid() || visibleContents !== wc) return;
-              if (ev.kind === "state") {
-                document.swipeState(ev.state);
-              } else {
-                if (ev.kind === "commit") lastWheelCommitAt = Date.now();
-                runtimeRef?.navigateHistory(ev.direction);
-              }
-            },
-          }).finally(() => {
-            relayFrames.delete(frame);
-          });
-        },
-      );
+      const cancelSwipe = () => {
+        document.cancelSwipe();
+      };
+      wc.on("blur", cancelSwipe);
       let presenter: InstanceType<typeof BrowserWindow> | undefined;
       let presenterTarget = "";
       const invalidate = () => {
-        relayFrames.clear();
+        cancelSwipe();
         find.reset(wc);
         clearSlot(wc);
         document.reset();
@@ -1573,7 +1513,10 @@ export async function bootElectronDesktop(
       };
       wc.on("did-navigate", invalidate);
       wc.on("did-navigate-in-page", (_, next, main) => {
-        if (main) find.reset(wc);
+        if (main) {
+          cancelSwipe();
+          find.reset(wc);
+        }
         if (main && presenter && !presenterUrl(String(next), presenterTarget))
           presenter.destroy?.();
       });
@@ -1705,6 +1648,7 @@ export async function bootElectronDesktop(
         invalidate,
         openPresenter,
         setHistoryState,
+        cancelSwipe,
         notifyWorkspace: document.notify,
         command: async (action, query) => {
           if (action === "find") return find.open(wc);
@@ -1827,7 +1771,10 @@ export async function bootElectronDesktop(
         },
         setBounds: (bounds) => view.setBounds(bounds),
         setVisible: (visible) => {
-          if (!visible) find.reset(wc);
+          if (!visible) {
+            cancelSwipe();
+            find.reset(wc);
+          }
           view.setVisible(visible);
           if (visible) visibleContents = wc;
           else if (visibleContents === wc) visibleContents = undefined;
@@ -2153,9 +2100,13 @@ export async function bootElectronDesktop(
     if (command === "browser-backward") runtime.navigateHistory("back");
     if (command === "browser-forward") runtime.navigateHistory("forward");
   });
+  mainWindow.on("blur", () => {
+    runtime.cancelSwipe?.();
+  });
   if (mac)
     mainWindow.on("swipe", (_, direction) => {
       if (Date.now() - lastWheelCommitAt < 350) return;
+      runtime.cancelSwipe?.();
       if (direction === "left") runtime.navigateHistory("back");
       if (direction === "right") runtime.navigateHistory("forward");
     });

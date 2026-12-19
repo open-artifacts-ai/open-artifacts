@@ -52,6 +52,13 @@ export function workspaceDocument(
       )
       ?.catch(() => {});
   }
+  function cancelSwipe() {
+    if (!current || !authorized()) return;
+    const frame: Frame = contents.mainFrame;
+    void frame
+      .executeJavaScript?.(`window[${JSON.stringify(current)}]?.cancelSwipe()`)
+      ?.catch(() => {});
+  }
   async function notify(
     dispatch: (payload: unknown, frame: Frame) => Promise<unknown>,
   ) {
@@ -99,5 +106,5 @@ export function workspaceDocument(
       if (current === key) reset();
     }
   }
-  return { notify, reset, setHistory, swipeState };
+  return { notify, reset, setHistory, swipeState, cancelSwipe };
 }

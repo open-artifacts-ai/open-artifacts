@@ -7,7 +7,11 @@ import {
   type SwipeOverlayState,
 } from "./swipe-nav.ts";
 
-type Navigate = (direction: SwipeDirection) => void;
+export type SwipeNavigateSource = "wheel" | "key";
+type Navigate = (
+  direction: SwipeDirection,
+  source?: SwipeNavigateSource,
+) => void;
 
 const EDITABLE_SELECTOR = [
   "input",
@@ -22,6 +26,15 @@ const EDITABLE_SELECTOR = [
   ".ProseMirror",
   ".cm-content",
   ".cm-editor",
+].join(",");
+
+const PAN_SURFACE_SELECTOR = [
+  "canvas",
+  '[role="application"]',
+  "[data-canvas-pan-surface]",
+  "[data-artboard-content]",
+  "[data-html-active]",
+  ".oa-design-canvas",
 ].join(",");
 
 /**
@@ -53,16 +66,24 @@ export function commandArrow(event: KeyboardEvent): SwipeDirection | undefined {
 /**
  * Returns true when an ancestor/target element consumes horizontal panning so
  * swipe navigation never hijacks wide tables, code blocks, carousels,
- * editors, or Design canvas panning.
+ * editors, or Design canvas panning (including embedded HTML artboards).
+ *
+ * Non-root elements with `overflow-x: visible` cannot scroll even if a child
+ * protrudes past `clientWidth`, so they never block Forward swipes.
  */
 export function consumesPan(node: EventTarget, deltaX: number): boolean {
   if (!(node instanceof HTMLElement)) return false;
-  if (isEditableElement(node) || node.matches("canvas,[role=application]"))
+  if (isEditableElement(node) || node.matches(PAN_SURFACE_SELECTOR))
     return true;
   const style = getComputedStyle(node);
   if (["contain", "none"].includes(style.overscrollBehaviorX)) return true;
+  const isScrollingRoot = node === node.ownerDocument?.scrollingElement;
+  const scrollableX =
+    ["auto", "scroll", "overlay"].includes(style.overflowX) ||
+    (isScrollingRoot && style.overflowX === "visible");
+  if (!scrollableX) return false;
   const extent = node.scrollWidth - node.clientWidth;
-  if (extent <= 0 || ["hidden", "clip"].includes(style.overflowX)) return false;
+  if (extent <= 0) return false;
   const left =
     style.direction === "rtl" ? extent + node.scrollLeft : node.scrollLeft;
   // 1px tolerance avoids Retina subpixel scrollLeft rounding blocking edge swipes.
@@ -87,7 +108,7 @@ export function edgeSwipe(navigate: Navigate, opts: EdgeSwipeOptions = {}) {
   const controller = createSwipeGesture({
     canNavigate: opts.canNavigate ?? (() => true),
     onState: opts.onState ?? (() => {}),
-    onCommit: navigate,
+    onCommit: (direction) => navigate(direction, "wheel"),
     thresholdPx: opts.thresholdPx,
     idleMs: opts.idleMs,
     commitMs: opts.commitMs,
@@ -120,6 +141,7 @@ export function edgeSwipe(navigate: Navigate, opts: EdgeSwipeOptions = {}) {
 export interface HistoryNavigationController {
   setHistoryState(state: SwipeHistoryState): void;
   applyOverlayState(state: SwipeOverlayState): void;
+  cancelGesture(): void;
   dispose(): void;
 }
 
@@ -154,23 +176,35 @@ export function installHistoryNavigation(opts: {
     },
   });
 
+  const cancelGesture = () => {
+    if (disposed) return;
+    wheel.controller.reset();
+    overlay.update(IDLE_SWIPE_STATE);
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (!event.isTrusted) return;
     const direction = commandArrow(event);
     if (!direction) return;
     if (!canNavigate(direction)) return;
     event.preventDefault();
-    opts.navigate(direction);
+    opts.navigate(direction, "key");
   };
 
   const onWheel = (event: WheelEvent) => {
     if (event.isTrusted) wheel(event);
   };
 
+  const onVisibilityChange = () => {
+    if (doc.visibilityState === "hidden") cancelGesture();
+  };
+
   if (opts.mac) {
     win.addEventListener("keydown", onKeyDown);
   }
   win.addEventListener("wheel", onWheel, { passive: false });
+  win.addEventListener("blur", cancelGesture);
+  doc.addEventListener("visibilitychange", onVisibilityChange);
 
   return {
     setHistoryState(next) {
@@ -180,10 +214,12 @@ export function installHistoryNavigation(opts: {
       };
       wheel.controller.onHistoryChanged(history);
       const current = wheel.controller.getState();
+      // Preserve in-flight commit/cancel exit animations when history flips at
+      // a boundary (e.g., navigating from page 2 -> page 1 sets canGoBack=false).
       if (
         current.direction &&
         !canNavigate(current.direction) &&
-        current.phase !== "idle"
+        (current.phase === "pulling" || current.phase === "ready")
       ) {
         overlay.update(IDLE_SWIPE_STATE);
       }
@@ -194,19 +230,23 @@ export function installHistoryNavigation(opts: {
         overlay.update(IDLE_SWIPE_STATE);
         return;
       }
-      if (state.phase !== "commit" && state.phase !== "cancel") {
-        if (!canNavigate(state.direction)) {
-          overlay.update(IDLE_SWIPE_STATE);
-          return;
-        }
+      if (
+        (state.phase === "pulling" || state.phase === "ready") &&
+        !canNavigate(state.direction)
+      ) {
+        overlay.update(IDLE_SWIPE_STATE);
+        return;
       }
       overlay.update(state);
     },
+    cancelGesture,
     dispose() {
       if (disposed) return;
       disposed = true;
       if (opts.mac) win.removeEventListener("keydown", onKeyDown);
       win.removeEventListener("wheel", onWheel);
+      win.removeEventListener("blur", cancelGesture);
+      doc.removeEventListener("visibilitychange", onVisibilityChange);
       wheel.controller.dispose();
       overlay.destroy();
     },

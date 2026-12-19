@@ -96,6 +96,7 @@ export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
   openPresenter?(url: string): Promise<void>;
   command?(action: string, query?: string): Promise<void>;
   setHistoryState?(back: boolean, forward: boolean): void;
+  cancelSwipe?(): void;
   notifyWorkspace?(
     dispatch: (
       payload: unknown,
@@ -115,6 +116,7 @@ export interface DesktopWindowHost {
     rect: import("@oa/desktop-core").SettingsSlot | null,
   ): void;
   updateHistory?(back: boolean, forward: boolean): void;
+  onWheelHistoryCommit?(): void;
   minimize(): void;
   maximize(): void;
   close(): void;
@@ -283,6 +285,7 @@ export interface DesktopRuntime {
   stop(): void;
   handleWindowResize(): void;
   navigateHistory(direction: "back" | "forward"): boolean;
+  cancelSwipe?(): void;
   handleWorkspaceLink(link: string): void;
   openFile(path: string): void;
   command(action: string): Promise<void>;
@@ -1790,7 +1793,10 @@ export function createDesktopRuntime(
     closingTab = undefined;
     pendingFile = undefined;
     files.reset();
-    for (const view of viewsByTabId.values()) view.invalidate?.();
+    for (const view of viewsByTabId.values()) {
+      view.cancelSwipe?.();
+      view.invalidate?.();
+    }
   }
   function openFile(path: string) {
     opts.windowHost.focus();
@@ -1886,10 +1892,14 @@ export function createDesktopRuntime(
         opts.windowHost.settingsSlot?.(sender, rect);
       }
     },
-    navigateHistory: (sender, direction) => {
+    navigateHistory: (sender, direction, source) => {
       const activeId = tabManager.getTabBarSnapshot().activeTabId;
-      if (viewsByTabId.get(activeId)?.workspaceContents === sender)
-        navigateHistory(direction);
+      if (viewsByTabId.get(activeId)?.workspaceContents === sender) {
+        const navigated = navigateHistory(direction);
+        if (navigated && source === "wheel") {
+          opts.windowHost.onWheelHistoryCommit?.();
+        }
+      }
     },
     generation: () => signInGeneration,
     async openPresenter(sender, url) {
@@ -2749,6 +2759,9 @@ export function createDesktopRuntime(
       ),
     tabManager: wrappedTabManager,
     navigateHistory,
+    cancelSwipe() {
+      for (const view of viewsByTabId.values()) view.cancelSwipe?.();
+    },
     handleWorkspaceLink,
     openFile,
     command,

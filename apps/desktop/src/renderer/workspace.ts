@@ -60,8 +60,11 @@ export function install(
     installHistoryNavigation({
       mac,
       initialHistory,
-      navigate: (direction) =>
-        void request("history", { direction }).catch(() => {}),
+      navigate: (direction, source) =>
+        void request(
+          "history",
+          source ? { direction, source } : { direction },
+        ).catch(() => {}),
     });
   if (previous && initialHistory) historyNav.setHistoryState(initialHistory);
   const connection: Connection = {
@@ -123,6 +126,11 @@ export function install(
     swipeState: (state: SwipeOverlayState) => {
       if (host[binding] === connection) {
         historyNav.applyOverlayState(state);
+      }
+    },
+    cancelSwipe: () => {
+      if (host[binding] === connection) {
+        historyNav.cancelGesture();
       }
     },
   };

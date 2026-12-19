@@ -147,6 +147,7 @@ export interface SwipeGestureController {
   handleWheel(sample: WheelSample): boolean;
   getState(): SwipeOverlayState;
   cancel(): void;
+  reset(): void;
   onHistoryChanged(history: SwipeHistoryState): void;
   dispose(): void;
 }
@@ -369,6 +370,7 @@ export function createSwipeGesture(
     handleWheel,
     getState: () => state,
     cancel: cancelActive,
+    reset: resetToIdle,
     onHistoryChanged(history) {
       if (direction === "back" && !history.canGoBack) {
         if (!finished) resetToIdle();
@@ -464,6 +466,7 @@ export const SWIPE_PUCK_CSS = `
 .oa-swipe-puck[data-phase="commit"] {
   transition:
     transform 160ms ease-out,
+    scale 160ms ease-out,
     opacity 160ms ease-out,
     background-color 140ms ease,
     border-color 140ms ease,
@@ -473,6 +476,7 @@ export const SWIPE_PUCK_CSS = `
 .oa-swipe-puck[data-phase="cancel"] {
   transition:
     transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    scale 200ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 140ms ease,
     border-color 140ms ease,
@@ -681,20 +685,15 @@ export function mountSwipeNavOverlay(
     activePuck.dataset.phase = state.phase;
     activePuck.classList.toggle("ready", geom.ready);
     activePuck.style.opacity = String(geom.opacity);
-    activePuck.style.transform =
-      geom.scale === 1
-        ? `translate(${geom.x}px, -50%)`
-        : `translate(${geom.x}px, -50%) scale(${geom.scale})`;
+    activePuck.style.transform = `translate(${geom.x}px, -50%)`;
+    activePuck.style.scale = String(geom.scale);
     activeFill.setAttribute("stroke-dashoffset", String(geom.dashOffset));
 
+    // Animate independent CSS `scale` so rubber-band `translateX` keeps
+    // tracking finger movement smoothly during the 140ms pop.
     if (justEnteredReady && !reduced) {
       activePuck.animate?.(
-        [
-          { transform: `translate(${geom.x}px, -50%) scale(1)` },
-          {
-            transform: `translate(${geom.x}px, -50%) scale(${SWIPE_READY_SCALE})`,
-          },
-        ],
+        [{ scale: "1" }, { scale: String(SWIPE_READY_SCALE) }],
         { duration: 140, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
       );
     }

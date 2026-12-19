@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   commandArrow,
+  consumesPan,
   edgeSwipe,
   installHistoryNavigation,
   isEditableElement,
@@ -190,6 +191,7 @@ describe("2-finger swipe gesture state machine & scroll-edge gating", () => {
     });
 
     const el = document.createElement("div");
+    document.body.append(el);
     let time = 0;
     function wheel(
       target: HTMLElement,
@@ -231,8 +233,14 @@ describe("2-finger swipe gesture state machine & scroll-edge gating", () => {
     expect(wheel(contained, -120)).toBe(false);
 
     // Wide scrollable container away from edge scrolls normally.
-    Object.defineProperty(el, "scrollWidth", { value: 300 });
-    Object.defineProperty(el, "clientWidth", { value: 100 });
+    Object.defineProperty(el, "scrollWidth", {
+      value: 300,
+      configurable: true,
+    });
+    Object.defineProperty(el, "clientWidth", {
+      value: 100,
+      configurable: true,
+    });
     el.style.overflowX = "auto";
     el.scrollLeft = 40;
     expect(wheel(el, -90)).toBe(false);
@@ -267,7 +275,7 @@ describe("2-finger swipe gesture state machine & scroll-edge gating", () => {
     expect(navigate).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(SWIPE_IDLE_MS);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith("back");
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("back", "wheel");
     expect(states.at(-1)).toMatchObject({
       phase: "commit",
       direction: "back",
@@ -283,8 +291,96 @@ describe("2-finger swipe gesture state machine & scroll-edge gating", () => {
     el.scrollLeft = 200;
     expect(wheel(el, 110, { delay: 300 })).toBe(true);
     vi.advanceTimersByTime(SWIPE_IDLE_MS);
-    expect(navigate).toHaveBeenLastCalledWith("forward");
+    expect(navigate).toHaveBeenLastCalledWith("forward", "wheel");
     expect(navigate).toHaveBeenCalledTimes(2);
+    el.remove();
+  });
+
+  it("does not block Forward swipes on overflow-x: visible protruding children, but guards scrollingElement and DesignCanvas artboards", () => {
+    const visible = document.createElement("div");
+    visible.style.overflowX = "visible";
+    Object.defineProperty(visible, "scrollWidth", { value: 900 });
+    Object.defineProperty(visible, "clientWidth", { value: 400 });
+    visible.scrollLeft = 0;
+    expect(consumesPan(visible, 80)).toBe(false);
+    expect(consumesPan(visible, -80)).toBe(false);
+
+    // Root scrollingElement with overflow-x: visible IS genuinely scrollable.
+    const root = document.documentElement;
+    const prevOverflow = root.style.overflowX;
+    const prevScrollWidth = Object.getOwnPropertyDescriptor(
+      root,
+      "scrollWidth",
+    );
+    const prevClientWidth = Object.getOwnPropertyDescriptor(
+      root,
+      "clientWidth",
+    );
+    const prevScrollingElement = Object.getOwnPropertyDescriptor(
+      document,
+      "scrollingElement",
+    );
+    try {
+      Object.defineProperty(document, "scrollingElement", {
+        value: root,
+        configurable: true,
+      });
+      root.style.overflowX = "visible";
+      Object.defineProperty(root, "scrollWidth", {
+        value: 1600,
+        configurable: true,
+      });
+      Object.defineProperty(root, "clientWidth", {
+        value: 1200,
+        configurable: true,
+      });
+      root.scrollLeft = 0;
+      expect(consumesPan(root, 80)).toBe(true); // can still scroll right
+      expect(consumesPan(root, -80)).toBe(false); // already at left edge
+      root.scrollLeft = 400;
+      expect(consumesPan(root, 80)).toBe(false); // already at right edge
+    } finally {
+      root.style.overflowX = prevOverflow;
+      if (prevScrollWidth)
+        Object.defineProperty(root, "scrollWidth", prevScrollWidth);
+      else Reflect.deleteProperty(root, "scrollWidth");
+      if (prevClientWidth)
+        Object.defineProperty(root, "clientWidth", prevClientWidth);
+      else Reflect.deleteProperty(root, "clientWidth");
+      if (prevScrollingElement)
+        Object.defineProperty(
+          document,
+          "scrollingElement",
+          prevScrollingElement,
+        );
+      else Reflect.deleteProperty(document, "scrollingElement");
+    }
+
+    // DesignCanvas pan surface, embedded HTML artboards, and active artboards never hijack.
+    for (const setup of [
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("data-canvas-pan-surface", "");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("data-artboard-content", "");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("data-html-active", "");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.className = "oa-design-canvas";
+        return el;
+      },
+    ]) {
+      expect(consumesPan(setup(), -120)).toBe(true);
+    }
   });
 
   it("cancels cleanly below threshold and when reversing back under threshold", () => {
@@ -582,5 +678,174 @@ describe("Puck geometry & Shadow DOM overlay", () => {
     expect(navigate).not.toHaveBeenCalled();
 
     ctrl.dispose();
+  });
+
+  it("preserves commit and cancel exit animations when history flips immediately at boundary", () => {
+    vi.useFakeTimers();
+    try {
+      const navigate = vi.fn();
+      const ctrl = installHistoryNavigation({
+        mac: true,
+        initialHistory: { canGoBack: true, canGoForward: false },
+        navigate,
+      });
+
+      // Trigger commit state via wheel listener capture (jsdom marks synthetic events isTrusted=false).
+      let onWheel: ((e: unknown) => void) | undefined;
+      let onKey: ((e: unknown) => void) | undefined;
+      const origAdd = window.addEventListener.bind(window);
+      const addSpy = vi.spyOn(window, "addEventListener").mockImplementation(((
+        type: string,
+        fn: EventListenerOrEventListenerObject,
+        opts?: AddEventListenerOptions | boolean,
+      ) => {
+        if (type === "wheel" && typeof fn === "function")
+          onWheel = fn as (e: unknown) => void;
+        if (type === "keydown" && typeof fn === "function")
+          onKey = fn as (e: unknown) => void;
+        return origAdd(type, fn, opts);
+      }) as typeof window.addEventListener);
+
+      ctrl.dispose();
+      const macCtrl = installHistoryNavigation({
+        mac: true,
+        initialHistory: { canGoBack: true, canGoForward: false },
+        navigate,
+      });
+      addSpy.mockRestore();
+
+      expect(onWheel).toBeTypeOf("function");
+      expect(onKey).toBeTypeOf("function");
+
+      // Keyboard Cmd+ArrowLeft passes source "key".
+      const keyPrevent = vi.fn();
+      onKey?.({
+        isTrusted: true,
+        defaultPrevented: false,
+        isComposing: false,
+        metaKey: true,
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        key: "ArrowLeft",
+        target: document.body,
+        composedPath: () => [document.body],
+        preventDefault: keyPrevent,
+      });
+      expect(keyPrevent).toHaveBeenCalledOnce();
+      expect(navigate).toHaveBeenLastCalledWith("back", "key");
+
+      // Wheel gesture crosses threshold -> commit -> history flips canGoBack=false ->
+      // overlay MUST remain mounted throughout the 160ms commit animation!
+      onWheel?.({
+        isTrusted: true,
+        deltaX: -120,
+        deltaY: 0,
+        deltaMode: 0,
+        timeStamp: 500,
+        cancelable: true,
+        defaultPrevented: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+        target: document.body,
+        composedPath: () => [document.body],
+        preventDefault: vi.fn(),
+      });
+      vi.advanceTimersByTime(SWIPE_IDLE_MS);
+      expect(navigate).toHaveBeenLastCalledWith("back", "wheel");
+      expect(document.querySelector("[data-oa-swipe-nav]")).not.toBeNull();
+
+      // Simulate navigating from page 2 -> page 1 immediately after commit.
+      macCtrl.setHistoryState({ canGoBack: false, canGoForward: true });
+      vi.advanceTimersByTime(SWIPE_COMMIT_MS - 20);
+      expect(document.querySelector("[data-oa-swipe-nav]")).not.toBeNull();
+
+      // After the remaining 20ms, commit exit completes and unmounts cleanly.
+      vi.advanceTimersByTime(20);
+      expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
+
+      // Blur resets an in-flight pulling gesture immediately and prevents commit.
+      navigate.mockClear();
+      macCtrl.setHistoryState({ canGoBack: true, canGoForward: false });
+      onWheel?.({
+        isTrusted: true,
+        deltaX: -110,
+        deltaY: 0,
+        deltaMode: 0,
+        timeStamp: 1200,
+        cancelable: true,
+        defaultPrevented: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+        target: document.body,
+        composedPath: () => [document.body],
+        preventDefault: vi.fn(),
+      });
+      expect(document.querySelector("[data-oa-swipe-nav]")).not.toBeNull();
+      window.dispatchEvent(new Event("blur"));
+      expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
+      vi.advanceTimersByTime(SWIPE_IDLE_MS + SWIPE_COMMIT_MS);
+      expect(navigate).not.toHaveBeenCalled();
+
+      macCtrl.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("animates independent CSS scale (not transform) when entering threshold-ready state", async () => {
+    const animateCalls: Array<Keyframe[]> = [];
+    const origAnimate = HTMLElement.prototype.animate;
+    HTMLElement.prototype.animate = (
+      keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+    ) => {
+      if (Array.isArray(keyframes)) animateCalls.push(keyframes);
+      return {
+        cancel() {},
+        finished: Promise.resolve(),
+      } as unknown as Animation;
+    };
+    const origAttachShadow = Element.prototype.attachShadow;
+    let capturedShadow: ShadowRoot | null = null;
+    Element.prototype.attachShadow = function (init: ShadowRootInit) {
+      capturedShadow = origAttachShadow.call(this, { ...init, mode: "open" });
+      return capturedShadow;
+    };
+    try {
+      const ctrl = installHistoryNavigation({
+        mac: true,
+        initialHistory: { canGoBack: true, canGoForward: true },
+        navigate: vi.fn(),
+      });
+      ctrl.applyOverlayState({
+        phase: "pulling",
+        direction: "back",
+        distance: 60,
+        progress: 60 / 96,
+        ready: false,
+      });
+      ctrl.applyOverlayState({
+        phase: "ready",
+        direction: "back",
+        distance: 130,
+        progress: 1,
+        ready: true,
+      });
+      expect(animateCalls).toEqual([[{ scale: "1" }, { scale: "1.06" }]]);
+      const shadow = capturedShadow as ShadowRoot | null;
+      const puck = shadow?.querySelector(
+        ".oa-swipe-puck",
+      ) as HTMLElement | null;
+      expect(puck?.style.transform).toMatch(/^translate\(.+px, -50%\)$/);
+      expect(puck?.style.scale).toBe("1.06");
+      ctrl.dispose();
+    } finally {
+      HTMLElement.prototype.animate = origAnimate;
+      Element.prototype.attachShadow = origAttachShadow;
+    }
   });
 });
