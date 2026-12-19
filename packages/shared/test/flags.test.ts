@@ -73,6 +73,7 @@ describe("runtime flag registry (#3947)", () => {
       "asks.decision_subscriptions",
       "settings.theme_picker",
       "settings.directory",
+      "agents.hosted_ai",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -100,6 +101,16 @@ describe("runtime flag registry (#3947)", () => {
     expect(RuntimeFlagsSchema.parse(older)[key]).toBe(false);
     expect(runtimeFlagTier(key)).toBe("internal");
     expect(parseFlagOverrides(key)[key]).toBe(true);
+  });
+
+  it("keeps agents.hosted_ai fail-closed off by default, on older servers, and out of Early Access (#5211)", () => {
+    const key = "agents.hosted_ai";
+    expect(DEFAULT_RUNTIME_FLAGS[key]).toBe(false);
+    const { [key]: _, ...older } = DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(older)[key]).toBe(false);
+    expect(runtimeFlagTier(key)).toBe("internal");
+    expect(parseFlagOverrides(key)[key]).toBe(true);
+    expect(parseFlagOverrides(`${key}=false`)[key]).toBe(false);
   });
 
   it("keeps every GA flag a kill-switch: FLAG_OVERRIDES=<key>=false parses to off", () => {

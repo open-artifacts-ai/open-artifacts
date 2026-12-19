@@ -8,6 +8,10 @@ import {
   type AgentRef,
   ANIMALS,
   type CommentAuthor,
+  HOSTED_AI_ATTRIBUTION_PRODUCT,
+  HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_KIND,
   NAME_FILLERS,
   PRESENCE_PALETTE_SIZE,
   stripNameControls,
@@ -130,6 +134,7 @@ const PRODUCTS: Record<string, string> = {
   t3code: "T3 Code",
   "kimi-work": "Kimi Work",
   "gemini-cli": "Gemini CLI",
+  [HOSTED_AI_IDENTITY_KIND]: HOSTED_AI_ATTRIBUTION_PRODUCT,
 };
 
 /** The longest hub kind token a comment author carries. */
@@ -473,10 +478,17 @@ export function versionAgentRef(
   }
   const identity = parseVersionIdentity(row.agentIdentity);
   if (identity) {
+    const isHosted =
+      identity.kind === HOSTED_AI_IDENTITY_KIND ||
+      identity.identityId === HOSTED_AI_IDENTITY_ID;
+    const model = isHosted
+      ? (row.agentVersion ?? HOSTED_AI_DEFAULT_MODEL)
+      : undefined;
     return {
       name: linkedAgentName(identity, opts?.face, row.createdAt),
       version: row.agentVersion,
       ...linkedFields(identity, false),
+      ...(isHosted ? { hosted: true as const, model } : {}),
     };
   }
   return {
@@ -512,12 +524,22 @@ export function agentFace(
     me,
   };
   if (a.identity) {
+    const isHosted =
+      a.hosted === true ||
+      a.identity.kind === HOSTED_AI_IDENTITY_KIND ||
+      a.identity.identityId === HOSTED_AI_IDENTITY_ID;
     const product = productOf(a.identity.kind);
     const bus = plainAgentName(cleanName(a.identity.name) ?? "Agent", product);
     return {
       ...base,
       name: v.guest && !me ? agentOwnedBy(owner, c) : bus,
       ...linkedFields(a.identity, v.outsider),
+      ...(isHosted && !v.outsider
+        ? {
+            hosted: true as const,
+            model: a.model ?? HOSTED_AI_DEFAULT_MODEL,
+          }
+        : {}),
     };
   }
   // An unlinked grant's client name is self-asserted: shown only when it is
@@ -579,5 +601,7 @@ export const partyIdentityFace = (
 type StoredActorAgent = {
   name: string;
   via: string | null;
+  hosted?: true;
+  model?: string;
   identity?: { identityId: string; name: string; kind: string };
 };

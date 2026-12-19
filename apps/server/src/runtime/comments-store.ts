@@ -99,6 +99,10 @@ export type StoredActor = {
   agent?: {
     name: string;
     via: string | null;
+    /** #5211: server-verified hosted built-in agent flag. */
+    hosted?: true;
+    /** #5211: server-verified Workers AI model identifier. */
+    model?: string;
     /** The bus session the connection proved (#1822), set by the server at write time. */
     identity?: {
       identityId: string;

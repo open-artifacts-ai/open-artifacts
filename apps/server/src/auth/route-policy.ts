@@ -1,6 +1,7 @@
 import {
   AGENT_ACTIONS_FLAG,
   AnswerBodySchema,
+  HOSTED_AI_FLAG,
   isId,
   type RuntimeFlagKey,
 } from "@oa/shared";
@@ -143,7 +144,9 @@ export async function enforce(
   const reqFlags = requiredRuntimeFlags(p.runtimeFlag);
   if (reqFlags.length > 0 && !flagChecked) {
     const flags = await runtimeFlags(env, flagUserOf(who), ctx, {
-      allowStale: !reqFlags.includes(AGENT_ACTIONS_FLAG),
+      allowStale:
+        !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+        !reqFlags.includes(HOSTED_AI_FLAG),
     });
     for (const flagKey of reqFlags) {
       if (flags[flagKey] !== true) {

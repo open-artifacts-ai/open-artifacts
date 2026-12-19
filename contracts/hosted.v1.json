@@ -1590,6 +1590,13 @@
       "action": "broker.check",
       "auth": "org"
     },
+    "POST /api/v1/ai/draft": {
+      "action": "artifact.create",
+      "auth": "org",
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
+    },
     "POST /api/v1/artifacts": {
       "action": "artifact.create",
       "auth": "org"
@@ -1609,6 +1616,14 @@
       "interactive": true,
       "runtimeFlags": [
         "artifacts.agent_actions"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/ai/ask": {
+      "action": "comments.write",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "agents.hosted_ai"
       ],
       "signedIn": true
     },

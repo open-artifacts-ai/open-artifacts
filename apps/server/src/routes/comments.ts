@@ -7,6 +7,7 @@ import {
   COMMENT_KEY_RE,
   COMMENT_STATUS_CHANGED_HEADER,
   type CommentThread,
+  HOSTED_AI_AGENT_KEY,
   isId,
   LIVE_ASK_SEEN_MAX,
   MentionCandidatesBodySchema,
@@ -24,6 +25,12 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { z } from "zod";
+import { scheduleHostedAiCommentReply } from "../ai/dispatch.js";
+import {
+  bodyMentionsHostedAi,
+  isHostedAiAgentKey,
+  isHostedAiEnabled,
+} from "../ai/identity.js";
 import type { Access, ArtifactRow } from "../auth/authz.js";
 import {
   accessCtx,
@@ -860,12 +867,39 @@ export function mountComments(app: AppType): void {
       who.kind === "guest" && named !== undefined
         ? { ...who, name: named }
         : who;
+    const user = c.var.user;
+    const eligibleForHostedAi =
+      Boolean(user) &&
+      !c.var.tokenId &&
+      Boolean(user && !isGuestUser(user) && !isOutsideUser(c.env, user));
+    const explicitHostedMention = (raw.data.mentions ?? []).some((m) =>
+      isHostedAiAgentKey(m.key),
+    );
+    const bodyHostedMention =
+      !explicitHostedMention &&
+      eligibleForHostedAi &&
+      bodyMentionsHostedAi(raw.data.body);
+    const hostedAiOn =
+      eligibleForHostedAi &&
+      (explicitHostedMention || bodyHostedMention) &&
+      user !== null &&
+      (await isHostedAiEnabled(c.env, user, execCtx(c)));
+    const threadBody =
+      hostedAiOn && bodyHostedMention
+        ? {
+            ...raw.data,
+            mentions: [
+              ...(raw.data.mentions ?? []),
+              { key: HOSTED_AI_AGENT_KEY },
+            ],
+          }
+        : raw.data;
     const t = await addThread(
       c.env,
       artifact,
       w,
       { ...viewer, owner: level === "owner" },
-      raw.data,
+      threadBody,
       {
         moderator,
         canShare,
@@ -878,6 +912,17 @@ export function mountComments(app: AppType): void {
         },
       },
     );
+    if (hostedAiOn && user) {
+      scheduleHostedAiCommentReply({
+        env: c.env,
+        user,
+        caller: requestCaller(c),
+        artifactId: id,
+        threadId: t.id,
+        prompt: raw.data.body,
+        exec: execCtx(c),
+      });
+    }
     return withAnon(issued, c.json(t, 201));
   });
 
@@ -914,7 +959,28 @@ export function mountComments(app: AppType): void {
       who.kind === "guest" && raw.data.guestName !== undefined
         ? { ...who, name: raw.data.guestName }
         : who;
-    const { mentions, people, requestCommentId } = raw.data;
+    const { mentions: rawMentions, people, requestCommentId } = raw.data;
+    const user = c.var.user;
+    const eligibleForHostedAi =
+      Boolean(user) &&
+      !c.var.tokenId &&
+      Boolean(user && !isGuestUser(user) && !isOutsideUser(c.env, user));
+    const explicitHostedMention = (rawMentions ?? []).some((m) =>
+      isHostedAiAgentKey(m.key),
+    );
+    const bodyHostedMention =
+      !explicitHostedMention &&
+      eligibleForHostedAi &&
+      bodyMentionsHostedAi(raw.data.body);
+    const hostedAiOn =
+      eligibleForHostedAi &&
+      (explicitHostedMention || bodyHostedMention) &&
+      user !== null &&
+      (await isHostedAiEnabled(c.env, user, execCtx(c)));
+    const mentions =
+      hostedAiOn && bodyHostedMention
+        ? [...(rawMentions ?? []), { key: HOSTED_AI_AGENT_KEY }]
+        : rawMentions;
     const seenThrough = new Date().toISOString();
     let written = false;
     const out = await addReply(
@@ -947,6 +1013,17 @@ export function mountComments(app: AppType): void {
     );
     // A replay must not mark later replies as seen.
     if (written) await readAfterAction(c, id, threadId, seenThrough);
+    if (written && hostedAiOn && user) {
+      scheduleHostedAiCommentReply({
+        env: c.env,
+        user,
+        caller: requestCaller(c),
+        artifactId: id,
+        threadId,
+        prompt: raw.data.body,
+        exec: execCtx(c),
+      });
+    }
     return withAnon(issued, c.json(out, 201));
   });
 
@@ -1349,17 +1426,22 @@ export function mountComments(app: AppType): void {
       artifact,
       proof,
     } = await open(c, "comments.read");
+    const user = c.var.user;
+    const includeHostedAi =
+      user !== null &&
+      !isGuestRole(user.role) &&
+      (await isHostedAiEnabled(c.env, user, execCtx(c)));
     if (modOf(cw, level, artifact)) {
       return c.json(
         await artifactAgents(
           c.env,
           id,
-          c.var.user?.id ?? null,
-          c.var.user ? isGuestRole(c.var.user.role) : true,
+          user?.id ?? null,
+          user ? isGuestRole(user.role) : true,
+          { includeHostedAi },
         ),
       );
     }
-    const user = c.var.user;
     if (
       !user ||
       isGuestRole(user.role) ||
@@ -1369,7 +1451,10 @@ export function mountComments(app: AppType): void {
     )
       return c.json([]);
     return c.json(
-      await artifactAgents(c.env, id, user.id, false, { ownOnly: true }),
+      await artifactAgents(c.env, id, user.id, false, {
+        ownOnly: true,
+        includeHostedAi,
+      }),
     );
   });
 

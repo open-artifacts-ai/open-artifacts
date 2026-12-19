@@ -14,6 +14,7 @@ import { mountStreams } from "../streams/routes.js";
 import { mountAdmin } from "./admin.js";
 import { mountAgentActions } from "./agent-actions.js";
 import { mountAgentRequests } from "./agent-requests.js";
+import { mountAi } from "./ai.js";
 import { mountArtifacts } from "./artifacts.js";
 import { mountAttachments } from "./attachments.js";
 import { mountAudit } from "./audit.js";
@@ -91,6 +92,7 @@ export function mountRoutes(app: AppType): void {
   mountPasskeys(app);
   mountAgentActions(app);
   mountAgentRequests(app);
+  mountAi(app);
   mountSystemAsks(app);
   mountTokens(app);
   mountUsage(app);
