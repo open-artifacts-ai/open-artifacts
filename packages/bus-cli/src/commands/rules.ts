@@ -5,6 +5,7 @@ import {
 import { daemonHabits } from "@oa/bus-ipc";
 import { CodexThreadIdSchema } from "@oa/bus-protocol";
 import type { Ctx } from "../context.ts";
+import { sessionRules } from "../steps/memory.ts";
 
 /** Overall timeout for the Codex SessionStart hook CLI (#3043). */
 export const CODEX_HOOK_TIMEOUT_MS = 3_000;
@@ -18,6 +19,10 @@ const CODEX_HOOK_STDIN_MAX = 64 * 1024;
  * hook's stdin JSON, validated against `CodexThreadIdSchema`. Never throws.
  */
 export function parseCodexHookThread(text: string): string | undefined {
+  return parseHook(text)?.thread;
+}
+
+function parseHook(text: string) {
   if (!text) return undefined;
   let doc: unknown;
   try {
@@ -28,7 +33,10 @@ export function parseCodexHookThread(text: string): string | undefined {
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) return undefined;
   const d = doc as Record<string, unknown>;
   const parsed = CodexThreadIdSchema.safeParse(d.session_id ?? d.thread_id);
-  return parsed.success ? parsed.data : undefined;
+  return {
+    thread: parsed.success ? parsed.data : undefined,
+    cwd: typeof d.cwd === "string" && d.cwd ? d.cwd : undefined,
+  };
 }
 
 /** Reads non-TTY stdin briefly so manual or empty invocations never hang. */
@@ -75,6 +83,8 @@ export function readCodexHookStdin(
   });
 }
 
+type HookContext = Pick<Ctx, "home" | "stdout"> &
+  Partial<Pick<Ctx, "env" | "cwd" | "userHome">>;
 export type RulesDeps = {
   stdin?: () => Promise<string>;
   habits?: typeof daemonHabits;
@@ -112,7 +122,7 @@ export async function codexHookOutput(
  */
 export async function rules(
   _cmd: { sub: "codex-hook" },
-  ctx: Pick<Ctx, "home" | "stdout">,
+  ctx: HookContext,
   deps: RulesDeps = {},
 ): Promise<number> {
   if (socketDirProblem(ctx.home)) return 0;
@@ -122,28 +132,32 @@ export async function rules(
   const deadline = new Promise<string>((resolve) => {
     timer = setTimeout(() => resolve(""), CODEX_HOOK_TIMEOUT_MS);
   });
-  const line = await Promise.race([deadline, hookLine(ctx.home, deps)]).finally(
-    () => clearTimeout(timer),
+  const line = await Promise.race([deadline, hookLine(ctx, deps)]).finally(() =>
+    clearTimeout(timer),
   );
   if (line) ctx.stdout.write(`${line}\n`);
   return 0;
 }
 
-async function hookLine(home: string, deps: RulesDeps): Promise<string> {
-  let codexThread: string | undefined;
+async function hookLine(ctx: HookContext, deps: RulesDeps): Promise<string> {
+  let payload: ReturnType<typeof parseHook>;
   try {
-    codexThread = parseCodexHookThread(
-      await (deps.stdin ?? readCodexHookStdin)(),
-    );
+    payload = parseHook(await (deps.stdin ?? readCodexHookStdin)());
   } catch {
-    codexThread = undefined;
+    payload = undefined;
   }
+  const codexThread = payload?.thread;
   const ask = deps.habits ?? daemonHabits;
-  return codexHookOutput(() =>
-    ask({
-      path: daemonSocketPath(home),
+  return codexHookOutput(async () => {
+    const text = await ask({
+      path: daemonSocketPath(ctx.home),
       timeoutMs: CODEX_HOOK_TIMEOUT_MS,
       ...(codexThread ? { codexThread } : {}),
-    }),
-  );
+    });
+    const { userHome, env, home } = ctx;
+    const cwd = payload?.cwd ?? ctx.cwd;
+    return text && userHome && env && cwd
+      ? sessionRules({ home, userHome, env, cwd }, "codex", text)
+      : text;
+  });
 }

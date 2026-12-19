@@ -9,6 +9,7 @@ import {
   runDaemon,
   START_ERROR_CODES,
 } from "@oa/bus-daemon";
+import { BRIEF_RULES } from "@oa/bus-protocol";
 import { wiredTo } from "../bus-cmd.ts";
 import { type Ctx, sayErr } from "../context.ts";
 import { originOf, readMachine } from "../machine.ts";
@@ -23,6 +24,7 @@ import {
 import { readRecord } from "../steps/claude-proof.ts";
 import { PROOF_EVENT } from "../steps/claude-proof-check.ts";
 import { removeHabitsBlocks } from "../steps/habits.ts";
+import { sessionRules } from "../steps/memory.ts";
 import { REVOKED_EXIT } from "../steps/service.ts";
 import { HABITS_MOVED_LINE } from "./habits.ts";
 import { type MenubarManager, startMenubarManager } from "./menubar.ts";
@@ -129,6 +131,8 @@ export async function daemon(
     signals.once("SIGINT", onSignal);
     signals.once("SIGTERM", onSignal);
     run({
+      sessionRules: (kind, hub) =>
+        sessionRules(ctx, kind, BRIEF_RULES, ctx.cwd, hub),
       version: ctx.version,
       events,
       // Only an older token was revoked: a restart picks up the new one.

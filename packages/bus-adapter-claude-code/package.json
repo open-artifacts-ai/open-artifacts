@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./main": "./src/main.ts",
+    "./start": "./src/start.ts",
     "./codex": "./src/codex-main.ts",
     "./codex-proxy": "./src/codex-proxy-main.ts",
     "./artifacts-proxy": "./src/artifacts-proxy-main.ts",
