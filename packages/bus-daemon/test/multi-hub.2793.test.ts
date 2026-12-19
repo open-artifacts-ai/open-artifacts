@@ -931,4 +931,57 @@ describe("a live session on no instance moves once its folder is tied (#3073)", 
     expect(h.of("agent_up")).toHaveLength(ups);
     expect(hubB.of("agent_up").map((f) => f.agent_ref)).not.toContain("s4343");
   });
+
+  it("rebinds an open non-Claude session after oa-bus use instead of trapping it on hub_unavailable", async () => {
+    const { h, hubB, map } = await world();
+    await vi.waitFor(() => expect(h.daemon.hubs.get("b")?.open).toBe(true));
+    const dir = mkdtempSync(join(tmpdir(), "ob-pi-unmapped-"));
+    // Session starts while its folder is unmapped (`instance === undefined`).
+    const pi = await h.adapter("pi-unmapped", { kind: "pi", cwd: dir });
+    expect(h.daemon.agents.byRef("pi-unmapped")?.instance).toBeUndefined();
+    const unmappedErr = await pi.request({ type: "list" });
+    expect(unmappedErr).toMatchObject({
+      type: "error",
+      code: "hub_unavailable",
+      unmapped: { cwd: dir },
+    });
+    // User runs `oa-bus use b` without restarting the open session.
+    map.answer = { instance: "b" };
+    const listReq = pi.request({ type: "list" });
+    await vi.waitFor(() =>
+      expect(hubB.of("agent_up").map((f) => f.agent_ref)).toContain(
+        "pi-unmapped",
+      ),
+    );
+    const listFrame = await vi.waitFor(() => {
+      const f = hubB.of("list").find((x) => x.from_ref === "pi-unmapped");
+      expect(f).toBeDefined();
+      return f!;
+    });
+    hubB.send({ id: listFrame.id, type: "roster", agents: [] });
+    expect(await listReq).toMatchObject({ type: "roster", agents: [] });
+    expect(h.daemon.agents.byRef("pi-unmapped")?.instance).toBe("b");
+    expect(h.of("agent_up").map((f) => f.agent_ref)).not.toContain(
+      "pi-unmapped",
+    );
+  });
+
+  it("rebinds a live unbound session on hello reconnect after oa-bus use", async () => {
+    const { h, hubB, map } = await world();
+    await vi.waitFor(() => expect(h.daemon.hubs.get("b")?.open).toBe(true));
+    const dir = mkdtempSync(join(tmpdir(), "ob-rehello-unmapped-"));
+    const first = await h.adapter("rehello-1", { kind: "pi", cwd: dir });
+    expect(h.daemon.agents.byRef("rehello-1")?.instance).toBeUndefined();
+    map.answer = { instance: "b" };
+    // Second connection for the same live session hits `if (prev?.live)` in onHello.
+    const second = await h.adapter("rehello-1", { kind: "pi", cwd: dir });
+    await vi.waitFor(() =>
+      expect(hubB.of("agent_up").map((f) => f.agent_ref)).toContain(
+        "rehello-1",
+      ),
+    );
+    expect(h.daemon.agents.byRef("rehello-1")?.instance).toBe("b");
+    first.close();
+    second.close();
+  });
 });

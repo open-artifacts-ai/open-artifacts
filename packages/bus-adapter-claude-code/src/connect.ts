@@ -7,6 +7,8 @@ import {
   DaemonSilentError,
   HelloRefused,
   SESSION_CHECK,
+  T3CODE_EXTRA_REFUSALS,
+  T3CODE_REFUSALS,
 } from "@oa/bus-ipc";
 import { inspectMachineCredential } from "./machine-credential.ts";
 import {
@@ -42,6 +44,11 @@ function revoked(home: string): boolean {
   return current === undefined || current === "revoked";
 }
 
+const T3CODE_KNOWN_REFUSALS = new Set<string>([
+  ...Object.values(T3CODE_REFUSALS),
+  ...T3CODE_EXTRA_REFUSALS,
+]);
+
 /** All MCP harnesses use this for socket and handshake errors. Never echo a
  * thrown message, the full hello or any unrecognized daemon refusal. */
 export function daemonFailure(error: unknown, home = busHome()): string {
@@ -54,6 +61,8 @@ export function daemonFailure(error: unknown, home = busHome()): string {
     if (code === "instance_revoked") return BUS_RECOVERY.secondaryRevoked;
     if (code === "hub_unavailable") return BUS_RECOVERY.instance;
     if (code === "internal") return BUS_RECOVERY.daemon;
+    if (typeof message === "string" && T3CODE_KNOWN_REFUSALS.has(message))
+      return `Open Artifacts bus did not accept this thread: ${message}`;
     switch (message) {
       case CODEX_REFUSALS.dynamicLookup:
       case CODEX_REFUSALS.oneExec:

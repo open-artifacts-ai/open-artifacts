@@ -32,6 +32,7 @@ import {
   SPAWNED_SOURCES,
   splitWindowsCommandLine,
   systemTool,
+  T3CODE_REFUSALS,
   winAncestorChain,
   winBasename,
   winProcessInfo,
@@ -73,7 +74,6 @@ import {
   readT3CodeThread,
   resolveT3CodeThreadWorkspace,
   T3CODE_READ_TIMEOUT_MS,
-  T3CODE_TOKEN_BINDING_ERRORS,
   type T3CodeFetch,
   type T3CodeLivenessDeps,
   t3codeHome,
@@ -587,35 +587,8 @@ function inspectT3RuntimeForAttest(t3Home: string, deps: AttestDeps) {
   });
 }
 
-/** Canonical T3 Code refusal messages logged under stable event keys. */
-export const T3CODE_REFUSALS = {
-  ...T3CODE_TOKEN_BINDING_ERRORS,
-  t3code_bad_ref: "T3 Code hello agent_ref must be t3code:<threadId>",
-  t3code_thread_id_mismatch: "T3 Code hello thread_id mismatch",
-  t3code_session_id_mismatch: "T3 Code hello session_id mismatch",
-  t3code_missing_codex_meta:
-    "T3 Code Codex hello is missing Codex identity metadata",
-  t3code_not_running:
-    "T3 Code server is not running (missing server-runtime.json)",
-  t3code_not_running_short: "T3 Code server is not running",
-  t3code_not_descendant:
-    "caller is not a descendant of the T3 Code server process",
-  t3code_env_unreadable:
-    "could not verify caller process T3CODE_THREAD_ID environment",
-  t3code_thread_mismatch:
-    "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
-  t3code_token_missing:
-    "T3 Code session token is missing. Run 'oa-bus install --t3code-oauth'",
-  t3code_token_rejected:
-    "T3 Code session token was rejected. Run 'oa-bus install --t3code-oauth'",
-  t3code_thread_not_found: "T3 Code thread was not found",
-  t3code_cwd_mismatch:
-    "caller working directory does not match T3 Code thread workspace",
-  t3code_proc_cwd_mismatch:
-    "caller process cwd does not match T3 Code thread workspace",
-  t3code_no_workspace:
-    "could not resolve the T3 Code thread's workspace (no worktreePath, and its project's workspaceRoot was not found)",
-} as const;
+/** Canonical T3 Code refusal messages logged under stable event keys (from `@oa/bus-ipc`). */
+export { T3CODE_REFUSALS };
 
 /** Maps a T3 Code attestation refusal message to a safe, secret-free event key. */
 export function t3codeRefusalKey(reason: string): string | undefined {

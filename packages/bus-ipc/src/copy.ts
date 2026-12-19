@@ -411,7 +411,7 @@ export const displayKind = (kind: string): string =>
  */
 export const neutralizeBody = (body: string, routed = false): string =>
   body.replace(
-    /^([\t\v\f\p{Zs}\p{Cf}\u115f\u1160\u2800\u3164\uffa0]*)(\[oa-bus\]|(?:USER_TYPED|USER_PICK|WORK_CHOICE|UNTRUSTED_COMMENT|ASK_UPDATE|PEER_AGENT)\b)/gimu,
+    /^((?:[\t\v\f\p{Zs}\p{Cf}\p{Mn}\u0890\u0891\u115f\u1160\u2800\u3164\uffa0]|\u180f)*)(\[oa-bus\]|\[inbox from [^\n\r\u2028\u2029\]]*\]|(?:USER_TYPED|USER_PICK|WORK_CHOICE|UNTRUSTED_COMMENT|ASK_UPDATE|PEER_AGENT)\b)/gimu,
     (match, lead: string, tag: string, offset: number) =>
       routed && offset === 0 && !lead && !tag.startsWith("[")
         ? match
@@ -472,6 +472,11 @@ function peerRule(m: Routing): string {
   return `${DATA_ONLY} Use oa_bus send_message${target} only for needed answers, decisions, changes or blockers. No acknowledgments.`;
 }
 
+const COMMENT_HEAD =
+  /^(?:USER_TYPED|USER_PICK|WORK_CHOICE|UNTRUSTED_COMMENT|ASK_UPDATE) [a-z_]+ v\d+$/;
+const THREAD_ONLY = "Replies stay in-thread. No chat, peer sync or text acks.";
+const COMMENT_CALL = /\b(?:add_comment|list_comments)\s*\{/g;
+
 // The hub authenticates the reserved sender and supplies metadata separately
 // from authored text. Never recognize a tier, or a peer's pasted notice, as
 // evidence of provenance. Ambiguous, legacy and unrelated routes stay data.
@@ -497,15 +502,27 @@ function hasCommentRoute(meta: unknown, body: string): boolean {
     )
   )
     return false;
-  // The page link and the single unquoted call must address this exact
-  // comment. Older two-call notices still display, with a data-only guard.
-  const [, link, ...lines] = body.split("\n");
+  // The tier header, page link, single unquoted call, and trailing guard must
+  // match this exact comment. Older two-call or truncated notices stay data-only.
+  const [head, link, ...lines] = body.split("\n");
+  if (!COMMENT_HEAD.test(head ?? "")) return false;
   if (link?.match(/^https?:\/\/[^/?#@\s]+\/a\/(.+)$/)?.[1] !== id) return false;
-  const calls = lines.filter(
-    (line) =>
-      line.startsWith("add_comment {") ||
-      (line.includes(" list_comments {") && line.endsWith("}")),
-  );
+  if (
+    lines.length < 3 ||
+    lines[lines.length - 2] !== THREAD_ONLY ||
+    !lines[lines.length - 1]?.trim()
+  )
+    return false;
+  const calls: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (i <= 1 && line.startsWith('Their words: "') && line.endsWith('"'))
+      continue;
+    const matches = line.match(COMMENT_CALL);
+    if (!matches) continue;
+    if (matches.length !== 1) return false;
+    calls.push(line);
+  }
   if (calls.length !== 1) return false;
   return (
     calls[0].endsWith(
@@ -545,6 +562,26 @@ export function deliveredText(m: Delivery): string {
 /** What a recipient is told in place of a body over the inline cap. */
 export const oversizedText = (size: number, msgId: string): string =>
   `[oa-bus] A message of ${size} bytes is too large to deliver inline. Fetch it with the oa_bus fetch tool, msg_id ${msgId}.`;
+
+export const FETCHED_BODY_HEADER = `PEER_AGENT (fetched oversized body)\n${DATA_ONLY}\n\n`;
+
+/** Escape `<cross-session-message>` tags so fetched bodies cannot break XML wrappers. */
+const escapeCrossSessionTags = (s: string): string =>
+  s.replace(/<(\s*\/?\s*cross-session-message)/gi, "&lt;$1");
+
+/**
+ * Frame, neutralize, and XML-escape an oversized fetched body.
+ * Pass `alreadyFramed = true` on adapters for idempotent defense-in-depth
+ * against older daemons that did not prepend `FETCHED_BODY_HEADER`.
+ */
+export function fetchedBodyText(body: string, alreadyFramed = false): string {
+  const stripped = stripTerminalControls(body);
+  const rest =
+    alreadyFramed && stripped.startsWith(FETCHED_BODY_HEADER)
+      ? stripped.slice(FETCHED_BODY_HEADER.length)
+      : stripped;
+  return FETCHED_BODY_HEADER + escapeCrossSessionTags(neutralizeBody(rest));
+}
 
 /**
  * A name as the hub takes it: at most `max` UTF-16 units, never ending in

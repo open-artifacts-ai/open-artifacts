@@ -1,9 +1,15 @@
-import { BUS_RECOVERY, HelloRefused } from "@oa/bus-ipc";
+import {
+  BUS_RECOVERY,
+  HelloRefused,
+  T3CODE_EXTRA_REFUSALS,
+  T3CODE_REFUSALS,
+} from "@oa/bus-ipc";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   BUSY_MESSAGE,
   type ConnectDeps,
   connectOutcome,
+  daemonFailure,
   noSessionMessage,
   RESTARTING_MESSAGE,
   resetConnectedBefore,
@@ -296,5 +302,61 @@ describe("no-session reasons (#2364)", () => {
       expect(out).toEqual({ kind: "no-session", reason });
       expect(slept).toBe(sleeps);
     }
+  });
+});
+
+describe("daemonFailure T3 Code refusals", () => {
+  it("surfaces actionable T3CODE_REFUSALS and T3CODE_EXTRA_REFUSALS without swallowing --t3code-oauth", () => {
+    for (const reason of [
+      ...Object.values(T3CODE_REFUSALS),
+      ...T3CODE_EXTRA_REFUSALS,
+    ]) {
+      const msg = daemonFailure(
+        new HelloRefused({
+          v: 1,
+          id: "0",
+          type: "error",
+          code: "unauthorized",
+          message: reason,
+        }),
+      );
+      expect(msg).toBe(
+        `Open Artifacts bus did not accept this thread: ${reason}`,
+      );
+    }
+    expect(
+      daemonFailure(
+        new HelloRefused({
+          v: 1,
+          id: "0",
+          type: "error",
+          code: "unauthorized",
+          message: T3CODE_REFUSALS.t3code_token_missing,
+        }),
+      ),
+    ).toContain("oa-bus install --t3code-oauth");
+    expect(
+      daemonFailure(
+        new HelloRefused({
+          v: 1,
+          id: "0",
+          type: "error",
+          code: "unauthorized",
+          message: T3CODE_REFUSALS.t3code_token_rejected,
+        }),
+      ),
+    ).toContain("oa-bus install --t3code-oauth");
+    // Unrecognized daemon refusals are still never echoed.
+    const unknown = daemonFailure(
+      new HelloRefused({
+        v: 1,
+        id: "0",
+        type: "error",
+        code: "unauthorized",
+        message: "secret diagnostic token=abc123",
+      }),
+    );
+    expect(unknown).not.toContain("abc123");
+    expect(unknown).toContain("did not recognize this session");
   });
 });

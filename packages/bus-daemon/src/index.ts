@@ -28,6 +28,7 @@ import {
   correctedDeliveredText,
   type DaemonFrame,
   excerptOf,
+  fetchedBodyText,
   fitName,
   type Hello,
   type HelloResult,
@@ -35,7 +36,6 @@ import {
   isNamedPipePath,
   isWellFormed,
   lateDeliveredText,
-  neutralizeBody,
   probeLivePipe,
   receiptText,
   replyGoneText,
@@ -956,10 +956,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
     return undefined;
   };
+  let rehomeUnbound = (_rec: AgentRecord, _notifyOwed?: boolean): boolean =>
+    false;
   // A registered session keeps its instance across edits to the folder map.
-  // Consult the map only to diagnose a session that never got a link.
+  // An unbound session (`instance === undefined`) binds once its folder is
+  // mapped to a connected instance (e.g. after `oa-bus use <instance>`).
   const instanceError: NonNullable<RouteCtx["instanceError"]> = (agent) => {
-    const lane = lanes.get(agent.instance);
+    let lane = lanes.get(agent.instance);
+    if (!lane && agent.instance === undefined && rehomeUnbound(agent))
+      lane = lanes.get(agent.instance);
     if (lane) return lane.revoked ? linkError(lane) : undefined;
     const mapping = lookup(agent.cwd);
     if ("unmapped" in mapping) {
@@ -970,6 +975,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         message: unmappedFolderText(unmapped),
       };
     }
+    const mappedLane = lanes.get(mapping.instance);
+    if (mappedLane?.revoked) return linkError(mappedLane);
     // A secondary revoked before daemon startup never got a lane.
     if (instHome && mapping.instance !== MAIN_INSTANCE) {
       try {
@@ -4148,10 +4155,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             waitingAsks.get(frame.id)?.(frame.counts);
             return;
           case "body":
-            // A fetched body is a peer's text, like a delivered one.
+            // A fetched body is a peer's text, like a delivered one: preserve
+            // trust framing, neutralize headers/tiers, and escape XML wrappers.
             pending.settle({
               ...frame,
-              body: neutralizeBody(stripTerminalControls(frame.body)),
+              body: fetchedBodyText(frame.body),
             });
             return;
           case "hello_ok":
@@ -5384,6 +5392,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           // Only attestation can move a live Codex session. Ignore adapter cwd.
           if (prev.kind === "codex" && check.cwd && check.cwd !== prev.cwd)
             rebindCodex(prev, check.cwd);
+          else if (prev.instance === undefined)
+            rehomeUnbound(prev, !piLike(hello));
           attested(pid);
           conns.set(prev.ref, (conns.get(prev.ref) ?? 0) + 1);
           // Socket-driven adapters are told on their connection, once welcomed (onOpen).
@@ -6839,6 +6849,54 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       persistCodex();
       trackAway();
     }
+  };
+
+  // Live session started in an unmapped folder (`instance === undefined`) binds
+  // once its folder is mapped to a connected, non-revoked instance (e.g. after
+  // `oa-bus use <instance>`), without forcing a restart.
+  rehomeUnbound = (rec: AgentRecord, notifyOwed = true): boolean => {
+    if (!rec.live || rec.instance !== undefined || !isAbsolute(rec.cwd))
+      return false;
+    const instance = connectedHome(rec.cwd);
+    if (instance === undefined) return false;
+    const target = lanes.get(instance);
+    if (!target || target.revoked) return false;
+    let ns: Namespace;
+    try {
+      ns = resolveNs(rec.cwd, true, { instance });
+    } catch {
+      return false;
+    }
+    if (!WireNamespaceSchema.safeParse(ns.namespace).success) return false;
+    clearLimited(rec.ref);
+    delete rec.replaces;
+    delete rec.linkHashes;
+    delete rec.linkedAt;
+    rec.instance = instance;
+    rec.namespace = ns.namespace;
+    rec.namespaceSource = ns.source;
+    rec.global = ns.global;
+    unmappedNoted.delete(rec.cwd);
+    noteFolder(rec.cwd);
+    seenAt.set(rec.ref, ++seenSeq);
+    if (target.hub.open) {
+      announceUp(rec);
+      if (rec.kind === "claude-code" && seedLinks(rec)) {
+        persistLinks();
+        sendLink(rec);
+      }
+      if (notifyOwed) tellOwed(rec.ref);
+    } else {
+      persistAnnounced();
+      persistRestore();
+    }
+    if (rec.kind === "codex") {
+      persistCodex();
+      trackAway();
+    } else if (rec.kind === "antigravity") {
+      persistAgy();
+    }
+    return true;
   };
 
   // Keep the session and its connections. A resume must go through the
