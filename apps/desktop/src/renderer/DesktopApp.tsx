@@ -521,6 +521,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const tabRetryInFlightRef = useRef(new Set<string>());
   const hasEditedWorkspaceInputRef = useRef(false);
   const signInAttemptRef = useRef<symbol | null>(null);
+  const signInWaitingAttemptRef = useRef<symbol | null>(null);
   const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
@@ -853,6 +854,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const handleStartSignIn = (origin: string) => {
     const attemptId = Symbol();
     signInAttemptRef.current = attemptId;
+    signInWaitingAttemptRef.current = attemptId;
     setSignInServerError(null);
     setSignInWaitingOrigin(origin);
     setSignInMode("waiting");
@@ -860,6 +862,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     void bridge.auth
       .startSignIn(origin)
       .then((result) => {
+        if (signInWaitingAttemptRef.current === attemptId)
+          signInWaitingAttemptRef.current = null;
         if (signInAttemptRef.current !== attemptId) return;
         const failure = signInFailure(result);
         if (failure) {
@@ -867,7 +871,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           if (knownOrigin) {
             setSignInWaitingOrigin(knownOrigin);
             const formatted = formatSavedWorkspaceInput(knownOrigin);
-            if (formatted) setSignInWorkspaceInput(formatted);
+            if (formatted) {
+              hasEditedWorkspaceInputRef.current = true;
+              setSignInWorkspaceInput(formatted);
+            }
             if (origin === SIGNUP_ORIGIN && failure === "error") {
               setSignInServerError(
                 "Your workspace was created, but we couldn’t finish signing in. Try again to connect.",
@@ -886,20 +893,31 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         });
       })
       .catch(() => {
+        if (signInWaitingAttemptRef.current === attemptId)
+          signInWaitingAttemptRef.current = null;
         if (signInAttemptRef.current === attemptId) setSignInMode("error");
       })
       .finally(() => {
+        if (signInWaitingAttemptRef.current === attemptId)
+          signInWaitingAttemptRef.current = null;
         if (signInAttemptRef.current === attemptId)
           signInAttemptRef.current = null;
       });
   };
 
   const handleReopenBrowser = (origin: string) => {
+    const waitingAttempt = signInWaitingAttemptRef.current;
+    if (!waitingAttempt) return;
     if (bridge?.auth.reopenBrowser) {
       void bridge.auth
         .reopenBrowser()
         .then((res) => {
-          if (!parseOk(res)) handleStartSignIn(origin);
+          if (
+            !parseOk(res) &&
+            signInWaitingAttemptRef.current === waitingAttempt
+          ) {
+            handleStartSignIn(origin);
+          }
         })
         .catch(() => undefined);
       return;
@@ -1128,6 +1146,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   function cancelSwitch() {
     if (signInAttemptRef.current) {
       signInAttemptRef.current = null;
+      signInWaitingAttemptRef.current = null;
       void bridge?.auth.cancelSignIn?.().catch(() => undefined);
     }
     setSignInWaitingOrigin(null);
@@ -1328,6 +1347,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       onClearSignInError={() => setSignInServerError(null)}
       onCancelSignIn={() => {
         signInAttemptRef.current = null;
+        signInWaitingAttemptRef.current = null;
         setSignInMode("cancelled");
         void bridge?.auth.cancelSignIn?.().catch(() => undefined);
       }}
@@ -1336,6 +1356,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setSignInWorkspaceInput(value);
       }}
       onSignInModeChange={(nextMode) => {
+        if (nextMode !== "waiting") signInWaitingAttemptRef.current = null;
         setSignInMode(nextMode);
       }}
       onUseCustomServer={

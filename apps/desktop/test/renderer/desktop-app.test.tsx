@@ -1375,4 +1375,196 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       "https://acme.open-artifacts.app",
     );
   });
+
+  it("never fires the reopen fallback after the waiting attempt settles or cancels, and falls back only while still waiting", async () => {
+    let resolveFirstStart!: (value: unknown) => void;
+    let resolveFirstReopen!: (value: unknown) => void;
+    let resolveSecondStart!: (value: unknown) => void;
+    let resolveSecondReopen!: (value: unknown) => void;
+    let resolveThirdReopen!: (value: unknown) => void;
+
+    const startSignIn = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstStart = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondStart = resolve;
+          }),
+      )
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const reopenBrowser = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstReopen = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondReopen = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveThirdReopen = resolve;
+          }),
+      );
+    const cancelSignIn = vi.fn().mockResolvedValue({ ok: true });
+
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        reopenBrowser,
+        cancelSignIn,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({ signedIn: false }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+
+    // 1) Attempt settles (fails) before reopenBrowser resolves { ok: false }: must NOT restart startSignIn.
+    fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reopen browser" }));
+    expect(startSignIn).toHaveBeenCalledTimes(1);
+    expect(reopenBrowser).toHaveBeenCalledTimes(1);
+
+    resolveFirstStart({ ok: false, reason: "error" });
+    await waitFor(() => {
+      expect(screen.getByText("Couldn’t finish setup")).toBeInTheDocument();
+    });
+    resolveFirstReopen({ ok: false });
+    await Promise.resolve();
+    expect(startSignIn).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Couldn’t finish setup")).toBeInTheDocument();
+
+    // 2) User cancels before reopenBrowser resolves { ok: false }: must NOT restart startSignIn.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(startSignIn).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Reopen browser" }));
+    expect(reopenBrowser).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("Setup paused")).toBeInTheDocument();
+
+    resolveSecondReopen({ ok: false });
+    resolveSecondStart({ ok: false, reason: "cancelled" });
+    await Promise.resolve();
+    expect(startSignIn).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Setup paused")).toBeInTheDocument();
+
+    // 3) Attempt is STILL waiting when reopenBrowser resolves { ok: false }: DOES fall back to startSignIn.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(startSignIn).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole("button", { name: "Reopen browser" }));
+    expect(reopenBrowser).toHaveBeenCalledTimes(3);
+
+    resolveThirdReopen({ ok: false });
+    await waitFor(() => {
+      expect(startSignIn).toHaveBeenCalledTimes(4);
+    });
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://signup.open-artifacts.app",
+    );
+  });
+
+  it("keeps the post-signup workspace slug when background refreshState runs with an older saved workspace", async () => {
+    let resolveSignup!: (value: unknown) => void;
+    const stateListeners: Array<(payload: unknown) => void> = [];
+    const startSignIn = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSignup = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true });
+    const status = vi.fn().mockResolvedValue({
+      signedIn: false,
+      instanceOrigin: "https://oldcorp.open-artifacts.app",
+    });
+
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        reopenBrowser: vi.fn().mockResolvedValue({ ok: true }),
+        signOut: vi.fn(),
+        status,
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+      events: {
+        onQuitGuard: () => () => {},
+        onStateChanged: (listener) => {
+          stateListeners.push(listener);
+          return () => {};
+        },
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+        "oldcorp",
+      );
+    });
+
+    // Switch back to welcome, start workspace creation, and simulate post-signup error for "acme".
+    fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://signup.open-artifacts.app",
+    );
+
+    resolveSignup({
+      ok: false,
+      reason: "error",
+      instanceOrigin: "https://acme.open-artifacts.app",
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+        "acme",
+      );
+    });
+
+    // A background state-changed refresh returning the older saved origin must NOT overwrite "acme".
+    const callsBefore = status.mock.calls.length;
+    for (const listener of stateListeners) listener({});
+    await waitFor(() => {
+      expect(status.mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+    expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+      "acme",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://acme.open-artifacts.app",
+    );
+  });
 });

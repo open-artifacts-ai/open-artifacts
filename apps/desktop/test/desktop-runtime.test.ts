@@ -488,6 +488,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
       >();
       const busStop = vi.fn();
       const restartToUpdate = vi.fn().mockResolvedValue({ ok: true });
+      const reopenSignIn = vi.fn(async () => false);
       const runtime = createDesktopRuntime({
         homeUrl: "https://open-artifacts.app/",
         allowedInstanceOrigins: ["https://open-artifacts.app"],
@@ -725,6 +726,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
 
       const watcherClosers: Array<ReturnType<typeof vi.fn>> = [];
       const syncStatuses: string[] = [];
+      const reopenSignIn = vi.fn(async () => false);
       const runtime = createDesktopRuntime({
         onSyncStatus: (status) => syncStatuses.push(status),
         homeUrl: "https://open-artifacts.app/",
@@ -2102,6 +2104,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
       const cancelSignIn = vi.fn();
       const revokeSession = vi.fn().mockResolvedValue(undefined);
 
+      const reopenSignIn = vi.fn(async () => false);
       const runtime = createDesktopRuntime({
         homeUrl: "https://open-artifacts.app/",
         allowedInstanceOrigins: ["https://open-artifacts.app"],
@@ -2167,6 +2170,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
           new Promise<RunnerResult>((resolve) => {
             pendingRunners.push({ origin, resolve });
           }),
+        reopenSignIn,
         cancelSignIn,
         revokeSession,
         hasWebSession: options?.hasWebSession,
@@ -2208,6 +2212,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
         sendToChrome,
         installedCookies,
         clearedCookies,
+        reopenSignIn,
         cancelSignIn,
         revokeSession,
         getPersistedOrigin: () => persistedOrigin,
@@ -2484,6 +2489,42 @@ describe("Electron main-process DesktopRuntime orchestrator", {
       expect(signedOut.getPersistedOrigin()).toBeNull();
     } finally {
       signedOut.runtime.stop();
+    }
+
+    // Reopen browser during post-exchange commit returns { ok: true } as a no-op
+    // so the renderer never falls back to restarting sign-in and aborting the commit.
+    const committing = makeHarness();
+    try {
+      const cookieStarted = committing.holdNextCookieInstall();
+      const attempt = committing.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+      committing.pendingRunners[0]?.resolve({
+        sessionToken: "tok_committing",
+        instanceOrigin: "https://acme.open-artifacts.app",
+        webSessionCookie: raceCookie,
+      });
+      await cookieStarted;
+
+      await expect(
+        committing.invoke("auth:reopen-browser", {}),
+      ).resolves.toEqual({ ok: true });
+      expect(committing.reopenSignIn).not.toHaveBeenCalled();
+
+      committing.releaseCookieInstall();
+      await expect(attempt).resolves.toEqual({
+        ok: true,
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+
+      // Once commit finishes, reopenSignIn delegates normally again.
+      await expect(
+        committing.invoke("auth:reopen-browser", {}),
+      ).resolves.toEqual({ ok: false });
+      expect(committing.reopenSignIn).toHaveBeenCalledTimes(1);
+    } finally {
+      committing.releaseCookieInstall();
+      committing.runtime.stop();
     }
   });
 });

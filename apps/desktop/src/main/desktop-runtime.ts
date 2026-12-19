@@ -1523,6 +1523,7 @@ export function createDesktopRuntime(
   // Bumped by every sign-in start, cancel and sign-out. An attempt commits
   // its token, cookie and workspace only while it is still the latest.
   let signInGeneration = 0;
+  let signInCommittingGeneration: number | null = null;
   // Renderer hydration and startup race. Share one restore, keeping only
   // its completion (never the decrypted PAT) for subsequent status reads.
   let restore: Promise<void> | undefined;
@@ -1983,6 +1984,7 @@ export function createDesktopRuntime(
       },
       startSignIn: async (origin) => {
         const generation = ++signInGeneration;
+        signInCommittingGeneration = null;
         cancelConnectorSession();
         void discardPendingHome();
         const result = await opts.signInRunner(origin);
@@ -1991,154 +1993,180 @@ export function createDesktopRuntime(
         });
         const machine = machineForOrigin(result.busMachine, nextOrigin);
         const cleanup: Promise<unknown>[] = [];
+        if (generation === signInGeneration && !stopped) {
+          signInCommittingGeneration = generation;
+        }
         try {
-          // Cancel, a newer attempt or sign-out moved on while the browser
-          // hand-off was in flight: drop this result before it is stored.
-          if (generation !== signInGeneration || stopped) {
-            throw new SignInError("cancelled");
-          }
-          if (opts.hasWebSession && !result.webSessionCookie) {
-            throw new Error("Sign-in failed: missing workspace session cookie");
-          }
-          let encrypted: Buffer;
           try {
-            if (!(await opts.safeStorage.isEncryptionAvailable()))
-              throw new Error("unavailable");
-            if (generation !== signInGeneration || stopped)
+            // Cancel, a newer attempt or sign-out moved on while the browser
+            // hand-off was in flight: drop this result before it is stored.
+            if (generation !== signInGeneration || stopped) {
               throw new SignInError("cancelled");
-            encrypted = await opts.safeStorage.encryptString(
-              result.tokenId || machine
-                ? JSON.stringify({
-                    origin: nextOrigin,
-                    token: result.sessionToken,
-                    tokenId: result.tokenId,
-                    machineId: machine?.machine_id,
-                  })
-                : result.sessionToken,
-            );
-          } catch {
-            if (generation !== signInGeneration || stopped)
-              throw new SignInError("cancelled");
-            if (!signedIn) authIssue = "keychain_unavailable";
-            notifyStateChanged();
-            throw new Error("OS keychain encryption is unavailable");
-          }
-          if (generation !== signInGeneration || stopped) {
-            throw new SignInError("cancelled");
-          }
-          authIssue = undefined;
-          const cookie = result.webSessionCookie;
-          const previousOrigin = currentInstanceOrigin;
-          const pending: PendingHome = { origin: nextOrigin, installed: false };
-          pendingHome = pending;
-          try {
-            if (cookie) {
-              await writeCookies(async () => {
-                if (pendingHome !== pending || stopped)
-                  throw new SignInError("cancelled");
-                await opts.onInstallSessionCookie?.(nextOrigin, cookie);
-                if (pendingHome !== pending || stopped) {
-                  await opts.onClearSessionCookies?.(nextOrigin);
-                  throw new SignInError("cancelled");
-                }
-                pending.installed = true;
-              });
             }
-            if (pendingHome !== pending || stopped)
+            if (opts.hasWebSession && !result.webSessionCookie) {
+              throw new Error(
+                "Sign-in failed: missing workspace session cookie",
+              );
+            }
+            let encrypted: Buffer;
+            try {
+              if (!(await opts.safeStorage.isEncryptionAvailable()))
+                throw new Error("unavailable");
+              if (generation !== signInGeneration || stopped)
+                throw new SignInError("cancelled");
+              encrypted = await opts.safeStorage.encryptString(
+                result.tokenId || machine
+                  ? JSON.stringify({
+                      origin: nextOrigin,
+                      token: result.sessionToken,
+                      tokenId: result.tokenId,
+                      machineId: machine?.machine_id,
+                    })
+                  : result.sessionToken,
+              );
+            } catch {
+              if (generation !== signInGeneration || stopped)
+                throw new SignInError("cancelled");
+              if (!signedIn) authIssue = "keychain_unavailable";
+              notifyStateChanged();
+              throw new Error("OS keychain encryption is unavailable");
+            }
+            if (generation !== signInGeneration || stopped) {
               throw new SignInError("cancelled");
-            const switching = signedIn;
-            const candidate = switching
-              ? tabManager.prepareHome(`${nextOrigin}/`)
-              : undefined;
-            const nextView = pendingView;
-            if (candidate) {
-              pendingView = null;
-              pending.discard = candidate.discard;
-              const loaded = await candidate.loaded;
+            }
+            authIssue = undefined;
+            const cookie = result.webSessionCookie;
+            const previousOrigin = currentInstanceOrigin;
+            const pending: PendingHome = {
+              origin: nextOrigin,
+              installed: false,
+            };
+            pendingHome = pending;
+            try {
+              if (cookie) {
+                await writeCookies(async () => {
+                  if (pendingHome !== pending || stopped)
+                    throw new SignInError("cancelled");
+                  await opts.onInstallSessionCookie?.(nextOrigin, cookie);
+                  if (pendingHome !== pending || stopped) {
+                    await opts.onClearSessionCookies?.(nextOrigin);
+                    throw new SignInError("cancelled");
+                  }
+                  pending.installed = true;
+                });
+              }
               if (pendingHome !== pending || stopped)
                 throw new SignInError("cancelled");
-              if (!loaded || !nextView)
-                throw new Error("Could not open workspace");
-            } else {
-              await wrappedTabManager.navigateHome(`${nextOrigin}/`);
-            }
-            if (pendingHome !== pending || stopped)
-              throw new SignInError("cancelled");
-            if (authIssue) throw new Error("Workspace session expired");
+              const switching = signedIn;
+              const candidate = switching
+                ? tabManager.prepareHome(`${nextOrigin}/`)
+                : undefined;
+              const nextView = pendingView;
+              if (candidate) {
+                pendingView = null;
+                pending.discard = candidate.discard;
+                const loaded = await candidate.loaded;
+                if (pendingHome !== pending || stopped)
+                  throw new SignInError("cancelled");
+                if (!loaded || !nextView)
+                  throw new Error("Could not open workspace");
+              } else {
+                await wrappedTabManager.navigateHome(`${nextOrigin}/`);
+              }
+              if (pendingHome !== pending || stopped)
+                throw new SignInError("cancelled");
+              if (authIssue) throw new Error("Workspace session expired");
 
-            // Capture the old encrypted record before replacing the token.
-            // There are no awaits between the last cancellation check and commit.
-            const oldSession = switching
-              ? storedSession(previousOrigin)
-              : undefined;
-            if (switching) clearWorkspace();
-            opts.tokenStore.set(tokenKey, encrypted);
-            opts.tabSession?.clear();
-            opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
-            stopLiveSync();
-            stopRoster();
-            if (candidate && nextView) {
-              void opts.busSupervisor?.stop(true);
-              candidate.commit();
-              viewsByTabId.clear();
-              folderScanCache.clear();
-              viewsByTabId.set(
-                tabManager.getTabBarSnapshot().homeTab.id,
-                nextView,
-              );
-              sendTabs();
-              if (oldSession)
+              // Capture the old encrypted record before replacing the token.
+              // There are no awaits between the last cancellation check and commit.
+              const oldSession = switching
+                ? storedSession(previousOrigin)
+                : undefined;
+              if (switching) clearWorkspace();
+              opts.tokenStore.set(tokenKey, encrypted);
+              opts.tabSession?.clear();
+              opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
+              stopLiveSync();
+              stopRoster();
+              if (candidate && nextView) {
+                void opts.busSupervisor?.stop(true);
+                candidate.commit();
+                viewsByTabId.clear();
+                folderScanCache.clear();
+                viewsByTabId.set(
+                  tabManager.getTabBarSnapshot().homeTab.id,
+                  nextView,
+                );
+                sendTabs();
+                if (oldSession)
+                  cleanup.push(
+                    oldSession.then((saved) =>
+                      revokeSaved(previousOrigin, saved),
+                    ),
+                  );
+              }
+              if (previousOrigin !== nextOrigin) {
                 cleanup.push(
-                  oldSession.then((saved) =>
-                    revokeSaved(previousOrigin, saved),
+                  writeCookies(() =>
+                    opts.onClearSessionCookies?.(previousOrigin),
                   ),
                 );
+                syncStore.setCacheSession(previousOrigin, null);
+              }
+              currentInstanceOrigin = nextOrigin;
+              pendingHome = undefined;
+            } catch (error) {
+              if (pendingHome === pending) await discardPendingHome();
+              throw error;
             }
-            if (previousOrigin !== nextOrigin) {
-              cleanup.push(
-                writeCookies(() =>
-                  opts.onClearSessionCookies?.(previousOrigin),
-                ),
-              );
-              syncStore.setCacheSession(previousOrigin, null);
-            }
-            currentInstanceOrigin = nextOrigin;
-            pendingHome = undefined;
           } catch (error) {
-            if (pendingHome === pending) await discardPendingHome();
+            // The exchange can finish after a cancellation or before a failed
+            // cookie install. Its PAT also owns any newly enrolled machine.
+            if (result.tokenId)
+              await opts
+                .revokeSession?.(
+                  nextOrigin,
+                  result.tokenId,
+                  result.sessionToken,
+                )
+                .catch(() => {});
+            if (origin === SIGNUP_ORIGIN && !(error instanceof SignInError)) {
+              throw new SignInError("error", nextOrigin);
+            }
             throw error;
           }
-        } catch (error) {
-          // The exchange can finish after a cancellation or before a failed
-          // cookie install. Its PAT also owns any newly enrolled machine.
-          if (result.tokenId)
-            await opts
-              .revokeSession?.(nextOrigin, result.tokenId, result.sessionToken)
-              .catch(() => {});
-          if (origin === SIGNUP_ORIGIN && !(error instanceof SignInError)) {
-            throw new SignInError("error", nextOrigin);
+          completeSignIn();
+          opts.busSupervisor?.start(nextOrigin, machine, machine?.machine_id);
+          startRoster(result.sessionToken);
+          ensureFlagPollTimer();
+          // This push precedes the IPC reply. DesktopApp keeps interactive
+          // sign-in on the waiting card until that reply starts setup.
+          notifyStateChanged();
+          void startOrRefreshLiveSync(result.sessionToken, true);
+          await Promise.allSettled(cleanup);
+          return { ok: true, instanceOrigin: currentInstanceOrigin };
+        } finally {
+          if (signInCommittingGeneration === generation) {
+            signInCommittingGeneration = null;
           }
-          throw error;
         }
-        completeSignIn();
-        opts.busSupervisor?.start(nextOrigin, machine, machine?.machine_id);
-        startRoster(result.sessionToken);
-        ensureFlagPollTimer();
-        // This push precedes the IPC reply. DesktopApp keeps interactive
-        // sign-in on the waiting card until that reply starts setup.
-        notifyStateChanged();
-        void startOrRefreshLiveSync(result.sessionToken, true);
-        await Promise.allSettled(cleanup);
-        return { ok: true, instanceOrigin: currentInstanceOrigin };
       },
       getInstanceOrigin: () => currentInstanceOrigin,
       getSavedInstanceOrigin: () =>
         opts.instanceConfigStore?.getInstanceOrigin() ?? null,
-      reopenSignIn: async () => ({
-        ok: Boolean(await opts.reopenSignIn?.()),
-      }),
+      reopenSignIn: async () => {
+        if (
+          !stopped &&
+          signInCommittingGeneration !== null &&
+          signInCommittingGeneration === signInGeneration
+        ) {
+          return { ok: true };
+        }
+        return { ok: Boolean(await opts.reopenSignIn?.()) };
+      },
       cancelSignIn: async () => {
         signInGeneration += 1;
+        signInCommittingGeneration = null;
         cancelConnectorSession();
         await Promise.all([discardPendingHome(), opts.cancelSignIn?.()]);
       },
@@ -2149,6 +2177,7 @@ export function createDesktopRuntime(
         pendingLink = undefined;
         syncStore.setCacheSession(currentInstanceOrigin, null);
         signInGeneration += 1;
+        signInCommittingGeneration = null;
         signedIn = false;
         const busStop = opts.busSupervisor?.stop(true);
         const origin = currentInstanceOrigin;
