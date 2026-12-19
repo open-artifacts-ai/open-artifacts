@@ -426,11 +426,13 @@ describe.each([
       const alerts: FeedAlert[] = [];
       const encryptedStore = new Map<string, Buffer>();
       const feedQueue = [...(opts?.feedResponses ?? [])];
+      let feedJsonRead = false;
       let feedResolve: (() => void) | undefined;
       let feedSettled = new Promise<void>((resolve) => {
         feedResolve = resolve;
       });
       const resetFeedSignal = () => {
+        feedJsonRead = false;
         feedSettled = new Promise<void>((resolve) => {
           feedResolve = resolve;
         });
@@ -526,6 +528,15 @@ describe.each([
           quitNow: vi.fn(),
           restartToUpdate: vi.fn(async () => ({ ok: true })),
         },
+        trayHost: {
+          updateMenu: () => {
+            if (!feedJsonRead) return;
+            feedJsonRead = false;
+            const done = feedResolve;
+            // `host.changed()` runs synchronously right before `finally { busy = false }`.
+            queueMicrotask(() => done?.());
+          },
+        },
         signInRunner: async (instanceOrigin) => ({
           sessionToken: "pat_5173",
           instanceOrigin,
@@ -556,8 +567,7 @@ describe.each([
               asks: 0,
               items: [],
             };
-            queueMicrotask(() => feedResolve?.());
-            return Response.json({
+            const resp = Response.json({
               cursor: next.cursor,
               counts: { asks: next.asks },
               items: next.items.map((item) => ({
@@ -570,6 +580,13 @@ describe.each([
                 createdAt: "2026-12-19T00:00:00Z",
               })),
             });
+            const readJson = resp.json.bind(resp);
+            resp.json = async () => {
+              const data = await readJson();
+              feedJsonRead = true;
+              return data;
+            };
+            return resp;
           }
           return Response.json({});
         }) as typeof fetch,
@@ -584,10 +601,6 @@ describe.each([
         resetFeedSignal();
         runtime.pollFeed();
         await feedSettled;
-        // Let feed processing finish after Response.json() resolves.
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
       };
 
       return {
