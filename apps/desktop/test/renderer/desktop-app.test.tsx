@@ -246,12 +246,29 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(toggle).toBeEnabled();
 
+    const sections = screen.getByRole("navigation", {
+      name: "Desktop sections",
+    });
+    expect(
+      within(sections).getByRole("button", { name: "AI apps" }),
+    ).toHaveAttribute("aria-pressed", "true");
     for (let n = 0; n < 2; n++) {
       fireEvent.click(screen.getByTitle("Desktop helper"));
       const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
       fireEvent.click(within(dialog).getByRole("button", { name: "Advanced" }));
       expect(screen.getByRole("heading", { name: "Advanced" })).toBeVisible();
-      fireEvent.click(screen.getByRole("button", { name: "AI apps" }));
+      expect(
+        within(sections).getByRole("button", { name: "Advanced" }),
+      ).toHaveAttribute("aria-pressed", "true");
+      expect(
+        within(sections).getByRole("button", { name: "AI apps" }),
+      ).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(
+        within(sections).getByRole("button", { name: "AI apps" }),
+      );
+      expect(
+        within(sections).getByRole("button", { name: "AI apps" }),
+      ).toHaveAttribute("aria-pressed", "true");
     }
   });
 

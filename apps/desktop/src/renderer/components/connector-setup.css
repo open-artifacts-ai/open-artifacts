@@ -64,15 +64,25 @@
   flex: 1;
   overflow-wrap: anywhere;
 }
-.dsetup .actions,
-.dsetup .sections {
+.dsetup .actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 .dsetup .sections {
-  margin: 0 0 19px;
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--oa-space-1);
+  margin: 0 0 var(--oa-space-5);
+  overflow-x: auto;
+}
+@media (max-width: 767px) {
+  .dsetup .sections {
+    flex-wrap: nowrap;
+  }
 }
 .dsetup button {
   cursor: pointer;
@@ -135,8 +145,7 @@
   color: var(--oa-accent-fg);
   min-height: 23px;
 }
-.dsetup .btn,
-.dsetup .sections button {
+.dsetup .btn {
   background: var(--oa-surface);
   border-radius: 7px;
   min-height: 30px;
@@ -144,16 +153,48 @@
   border: 1px solid var(--oa-border);
 }
 .dsetup .sections button {
-  border-color: transparent;
+  position: relative;
+  display: inline-flex;
+  height: 34px;
+  flex: none;
+  align-items: center;
+  border: 0;
+  border-radius: var(--oa-radius-sm);
   background: transparent;
-  color: var(--oa-text-2);
+  padding: 0 var(--oa-space-3);
+  color: var(--oa-text-muted);
+  font: 500 var(--oa-text-sm) var(--oa-font-sans);
+  white-space: nowrap;
+  transition: color var(--oa-duration-fast, 120ms)
+    var(--oa-ease, cubic-bezier(0.2, 0, 0, 1));
 }
+.dsetup .sections button::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--oa-text);
+  opacity: 0;
+  transition: opacity var(--oa-duration-fast, 120ms)
+    var(--oa-ease, cubic-bezier(0.2, 0, 0, 1));
+}
+.dsetup .sections button:hover,
 .dsetup .sections button[aria-pressed="true"] {
-  background: var(--oa-accent-soft);
-  color: var(--oa-accent-fg);
+  color: var(--oa-text);
 }
-.dsetup .btn:hover,
-.dsetup .sections button:hover {
+.dsetup .sections button[aria-pressed="true"]::after {
+  opacity: 1;
+}
+.dsetup button:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+.dsetup .sections button:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: -2px;
+}
+.dsetup .btn:hover {
   background: var(--oa-sunken);
 }
 .dsetup .btn.prime {
@@ -180,10 +221,6 @@
 .dsetup .confirmBar .actions {
   padding: 0;
   margin-top: 8px;
-}
-.dsetup button:focus-visible {
-  outline: 2px solid var(--oa-focus);
-  outline-offset: 2px;
 }
 .oa-onboard-box-h button[aria-busy="true"],
 .dsetup .s-head button[aria-busy="true"] {

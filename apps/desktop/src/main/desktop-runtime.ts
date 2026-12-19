@@ -2519,31 +2519,7 @@ export function createDesktopRuntime(
           action === "members" ||
           action === "return"
         ) {
-          const tab = activeTab();
-          const view = tab && viewsByTabId.get(tab.id);
-          if (
-            view?.workspaceContents &&
-            isWorkspace(view.workspaceContents) &&
-            view.command
-          ) {
-            try {
-              if (action === "desktop") settingsOwner = view;
-              if (action === "dismiss") {
-                if (settingsOwner !== view) return false;
-                settingsOwner = undefined;
-                opts.windowHost.settingsSlot?.(view.workspaceContents, null);
-              }
-              await view.command("settings-scope", action);
-              return action !== "desktop" || settingsOwner === view;
-            } catch {
-              if (action === "desktop") settingsOwner = undefined;
-              /* A workspace running an older dashboard has no listener. */
-            }
-          }
-          if (action === "desktop" || action === "dismiss") return false;
-          if (action !== "return")
-            openWorkspaceTab(`${origin}/settings/${action}`);
-          return;
+          return openSettingsScope(action);
         }
         if (action !== "restart" && action !== "recheck")
           return opts.settings?.(action);
@@ -2676,6 +2652,37 @@ export function createDesktopRuntime(
   });
 
   let creating = false;
+  async function openSettingsScope(
+    action: "desktop" | "dismiss" | "profile" | "members" | "return",
+  ) {
+    const origin = signedInOrigin();
+    if (!origin) return false;
+    const tab = activeTab();
+    const view = tab && viewsByTabId.get(tab.id);
+    if (
+      view?.workspaceContents &&
+      isWorkspace(view.workspaceContents) &&
+      view.command
+    ) {
+      try {
+        if (action === "desktop") settingsOwner = view;
+        if (action === "dismiss") {
+          if (settingsOwner !== view) return false;
+          settingsOwner = undefined;
+          opts.windowHost.settingsSlot?.(view.workspaceContents, null);
+        }
+        await view.command("settings-scope", action);
+        return action !== "desktop" || settingsOwner === view;
+      } catch {
+        if (action === "desktop") settingsOwner = undefined;
+        /* A workspace running an older dashboard has no listener. */
+      }
+    }
+    if (action === "desktop" || action === "dismiss") return false;
+    if (action !== "return") openWorkspaceTab(`${origin}/settings/${action}`);
+    return action !== "return";
+  }
+
   const handleTrayAction = async (itemId: string): Promise<void> => {
     if (stopped) return;
     if (itemId === "quit") {
@@ -2691,11 +2698,10 @@ export function createDesktopRuntime(
       wrappedTabManager.activateTab(tabManager.getTabBarSnapshot().homeTab.id);
       sendTabs();
       show("workspace");
-    } else if (
-      itemId === "settings" ||
-      itemId === "quick-open" ||
-      itemId === "agents"
-    ) {
+    } else if (itemId === "settings") {
+      await openSettingsScope("profile");
+      show("workspace");
+    } else if (itemId === "quick-open" || itemId === "agents") {
       show(itemId === "agents" ? "connectors" : itemId);
     } else if (itemId === "needs-decision") {
       const first = feed?.decisions()[0];
