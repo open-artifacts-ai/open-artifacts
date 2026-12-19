@@ -3711,4 +3711,154 @@ describe("Stylesheet-driven rich HTML/CSS slide decks (#5250)", () => {
     expect(parsed?.elements[0]?.id).toBe("box-title");
     expect(parsed?.elements[1]?.id).toBe("box-card");
   });
+
+  it("whitelists #5249 (PR #5251) STARTER_SLIDES_HTML (.os-stage + .os-starter-slide) so + New -> Slides stays editable on visual canvas", () => {
+    const starterHtml5249 = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Untitled slides</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --stage-bg: #f3f4f6;
+    --bg: #ffffff;
+    --fg: #15181c;
+    --muted: #5f6670;
+    --accent: #ea580c;
+    --counter-bg: rgba(21, 24, 28, 0.08);
+    --counter-fg: #5f6670;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --stage-bg: #0f1115;
+      --bg: #17191d;
+      --fg: #e9ebee;
+      --muted: #9097a1;
+      --accent: #fb923c;
+      --counter-bg: rgba(255, 255, 255, 0.12);
+      --counter-fg: #b8bfc9;
+    }
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --stage-bg: #0f1115;
+    --bg: #17191d;
+    --fg: #e9ebee;
+    --muted: #9097a1;
+    --accent: #fb923c;
+    --counter-bg: rgba(255, 255, 255, 0.12);
+    --counter-fg: #b8bfc9;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--stage-bg); color: var(--fg); overflow: hidden; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .os-stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .os-frame { width: 1920px; height: 1080px; flex-shrink: 0; background: var(--bg); color: var(--fg); transform-origin: center center; overflow: hidden; position: relative; }
+  .os-page { position: absolute; inset: 0; }
+  .os-page[hidden] { display: none !important; }
+  .os-counter { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); color: var(--counter-fg); background: var(--counter-bg); padding: 2px 10px; border-radius: 999px; font-size: 12px; z-index: 10; font-variant-numeric: tabular-nums; }
+  .os-starter-slide { width: 1920px; height: 1080px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 96px 120px; text-align: center; background: var(--bg); color: var(--fg); }
+  .os-starter-slide h1 { margin: 0; font-size: 88px; line-height: 1.08; font-weight: 650; letter-spacing: -0.025em; }
+  .os-starter-slide p { margin: 0; font-size: 34px; line-height: 1.4; color: var(--muted); max-width: 42ch; }
+</style>
+</head>
+<body>
+  <div class="os-stage">
+    <div class="os-frame" id="os-frame" data-osd-canvas>
+      <div class="os-page" data-idx="0">
+        <main class="os-starter-slide" data-slide-id="title">
+          <h1>Untitled slides</h1>
+          <p>Add slides or ask an agent to build your deck.</p>
+        </main>
+      </div>
+    </div>
+  </div>
+  <div class="os-counter"><span id="os-cur">1</span> / <span id="os-total">1</span></div>
+</body>
+</html>`;
+    const starterManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "title",
+          title: "Untitled slides",
+          text: "Add slides or ask an agent to build your deck.",
+          alt: [],
+        },
+      ],
+    };
+
+    const parsed = parseSlideCanvas(starterManifest, starterHtml5249, 0);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.elements).toHaveLength(2);
+    expect(parsed?.elements[0]?.text).toBe("Untitled slides");
+    expect(parsed?.elements[1]?.text).toBe(
+      "Add slides or ask an agent to build your deck.",
+    );
+  });
+
+  it("rejects .os-page-scoped custom CSS, rich .os-page surface rules, @media layout rules, and inline-styled .os-page slides", () => {
+    const oneManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Cover", text: "", alt: [] }],
+    };
+
+    const osPageDescendantGrid = `<!doctype html><html><head><style>
+      .os-page .col { display: grid; grid-template-columns: 1fr 1fr; }
+    </style></head><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover"><div class="col"><h1>A</h1><p>B</p></div></main></div>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, osPageDescendantGrid, 0)).toBeNull();
+
+    const osPageGradient = `<!doctype html><html><head><style>
+      .os-page { background: linear-gradient(135deg, #2350d0, #15308f); }
+    </style></head><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>Gradient Page</h1></main></div>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, osPageGradient, 0)).toBeNull();
+
+    const osPageMediaQueryLayout = `<!doctype html><html><head><style>
+      @media (min-width: 1px) {
+        .os-page { backdrop-filter: blur(8px); }
+      }
+    </style></head><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>Media Rule</h1></main></div>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, osPageMediaQueryLayout, 0)).toBeNull();
+
+    const inlineStyledPage = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <section class="os-page" data-idx="0" data-slide-id="cover" style="display:grid; grid-template-columns:1fr 1fr; background:linear-gradient(135deg,#2350d0,#15308f)">
+          <h1>Inline A</h1><p>Inline B</p>
+        </section>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, inlineStyledPage, 0)).toBeNull();
+
+    const inlineStyledPageWrappingMain = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0" style="display:grid; background:linear-gradient(135deg,#2350d0,#15308f)">
+          <main data-slide-id="cover"><h1>Wrapped</h1></main>
+        </div>
+      </div></body></html>`;
+    expect(
+      parseSlideCanvas(oneManifest, inlineStyledPageWrappingMain, 0),
+    ).toBeNull();
+
+    const customizedStarterGradient = `<!doctype html><html><head><style>
+      .os-starter-slide { background: linear-gradient(135deg, #2350d0, #15308f); }
+    </style></head><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main class="os-starter-slide" data-slide-id="cover"><h1>Styled Starter</h1></main></div>
+      </div></body></html>`;
+    expect(
+      parseSlideCanvas(oneManifest, customizedStarterGradient, 0),
+    ).toBeNull();
+  });
 });
