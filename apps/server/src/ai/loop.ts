@@ -323,6 +323,7 @@ export async function runHostedAiTurn(
     postedComments: [],
     published: [],
     editedDocs: [],
+    savedMemories: 0,
   };
   let modelInvoked = false;
   let settled = false;
@@ -390,12 +391,11 @@ export async function runHostedAiTurn(
       modelInvoked = true;
       usage = addUsage(usage, res.usage);
 
-      if (res.content.trim()) {
-        finalReply = res.content.trim();
-        hasSubstantiveReply = true;
-      }
-
       if (res.toolCalls.length === 0) {
+        if (res.content.trim()) {
+          finalReply = res.content.trim();
+          hasSubstantiveReply = true;
+        }
         stoppedReason = "completed";
         break;
       }
@@ -495,7 +495,8 @@ export async function runHostedAiTurn(
     if (
       !finalReply &&
       toolCallsExecuted > 0 &&
-      (stoppedReason === "timeout" || stoppedReason === "max_steps")
+      (stoppedReason === "timeout" || stoppedReason === "max_steps") &&
+      usage.inputTokens + usage.outputTokens < tokenBudget
     ) {
       await emitStatus("thinking", "Summarizing...", true);
       messages.push({
@@ -509,6 +510,7 @@ export async function runHostedAiTurn(
           tools: [],
           model,
           reasoningEffort: "low",
+          maxTokens: 1024,
         });
         steps += 1;
         modelInvoked = true;
@@ -546,7 +548,8 @@ export async function runHostedAiTurn(
       const hasCommittedMutation =
         effects.postedComments.length > 0 ||
         effects.published.length > 0 ||
-        effects.editedDocs.length > 0;
+        effects.editedDocs.length > 0 ||
+        effects.savedMemories > 0;
       if (
         stoppedReason === "timeout" &&
         !hasSubstantiveReply &&

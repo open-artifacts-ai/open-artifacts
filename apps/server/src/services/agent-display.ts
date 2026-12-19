@@ -465,6 +465,8 @@ export function versionAgentRef(
     face?: VersionLiveFace;
     /** True on VersionInfo (`linked: false` when unlinked); false on ArtifactSummary.lastAgent. */
     markUnlinked?: boolean;
+    /** Whether this install runs in hosted SaaS mode (`env.HOSTED === "1"`). */
+    hostedInstall?: boolean;
   },
 ): AgentRef | null {
   if (row.agentName == null || outsider) return null;
@@ -487,10 +489,19 @@ export function versionAgentRef(
     const model = isHosted
       ? (row.agentVersion ?? HOSTED_AI_DEFAULT_MODEL)
       : undefined;
+    const hostedProduct =
+      isHosted && model !== undefined && opts?.hostedInstall !== undefined
+        ? model === HOSTED_AI_DEFAULT_MODEL
+          ? opts.hostedInstall
+            ? HOSTED_AI_ATTRIBUTION_PRODUCT
+            : HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT
+          : `${opts.hostedInstall ? "Hosted" : "Self-hosted"} · ${model.split("/").pop() || model}`
+        : undefined;
     return {
       name: linkedAgentName(identity, opts?.face, row.createdAt),
       version: row.agentVersion,
       ...linkedFields(identity, false),
+      ...(hostedProduct ? { product: hostedProduct } : {}),
       ...(isHosted ? { hosted: true as const, model } : {}),
     };
   }

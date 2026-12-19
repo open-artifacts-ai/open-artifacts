@@ -1970,7 +1970,7 @@ function Who({
       <div className="flex min-w-0 flex-col self-center">
         <p
           data-comment-byline={link ? "" : undefined}
-          className={`m-0 flex min-w-0 items-baseline gap-x-1 ${CTXT} ${hideTime && link ? "flex-wrap" : ""}`}
+          className={`m-0 flex min-w-0 items-baseline gap-x-1 ${CTXT} ${isHostedAgent || (hideTime && link) ? "flex-wrap" : ""}`}
         >
           <PersonCard
             a={a}
@@ -2006,11 +2006,13 @@ function Who({
             className={`${MUTED} shrink-0 whitespace-nowrap ${TXT} ${hideTime && !link ? "sr-only" : ""}`}
           />
         </p>
-        {/* #1789/#1822: product (or "not linked") and "for <person>" on a muted line. */}
+        {/* #1789/#1822: product (or "not linked") and "for <person>" on a muted line.
+            #5246: omit duplicated product text when HostedAiModelBadge renders right above it. */}
         <AuthorSub
           a={a}
           askedBy={askedBy}
           hosted={isHostedAgent ? isHostedInstance : undefined}
+          omitProduct={isHostedAgent}
         />
       </div>
     </div>

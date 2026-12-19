@@ -664,7 +664,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(data.artifact.lastAgent).toMatchObject({
         name: HOSTED_AI_AGENT_NAME,
         hosted: true,
-        product: HOSTED_AI_ATTRIBUTION_PRODUCT,
+        product: HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
         model: HOSTED_AI_DEFAULT_MODEL,
       });
       expect(data.model).toBe(HOSTED_AI_DEFAULT_MODEL);
@@ -1716,13 +1716,13 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(res.attribution).toBe(HOSTED_AI_ATTRIBUTION_PRODUCT);
     });
 
-    it("enqueues comment replies into ArtifactRuntime DO SQLite, arms alarm, rejects mismatched artifactId, and never blocks concurrent DO reads", async () => {
+    it("enqueues comment replies into ArtifactRuntime DO SQLite, runs via alarm without busy-looping when Job 2 arrives during Job 1, rejects mismatched artifactId, and never blocks concurrent DO reads", async () => {
       const stub = env.ARTIFACT_RUNTIME.get(
         env.ARTIFACT_RUNTIME.idFromName(alicePrivateId),
       );
-      let resolveJob!: (ok: boolean) => void;
-      const jobGate = new Promise<boolean>((r) => {
-        resolveJob = r;
+      let resolveJob1!: (ok: boolean) => void;
+      const job1Gate = new Promise<boolean>((r) => {
+        resolveJob1 = r;
       });
       const seenJobs: Array<{
         artifactId: string;
@@ -1730,6 +1730,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         userId: string;
         prompt: string;
       }> = [];
+      let job2QueuedAlarmAt: number | null = null;
 
       const queued = await runInDurableObject(stub, async (instance, state) => {
         const inst = instance as unknown as {
@@ -1749,8 +1750,13 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             userId: string;
             prompt: string;
           }) => Promise<{ queued: true; jobId: string }>;
+          alarm: () => Promise<void>;
           commentsList: (status: "all") => unknown;
         };
+        let startedJob1!: () => void;
+        const job1Started = new Promise<void>((r) => {
+          startedJob1 = r;
+        });
         inst.hostedAiJobRunner = async (_e, job, onStatus) => {
           seenJobs.push(job);
           onStatus({
@@ -1761,7 +1767,11 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             model: HOSTED_AI_DEFAULT_MODEL,
             active: true,
           });
-          return await jobGate;
+          if (job.threadId === "thread-do-1") {
+            startedJob1();
+            return await job1Gate;
+          }
+          return true;
         };
 
         // Fail closed on mismatched artifactId.
@@ -1774,36 +1784,56 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           }),
         ).rejects.toThrow("oa:bad_request:invalid hosted AI comment job");
 
-        const res = await inst.enqueueHostedAiCommentReply({
+        const res1 = await inst.enqueueHostedAiCommentReply({
           artifactId: alicePrivateId,
           threadId: "thread-do-1",
           userId: alice.userId,
           prompt: "@Assistant does this work?",
         });
 
-        // Alarm is armed for eviction durability.
+        // Alarm is armed immediately for Job 1.
         const alarmAt = await state.storage.getAlarm();
         expect(alarmAt).not.toBeNull();
 
-        // Concurrent DO read succeeds immediately while job is still running.
+        // Start alarm() (runs Job 1 inside alarm handler without blocking DO input gate).
+        const alarmPromise = inst.alarm();
+        await job1Started;
+
+        // Concurrent DO read succeeds immediately while Job 1 is running.
         expect(() => inst.commentsList("all")).not.toThrow();
 
-        // Finish job cleanly and verify row is cleaned up.
-        resolveJob(true);
-        return res;
+        // Enqueue Job 2 while Job 1 is actively draining -> alarm must NOT be
+        // armed in the past/immediately (prevents infinite tight alarm busy-loop).
+        const beforeEnqueue2 = Date.now();
+        await inst.enqueueHostedAiCommentReply({
+          artifactId: alicePrivateId,
+          threadId: "thread-do-2",
+          userId: alice.userId,
+          prompt: "@Assistant follow up",
+        });
+        job2QueuedAlarmAt = await state.storage.getAlarm();
+        expect(job2QueuedAlarmAt).not.toBeNull();
+        expect(job2QueuedAlarmAt as number).toBeGreaterThan(beforeEnqueue2);
+
+        // Complete Job 1 -> drain loop picks up Job 2 cleanly right after.
+        resolveJob1(true);
+        await alarmPromise;
+
+        const remaining = state.storage.sql
+          .exec<{ id: string }>("select id from hosted_ai_jobs")
+          .toArray();
+        expect(remaining).toHaveLength(0);
+        return res1;
       });
 
       expect(queued.queued).toBe(true);
-      expect(seenJobs).toEqual([
-        {
-          artifactId: alicePrivateId,
-          threadId: "thread-do-1",
-          userId: alice.userId,
-          prompt: "@Assistant does this work?",
-        },
+      expect(seenJobs.map((j) => j.threadId)).toEqual([
+        "thread-do-1",
+        "thread-do-2",
       ]);
 
-      // Verify interrupted in-flight job is marked failed/cleaned up rather than re-executed.
+      // Verify interrupted in-flight job (`state = 'running'`) is reaped cleanly
+      // via alarm() without re-executing (no duplicate replies).
       let reexecuted = false;
       await runInDurableObject(stub, async (instance, state) => {
         const inst = instance as unknown as {
@@ -1815,7 +1845,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           return true;
         };
         state.storage.sql.exec(
-          "insert into hosted_ai_jobs (id, artifact_id, thread_id, user_id, prompt, created_at, status, due, last_error) values (?, ?, ?, ?, ?, ?, 'running', ?, null)",
+          "insert into hosted_ai_jobs (id, artifact_id, thread_id, user_id, prompt, created_at, state, due, last_error) values (?, ?, ?, ?, ?, ?, 'running', ?, null)",
           "stuck-job-1",
           alicePrivateId,
           "thread-do-stuck",
@@ -1824,13 +1854,10 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           1,
           1,
         );
-        // Directly invoke drainHostedAiJobs via the same internal scheduler path (enqueue a no-op? no, verify alarm leaves reexecuted false).
-        await (
-          inst as unknown as { drainHostedAiJobs: () => Promise<void> }
-        ).drainHostedAiJobs();
+        await inst.alarm();
         const rows = state.storage.sql
-          .exec<{ status: string }>(
-            "select status from hosted_ai_jobs where id = 'stuck-job-1'",
+          .exec<{ state: string }>(
+            "select state from hosted_ai_jobs where id = 'stuck-job-1'",
           )
           .toArray();
         expect(rows).toHaveLength(0);
@@ -1894,6 +1921,52 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           prompt: "hello",
         }),
       ).toBe(false);
+
+      // Hosted install with cached suspended plan (no BILLING gate in DO) -> fail closed!
+      const prevPlan = await env.DB.prepare(
+        "select value from settings where key = 'billing.plan'",
+      ).first<{ value: string }>();
+      await env.DB.prepare(
+        "insert into settings (key, value) values ('billing.plan', ?) on conflict(key) do update set value = excluded.value",
+      )
+        .bind(
+          JSON.stringify({
+            tier: "team",
+            status: "suspended",
+            trialEndsAt: null,
+            graceUntil: null,
+            version: 1,
+            asOf: Date.now(),
+          }),
+        )
+        .run();
+      try {
+        expect(
+          await executeHostedAiCommentReplyJob({
+            env: envWith({
+              HOSTED: "1",
+              FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+              AI: mock.AI,
+            }),
+            artifactId: alicePrivateId,
+            threadId: "t_none",
+            userId: alice.userId,
+            prompt: "hello",
+          }),
+        ).toBe(false);
+      } finally {
+        if (prevPlan) {
+          await env.DB.prepare(
+            "insert into settings (key, value) values ('billing.plan', ?) on conflict(key) do update set value = excluded.value",
+          )
+            .bind(prevPlan.value)
+            .run();
+        } else {
+          await env.DB.prepare(
+            "delete from settings where key = 'billing.plan'",
+          ).run();
+        }
+      }
 
       expect(mock.calls).toHaveLength(0);
     });
@@ -2051,6 +2124,206 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         meter: makeMeter("allow").meter,
       });
       expect(hostedTurn.attribution).toBe(HOSTED_AI_ATTRIBUTION_PRODUCT);
+    });
+
+    it("does not let pre-tool narration skip final synthesis, bounds synthesis with maxTokens and tokenBudget, and settles credits on synthesis or save_memory mutation", async () => {
+      // 1) Pre-tool narration + tool call + near-timeout -> still runs synthesis and settles credits.
+      const synthMeter = makeMeter("allow");
+      let fakeNow1 = 4_000_000;
+      const narrationAi = makeMockAi((_c, idx) => {
+        if (idx === 0) {
+          fakeNow1 += 108_000;
+          return {
+            choices: [
+              {
+                message: {
+                  content: "Let me check the roadmap first.",
+                  tool_calls: [
+                    {
+                      id: "nar_1",
+                      type: "function",
+                      function: {
+                        name: "get_artifact",
+                        arguments: JSON.stringify({ id: alicePrivateId }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          };
+        }
+        return {
+          choices: [
+            {
+              message: { content: "Final synthesized answer: HYPERION-42." },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 120, completion_tokens: 15 },
+        };
+      });
+
+      const narrationRes = await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: narrationAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "What is the codename?",
+        entryPoint: "comment_mention",
+        artifactId: alicePrivateId,
+        wallClockBudgetMs: 120_000,
+        meter: synthMeter.meter,
+        now: () => fakeNow1,
+      });
+      expect(narrationRes.stoppedReason).toBe("timeout");
+      expect(narrationRes.reply).toContain("HYPERION-42");
+      expect(narrationAi.calls).toHaveLength(2);
+      expect(narrationAi.calls[1]?.input.tools).toBeUndefined();
+      expect(narrationAi.calls[1]?.input.reasoning_effort).toBe("low");
+      expect(narrationAi.calls[1]?.input.max_tokens).toBe(1024);
+      expect(synthMeter.settled).toHaveLength(1);
+      expect(synthMeter.released).toHaveLength(0);
+
+      // 2) maxToolCalls cap after tool call -> runs tool-less final synthesis pass.
+      const maxStepAi = makeMockAi((_c, idx) =>
+        idx === 0
+          ? {
+              choices: [
+                {
+                  message: {
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: "ms_1",
+                        type: "function",
+                        function: { name: "list_artifacts", arguments: "{}" },
+                      },
+                      {
+                        id: "ms_2",
+                        type: "function",
+                        function: { name: "list_artifacts", arguments: "{}" },
+                      },
+                    ],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+              usage: { prompt_tokens: 50, completion_tokens: 10 },
+            }
+          : {
+              choices: [
+                {
+                  message: { content: "Synthesized after step cap." },
+                  finish_reason: "stop",
+                },
+              ],
+              usage: { prompt_tokens: 60, completion_tokens: 10 },
+            },
+      );
+      const maxStepRes = await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: maxStepAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "List pages",
+        entryPoint: "doc_ask",
+        maxToolCalls: 1,
+        meter: makeMeter("allow").meter,
+      });
+      expect(maxStepRes.stoppedReason).toBe("max_steps");
+      expect(maxStepRes.reply).toContain("Synthesized after step cap.");
+      expect(maxStepAi.calls).toHaveLength(2);
+
+      // 3) save_memory mutation followed by empty timeout -> settles credits (never refunds).
+      const memMeter = makeMeter("allow");
+      let fakeNow2 = 6_000_000;
+      const memAi = makeMockAi((_c, idx) => {
+        if (idx === 0) {
+          // Enter synthesis reserve window (108s / 120s) so save_memory executes
+          // before the turn enters the final synthesis pass.
+          fakeNow2 += 108_000;
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "mem_1",
+                      type: "function",
+                      function: {
+                        name: "save_memory",
+                        arguments: JSON.stringify({
+                          title: "Timeout test note",
+                          summary: "Short summary before timeout",
+                          body: "Saved before timeout.",
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 80, completion_tokens: 20 },
+          };
+        }
+        return {
+          choices: [{ message: { content: "" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 40, completion_tokens: 5 },
+        };
+      });
+      const memRes = await runHostedAiTurn({
+        env: envWith({
+          HOSTED: "1",
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+          AI: memAi.AI,
+        }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Remember this note",
+        entryPoint: "comment_mention",
+        wallClockBudgetMs: 120_000,
+        meter: memMeter.meter,
+        now: () => fakeNow2,
+      });
+      expect(memRes.stoppedReason).toBe("timeout");
+      expect(memRes.effects.savedMemories).toBe(1);
+      expect(memMeter.settled).toHaveLength(1);
+      expect(memMeter.released).toHaveLength(0);
+
+      // 4) Exhausted tokenBudget suppresses synthesis pass.
+      const budgetAi = makeMockAi(() => ({
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: "tb_1",
+                  type: "function",
+                  function: { name: "list_artifacts", arguments: "{}" },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+        usage: { prompt_tokens: 1000, completion_tokens: 100 },
+      }));
+      const budgetRes = await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: budgetAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Exhaust budget",
+        entryPoint: "doc_ask",
+        tokenBudget: 500,
+        maxToolCalls: 1,
+        meter: makeMeter("allow").meter,
+      });
+      expect(budgetRes.stoppedReason).toBe("token_budget");
+      expect(budgetAi.calls).toHaveLength(1);
     });
   });
 });

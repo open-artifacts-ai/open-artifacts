@@ -313,5 +313,11 @@ describe("#3942 PartyFace, PresenceDot and medium faces", () => {
       .container.textContent;
     expect(selfHostedSub).toContain("Self-hosted · DeepSeek v4.1 Flash");
     expect(selfHostedSub).not.toContain("Hosted · DeepSeek v4.1 Flash");
+
+    const omittedSub = render(<AuthorSub a={assistant} hosted omitProduct />)
+      .container.textContent;
+    expect(omittedSub).toContain("for Leo Urbina");
+    expect(omittedSub).not.toContain("DeepSeek v4.1 Flash");
+    expect(omittedSub).not.toContain(" · ");
   });
 });

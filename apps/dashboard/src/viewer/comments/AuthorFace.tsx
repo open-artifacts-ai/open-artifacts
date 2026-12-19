@@ -226,20 +226,24 @@ export function AuthorSub({
   a,
   askedBy,
   hosted,
+  omitProduct = false,
 }: {
   a: CommentAuthor;
   askedBy?: string;
   hosted?: boolean;
+  /** Omit the product label when a badge right above already displays it (#5246). */
+  omitProduct?: boolean;
 }) {
   if (a.kind !== "agent") return null;
   const isLinked = linkedFace(a) !== null;
-  const app =
-    hosted !== undefined && isHostedAiAuthor(a)
+  const app = omitProduct
+    ? ""
+    : hosted !== undefined && isHostedAiAuthor(a)
       ? formatModelBadge(hosted, a.model)
       : isLinked
         ? a.product || (a.appKind ? tidyToken(a.appKind) : "")
         : "";
-  const lead = isLinked ? app : "not linked";
+  const lead = omitProduct ? "" : isLinked ? app : "not linked";
   const rest = [
     a.for ? `for ${a.for}` : "",
     askedBy ? `asked by ${askedBy}` : "",

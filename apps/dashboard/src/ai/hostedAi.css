@@ -57,6 +57,9 @@
   border: 1px solid var(--oa-divider);
   color: var(--oa-text-2);
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .oa-ai-model-tag.ok {
   background: var(--oa-success-soft);

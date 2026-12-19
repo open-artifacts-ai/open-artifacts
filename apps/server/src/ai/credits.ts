@@ -129,7 +129,7 @@ export const DEFAULT_HOSTED_AI_RATE_LIMITS: HostedAiRateLimits = {
   maxTurnsPerUserPerWindow: 20,
   maxTurnsPerWorkspacePerWindow: 60,
   windowMs: 60_000,
-  reservationTtlMs: 120_000,
+  reservationTtlMs: 180_000,
 };
 
 export const BYO_HARNESS_HINT =
