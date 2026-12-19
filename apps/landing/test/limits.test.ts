@@ -72,10 +72,10 @@ describe("limits in the docs", () => {
       `For other text formats, only the first ${formatBytes(LIMITS.indexTextBytes)} of the entry file is indexed`,
     );
     expect(page("runtime-api.md")).toContain(
-      `| Document size (Workers Free) | ${formatBytes(LIMITS.dataDocBytesFree)} |`,
+      `| Document size (free plan) | ${formatBytes(LIMITS.dataDocBytesFree)} |`,
     );
     expect(page("runtime-api.md")).toContain(
-      `| Document size (Workers Paid) | ${formatBytes(LIMITS.dataDocBytesPaid)} |`,
+      `| Document size (paid plan) | ${formatBytes(LIMITS.dataDocBytesPaid)} |`,
     );
     expect(page("self-hosting-costs.md")).toContain(
       `| Live-page data document size | ${formatBytes(LIMITS.dataDocBytesFree)} | ${formatBytes(LIMITS.dataDocBytesPaid)} |`,

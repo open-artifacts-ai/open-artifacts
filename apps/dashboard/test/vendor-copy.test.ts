@@ -18,7 +18,9 @@ const CLOUDFLARE_ACCESS_IDP_ALLOWLIST = new Set([
 ]);
 
 const FORBIDDEN_VENDOR_COPY =
-  /\b(?:cloudflare|workers\s+(?:ai|paid|free)|worker\s+secrets?|durable\s+objects?)\b/i;
+  /\b(?:cloudflare|workers\s+(?:ai|paid|free)|worker\s+(?:secrets?|requests?)|durable\s+objects?)\b/i;
+
+const FORBIDDEN_VENDOR_CODES = /\b(?:D1|R2|KV)\b/;
 
 const URL_ONLY = /^https?:\/\/\S+$/;
 
@@ -97,7 +99,10 @@ describe("dashboard user-facing vendor copy guard (#5216)", () => {
         const scrubbed = allowAccess
           ? text.replaceAll("Cloudflare Access", "")
           : text;
-        if (FORBIDDEN_VENDOR_COPY.test(scrubbed)) {
+        if (
+          FORBIDDEN_VENDOR_COPY.test(scrubbed) ||
+          FORBIDDEN_VENDOR_CODES.test(scrubbed)
+        ) {
           violations.push(`${rel}:${line}: ${text.slice(0, 140)}`);
         }
       }

@@ -109,8 +109,8 @@ Before you share a public page that writes data, check each item:
 
 | Limit | Default |
 |---|---|
-| Document size (Workers Free) | {LIMIT_DATA_DOC_FREE} |
-| Document size (Workers Paid) | {LIMIT_DATA_DOC_PAID} |
+| Document size (free plan) | {LIMIT_DATA_DOC_FREE} |
+| Document size (paid plan) | {LIMIT_DATA_DOC_PAID} |
 | Data per artifact | {LIMIT_ARTIFACT_DATA} |
 | Collection size for `query()` with `where` or `orderBy` | {LIMIT_QUERY_COLLECTION} |
 | Writes per viewer | {LIMIT_VIEWER_WRITES} |

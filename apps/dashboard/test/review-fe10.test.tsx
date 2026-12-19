@@ -32,37 +32,37 @@ describe("usage review", () => {
       { key: "r2_class_a", used: 1, limit: 1000 },
     ]);
     mount("/settings/usage");
-    expect(await meter("Worker requests")).toBeTruthy();
+    expect(await meter("Requests")).toBeTruthy();
   });
 
   it("over the limit is not labelled near limit", async () => {
     usage([{ key: "requests", used: 250, limit: 100 }]);
     mount("/settings/usage");
-    const c = await card("Worker requests");
+    const c = await card("Requests");
     expect(c.textContent).not.toMatch(/near limit/);
   });
 
   it("limit 0 (no daily cap) is never a calm 0% meter", async () => {
     usage([{ key: "requests", used: 5, limit: 0 }]);
     mount("/settings/usage");
-    const c = await screen.findByRole("region", { name: "Worker requests" });
+    const c = await screen.findByRole("region", { name: "Requests" });
     expect(c.textContent).not.toMatch(/(^|\D)0%/);
-    expect(screen.queryByRole("meter", { name: "Worker requests" })).toBeNull();
+    expect(screen.queryByRole("meter", { name: "Requests" })).toBeNull();
   });
 
   it("raises the near-limit banner", async () => {
     usage([{ key: "do_requests", used: 97, limit: 100 }]);
     mount("/settings/usage");
-    await meter("Durable Object requests");
+    await meter("Live-sync requests");
     expect(
-      screen.getByText(/Durable Object requests are at 97% of today's limit/),
+      screen.getByText(/Live-sync requests are at 97% of today's limit/),
     ).toBeTruthy();
   });
 
   it("conveys the warning tone by text", async () => {
     usage([{ key: "requests", used: 85, limit: 100 }]);
     mount("/settings/usage");
-    const m = await meter("Worker requests");
+    const m = await meter("Requests");
     const c = m.closest("section") as HTMLElement;
     expect(`${c.textContent} ${m.getAttribute("aria-valuetext")}`).toMatch(
       /warn|approach|high|limit/i,
@@ -72,7 +72,7 @@ describe("usage review", () => {
   it("keeps aria-valuenow within aria-valuemax", async () => {
     usage([{ key: "requests", used: 250, limit: 100 }]);
     mount("/settings/usage");
-    const m = await meter("Worker requests");
+    const m = await meter("Requests");
     expect(Number(m.getAttribute("aria-valuenow"))).toBeLessThanOrEqual(
       Number(m.getAttribute("aria-valuemax")),
     );
@@ -81,7 +81,7 @@ describe("usage review", () => {
   it("negative used never shows more left than the limit", async () => {
     usage([{ key: "requests", used: -5, limit: 100 }]);
     mount("/settings/usage");
-    const c = await card("Worker requests");
+    const c = await card("Requests");
     expect(c.textContent).not.toMatch(/105 left/);
   });
 });
