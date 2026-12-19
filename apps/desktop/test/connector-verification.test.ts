@@ -313,20 +313,37 @@ describe("Codex setup during verification (#5031)", () => {
           ? { main: { ok: true }, memory: timeout }
           : { main: timeout };
       const result = await pending;
-      expect(result).toMatchObject({
-        ok: false,
-        status: "failed",
-        error: expect.stringMatching(/too long/),
-        services,
-      });
-      expect(result.services).toEqual(services);
-      expect(row()).toMatchObject({
-        status: "settings_added",
-        localVerified: false,
-        memoryFailed: slow === "memory",
-        services,
-      });
-      expect(row()?.proof).toBeUndefined();
+      if (slow === "memory") {
+        expect(result).toMatchObject({
+          ok: true,
+          status: "connected",
+          memoryFailed: true,
+          services,
+        });
+        expect(result.services).toEqual(services);
+        expect(row()).toMatchObject({
+          status: "connected",
+          localVerified: true,
+          memoryFailed: true,
+          error: expect.stringMatching(/too long/),
+          services,
+        });
+      } else {
+        expect(result).toMatchObject({
+          ok: false,
+          status: "failed",
+          error: expect.stringMatching(/too long/),
+          services,
+        });
+        expect(result.services).toEqual(services);
+        expect(row()).toMatchObject({
+          status: "settings_added",
+          localVerified: false,
+          memoryFailed: false,
+          services,
+        });
+        expect(row()?.proof).toBeUndefined();
+      }
       expect(ensureEnrollment).toHaveBeenCalledOnce();
       expect(ensureMemory).toHaveBeenCalledOnce();
       expect(spawn).toHaveBeenCalledTimes(slow === "main" ? 2 : 3);
@@ -334,7 +351,7 @@ describe("Codex setup during verification (#5031)", () => {
     },
   );
 
-  it("records denied Memory consent without retrying, leaking the error or claiming success", async () => {
+  it("keeps the app connected when Memory consent is denied, preserves the failure detail, and retries Memory in place", async () => {
     const { engine, ensureMemory, read, row } = setup();
     ensureMemory.mockRejectedValueOnce(new Error("private OAuth response"));
     const app = helper();
@@ -351,14 +368,52 @@ describe("Codex setup during verification (#5031)", () => {
       },
     };
     expect(await pending).toMatchObject({
-      ok: false,
+      ok: true,
+      status: "connected",
+      memoryFailed: true,
+      services,
+    });
+    expect(row()).toMatchObject({
+      status: "connected",
+      localVerified: true,
+      memoryFailed: true,
       error: "Memory didn’t connect.",
       services,
     });
-    expect(row()).toMatchObject({ localVerified: false, services });
     expect(read()).not.toContain("open-artifacts-memory");
     expect(spawn).toHaveBeenCalledOnce();
     expect(ensureMemory).toHaveBeenCalledOnce();
+
+    // Retrying connects Memory with retryMemory=true and clears memoryFailed.
+    const retryMain = helper();
+    const retryMem = helper();
+    const retryPending = engine.connect("codex");
+    await retryMain.started;
+    retryMain.initialize("main");
+    retryMain.tools();
+    await retryMem.started;
+    retryMem.initialize("memory");
+    retryMem.tools();
+    expect(await retryPending).toMatchObject({
+      ok: true,
+      status: "connected",
+      memoryFailed: false,
+      services: passed,
+    });
+    expect(ensureMemory).toHaveBeenLastCalledWith(
+      origin,
+      { profile, userId: "a".repeat(16) },
+      true,
+      expect.any(Function),
+      true,
+    );
+    expect(row()).toMatchObject({
+      status: "connected",
+      localVerified: true,
+      memoryFailed: false,
+      services: passed,
+    });
+    expect(row()?.error).toBeUndefined();
   });
 
   it("discards a successful retry after an external Codex edit", async () => {

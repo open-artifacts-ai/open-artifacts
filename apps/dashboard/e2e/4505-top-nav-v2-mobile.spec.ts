@@ -61,7 +61,9 @@ for (const theme of ["light", "dark"] as const) {
           await expect(
             bar.getByRole("button", { name: "Share" }),
           ).toBeVisible();
-          await expect(bar.locator("[data-versions-chip]")).toHaveCount(0);
+          const versionChip = bar.locator("[data-versions-chip]");
+          await expect(versionChip).toHaveCount(1);
+          await expect(versionChip).toBeVisible();
           await expect(bar.locator("[data-for-you-bell]")).toBeVisible();
           const pill = bar.locator("[data-asks-for-you]");
           if (asks) {

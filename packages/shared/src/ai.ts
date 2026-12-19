@@ -9,8 +9,6 @@ export const HOSTED_AI_AGENT_HANDLE = "@Assistant" as const;
 export const HOSTED_AI_IDENTITY_ID = "hosted:assistant" as const;
 export const HOSTED_AI_IDENTITY_KIND = "hosted-ai" as const;
 export const HOSTED_AI_IDENTITY_NAMESPACE = "hosted" as const;
-export const HOSTED_AI_DEFAULT_MODEL =
-  "@cf/deepseek-ai/deepseek-v4.1-flash-1214" as const;
 export const HOSTED_AI_DEFAULT_REASONING_EFFORT = "high" as const;
 export const HOSTED_AI_ATTRIBUTION_PRODUCT =
   "Hosted · DeepSeek v4.1 Flash" as const;

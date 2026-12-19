@@ -2666,3 +2666,171 @@ export const askEffects = sqliteTable(
     ),
   ],
 );
+
+// #5212: Hosted Built-in Agents prepaid credit balance & auto-reload preferences
+// (integer micro-USD: $1.00 = 1_000_000 micro-USD).
+export const aiCreditAccounts = sqliteTable(
+  "ai_credit_accounts",
+  {
+    scopeId: text("scope_id").primaryKey(),
+    prepaidBalanceMicroUsd: integer("prepaid_balance_micro_usd")
+      .notNull()
+      .default(0),
+    autoReloadEnabled: integer("auto_reload_enabled").notNull().default(0),
+    autoReloadThresholdMicroUsd: integer("auto_reload_threshold_micro_usd")
+      .notNull()
+      .default(1_000_000),
+    autoReloadPackUsd: integer("auto_reload_pack_usd").notNull().default(5),
+    autoReloadMonthlyCapMicroUsd: integer("auto_reload_monthly_cap_micro_usd")
+      .notNull()
+      .default(20_000_000),
+    autoReloadMonth: text("auto_reload_month"),
+    autoReloadMonthSpentMicroUsd: integer("auto_reload_month_spent_micro_usd")
+      .notNull()
+      .default(0),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    check(
+      "ai_credit_accounts_prepaid_check",
+      sql`${t.prepaidBalanceMicroUsd} >= 0`,
+    ),
+    check(
+      "ai_credit_accounts_enabled_check",
+      sql`${t.autoReloadEnabled} in (0, 1)`,
+    ),
+    check(
+      "ai_credit_accounts_threshold_check",
+      sql`${t.autoReloadThresholdMicroUsd} >= 0`,
+    ),
+    check(
+      "ai_credit_accounts_pack_check",
+      sql`${t.autoReloadPackUsd} in (5, 20)`,
+    ),
+    check(
+      "ai_credit_accounts_cap_check",
+      sql`${t.autoReloadMonthlyCapMicroUsd} >= 5000000`,
+    ),
+    check(
+      "ai_credit_accounts_month_spent_check",
+      sql`${t.autoReloadMonthSpentMicroUsd} >= 0`,
+    ),
+  ],
+);
+
+// #5212: Non-rollover monthly included allowance grants per (scope_id, period_key).
+export const aiCreditAllowances = sqliteTable(
+  "ai_credit_allowances",
+  {
+    scopeId: text("scope_id").notNull(),
+    periodKey: text("period_key").notNull(),
+    planTier: text("plan_tier").notNull(),
+    seatCount: integer("seat_count").notNull().default(1),
+    grantedMicroUsd: integer("granted_micro_usd").notNull(),
+    usedMicroUsd: integer("used_micro_usd").notNull().default(0),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scopeId, t.periodKey] }),
+    check(
+      "ai_credit_allowances_tier_check",
+      inList("plan_tier", ["free", "solo", "trial", "team", "business"]),
+    ),
+    check("ai_credit_allowances_seats_check", sql`${t.seatCount} >= 1`),
+    check("ai_credit_allowances_granted_check", sql`${t.grantedMicroUsd} >= 0`),
+    check("ai_credit_allowances_used_check", sql`${t.usedMicroUsd} >= 0`),
+  ],
+);
+
+// #5212: In-flight hosted AI turn reservations for atomic concurrency safety.
+export const aiCreditReservations = sqliteTable(
+  "ai_credit_reservations",
+  {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    userId: text("user_id").notNull(),
+    periodKey: text("period_key").notNull(),
+    model: text("model").notNull(),
+    reservedMicroUsd: integer("reserved_micro_usd").notNull(),
+    state: text("state").notNull().default("active"),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    settledAt: integer("settled_at"),
+  },
+  (t) => [
+    index("idx_ai_credit_reservations_scope_active").on(
+      t.scopeId,
+      t.state,
+      t.expiresAt,
+    ),
+    index("idx_ai_credit_reservations_user_created").on(t.userId, t.createdAt),
+    index("idx_ai_credit_reservations_scope_created").on(
+      t.scopeId,
+      t.createdAt,
+    ),
+    check(
+      "ai_credit_reservations_reserved_check",
+      sql`${t.reservedMicroUsd} > 0`,
+    ),
+    check(
+      "ai_credit_reservations_state_check",
+      inList("state", ["active", "settled", "released", "expired"]),
+    ),
+  ],
+);
+
+// #5212: Immutable hosted AI credit usage & prepaid top-up ledger.
+export const aiCreditLedger = sqliteTable(
+  "ai_credit_ledger",
+  {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull(),
+    userId: text("user_id"),
+    kind: text("kind").notNull(),
+    periodKey: text("period_key").notNull(),
+    model: text("model"),
+    tariffVersion: text("tariff_version"),
+    inputTokens: integer("input_tokens"),
+    cachedInputTokens: integer("cached_input_tokens"),
+    outputTokens: integer("output_tokens"),
+    amountMicroUsd: integer("amount_micro_usd").notNull(),
+    includedDeltaMicroUsd: integer("included_delta_micro_usd")
+      .notNull()
+      .default(0),
+    prepaidDeltaMicroUsd: integer("prepaid_delta_micro_usd")
+      .notNull()
+      .default(0),
+    reservationId: text("reservation_id"),
+    idempotencyKey: text("idempotency_key"),
+    metadataJson: text("metadata_json").notNull().default("{}"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("ai_credit_ledger_idempotency_unique")
+      .on(t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
+    index("idx_ai_credit_ledger_scope_created").on(
+      t.scopeId,
+      t.createdAt,
+      t.id,
+    ),
+    index("idx_ai_credit_ledger_user_created")
+      .on(t.userId, t.createdAt)
+      .where(sql`${t.userId} is not null`),
+    check(
+      "ai_credit_ledger_kind_check",
+      inList("kind", [
+        "turn_usage",
+        "prepaid_topup",
+        "auto_reload",
+        "allowance_grant",
+        "adjustment",
+      ]),
+    ),
+    check(
+      "ai_credit_ledger_metadata_json_check",
+      sql`json_valid(${t.metadataJson})`,
+    ),
+  ],
+);

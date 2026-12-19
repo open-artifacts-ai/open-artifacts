@@ -62,6 +62,7 @@ describe("ConnectorsPanel (Variation A v4)", () => {
             {
               ...cursor,
               note: undefined,
+              error: memoryFailed ? "Memory didn’t connect." : undefined,
               status: localVerified ? "connected" : "failed",
               memoryFailed,
               localVerified,
@@ -77,6 +78,7 @@ describe("ConnectorsPanel (Variation A v4)", () => {
       const toggle = screen.getByRole("switch", { name: "Toggle Cursor" });
       expect(screen.getAllByRole("switch")).toHaveLength(1);
       expect(toggle).toHaveAttribute("aria-checked", "true");
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.getByRole("alert").textContent).toBe(
         "App connected. Memory didn’t connect.",
       );
@@ -94,6 +96,42 @@ describe("ConnectorsPanel (Variation A v4)", () => {
       ).toBeNull();
     },
   );
+
+  it("shows manual restart guidance and Re-check instead of Reopen Claude when restart is unsupported", () => {
+    const onRestartApp = vi.fn();
+    const onRedetect = vi.fn();
+    render(
+      <ConnectorsPanel
+        connectors={[
+          {
+            ...claudeDesktop,
+            localVerified: true,
+            canRestart: false,
+          },
+        ]}
+        os="win"
+        theme="light"
+        onConnect={vi.fn()}
+        onRestartApp={onRestartApp}
+        onRedetect={onRedetect}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Reopen Claude" })).toBeNull();
+    expect(
+      screen.getByText(
+        "Quit and reopen Claude Desktop so its new tools appear.",
+      ),
+    ).toBeVisible();
+    const row = screen
+      .getByText("Quit and reopen Claude Desktop so its new tools appear.")
+      .closest(".oa-row-bar");
+    expect(row).not.toBeNull();
+    fireEvent.click(
+      within(row as HTMLElement).getByRole("button", { name: "Re-check" }),
+    );
+    expect(onRedetect).toHaveBeenCalledOnce();
+    expect(onRestartApp).not.toHaveBeenCalled();
+  });
 
   it("keeps local actions alongside web-only link setup without another sign-in", async () => {
     const onCopy = vi.fn().mockResolvedValue(undefined),

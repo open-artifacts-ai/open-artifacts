@@ -360,7 +360,9 @@ export function scheduleHostedAiCommentReply(args: {
     } catch (err) {
       if (
         err instanceof ApiError &&
-        (err.code === "ai_unavailable" || err.code === "insufficient_credits")
+        (err.code === "ai_unavailable" ||
+          err.code === "insufficient_credits" ||
+          err.code === "hosted_ai_credits_exhausted")
       ) {
         replyText = err.message;
       } else {

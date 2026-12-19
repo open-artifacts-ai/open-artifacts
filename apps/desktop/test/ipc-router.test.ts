@@ -4,6 +4,7 @@ import {
   type IpcInvokeEvent,
   registerDesktopIpc,
 } from "../src/main/ipc-router.ts";
+import { SignInError } from "../src/sign-in.ts";
 
 describe("main-process Desktop IPC router", () => {
   it("registers every DESKTOP_IPC_CHANNELS handler, enforces pinned app://desktop sender, uses OS folder dialog, and never leaks raw tokens", async () => {
@@ -47,9 +48,15 @@ describe("main-process Desktop IPC router", () => {
       },
       auth: {
         retry: async () => false,
-        startSignIn: async (origin) => ({
-          authorizeUrl: `${origin}/auth/desktop/authorize`,
-        }),
+        startSignIn: async (origin) => {
+          if (origin === "https://signup.open-artifacts.app") {
+            throw new SignInError("error", "https://acme.open-artifacts.app");
+          }
+          return {
+            authorizeUrl: `${origin}/auth/desktop/authorize`,
+          };
+        },
+        reopenSignIn: async () => ({ ok: true }),
         isSignedIn: () => encryptedStore.has("session_token"),
         getInstanceOrigin: () => "https://artifacts.example.com",
       },
@@ -151,6 +158,20 @@ describe("main-process Desktop IPC router", () => {
 
     await handlers.get("auth:sign-out")?.(validEvent, {});
     expect(encryptedStore.has("session_token")).toBe(false);
+
+    // auth:reopen-browser delegates without accepting renderer URLs, and SignInError carries validated origin.
+    await expect(
+      handlers.get("auth:reopen-browser")?.(validEvent, {}),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      handlers.get("auth:start-sign-in")?.(validEvent, {
+        instanceOrigin: "https://signup.open-artifacts.app",
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "error",
+      instanceOrigin: "https://acme.open-artifacts.app",
+    });
   });
 
   it("enforces expectedSender identity and supports dynamic allowedInstanceOrigins", async () => {

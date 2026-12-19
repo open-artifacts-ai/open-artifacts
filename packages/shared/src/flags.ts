@@ -182,11 +182,11 @@ export const THEME_PICKER_FLAG = "settings.theme_picker" as const;
 /** Settings > Directory UI and Google Workspace directory surfaces (Refs #4838). */
 export const SETTINGS_DIRECTORY_FLAG = "settings.directory" as const;
 
-/** Hosted built-in agent runtime on Workers AI (#5211). Fail-closed default false. */
-export const HOSTED_AI_FLAG = "agents.hosted_ai" as const;
-
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
+
+/** Runtime flag key for Hosted Built-in Agents via Workers AI and credit metering (#5211, #5212). */
+export const HOSTED_AI_FLAG = "agents.hosted_ai" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",

@@ -25,6 +25,16 @@ export const MAC_RESTARTABLE_APPS: Readonly<
   "claude-desktop": { appPath: "/Applications/Claude.app" },
 };
 
+export function canRestartConnectorApp(
+  id: ConnectorId,
+  platform: NodeJS.Platform = process.platform,
+  apps: Readonly<
+    Partial<Record<ConnectorId, RestartableApp>>
+  > = MAC_RESTARTABLE_APPS,
+): boolean {
+  return platform === "darwin" && Boolean(apps[id]);
+}
+
 export type RestartConnectorAppFailure =
   | "unsupported"
   | "quit_refused"
@@ -96,10 +106,11 @@ export async function restartConnectorApp(
   opts: RestartConnectorAppOptions = {},
 ): Promise<RestartConnectorAppResult> {
   const platform = opts.platform ?? process.platform;
-  const app = (opts.apps ?? MAC_RESTARTABLE_APPS)[id];
+  const apps = opts.apps ?? MAC_RESTARTABLE_APPS;
+  const app = apps[id];
   // Windows has no detected app path to reopen yet, so the screen falls back
   // to asking the person to restart the app.
-  if (platform !== "darwin" || !app) {
+  if (!canRestartConnectorApp(id, platform, apps) || !app) {
     return { ok: false, id, reason: "unsupported" };
   }
 

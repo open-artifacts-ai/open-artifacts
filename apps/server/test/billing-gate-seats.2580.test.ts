@@ -48,10 +48,18 @@ describe("billing gate: /seats (#2580)", () => {
     ]);
   });
 
-  it("the POST allowlist is exactly the five routes; GET stays /tier and /health", () => {
+  it("the POST allowlist is exactly the seven routes; GET stays /tier, /health, and /ai/topups", () => {
     expect(BILLING_GATE_ROUTES).toEqual({
-      GET: ["/tier", "/health"],
-      POST: ["/trial/start", "/usage", "/seats", "/checkout", "/portal"],
+      GET: ["/tier", "/health", "/ai/topups"],
+      POST: [
+        "/trial/start",
+        "/usage",
+        "/seats",
+        "/checkout",
+        "/portal",
+        "/ai/topup-checkout",
+        "/ai/auto-reload",
+      ],
     });
   });
 

@@ -296,7 +296,8 @@
     "0119_ask_follows.sql": "unmarked",
     "0120_agent_comment_activity.sql": "additive-reviewed",
     "0121_artifacts_connection.sql": "additive-reviewed",
-    "0122_user_words_held_owners.sql": "additive-reviewed"
+    "0122_user_words_held_owners.sql": "additive-reviewed",
+    "0123_hosted_ai_credits.sql": "additive-reviewed"
   },
   "rateLimits": {
     "anonId": {
@@ -1073,6 +1074,14 @@
       "auth": "org",
       "interactive": true
     },
+    "GET /api/v1/billing/ai-credits": {
+      "action": "billing.manage",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
+    },
     "GET /api/v1/bus/agent-profile": {
       "action": "mcp.connect",
       "auth": "org",
@@ -1528,6 +1537,14 @@
       "anon401": true,
       "auth": "artifact"
     },
+    "PATCH /api/v1/billing/ai-credits/auto-reload": {
+      "action": "billing.manage",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
+    },
     "PATCH /api/v1/folders/:id": {
       "auth": "user"
     },
@@ -1832,6 +1849,22 @@
       "action": "restore",
       "auth": "artifact",
       "signedIn": true
+    },
+    "POST /api/v1/billing/ai-credits/checkout": {
+      "action": "billing.manage",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
+    },
+    "POST /api/v1/billing/ai-credits/sync": {
+      "action": "billing.manage",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
     },
     "POST /api/v1/billing/checkout": {
       "action": "billing.manage",

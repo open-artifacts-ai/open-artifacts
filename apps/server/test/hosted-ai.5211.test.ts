@@ -1503,25 +1503,73 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       });
       expect(okMeter.released).toHaveLength(0);
 
-      // 3) No meter configured on HOSTED=1 -> fail closed 503 ai_unavailable, zero AI calls.
+      // 3a) Explicit meter: null on HOSTED=1 -> fail closed 503 ai_unavailable, zero AI calls.
       registerHostedAiMeter(null);
       const mock3 = makeMockAi(() => ({
         choices: [{ message: { content: "Should not run" } }],
       }));
-      const noMeterRes = await api(
+      await expect(
+        runHostedAiTurn({
+          env: envWith({ HOSTED: "1", AI: mock3.AI }),
+          user: aliceMember,
+          caller: mintRequestCaller(callerOf(aliceMember)),
+          prompt: "Draft without meter",
+          entryPoint: "draft",
+          meter: null,
+        }),
+      ).rejects.toMatchObject({ code: "ai_unavailable" });
+      expect(mock3.calls).toHaveLength(0);
+
+      // 3b) Default D1-backed credits.ts meter (#5212) on HOSTED=1 -> reserves & settles
+      //     exact uncached/cached/output tokens without double-billing cached input tokens.
+      const mockDefaultMeter = makeMockAi(() => ({
+        choices: [
+          { message: { content: "Drafted via default D1 credit meter" } },
+        ],
+        usage: {
+          prompt_tokens: 1_000,
+          prompt_tokens_details: { cached_tokens: 600 },
+          completion_tokens: 200,
+        },
+      }));
+      const defaultHostedEnv = envWith({
+        HOSTED: "1",
+        TIER: "free",
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+        AI: mockDefaultMeter.AI,
+      });
+      const defaultRes = await api(
         app as never,
         R.aiDraft,
         alice.cookie,
-        { method: "POST", body: { prompt: "Draft without meter" } },
-        envWith({
-          HOSTED: "1",
-          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
-          AI: mock3.AI,
-        }),
+        {
+          method: "POST",
+          body: { prompt: "Draft using real D1 credit meter" },
+        },
+        defaultHostedEnv,
       );
-      expect(noMeterRes.status).toBe(503);
-      expect((await errOf(noMeterRes)).code).toBe("ai_unavailable");
-      expect(mock3.calls).toHaveLength(0);
+      expect(defaultRes.status).toBe(201);
+      expect(mockDefaultMeter.calls).toHaveLength(1);
+      const settledLedger = await env.DB.prepare(
+        `SELECT input_tokens, cached_input_tokens, output_tokens, amount_micro_usd
+           FROM ai_credit_ledger
+          WHERE kind = 'turn_usage' AND user_id = ?1
+          ORDER BY created_at DESC LIMIT 1`,
+      )
+        .bind(alice.userId)
+        .first<{
+          input_tokens: number;
+          cached_input_tokens: number;
+          output_tokens: number;
+          amount_micro_usd: number;
+        }>();
+      // 1,000 total prompt tokens - 600 cached = 400 uncached (no double-billing!).
+      expect(settledLedger).toMatchObject({
+        input_tokens: 400,
+        cached_input_tokens: 600,
+        output_tokens: 200,
+      });
+      expect(settledLedger?.amount_micro_usd).toBeLessThan(0);
 
       // 4) Step-1 provider failure -> calls meter.releaseTurn (never settleTurn) and maps to 503 ai_unavailable (brand-free).
       const errMeter = makeMeter("allow");

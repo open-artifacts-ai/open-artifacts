@@ -877,6 +877,24 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/billing/checkout": { org: "billing.manage" },
   "POST /api/v1/billing/portal": { org: "billing.manage" },
   "POST /api/v1/billing/usage": { org: "billing.manage" },
+  // #5212: Hosted AI credit ledger, balance, Stripe prepaid top-ups ($5/$20),
+  // and auto-reload preferences (404 while agents.hosted_ai is off or off hosted).
+  "GET /api/v1/billing/ai-credits": {
+    org: "billing.manage",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
+  "POST /api/v1/billing/ai-credits/checkout": {
+    org: "billing.manage",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
+  "POST /api/v1/billing/ai-credits/sync": {
+    org: "billing.manage",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
+  "PATCH /api/v1/billing/ai-credits/auto-reload": {
+    org: "billing.manage",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
   // cloud#862 Slice 3: the instance owner's referral invites (404 for anyone
   // else and off hosted, the handler). The platform answers through LoginGate.
   "GET /api/v1/referrals": {
@@ -1180,6 +1198,10 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/billing/checkout",
   "POST /api/v1/billing/portal",
   "POST /api/v1/billing/usage",
+  "GET /api/v1/billing/ai-credits",
+  "POST /api/v1/billing/ai-credits/checkout",
+  "POST /api/v1/billing/ai-credits/sync",
+  "PATCH /api/v1/billing/ai-credits/auto-reload",
   "GET /api/v1/referrals",
   "POST /api/v1/referrals/invites",
   "POST /api/v1/referrals/revoke",

@@ -15,6 +15,7 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { RequestCaller } from "../page-reads/index.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
+import { createHostedAiMeter as createD1CreditsMeter } from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import {
   getHostedAiMeter,
@@ -132,6 +133,60 @@ function addUsage(
   };
 }
 
+const UNMETERED_RESERVATION_ID = "unmetered";
+
+/**
+ * Default D1-backed credit meter bridging the hosted runtime loop (#5211) to
+ * the hosted AI credit ledger (#5212). Converts total input tokens from the
+ * model envelope into uncached input tokens so cached prompt tokens are billed
+ * once at the cached rate (never double-billed).
+ */
+export function createDefaultCreditsMeter(
+  env: Env,
+  now: () => number = Date.now,
+): HostedAiMeter {
+  const creditsMeter = createD1CreditsMeter(env);
+  return {
+    async reserveTurn(input) {
+      const res = await creditsMeter.reserveTurn({
+        userId: input.userId,
+        model: input.model,
+        now: now(),
+      });
+      if (res.unmetered || !res.reservationId) {
+        return { allowed: true, reservationId: UNMETERED_RESERVATION_ID };
+      }
+      return { allowed: true, reservationId: res.reservationId };
+    },
+    async settleTurn(input) {
+      if (input.reservationId === UNMETERED_RESERVATION_ID) return;
+      const uncachedInputTokens = Math.max(
+        0,
+        input.usage.inputTokens - input.usage.cachedInputTokens,
+      );
+      await creditsMeter.settleTurn({
+        reservationId: input.reservationId,
+        model: input.model,
+        usage: {
+          inputTokens: uncachedInputTokens,
+          cachedInputTokens: input.usage.cachedInputTokens,
+          outputTokens: input.usage.outputTokens,
+        },
+        now: now(),
+        metadata: {
+          turnId: input.turnId,
+          steps: input.steps,
+          stoppedReason: input.stoppedReason,
+        },
+      });
+    },
+    async releaseTurn(input) {
+      if (input.reservationId === UNMETERED_RESERVATION_ID) return;
+      await creditsMeter.releaseTurn(input.reservationId, now());
+    },
+  };
+}
+
 /**
  * Runs a bounded multi-step Workers AI turn for the built-in hosted agent (#5211).
  */
@@ -192,7 +247,10 @@ export async function runHostedAiTurn(
   let reservationId: string | null = null;
 
   if (hosted) {
-    meter = opts.meter !== undefined ? opts.meter : getHostedAiMeter();
+    meter =
+      opts.meter !== undefined
+        ? opts.meter
+        : (getHostedAiMeter() ?? createDefaultCreditsMeter(env, now));
     if (!meter) {
       throw new ApiError(
         "ai_unavailable",

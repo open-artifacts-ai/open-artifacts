@@ -52,7 +52,6 @@ import {
   type ExchangeDesktopAuthCodeResult,
   exchangeDesktopAuthCode,
   handleDeepLinkCallback,
-  type LoopbackOAuthSession,
   startLoopbackOAuthSession,
 } from "./oauth-loopback.ts";
 import { pageCommand, presenterUrl } from "./page-commands.ts";
@@ -1284,7 +1283,11 @@ export async function bootElectronDesktop(
   });
   mainWindow.webContents.on?.("dom-ready", () => connectors.reset());
   let quitting = false;
-  let activeSignInSession: Pick<LoopbackOAuthSession, "cancel"> | null = null;
+  let activeSignInSession: {
+    origin: string;
+    reopenUrl: string | null;
+    cancel: () => Promise<void>;
+  } | null = null;
   // Bumped by every sign-in start, cancel and quit, so an attempt that was
   // cancelled before its loopback server finished binding never opens the
   // browser, and one cancelled during the token exchange never returns a token.
@@ -1855,20 +1858,31 @@ export async function bootElectronDesktop(
       if (runSeq !== signInRunSeq) throw new SignInError("cancelled");
       if (origin === SIGNUP_ORIGIN) {
         const signup = startSignupHandoff();
-        activeSignInSession = signup;
+        const activeSession = {
+          origin,
+          reopenUrl: signup.url as string | null,
+          cancel: signup.cancel,
+        };
+        activeSignInSession = activeSession;
         activeDeepLinkHandler = signup.receive;
         try {
           const [callback] = await Promise.all([
             signup.result,
             shell.openExternal(signup.url),
           ]);
-          return await exchangeAuthCode({
-            ...callback,
-            seedMemory: memory.seed,
-            fetchFn: fetchImpl,
-          });
+          activeSession.reopenUrl = null;
+          try {
+            return await exchangeAuthCode({
+              ...callback,
+              seedMemory: memory.seed,
+              fetchFn: fetchImpl,
+            });
+          } catch (error) {
+            if (error instanceof SignInError) throw error;
+            throw new SignInError("error", callback.instanceOrigin);
+          }
         } finally {
-          if (activeSignInSession === signup) {
+          if (activeSignInSession === activeSession) {
             activeSignInSession = null;
             activeDeepLinkHandler = null;
           }
@@ -1883,7 +1897,14 @@ export async function bootElectronDesktop(
         await session.cancel().catch(() => {});
         throw new SignInError("cancelled");
       }
-      activeSignInSession = session;
+      const authorize = new URL(session.authorizeUrl);
+      authorize.searchParams.set("memory", "1");
+      const activeSession = {
+        origin,
+        reopenUrl: authorize.href as string | null,
+        cancel: session.cancel,
+      };
+      activeSignInSession = activeSession;
       let resolveDeepLink:
         | ((value: ReturnType<typeof handleDeepLinkCallback>) => void)
         | null = null;
@@ -1900,13 +1921,12 @@ export async function bootElectronDesktop(
         }
       };
       try {
-        const authorize = new URL(session.authorizeUrl);
-        authorize.searchParams.set("memory", "1");
         void shell.openExternal(authorize.href);
         const outcome = await Promise.race([
           session.waitForCallback(),
           deepLinkPromise,
         ]);
+        activeSession.reopenUrl = null;
         if (!outcome.ok) {
           const { reason } = outcome;
           if (
@@ -1934,12 +1954,19 @@ export async function bootElectronDesktop(
           fetchFn: fetchImpl,
         });
       } finally {
-        if (activeSignInSession === session) {
+        if (activeSignInSession === activeSession) {
           activeSignInSession = null;
           activeDeepLinkHandler = null;
         }
         await session.cancel();
       }
+    },
+    reopenSignIn: async () => {
+      if (!activeSignInSession) return false;
+      if (activeSignInSession.reopenUrl) {
+        await shell.openExternal(activeSignInSession.reopenUrl);
+      }
+      return true;
     },
     cancelSignIn: async () => {
       signInRunSeq += 1;
@@ -2030,6 +2057,7 @@ export async function bootElectronDesktop(
     restartConnectorAppFn: async (id) => {
       const result = await (opts.restartConnectorApp ?? restartConnectorApp)(
         id,
+        { platform },
       );
       if (!result.ok) logDesktop(busHome, "connector error restart");
       connectors.reset();

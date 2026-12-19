@@ -79,6 +79,8 @@ export const ERROR_CODES = [
   "plan_limit",
   "billing_unavailable",
   "no_billing_customer",
+  // Hosted Built-in Agents credit metering (#5212).
+  "hosted_ai_credits_exhausted",
   // Referral invites (open-artifacts-cloud#862 Slice 3).
   "referrals_unavailable",
   "invites_used",
@@ -277,6 +279,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   billing_unavailable: 503,
   /** R.billingPortal on a plan with no Stripe customer (provisioned or comped): there is no portal to open. */
   no_billing_customer: 409,
+  /** Hosted Built-in Agents (#5212): monthly allowance + prepaid credits exhausted; details HostedAiCreditsExhaustedDetails. */
+  hosted_ai_credits_exhausted: 402,
   /** R.referrals* while the platform can't be reached, answers something unknown, or has no invites for this instance. */
   referrals_unavailable: 503,
   /** POST R.referralInvites with all six invites used. */

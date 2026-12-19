@@ -1,0 +1,1499 @@
+// Hosted Built-in Agents credit ledger, per-plan monthly allowances, atomic
+// reservations/settlement, burst rate limits, BillingGate prepaid top-ups
+// ($5/$20) + confirmed-grant sync idempotency, auto-reload monthly caps,
+// flag-off fail-closed 404, self-hosted bypass, and zero infra names in
+// user-facing copy (#5212, #5216).
+import { env } from "cloudflare:workers";
+import { publicFromPkcs8, verifyRequest } from "@oa/auth-core";
+import {
+  BILLING_GATE_ROUTES,
+  type BillingGateProps,
+  passBillingGate,
+} from "@oa/broker-core/billing-gate";
+import {
+  AI_CREDIT_PACKS,
+  AI_MODEL_CREDIT_WEIGHTS,
+  AiCreditsSyncResponseSchema,
+  AiCreditsViewSchema,
+  type BillingConfirmedAiTopup,
+  HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
+  MICRO_USD_PER_AI_CREDIT,
+  MICRO_USD_PER_USD,
+  microUsdToCredits,
+  newId,
+  R,
+  STATUS_FOR,
+} from "@oa/shared";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
+  BYO_HARNESS_HINT,
+  calculateTurnCostMicroUsd,
+  createHostedAiMeter,
+  creditPrepaidTopUp,
+  evaluateAutoReload,
+  monthlyAllowanceForPlan,
+  monthlyCreditsForPlan,
+  updateAutoReloadConfig,
+} from "../src/ai/credits.js";
+import { createPat } from "../src/auth/pat.js";
+import { ingestConfirmedAiTopups } from "../src/billing/ai-credits-sync.js";
+import type { Env } from "../src/env.js";
+import { ApiError } from "../src/http/errors.js";
+import { TEST_BROKER_KEY } from "./auth-helpers.js";
+import { cachePlan, clearBilling, send } from "./billing-helpers.js";
+import { login } from "./helpers.js";
+
+const tag = newId().slice(0, 6).toLowerCase();
+/** Valid BillingGate install ID (`i` + 11 lowercase alphanumerics). */
+const INSTALL = `iaicr${tag}`.slice(0, 12).padEnd(12, "0");
+const APP_HOST = "credits.open-artifacts-staging.app";
+
+const DEC_2026 = Date.UTC(2026, 11, 19, 12, 0, 0);
+const JAN_2027 = Date.UTC(2027, 0, 2, 12, 0, 0);
+
+function hostedEnv(over: Record<string, unknown> = {}): Env {
+  return {
+    ...(env as object),
+    HOSTED: "1",
+    INSTALL_ID: INSTALL,
+    BROKER_SIGNING_KEY: TEST_BROKER_KEY,
+    FEATURES: "spaces,content_revocation",
+    TIER: "free",
+    FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+    ...over,
+  } as unknown as Env;
+}
+
+function selfHostedEnv(over: Record<string, unknown> = {}): Env {
+  return hostedEnv({ HOSTED: undefined, ...over });
+}
+
+interface GateCallRecord {
+  method: string;
+  path: string;
+  installHeader: string | null;
+  appHostHeader: string | null;
+  body: Record<string, unknown> | null;
+  status: number;
+}
+
+/**
+ * Private `oa-<p>-billing` test double behind the REAL `passBillingGate`
+ * (`@oa/broker-core/billing-gate`). Verifies Ed25519 signatures and gate
+ * headers (`x-oa-gate-install`, `x-oa-gate-app-host`) just like production.
+ */
+function realAiBillingGate(install = INSTALL, appHost = APP_HOST) {
+  const state = {
+    grants: [] as BillingConfirmedAiTopup[],
+    calls: [] as GateCallRecord[],
+    down: false,
+    notFoundRoutes: new Set<string>(),
+    lastAutoReload: null as Record<string, unknown> | null,
+  };
+  let pubKey: Promise<string> | null = null;
+
+  const billingWorker = {
+    async fetch(req: Request): Promise<Response> {
+      const path = new URL(req.url).pathname;
+      const installHeader = req.headers.get("x-oa-gate-install");
+      const appHostHeader = req.headers.get("x-oa-gate-app-host");
+
+      if (state.down) throw new Error("Network connection lost");
+      if (state.notFoundRoutes.has(path)) {
+        state.calls.push({
+          method: req.method,
+          path,
+          installHeader,
+          appHostHeader,
+          body: null,
+          status: 404,
+        });
+        return new Response("not found", { status: 404 });
+      }
+
+      if (req.method === "GET") {
+        if (path === "/ai/topups") {
+          state.calls.push({
+            method: "GET",
+            path,
+            installHeader,
+            appHostHeader,
+            body: null,
+            status: 200,
+          });
+          return Response.json({ grants: state.grants });
+        }
+        if (path === "/tier") {
+          state.calls.push({
+            method: "GET",
+            path,
+            installHeader,
+            appHostHeader,
+            body: null,
+            status: 200,
+          });
+          return Response.json({
+            tier: "solo",
+            status: "active",
+            trialEndsAt: null,
+            graceUntil: null,
+            version: 1,
+            asOf: Date.now(),
+          });
+        }
+        return new Response("nf", { status: 404 });
+      }
+
+      const text = await req.text();
+      pubKey ??= publicFromPkcs8(TEST_BROKER_KEY);
+      const ok = await verifyRequest(
+        await pubKey,
+        path,
+        req.headers.get("x-oa-kid") ?? "",
+        text,
+        req.headers.get("x-oa-sig") ?? "",
+      );
+      const body = JSON.parse(text) as Record<string, unknown>;
+      if (!ok) {
+        state.calls.push({
+          method: "POST",
+          path,
+          installHeader,
+          appHostHeader,
+          body,
+          status: 401,
+        });
+        return Response.json({ error: "bad_signature" }, { status: 401 });
+      }
+
+      if (path === "/ai/topup-checkout") {
+        const pack = Number(body.packUsd);
+        state.calls.push({
+          method: "POST",
+          path,
+          installHeader,
+          appHostHeader,
+          body,
+          status: 200,
+        });
+        return Response.json({
+          url: `https://checkout.stripe.com/c/pay/cs_gate_pack_${pack}`,
+          sessionId: `cs_gate_pack_${pack}`,
+        });
+      }
+
+      if (path === "/ai/auto-reload") {
+        state.lastAutoReload = body;
+        state.calls.push({
+          method: "POST",
+          path,
+          installHeader,
+          appHostHeader,
+          body,
+          status: 200,
+        });
+        return Response.json({ ok: true, enabled: Boolean(body.enabled) });
+      }
+
+      return new Response("nf", { status: 404 });
+    },
+  };
+
+  const gateProps: BillingGateProps = { installId: install, appHost };
+  const gate = {
+    fetch: (req: Request) =>
+      passBillingGate(req, gateProps, {
+        BILLING: billingWorker as unknown as Fetcher,
+      }),
+  };
+
+  return { state, props: { BILLING: gate } };
+}
+
+async function clearAiCredits() {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM ai_credit_ledger"),
+    env.DB.prepare("DELETE FROM ai_credit_reservations"),
+    env.DB.prepare("DELETE FROM ai_credit_allowances"),
+    env.DB.prepare("DELETE FROM ai_credit_accounts"),
+  ]);
+}
+
+let owner: { cookie: string; userId: string };
+let admin: { cookie: string; userId: string };
+let member: { cookie: string; userId: string };
+let ownerPat: string;
+
+beforeAll(async () => {
+  owner = await login(`aicred-owner-${tag}@a.com`, "owner");
+  admin = await login(`aicred-admin-${tag}@a.com`, "admin");
+  member = await login(`aicred-member-${tag}@a.com`, "member");
+  const pat = await createPat(hostedEnv(), owner.userId, `aicred-${tag}`);
+  ownerPat = pat.token;
+});
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(DEC_2026);
+  await clearBilling();
+  await clearAiCredits();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  await clearBilling();
+  await clearAiCredits();
+});
+
+describe("tariff table and integer micro-USD arithmetic", () => {
+  it("computes exact micro-USD costs for @cf/deepseek-ai/deepseek-v4.1-flash-1214", () => {
+    // $0.30 / 1M input = 300_000 micro-USD
+    expect(
+      calculateTurnCostMicroUsd(HOSTED_AI_DEFAULT_MODEL, {
+        inputTokens: 1_000_000,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+      }).costMicroUsd,
+    ).toBe(300_000);
+
+    // $0.006 / 1M cached input = 6_000 micro-USD
+    expect(
+      calculateTurnCostMicroUsd(HOSTED_AI_DEFAULT_MODEL, {
+        inputTokens: 0,
+        cachedInputTokens: 1_000_000,
+        outputTokens: 0,
+      }).costMicroUsd,
+    ).toBe(6_000);
+
+    // $1.20 / 1M output = 1_200_000 micro-USD
+    expect(
+      calculateTurnCostMicroUsd(HOSTED_AI_DEFAULT_MODEL, {
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 1_000_000,
+      }).costMicroUsd,
+    ).toBe(1_200_000);
+
+    // Realistic mixed turn: 10k input (3_000) + 5k cached (30) + 2k output (2_400) = 5_430
+    expect(
+      calculateTurnCostMicroUsd(HOSTED_AI_DEFAULT_MODEL, {
+        inputTokens: 10_000,
+        cachedInputTokens: 5_000,
+        outputTokens: 2_000,
+      }).costMicroUsd,
+    ).toBe(5_430);
+
+    // Zero tokens = 0 micro-USD; tiny non-zero rounds up to 1 micro-USD (never 0)
+    expect(
+      calculateTurnCostMicroUsd(HOSTED_AI_DEFAULT_MODEL, {
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+      }).costMicroUsd,
+    ).toBe(0);
+    expect(
+      calculateTurnCostMicroUsd(HOSTED_AI_DEFAULT_MODEL, {
+        inputTokens: 1,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+      }).costMicroUsd,
+    ).toBe(1);
+  });
+
+  it("supports configurable marginBps and extensible Phase 2 model tariffs", () => {
+    expect(
+      calculateTurnCostMicroUsd(
+        HOSTED_AI_DEFAULT_MODEL,
+        { inputTokens: 0, outputTokens: 100_000 }, // 120_000 base
+        { marginBps: 500 },
+      ).costMicroUsd,
+    ).toBe(126_000);
+
+    const frontier = {
+      "anthropic/claude-sonnet-4": {
+        model: "anthropic/claude-sonnet-4",
+        tariffVersion: "2026-12-19-p2",
+        inputMicroUsdPerMillion: 3_000_000,
+        cachedInputMicroUsdPerMillion: 300_000,
+        outputMicroUsdPerMillion: 15_000_000,
+        defaultReserveMicroUsd: 50_000,
+      },
+    };
+    expect(
+      calculateTurnCostMicroUsd(
+        "anthropic/claude-sonnet-4",
+        { inputTokens: 10_000, cachedInputTokens: 10_000, outputTokens: 1_000 },
+        { extraTariffs: frontier },
+      ).costMicroUsd,
+    ).toBe(30_000 + 3_000 + 15_000);
+
+    expect(() =>
+      calculateTurnCostMicroUsd("unknown/model", {
+        inputTokens: 10,
+        outputTokens: 10,
+      }),
+    ).toThrow(ApiError);
+  });
+
+  it("maps per-plan monthly included allowances and integer AI credits accurately (kKXGob6sk1rSPgAh)", () => {
+    expect(MICRO_USD_PER_AI_CREDIT).toBe(5_000);
+    expect(monthlyAllowanceForPlan("free")).toBe(50_000);
+    expect(monthlyAllowanceForPlan("trial")).toBe(50_000);
+    expect(monthlyAllowanceForPlan("solo")).toBe(200_000);
+    expect(monthlyAllowanceForPlan("team", 1)).toBe(2_000_000);
+    expect(monthlyAllowanceForPlan("team", 3)).toBe(6_000_000);
+    expect(monthlyAllowanceForPlan("business", 1)).toBe(5_000_000);
+    expect(monthlyAllowanceForPlan("business", 4)).toBe(20_000_000);
+
+    // Locked integer credit mapping: 10 Free / 40 Solo / 400 Team / 1,000 Business
+    expect(monthlyCreditsForPlan("free")).toBe(10);
+    expect(monthlyCreditsForPlan("trial")).toBe(10);
+    expect(monthlyCreditsForPlan("solo")).toBe(40);
+    expect(monthlyCreditsForPlan("team", 1)).toBe(400);
+    expect(monthlyCreditsForPlan("team", 3)).toBe(1_200);
+    expect(monthlyCreditsForPlan("business", 1)).toBe(1_000);
+    expect(monthlyCreditsForPlan("business", 4)).toBe(4_000);
+
+    // Prepaid packs: 1,000 credits ($5) / 4,000 credits ($20); model weights
+    expect(AI_CREDIT_PACKS.map((p) => [p.packUsd, p.packCredits])).toEqual([
+      [5, 1_000],
+      [20, 4_000],
+    ]);
+    expect(AI_MODEL_CREDIT_WEIGHTS).toEqual({
+      deepseek: 1,
+      luna: 1,
+      terra: 4,
+      sonnet: 8,
+    });
+    expect(microUsdToCredits(4_999)).toBe(0);
+    expect(microUsdToCredits(5_000)).toBe(1);
+    expect(microUsdToCredits(5_000_000)).toBe(1_000);
+  });
+
+  it("never mentions internal infrastructure names in user-facing copy (#5216)", () => {
+    const forbidden = /\b(cloudflare|workers ai|d1|r2)\b/i;
+    expect(BYO_HARNESS_HINT).not.toMatch(forbidden);
+    for (const pack of AI_CREDIT_PACKS) {
+      expect(pack.label).not.toMatch(forbidden);
+    }
+  });
+});
+
+describe("meter consumption, cycle reset, concurrency, and burst limits", () => {
+  it("consumes included monthly allowance before prepaid rollover and preserves prepaid across monthly resets", async () => {
+    const E = hostedEnv({ TIER: "free" });
+    const meter = createHostedAiMeter(E);
+
+    const topup = await creditPrepaidTopUp(E, {
+      packUsd: 5,
+      idempotencyKey: "billing:session:cs_cycle_test_1",
+      userId: owner.userId,
+      now: DEC_2026,
+    });
+    expect(topup.credited).toBe(true);
+    expect(topup.prepaidBalanceMicroUsd).toBe(5_000_000);
+
+    // Turn 1: 100k input tokens = 30_000 micro-USD (entirely from $0.05 included)
+    const r1 = await meter.reserveTurn({
+      userId: owner.userId,
+      now: DEC_2026,
+      tierOverride: "free",
+    });
+    expect(r1.unmetered).toBe(false);
+    const s1 = await meter.settleTurn({
+      reservationId: r1.reservationId,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      usage: { inputTokens: 100_000, cachedInputTokens: 0, outputTokens: 0 },
+      now: DEC_2026 + 1_000,
+    });
+    expect(s1.costMicroUsd).toBe(30_000);
+    expect(s1.includedDeductedMicroUsd).toBe(30_000);
+    expect(s1.prepaidDeductedMicroUsd).toBe(0);
+
+    // Turn 2: 100k input + 25k output = 60_000 micro-USD -> 20_000 included + 40_000 prepaid
+    const r2 = await meter.reserveTurn({
+      userId: owner.userId,
+      now: DEC_2026 + 2_000,
+      tierOverride: "free",
+    });
+    const s2 = await meter.settleTurn({
+      reservationId: r2.reservationId,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      usage: {
+        inputTokens: 100_000,
+        cachedInputTokens: 0,
+        outputTokens: 25_000,
+      },
+      now: DEC_2026 + 3_000,
+    });
+    expect(s2.costMicroUsd).toBe(60_000);
+    expect(s2.includedDeductedMicroUsd).toBe(20_000);
+    expect(s2.prepaidDeductedMicroUsd).toBe(40_000);
+
+    // Idempotent settlement replay does not double-deduct
+    const s2Replay = await meter.settleTurn({
+      reservationId: r2.reservationId,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      usage: {
+        inputTokens: 100_000,
+        cachedInputTokens: 0,
+        outputTokens: 25_000,
+      },
+      now: DEC_2026 + 4_000,
+    });
+    expect(s2Replay.duplicate).toBe(true);
+    expect(s2Replay.ledgerId).toBe(s2.ledgerId);
+
+    const decSnap = await meter.getBalance({
+      now: DEC_2026 + 5_000,
+      tierOverride: "free",
+    });
+    expect(decSnap.periodKey).toBe("2026-12");
+    expect(decSnap.includedRemainingMicroUsd).toBe(0);
+    expect(decSnap.prepaidBalanceMicroUsd).toBe(4_960_000);
+
+    // Next billing month (2027-01): included resets to 50_000 (non-rollover),
+    // prepaid stays 4_960_000 untouched!
+    const janSnap = await meter.getBalance({
+      now: JAN_2027,
+      tierOverride: "free",
+    });
+    expect(janSnap.periodKey).toBe("2027-01");
+    expect(janSnap.monthlyAllowanceMicroUsd).toBe(50_000);
+    expect(janSnap.includedUsedMicroUsd).toBe(0);
+    expect(janSnap.includedRemainingMicroUsd).toBe(50_000);
+    expect(janSnap.prepaidBalanceMicroUsd).toBe(4_960_000);
+    expect(janSnap.availableMicroUsd).toBe(5_010_000);
+  });
+
+  it("does not roll over unused included allowance into the next month", async () => {
+    const E = hostedEnv({ TIER: "solo" });
+    const meter = createHostedAiMeter(E);
+    const dec = await meter.getBalance({ now: DEC_2026, tierOverride: "solo" });
+    expect(dec.includedRemainingMicroUsd).toBe(200_000);
+
+    const jan = await meter.getBalance({ now: JAN_2027, tierOverride: "solo" });
+    expect(jan.monthlyAllowanceMicroUsd).toBe(200_000);
+    expect(jan.includedRemainingMicroUsd).toBe(200_000);
+    expect(jan.prepaidBalanceMicroUsd).toBe(0);
+  });
+
+  it("rejects exhausted balance with 402 hosted_ai_credits_exhausted and never lets concurrent reservations drain negative", async () => {
+    const E = hostedEnv({ TIER: "free" });
+    const meter = createHostedAiMeter(E, {
+      rateLimits: {
+        maxConcurrentPerUser: 10,
+        maxConcurrentPerWorkspace: 10,
+        maxTurnsPerUserPerWindow: 20,
+        maxTurnsPerWorkspacePerWindow: 20,
+      },
+    });
+
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 5 }, () =>
+        meter.reserveTurn({
+          userId: owner.userId,
+          estimatedMicroUsd: 25_000,
+          now: DEC_2026,
+          tierOverride: "free",
+        }),
+      ),
+    );
+
+    const succeeded = attempts.filter((a) => a.status === "fulfilled");
+    const failed = attempts.filter((a) => a.status === "rejected");
+    expect(succeeded).toHaveLength(2);
+    expect(failed).toHaveLength(3);
+
+    const forbidden = /\b(cloudflare|workers ai|d1|r2)\b/i;
+    for (const f of failed) {
+      expect(f.reason).toBeInstanceOf(ApiError);
+      const err = f.reason as ApiError;
+      expect(err.code).toBe("hosted_ai_credits_exhausted");
+      expect(STATUS_FOR[err.code]).toBe(402);
+      expect(err.message).not.toMatch(forbidden);
+      expect(err.details).toMatchObject({
+        remainingMicroUsd: 0,
+        prepaidCredits: 0,
+        totalRemainingCredits: 0,
+        canTopUp: true,
+        canUpgrade: true,
+      });
+    }
+
+    // Settle both reservations for 30_000 each (60_000 total > 50_000 balance):
+    // balance clamps cleanly at 0 (never negative!).
+    const [resA, resB] = succeeded.map((s) => s.value);
+    const [setA, setB] = await Promise.all([
+      meter.settleTurn({
+        reservationId: resA.reservationId,
+        model: HOSTED_AI_DEFAULT_MODEL,
+        usage: { inputTokens: 100_000, outputTokens: 0 },
+        now: DEC_2026 + 500,
+      }),
+      meter.settleTurn({
+        reservationId: resB.reservationId,
+        model: HOSTED_AI_DEFAULT_MODEL,
+        usage: { inputTokens: 100_000, outputTokens: 0 },
+        now: DEC_2026 + 500,
+      }),
+    ]);
+
+    expect(setA.chargedMicroUsd + setB.chargedMicroUsd).toBe(50_000);
+    expect(setA.shortfallMicroUsd + setB.shortfallMicroUsd).toBe(10_000);
+
+    const after = await meter.getBalance({
+      now: DEC_2026 + 1_000,
+      tierOverride: "free",
+    });
+    expect(after.includedUsedMicroUsd).toBe(50_000);
+    expect(after.includedRemainingMicroUsd).toBe(0);
+    expect(after.includedRemainingCredits).toBe(0);
+    expect(after.prepaidBalanceMicroUsd).toBe(0);
+    expect(after.availableMicroUsd).toBe(0);
+    expect(after.totalRemainingCredits).toBe(0);
+
+    // Post-settlement exhaustion reports 0 includedRemainingCredits and 0 totalRemainingCredits
+    await expect(
+      meter.reserveTurn({
+        userId: owner.userId,
+        now: DEC_2026 + 2_000,
+        tierOverride: "free",
+      }),
+    ).rejects.toMatchObject({
+      code: "hosted_ai_credits_exhausted",
+      details: {
+        remainingMicroUsd: 0,
+        includedRemainingCredits: 0,
+        prepaidCredits: 0,
+        totalRemainingCredits: 0,
+      },
+    });
+  });
+
+  it("releases cancelled reservations and expires stale reservations without sleeps", async () => {
+    const E = hostedEnv({ TIER: "free" });
+    const meter = createHostedAiMeter(E, {
+      rateLimits: { reservationTtlMs: 30_000 },
+    });
+
+    const r1 = await meter.reserveTurn({
+      userId: owner.userId,
+      estimatedMicroUsd: 50_000,
+      now: DEC_2026,
+      tierOverride: "free",
+    });
+    expect(
+      (await meter.getBalance({ now: DEC_2026, tierOverride: "free" }))
+        .availableMicroUsd,
+    ).toBe(0);
+
+    const rel = await meter.releaseTurn(r1.reservationId, DEC_2026 + 1_000);
+    expect(rel.released).toBe(true);
+    expect(
+      (
+        await meter.getBalance({
+          now: DEC_2026 + 1_000,
+          tierOverride: "free",
+        })
+      ).availableMicroUsd,
+    ).toBe(50_000);
+
+    await meter.reserveTurn({
+      userId: owner.userId,
+      estimatedMicroUsd: 50_000,
+      now: DEC_2026 + 2_000,
+      tierOverride: "free",
+    });
+    const r3 = await meter.reserveTurn({
+      userId: owner.userId,
+      estimatedMicroUsd: 5_000,
+      now: DEC_2026 + 35_000,
+      tierOverride: "free",
+    });
+    expect(r3.reservationId).toBeTruthy();
+  });
+
+  it("enforces per-user and per-workspace concurrency and burst rate limits", async () => {
+    const E = hostedEnv({ TIER: "business" });
+    const meter = createHostedAiMeter(E, {
+      rateLimits: {
+        maxConcurrentPerUser: 1,
+        maxConcurrentPerWorkspace: 2,
+        maxTurnsPerUserPerWindow: 2,
+        maxTurnsPerWorkspacePerWindow: 3,
+        windowMs: 60_000,
+      },
+    });
+
+    const u1r1 = await meter.reserveTurn({
+      userId: owner.userId,
+      now: DEC_2026,
+      tierOverride: "business",
+    });
+    await expect(
+      meter.reserveTurn({
+        userId: owner.userId,
+        now: DEC_2026 + 100,
+        tierOverride: "business",
+      }),
+    ).rejects.toMatchObject({
+      code: "rate_limited",
+      details: { scope: "user", reason: "concurrent_limit" },
+    });
+
+    const u2r1 = await meter.reserveTurn({
+      userId: admin.userId,
+      now: DEC_2026 + 200,
+      tierOverride: "business",
+    });
+    await expect(
+      meter.reserveTurn({
+        userId: member.userId,
+        now: DEC_2026 + 300,
+        tierOverride: "business",
+      }),
+    ).rejects.toMatchObject({
+      code: "rate_limited",
+      details: { scope: "workspace", reason: "concurrent_limit" },
+    });
+
+    await meter.releaseTurn(u1r1.reservationId, DEC_2026 + 400);
+    await meter.releaseTurn(u2r1.reservationId, DEC_2026 + 400);
+    const u1r2 = await meter.reserveTurn({
+      userId: owner.userId,
+      now: DEC_2026 + 500,
+      tierOverride: "business",
+    });
+    await meter.releaseTurn(u1r2.reservationId, DEC_2026 + 600);
+
+    await expect(
+      meter.reserveTurn({
+        userId: owner.userId,
+        now: DEC_2026 + 700,
+        tierOverride: "business",
+      }),
+    ).rejects.toMatchObject({
+      code: "rate_limited",
+      details: { scope: "user", reason: "burst_limit" },
+    });
+
+    const afterWindow = await meter.reserveTurn({
+      userId: owner.userId,
+      now: DEC_2026 + 61_000,
+      tierOverride: "business",
+    });
+    expect(afterWindow.reservationId).toBeTruthy();
+  });
+
+  it("bypasses metering completely on self-hosted installs (HOSTED unset)", async () => {
+    const E = selfHostedEnv();
+    const meter = createHostedAiMeter(E);
+    expect(meter.isMetered()).toBe(false);
+
+    const res = await meter.reserveTurn({
+      userId: owner.userId,
+      now: DEC_2026,
+    });
+    expect(res.unmetered).toBe(true);
+    expect(res.reservationId).toBeNull();
+
+    const settled = await meter.settleTurn({
+      reservationId: res.reservationId,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      usage: { inputTokens: 100_000, outputTokens: 50_000 },
+      now: DEC_2026 + 100,
+    });
+    expect(settled.unmetered).toBe(true);
+    expect(settled.chargedMicroUsd).toBe(0);
+
+    const ledgerCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM ai_credit_ledger",
+    ).first<{ n: number }>();
+    expect(ledgerCount?.n).toBe(0);
+  });
+
+  it("meters slow TTL-expired reservations on settleTurn, rejects released reservations, and fails closed on empty reservationId on hosted", async () => {
+    const E = hostedEnv({ TIER: "solo" });
+    const meter = createHostedAiMeter(E, {
+      rateLimits: { reservationTtlMs: 30_000 },
+    });
+
+    // Empty or null reservationId on hosted MUST fail closed (400 bad_request), never bypass
+    await expect(
+      meter.settleTurn({
+        reservationId: null,
+        model: HOSTED_AI_DEFAULT_MODEL,
+        usage: { inputTokens: 10_000, outputTokens: 2_000 },
+        now: DEC_2026,
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    await expect(
+      meter.settleTurn({
+        reservationId: "   ",
+        model: HOSTED_AI_DEFAULT_MODEL,
+        usage: { inputTokens: 10_000, outputTokens: 2_000 },
+        now: DEC_2026,
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    // Start slow turn and let its reservation expire past TTL
+    const slow = await meter.reserveTurn({
+      userId: owner.userId,
+      estimatedMicroUsd: 10_000,
+      now: DEC_2026,
+      tierOverride: "solo",
+    });
+    // Trigger sweep by reserving another turn after TTL
+    const next = await meter.reserveTurn({
+      userId: admin.userId,
+      estimatedMicroUsd: 5_000,
+      now: DEC_2026 + 35_000,
+      tierOverride: "solo",
+    });
+    const slowRow = await env.DB.prepare(
+      "SELECT state FROM ai_credit_reservations WHERE id = ?1",
+    )
+      .bind(slow.reservationId)
+      .first<{ state: string }>();
+    expect(slowRow?.state).toBe("expired");
+
+    // Slow turn finishes and settles: MUST still deduct usage and mark settled!
+    const settledSlow = await meter.settleTurn({
+      reservationId: slow.reservationId,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      usage: { inputTokens: 100_000, outputTokens: 0 }, // 30_000 micro-USD
+      now: DEC_2026 + 36_000,
+    });
+    expect(settledSlow.duplicate).toBe(false);
+    expect(settledSlow.chargedMicroUsd).toBe(30_000);
+    expect(settledSlow.includedDeductedMicroUsd).toBe(30_000);
+
+    // Replaying settleTurn on the now-settled reservation is idempotent
+    const replaySlow = await meter.settleTurn({
+      reservationId: slow.reservationId,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      usage: { inputTokens: 100_000, outputTokens: 0 },
+      now: DEC_2026 + 37_000,
+    });
+    expect(replaySlow.duplicate).toBe(true);
+    expect(replaySlow.ledgerId).toBe(settledSlow.ledgerId);
+
+    // Released reservations are still refused on settleTurn (409 conflict)
+    await meter.releaseTurn(next.reservationId, DEC_2026 + 38_000);
+    await expect(
+      meter.settleTurn({
+        reservationId: next.reservationId,
+        model: HOSTED_AI_DEFAULT_MODEL,
+        usage: { inputTokens: 10_000, outputTokens: 0 },
+        now: DEC_2026 + 39_000,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("grants 0 paid-tier monthly allowance on lapsed/suspended/payment_failed/solo_unpaid/trial_ended plans and refuses reserveTurn when suspended", async () => {
+    const E = hostedEnv({ TIER: "team" });
+    const meter = createHostedAiMeter(E);
+
+    // 1. Suspended Team plan: 0 monthly allowance, and reserveTurn refused even WITH prepaid credits!
+    await creditPrepaidTopUp(E, {
+      packUsd: 5,
+      idempotencyKey: "billing:session:cs_suspended_prepaid",
+      now: DEC_2026,
+    });
+    await cachePlan(
+      {
+        tier: "team",
+        status: "suspended",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 1,
+      },
+      DEC_2026,
+      E,
+    );
+    const suspSnap = await meter.getBalance({ now: DEC_2026 });
+    expect(suspSnap.monthlyAllowanceMicroUsd).toBe(0);
+    expect(suspSnap.includedCredits).toBe(0);
+    await expect(
+      meter.reserveTurn({ userId: owner.userId, now: DEC_2026 }),
+    ).rejects.toMatchObject({
+      code: "plan_read_only",
+      details: { reason: "suspended" },
+    });
+
+    // 2. Lapsed Team plan: 0 monthly allowance, prepaid balance remains usable
+    await cachePlan(
+      {
+        tier: "team",
+        status: "lapsed",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 2,
+      },
+      DEC_2026 + 1_000,
+      E,
+    );
+    const lapsedSnap = await meter.getBalance({ now: DEC_2026 + 1_000 });
+    expect(lapsedSnap.monthlyAllowanceMicroUsd).toBe(0);
+    expect(lapsedSnap.includedRemainingMicroUsd).toBe(0);
+    expect(lapsedSnap.prepaidBalanceMicroUsd).toBe(5_000_000);
+    const lapsedRes = await meter.reserveTurn({
+      userId: owner.userId,
+      now: DEC_2026 + 1_000,
+    });
+    await meter.releaseTurn(lapsedRes.reservationId, DEC_2026 + 1_100);
+
+    // 3. past_due past graceUntil (payment_failed) -> 0 monthly allowance
+    await cachePlan(
+      {
+        tier: "business",
+        status: "past_due",
+        trialEndsAt: null,
+        graceUntil: DEC_2026,
+        version: 3,
+      },
+      DEC_2026 + 2_000,
+      E,
+    );
+    expect(
+      (await meter.getBalance({ now: DEC_2026 + 2_000 }))
+        .monthlyAllowanceMicroUsd,
+    ).toBe(0);
+
+    // 4. Lapsed Solo (solo_unpaid) -> 0 monthly allowance
+    await cachePlan(
+      {
+        tier: "solo",
+        status: "lapsed",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 4,
+      },
+      DEC_2026 + 3_000,
+      E,
+    );
+    expect(
+      (await meter.getBalance({ now: DEC_2026 + 3_000 }))
+        .monthlyAllowanceMicroUsd,
+    ).toBe(0);
+
+    // 5. Trial ended (trialEndsAt: null) -> 0 monthly allowance
+    await cachePlan(
+      {
+        tier: "trial",
+        status: "active",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 5,
+      },
+      DEC_2026 + 4_000,
+      E,
+    );
+    expect(
+      (await meter.getBalance({ now: DEC_2026 + 4_000 }))
+        .monthlyAllowanceMicroUsd,
+    ).toBe(0);
+
+    // 6. Returning to active Solo restores the 40-credit ($0.20) monthly allowance
+    await cachePlan(
+      {
+        tier: "solo",
+        status: "active",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 6,
+      },
+      DEC_2026 + 5_000,
+      E,
+    );
+    const restored = await meter.getBalance({ now: DEC_2026 + 5_000 });
+    expect(restored.monthlyAllowanceMicroUsd).toBe(200_000);
+    expect(restored.includedCredits).toBe(40);
+  });
+});
+
+describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & auto-reload", () => {
+  it("returns 404 on all AI credit endpoints when agents.hosted_ai flag is OFF", async () => {
+    const offEnv = hostedEnv({ FLAG_OVERRIDES: undefined });
+    const g = realAiBillingGate();
+
+    expect(
+      (await send(g.props, R.billingAiCredits, owner.cookie, { e: offEnv }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await send(g.props, R.billingAiCreditsCheckout, owner.cookie, {
+          method: "POST",
+          body: { packUsd: 5 },
+          e: offEnv,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await send(g.props, R.billingAiCreditsSync, owner.cookie, {
+          method: "POST",
+          body: {},
+          e: offEnv,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await send(g.props, R.billingAiCreditsAutoReload, owner.cookie, {
+          method: "PATCH",
+          body: { enabled: false },
+          e: offEnv,
+        })
+      ).status,
+    ).toBe(404);
+  });
+
+  it("hides AI credit billing endpoints on self-hosted installs even with flag ON", async () => {
+    const self = selfHostedEnv();
+    const g = realAiBillingGate();
+
+    expect(
+      (await send(g.props, R.billingAiCredits, owner.cookie, { e: self }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await send(g.props, R.billingAiCreditsCheckout, owner.cookie, {
+          method: "POST",
+          body: { packUsd: 5 },
+          e: self,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await send(g.props, R.billingAiCreditsSync, owner.cookie, {
+          method: "POST",
+          body: {},
+          e: self,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await send(g.props, R.billingAiCreditsAutoReload, owner.cookie, {
+          method: "PATCH",
+          body: { enabled: false },
+          e: self,
+        })
+      ).status,
+    ).toBe(404);
+  });
+
+  it("enforces owner/admin interactive session authz (including under plan cap) and refuses members and PATs", async () => {
+    const E = hostedEnv({ TIER: "solo" });
+    const g = realAiBillingGate();
+    await cachePlan(
+      {
+        tier: "solo",
+        status: "active",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 1,
+      },
+      DEC_2026,
+      E,
+    );
+
+    const ownerRes = await send(g.props, R.billingAiCredits, owner.cookie, {
+      e: E,
+    });
+    expect(ownerRes.status).toBe(200);
+    const view = AiCreditsViewSchema.parse(await ownerRes.json());
+    expect(view.planTier).toBe("solo");
+    expect(view.monthlyAllowanceMicroUsd).toBe(200_000);
+    expect(view.prepaidBalanceMicroUsd).toBe(0);
+    expect(view.includedCredits).toBe(40);
+    expect(view.includedRemainingCredits).toBe(40);
+    expect(view.prepaidCredits).toBe(0);
+    expect(view.totalRemainingCredits).toBe(40);
+    expect(view.modelCreditWeights).toEqual({
+      deepseek: 1,
+      luna: 1,
+      terra: 4,
+      sonnet: 8,
+    });
+    expect(view.packs.map((p) => p.packCredits)).toEqual([1_000, 4_000]);
+
+    const adminRes = await send(g.props, R.billingAiCredits, admin.cookie, {
+      e: E,
+    });
+    expect(adminRes.status).toBe(200);
+
+    expect(
+      (await send(g.props, R.billingAiCredits, member.cookie, { e: E })).status,
+    ).toBe(404);
+    expect(
+      (await send(g.props, R.billingAiCredits, ownerPat, { e: E })).status,
+    ).toBe(404);
+    expect(
+      (await send(g.props, R.billingAiCredits, null, { e: E })).status,
+    ).toBe(401);
+  });
+
+  it("routes $5 and $20 prepaid top-up checkout through real BillingGate with appHost and fails closed on 404/unavailable", async () => {
+    expect(BILLING_GATE_ROUTES.GET).toContain("/ai/topups");
+    expect(BILLING_GATE_ROUTES.POST).toContain("/ai/topup-checkout");
+    expect(BILLING_GATE_ROUTES.POST).toContain("/ai/auto-reload");
+
+    const E = hostedEnv();
+    const g = realAiBillingGate();
+
+    // No BillingGate bound -> fail closed 503 billing_unavailable
+    const noGate = await send({}, R.billingAiCreditsCheckout, owner.cookie, {
+      method: "POST",
+      body: { packUsd: 5 },
+      e: E,
+    });
+    expect(noGate.status).toBe(503);
+
+    // Invalid pack -> 400 bad_request
+    const badPack = await send(
+      g.props,
+      R.billingAiCreditsCheckout,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { packUsd: 10 },
+        e: E,
+      },
+    );
+    expect(badPack.status).toBe(400);
+
+    // Billing returns 404 (not yet deployed on oa-<p>-billing) -> fail closed 503
+    g.state.notFoundRoutes.add("/ai/topup-checkout");
+    const unready = await send(
+      g.props,
+      R.billingAiCreditsCheckout,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { packUsd: 5 },
+        e: E,
+      },
+    );
+    expect(unready.status).toBe(503);
+    g.state.notFoundRoutes.delete("/ai/topup-checkout");
+
+    // $5 and $20 checkout pass real BillingGate with x-oa-gate-install + x-oa-gate-app-host
+    const res5 = await send(g.props, R.billingAiCreditsCheckout, owner.cookie, {
+      method: "POST",
+      body: { packUsd: 5 },
+      e: E,
+    });
+    expect(res5.status).toBe(200);
+    expect(await res5.json()).toEqual({
+      url: "https://checkout.stripe.com/c/pay/cs_gate_pack_5",
+      sessionId: "cs_gate_pack_5",
+      packUsd: 5,
+      creditMicroUsd: 5 * MICRO_USD_PER_USD,
+      packCredits: 1_000,
+    });
+
+    const res20 = await send(
+      g.props,
+      R.billingAiCreditsCheckout,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { packUsd: 20 },
+        e: E,
+      },
+    );
+    expect(res20.status).toBe(200);
+    expect(await res20.json()).toEqual({
+      url: "https://checkout.stripe.com/c/pay/cs_gate_pack_20",
+      sessionId: "cs_gate_pack_20",
+      packUsd: 20,
+      creditMicroUsd: 20 * MICRO_USD_PER_USD,
+      packCredits: 4_000,
+    });
+
+    const checkoutCalls = g.state.calls.filter(
+      (c) => c.path === "/ai/topup-checkout" && c.status === 200,
+    );
+    expect(checkoutCalls).toHaveLength(2);
+    expect(checkoutCalls[0]?.installHeader).toBe(INSTALL);
+    expect(checkoutCalls[0]?.appHostHeader).toBe(APP_HOST);
+    expect(checkoutCalls[0]?.body).toMatchObject({
+      install: INSTALL,
+      packUsd: 5,
+      amountCents: 500,
+      creditMicroUsd: 5_000_000,
+    });
+    expect(checkoutCalls[1]?.body).toMatchObject({
+      install: INSTALL,
+      packUsd: 20,
+      amountCents: 2000,
+      creditMicroUsd: 20_000_000,
+    });
+  });
+
+  it("idempotently syncs confirmed $5 and $20 top-up grants from BillingGate GET /ai/topups without double-crediting and fails closed on 404/down", async () => {
+    const E = hostedEnv();
+    const g = realAiBillingGate();
+
+    // Fail closed on explicit sync when BillingGate returns 404 or is down
+    g.state.notFoundRoutes.add("/ai/topups");
+    const sync404 = await send(g.props, R.billingAiCreditsSync, owner.cookie, {
+      method: "POST",
+      body: {},
+      e: E,
+    });
+    expect(sync404.status).toBe(503);
+
+    // Read path GET /api/v1/billing/ai-credits degrades gracefully to local balance
+    const viewDuring404 = await send(
+      g.props,
+      R.billingAiCredits,
+      owner.cookie,
+      {
+        e: E,
+      },
+    );
+    expect(viewDuring404.status).toBe(200);
+    g.state.notFoundRoutes.delete("/ai/topups");
+
+    // Billing confirms a $5 pack and a $20 pack
+    g.state.grants = [
+      {
+        grantId: "gr_5_1",
+        packUsd: 5,
+        creditMicroUsd: 5_000_000,
+        sessionId: "cs_confirmed_5_1",
+        eventId: "evt_confirmed_5_1",
+        userId: owner.userId,
+        createdAt: DEC_2026,
+      },
+      {
+        grantId: "gr_20_1",
+        packUsd: 20,
+        creditMicroUsd: 20_000_000,
+        sessionId: "cs_confirmed_20_1",
+        eventId: "evt_confirmed_20_1",
+        userId: owner.userId,
+        createdAt: DEC_2026 + 1_000,
+      },
+    ];
+
+    const firstSync = await send(
+      g.props,
+      R.billingAiCreditsSync,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {},
+        e: E,
+      },
+    );
+    expect(firstSync.status).toBe(200);
+    expect(AiCreditsSyncResponseSchema.parse(await firstSync.json())).toEqual({
+      synced: true,
+      appliedCount: 2,
+      duplicateCount: 0,
+      creditedMicroUsd: 25_000_000,
+      prepaidBalanceMicroUsd: 25_000_000,
+    });
+
+    // Replaying sync (even with a different grantId referencing the same sessionId) NEVER double-credits!
+    g.state.grants.push({
+      grantId: "gr_5_duplicate_event",
+      packUsd: 5,
+      creditMicroUsd: 5_000_000,
+      sessionId: "cs_confirmed_5_1",
+      eventId: "evt_confirmed_5_replay",
+      userId: owner.userId,
+      createdAt: DEC_2026 + 2_000,
+    });
+    const replaySync = await send(
+      g.props,
+      R.billingAiCreditsSync,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {},
+        e: E,
+      },
+    );
+    expect(replaySync.status).toBe(200);
+    expect(AiCreditsSyncResponseSchema.parse(await replaySync.json())).toEqual({
+      synced: true,
+      appliedCount: 0,
+      duplicateCount: 3,
+      creditedMicroUsd: 0,
+      prepaidBalanceMicroUsd: 25_000_000,
+    });
+
+    // Mismatched creditMicroUsd vs packUsd is rejected/ignored (never over-credits)
+    const badGrant = await ingestConfirmedAiTopups(
+      E,
+      [
+        {
+          grantId: "gr_tampered",
+          packUsd: 5,
+          creditMicroUsd: 99_000_000,
+        },
+      ],
+      { now: DEC_2026 + 3_000 },
+    );
+    expect(badGrant.appliedCount).toBe(0);
+    expect(badGrant.prepaidBalanceMicroUsd).toBe(25_000_000);
+  });
+
+  it("syncs auto-reload preferences through BillingGate, enforces mandatory monthly cap, and fails closed on 404/unavailable", async () => {
+    const E = hostedEnv();
+    const g = realAiBillingGate();
+
+    // Enabling without monthlyCapMicroUsd -> 400
+    const noCap = await send(
+      g.props,
+      R.billingAiCreditsAutoReload,
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: { enabled: true, packUsd: 5, thresholdMicroUsd: 1_000_000 },
+        e: E,
+      },
+    );
+    expect(noCap.status).toBe(400);
+
+    // Cap smaller than pack ($10 cap for $20 pack) -> 400
+    const smallCap = await send(
+      g.props,
+      R.billingAiCreditsAutoReload,
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: {
+          enabled: true,
+          packUsd: 20,
+          thresholdMicroUsd: 1_000_000,
+          monthlyCapMicroUsd: 10_000_000,
+        },
+        e: E,
+      },
+    );
+    expect(smallCap.status).toBe(400);
+
+    // BillingGate returns 404 -> fails closed 503 and does NOT persist locally
+    g.state.notFoundRoutes.add("/ai/auto-reload");
+    const gate404 = await send(
+      g.props,
+      R.billingAiCreditsAutoReload,
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: {
+          enabled: true,
+          packUsd: 5,
+          thresholdMicroUsd: 1_000_000,
+          monthlyCapMicroUsd: 10_000_000,
+        },
+        e: E,
+      },
+    );
+    expect(gate404.status).toBe(503);
+    g.state.notFoundRoutes.delete("/ai/auto-reload");
+
+    // Valid config syncs to BillingGate POST /ai/auto-reload and persists locally
+    const okCfg = await send(
+      g.props,
+      R.billingAiCreditsAutoReload,
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: {
+          enabled: true,
+          packUsd: 5,
+          thresholdMicroUsd: 1_000_000,
+          monthlyCapMicroUsd: 10_000_000,
+        },
+        e: E,
+      },
+    );
+    expect(okCfg.status).toBe(200);
+    expect(await okCfg.json()).toEqual({
+      enabled: true,
+      thresholdMicroUsd: 1_000_000,
+      packUsd: 5,
+      monthlyCapMicroUsd: 10_000_000,
+      monthlySpentMicroUsd: 0,
+      monthlyPeriodKey: "2026-12",
+    });
+    expect(g.state.lastAutoReload).toMatchObject({
+      install: INSTALL,
+      enabled: true,
+      packUsd: 5,
+      thresholdMicroUsd: 1_000_000,
+      monthlyCapMicroUsd: 10_000_000,
+    });
+
+    // Two $5 auto-reloads succeed ($10 spent = cap)
+    const ar1 = await creditPrepaidTopUp(E, {
+      packUsd: 5,
+      kind: "auto_reload",
+      idempotencyKey: "billing:grant:ar_1",
+      now: DEC_2026,
+    });
+    expect(ar1.credited).toBe(true);
+    const ar2 = await creditPrepaidTopUp(E, {
+      packUsd: 5,
+      kind: "auto_reload",
+      idempotencyKey: "billing:grant:ar_2",
+      now: DEC_2026 + 1_000,
+    });
+    expect(ar2.credited).toBe(true);
+    expect(ar2.prepaidBalanceMicroUsd).toBe(10_000_000);
+
+    // Third $5 auto-reload in the same month is REFUSED (cap reached!)
+    await expect(
+      creditPrepaidTopUp(E, {
+        packUsd: 5,
+        kind: "auto_reload",
+        idempotencyKey: "billing:grant:ar_3",
+        now: DEC_2026 + 2_000,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      details: { reason: "auto_reload_cap_reached" },
+    });
+
+    const rec = evaluateAutoReload({
+      prepaidBalanceMicroUsd: 500_000,
+      autoReload: {
+        enabled: true,
+        thresholdMicroUsd: 1_000_000,
+        packUsd: 5,
+        monthlyCapMicroUsd: 10_000_000,
+        monthlySpentMicroUsd: 10_000_000,
+        monthlyPeriodKey: "2026-12",
+      },
+    });
+    expect(rec.shouldReload).toBe(false);
+    expect(rec.reason).toBe("monthly_cap_reached");
+
+    // Next UTC month (2027-01): monthly cap resets and auto-reload works again
+    const arJan = await creditPrepaidTopUp(E, {
+      packUsd: 5,
+      kind: "auto_reload",
+      idempotencyKey: "billing:grant:ar_jan_1",
+      now: JAN_2027,
+    });
+    expect(arJan.credited).toBe(true);
+    expect(arJan.prepaidBalanceMicroUsd).toBe(15_000_000);
+
+    // Disabling auto-reload blocks further initiated auto-reloads
+    await updateAutoReloadConfig(
+      E,
+      { enabled: false },
+      { now: JAN_2027 + 1_000 },
+    );
+    await expect(
+      creditPrepaidTopUp(E, {
+        packUsd: 5,
+        kind: "auto_reload",
+        idempotencyKey: "billing:grant:ar_jan_2",
+        now: JAN_2027 + 2_000,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      details: { reason: "auto_reload_disabled" },
+    });
+
+    // Confirmed paid auto-reload + top-up grants from trusted BillingGate GET /ai/topups
+    // STILL ingest idempotently without aborting sync (even while local auto-reload is off
+    // or a backdated Dec grant arrives after Jan), and NEVER roll auto_reload_month backwards!
+    g.state.grants = [
+      {
+        grantId: "gr_paid_ar_backdated_dec",
+        packUsd: 5,
+        creditMicroUsd: 5_000_000,
+        kind: "auto_reload",
+        sessionId: "cs_paid_ar_dec_backdated",
+        createdAt: DEC_2026 + 5_000,
+      },
+      {
+        grantId: "gr_paid_topup_after_ar",
+        packUsd: 5,
+        creditMicroUsd: 5_000_000,
+        kind: "prepaid_topup",
+        sessionId: "cs_paid_topup_after_ar",
+        createdAt: JAN_2027 + 3_000,
+      },
+    ];
+    const syncAfterDisable = await send(
+      g.props,
+      R.billingAiCreditsSync,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {},
+        e: E,
+      },
+    );
+    expect(syncAfterDisable.status).toBe(200);
+    expect(
+      AiCreditsSyncResponseSchema.parse(await syncAfterDisable.json()),
+    ).toEqual({
+      synced: true,
+      appliedCount: 2,
+      duplicateCount: 0,
+      creditedMicroUsd: 10_000_000,
+      prepaidBalanceMicroUsd: 25_000_000,
+    });
+
+    // auto_reload_month MUST NOT have rolled backwards to 2026-12!
+    const accRow = await env.DB.prepare(
+      "SELECT auto_reload_month, auto_reload_month_spent_micro_usd FROM ai_credit_accounts WHERE scope_id = 'workspace'",
+    ).first<{
+      auto_reload_month: string | null;
+      auto_reload_month_spent_micro_usd: number;
+    }>();
+    expect(accRow?.auto_reload_month).toBe("2027-01");
+    expect(accRow?.auto_reload_month_spent_micro_usd).toBe(5_000_000);
+
+    // Re-enabling auto-reload in Jan with $10 cap still sees the $5 already spent in Jan from ledger
+    // (cannot bypass monthly cap by interleaving a backdated Dec grant!).
+    await updateAutoReloadConfig(
+      E,
+      { enabled: true, packUsd: 5, monthlyCapMicroUsd: 10_000_000 },
+      { now: JAN_2027 + 4_000 },
+    );
+    const arJan2 = await creditPrepaidTopUp(E, {
+      packUsd: 5,
+      kind: "auto_reload",
+      idempotencyKey: "billing:grant:ar_jan_cap_2",
+      now: JAN_2027 + 5_000,
+    });
+    expect(arJan2.credited).toBe(true);
+    await expect(
+      creditPrepaidTopUp(E, {
+        packUsd: 5,
+        kind: "auto_reload",
+        idempotencyKey: "billing:grant:ar_jan_cap_3",
+        now: JAN_2027 + 6_000,
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      details: { reason: "auto_reload_cap_reached" },
+    });
+  });
+});
