@@ -3,6 +3,7 @@
 // new tool or write route is classified.
 import {
   AttachArtifactInputSchema,
+  HostedAiDraftInputSchema,
   PlaceAskBodySchema,
   PublishInputSchema,
   SitePutSchema,
@@ -18,6 +19,7 @@ import {
 } from "../src/mcp/memory-guard.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { READ_TOOLS } from "../src/mcp/write-tools.js";
+import ai from "../src/routes/ai.ts?raw";
 import artifacts from "../src/routes/artifacts.ts?raw";
 import attachments from "../src/routes/attachments.ts?raw";
 import comments from "../src/routes/comments.ts?raw";
@@ -95,6 +97,7 @@ const BULK_MEMBER_ROUTES = [
 
 /** Routes outside /artifacts and /uploads that take an artifact id in the body or serve one. */
 const BODY_TARGET_ROUTES = [
+  "POST /api/v1/ai/draft",
   "POST /api/v1/design",
   "PUT /api/v1/sites/:host",
   "DELETE /api/v1/sites/:host",
@@ -249,6 +252,7 @@ it("classifies Design creates separately from existing-artifact writes and reads
 
 /** The body schema of each body-targeted route; a body target with no entry fails. */
 const BODY_SCHEMAS: Record<string, Z> = {
+  "POST /api/v1/ai/draft": HostedAiDraftInputSchema,
   "POST /api/v1/artifacts": PublishInputSchema,
   "POST /api/v1/design": schemaOf("design_create"),
   "POST /api/v1/artifacts/:id/attachments": AttachArtifactInputSchema,
@@ -299,6 +303,7 @@ describe("memory guard route classification (#1218)", () => {
     // to readCapped; a handler that reads the stream itself (jsonBody) would
     // find it spent and answer 400. Map each body-target route to its source.
     const SOURCE: Record<string, string> = {
+      "POST /api/v1/ai/draft": ai,
       "POST /api/v1/artifacts": artifacts,
       "POST /api/v1/design": artifacts,
       "POST /api/v1/artifacts/:id/attachments": attachments,
@@ -329,6 +334,8 @@ describe("memory guard route classification (#1218)", () => {
 
   it("guards the memory-specific writes on a memory item", () => {
     for (const k of [
+      "POST /api/v1/ai/draft",
+      "POST /api/v1/artifacts/:id/ai/ask",
       "POST /api/v1/artifacts/:id/agent-actions",
       "POST /api/v1/artifacts/:id/agent-actions/:runId/cancel",
       "PUT /api/v1/artifacts/:id/ask-slots/:key",

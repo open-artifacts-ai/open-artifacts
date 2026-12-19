@@ -219,6 +219,7 @@ import {
 import { mutedSet } from "./inbox-mutes.js";
 import {
   isGuestMember,
+  isGuestUser,
   isOutsideMember,
   isOutsideUser,
   MentionGate,
@@ -2673,8 +2674,6 @@ export type ExtrasOpts = {
   irreversible?: true;
   /** #1218: server-preallocated thread & root comment IDs so D1 bindings exist BEFORE the DO card becomes answerable. */
   preallocatedIds?: { threadId: string; commentId: string };
-  /** #5211: suppresses automatic background @Assistant reply when called from /ai/ask itself. */
-  skipHostedAiAutoTrigger?: boolean;
 };
 
 type Resolved = {
@@ -3063,7 +3062,13 @@ async function resolveExtras(
     if (a || !viewerId) return a;
     if (isHostedAiAgentKey(key)) {
       const u = await getUser(env, viewerId);
-      if (!u || !(await isHostedAiEnabled(env, u))) return;
+      if (
+        !u ||
+        isGuestUser(u) ||
+        isOutsideUser(env, u) ||
+        !(await isHostedAiEnabled(env, u))
+      )
+        return;
       return {
         ...hostedAiRosterEntry(),
         userId: viewerId,
@@ -5654,7 +5659,13 @@ export async function addThread(
   ...args: Parameters<typeof addThreadInner>
 ): ReturnType<typeof addThreadInner> {
   let written: StoredComment | undefined;
-  const opts: ExtrasOpts = { ...args[5], written: (c) => (written = c) };
+  const opts: ExtrasOpts = {
+    ...args[5],
+    written: (c) => {
+      written = c;
+      args[5]?.written?.(c);
+    },
+  };
   const t = await addThreadInner(
     args[0],
     args[1],
@@ -5696,7 +5707,13 @@ export async function addReply(
   ...args: Parameters<typeof addReplyInner>
 ): ReturnType<typeof addReplyInner> {
   let written: StoredComment | undefined;
-  const opts: ExtrasOpts = { ...args[7], written: (c) => (written = c) };
+  const opts: ExtrasOpts = {
+    ...args[7],
+    written: (c) => {
+      written = c;
+      args[7]?.written?.(c);
+    },
+  };
   const c = await addReplyInner(
     args[0],
     args[1],

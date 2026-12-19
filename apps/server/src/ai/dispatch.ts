@@ -29,6 +29,7 @@ import { isOutsideUser } from "../services/mention-guards.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import { runHostedAiTurn } from "./loop.js";
 import type { HostedAiMeter } from "./meter-types.js";
+import { wrapUntrustedContent } from "./tools.js";
 
 /** Optional test-only callback sink for observing waitUntil tasks without storing Promises in module scope. */
 let taskObserver: ((task: Promise<unknown>) => void) | null = null;
@@ -120,7 +121,7 @@ export async function runHostedAiAsk(args: {
     ...(exec ? { ctx: exec } : {}),
   };
 
-  // Record the user's prompt in the thread (without re-triggering background @Assistant hook).
+  // Record the user's prompt in the thread.
   let threadId = input.threadId;
   if (threadId) {
     await addReply(
@@ -131,7 +132,7 @@ export async function runHostedAiAsk(args: {
       userViewer,
       input.prompt,
       {},
-      { moderator, after, skipHostedAiAutoTrigger: true },
+      { moderator, after },
     );
   } else {
     const created = await addThread(
@@ -144,7 +145,7 @@ export async function runHostedAiAsk(args: {
         body: input.prompt,
         notifyPageAgent: false,
       },
-      { moderator, after, skipHostedAiAutoTrigger: true },
+      { moderator, after },
     );
     threadId = created.id;
   }
@@ -162,7 +163,7 @@ export async function runHostedAiAsk(args: {
     now,
     contextLines: [
       `- Target page ID: ${artifact.id}`,
-      `- Target page title: ${artifact.title}`,
+      `- Target page title: ${wrapUntrustedContent("page_title", artifact.title)}`,
       `- Target page format: ${artifact.format}`,
       `- Active comment thread ID: ${threadId}`,
       "- Use `get_artifact` to inspect the page if needed, `edit_doc` for Live Doc edits, and `add_comment` if you want to post an Ask card.",
@@ -227,6 +228,12 @@ export async function runHostedAiDraft(args: {
   now?: () => number;
 }): Promise<HostedAiDraftResult> {
   const { env, user, caller, input, exec, meter, now } = args;
+  if (isGuestRole(user.role) || isOutsideUser(env, user)) {
+    throw new ApiError(
+      "forbidden",
+      "Only team members can draft with @Assistant.",
+    );
+  }
   const requestedFormat = input.format ?? "markdown";
   const requestedVisibility = input.visibility ?? "private";
   const titleHint = input.title ?? deriveDraftTitle(input.prompt);
@@ -339,7 +346,8 @@ export function scheduleHostedAiCommentReply(args: {
         artifactId,
         threadId,
         contextLines: [
-          `- Mentioned in comment thread ${threadId} on page ${artifactId} ("${proof.artifact.title}", format: ${proof.artifact.format}).`,
+          `- Mentioned in comment thread ${threadId} on page ${artifactId} (format: ${proof.artifact.format}).`,
+          `- Page title: ${wrapUntrustedContent("page_title", proof.artifact.title)}`,
           "- Use tools as needed to read the page, edit the Live Doc, check memory, or post an Ask card.",
         ],
         onStatus: (status) => broadcastAiStatus(env, proof, status),

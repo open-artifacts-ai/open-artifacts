@@ -304,13 +304,13 @@ export async function runHostedAiTurn(
       }
 
       steps += 1;
-      modelInvoked = true;
       const res = await invokeWorkersAiChat(env, {
         messages,
         tools,
         model,
         reasoningEffort,
       });
+      modelInvoked = true;
       usage = addUsage(usage, res.usage);
 
       if (res.content.trim()) {

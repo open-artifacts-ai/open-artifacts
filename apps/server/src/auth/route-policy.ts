@@ -299,7 +299,9 @@ export const enforcePolicy = (
     const flagChecked = reqFlags.length > 0;
     if (flagChecked) {
       const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
-        allowStale: !reqFlags.includes(AGENT_ACTIONS_FLAG),
+        allowStale:
+          !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+          !reqFlags.includes(HOSTED_AI_FLAG),
       });
       for (const flagKey of reqFlags) {
         if (flags[flagKey] !== true) throw notFound();

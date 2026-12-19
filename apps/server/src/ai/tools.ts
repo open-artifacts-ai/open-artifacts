@@ -3,6 +3,7 @@ import {
   anchorInputSchema,
   DOC_ENTRY,
   EditDocBodySchema,
+  FormatSchema,
   type HostedAiStatusPhase,
   IdSchema,
   type ListQuery,
@@ -11,20 +12,21 @@ import {
   MemoryReadInputSchema,
   MemorySearchInputSchema,
   MemorySearchScopeSchema,
-  PublishInputSchema,
   SaveMemoryInputSchema,
   viewerPath,
 } from "@oa/shared";
 import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
-import { canCtx, capOfCaller } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { canCtx, capOfCaller, suspendedMember } from "../auth/authz.js";
+import { can, capsReads, isGuestRole, orgCan } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { memoryTargets } from "../mcp/memory-guard.js";
 import {
   authorizePage,
   type RequestCaller,
   readLiveDocText,
+  refuseMemoryWrite,
 } from "../page-reads/index.js";
 import { toRuntimeApiError } from "../runtime/do.js";
 import type { AgentAttr } from "../services/agent-usage.js";
@@ -151,10 +153,13 @@ export function statusForTool(toolName: string): {
 
 /** Wraps untrusted user/document content so the model treats it strictly as data. */
 export function wrapUntrustedContent(source: string, text: string): string {
+  const neutralized = text
+    .replace(/<\/untrusted_content\b/gi, "&lt;/untrusted_content")
+    .replace(/<untrusted_content\b/gi, "&lt;untrusted_content");
   const clipped =
-    text.length > MAX_TOOL_CONTENT_CHARS
-      ? `${text.slice(0, MAX_TOOL_CONTENT_CHARS)}\n[truncated]`
-      : text;
+    neutralized.length > MAX_TOOL_CONTENT_CHARS
+      ? `${neutralized.slice(0, MAX_TOOL_CONTENT_CHARS)}\n[truncated]`
+      : neutralized;
   const safeSource = source.replace(/["<>]/g, "");
   return `<untrusted_content source="${safeSource}">\n${clipped}\n</untrusted_content>`;
 }
@@ -370,7 +375,10 @@ export function hostedAiToolDefinitions(): AiToolDefinition[] {
         parameters: {
           type: "object",
           properties: {
-            query: { type: "string" },
+            q: {
+              type: "string",
+              description: "Natural-language search query.",
+            },
             project: { type: "string" },
             scopes: {
               type: "array",
@@ -379,9 +387,9 @@ export function hostedAiToolDefinitions(): AiToolDefinition[] {
                 enum: [...MemorySearchScopeSchema.options],
               },
             },
-            limit: { type: "integer", minimum: 1, maximum: 20 },
+            limit: { type: "integer", minimum: 1, maximum: 30 },
           },
-          required: ["query"],
+          required: ["q"],
           additionalProperties: false,
         },
       },
@@ -428,7 +436,7 @@ export function hostedAiToolDefinitions(): AiToolDefinition[] {
             alwaysOn: { type: "boolean" },
             expectedVersion: { type: "integer", minimum: 1 },
             sources: { type: "array", items: { type: "object" } },
-            ttl: { type: "string" },
+            ttl: { type: ["integer", "null"], minimum: 1 },
           },
           required: ["title", "summary", "body"],
           additionalProperties: false,
@@ -449,7 +457,20 @@ const GetArtifactArgs = z.strictObject({
 const ListArtifactsArgs = z.strictObject({
   limit: z.number().int().min(1).max(50).optional(),
   cursor: z.string().optional(),
-  format: z.string().optional(),
+  format: FormatSchema.optional(),
+});
+
+const PublishArtifactArgs = z.strictObject({
+  id: IdSchema.optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(1_000).optional(),
+  format: z.enum(["doc", "markdown", "html", "code"]).optional(),
+  content: z.string().optional(),
+  message: z.string().max(500).optional(),
+  visibility: z.enum(["private", "team"]).optional(),
+  spaceId: IdSchema.optional(),
+  folderId: IdSchema.optional(),
+  expectedVersion: z.number().int().min(1).optional(),
 });
 
 const SearchArtifactsArgs = z.strictObject({
@@ -607,7 +628,11 @@ export async function executeHostedAiTool(
         const result = await list(
           ctx.env,
           ctx.caller,
-          { limit: input.limit ?? 20, cursor: input.cursor } as ListQuery,
+          {
+            limit: input.limit ?? 20,
+            cursor: input.cursor,
+            ...(input.format ? { format: input.format } : {}),
+          } as ListQuery,
           { excludeMemory: true, maxBytes: 12_000 },
         );
         return {
@@ -665,21 +690,42 @@ export async function executeHostedAiTool(
             },
           };
         }
-        const parsed = PublishInputSchema.parse({
+        const parsed = PublishArtifactArgs.parse({
           ...rawArgs,
           ...(rawArgs.visibility === undefined && rawArgs.id === undefined
             ? { visibility: "private" }
             : {}),
         });
-        if (parsed.visibility === "public") {
+        if (parsed.id !== undefined && parsed.visibility !== undefined) {
           return {
             ok: false,
             output: {
               error: "tool_forbidden",
-              message: "Autonomous public publishing is forbidden.",
+              message:
+                "Changing visibility on an existing page is not permitted autonomously. Post an Ask card for the user to approve.",
             },
           };
         }
+        if (
+          parsed.id === undefined &&
+          !orgCan(ctx.user, "artifact.create", {
+            cap: capOfCaller(ctx.caller),
+            suspended: suspendedMember(ctx.user),
+          })
+        ) {
+          throw new ApiError(
+            "space_forbidden",
+            "You do not have permission to create pages here.",
+          );
+        }
+        // #1218 Memory Guard: never mutate a sealed memory item or publish into a sealed memory folder via general tools.
+        await refuseMemoryWrite(
+          ctx.env,
+          ctx.user.id,
+          memoryTargets("tool", "publish_artifact", {
+            input: parsed as Record<string, unknown>,
+          }),
+        );
         const res = await publish(
           ctx.env,
           ctx.user,
@@ -708,6 +754,12 @@ export async function executeHostedAiTool(
         const { id, ...rest } = rawArgs;
         const docId = IdSchema.parse(id);
         const body = EditDocBodySchema.parse(rest);
+        // #1218 Memory Guard: never edit a sealed memory item via edit_doc.
+        await refuseMemoryWrite(
+          ctx.env,
+          ctx.user.id,
+          memoryTargets("tool", "edit_doc", { input: { id: docId } }),
+        );
         const res = await editDoc(
           ctx.env,
           ctx.user,
@@ -760,9 +812,26 @@ export async function executeHostedAiTool(
                 ...(c.ask
                   ? {
                       ask: {
-                        question: c.ask.question,
+                        question: wrapUntrustedContent(
+                          `ask:${c.id}`,
+                          c.ask.question,
+                        ),
                         closed: c.ask.closed,
-                        answer: c.ask.answer ?? null,
+                        answer: c.ask.answer
+                          ? {
+                              ...c.ask.answer,
+                              ...(c.ask.answer.ownWords
+                                ? {
+                                    ownWords: {
+                                      text: wrapUntrustedContent(
+                                        `ask_answer:${c.id}`,
+                                        c.ask.answer.ownWords.text,
+                                      ),
+                                    },
+                                  }
+                                : {}),
+                            }
+                          : null,
                       },
                     }
                   : {}),
@@ -774,6 +843,15 @@ export async function executeHostedAiTool(
 
       case "add_comment": {
         const input = AddCommentArgs.parse(rawArgs);
+        // #1218 Memory Guard (#4333): thread-only writes on a memory page are allowed,
+        // while cross-page ask replaces or ask slots on memory are refused.
+        await refuseMemoryWrite(
+          ctx.env,
+          ctx.user.id,
+          memoryTargets("tool", "add_comment", {
+            input: input as Record<string, unknown>,
+          }),
+        );
         const proof = await authorizePage(
           ctx.env,
           ctx.caller,
@@ -876,7 +954,33 @@ export async function executeHostedAiTool(
         });
         return {
           ok: true,
-          output: res as unknown as Record<string, unknown>,
+          output: {
+            ...res,
+            hits: res.hits.map((hit) => ({
+              ...hit,
+              title: wrapUntrustedContent(`memory_hit:${hit.kind}`, hit.title),
+              snippet: wrapUntrustedContent(
+                `memory_hit:${hit.kind}`,
+                hit.snippet,
+              ),
+              ...(hit.summary !== undefined
+                ? {
+                    summary: wrapUntrustedContent(
+                      `memory_hit:${hit.kind}`,
+                      hit.summary,
+                    ),
+                  }
+                : {}),
+              ...(hit.message !== undefined
+                ? {
+                    message: wrapUntrustedContent(
+                      `memory_hit:${hit.kind}`,
+                      hit.message,
+                    ),
+                  }
+                : {}),
+            })),
+          },
         };
       }
 
@@ -892,9 +996,78 @@ export async function executeHostedAiTool(
           agent: ctx.agent,
           allowWorkspace: true,
         });
+        if (res.kind === "memory") {
+          return {
+            ok: true,
+            output: {
+              ...res,
+              title: wrapUntrustedContent(`memory:${res.id}`, res.title),
+              summary: wrapUntrustedContent(`memory:${res.id}`, res.summary),
+              body: wrapUntrustedContent(`memory:${res.id}`, res.body),
+            },
+          };
+        }
+        if (res.kind === "artifact") {
+          return {
+            ok: true,
+            output: {
+              ...res,
+              title: wrapUntrustedContent(`artifact:${res.id}`, res.title),
+              ...(res.description !== null
+                ? {
+                    description: wrapUntrustedContent(
+                      `artifact:${res.id}`,
+                      res.description,
+                    ),
+                  }
+                : {}),
+              ...(res.message !== null
+                ? {
+                    message: wrapUntrustedContent(
+                      `artifact:${res.id}`,
+                      res.message,
+                    ),
+                  }
+                : {}),
+              content: wrapUntrustedContent(`artifact:${res.id}`, res.content),
+            },
+          };
+        }
         return {
           ok: true,
-          output: res as unknown as Record<string, unknown>,
+          output: {
+            ...res,
+            comments: res.comments.map((c) => ({
+              ...c,
+              body: wrapUntrustedContent(`comment:${c.id}`, c.body),
+              ...(c.ask
+                ? {
+                    ask: {
+                      ...c.ask,
+                      question: wrapUntrustedContent(
+                        `ask:${c.id}`,
+                        c.ask.question,
+                      ),
+                      ...(c.ask.answer
+                        ? {
+                            answer: {
+                              ...c.ask.answer,
+                              ...(c.ask.answer.ownWords !== undefined
+                                ? {
+                                    ownWords: wrapUntrustedContent(
+                                      `ask_answer:${c.id}`,
+                                      c.ask.answer.ownWords,
+                                    ),
+                                  }
+                                : {}),
+                            },
+                          }
+                        : {}),
+                    },
+                  }
+                : {}),
+            })),
+          },
         };
       }
 

@@ -10,6 +10,7 @@ import {
   HOSTED_AI_AGENT_KEY,
   isId,
   LIVE_ASK_SEEN_MAX,
+  MENTIONS_MAX,
   MentionCandidatesBodySchema,
   MOBILE_NATIVE_ACTIONS_FLAG,
   MOBILE_NATIVE_COMMENTS_FLAG,
@@ -884,8 +885,11 @@ export function mountComments(app: AppType): void {
       (explicitHostedMention || bodyHostedMention) &&
       user !== null &&
       (await isHostedAiEnabled(c.env, user, execCtx(c)));
+    const canAppendHostedMention =
+      (raw.data.mentions?.length ?? 0) + (raw.data.people?.length ?? 0) <
+      MENTIONS_MAX;
     const threadBody =
-      hostedAiOn && bodyHostedMention
+      hostedAiOn && bodyHostedMention && canAppendHostedMention
         ? {
             ...raw.data,
             mentions: [
@@ -894,6 +898,7 @@ export function mountComments(app: AppType): void {
             ],
           }
         : raw.data;
+    let written = false;
     const t = await addThread(
       c.env,
       artifact,
@@ -904,6 +909,9 @@ export function mountComments(app: AppType): void {
         moderator,
         canShare,
         mobile,
+        written: () => {
+          written = true;
+        },
         allowUnsharedPeople: interactiveSession(c),
         after: {
           version: artifact.currentVersion,
@@ -912,7 +920,7 @@ export function mountComments(app: AppType): void {
         },
       },
     );
-    if (hostedAiOn && user) {
+    if (written && hostedAiOn && user) {
       scheduleHostedAiCommentReply({
         env: c.env,
         user,
@@ -977,8 +985,10 @@ export function mountComments(app: AppType): void {
       (explicitHostedMention || bodyHostedMention) &&
       user !== null &&
       (await isHostedAiEnabled(c.env, user, execCtx(c)));
+    const canAppendHostedMention =
+      (rawMentions?.length ?? 0) + (people?.length ?? 0) < MENTIONS_MAX;
     const mentions =
-      hostedAiOn && bodyHostedMention
+      hostedAiOn && bodyHostedMention && canAppendHostedMention
         ? [...(rawMentions ?? []), { key: HOSTED_AI_AGENT_KEY }]
         : rawMentions;
     const seenThrough = new Date().toISOString();

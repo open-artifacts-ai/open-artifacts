@@ -5,6 +5,7 @@ import {
 } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logError } from "../log.js";
 
 export type AiRole = "system" | "user" | "assistant" | "tool";
 
@@ -220,8 +221,17 @@ export async function invokeWorkersAiChat(
   };
   const gatewayId = env.AI_GATEWAY_ID?.trim();
   const options = gatewayId ? { gateway: { id: gatewayId } } : undefined;
-  const raw = options
-    ? await ai.run(model, payload, options)
-    : await ai.run(model, payload);
+  let raw: unknown;
+  try {
+    raw = options
+      ? await ai.run(model, payload, options)
+      : await ai.run(model, payload);
+  } catch (err) {
+    logError("hosted_ai_run_failed", err, { model });
+    throw new ApiError(
+      "ai_unavailable",
+      "Hosted AI is temporarily unavailable. Please try again.",
+    );
+  }
   return parseWorkersAiResponse(raw);
 }
