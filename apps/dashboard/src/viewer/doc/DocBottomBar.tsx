@@ -6,6 +6,7 @@ import {
   type Comment as CommentRecord,
   type CommentThread,
   DOCS_IMAGES_FLAG,
+  HOSTED_AI_FLAG,
 } from "@oa/shared";
 import {
   Button,
@@ -52,10 +53,27 @@ import {
   Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  HostedAiCreditsExhaustedCard,
+  HostedAiMark,
+  HostedAiModelBadge,
+  HostedAiModelPicker,
+  HostedAiStreamLine,
+} from "../../ai/HostedAiBits";
+import {
+  isCreditsExhaustedError,
+  isHostedAiAgent,
+  isSelfHostedAiLimitError,
+  modelWeightOf,
+  parseCreditsExhaustedError,
+  useAiCredits,
+  useAssistantPrefs,
+  useHostedAiAsk,
+} from "../../api/ai";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
-import { useFlag } from "../../api/useFlag";
+import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
 import { usePaletteEnabled } from "../../layout/shortcuts";
 import { editorKeepsLinkKey } from "../../palette/shortcut";
@@ -262,10 +280,12 @@ export function pickDefaultAgent(
     const match = liveAgents.find((a) => a.key === pageAgentKey);
     if (match) return match;
   }
-  const listening = liveAgents.find(
+  const localAgents = liveAgents.filter((a) => !isHostedAiAgent(a));
+  const pool = localAgents.length > 0 ? localAgents : liveAgents;
+  const listening = pool.find(
     (a) => a.askState === undefined || a.askState === "listening",
   );
-  return listening ?? liveAgents[0] ?? null;
+  return listening ?? pool[0] ?? null;
 }
 
 /** Q1 framing suffix appended to agent-targeted Ask Agent comments. */
@@ -630,13 +650,46 @@ function AskAgentComposer({
   const showCharCount =
     promptTooLong || trimmedPrompt.length >= Math.max(0, maxPromptLen - 200);
 
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const meQ = useMePassiveQuery();
+  const me = meQ.data ?? null;
+  const isHostedInstance = me?.instance.hosted === true;
+  const canManageAiBilling =
+    hostedAiOn &&
+    isHostedInstance &&
+    (me?.user.role === "owner" || me?.user.role === "admin");
+  const planTier = me?.instance.billing?.tier ?? "free";
+  const isPaidPlan =
+    planTier === "solo" || planTier === "team" || planTier === "business";
+  const { prefs: assistantPrefs, setPrefs: setAssistantPrefs } =
+    useAssistantPrefs(me?.user.id);
+  const assistantCreditsQ = useAiCredits(canManageAiBilling);
+  const hostedAsk = useHostedAiAsk(artifactId);
+  const [hostedExhausted, setHostedExhausted] = useState<{
+    planTier: typeof planTier;
+    canTopUp: boolean;
+    canUpgrade: boolean;
+  } | null>(null);
+  const [hostedAskDismissed, setHostedAskDismissed] = useState(false);
+
   const createThread = useCreateThread(artifactId, guest);
+  const isHostedTarget = hostedAiOn && isHostedAiAgent(targetAgent);
+  const isAskPending = createThread.isPending || hostedAsk.isPending;
+  const effectiveModel =
+    !isPaidPlan && assistantPrefs.model !== "deepseek"
+      ? "deepseek"
+      : assistantPrefs.model;
+  const effectiveWeight = modelWeightOf(
+    effectiveModel,
+    assistantCreditsQ.data?.modelCreditWeights,
+  );
+  const hasLocalAgents = liveAgents.some((a) => !isHostedAiAgent(a));
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (
       !trimmedPrompt ||
-      createThread.isPending ||
+      isAskPending ||
       !synced ||
       pickedOffline ||
       explicitTargetMissing ||
@@ -654,6 +707,8 @@ function AskAgentComposer({
     }
     setSubmitError(null);
     setSubmitNotice(null);
+    setHostedExhausted(null);
+    setHostedAskDismissed(false);
 
     const anchor: AnchorInput =
       capturedAnchor.kind === "whole"
@@ -665,6 +720,42 @@ function AskAgentComposer({
             suffix: capturedAnchor.suffix,
             ...(version && version >= 1 ? { version } : {}),
           };
+
+    if (isHostedTarget) {
+      try {
+        const result = await hostedAsk.mutateAsync({
+          prompt: trimmedPrompt,
+          anchor,
+        });
+        setPrompt("");
+        setSubmitNotice({
+          text: `${assistantPrefs.name} replied.`,
+          mentionsAgent: true,
+        });
+        if (result.threadId) onAskPosted?.(result.threadId);
+      } catch (err) {
+        if (isCreditsExhaustedError(err)) {
+          const d = parseCreditsExhaustedError(err);
+          setHostedExhausted({
+            planTier: d?.planTier ?? planTier,
+            canTopUp: d?.canTopUp ?? canManageAiBilling,
+            canUpgrade: d?.canUpgrade ?? true,
+          });
+        } else if (!isHostedInstance && isSelfHostedAiLimitError(err)) {
+          setHostedExhausted({
+            planTier,
+            canTopUp: false,
+            canUpgrade: false,
+          });
+        } else {
+          setSubmitError({
+            text: errorCopy(err, "Couldn't reach your assistant."),
+            mayMentionAgent: true,
+          });
+        }
+      }
+      return;
+    }
 
     const body = buildAskAgentBody({
       prompt: trimmedPrompt,
@@ -758,14 +849,18 @@ function AskAgentComposer({
                   aria-label={`Target agent: ${targetAgent.name}`}
                   title="Switch target oa-bus agent"
                 >
-                  <AppMark
-                    product={targetAgent.product}
-                    kind={targetAgent.appKind}
-                    name={targetAgent.name}
-                    className="size-3"
-                  />
+                  {isHostedTarget ? (
+                    <HostedAiMark size="xs" />
+                  ) : (
+                    <AppMark
+                      product={targetAgent.product}
+                      kind={targetAgent.appKind}
+                      name={targetAgent.name}
+                      className="size-3"
+                    />
+                  )}
                   <span className="oa-ask-target-name">
-                    @{targetAgent.name}
+                    @{isHostedTarget ? assistantPrefs.name : targetAgent.name}
                   </span>
                   <span
                     className="oa-ask-dot oa-ask-dot-ok"
@@ -913,6 +1008,20 @@ function AskAgentComposer({
           </span>
         )}
 
+        {isHostedTarget &&
+          (isHostedInstance ? (
+            <HostedAiModelPicker
+              model={effectiveModel}
+              onChange={(next) => setAssistantPrefs({ model: next })}
+              isPaidPlan={isPaidPlan}
+              creditsRemaining={assistantCreditsQ.data?.totalRemainingCredits}
+              weights={assistantCreditsQ.data?.modelCreditWeights}
+              ariaLabel="Choose model for this reply"
+            />
+          ) : (
+            <HostedAiModelBadge hosted={false} model={effectiveModel} />
+          ))}
+
         <span
           className="oa-ask-pill oa-ask-pill-ok oa-ask-q1"
           data-ask-q1={isEmptyDoc ? "direct" : "suggest"}
@@ -1053,7 +1162,7 @@ function AskAgentComposer({
           data-ask-send=""
           disabled={
             !trimmedPrompt ||
-            createThread.isPending ||
+            isAskPending ||
             !synced ||
             pickedOffline ||
             explicitTargetMissing ||
@@ -1062,7 +1171,7 @@ function AskAgentComposer({
             promptTooLong
           }
         >
-          <span>{createThread.isPending ? "Sending…" : "Send"}</span>
+          <span>{isAskPending ? "Sending…" : "Send"}</span>
           <span className="oa-fb-kbd oa-fb-kbd-inv" aria-hidden="true">
             {submitShortcut}
           </span>
@@ -1094,6 +1203,46 @@ function AskAgentComposer({
           {maxPromptLen.toLocaleString("en")}). Shorten it to send.
         </p>
       )}
+      {isHostedTarget && hostedAsk.isPending && !hostedAskDismissed && (
+        <div
+          className="oa-ask-status flex items-center justify-between gap-2"
+          role="status"
+          data-hosted-ask-streaming=""
+        >
+          <HostedAiStreamLine label={`${assistantPrefs.name} · Thinking…`} />
+          <button
+            type="button"
+            className="oa-noagent-btn"
+            onClick={() => setHostedAskDismissed(true)}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      {isHostedTarget && hostedExhausted && (
+        <HostedAiCreditsExhaustedCard
+          hosted={isHostedInstance}
+          compact
+          planTier={hostedExhausted.planTier}
+          canTopUp={hostedExhausted.canTopUp}
+          canUpgrade={hostedExhausted.canUpgrade}
+          onRetry={() => {
+            setHostedExhausted(null);
+            void handleSubmit();
+          }}
+        />
+      )}
+      {isHostedTarget &&
+        !hostedAsk.isPending &&
+        !hostedExhausted &&
+        !visibleSubmitError &&
+        !submitNotice && (
+          <p className="oa-ask-status" role="status" data-hosted-ask-hint="">
+            {isHostedInstance
+              ? `${!hasLocalAgents ? "Pre-selected automatically when no local harness is online · " : ""}${effectiveWeight} ${effectiveWeight === 1 ? "credit" : "credits"} / response`
+              : "Runs on your self-hosted AI provider."}
+          </p>
+        )}
       {visibleSubmitError && !promptTooLong && (
         <p className="oa-ask-error" role="alert" data-ask-error="">
           {visibleSubmitError}

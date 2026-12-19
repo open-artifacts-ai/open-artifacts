@@ -28,6 +28,8 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { HostedAiMark, HostedAiModelBadge } from "../../ai/HostedAiBits";
+import { isHostedAiAgent } from "../../api/ai";
 import {
   answerError,
   useAnswerAsk,
@@ -3492,6 +3494,12 @@ export function MentionMenu({
   onMentionOwner,
   unnamedCount = 0,
   anchorRef,
+  hostedAi = false,
+  hosted = true,
+  assistantHandle,
+  assistantCreditsRemaining,
+  assistantCreditWeight = 1,
+  assistantModel,
 }: {
   id: string;
   matches: readonly MentionEntry[];
@@ -3512,6 +3520,18 @@ export function MentionMenu({
   unnamedCount?: number;
   /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
   anchorRef?: { current: HTMLElement | null };
+  /** #5213: true when `agents.hosted_ai` is enabled. */
+  hostedAi?: boolean;
+  /** #5213: true on hosted instances (HOSTED=1), false on self-hosted. */
+  hosted?: boolean;
+  /** #5213: configured built-in assistant handle (without leading @). */
+  assistantHandle?: string;
+  /** #5213: remaining integer AI credits for footer display. */
+  assistantCreditsRemaining?: number | null;
+  /** #5213: integer credit weight per response for the active model. */
+  assistantCreditWeight?: number;
+  /** #5213: active model id or family key for the badge. */
+  assistantModel?: string | null;
 }) {
   const [pos, setPos] = useState<MentionMenuPos | null>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -3708,6 +3728,45 @@ export function MentionMenu({
     );
   };
   const row = (a: MentionEntry, i: number) => {
+    if (hostedAi && isHostedAiAgent(a)) {
+      const displayHandle = assistantHandle || a.name;
+      const weightLabel =
+        assistantCreditWeight === 1
+          ? "1 credit / response"
+          : `${assistantCreditWeight} credits / response`;
+      return (
+        <div
+          key={a.key}
+          id={`${id}-${i}`}
+          role="option"
+          tabIndex={-1}
+          aria-selected={i === active}
+          data-hosted-ai-option=""
+          className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left ${TXT} hover:bg-[var(--oa-accent-soft)] aria-selected:bg-[var(--oa-accent-soft)]`}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onPick(a);
+          }}
+        >
+          <HostedAiMark size="md" presenceDot />
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <b className="font-semibold text-[var(--oa-text)]">
+                @{displayHandle}
+              </b>
+              <HostedAiModelBadge
+                hosted={hosted}
+                model={assistantModel ?? a.model}
+              />
+            </div>
+            <span className={`truncate text-[11.5px] ${MUTED}`}>
+              Your personal assistant
+              {hosted ? ` · ${weightLabel}` : ""}
+            </span>
+          </div>
+        </div>
+      );
+    }
     const isPerson = isPersonKey(a.key);
     const isInvited = isPerson && a.invited === true;
     const label = a.inviteAddress ?? a.name;
@@ -3821,6 +3880,10 @@ export function MentionMenu({
   // remaining slice keeps contiguous People -> Roles -> Sessions runs (#3933).
   const recentEnd = Math.max(0, Math.min(recentCount, matches.length));
   const rest = matches.slice(recentEnd);
+  const hostedIdx = hostedAi
+    ? matches.findIndex((m) => isHostedAiAgent(m))
+    : -1;
+  const hasHostedInMatches = hostedIdx >= 0;
   const agentOffset = rest.findIndex((a) => !isPersonKey(a.key));
   const peopleEnd = recentEnd + (agentOffset < 0 ? rest.length : agentOffset);
   const roleOffset = rest.findIndex((a) => isRoleKey(a.key));
@@ -3865,6 +3928,55 @@ export function MentionMenu({
             ? `No one called "${query.trim()}" here`
             : "No agent works on this page with that name."}
         </p>
+      ) : hasHostedInMatches ? (
+        <>
+          <fieldset className="m-0 min-w-0 border-0 p-0">
+            <legend className="sr-only">Your built-in assistant</legend>
+            <p
+              aria-hidden="true"
+              className={`m-0 px-2.5 pt-1.5 pb-0.5 font-[family-name:var(--oa-font-mono)] text-[11px] tracking-[.06em] uppercase ${MUTED}`}
+            >
+              Your built-in assistant
+            </p>
+            {row(matches[hostedIdx] as MentionEntry, hostedIdx)}
+          </fieldset>
+          {(() => {
+            const otherLocal = matches
+              .map((m, idx) => ({ m, idx }))
+              .filter(({ m, idx }) => idx !== hostedIdx && !isPersonKey(m.key));
+            const otherPeople = matches
+              .map((m, idx) => ({ m, idx }))
+              .filter(({ m }) => isPersonKey(m.key));
+            return (
+              <>
+                {otherLocal.length > 0 && (
+                  <fieldset className="m-0 min-w-0 border-t border-border p-0">
+                    <legend className="sr-only">Connected local agents</legend>
+                    <p
+                      aria-hidden="true"
+                      className={`m-0 px-2.5 pt-1.5 pb-0.5 font-[family-name:var(--oa-font-mono)] text-[11px] tracking-[.06em] uppercase ${MUTED}`}
+                    >
+                      Connected local agents
+                    </p>
+                    {otherLocal.map(({ m, idx }) => row(m, idx))}
+                  </fieldset>
+                )}
+                {otherPeople.length > 0 && (
+                  <fieldset className="m-0 min-w-0 border-t border-border p-0">
+                    <legend className="sr-only">People</legend>
+                    <p
+                      aria-hidden="true"
+                      className={`m-0 px-2.5 pt-1.5 pb-0.5 font-[family-name:var(--oa-font-mono)] text-[11px] tracking-[.06em] uppercase ${MUTED}`}
+                    >
+                      People
+                    </p>
+                    {otherPeople.map(({ m, idx }) => row(m, idx))}
+                  </fieldset>
+                )}
+              </>
+            );
+          })()}
+        </>
       ) : (
         <>
           {recentEnd > 0 && group("Recent", 0, recentEnd)}
@@ -3879,6 +3991,31 @@ export function MentionMenu({
             sessionFrom < matches.length &&
             group("Sessions", sessionFrom, matches.length)}
         </>
+      )}
+      {hostedAi && hasHostedInMatches && (
+        <div className="oa-ai-mm-foot" data-hosted-ai-menu-footer="">
+          {hosted ? (
+            typeof assistantCreditsRemaining === "number" ? (
+              <span
+                style={
+                  assistantCreditsRemaining <= 0
+                    ? { color: "var(--oa-warning)", fontWeight: 550 }
+                    : undefined
+                }
+              >
+                AI credits: {assistantCreditsRemaining.toLocaleString("en-US")}{" "}
+                left
+              </span>
+            ) : (
+              <span>Shared AI credits</span>
+            )
+          ) : (
+            <span>Using your self-hosted AI</span>
+          )}
+          <a href="/settings/agents" onMouseDown={(e) => e.stopPropagation()}>
+            Configure assistant →
+          </a>
+        </div>
       )}
       {unnamedCount > 0 && (
         <div

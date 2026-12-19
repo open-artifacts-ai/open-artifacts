@@ -14,6 +14,7 @@ import { ASK_SLOTS_KEY, invalidateAskSlots } from "../api/askSlots";
 import { ApiClientError, api } from "../api/client";
 import { commentsKey, commentsUnavailable } from "../api/comments";
 import { qk } from "../api/queries";
+import type { AiStatusFrame } from "../api/ai";
 import { connectArtifactEvents, type GoneReason, onWake } from "./liveEvents";
 import { createViewerPresence } from "./presence/roster";
 
@@ -183,6 +184,8 @@ export function useLiveVersions(o: {
   /** Reuse the authorized viewer socket. An interrupted run catches up on hello. */
   onAgentRun?: (run: AgentReceipt) => void;
   onAgentSync?: () => void;
+  /** #5213: live status update from the hosted built-in agent (`ai_status` frame). */
+  onAiStatus?: (status: AiStatusFrame) => void;
   /**
    * A doc open in the live editor: the room already shows every edit, so a
    * newer saved version (its own autosave, #2750) is never held or swapped.
@@ -783,6 +786,10 @@ export function useLiveVersions(o: {
       onEvent: (e) => {
         if (e.type === "agent_run") {
           now.current.o.onAgentRun?.(e.run);
+          return;
+        }
+        if (e.type === "ai_status") {
+          now.current.o.onAiStatus?.(e);
           return;
         }
         if (refetchesComments(e)) {

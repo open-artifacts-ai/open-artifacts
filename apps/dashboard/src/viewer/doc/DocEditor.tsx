@@ -2,6 +2,7 @@ import {
   type ArtifactAgent,
   type CommentThread,
   DOCS_IMAGES_FLAG,
+  HOSTED_AI_FLAG,
   type SelectionAnchor,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -23,6 +24,7 @@ import {
   useState,
 } from "react";
 import type * as Y from "yjs";
+import { BlankDocAssistantPrompt } from "../../ai/HostedAiOnboarding";
 import { useArtifactAgents } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import { dismissToast } from "../../layout/toast";
@@ -567,6 +569,8 @@ function Loaded({
     suggestingEnabled && hasQueryClient ? agentsState.agents : EMPTY_AGENTS;
   const agentsReady = suggestingEnabled && hasQueryClient && agentsState.ready;
   const imagesEnabled = useFlag(DOCS_IMAGES_FLAG);
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const [bodyEmpty, setBodyEmpty] = useState(true);
   const imagesEnabledRef = useRef(imagesEnabled);
   imagesEnabledRef.current = imagesEnabled;
   const imageCanCommentRef = useRef(canComment);
@@ -684,6 +688,17 @@ function Loaded({
       editor.off("update", emit);
     };
   }, [editor, suggestingEnabled]);
+  useEffect(() => {
+    if (!editor || !hostedAiOn) return;
+    const syncEmpty = () => {
+      setBodyEmpty(editor.state.doc.textContent.trim().length === 0);
+    };
+    syncEmpty();
+    editor.on("update", syncEmpty);
+    return () => {
+      editor.off("update", syncEmpty);
+    };
+  }, [editor, hostedAiOn]);
   useEffect(() => {
     if (!suggestionActionsRef) return;
     if (!editor || !suggestingEnabled) {
@@ -1037,6 +1052,18 @@ function Loaded({
               <EditorContent editor={editor} />
             </div>
           </SmartChipContext.Provider>
+          {hostedAiOn &&
+            hasQueryClient &&
+            editable &&
+            canMention &&
+            !guest &&
+            !loading && (
+              <BlankDocAssistantPrompt
+                artifactId={artifactId}
+                visible={bodyEmpty && title.trim().length === 0}
+                onDraftDone={onAskPosted}
+              />
+            )}
           {suggestingEnabled && hasQueryClient && (
             <ArtifactAgentsLoader
               artifactId={artifactId}

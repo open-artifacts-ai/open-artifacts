@@ -7,6 +7,7 @@ import {
   type CommentReactionEmoji,
   type Comment as CommentT,
   type CommentThread,
+  HOSTED_AI_FLAG,
   MENTIONS_MAX,
   type MentionCandidate,
   viewerPath,
@@ -26,7 +27,16 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { HostedAiModelBadge, HostedAiStreamLine } from "../../ai/HostedAiBits";
+import {
+  type AiStatusFrame,
+  isHostedAiAuthor,
+  modelWeightOf,
+  useAiCredits,
+  useAssistantPrefs,
+} from "../../api/ai";
 import { ApiClientError } from "../../api/client";
+import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import {
   commentError,
   isSending,
@@ -801,6 +811,15 @@ function CommentComposer({
   const syncSel = (el: HTMLTextAreaElement) => {
     selRef.current = { start: el.selectionStart, end: el.selectionEnd };
   };
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const meQ = useMePassiveQuery();
+  const isHostedInstance = meQ.data?.instance.hosted === true;
+  const canManageAiBilling =
+    hostedAiOn &&
+    isHostedInstance &&
+    (meQ.data?.user.role === "owner" || meQ.data?.user.role === "admin");
+  const { prefs: assistantPrefs } = useAssistantPrefs(meQ.data?.user.id);
+  const assistantCreditsQ = useAiCredits(canManageAiBilling);
   const [caret, setCaret] = useState(0);
   const [dismissed, setDismissed] = useState<Dismissed[]>([]);
   const [activeOpt, setActiveOpt] = useState(0);
@@ -1617,6 +1636,17 @@ function CommentComposer({
           onMentionOwner={mentionOwner}
           unnamedCount={unnamedCount}
           anchorRef={ref}
+          hostedAi={hostedAiOn}
+          hosted={isHostedInstance}
+          assistantHandle={assistantPrefs.name}
+          assistantCreditsRemaining={
+            assistantCreditsQ.data?.totalRemainingCredits
+          }
+          assistantCreditWeight={modelWeightOf(
+            assistantPrefs.model,
+            assistantCreditsQ.data?.modelCreditWeights,
+          )}
+          assistantModel={assistantPrefs.model}
         />
       )}
       {found && atCap && (
@@ -1883,7 +1913,11 @@ function Who({
   hideTime?: boolean;
   askedBy?: string;
 }) {
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const meQ = useMePassiveQuery();
+  const isHostedInstance = meQ.data?.instance.hosted === true;
   const isAgent = a.kind === "agent";
+  const isHostedAgent = hostedAiOn && isHostedAiAuthor(a);
   return (
     <div className="flex min-w-0 items-start gap-2">
       <PersonCard
@@ -1897,11 +1931,11 @@ function Who({
               {...props}
               className="inline-block cursor-pointer"
             >
-              <AuthorFace a={a} />
+              <AuthorFace a={a} hostedAi={hostedAiOn} />
             </button>
           ) : (
             <span {...props} className="inline-block">
-              <AuthorFace a={a} />
+              <AuthorFace a={a} hostedAi={hostedAiOn} />
             </span>
           )
         }
@@ -1926,13 +1960,17 @@ function Who({
               </button>
             )}
           />
-          {isAgent && (
-            <span
-              data-agent-tag=""
-              className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[length:var(--oa-text-xs)] text-foreground"
-            >
-              agent
-            </span>
+          {isHostedAgent ? (
+            <HostedAiModelBadge hosted={isHostedInstance} model={a.model} />
+          ) : (
+            isAgent && (
+              <span
+                data-agent-tag=""
+                className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[length:var(--oa-text-xs)] text-foreground"
+              >
+                agent
+              </span>
+            )
           )}
           <CommentTime
             at={at}
@@ -2377,6 +2415,8 @@ function ThreadCard({
   statusErr?: string;
 }) {
   const isActive = api.active === t.id;
+  const aiStatuses = useContext(HostedAiStatusesContext);
+  const activeAiStatus = aiStatuses.get(t.id);
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
   const reaction = useToggleReaction(api.artifactId, api.guest);
@@ -2701,6 +2741,11 @@ function ThreadCard({
                 />
               ))}
             </ul>
+          )}
+          {activeAiStatus?.active && (
+            <div className="ml-8" data-thread-ai-status="">
+              <HostedAiStreamLine label={activeAiStatus.label} />
+            </div>
           )}
         </div>
         {reactionError()}
@@ -3034,6 +3079,11 @@ function AsksForYou({
     </button>
   );
 }
+
+/** #5213: live `ai_status` frames keyed by threadId, provided by Shell when `agents.hosted_ai` is on. */
+export const HostedAiStatusesContext = createContext<
+  ReadonlyMap<string, AiStatusFrame>
+>(new Map());
 
 /** The list, header and composers: one body for the column, panel tab and sheet. */
 export function CommentsBody({

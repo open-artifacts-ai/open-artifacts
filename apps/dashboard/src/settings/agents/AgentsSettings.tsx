@@ -3,6 +3,9 @@
 // you let in, Projects (today's Agents › Namespaces) and Roles and access.
 // Plain sections on the Settings page, no inner box and no tabs of its own
 // (mockup tajqieSRhov2WcKy, Screen 2).
+import { HOSTED_AI_FLAG } from "@oa/shared";
+import { HostedAssistantSettingsCard } from "../../ai/HostedAssistantSettingsCard";
+import { useFlag } from "../../api/useFlag";
 import { useDocumentTitle } from "../../layout/useDocumentTitle";
 import { AppsYouLetIn } from "./Apps";
 import { Projects } from "./Projects";
@@ -30,9 +33,15 @@ const Section = ({
 
 export function AgentsSettings({ ns }: { ns?: string }) {
   useDocumentTitle("Agents");
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   return (
     <div className="grid min-w-0 gap-[var(--oa-space-5)]">
-      <Section id="apps" first>
+      {hostedAiOn && (
+        <Section id="assistant" first>
+          <HostedAssistantSettingsCard />
+        </Section>
+      )}
+      <Section id="apps" first={!hostedAiOn}>
         <AppsYouLetIn />
       </Section>
       <Section id="projects">

@@ -1,0 +1,394 @@
+import type {
+  AiCreditPackUsd,
+  AiModelCreditFamily,
+  BillingTier,
+} from "@oa/shared";
+import { Button } from "@oa/ui/shadcn";
+import { useEffect, useRef, useState } from "react";
+import {
+  formatCreditCount,
+  formatModelBadge,
+  HOSTED_AI_MODEL_OPTIONS,
+  modelWeightOf,
+  useAiCreditsCheckout,
+} from "../api/ai";
+import { errorCopy } from "../api/errorCopy";
+import { useRedirect } from "../auth/redirect";
+import { toast } from "../layout/toast";
+import { AppLink } from "../library/AppLink";
+import "./hostedAi.css";
+
+const PLAN_LABELS: Record<BillingTier, string> = {
+  free: "Free",
+  solo: "Solo",
+  trial: "Team trial",
+  team: "Team",
+  business: "Business",
+};
+
+const PLAN_ALLOWANCE_CREDITS: Record<BillingTier, number> = {
+  free: 10,
+  trial: 10,
+  solo: 40,
+  team: 400,
+  business: 1000,
+};
+
+/** Exact Open Artifacts built-in assistant mark tile from DoR v8. */
+export function HostedAiMark({
+  size = "md",
+  presenceDot = false,
+  className = "",
+}: {
+  size?: "xs" | "sm" | "md" | "lg" | "xl";
+  presenceDot?: boolean;
+  className?: string;
+}) {
+  const iconSize =
+    size === "xs"
+      ? 9
+      : size === "sm"
+        ? 11
+        : size === "lg"
+          ? 15
+          : size === "xl"
+            ? 16
+            : 13;
+  const sizeCls = size === "md" ? "" : ` oa-ai-face-${size}`;
+  return (
+    <span
+      className={`oa-ai-face${sizeCls}${className ? ` ${className}` : ""}`}
+      data-hosted-ai-mark=""
+      aria-hidden="true"
+    >
+      <svg
+        width={iconSize}
+        height={iconSize}
+        viewBox="0 0 32 32"
+        aria-hidden="true"
+      >
+        <path
+          fill="currentColor"
+          d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"
+        />
+        {(size === "md" || size === "lg" || size === "xl") && (
+          <path
+            fill="currentColor"
+            opacity="0.65"
+            d="M12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"
+          />
+        )}
+      </svg>
+      {presenceDot && (
+        <span className="oa-ai-presence-dot" aria-hidden="true" />
+      )}
+    </span>
+  );
+}
+
+/** Product-native model attribution badge (never exposes infra vendor names). */
+export function HostedAiModelBadge({
+  hosted,
+  model,
+  tone,
+}: {
+  hosted: boolean;
+  model?: string | null;
+  tone?: "ok" | "acc" | "warn";
+}) {
+  return (
+    <span
+      className={`oa-ai-model-tag${tone ? ` ${tone}` : ""}`}
+      data-hosted-ai-badge=""
+    >
+      {formatModelBadge(hosted, model)}
+    </span>
+  );
+}
+
+/** Live streaming status line (`role="status"`) while the assistant runs. */
+export function HostedAiStreamLine({
+  label,
+  className = "",
+}: {
+  label: string;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`oa-ai-stream-line${className ? ` ${className}` : ""}`}
+      role="status"
+      data-hosted-ai-stream=""
+    >
+      <span className="oa-ai-pulse-dot" aria-hidden="true" />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+/** Inline per-turn model picker (`DeepSeek v4.1 Flash ▾`) for Ask bar & Blank doc prompt. */
+export function HostedAiModelPicker({
+  model,
+  onChange,
+  isPaidPlan,
+  creditsRemaining,
+  weights,
+  menuDirection = "up",
+  ariaLabel = "Choose model for this reply",
+}: {
+  model: AiModelCreditFamily;
+  onChange: (next: AiModelCreditFamily) => void;
+  isPaidPlan: boolean;
+  creditsRemaining?: number | null;
+  weights?: Partial<Record<AiModelCreditFamily, number>>;
+  menuDirection?: "up" | "down";
+  ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const effectiveKey: AiModelCreditFamily =
+    !isPaidPlan && model !== "deepseek" ? "deepseek" : model;
+  const current =
+    HOSTED_AI_MODEL_OPTIONS.find((m) => m.key === effectiveKey) ??
+    HOSTED_AI_MODEL_OPTIONS[0];
+  const exhausted =
+    typeof creditsRemaining === "number" && creditsRemaining <= 0;
+
+  return (
+    <div ref={wrapRef} className="oa-ai-mp-wrap" data-hosted-ai-model-picker="">
+      <button
+        type="button"
+        className="oa-ai-mp-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>{current.shortName}</span>
+        <span aria-hidden="true" style={{ fontSize: 9, opacity: 0.75 }}>
+          ▾
+        </span>
+      </button>
+      {open && (
+        <div
+          className={`oa-ai-mp-menu${menuDirection === "down" ? " down" : ""}`}
+          role="menu"
+          aria-label="Select model"
+        >
+          {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
+            const disabled = !isPaidPlan && opt.paidOnly;
+            const checked = opt.key === effectiveKey;
+            const w = modelWeightOf(opt.key, weights);
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                className="oa-ai-mp-opt"
+                role="menuitemradio"
+                aria-checked={checked}
+                disabled={disabled}
+                onClick={() => {
+                  if (disabled) return;
+                  onChange(opt.key);
+                  setOpen(false);
+                }}
+              >
+                <span className="oa-ai-mp-opt-l">
+                  <span className="oa-ai-mp-check" aria-hidden="true">
+                    {checked ? "✓" : ""}
+                  </span>
+                  <span>{opt.name}</span>
+                </span>
+                <span className="oa-ai-mp-cost">{w} cr</span>
+              </button>
+            );
+          })}
+          {isPaidPlan ? (
+            <div className="oa-ai-mp-foot">
+              <span
+                style={exhausted ? { color: "var(--oa-warning)" } : undefined}
+              >
+                {typeof creditsRemaining === "number"
+                  ? `AI credits: ${creditsRemaining.toLocaleString("en-US")} left`
+                  : "Shared AI credit pool"}
+              </span>
+              <AppLink href="/settings/plan">Billing →</AppLink>
+            </div>
+          ) : (
+            <div className="oa-ai-mp-foot">
+              <span>10 starter credits</span>
+              <AppLink href="/settings/plan">Upgrade →</AppLink>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Inline recovery card rendered on `402 hosted_ai_credits_exhausted` (hosted)
+ * or provider quota/rate refusal (self-hosted).
+ */
+export function HostedAiCreditsExhaustedCard({
+  hosted,
+  compact = false,
+  planTier = "solo",
+  canTopUp = false,
+  canUpgrade = true,
+  resetLabel = "next month",
+  onRetry,
+}: {
+  hosted: boolean;
+  compact?: boolean;
+  planTier?: BillingTier;
+  canTopUp?: boolean;
+  canUpgrade?: boolean;
+  resetLabel?: string;
+  onRetry?: () => void;
+}) {
+  const checkout = useAiCreditsCheckout();
+  const redirect = useRedirect();
+
+  const buyPack = (packUsd: AiCreditPackUsd) => {
+    checkout.mutate(
+      { packUsd },
+      {
+        onSuccess: ({ url }) => redirect(url),
+        onError: (e) =>
+          toast({
+            title: errorCopy(e, "Couldn't open credit pack checkout."),
+            tone: "danger",
+          }),
+      },
+    );
+  };
+
+  if (!hosted) {
+    return (
+      <div
+        className={`oa-ai-exhausted${compact ? " compact" : ""}`}
+        role="alert"
+        data-hosted-ai-exhausted="selfhosted"
+      >
+        <div className="oa-ai-exhausted-h">
+          <strong>Self-hosted AI limit reached</strong>
+        </div>
+        {!compact && (
+          <p>
+            Your self-hosted AI provider returned a rate or quota error. Check
+            your provider account or connect a local harness.
+          </p>
+        )}
+        <div className="oa-ai-exhausted-actions">
+          {onRetry && (
+            <Button size="sm" variant="outline" onClick={onRetry}>
+              Try again
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" asChild>
+            <AppLink href="/settings/connections">
+              Connect local harness →
+            </AppLink>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const planName = PLAN_LABELS[planTier] ?? "Solo";
+  const included = PLAN_ALLOWANCE_CREDITS[planTier] ?? 40;
+
+  return (
+    <div
+      className={`oa-ai-exhausted${compact ? " compact" : ""}`}
+      role="alert"
+      data-hosted-ai-exhausted="hosted"
+    >
+      <div className="oa-ai-exhausted-h">
+        <strong>
+          {compact ? "Out of AI credits (0 left)" : "You’re out of AI credits"}
+        </strong>
+        {!compact && (
+          <span className="oa-ai-model-tag warn">0 credits left</span>
+        )}
+      </div>
+      {!compact && (
+        <p>
+          Your {planName} plan’s {formatCreditCount(included)} monthly AI
+          credits are used up (resets {resetLabel}). Buy a credit pack, upgrade
+          for more monthly credits, or connect your own local AI app for free.
+        </p>
+      )}
+      <div className="oa-ai-exhausted-actions">
+        {canTopUp ? (
+          <>
+            <Button
+              size="sm"
+              disabled={checkout.isPending}
+              onClick={() => buyPack(5)}
+            >
+              {compact ? "Buy 1,000 ($5)" : "Buy 1,000 credits ($5)"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={checkout.isPending}
+              onClick={() => buyPack(20)}
+            >
+              {compact ? "Buy 4,000 ($20)" : "Buy 4,000 ($20)"}
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" asChild>
+            <AppLink href="/settings/plan">
+              {compact ? "Buy 1,000 ($5)" : "Buy 1,000 credits ($5)"}
+            </AppLink>
+          </Button>
+        )}
+        {canUpgrade && (
+          <Button size="sm" variant="outline" asChild>
+            <AppLink href="/settings/plan">
+              {compact ? "Upgrade" : "Upgrade plan"}
+            </AppLink>
+          </Button>
+        )}
+        {compact && (
+          <Button size="sm" variant="ghost" asChild>
+            <AppLink href="/settings/connections">
+              Connect harness free →
+            </AppLink>
+          </Button>
+        )}
+      </div>
+      {!compact && (
+        <div className="oa-ai-exhausted-free">
+          <span>Have Claude Code, Codex, or Antigravity?</span>
+          <AppLink href="/settings/connections">
+            Connect your own harness for free →
+          </AppLink>
+        </div>
+      )}
+    </div>
+  );
+}

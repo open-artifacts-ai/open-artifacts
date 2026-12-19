@@ -4,6 +4,8 @@ import {
   PRESENCE_PALETTE_SIZE,
 } from "@oa/shared";
 import { Bot } from "lucide-react";
+import { HostedAiMark } from "../../ai/HostedAiBits";
+import { isHostedAiAuthor } from "../../api/ai";
 import { AppMark, agentLocation, tidyToken } from "../../bus/AgentApp";
 import { AnimalIcon } from "../presence/animals";
 
@@ -165,13 +167,21 @@ export function AuthorFace({
   small = false,
   medium = false,
   large = false,
+  hostedAi = false,
 }: {
   a: CommentAuthor;
   small?: boolean;
   /** 20px, for the picker rows and who-is-notified menu (#3942). */
   medium?: boolean;
   large?: boolean;
+  /** #5213: true when `agents.hosted_ai` is enabled. */
+  hostedAi?: boolean;
 }) {
+  if (hostedAi && isHostedAiAuthor(a)) {
+    return (
+      <HostedAiMark size={large ? "xl" : small ? "xs" : medium ? "sm" : "md"} />
+    );
+  }
   if (a.kind !== "agent") {
     const invited = a.invited === true;
     const handle = a.handle && `@${a.handle}`;

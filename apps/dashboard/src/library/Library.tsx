@@ -4,6 +4,8 @@ import {
   type AudienceFilter,
   AudienceFilterSchema,
   type Format,
+  HOSTED_AI_FLAG,
+  viewerPath,
 } from "@oa/shared";
 import {
   Button,
@@ -17,6 +19,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Folder as FolderIcon, FolderPlus, FolderUsers } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { HostedAiEmptyLibraryCard } from "../ai/HostedAiOnboarding";
 import { ApiClientError } from "../api/client";
 import { useTopFolders } from "../api/folders";
 import { useOnboardingEvents } from "../api/onboardingEvents";
@@ -517,6 +520,7 @@ export function Library({ scope }: { scope: Scope }) {
     (!showTopFolders || topFoldersQ.isSuccess) &&
     (items.length === 0 || showInspiration);
   useOnboardingEvents(emptyRoot ? "empty_library" : undefined);
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
   const [emptyTitle, emptyText] =
@@ -685,7 +689,14 @@ export function Library({ scope }: { scope: Scope }) {
         !checkingInspiration &&
         !showInspiration &&
         items.length === 0 &&
-        (headerV2 && asks && !format && !agent && !agentVia && !audience ? (
+        (hostedAiOn && libraryRoot && canCreate ? (
+          <HostedAiEmptyLibraryCard
+            spaceId={uploadSpace}
+            onDraftCreated={(artifactId) =>
+              void navigate({ to: viewerPath(artifactId) })
+            }
+          />
+        ) : headerV2 && asks && !format && !agent && !agentVia && !audience ? (
           <NeedsMyAnswerEmpty
             where={spaceName ?? "Library"}
             onClear={() => setAsks(undefined)}
