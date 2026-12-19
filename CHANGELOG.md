@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.541.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.3...v0.541.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* **desktop:** preserve partial memory connection, fix signup reopen/errors, and wire OpenCode/Windsurf/Windows restart ([#5201](https://github.com/open-artifacts-ai/open-artifacts/issues/5201)) ([28627bd](https://github.com/open-artifacts-ai/open-artifacts/commit/28627bd78d8f0f52dc381f5bba4aee092ce692c4))
+
 ## [0.541.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.2...v0.541.3) (2026-12-19)
 
 
