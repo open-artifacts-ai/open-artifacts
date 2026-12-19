@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.542.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.4...v0.542.0) (2026-12-19)
+
+
+### Features
+
+* **billing,ai:** add hosted AI credit ledger, monthly allowances, and Stripe prepaid top-ups ([#5212](https://github.com/open-artifacts-ai/open-artifacts/issues/5212)) ([#5221](https://github.com/open-artifacts-ai/open-artifacts/issues/5221)) ([a7eb7ef](https://github.com/open-artifacts-ai/open-artifacts/commit/a7eb7ef74583d226444031ba0b068a802210ace5))
+* **viewer:** show current version chip in TopNavV2 action cluster ([#5215](https://github.com/open-artifacts-ai/open-artifacts/issues/5215)) ([#5223](https://github.com/open-artifacts-ai/open-artifacts/issues/5223)) ([a436eca](https://github.com/open-artifacts-ai/open-artifacts/commit/a436ecaf6bb5860062baa2c4343cc84c97d65a33))
+
 ## [0.541.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.3...v0.541.4) (2026-12-19)
 
 
