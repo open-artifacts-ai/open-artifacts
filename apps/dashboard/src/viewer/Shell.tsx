@@ -6,6 +6,7 @@ import {
   commentHref,
   DESIGN_HTML_ARTBOARDS_FLAG,
   DOCS_SUGGESTING_FLAG,
+  HOSTED_AI_FLAG,
   INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
   isExpiredMessage,
@@ -36,6 +37,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { AiStatusFrame } from "../api/ai";
 import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
 import { useEsigningFlag } from "../api/esigning";
@@ -78,6 +80,7 @@ import { asksForMe, nextAskFor } from "./comments/asks";
 import {
   CommentsBody,
   CompactComments,
+  HostedAiStatusesContext,
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
@@ -4026,6 +4029,9 @@ const chromeOpen = () =>
     '[role="menu"],[role="dialog"]:not([data-inbox-tray]),[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing],.oa-ask-composer,[data-ask] textarea,[data-edit-source-pane],.ask-undo .snack:not(.sent)',
   ) !== null;
 
+const EMPTY_AI_STATUSES: ReadonlyMap<string, AiStatusFrame> = new Map();
+const AI_STATUS_STALE_MS = 60_000;
+
 function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   const q = useArtifact(id);
   // The comments column's open/closed choice outlives a version swap (each
@@ -4074,7 +4080,56 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   );
   const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   const presenceEnabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentHost = useRef<AgentController | null>(null);
+  const [aiStatuses, setAiStatuses] =
+    useState<ReadonlyMap<string, AiStatusFrame>>(EMPTY_AI_STATUSES);
+  const aiStatusTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const clearAiStatuses = useCallback(() => {
+    for (const timer of aiStatusTimers.current.values()) clearTimeout(timer);
+    aiStatusTimers.current.clear();
+    setAiStatuses((prev) => (prev.size === 0 ? prev : EMPTY_AI_STATUSES));
+  }, []);
+  useEffect(() => {
+    void id;
+    clearAiStatuses();
+    return clearAiStatuses;
+  }, [id, clearAiStatuses]);
+  useEffect(() => {
+    if (!hostedAiOn) clearAiStatuses();
+  }, [hostedAiOn, clearAiStatuses]);
+  const onAiStatus = useCallback(
+    (status: AiStatusFrame) => {
+      if (!hostedAiOn) return;
+      const key = status.threadId ?? "__page__";
+      const existing = aiStatusTimers.current.get(key);
+      if (existing) {
+        clearTimeout(existing);
+        aiStatusTimers.current.delete(key);
+      }
+      if (status.active) {
+        const timer = setTimeout(() => {
+          aiStatusTimers.current.delete(key);
+          setAiStatuses((prev) => {
+            if (!prev.has(key)) return prev;
+            const next = new Map(prev);
+            next.delete(key);
+            return next;
+          });
+        }, AI_STATUS_STALE_MS);
+        aiStatusTimers.current.set(key, timer);
+      }
+      setAiStatuses((prev) => {
+        const next = new Map(prev);
+        if (status.active) next.set(key, status);
+        else next.delete(key);
+        return next;
+      });
+    },
+    [hostedAiOn],
+  );
   const presenceFor =
     presenceEnabled && !embedded && !embed && me.status === "authed"
       ? `${me.me.user.id}/${me.me.user.role}/${me.me.auth?.cap ?? ""}`
@@ -4082,7 +4137,11 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   const live = useLiveVersions({
     id,
     onAgentRun: (run) => agentHost.current?.receive(run),
-    onAgentSync: () => agentHost.current?.sync(),
+    onAgentSync: () => {
+      agentHost.current?.sync();
+      clearAiStatuses();
+    },
+    onAiStatus: hostedAiOn ? onAiStatus : undefined,
     presenceFor,
     data,
     explicit: v,
@@ -4228,93 +4287,97 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     />
   );
   return (
-    <div
-      className="oa-vstack"
-      data-reload-guard={inlineSaveInFlight ? "saving" : undefined}
+    <HostedAiStatusesContext.Provider
+      value={hostedAiOn ? aiStatuses : EMPTY_AI_STATUSES}
     >
-      {layers.map((n) => {
-        const shown = n === version;
-        return (
-          <div
-            // New id/version remounts everything, so a new document never inherits the old bridge.
-            // A doc following Current is live in the room: a newer saved
-            // version never remounts its editor (caret, focus, cursors).
-            key={`${data.id}:${docFollows ? "doc" : v === undefined && n === version ? (nativeLayer.current ?? n) : n}`}
-            className="oa-vlayer"
-            data-preload={n === preload}
-            data-arrived={shown && live.leaving !== null}
-            inert={!shown}
-            aria-hidden={shown ? undefined : true}
-          >
-            <Viewer
-              agentHost={agentHost}
-              embedded={embedded && { ...embedded, panel, setPanel }}
-              artifact={data}
-              version={n}
-              explicitVersion={v !== undefined}
-              newest={live.latest}
-              chromeless={chromeless}
-              colState={colState}
-              designState={designState}
-              designCameras={designCameras}
-              designCommitState={designCommitState}
-              designSelection={designSelection}
-              activeState={activeState}
-              viewState={viewState}
-              authed={authed}
-              anonymous={me.status === "anonymous"}
-              readOnly={authed && me.me.auth?.readOnly === true}
-              role={authed ? me.me.user.role : undefined}
-              hosted={authed && me.me.instance.hosted === true}
-              plan={authed ? me.me.instance.plan : undefined}
-              org={authed ? me.me.instance.name : ""}
-              viewer={
-                authed
-                  ? { email: me.me.user.email, name: me.me.user.name }
-                  : null
-              }
-              meId={authed ? me.me.user.id : null}
-              shown={shown}
-              slot={shown ? slot : undefined}
-              swapped={shown ? live.swapped : null}
-              onClearSwapped={live.clearSwapped}
-              presence={
-                shown && !live.gone && live.presence && presenceFor ? (
-                  <ViewerPresence
-                    artifactId={id}
-                    store={live.presence}
-                    audience={presenceFor}
-                  />
-                ) : null
-              }
-              newer={shown && newer}
-              onLatest={live.held ? live.view : live.jumpToLatest}
-              gone={live.gone}
-              onFrame={(s) => frames.current.set(n, s)}
-              onReady={() => live.ready(n)}
-              onFrameHello={() => live.hello(n)}
-              onDirty={shown ? live.markDirty : undefined}
-              onScroll={
-                shown
-                  ? (p) => {
-                      lastScroll.current = p;
-                    }
-                  : undefined
-              }
-              restoreScroll={
-                n === preload ? () => lastScroll.current : undefined
-              }
-              onAccessLost={live.check}
-              onUndelete={live.undelete}
-              onInlineSaveStart={beginInlineSave}
-              onInlineEditBusy={shown ? setInlineEditBusy : undefined}
-              onInlineSavedVersion={live.recordInlineVersion}
-              onInlineReloadLatest={live.jumpToLatest}
-            />
-          </div>
-        );
-      })}
-      <LiveAnnouncer text={live.announcement} />
-    </div>
+      <div
+        className="oa-vstack"
+        data-reload-guard={inlineSaveInFlight ? "saving" : undefined}
+      >
+        {layers.map((n) => {
+          const shown = n === version;
+          return (
+            <div
+              // New id/version remounts everything, so a new document never inherits the old bridge.
+              // A doc following Current is live in the room: a newer saved
+              // version never remounts its editor (caret, focus, cursors).
+              key={`${data.id}:${docFollows ? "doc" : v === undefined && n === version ? (nativeLayer.current ?? n) : n}`}
+              className="oa-vlayer"
+              data-preload={n === preload}
+              data-arrived={shown && live.leaving !== null}
+              inert={!shown}
+              aria-hidden={shown ? undefined : true}
+            >
+              <Viewer
+                agentHost={agentHost}
+                embedded={embedded && { ...embedded, panel, setPanel }}
+                artifact={data}
+                version={n}
+                explicitVersion={v !== undefined}
+                newest={live.latest}
+                chromeless={chromeless}
+                colState={colState}
+                designState={designState}
+                designCameras={designCameras}
+                designCommitState={designCommitState}
+                designSelection={designSelection}
+                activeState={activeState}
+                viewState={viewState}
+                authed={authed}
+                anonymous={me.status === "anonymous"}
+                readOnly={authed && me.me.auth?.readOnly === true}
+                role={authed ? me.me.user.role : undefined}
+                hosted={authed && me.me.instance.hosted === true}
+                plan={authed ? me.me.instance.plan : undefined}
+                org={authed ? me.me.instance.name : ""}
+                viewer={
+                  authed
+                    ? { email: me.me.user.email, name: me.me.user.name }
+                    : null
+                }
+                meId={authed ? me.me.user.id : null}
+                shown={shown}
+                slot={shown ? slot : undefined}
+                swapped={shown ? live.swapped : null}
+                onClearSwapped={live.clearSwapped}
+                presence={
+                  shown && !live.gone && live.presence && presenceFor ? (
+                    <ViewerPresence
+                      artifactId={id}
+                      store={live.presence}
+                      audience={presenceFor}
+                    />
+                  ) : null
+                }
+                newer={shown && newer}
+                onLatest={live.held ? live.view : live.jumpToLatest}
+                gone={live.gone}
+                onFrame={(s) => frames.current.set(n, s)}
+                onReady={() => live.ready(n)}
+                onFrameHello={() => live.hello(n)}
+                onDirty={shown ? live.markDirty : undefined}
+                onScroll={
+                  shown
+                    ? (p) => {
+                        lastScroll.current = p;
+                      }
+                    : undefined
+                }
+                restoreScroll={
+                  n === preload ? () => lastScroll.current : undefined
+                }
+                onAccessLost={live.check}
+                onUndelete={live.undelete}
+                onInlineSaveStart={beginInlineSave}
+                onInlineEditBusy={shown ? setInlineEditBusy : undefined}
+                onInlineSavedVersion={live.recordInlineVersion}
+                onInlineReloadLatest={live.jumpToLatest}
+              />
+            </div>
+          );
+        })}
+        <LiveAnnouncer text={live.announcement} />
+      </div>
+    </HostedAiStatusesContext.Provider>
   );
 }

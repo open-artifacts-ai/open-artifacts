@@ -9,14 +9,17 @@ import {
   type BillingCheckoutInput,
   type BillingTier,
   BillingUrlSchema,
+  HOSTED_AI_FLAG,
   type PlanView,
   R,
 } from "@oa/shared";
 import { Badge, Button } from "@oa/ui/shadcn";
 import { useMutation } from "@tanstack/react-query";
+import { AiCreditsCard } from "../ai/AiCreditsCard";
 import { api } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
 import { useReferralsOn } from "../api/referrals";
+import { useFlag } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
@@ -164,6 +167,7 @@ const PILL: Record<Status["tone"], string> = {
 export function Plan() {
   // cloud#862 Slice 3: the owner's invites live on this page too.
   const invites = useReferralsOn();
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   useDocumentTitle(invites ? "Plan & Invites" : "Plan and billing");
   const state = useMe();
   const redirect = useRedirect();
@@ -188,6 +192,7 @@ export function Plan() {
     const hosted = state.status === "authed" && state.me.instance.hosted;
     return (
       <div className={STACK}>
+        {hostedAiOn && <AiCreditsCard />}
         {invites && hosted && <InvitesSection noBilling />}
         <p className={muted}>
           {hosted
@@ -359,6 +364,8 @@ export function Plan() {
           </a>
         </p>
       </SettingsCard>
+      {/* #5213: AI credits meter, plan allowances, top-ups, auto-reload, and usage ledger. */}
+      {hostedAiOn && <AiCreditsCard />}
       {/* Design, 2026-12-12: under the plan card, above the comparison. */}
       {invites && <InvitesSection noBilling={false} />}
       <PlanCompare

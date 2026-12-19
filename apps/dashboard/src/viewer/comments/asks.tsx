@@ -28,6 +28,8 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { HostedAiMark, HostedAiModelBadge } from "../../ai/HostedAiBits";
+import { isHostedAiAgent } from "../../api/ai";
 import {
   answerError,
   useAnswerAsk,
@@ -3492,6 +3494,13 @@ export function MentionMenu({
   onMentionOwner,
   unnamedCount = 0,
   anchorRef,
+  hostedAi = false,
+  hosted = true,
+  assistantHandle,
+  assistantCreditsRemaining,
+  assistantCreditWeight = 1,
+  assistantModel,
+  onConfigureAssistant,
 }: {
   id: string;
   matches: readonly MentionEntry[];
@@ -3512,6 +3521,20 @@ export function MentionMenu({
   unnamedCount?: number;
   /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
   anchorRef?: { current: HTMLElement | null };
+  /** #5213: true when `agents.hosted_ai` is enabled. */
+  hostedAi?: boolean;
+  /** #5213: true on hosted instances (HOSTED=1), false on self-hosted. */
+  hosted?: boolean;
+  /** #5213: configured built-in assistant handle (without leading @). */
+  assistantHandle?: string;
+  /** #5213: remaining integer AI credits for footer display. */
+  assistantCreditsRemaining?: number | null;
+  /** #5213: integer credit weight per response for the active model. */
+  assistantCreditWeight?: number;
+  /** #5213: active model id or family key for the badge. */
+  assistantModel?: string | null;
+  /** #5213: optional SPA navigator for "Configure assistant →". */
+  onConfigureAssistant?: () => void;
 }) {
   const [pos, setPos] = useState<MentionMenuPos | null>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -3708,6 +3731,45 @@ export function MentionMenu({
     );
   };
   const row = (a: MentionEntry, i: number) => {
+    if (hostedAi && isHostedAiAgent(a)) {
+      const displayHandle = assistantHandle || a.name;
+      const weightLabel =
+        assistantCreditWeight === 1
+          ? "1 credit / response"
+          : `${assistantCreditWeight} credits / response`;
+      return (
+        <div
+          key={a.key}
+          id={`${id}-${i}`}
+          role="option"
+          tabIndex={-1}
+          aria-selected={i === active}
+          data-hosted-ai-option=""
+          className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left ${TXT} hover:bg-[var(--oa-accent-soft)] aria-selected:bg-[var(--oa-accent-soft)]`}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onPick(a);
+          }}
+        >
+          <HostedAiMark size="md" presenceDot />
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <b className="font-semibold text-[var(--oa-text)]">
+                @{displayHandle}
+              </b>
+              <HostedAiModelBadge
+                hosted={hosted}
+                model={assistantModel ?? a.model}
+              />
+            </div>
+            <span className={`truncate text-[11.5px] ${MUTED}`}>
+              Your personal assistant
+              {hosted ? ` · ${weightLabel}` : ""}
+            </span>
+          </div>
+        </div>
+      );
+    }
     const isPerson = isPersonKey(a.key);
     const isInvited = isPerson && a.invited === true;
     const label = a.inviteAddress ?? a.name;
@@ -3817,9 +3879,23 @@ export function MentionMenu({
       {matches.slice(from, to).map((a, j) => row(a, from + j))}
     </fieldset>
   );
-  // #3999: promoted recent entries sit in a leading `Recent` group; the
-  // remaining slice keeps contiguous People -> Roles -> Sessions runs (#3933).
-  const recentEnd = Math.max(0, Math.min(recentCount, matches.length));
+  // #5213: When `agents.hosted_ai` is on, CommentsBody orders any hosted agent
+  // rows strictly at the front of `matches`. Render in exact `matches` index
+  // order so activeOpt / ArrowUp / ArrowDown / Enter always match visual order 1:1.
+  let hostedEnd = 0;
+  if (hostedAi) {
+    while (
+      hostedEnd < matches.length &&
+      isHostedAiAgent(matches[hostedEnd] as MentionEntry)
+    ) {
+      hostedEnd += 1;
+    }
+  }
+  const hasHostedInMatches = hostedEnd > 0;
+  const recentEnd = Math.max(
+    hostedEnd,
+    Math.min(hostedEnd + recentCount, matches.length),
+  );
   const rest = matches.slice(recentEnd);
   const agentOffset = rest.findIndex((a) => !isPersonKey(a.key));
   const peopleEnd = recentEnd + (agentOffset < 0 ? rest.length : agentOffset);
@@ -3867,18 +3943,69 @@ export function MentionMenu({
         </p>
       ) : (
         <>
-          {recentEnd > 0 && group("Recent", 0, recentEnd)}
+          {hostedEnd > 0 && group("Your built-in assistant", 0, hostedEnd)}
+          {recentEnd > hostedEnd && group("Recent", hostedEnd, recentEnd)}
           {peopleEnd > recentEnd && group("People", recentEnd, peopleEnd)}
           {presence &&
             peopleEnd < matches.length &&
-            group("Agents", peopleEnd, matches.length)}
+            group(
+              hasHostedInMatches ? "Connected local agents" : "Agents",
+              peopleEnd,
+              matches.length,
+            )}
           {!presence &&
             roleFrom < sessionFrom &&
             group("Roles", roleFrom, sessionFrom)}
           {!presence &&
             sessionFrom < matches.length &&
-            group("Sessions", sessionFrom, matches.length)}
+            group(
+              hasHostedInMatches ? "Connected local agents" : "Sessions",
+              sessionFrom,
+              matches.length,
+            )}
         </>
+      )}
+      {hostedAi && hasHostedInMatches && (
+        <div className="oa-ai-mm-foot" data-hosted-ai-menu-footer="">
+          {hosted ? (
+            typeof assistantCreditsRemaining === "number" ? (
+              <span
+                style={
+                  assistantCreditsRemaining <= 0
+                    ? { color: "var(--oa-warning)", fontWeight: 550 }
+                    : undefined
+                }
+              >
+                AI credits: {assistantCreditsRemaining.toLocaleString("en-US")}{" "}
+                left
+              </span>
+            ) : (
+              <span>Shared AI credits</span>
+            )
+          ) : (
+            <span>Using your self-hosted AI</span>
+          )}
+          <a
+            href="/settings/agents"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              if (!onConfigureAssistant) return;
+              if (
+                e.defaultPrevented ||
+                e.button !== 0 ||
+                e.metaKey ||
+                e.ctrlKey ||
+                e.shiftKey ||
+                e.altKey
+              )
+                return;
+              e.preventDefault();
+              onConfigureAssistant();
+            }}
+          >
+            Configure assistant →
+          </a>
+        </div>
       )}
       {unnamedCount > 0 && (
         <div

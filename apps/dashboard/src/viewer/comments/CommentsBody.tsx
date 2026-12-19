@@ -7,6 +7,8 @@ import {
   type CommentReactionEmoji,
   type Comment as CommentT,
   type CommentThread,
+  HOSTED_AI_AGENT_NAME,
+  HOSTED_AI_FLAG,
   MENTIONS_MAX,
   type MentionCandidate,
   viewerPath,
@@ -26,6 +28,19 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+  HostedAiCreditsExhaustedCard,
+  HostedAiModelBadge,
+  HostedAiStreamLine,
+} from "../../ai/HostedAiBits";
+import {
+  type AiStatusFrame,
+  isCreditsExhaustedMessage,
+  isHostedAiAgent,
+  isHostedAiAuthor,
+  modelWeightOf,
+  useAiCredits,
+} from "../../api/ai";
 import { ApiClientError } from "../../api/client";
 import {
   commentError,
@@ -43,6 +58,7 @@ import {
   useToggleReaction,
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
+import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { isEmbed } from "../../embed";
 import { firstName } from "../../foryou/held";
 import { useDocSuggestions } from "../doc/DocSuggestionsContext";
@@ -801,6 +817,15 @@ function CommentComposer({
   const syncSel = (el: HTMLTextAreaElement) => {
     selRef.current = { start: el.selectionStart, end: el.selectionEnd };
   };
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const meQ = useMePassiveQuery();
+  const isHostedInstance = meQ.data?.instance.hosted === true;
+  const navigate = useNavigate();
+  const canManageAiBilling =
+    hostedAiOn &&
+    isHostedInstance &&
+    (meQ.data?.user.role === "owner" || meQ.data?.user.role === "admin");
+  const assistantCreditsQ = useAiCredits(canManageAiBilling);
   const [caret, setCaret] = useState(0);
   const [dismissed, setDismissed] = useState<Dismissed[]>([]);
   const [activeOpt, setActiveOpt] = useState(0);
@@ -821,9 +846,14 @@ function CommentComposer({
     (list: typeof agentsQ.data) => {
       if (!presence) return list;
       if (omitAgents) return [];
-      return list?.filter((a) => (a.linked && a.animal) || a.vacant);
+      return list?.filter(
+        (a) =>
+          (a.linked && a.animal) ||
+          a.vacant ||
+          (hostedAiOn && isHostedAiAgent(a)),
+      );
     },
-    [presence, omitAgents],
+    [presence, omitAgents, hostedAiOn],
   );
   const agents = useMemo(
     () => visibleAgents(agentsQ.data),
@@ -1022,6 +1052,12 @@ function CommentComposer({
     // A finished mention ("@OA Design ") closes the list.
     if (matchAgents(pool, query) === null) return null;
     const agentMatches = matchAgents(pickerAgents, query) ?? [];
+    const hostedMatches = hostedAiOn
+      ? agentMatches.filter((a) => isHostedAiAgent(a))
+      : [];
+    const nonHostedAgentMatches = hostedAiOn
+      ? agentMatches.filter((a) => !isHostedAiAgent(a))
+      : agentMatches;
     const baseList = [
       ...candidates
         .filter((p) => !!p.id)
@@ -1029,7 +1065,7 @@ function CommentComposer({
         .filter((p) => !mentionedNow.includes(p.key)),
       // v2 groups all verified agents by availability. The legacy menu
       // keeps separate Roles and Sessions sections (#3933).
-      ...agentMatches.sort((a, b) =>
+      ...nonHostedAgentMatches.sort((a, b) =>
         presence
           ? Number(!!a.vacant) - Number(!!b.vacant) ||
             Number(b.online) - Number(a.online)
@@ -1037,9 +1073,17 @@ function CommentComposer({
       ),
     ];
     // #3999: float top-3 recently mentioned people/agents into a leading Recent section.
-    const ranked = presence
+    const rankedBase = presence
       ? { items: baseList, recentCount: 0 }
       : rankMentionsWithRecency(baseList, recentKeys);
+    // #5213: Keep built-in @Assistant strictly at index 0 so keyboard nav and visual order match 1:1.
+    const ranked =
+      hostedMatches.length > 0
+        ? {
+            items: [...hostedMatches, ...rankedBase.items],
+            recentCount: rankedBase.recentCount,
+          }
+        : rankedBase;
     if (ranked.items.length > 0) return ranked;
     // #3855: while agents are still loading for a typed query, keep the menu
     // open in its loading state instead of flashing "No one called …".
@@ -1617,6 +1661,18 @@ function CommentComposer({
           onMentionOwner={mentionOwner}
           unnamedCount={unnamedCount}
           anchorRef={ref}
+          hostedAi={hostedAiOn}
+          hosted={isHostedInstance}
+          assistantHandle={HOSTED_AI_AGENT_NAME}
+          assistantCreditsRemaining={
+            assistantCreditsQ.data?.totalRemainingCredits
+          }
+          assistantCreditWeight={modelWeightOf(
+            "deepseek",
+            assistantCreditsQ.data?.modelCreditWeights,
+          )}
+          assistantModel="deepseek"
+          onConfigureAssistant={() => void navigate({ to: "/settings/agents" })}
         />
       )}
       {found && atCap && (
@@ -1883,7 +1939,11 @@ function Who({
   hideTime?: boolean;
   askedBy?: string;
 }) {
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const meQ = useMePassiveQuery();
+  const isHostedInstance = meQ.data?.instance.hosted === true;
   const isAgent = a.kind === "agent";
+  const isHostedAgent = hostedAiOn && isHostedAiAuthor(a);
   return (
     <div className="flex min-w-0 items-start gap-2">
       <PersonCard
@@ -1897,11 +1957,11 @@ function Who({
               {...props}
               className="inline-block cursor-pointer"
             >
-              <AuthorFace a={a} />
+              <AuthorFace a={a} hostedAi={hostedAiOn} />
             </button>
           ) : (
             <span {...props} className="inline-block">
-              <AuthorFace a={a} />
+              <AuthorFace a={a} hostedAi={hostedAiOn} />
             </span>
           )
         }
@@ -1926,13 +1986,17 @@ function Who({
               </button>
             )}
           />
-          {isAgent && (
-            <span
-              data-agent-tag=""
-              className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[length:var(--oa-text-xs)] text-foreground"
-            >
-              agent
-            </span>
+          {isHostedAgent ? (
+            <HostedAiModelBadge hosted={isHostedInstance} model={a.model} />
+          ) : (
+            isAgent && (
+              <span
+                data-agent-tag=""
+                className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[length:var(--oa-text-xs)] text-foreground"
+              >
+                agent
+              </span>
+            )
           )}
           <CommentTime
             at={at}
@@ -2377,6 +2441,21 @@ function ThreadCard({
   statusErr?: string;
 }) {
   const isActive = api.active === t.id;
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const meQ = useMePassiveQuery();
+  const isHostedInstance = meQ.data?.instance.hosted === true;
+  const canManageAiBilling =
+    hostedAiOn &&
+    isHostedInstance &&
+    (meQ.data?.user.role === "owner" || meQ.data?.user.role === "admin");
+  const aiStatuses = useContext(HostedAiStatusesContext);
+  const activeAiStatus = hostedAiOn ? aiStatuses.get(t.id) : undefined;
+  const lastReply = t.comments[t.comments.length - 1];
+  const threadCreditsExhausted =
+    hostedAiOn &&
+    lastReply !== undefined &&
+    isHostedAiAuthor(lastReply.author) &&
+    isCreditsExhaustedMessage(lastReply.body);
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
   const reaction = useToggleReaction(api.artifactId, api.guest);
@@ -2701,6 +2780,22 @@ function ThreadCard({
                 />
               ))}
             </ul>
+          )}
+          {hostedAiOn && activeAiStatus?.active && (
+            <div className="ml-8" data-thread-ai-status="">
+              <HostedAiStreamLine label={activeAiStatus.label} />
+            </div>
+          )}
+          {threadCreditsExhausted && (
+            <div className="ml-8" data-thread-ai-exhausted="">
+              <HostedAiCreditsExhaustedCard
+                hosted={isHostedInstance}
+                compact
+                planTier={meQ.data?.instance.billing?.tier ?? "solo"}
+                canTopUp={canManageAiBilling}
+                canUpgrade={canManageAiBilling}
+              />
+            </div>
           )}
         </div>
         {reactionError()}
@@ -3034,6 +3129,11 @@ function AsksForYou({
     </button>
   );
 }
+
+/** #5213: live `ai_status` frames keyed by threadId, provided by Shell when `agents.hosted_ai` is on. */
+export const HostedAiStatusesContext = createContext<
+  ReadonlyMap<string, AiStatusFrame>
+>(new Map());
 
 /** The list, header and composers: one body for the column, panel tab and sheet. */
 export function CommentsBody({

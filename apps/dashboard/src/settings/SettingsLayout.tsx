@@ -1,4 +1,5 @@
 import {
+  HOSTED_AI_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   type Role,
   SETTINGS_DIRECTORY_FLAG,
@@ -167,6 +168,7 @@ export function SettingsLayout({
   const preferences = usePreferencesAvailable();
   const labs = useFlag(LABS_EARLY_ACCESS_FLAG);
   const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   // cloud#862 Slice 3 (Design of Record zM5vcdAGCiDCTQP8): the owner's tab.
   const invites = useReferralsOn();
   const login = useLoginSettings(
@@ -185,7 +187,9 @@ export function SettingsLayout({
       // A hosted install with no billing answer still shows the tab: Plan says paid plans open soon (#2326).
       (!t.plan || me?.instance.billing || me?.instance.hosted) &&
       (!t.bus || machines === "full" || machines === "revoke") &&
-      (!t.agents || (machines === "full" && !agentsConsolidated)) &&
+      (!t.agents ||
+        hostedAiOn ||
+        (machines === "full" && !agentsConsolidated)) &&
       (!t.login || login) &&
       (!t.usage || !hasFeature(me, "usage_off")) &&
       (!t.selfHosted || !me?.instance.hosted) &&
