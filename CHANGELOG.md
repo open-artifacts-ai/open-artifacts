@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.543.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.543.0...v0.543.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **inbox:** remove redundant Reply pill from Updates inbox rows ([#5229](https://github.com/open-artifacts-ai/open-artifacts/issues/5229)) ([#5233](https://github.com/open-artifacts-ai/open-artifacts/issues/5233)) ([3708c0f](https://github.com/open-artifacts-ai/open-artifacts/commit/3708c0f3e6afbf2a7db92241d18ee677762d3b34))
+
 ## [0.543.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.542.1...v0.543.0) (2026-12-19)
 
 
