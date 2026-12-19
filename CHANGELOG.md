@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.538.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.537.1...v0.538.0) (2026-12-19)
+
+
+### Features
+
+* **bus:** instruct outgoing role holder to brief incoming agent on transfer ([#5177](https://github.com/open-artifacts-ai/open-artifacts/issues/5177)) ([#5180](https://github.com/open-artifacts-ai/open-artifacts/issues/5180)) ([e3d2356](https://github.com/open-artifacts-ai/open-artifacts/commit/e3d2356313f904d56a4a515b22866387cc3bc72e))
+
+
+### Bug Fixes
+
+* **auth:** mark GET /api/v1/bus/agent-profile interactive in route policy and hosted contract ([#5181](https://github.com/open-artifacts-ai/open-artifacts/issues/5181)) ([798cf45](https://github.com/open-artifacts-ai/open-artifacts/commit/798cf45c5158dff0a21165d29cc292d4ccd79a7f))
+* **desktop,test:** eliminate Windows EBUSY/EPERM cleanup and timeout flakes ([#5174](https://github.com/open-artifacts-ai/open-artifacts/issues/5174)) ([3096b52](https://github.com/open-artifacts-ai/open-artifacts/commit/3096b52bb63d03b45ded5d230a266a2249451283))
+
 ## [0.537.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.537.0...v0.537.1) (2026-12-19)
 
 
