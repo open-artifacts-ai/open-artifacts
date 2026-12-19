@@ -603,6 +603,7 @@ describe("closeAll and the offline clock (#1350)", () => {
     ["every-space mapping lowered", "access"],
     ["every-space mapping removed", "access"],
     ["frozen edit undone", "access"],
+    ["session_logout", "access"],
     ["artifacts transferred", "access"],
     ["member restored", "access"],
     ["member revived", "access"],

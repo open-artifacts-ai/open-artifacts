@@ -100,3 +100,47 @@ export function secretRules(
 - The file (${opts.file}) is mode 0600 in a 0700 directory. To rotate, run the line again (it overwrites the file); delete the file when it is no longer needed.
 - If \`read\` fails because there is no terminal, ask the user to run the line in a regular terminal window.`;
 }
+
+/**
+ * Scrub credentials, tokens, signed URLs, and bus confirm fragments from
+ * local diagnostic logs (Desktop logs and `oa-bus logs`) without mangling
+ * normal log lines or numeric status/exit codes.
+ */
+export function redactDiagnostic(text: string): string {
+  return (
+    text
+      // URL userinfo (user:pass@host)
+      .replace(/((?:https?|wss?):\/\/)[^/\s]+@/gi, "$1[redacted]@")
+      // Signed content / page URLs and relative paths: /c/<...>, /p/<...>, /xv1/<...>
+      .replace(
+        /((?:https?|wss?):\/\/[^\s/?#"'<>]+)\/(?:[cp]|xv1)\/[^\s"'<>)}\]]+/gi,
+        "$1/[redacted]",
+      )
+      .replace(/(^|[\s"'=(])\/(?:[cp]|xv1)\/[^\s"'<>)}\]]+/g, "$1/[redacted]")
+      // Bus confirm link secret fragments (/bus/{links,roles,reach}/confirm(?query)?#<secret>)
+      .replace(
+        /(\/bus(?:\/[a-z0-9_-]{1,32}){1,2}\/confirm(?:\?[^\s#"'<>)}\]]{0,256})?)#[^\s"'<>)}\]]+/gi,
+        "$1#[redacted]",
+      )
+      // Drop entire credential headers and key-value fields (multiple cookies,
+      // quoted values, non-Bearer auth schemes, agent link proofs, OIDC cookies, OAuth params).
+      // Plain 1-4 digit status/exit codes (e.g. code=1006, {"code": 1006}, code='1006')
+      // are preserved unless they appear as a URL query/fragment parameter (?code= / &code= / #code=).
+      .replace(
+        /(?:authorization|(?:set-)?cookie|x-oa-agent-link-proof|(?:__Host-)?oa_oidc_[a-z0-9_-]{0,64}|token|secret|password|api[_-]?key|code_verifier|oa_session|[?&#](?:state|code)|(?:\b|_|oauth)code(?=["']?[ \t]*[:=](?![ \t]*["']?[0-9]{1,4}["']?(?:[\s,});]|$))))["']?[ \t]*[:=][^\r\n]*/gi,
+        "[redacted]",
+      )
+      // OA tokens, OIDC state cookies, gateway/provision tokens, and Bearer values.
+      .replace(
+        /(?:(?:__Host-)?oa_(?:machine|pat|key|token|oauth|session|send|sk|oidc)_|\b(?:oagw|oat)_|bearer[ \t]+)[^\s"'`<>)}\],;]*/gi,
+        "[redacted]",
+      )
+      // Bare JWTs (three base64url segments starting with eyJ)
+      .replace(
+        /\beyJ[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]*/g,
+        "[redacted]",
+      )
+      // OAuth memory grant triplets (<16-char base58>:<id>:<secret>)
+      .replace(/[1-9A-HJ-NP-Za-km-z]{16}:[\w-]+:[\w-]+/g, "[redacted]")
+  );
+}

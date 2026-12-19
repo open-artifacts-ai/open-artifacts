@@ -81,5 +81,6 @@ export async function matchesLiveQuote(
   const rooms = env.DOC_ROOM;
   if (!rooms || !flags["docs.enabled"] || !(await accessLevel(env, who, id)))
     return false;
-  return rooms.get(rooms.idFromName(id)).matchesQuote(from, to, exact);
+  const actor = who.kind === "user" ? `u:${who.user.id}` : "ip:anon";
+  return rooms.get(rooms.idFromName(id)).matchesQuote(from, to, exact, actor);
 }

@@ -7,6 +7,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { redactDiagnostic } from "@oa/shared/secrets";
 import { type Ctx, say, tilde } from "../context.ts";
 
 const TAIL = 50;
@@ -99,7 +100,11 @@ const tail = (
       after.ino !== dir.ino
     )
       return "skipped";
-    return readFileSync(fd, "utf8").replace(/\n$/, "").split("\n").slice(-TAIL);
+    return readFileSync(fd, "utf8")
+      .replace(/\n$/, "")
+      .split("\n")
+      .slice(-TAIL)
+      .map(redactDiagnostic);
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "ELOOP"
       ? "skipped"

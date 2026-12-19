@@ -148,6 +148,11 @@ const ANON_BUDGET_CAP = 10;
 const ANON_BUDGET_KEY = "ip:*";
 /** The bucket of an actor's REST state reads (state()): its own, apart from its sockets'. */
 const STATE_BUDGET_PREFIX = "state:";
+/** The bucket of an actor's live quote checks (matchesQuote()): separate from sockets and state reads. */
+const QUOTE_BUDGET_PREFIX = "quote:";
+const QUOTE_BUDGET_CAP = 30;
+/** Max queued concurrent matchesQuote checks awaiting a single serialized snapshot. */
+export const MAX_PENDING_QUOTES = 64;
 /** One anonymous IP's share of the anonymous bucket (a key per IP). */
 const ANON_IP_BUDGET_CAP = 6;
 /** The "|{anonShort}" suffix of an anonymous actor with a verified anonId. */
@@ -625,6 +630,27 @@ function findStructIndexByClock(
 /** Meta key marking one-time suggestion-author backfill complete (v2 includes smartChip attributes). */
 export const SUGGESTION_AUTHORS_SEEDED_KEY = "suggestion_authors_seeded_v2";
 
+function decodeDocNameHeader(rawName: string | null): string | undefined {
+  if (!rawName) return undefined;
+  try {
+    const decoded = Array.from(decodeURIComponent(rawName))
+      .slice(0, 80)
+      .join("")
+      .trim();
+    return decoded || "Someone";
+  } catch {
+    return "Someone";
+  }
+}
+
+type QuoteCheck = {
+  from: Uint8Array;
+  to: Uint8Array;
+  exact: string;
+  resolve: (matched: boolean) => void;
+  reject: (err: unknown) => void;
+};
+
 export class DocRoom extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private buffer: Uint8Array[] = [];
@@ -643,6 +669,8 @@ export class DocRoom extends DurableObject<Env> {
   private synced = new WeakSet<WebSocket>();
   private vs: VsState = freshVs();
   private chain: Promise<unknown> = Promise.resolve();
+  private quoteQueue: QuoteCheck[] = [];
+  private quoteDraining = false;
   /** Active transient agent cursors awaiting TTL removal (#2118). */
   private agentCursors = new Map<number, { clock: number; clearAt: number }>();
 
@@ -783,6 +811,8 @@ export class DocRoom extends DurableObject<Env> {
       this.credits.clear();
       this.editRate.clear();
       this.editMinute = -1;
+      this.quoteQueue = [];
+      this.quoteDraining = false;
       this.clientOwners = this.suggestionAuthorMap = null;
       this.seeding = null;
       this.reloadState();
@@ -856,7 +886,7 @@ export class DocRoom extends DurableObject<Env> {
       anon ? "pool:anon" : "pool:user",
       `a:${actor}`,
     ]);
-    const rawName = req.headers.get(DOC_NAME_HEADER);
+    const docName = decodeDocNameHeader(req.headers.get(DOC_NAME_HEADER));
     let flagUser: FlagUser | undefined;
     const rawFlagUser = req.headers.get(DOC_FLAG_USER_HEADER);
     if (granted !== "read" && rawFlagUser) {
@@ -887,7 +917,7 @@ export class DocRoom extends DurableObject<Env> {
       actor,
       named: req.headers.get(DOC_NAMED_HEADER) === "1",
       ...(viewerId ? { viewerId } : {}),
-      ...(rawName ? { name: decodeURIComponent(rawName).slice(0, 80) } : {}),
+      ...(docName ? { name: docName } : {}),
       ...(flagUser ? { flagUser } : {}),
       t,
       aw: [],
@@ -1658,22 +1688,22 @@ export class DocRoom extends DurableObject<Env> {
    * Takes `n` tokens from every bucket the actor draws on, or none: anonymous
    * actors draw on their IP's bucket and the shared anonymous one.
    */
-  private takeTokens(actor: string, n: number): boolean {
+  private takeTokens(actor: string, n: number, cap = this.budgetCap): boolean {
     const anon = actor.startsWith("ip:");
     const buckets: [string, number][] = anon
       ? [
           [
             actor.replace(ANON_SUFFIX_RE, ""),
-            Math.min(ANON_IP_BUDGET_CAP, this.budgetCap),
+            Math.min(ANON_IP_BUDGET_CAP, cap),
           ],
           [
             ANON_BUDGET_KEY,
             // Tests shrink budgetCap; the default 6 must not squash the pool
             // below the sum of a few IPs' shares.
-            this.budgetCap < BUDGET_CAP ? this.budgetCap : ANON_BUDGET_CAP,
+            cap < BUDGET_CAP ? cap : ANON_BUDGET_CAP,
           ],
         ]
-      : [[actor, this.budgetCap]];
+      : [[actor, cap]];
     const t = this.now();
     const keep = new Set(buckets.map(([k]) => k));
     for (const [k, b] of this.budgets)
@@ -3036,35 +3066,87 @@ export class DocRoom extends DurableObject<Env> {
     return n > LIMITS.viewerWritesPerMin;
   }
 
-  /** Compare both positions on a single live snapshot before storing a comment. */
-  async matchesQuote(from: Uint8Array, to: Uint8Array, exact: string) {
-    await this.ensureSeeded();
-    const doc = this.loadDoc();
+  /**
+   * Compare both positions on a single live snapshot before storing a comment.
+   * Serialized through `this.serial` and coalesced so concurrent checks share
+   * one `loadDoc()` + `yXmlFragmentToDoc()` allocation instead of running in
+   * parallel, with a per-actor token budget and bounded pending queue.
+   */
+  async matchesQuote(
+    from: Uint8Array,
+    to: Uint8Array,
+    exact: string,
+    actor?: string,
+  ): Promise<boolean> {
+    const quoteCap =
+      this.budgetCap < BUDGET_CAP
+        ? this.budgetCap
+        : Math.max(QUOTE_BUDGET_CAP, this.budgetCap);
+    if (
+      !this.takeTokens(`${QUOTE_BUDGET_PREFIX}${actor || "room"}`, 1, quoteCap)
+    )
+      return false;
+    if (this.quoteQueue.length >= MAX_PENDING_QUOTES) return false;
+    return new Promise<boolean>((resolve, reject) => {
+      this.quoteQueue.push({ from, to, exact, resolve, reject });
+      if (!this.quoteDraining) {
+        this.quoteDraining = true;
+        void this.serial(() => this.drainQuoteQueue()).catch(() => {});
+      }
+    });
+  }
+
+  private async drainQuoteQueue(): Promise<void> {
+    let batch: QuoteCheck[] = [];
     try {
-      const fragment = docFragment(doc);
-      const pm = yXmlFragmentToDoc(fragment);
-      const a = resolvePosition(
-        pm,
-        doc,
-        fragment,
-        Y.decodeRelativePosition(from),
-      );
-      const b = resolvePosition(
-        pm,
-        doc,
-        fragment,
-        Y.decodeRelativePosition(to),
-      );
-      return (
-        a !== null &&
-        b !== null &&
-        a < b &&
-        b <= pm.content.size &&
-        b - a <= ANCHOR_LIMITS.exact * 2 &&
-        pm.textBetween(a, b, "\n") === exact
-      );
+      while (this.quoteQueue.length > 0) {
+        await this.ensureSeeded();
+        batch = this.quoteQueue.splice(0, MAX_PENDING_QUOTES);
+        if (batch.length === 0) break;
+        const doc = this.loadDoc();
+        try {
+          const fragment = docFragment(doc);
+          const pm = yXmlFragmentToDoc(fragment);
+          for (const item of batch) {
+            try {
+              const a = resolvePosition(
+                pm,
+                doc,
+                fragment,
+                Y.decodeRelativePosition(item.from),
+              );
+              const b = resolvePosition(
+                pm,
+                doc,
+                fragment,
+                Y.decodeRelativePosition(item.to),
+              );
+              item.resolve(
+                a !== null &&
+                  b !== null &&
+                  a < b &&
+                  b <= pm.content.size &&
+                  b - a <= ANCHOR_LIMITS.exact * 2 &&
+                  pm.textBetween(a, b, "\n") === item.exact,
+              );
+            } catch {
+              item.resolve(false);
+            }
+          }
+        } finally {
+          doc.destroy();
+        }
+        batch = [];
+      }
+    } catch (e) {
+      for (const item of batch) item.reject(e);
+      for (const item of this.quoteQueue.splice(0)) item.reject(e);
     } finally {
-      doc.destroy();
+      this.quoteDraining = false;
+      if (this.quoteQueue.length > 0) {
+        this.quoteDraining = true;
+        void this.serial(() => this.drainQuoteQueue()).catch(() => {});
+      }
     }
   }
 
