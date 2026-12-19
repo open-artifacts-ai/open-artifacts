@@ -390,9 +390,10 @@ metadata:
 
 # Open Artifacts (${T("host")})
 
-If tools/list differs from \`/skill/tools.md\`, refresh from ${T("origin")}/skill.md.
+If tools/list differs from \`/skill/tools.md\`, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}
+${T("upgradeLine")}Open Artifacts hosts versioned pages.
+
 ## Connect
 
 - \`${T("origin")}/mcp\`: OAuth or PAT (\`/settings/connections\`) in \`${PAT_FILE}\`. Members only.<!--if:memory-->
@@ -403,10 +404,10 @@ ${T("upgradeLine")}
 
 - Only \`publish_artifact\`. Revise living pages in place on the same \`id\` with a short \`message\`. Skip version announcements.
 - Disk file (<=${FILE_MB}): upload; never read/paste as \`content\`. Own/requested files only (no secrets/\`.env\`; outside cwd needs yes):
-  1. \`create_upload { path: "<name>", artifactId? }\` -> \`{ uploadId, artifactId, url }\`.
+  1. \`create_upload {path:name, artifactId?}\` -> \`{uploadId,artifactId,url}\`.
   2. \`curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'\` (single-quoted; 204 only).
-  3. \`publish_artifact { id: artifactId, entry: "<name>", files: { "<name>": { "uploadId": "<uploadId>" } } }\` (+ \`title\` if new).
-- Inline (<${INLINE}) via \`publish_artifact { title, format, content }\`. Patch with \`edits\` + \`expectedVersion\`. Settings update in place.
+  3. \`publish_artifact {id:artifactId, entry:name, files:{[name]:{uploadId}}}\` (+ \`title\` if new).
+- Inline (<${INLINE}) via \`publish_artifact {title,format,content}\`. Patch with \`edits\` + \`expectedVersion\`. Settings update in place.
 - Default private/team. Public on request only.${
     spaces
       ? "\n- Personal by default. Shared: `list_spaces` + `spaceId` (new only)."
@@ -415,7 +416,7 @@ ${T("upgradeLine")}
 
 ## Reading
 
-- \`get_artifact { id }\`: text <=1 MB or \`downloadUrl\`. Unless editing HTML, use \`view: "text"\`, \`find: "<words>"\`, or \`sinceVersion: n\`.
+- \`get_artifact { id }\`: text <=1 MB or \`downloadUrl\`. Unless editing HTML, pass \`view: "text"\`, \`find: "<words>"\`, or \`sinceVersion: n\`.
 - \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` page via \`cursor\`; \`restore_version\` reverts.
 
 ${ASKS_SECTION}

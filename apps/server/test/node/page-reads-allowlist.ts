@@ -316,8 +316,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      'renderSkillTemplate [040ea8b0c713] return `--- name: ${T("name")} description: "Open Art...': 2,
-      "renderSkillTemplate [a1db0aaaa246] export function renderSkillTemplate(spaces = true): s...": 1,
+      'renderSkillTemplate [76f4f0f5b7e0] return `--- name: ${T("name")} description: "Open Art...': 2,
+      "renderSkillTemplate [7b61e5c36b15] export function renderSkillTemplate(spaces = true): s...": 1,
       'renderSkillPartTemplate [cdaf917bbf4b] return `${header("Formats, uploads, sharing and error...': 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [65fdc1be2d91] return `${header("Live data and public interactive pa...': 1,
@@ -333,8 +333,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "SKILL_PART_TEMPLATES [09b9209d4c78] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
       "SKILL_PART_TEMPLATES_NO_SPACES [d789d577dac5] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
-      "SKILL_TEMPLATE [e9ad851001e7] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
-      "SKILL_TEMPLATE_NO_SPACES [889a70fa307e] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
+      "SKILL_TEMPLATE [e0da0fc88adf] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
+      "SKILL_TEMPLATE_NO_SPACES [edb971a4b3d3] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
   },
   "mcp/skill.ts": {
