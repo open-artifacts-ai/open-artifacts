@@ -47,6 +47,10 @@ type RecordOnNpm = {
 
 class MissingVersion extends PendingRead {}
 
+// Historical one-time npm staged-publishing stub (2026-11-05); npm permanently
+// retains it in `.versions`, while `dist-tags.latest` must stay strict x.y.z (#5158).
+const BOOTSTRAP_STUB_VERSION = "0.0.0-stage";
+
 /** Check the whole version list as well as latest. Never backfill or retag. */
 function safeToPublish(
   data: {
@@ -70,9 +74,9 @@ function safeToPublish(
     compareVersions(latest, version) < 0 &&
     Object.keys(versions).every(
       (v) =>
-        isVersion(v) &&
         versions[v]?.version === v &&
-        compareVersions(v, version) < 0,
+        (v === BOOTSTRAP_STUB_VERSION ||
+          (isVersion(v) && compareVersions(v, version) < 0)),
     )
   );
 }

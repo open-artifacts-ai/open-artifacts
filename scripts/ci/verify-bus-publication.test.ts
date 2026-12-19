@@ -113,6 +113,7 @@ describe("npm delivery, independent of the command exit and deploy", () => {
         status: 404,
         reason,
         latest: tag === "v0.506.0" ? "0.505.2" : "0.457.0",
+        versions: ["0.0.0-stage", tag === "v0.506.0" ? "0.505.2" : "0.457.0"],
       });
       expect(await verifyBusPublication(pack, r)).toMatchObject({
         status: "recover",
@@ -130,6 +131,12 @@ describe("npm delivery, independent of the command exit and deploy", () => {
   it.each([
     { latest: "0.507.0" },
     { latest: "0.506.0" },
+    { latest: "0.0.0-stage", versions: ["0.0.0-stage", "0.505.0"] },
+    { latest: "0.505.0", versions: ["0.0.0-stage"] },
+    {
+      latest: "0.505.0",
+      versions: ["0.0.0-stage", "0.505.0", "0.506.0-rc.1"],
+    },
     { latest: "0.505.0", versions: ["0.505.0", "0.506.0"] },
     { latest: "0.505.0", versions: ["0.505.0", "0.510.0"] },
     { latest: "0.505.0", versions: [] },
