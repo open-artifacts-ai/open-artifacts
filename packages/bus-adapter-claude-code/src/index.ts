@@ -27,6 +27,7 @@ export {
   readAgyConversation,
   readAgyWatch,
   readProc,
+  removeAgyConversation,
   writeAgyConversation,
   writeAgyWatch,
 } from "./antigravity.ts";

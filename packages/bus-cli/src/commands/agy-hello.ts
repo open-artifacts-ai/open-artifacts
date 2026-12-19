@@ -16,7 +16,12 @@ import {
   socketDirProblem,
   writeAgyConversation,
 } from "@oa/bus-adapter-claude-code";
-import { agyRenamedName, createEventLog } from "@oa/bus-daemon";
+import {
+  agyConversationRejection,
+  agyRenamedName,
+  createEventLog,
+  readOneAgyConversationMeta,
+} from "@oa/bus-daemon";
 import {
   BRIEF_RULES,
   connectDaemon,
@@ -49,6 +54,10 @@ export type AgyHelloDeps = {
   title: (conversationId: string) => Promise<string | undefined>;
   /** #3386: a person's `/rename` for this conversation, if any (never an auto title). */
   renamed: (conversationId: string, cwd?: string) => string | undefined;
+  /** #5235: checks conversation metadata for subagent / killed state. */
+  conversationState?: (
+    conversationId: string,
+  ) => "subagent" | "conversation_killed" | undefined;
   /**
    * Says hello and closes; resolves to the bus name, rejects with the
    * refusal. With `rules`, it first asks the daemon for the bus rules over the
@@ -127,6 +136,10 @@ const defaults = (ctx: Ctx): AgyHelloDeps => ({
     ),
   renamed: (id, cwd) =>
     agyRenamedName(agyAppDataDir(ctx.env, ctx.userHome), id, cwd),
+  conversationState: (id) =>
+    agyConversationRejection(
+      readOneAgyConversationMeta(agyAppDataDir(ctx.env, ctx.userHome), id),
+    ),
   hello: async (hello, rules) => {
     const problem = socketDirProblem(ctx.home);
     if (problem) throw new Error(problem);
@@ -165,6 +178,35 @@ const eventOf = (text: string): string | undefined => {
     return undefined;
   }
 };
+
+/**
+ * #5235: checks optional subagent markers in the hook stdin JSON. Only
+ * matches explicit non-empty parent/root/depth fields so top-level payloads
+ * never false-positive.
+ */
+export function agyPayloadIsSubagent(
+  text: string,
+  conversationId: string,
+): boolean {
+  try {
+    const doc = JSON.parse(text) as Record<string, unknown>;
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
+    const parent = doc.parentConversationId ?? doc.parent_conversation_id;
+    if (typeof parent === "string" && parent.trim() !== "") return true;
+    const root = doc.rootConversationId ?? doc.root_conversation_id;
+    if (
+      typeof root === "string" &&
+      root.trim() !== "" &&
+      root !== conversationId
+    )
+      return true;
+    const depth = doc.nestingDepth ?? doc.nesting_depth;
+    if (typeof depth === "number" && depth > 0) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 /** Rules fit to inject: a non-empty text under BRIEF_RULES_MAX_BYTES. */
 const fits = (r: unknown): r is string =>
@@ -231,45 +273,55 @@ export async function agyHello(
     if (start && agy !== undefined && procStart !== null) {
       fields.pid = agy;
       fields.ref = start.conversationId;
-      const renamed =
-        deps.renamed(start.conversationId, start.cwd)?.trim() || undefined;
-      const name =
-        renamed ?? nameFromTitle(await deps.title(start.conversationId));
-      const conv: AgyConversation = {
-        pid: agy,
-        procStart,
-        conversationId: start.conversationId,
-        cwd: start.cwd,
-        ...(name === undefined ? {} : { name }),
-        ...(renamed === undefined ? {} : { nameChosen: true as const }),
-      };
-      const hello = agyHelloFrame(conv);
-      if (!hello) fields.reason = "bad_hello";
-      else
-        try {
-          const joined = await deps.hello(hello, atStart);
-          fields.name = joined.name;
-          fields.state = "joined";
-          rules = joined.rules;
-          // Only once the daemon took it: the MCP server then speaks for this
-          // conversation, and the hook's shell skips Node until it changes.
-          writeAgyConversation(ctx.home, conv);
-          // agy S3: no watcher yet for this agy process: the session starts one.
-          if (!deps.watcherLive(agy, procStart)) {
-            watchLine = deps.watchLine();
-            // `code`: one of the event log's allow-listed fields.
-            watchCode =
-              watchLine === undefined ? "watch_no_line" : "watch_asked";
+      // #5235: reject Antigravity subagents and killed conversations before
+      // joining the daemon, writing conversation state, or requesting a watcher.
+      const rejected = agyPayloadIsSubagent(text, start.conversationId)
+        ? "subagent"
+        : deps.conversationState?.(start.conversationId);
+      if (rejected !== undefined) {
+        fields.reason = rejected;
+        atStart = false;
+      } else {
+        const renamed =
+          deps.renamed(start.conversationId, start.cwd)?.trim() || undefined;
+        const name =
+          renamed ?? nameFromTitle(await deps.title(start.conversationId));
+        const conv: AgyConversation = {
+          pid: agy,
+          procStart,
+          conversationId: start.conversationId,
+          cwd: start.cwd,
+          ...(name === undefined ? {} : { name }),
+          ...(renamed === undefined ? {} : { nameChosen: true as const }),
+        };
+        const hello = agyHelloFrame(conv);
+        if (!hello) fields.reason = "bad_hello";
+        else
+          try {
+            const joined = await deps.hello(hello, atStart);
+            fields.name = joined.name;
+            fields.state = "joined";
+            rules = joined.rules;
+            // Only once the daemon took it: the MCP server then speaks for this
+            // conversation, and the hook's shell skips Node until it changes.
+            writeAgyConversation(ctx.home, conv);
+            // agy S3: no watcher yet for this agy process: the session starts one.
+            if (!deps.watcherLive(agy, procStart)) {
+              watchLine = deps.watchLine();
+              // `code`: one of the event log's allow-listed fields.
+              watchCode =
+                watchLine === undefined ? "watch_no_line" : "watch_asked";
+            }
+          } catch (e) {
+            fields.reason =
+              e instanceof HelloRefused
+                ? "refused"
+                : (e as { code?: unknown })?.code === "ENOENT" ||
+                    (e as { code?: unknown })?.code === "ECONNREFUSED"
+                  ? "daemon_unreachable"
+                  : "daemon_error";
           }
-        } catch (e) {
-          fields.reason =
-            e instanceof HelloRefused
-              ? "refused"
-              : (e as { code?: unknown })?.code === "ENOENT" ||
-                  (e as { code?: unknown })?.code === "ECONNREFUSED"
-                ? "daemon_unreachable"
-                : "daemon_error";
-        }
+      }
     }
   } catch {
     fields.reason ??= "error";
