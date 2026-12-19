@@ -720,6 +720,14 @@ function buildWordBaseSelect(
            and aa.comment_id = w.comment_id
            and aa.addressee = ${caller.user.id}
            and aa.held = 1
+      )
+      and (
+        w.held_owners is null
+        or not exists (
+          select 1
+            from json_each(w.held_owners) h
+           where h.value = ${caller.user.id}
+        )
       )`;
 }
 
@@ -1437,6 +1445,19 @@ async function filterLiveSearchHits(
                            and aa.comment_id = json_extract(c.value, '$.commentId')
                            and aa.addressee = ${liveWho.user.id}
                            and aa.held = 1
+                      )
+                      and not exists (
+                        select 1
+                          from user_words uw
+                         where uw.artifact_id = artifacts.id
+                           and uw.thread_id = json_extract(c.value, '$.threadId')
+                           and uw.comment_id = json_extract(c.value, '$.commentId')
+                           and uw.held_owners is not null
+                           and exists (
+                             select 1
+                               from json_each(uw.held_owners) h
+                              where h.value = ${liveWho.user.id}
+                           )
                       )`)
             .then(
               (rows) =>

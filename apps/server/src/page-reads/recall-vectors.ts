@@ -24,7 +24,12 @@ type Write = {
 // Longer than a scheduled Worker invocation. A lost writer is an ambiguous
 // upsert: retire its ID before permitting the same ID to be used again.
 const LEASE_MS = 30 * 60 * 1000;
-const BATCH = 20; // Vectorize getByIds limit.
+const CRON_BATCH = 20; // Bounded untargeted background cron pass.
+// Vectorize deleteByIds accepts up to 1,000 IDs/call; 500 keeps getByIds
+// verification to <= 25 RPCs per pass while purging 10,000+ vectors well under
+// Cloudflare Workflows' 1,024-step limit.
+export const DELETE_BATCH = 500;
+const GET_BATCH = 20; // Vectorize getByIds limit.
 const UNFENCED = "not exists (select 1 from settings where key='recall:purge')";
 const OWNER_LIVE = "u.erased_at is null and u.erase_claimed_at is null";
 const CURRENT = (r: string) =>
@@ -198,8 +203,9 @@ async function removeBatch(
   const check = ready.filter(
     (r) => r.delete_mutation && done(r.delete_mutation, r.delete_at),
   );
-  if (send.length) {
-    const ids = send.map((r) => r.vector_id);
+  for (let i = 0; i < send.length; i += DELETE_BATCH) {
+    const chunk = send.slice(i, i + DELETE_BATCH);
+    const ids = chunk.map((r) => r.vector_id);
     const serialized = JSON.stringify(ids);
     // Persist the physical ID for pre-migration removals too. Mark the
     // attempt before dispatch so an ambiguous response can't be cancelled.
@@ -218,29 +224,63 @@ async function removeBatch(
       where lease=?3 and vector_id in (select value from json_each(?4))`)
       .bind(mutationId, at, token, serialized)
       .run();
-    if ((await processedMutations(index))(mutationId, at)) check.push(...send);
+    if ((await processedMutations(index))(mutationId, at)) check.push(...chunk);
   }
   if (!check.length) return;
-  const ids = check.map((r) => r.vector_id);
-  const found = new Set((await index.getByIds(ids)).map((v) => v.id));
-  const gone = JSON.stringify(ids.filter((id) => !found.has(id)));
-  const confirmed =
-    "lease=?1 and vector_id in (select value from json_each(?2))";
-  await DB.batch([
-    DB.prepare(`delete from user_word_vector_deletes where vector_id in
-      (select vector_id from recall_vectors where ${confirmed})`).bind(
-      token,
-      gone,
-    ),
-    DB.prepare(`delete from recall_vectors where ${confirmed}`).bind(
-      token,
-      gone,
-    ),
-    // A settled mutation with a surviving vector needs another delete.
-    DB.prepare(
-      `update recall_vectors set delete_mutation=null where ${confirmed}`,
-    ).bind(token, JSON.stringify(ids.filter((id) => found.has(id)))),
-  ]);
+  const gone: string[] = [];
+  const surviving: string[] = [];
+  const flushVerified = async () => {
+    const confirmed =
+      "lease=?1 and vector_id in (select value from json_each(?2))";
+    const stmts: D1PreparedStatement[] = [];
+    if (gone.length) {
+      const serializedGone = JSON.stringify(gone);
+      stmts.push(
+        DB.prepare(`delete from user_word_vector_deletes where vector_id in
+          (select vector_id from recall_vectors where ${confirmed})`).bind(
+          token,
+          serializedGone,
+        ),
+        DB.prepare(`delete from recall_vectors where ${confirmed}`).bind(
+          token,
+          serializedGone,
+        ),
+      );
+    }
+    if (surviving.length) {
+      // A settled mutation with a surviving vector needs another delete.
+      stmts.push(
+        DB.prepare(
+          `update recall_vectors set delete_mutation=null where ${confirmed}`,
+        ).bind(token, JSON.stringify(surviving)),
+      );
+    }
+    if (stmts.length) await DB.batch(stmts);
+    gone.length = 0;
+    surviving.length = 0;
+  };
+  let verifyError: unknown;
+  try {
+    for (let i = 0; i < check.length; i += GET_BATCH) {
+      const ids = check.slice(i, i + GET_BATCH).map((r) => r.vector_id);
+      const found = new Set((await index.getByIds(ids)).map((v) => v.id));
+      for (const id of ids) {
+        if (found.has(id)) surviving.push(id);
+        else gone.push(id);
+      }
+    }
+  } catch (e) {
+    verifyError = e;
+  }
+  if (gone.length || surviving.length) {
+    if (verifyError) {
+      await flushVerified().catch(() => undefined);
+      throw verifyError;
+    }
+    await flushVerified();
+  } else if (verifyError) {
+    throw verifyError;
+  }
 }
 
 /**
@@ -286,22 +326,23 @@ export async function drainRecallDeletes(
           .first())
       )
         return true;
+      const batch = target ? DELETE_BATCH : CRON_BATCH;
       // page-read-ok: own-rows expiration of the indexed notes, no content
       const [, , lease, , , removals] = await DB.batch<Pending>([
         DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
           select r.vector_id from memory_meta m join recall_vectors r on m.artifact_id=r.artifact_id
           where m.expires_at<=? and not exists
             (select 1 from user_word_vector_deletes d where d.vector_id=r.vector_id)
-          limit ${BATCH}`).bind(now),
+          limit ${batch}`).bind(now),
         DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
           select vector_id from recall_vectors where lease_until<=? and lease like 'w:%'
-          limit ${BATCH}`).bind(clock),
+          limit ${batch}`).bind(clock),
         DB.prepare(`update recall_vectors set lease=?1,lease_until=?2,checked_at=?3,
           delete_at=case when lease like 'w:%' then ?3 else delete_at end
           where vector_id in (
             select d.vector_id from user_word_vector_deletes d join recall_vectors r using(vector_id)
             where (r.lease is null or r.lease_until<=?3) and ${predicate}
-            order by r.checked_at,d.vector_id limit ${BATCH})`).bind(
+            order by r.checked_at,d.vector_id limit ${batch})`).bind(
           token,
           clock + LEASE_MS,
           clock,

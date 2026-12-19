@@ -93,6 +93,16 @@ export async function flushWords(
           comment: c,
         });
       if (!c) return [];
+      const heldOwnerList = [
+        ...new Set(
+          (c.held ?? [])
+            .filter((h) => h.state === "held" && h.owner)
+            .map((h) => h.owner),
+        ),
+      ].sort();
+      const heldOwners = heldOwnerList.length
+        ? JSON.stringify(heldOwnerList)
+        : null;
       return projectWords(c).map((word) => {
         const guest = guestWords(c, word);
         // #4549: decision rows carry the ask's live state (typed comments do not).
@@ -103,6 +113,7 @@ export async function flushWords(
           askState: facts?.askState ?? null,
           askWas: facts?.was ? JSON.stringify(facts.was) : null,
           askFinal: facts?.final ? JSON.stringify(facts.final) : null,
+          heldOwners,
           // Old copies assigned successive milliseconds starting at page creation.
           // Only legacy plain browser comments need a copy-boundary lookup.
           ambiguousAt:
@@ -147,10 +158,10 @@ export async function flushWords(
       statements.push(
         db
           .prepare(`insert into user_words
-      (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label,ask_state,ask_was,ask_final)
+      (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label,ask_state,ask_was,ask_final,held_owners)
       select ?1, value->>'threadId', value->>'commentId', value->>'kind', value->>'userId',
         value->>'at', value->>'question', value->>'text', value->>'$.guest.question', value->>'$.guest.text',
-        value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords', value->>'optionLabel', value->>'$.guest.optionLabel', value->>'askState', value->>'askWas', value->>'askFinal'
+        value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords', value->>'optionLabel', value->>'$.guest.optionLabel', value->>'askState', value->>'askWas', value->>'askFinal', value->>'heldOwners'
       from json_each(?2) join artifacts a on a.id=?1
       join users u on u.id=value->>'userId' and u.erased_at is null
       where ?3 is null or value->>'ambiguousAt' is null or value->>'ambiguousAt' not between a.created_at and ?3`)

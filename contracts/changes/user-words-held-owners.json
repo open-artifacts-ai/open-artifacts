@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "D1 and hosted SQLite upgrade tests verify 0122_user_words_held_owners preserves existing user_words rows with NULL held_owners, populates held_owners on DO flush and backfill, and enforces #2577 held-request isolation in memory_search even without held_request_items rows.",
+  "changes": ["add migrations 0122_user_words_held_owners.sql"]
+}

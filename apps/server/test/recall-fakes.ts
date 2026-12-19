@@ -212,6 +212,8 @@ export function fakeVectorize() {
       };
     },
     async deleteByIds(ids: string[]) {
+      if (ids.length > 1000)
+        throw new Error("deleteByIds takes at most 1000 ids");
       if (index.failWrites) throw index.failWrites;
       index.deletes.push(ids);
       for (const id of ids) store.delete(id);
