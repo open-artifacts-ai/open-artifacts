@@ -2,11 +2,14 @@
 // or unrendered {{ placeholders }}, or if a page doesn't declare UTF-8 first
 // in <head> (the hero's glyphs turn to mojibake otherwise), or if the home
 // page's "Sign up" buttons are missing or do not go to the hosted
-// sign-up URL. Usage: node check-landing-dist.ts [distDir] [--probe-signup]
+// sign-up URL, or if a v10 landing dist is missing /pricing or /download.
+// Usage: node check-landing-dist.ts [distDir] [--probe-signup] [--require-downloads]
 // --probe-signup is a separate mode (release only): it requests the sign-up URL
 // found in the built home page (not the env), follows redirects, and exits 1
 // with an error annotation unless the final answer is 2xx, so the landing is
 // not deployed while sign-ups are closed.
+// --require-downloads fails unless download/index.html has at least one live
+// https:// installer download link (offline / pre-release builds omit this flag).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -34,6 +37,7 @@ const NO_LOGIN_URL =
 const NO_LOGIN =
   'no "Log in" link in the home page header (it goes to the sign-up URL)';
 const CHARSET = /<head[^>]*>\s*<meta charset="utf-8"\s*\/?>/i;
+const DOWNLOAD_BUTTON_CLASS = /\bclass="[^"]*\bdl-button\b[^"]*"/;
 const MAX_LINES = 20;
 
 function* walk(dir: string): Generator<string> {
@@ -67,8 +71,33 @@ function linksLabelled(body: string, label: string) {
   return out;
 }
 
+/** Anchor download buttons rendered on download/index.html. */
+function downloadButtons(body: string) {
+  const out: { index: number; href: string | undefined }[] = [];
+  for (const m of body.matchAll(/<a\b([^>]*)>/g)) {
+    const attrs = m[1] ?? "";
+    if (!DOWNLOAD_BUTTON_CLASS.test(attrs)) continue;
+    out.push({
+      index: m.index ?? 0,
+      href: /\bhref="([^"]*)"/.exec(attrs)?.[1]?.trim(),
+    });
+  }
+  return out;
+}
+
+/** Live https:// installer download URLs found in the built download page. */
+export function downloadLinksInDist(dist: string): string[] {
+  const file = join(dist, "download/index.html");
+  if (!existsSync(file)) return [];
+  const body = readFileSync(file, "utf8");
+  return downloadButtons(body)
+    .map((l) => l.href)
+    .filter((href): href is string => Boolean(href?.startsWith("https://")));
+}
+
 export function scan(
   dist: string,
+  options: { requireDownloads?: boolean } = {},
 ): { file: string; line: number; token: string }[] {
   const hits: { file: string; line: number; token: string }[] = [];
   for (const file of walk(dist)) {
@@ -94,6 +123,15 @@ export function scan(
       for (const l of links)
         if (dead(l.href))
           hits.push({ file, line: lineOf(l.index), token: NO_SIGNUP });
+      if (file === join(dist, "download/index.html")) {
+        for (const l of downloadButtons(body))
+          if (!l.href?.startsWith("https://"))
+            hits.push({
+              file,
+              line: lineOf(l.index),
+              token: "download link without a live https:// URL",
+            });
+      }
       if (file === join(dist, "index.html")) {
         if (v10) {
           const url = links[0]?.href;
@@ -113,6 +151,20 @@ export function scan(
               token:
                 "Get started and both browser links must point to the same hosted sign-up URL",
             });
+          const pricingPage = join(dist, "pricing/index.html");
+          if (!existsSync(pricingPage))
+            hits.push({
+              file: pricingPage,
+              line: 1,
+              token: "missing pricing/index.html in v10 landing dist",
+            });
+          const downloadPage = join(dist, "download/index.html");
+          if (!existsSync(downloadPage))
+            hits.push({
+              file: downloadPage,
+              line: 1,
+              token: "missing download/index.html in v10 landing dist",
+            });
           continue;
         }
         if (links.length === 0) hits.push({ file, line: 1, token: NO_BUTTONS });
@@ -127,6 +179,13 @@ export function scan(
           hits.push({ file, line: 1, token: NO_LOGIN });
       }
     }
+  }
+  if (options.requireDownloads && downloadLinksInDist(dist).length === 0) {
+    hits.push({
+      file: join(dist, "download/index.html"),
+      line: 1,
+      token: "no live desktop download links in download/index.html",
+    });
   }
   return hits;
 }
@@ -198,6 +257,7 @@ export async function probeMain(
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   const probe = args.includes("--probe-signup");
+  const requireDownloads = args.includes("--require-downloads");
   const dist = resolve(
     args.find((a) => !a.startsWith("--")) ?? join(root, "apps/landing/dist"),
   );
@@ -206,8 +266,17 @@ async function main(): Promise<number> {
     return 2;
   }
   if (probe) return probeMain(dist);
-  const hits = scan(dist);
+  const hits = scan(dist, { requireDownloads });
   if (hits.length === 0) {
+    if (
+      !requireDownloads &&
+      existsSync(join(dist, "download/index.html")) &&
+      downloadLinksInDist(dist).length === 0
+    ) {
+      console.log(
+        "::warning::download/index.html has no live desktop download links (pass --require-downloads to require them)",
+      );
+    }
     console.log("ok: landing dist clean");
     return 0;
   }

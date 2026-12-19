@@ -3,4 +3,5 @@ export {
   type InstallerId,
   installers,
   parseDesktopRelease,
+  resetDesktopReleaseCache,
 } from "@oa/shared";

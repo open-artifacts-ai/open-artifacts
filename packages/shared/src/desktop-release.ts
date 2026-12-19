@@ -43,20 +43,24 @@ export function parseDesktopRelease(data: unknown) {
   )
     return null;
 
-  // Match exactly the two mac packager filenames and the per-user NSIS
-  // installer. Ignore zip archives, canaries and incomplete promotions.
+  // Match the verified mac packager filenames and the per-user NSIS installer.
+  // Ignore zip archives and checksums, reject ambiguous or pre-release
+  // installers, and keep partial-platform promotions (e.g. macOS-only).
   const downloads = new Map<InstallerId, { url: string; sha256: string }>();
   let version: string | undefined;
   for (const asset of data.assets) {
     if (typeof asset?.name !== "string") continue;
+    const target = installers.find(({ suffix }) =>
+      asset.name.endsWith(`-${suffix}`),
+    );
+    if (!target) continue;
     const match =
       /^Open-Artifacts-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(.+)$/.exec(
         asset.name,
       );
-    if (!match) continue;
-    const target = installers.find(({ suffix }) => suffix === match[2]);
-    if (!target) continue;
     if (
+      !match ||
+      match[2] !== target.suffix ||
       downloads.has(target.id) ||
       (version && version !== match[1]) ||
       asset.state !== "uploaded" ||
@@ -73,20 +77,51 @@ export function parseDesktopRelease(data: unknown) {
       sha256: asset.digest.slice(7),
     });
   }
-  return version && downloads.size === installers.length
+  return version && downloads.size > 0
     ? { version, downloads, notes: `${releases}/tag/${tag}` }
     : null;
 }
 
-export async function desktopRelease(request = fetch) {
+type DesktopReleaseResult = ReturnType<typeof parseDesktopRelease>;
+
+function githubToken(): string | undefined {
+  const env = (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process?.env;
+  const token = env?.GITHUB_TOKEN?.trim() || env?.GH_TOKEN?.trim();
+  return token || undefined;
+}
+
+async function fetchDesktopRelease(
+  request: typeof fetch,
+): Promise<DesktopReleaseResult> {
   try {
+    const token = githubToken();
     const response = await request(api, {
       redirect: "error",
       signal: AbortSignal.timeout(5000),
+      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
     });
     if (response.ok) return parseDesktopRelease(await response.json());
   } catch {
     // An offline build must still produce a usable page without dead links.
   }
   return null;
+}
+
+let cached:
+  | { request: typeof fetch; promise: Promise<DesktopReleaseResult> }
+  | undefined;
+
+export function resetDesktopReleaseCache() {
+  cached = undefined;
+}
+
+export function desktopRelease(
+  request: typeof fetch = fetch,
+): Promise<DesktopReleaseResult> {
+  if (cached && cached.request === request) return cached.promise;
+  const promise = fetchDesktopRelease(request);
+  cached = { request, promise };
+  return promise;
 }

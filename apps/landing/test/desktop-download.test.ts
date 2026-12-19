@@ -70,12 +70,24 @@ describe("Desktop stable channel", () => {
     { tag_name: "v1.2.3" },
     { assets: null },
     { assets: [] },
-    { assets: [arm, intel, asset("win-x64.zip")] },
+    { assets: [asset("win-x64.zip")] },
     { assets: [arm, windows, intel, intel] },
     { assets: [arm, intel, asset("win-x64-setup.exe", "1.2.4")] },
     { assets: [arm, intel, asset("win-x64-setup.exe", "1.2.3-rc.1")] },
-  ])("rejects unpublished, ambiguous or incomplete releases %#", (change) => {
+  ])("rejects unpublished, ambiguous or empty releases %#", (change) => {
     expect(parseDesktopRelease({ ...release, ...change })).toBeNull();
+  });
+
+  it("returns available verified installers when a platform is absent", () => {
+    const macOnly = parseDesktopRelease({
+      ...release,
+      assets: [arm, intel, asset("win-x64.zip")],
+    });
+    expect(macOnly?.version).toBe("1.2.3");
+    expect([...(macOnly?.downloads.keys() ?? [])]).toEqual([
+      "mac-arm64",
+      "mac-x64",
+    ]);
   });
 
   it.each([
