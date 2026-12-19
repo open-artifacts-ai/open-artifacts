@@ -106,6 +106,12 @@ const READS: Record<string, string> = {
     "fail closed: enforces hosted cross-field env invariants (opt-out platform, Google broker, directory broker) only when HOSTED=1",
   "ai/loop.ts: isHostedInstall":
     "fail closed (#5211): hosted installs enforce the credit meter reserve/settle gate before invoking Workers AI; self-hosted installs run directly on the owner's env.AI binding",
+  "services/comments.ts: artifactAgents":
+    "reports (#5246): selects Hosted vs Self-hosted display label on the @Assistant roster entry",
+  "services/comments.ts: ctxFor":
+    "reports (#5246): selects Hosted vs Self-hosted display label on @Assistant comment author subtitles",
+  "services/comments.ts: find":
+    "reports (#5246): selects Hosted vs Self-hosted display label when resolving @Assistant mentions",
 };
 
 function files(dir: string): string[] {

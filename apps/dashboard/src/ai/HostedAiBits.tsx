@@ -101,7 +101,9 @@ export function HostedAiModelBadge({
       className={`oa-ai-model-tag${tone ? ` ${tone}` : ""}`}
       data-hosted-ai-badge=""
     >
-      {formatModelBadge(hosted, model)}
+      <span className="min-w-0 truncate">
+        {formatModelBadge(hosted, model)}
+      </span>
     </span>
   );
 }

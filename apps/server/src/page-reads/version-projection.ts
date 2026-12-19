@@ -5,6 +5,7 @@ import {
   type VersionInfo,
 } from "@oa/shared";
 import type { Caller } from "../auth/authz.js";
+import { billingOn } from "../billing/plan.js";
 import {
   decodeVersionFormat,
   VERSION_FORMAT_STORAGE,
@@ -230,7 +231,7 @@ export async function pageVersions(
       publisherOf(v.created_by, v),
       viewerId,
       outsider,
-      { face, markUnlinked: true },
+      { face, markUnlinked: true, hostedInstall: billingOn(env) },
     );
     return {
       version: v.version,

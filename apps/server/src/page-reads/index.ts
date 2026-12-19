@@ -459,7 +459,9 @@ export { matchesLiveQuote, readDocState } from "./doc-state.js";
 export { applyLivePresentationAction } from "./live-presentation.js";
 export {
   broadcastAiStatus,
+  enqueueHostedAiCommentReply,
   type HostedAiStatusFrame,
+  mintHostedAiJobCaller,
   readLiveDocText,
 } from "./hosted-ai.js";
 export {
