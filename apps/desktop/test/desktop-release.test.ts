@@ -22,20 +22,35 @@ import {
   macSigning,
   notarizeMacRelease,
   notaryArgs,
+  parseMacPackageArgs,
 } from "../scripts/package-mac.mjs";
 import {
   azureUninstallerSigner,
+  parseWindowsArgs,
+  preSignedUninstallerSigner,
   windowsSigner,
   writeWindowsChecksum,
 } from "../scripts/package-win.mjs";
 
-describe("Windows release workflow", () => {
+describe("Desktop release workflow signing & OIDC boundaries", () => {
   const yaml = readFileSync(
     new URL("../../../.github/workflows/desktop-release.yml", import.meta.url),
     "utf8",
   );
   const { jobs, permissions } = parse(yaml);
-  const { prepare, windows } = jobs;
+  const {
+    prepare,
+    "build-mac-arm64": buildMacArm64,
+    "build-mac-x64": buildMacX64,
+    "sign-mac": signMac,
+    "verify-mac": verifyMac,
+    "build-windows": buildWindows,
+    "sign-windows-app": signWindowsApp,
+    "package-windows": packageWindows,
+    "sign-windows": signWindows,
+    "verify-windows": verifyWindows,
+    "publish-release": publishReleaseJob,
+  } = jobs;
   const preflight = prepare.steps.find(
     (s: { id?: string }) => s.id === "signing",
   );
@@ -50,14 +65,173 @@ describe("Windows release workflow", () => {
   const pfx = ["WIN_CERT_PFX_BASE64", "WIN_CERT_PASSWORD"];
   const secret = (key: string) => `\${{ secrets.${key} }}`;
 
-  it("uses only the six named Azure secrets and scopes OIDC to the Windows job", () => {
+  it("locks prepare, signing, and publish jobs to main and the production environment", () => {
     expect(permissions).toEqual({ contents: "read" });
-    expect(windows.permissions).toEqual({
+    expect(prepare.if).toBe("github.ref == 'refs/heads/main'");
+    for (const job of [
+      prepare,
+      signMac,
+      signWindowsApp,
+      signWindows,
+      publishReleaseJob,
+    ]) {
+      expect(job.environment).toBe("production");
+    }
+    for (const job of [
+      buildMacArm64,
+      buildMacX64,
+      verifyMac,
+      buildWindows,
+      packageWindows,
+      verifyWindows,
+    ]) {
+      expect(job.environment).toBeUndefined();
+      expect(job.permissions).toBeUndefined();
+      expect(JSON.stringify(job)).not.toContain("secrets.");
+      expect(JSON.stringify(job)).not.toContain("id-token");
+    }
+  });
+
+  it("isolates signing runners from pnpm install and workspace build scripts", () => {
+    for (const job of [signMac, signWindowsApp, signWindows]) {
+      const serialized = JSON.stringify(job);
+      expect(serialized).not.toContain("pnpm/action-setup");
+      expect(serialized).not.toMatch(/\bpnpm\b/);
+      expect(serialized).not.toContain("npm install");
+      expect(job.steps[0].with.ref).toContain("needs.prepare.outputs.sha");
+    }
+    for (const job of [
+      buildMacArm64,
+      buildMacX64,
+      verifyMac,
+      buildWindows,
+      packageWindows,
+      verifyWindows,
+      publishReleaseJob,
+    ]) {
+      const installs = (job.steps as { run?: string }[]).filter((s) =>
+        /\bpnpm\b.*\binstall\b/.test(s.run ?? ""),
+      );
+      expect(installs.length).toBeGreaterThan(0);
+      for (const step of installs) {
+        expect(step.run).toContain("--frozen-lockfile");
+        expect(step.run).toContain("--ignore-scripts");
+      }
+    }
+  });
+
+  it("verifies SHA-256 integrity on every unsigned-to-signing handoff before importing credentials", () => {
+    type Step = {
+      id?: string;
+      name?: string;
+      run?: string;
+      uses?: string;
+      env?: Record<string, string>;
+    };
+    // 1. macOS: build-mac-{arm64,x64} -> sign-mac
+    for (const [arch, job] of [
+      ["arm64", buildMacArm64],
+      ["x64", buildMacX64],
+    ] as const) {
+      expect(job.outputs?.tar_sha256).toContain(
+        "steps.build.outputs.tar_sha256",
+      );
+      const buildStep = (job.steps as Step[]).find((s) => s.id === "build");
+      expect(buildStep?.run, arch).toContain("COPYFILE_DISABLE=1 tar -cf");
+      expect(buildStep?.run, arch).toContain("shasum -a 256");
+    }
+    const signMacSteps: Step[] = signMac.steps;
+    const verifyMacIdx = signMacSteps.findIndex((s) =>
+      s.run?.includes("EXPECTED_TAR_SHA256"),
+    );
+    const importAppleIdx = signMacSteps.findIndex((s) =>
+      s.run?.includes("APPLE_CERT_P12_BASE64"),
+    );
+    expect(verifyMacIdx).toBeGreaterThan(-1);
+    expect(verifyMacIdx).toBeLessThan(importAppleIdx);
+    expect(signMacSteps[verifyMacIdx].env?.EXPECTED_TAR_SHA256).toContain(
+      "needs.build-mac-arm64.outputs.tar_sha256",
+    );
+    expect(signMacSteps[verifyMacIdx].env?.EXPECTED_TAR_SHA256).toContain(
+      "needs.build-mac-x64.outputs.tar_sha256",
+    );
+    expect(signMacSteps[verifyMacIdx].run).toContain('tar -tf "$archive"');
+    expect(signMacSteps[verifyMacIdx].run).toContain('"Open Artifacts.app/"*');
+    expect(signMacSteps[verifyMacIdx].run).toContain("*/../*");
+
+    // 2. Windows app: build-windows -> sign-windows-app
+    expect(buildWindows.outputs).toEqual({
+      exe_sha256: "${{ steps.digests.outputs.exe_sha256 }}",
+      node_sha256: "${{ steps.digests.outputs.node_sha256 }}",
+      uninstaller_sha256: "${{ steps.digests.outputs.uninstaller_sha256 }}",
+    });
+    const signAppSteps: Step[] = signWindowsApp.steps;
+    const verifyAppIdx = signAppSteps.findIndex((s) =>
+      s.run?.includes("EXPECTED_EXE_SHA256"),
+    );
+    const appPfxIdx = signAppSteps.findIndex((s) =>
+      s.run?.includes("Import-PfxCertificate"),
+    );
+    const appAzureIdx = signAppSteps.findIndex((s) =>
+      s.uses?.startsWith("azure/login@"),
+    );
+    expect(verifyAppIdx).toBeGreaterThan(-1);
+    expect(verifyAppIdx).toBeLessThan(appPfxIdx);
+    expect(verifyAppIdx).toBeLessThan(appAzureIdx);
+    expect(signAppSteps[verifyAppIdx].env).toEqual({
+      EXPECTED_EXE_SHA256: "${{ needs.build-windows.outputs.exe_sha256 }}",
+      EXPECTED_NODE_SHA256: "${{ needs.build-windows.outputs.node_sha256 }}",
+      EXPECTED_UNINSTALLER_SHA256:
+        "${{ needs.build-windows.outputs.uninstaller_sha256 }}",
+    });
+    expect(signAppSteps[verifyAppIdx].run).toContain(
+      "Get-FileHash -Algorithm SHA256",
+    );
+
+    // 3. Windows installer: package-windows -> sign-windows
+    expect(packageWindows.outputs).toEqual({
+      setup_name: "${{ steps.digests.outputs.setup_name }}",
+      setup_sha256: "${{ steps.digests.outputs.setup_sha256 }}",
+    });
+    const signSetupSteps: Step[] = signWindows.steps;
+    const verifySetupIdx = signSetupSteps.findIndex((s) =>
+      s.run?.includes("EXPECTED_SETUP_SHA256"),
+    );
+    const setupPfxIdx = signSetupSteps.findIndex((s) =>
+      s.run?.includes("Import-PfxCertificate"),
+    );
+    const setupAzureIdx = signSetupSteps.findIndex((s) =>
+      s.uses?.startsWith("azure/login@"),
+    );
+    const setupSignActionIdx = signSetupSteps.findIndex((s) =>
+      s.uses?.startsWith("azure/artifact-signing-action@"),
+    );
+    expect(verifySetupIdx).toBeGreaterThan(-1);
+    expect(verifySetupIdx).toBeLessThan(setupPfxIdx);
+    expect(verifySetupIdx).toBeLessThan(setupAzureIdx);
+    expect(verifySetupIdx).toBeLessThan(setupSignActionIdx);
+    expect(signSetupSteps[verifySetupIdx].env).toEqual({
+      EXPECTED_SETUP_NAME: "${{ needs.package-windows.outputs.setup_name }}",
+      EXPECTED_SETUP_SHA256:
+        "${{ needs.package-windows.outputs.setup_sha256 }}",
+    });
+    expect(signSetupSteps[verifySetupIdx].run).toContain("$setup.Count -ne 1");
+    expect(signSetupSteps[verifySetupIdx].run).toContain("EXPECTED_SETUP_NAME");
+    expect(signSetupSteps[verifySetupIdx].run).toContain(
+      "Get-FileHash -Algorithm SHA256",
+    );
+  });
+
+  it("uses only the six named Azure secrets and scopes OIDC to the isolated Windows signing jobs", () => {
+    expect(signWindowsApp.permissions).toEqual({
       contents: "read",
       "id-token": "write",
     });
-    expect(yaml.match(/id-token:/g)).toHaveLength(1);
-    expect(windows.environment).toBeUndefined();
+    expect(signWindows.permissions).toEqual({
+      contents: "read",
+      "id-token": "write",
+    });
+    expect(yaml.match(/id-token:/g)).toHaveLength(2);
     expect(yaml).not.toMatch(
       /client-secret|AZURE_CLIENT_SECRET|set -x|continue-on-error/,
     );
@@ -74,9 +248,14 @@ describe("Windows release workflow", () => {
     expect(prepare.outputs.win_mode).toContain(
       "steps.signing.outputs.win_mode",
     );
-    expect(windows.env.WIN_SIGN_MODE).toContain(
-      "needs.prepare.outputs.win_mode",
-    );
+    for (const job of [
+      signWindowsApp,
+      packageWindows,
+      signWindows,
+      verifyWindows,
+    ]) {
+      expect(job.env.WIN_SIGN_MODE).toContain("needs.prepare.outputs.win_mode");
+    }
     const source = prepare.steps.find(
       (s: { id?: string }) => s.id === "source",
     );
@@ -86,7 +265,18 @@ describe("Windows release workflow", () => {
     expect(source.run).toContain(
       "git merge-base --is-ancestor HEAD refs/remotes/origin/main",
     );
-    expect(windows.steps[0].with.ref).toContain("needs.prepare.outputs.sha");
+    expect(buildWindows.steps[0].with.ref).toContain(
+      "needs.prepare.outputs.sha",
+    );
+    expect(publishReleaseJob.needs).toEqual(
+      expect.arrayContaining([
+        "prepare",
+        "sign-mac",
+        "verify-mac",
+        "sign-windows",
+        "verify-windows",
+      ]),
+    );
   });
 
   // Run the actual ubuntu-latest shell step with dummy values, including the
@@ -151,30 +341,42 @@ describe("Windows release workflow", () => {
     },
   );
 
-  it("signs the staged files, packages them, signs setup, verifies and hashes before upload", () => {
+  it("signs the staged files, packages them, signs setup, verifies and hashes before smoke and upload", () => {
     type Step = {
       if?: string;
       run?: string;
       uses?: string;
       with?: Record<string, unknown>;
     };
-    const steps: Step[] = windows.steps;
-    const login = steps.find((s) => s.uses?.startsWith("azure/login@"));
-    expect(login?.uses).toMatch(/^azure\/login@[a-f0-9]{40}$/);
-    expect(login?.with).toEqual({
-      "client-id": secret("AZURE_CLIENT_ID"),
-      "tenant-id": secret("AZURE_TENANT_ID"),
-      "subscription-id": secret("AZURE_SUBSCRIPTION_ID"),
-    });
-    const actions = steps.filter((s) =>
-      s.uses?.startsWith("azure/artifact-signing-action@"),
-    );
-    expect(actions).toHaveLength(2);
-    for (const step of actions) {
-      expect(step.uses).toMatch(
+    const buildSteps: Step[] = buildWindows.steps;
+    const signAppSteps: Step[] = signWindowsApp.steps;
+    const pkgSteps: Step[] = packageWindows.steps;
+    const signSetupSteps: Step[] = signWindows.steps;
+    const verifySteps: Step[] = verifyWindows.steps;
+
+    expect(
+      buildSteps.some((s) =>
+        s.run?.includes("package:win --stage --extract-uninstaller"),
+      ),
+    ).toBe(true);
+
+    for (const steps of [signAppSteps, signSetupSteps]) {
+      const login = steps.find((s) => s.uses?.startsWith("azure/login@"));
+      expect(login?.uses).toMatch(/^azure\/login@[a-f0-9]{40}$/);
+      expect(login?.if).toBe("env.WIN_SIGN_MODE == 'azure'");
+      expect(login?.with).toEqual({
+        "client-id": secret("AZURE_CLIENT_ID"),
+        "tenant-id": secret("AZURE_TENANT_ID"),
+        "subscription-id": secret("AZURE_SUBSCRIPTION_ID"),
+      });
+      const action = steps.find((s) =>
+        s.uses?.startsWith("azure/artifact-signing-action@"),
+      );
+      expect(action?.uses).toMatch(
         /^azure\/artifact-signing-action@[a-f0-9]{40}$/,
       );
-      expect(step.with).toMatchObject({
+      expect(action?.if).toBe("env.WIN_SIGN_MODE == 'azure'");
+      expect(action?.with).toMatchObject({
         endpoint: secret("AZURE_SIGNING_ENDPOINT"),
         "trusted-signing-account-name": secret("AZURE_SIGNING_ACCOUNT"),
         "certificate-profile-name": secret("AZURE_CERT_PROFILE"),
@@ -185,47 +387,64 @@ describe("Windows release workflow", () => {
         "exclude-azure-cli-credential": false,
         "cache-dependencies": false,
       });
-    }
-    const [app, setup] = actions;
-    expect(app.with?.["files-folder-filter"]).toBe("Open Artifacts.exe");
-    expect(app.with?.files).toContain("resources\\runtime\\node.exe");
-    expect(setup.with?.["files-folder-filter"]).toBe("*-setup.exe");
-    const run = (text: string) => steps.find((s) => s.run?.includes(text));
-    const verify = run("$setup[0].FullName");
-    const ordered = [
-      run("--stage"),
-      login,
-      app,
-      run("$app/resources/runtime/node.exe"),
-      run("--installer --azure"),
-      setup,
-      verify,
-      run("--checksum"),
-    ];
-    let previous = -1;
-    for (const step of ordered) {
-      if (!step) throw new Error("Missing Windows signing step");
-      expect(step.if).toBe(
-        step === verify
-          ? "env.WIN_SIGN_MODE != 'none'"
-          : "env.WIN_SIGN_MODE == 'azure'",
+      expect(
+        steps.find((s) => s.run?.includes("Import-PfxCertificate"))?.if,
+      ).toBe("env.WIN_SIGN_MODE == 'pfx'");
+      expect(steps.find((s) => s.run?.includes("-DeleteKey"))?.if).toBe(
+        "always() && env.WIN_SIGN_MODE == 'pfx'",
       );
-      expect(steps.indexOf(step)).toBeGreaterThan(previous);
-      previous = steps.indexOf(step);
     }
-    expect(verify?.run).toContain("verify-win-signature.ps1");
-    expect(verify?.run).toContain("Open Artifacts/Open Artifacts.exe");
-    expect(run("Import-PfxCertificate")?.if).toBe("env.WIN_SIGN_MODE == 'pfx'");
-    expect(run("-DeleteKey")?.if).toBe(
-      "always() && env.WIN_SIGN_MODE == 'pfx'",
+
+    const appSign = signAppSteps.find((s) =>
+      s.uses?.startsWith("azure/artifact-signing-action@"),
     );
-    const smoke = steps.findIndex((s) =>
-      s.run?.includes("verify-packaged-win.ps1"),
-    );
-    expect(smoke).toBeGreaterThan(previous);
+    expect(appSign?.with?.["files-folder-filter"]).toBe("Open Artifacts.exe");
+    expect(appSign?.with?.files).toContain("resources\\runtime\\node.exe");
+    expect(appSign?.with?.files).toContain("uninstaller.exe");
     expect(
-      steps.findIndex((s) => s.uses?.startsWith("actions/upload-artifact@")),
-    ).toBeGreaterThan(smoke);
+      signAppSteps.some(
+        (s) =>
+          s.run?.includes("verify-win-signature.ps1") &&
+          s.run?.includes("uninstaller.exe"),
+      ),
+    ).toBe(true);
+
+    expect(
+      pkgSteps.some(
+        (s) =>
+          s.run?.includes("package:win --installer --pre-signed-app") &&
+          s.if === "env.WIN_SIGN_MODE != 'none'",
+      ),
+    ).toBe(true);
+    expect(
+      pkgSteps.some(
+        (s) =>
+          s.run?.includes("package:win --installer --pre-staged") &&
+          s.if === "env.WIN_SIGN_MODE == 'none'",
+      ),
+    ).toBe(true);
+
+    const setupSign = signSetupSteps.find((s) =>
+      s.uses?.startsWith("azure/artifact-signing-action@"),
+    );
+    expect(setupSign?.with?.["files-folder-filter"]).toBe("*-setup.exe");
+    const setupVerifyIdx = signSetupSteps.findIndex((s) =>
+      s.run?.includes("verify-win-signature.ps1"),
+    );
+    const checksumIdx = signSetupSteps.findIndex((s) =>
+      s.run?.includes("--checksum"),
+    );
+    const uploadIdx = signSetupSteps.findIndex((s) =>
+      s.uses?.startsWith("actions/upload-artifact@"),
+    );
+    expect(setupVerifyIdx).toBeGreaterThan(
+      signSetupSteps.indexOf(setupSign as Step),
+    );
+    expect(checksumIdx).toBeGreaterThan(setupVerifyIdx);
+    expect(uploadIdx).toBeGreaterThan(checksumIdx);
+    expect(
+      verifySteps.some((s) => s.run?.includes("verify-packaged-win.ps1")),
+    ).toBe(true);
   });
 });
 
@@ -438,6 +657,89 @@ describe("desktop signing", () => {
       throw new Error("signing failed");
     });
     expect(() => sign(uninstaller)).toThrow("signing failed");
+  });
+
+  it("substitutes only the pre-signed uninstaller in isolated Windows packaging", () => {
+    const setup = join("release path", "Desktop-setup.exe");
+    const uninstaller = join("release path", "Desktop-setup.__uninstaller.exe");
+    const signed = join("release path", "uninstaller.exe");
+    const copy = vi.fn();
+    const sign = preSignedUninstallerSigner(setup, signed, copy, () => true);
+    sign(setup);
+    expect(copy).not.toHaveBeenCalled();
+    expect(() => sign("unexpected.exe")).toThrow(/Unexpected NSIS/);
+    sign(uninstaller);
+    expect(copy).toHaveBeenCalledWith(signed, uninstaller);
+    const missing = preSignedUninstallerSigner(
+      setup,
+      signed,
+      copy,
+      () => false,
+    );
+    expect(() => missing(uninstaller)).toThrow(/Missing pre-signed/);
+  });
+
+  it("validates staged packaging flags for macOS and Windows", () => {
+    expect(
+      parseMacPackageArgs([
+        "node",
+        "package-mac.mjs",
+        "--arch",
+        "arm64",
+        "--stage",
+      ]),
+    ).toEqual({
+      arch: "arm64",
+      stage: true,
+      signStaged: false,
+    });
+    expect(
+      parseMacPackageArgs([
+        "node",
+        "package-mac.mjs",
+        "--arch",
+        "x64",
+        "--sign-staged",
+      ]),
+    ).toEqual({
+      arch: "x64",
+      stage: false,
+      signStaged: true,
+    });
+    expect(() =>
+      parseMacPackageArgs([
+        "node",
+        "package-mac.mjs",
+        "--stage",
+        "--sign-staged",
+      ]),
+    ).toThrow(/cannot be combined/);
+
+    expect(
+      parseWindowsArgs(["--stage", "--extract-uninstaller"]),
+    ).toMatchObject({
+      stage: true,
+      extractUninstaller: true,
+    });
+    expect(parseWindowsArgs(["--installer", "--pre-signed-app"])).toMatchObject(
+      {
+        installer: true,
+        preSignedApp: true,
+      },
+    );
+    expect(parseWindowsArgs(["--installer", "--pre-staged"])).toMatchObject({
+      installer: true,
+      preStaged: true,
+    });
+    expect(() => parseWindowsArgs(["--extract-uninstaller"])).toThrow(
+      /requires --stage/,
+    );
+    expect(() => parseWindowsArgs(["--pre-signed-app"])).toThrow(
+      /require --installer/,
+    );
+    expect(() =>
+      parseWindowsArgs(["--installer", "--azure", "--pre-signed-app"]),
+    ).toThrow(/mutually exclusive/);
   });
 
   it("stops on either PFX signing or verification failure", () => {

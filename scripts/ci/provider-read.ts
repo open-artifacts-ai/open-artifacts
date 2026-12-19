@@ -8,6 +8,12 @@ export type Clock = {
   random?: () => number;
 };
 
+export type RetryPolicy = {
+  retryMs: readonly number[];
+  totalWaitCapMs: number;
+  match?: (error: unknown) => boolean;
+};
+
 const TRANSIENT = new Set([408, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
 const NETWORK = new Set([
   "ECONNRESET",
@@ -71,22 +77,33 @@ function retryAfter(error: unknown, now: number): number | undefined {
 export async function readWithRetry<T>(
   read: (signal: AbortSignal, timeoutMs: number) => Promise<T>,
   clock: Clock = {},
+  policy?: RetryPolicy,
 ): Promise<T> {
   const { now = Date.now, sleep = delay, random = Math.random } = clock;
-  const deadline = now() + TOTAL_WAIT_CAP_MS;
+  const start = now();
+  const defaultDeadline = start + TOTAL_WAIT_CAP_MS;
+  const policyDeadline =
+    policy !== undefined ? start + policy.totalWaitCapMs : defaultDeadline;
+  const maxDeadline = Math.max(defaultDeadline, policyDeadline);
   for (let attempt = 0; ; attempt++) {
-    const timeout = Math.min(10_000, deadline - now());
+    const timeout = Math.min(10_000, maxDeadline - now());
     if (timeout <= 0) throw new Error("provider read deadline expired");
     const signal = AbortSignal.timeout(timeout);
     try {
       const value = await read(signal, timeout);
       signal.throwIfAborted();
-      if (now() >= deadline) throw new Error("provider read deadline expired");
+      if (now() >= maxDeadline)
+        throw new Error("provider read deadline expired");
       return value;
     } catch (e) {
       const minimum = retryAfter(e, now());
-      if (attempt >= RETRY_MS.length || minimum === undefined) throw e;
-      const wait = Math.max(minimum, jitter(RETRY_MS[attempt], random));
+      if (minimum === undefined) throw e;
+      const usePolicy =
+        policy !== undefined && (!policy.match || policy.match(e));
+      const schedule = usePolicy ? policy.retryMs : RETRY_MS;
+      const deadline = usePolicy ? policyDeadline : defaultDeadline;
+      if (attempt >= schedule.length) throw e;
+      const wait = Math.max(minimum, jitter(schedule[attempt], random));
       if (now() + wait >= deadline) throw e;
       await sleep(wait);
     }

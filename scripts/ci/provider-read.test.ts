@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ghReads } from "./gh-read.ts";
-import { httpError, readWithRetry } from "./provider-read.ts";
+import { httpError, PendingRead, readWithRetry } from "./provider-read.ts";
 
 function clock() {
   let time = 0;
@@ -155,5 +155,42 @@ describe("bounded provider reads", () => {
     );
     expect(() => read(["issue", "list"])).toThrow(/after 1 tries/);
     expect(waits).toEqual([]);
+  });
+
+  it("applies an extended retry policy only to matching errors and keeps default bounds for others", async () => {
+    const c = clock();
+    let tries = 0;
+    const policy = {
+      retryMs: [1000, 2000, 4000, 8000, 10000],
+      totalWaitCapMs: 40_000,
+      match: (e: unknown) => e instanceof PendingRead,
+    };
+    await expect(
+      readWithRetry(
+        async () => {
+          tries++;
+          if (tries < 6) throw new PendingRead("propagating");
+          return "ready";
+        },
+        c,
+        policy,
+      ),
+    ).resolves.toBe("ready");
+    expect(c.waits).toEqual([1000, 2000, 4000, 8000, 10000]);
+
+    const c503 = clock();
+    let tries503 = 0;
+    await expect(
+      readWithRetry(
+        async () => {
+          tries503++;
+          throw httpError(new Response(null, { status: 503 }));
+        },
+        c503,
+        policy,
+      ),
+    ).rejects.toThrow("HTTP 503");
+    expect(tries503).toBe(4);
+    expect(c503.waits).toEqual([1000, 2000, 4000]);
   });
 });
