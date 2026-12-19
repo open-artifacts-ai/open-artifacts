@@ -5,9 +5,10 @@
 // each install a stub of this class in ctx.props, valid for that one request.
 //
 // The gate is the identity: it sets x-oa-gate-install to its own install, and
-// billing reads and writes only that row. It forwards seven fixed routes, never
-// a caller-chosen host, query or header beyond the three below. On /checkout
-// and /portal it also sets x-oa-gate-app-host to its own props.appHost.
+// billing reads and writes only that row. It forwards ten fixed routes, never
+// a caller-chosen host, query or header beyond the three below. On /checkout,
+// /portal and /ai/topup-checkout it also sets x-oa-gate-app-host to its own
+// props.appHost.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import {
   boundedText,
@@ -79,8 +80,8 @@ const refuse = (status: number, error: GateRefusal) =>
  * query string), 415 for a POST body that isn't JSON, 413 over GATE_MAX_BODY,
  * 400 for a body that can't be read (bad_body) or isn't a JSON object
  * (bad_json), 403 when a POST body's `install` isn't the gate's, 500 for
- * missing or malformed props (an appHost that isn't a host name, on /checkout
- * and /portal). Every refusal carries `x-oa-gate: 1`.
+ * missing or malformed props (an appHost that isn't a host name, on /checkout,
+ * /portal and /ai/topup-checkout). Every refusal carries `x-oa-gate: 1`.
  * Otherwise the fixed route, the allowed headers and the gate's install
  * header, over the BILLING binding.
  */

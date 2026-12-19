@@ -98,6 +98,7 @@ export async function createAiTopupCheckout(
       ...(parsed.data.sessionId ? { sessionId: parsed.data.sessionId } : {}),
       packUsd: pack.packUsd,
       creditMicroUsd: pack.creditMicroUsd,
+      packCredits: pack.packCredits,
     };
   } catch (e) {
     const why = e instanceof BillingUnavailableError ? e.why : "error";
@@ -186,6 +187,9 @@ export async function ingestConfirmedAiTopups(
       });
       continue;
     }
+    // Confirmed grants from trusted BillingGate GET /ai/topups are already paid:
+    // ingest them idempotently without cap-gating so paid credits are never
+    // dropped and never poison ingestion of subsequent grants in the batch.
     const res = await creditPrepaidTopUp(env, {
       scopeId,
       userId: grant.userId ?? null,
@@ -193,6 +197,7 @@ export async function ingestConfirmedAiTopups(
       creditMicroUsd,
       idempotencyKey: topupGrantIdempotencyKey(grant),
       kind: grant.kind ?? "prepaid_topup",
+      enforceAutoReloadCap: false,
       metadata: {
         grantId: grant.grantId,
         ...(grant.sessionId ? { sessionId: grant.sessionId } : {}),

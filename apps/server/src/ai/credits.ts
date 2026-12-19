@@ -17,24 +17,33 @@
 import {
   AI_CREDIT_AUTO_RELOAD_DEFAULTS,
   AI_CREDIT_PACKS,
+  AI_MODEL_CREDIT_WEIGHTS,
   type AiCreditLedgerKind,
   type AiCreditPackUsd,
   type AiCreditsAutoReloadPatch,
   type AiCreditsAutoReloadView,
   type AiCreditsLedgerEntry,
   type AiCreditsView,
+  type BillingStatus,
   type BillingTier,
   BillingTierSchema,
   HOSTED_AI_DEFAULT_MODEL,
   type HostedAiCreditsExhaustedDetails,
   MICRO_USD_PER_USD,
+  microUsdToCredits,
   newId,
+  type PlanReason,
 } from "@oa/shared";
 import {
   billingActive,
   billingOn,
+  CHECK_KEY,
+  effectivePlan,
   PLAN_KEY,
+  PlanCheckSchema,
+  type PlanLock,
   parseStored,
+  planError,
   readPlan,
   TierAnswerSchema,
 } from "../billing/plan.js";
@@ -245,33 +254,83 @@ export function monthlyAllowanceForPlan(
   return spec.perMember ? spec.microUsd * seats : spec.microUsd;
 }
 
-/** Resolve this hosted install's current billing tier and seat count for credit grants. */
+/** Compute user-facing whole monthly included AI credits for a plan tier and seat count. */
+export function monthlyCreditsForPlan(
+  tier: BillingTier,
+  seatCount = 1,
+): number {
+  return microUsdToCredits(monthlyAllowanceForPlan(tier, seatCount));
+}
+
+const NO_ALLOWANCE_LOCK_REASONS: ReadonlySet<PlanReason> = new Set([
+  "suspended",
+  "lapsed",
+  "payment_failed",
+  "solo_unpaid",
+  "trial_ended",
+]);
+
+export interface ResolvedCreditPlan {
+  tier: BillingTier;
+  seatCount: number;
+  status: BillingStatus;
+  lock: PlanLock | null;
+  suspended: boolean;
+  allowanceEligible: boolean;
+}
+
+/**
+ * Resolve this hosted install's current billing tier, seat count, and status
+ * for credit grants and turn gating. Respects `status` and `lock`:
+ * - Suspended plans get 0 monthly allowance and refuse new turns.
+ * - Lapsed / payment_failed / solo_unpaid / trial_ended plans get 0 monthly
+ *   allowance (already-paid prepaid credits remain usable unless suspended).
+ */
 export async function resolvePlanForCredits(
   env: Env,
   now = Date.now(),
-): Promise<{ tier: BillingTier; seatCount: number }> {
-  let tier: BillingTier | null = null;
-  if (billingActive(env)) {
-    const plan = await readPlan(env, now);
-    if (plan) tier = plan.tier;
+): Promise<ResolvedCreditPlan> {
+  let plan = billingActive(env) ? await readPlan(env, now) : null;
+  if (!plan) {
+    const row = await env.DB.prepare(
+      `SELECT
+        (SELECT value FROM settings WHERE key = '${PLAN_KEY}') AS plan,
+        (SELECT value FROM settings WHERE key = '${CHECK_KEY}') AS "check"`,
+    ).first<{ plan: string | null; check: string | null }>();
+    const storedPlan = parseStored(TierAnswerSchema, row?.plan);
+    const storedCheck = parseStored(PlanCheckSchema, row?.check);
+    if (storedPlan) {
+      plan = effectivePlan(storedPlan, storedCheck, env.TIER, now);
+    }
   }
-  if (!tier) {
-    const stored = await env.DB.prepare(
-      `SELECT value FROM settings WHERE key = '${PLAN_KEY}'`,
-    ).first<{ value: string }>();
-    const parsed = parseStored(TierAnswerSchema, stored?.value);
-    if (parsed) tier = parsed.tier;
-  }
-  if (!tier) {
+
+  let tier: BillingTier;
+  let status: BillingStatus;
+  let lock: PlanLock | null;
+
+  if (plan) {
+    tier = plan.tier;
+    status = plan.status;
+    lock = plan.lock;
+  } else {
     const envParsed = BillingTierSchema.safeParse(env.TIER?.trim());
     tier = envParsed.success ? envParsed.data : "free";
+    status = "active";
+    lock = null;
   }
+
+  const suspended = status === "suspended" || lock?.reason === "suspended";
+  const allowanceEligible =
+    !suspended &&
+    status !== "lapsed" &&
+    !(lock !== null && NO_ALLOWANCE_LOCK_REASONS.has(lock.reason));
+
   let seatCount = 1;
   if (PLAN_MONTHLY_ALLOWANCE_MICRO_USD[tier].perMember) {
     const members = await memberCount(env);
     seatCount = Math.max(1, members);
   }
-  return { tier, seatCount };
+  return { tier, seatCount, status, lock, suspended, allowanceEligible };
 }
 
 interface AccountRow {
@@ -335,26 +394,32 @@ export async function ensureScopeAndAllowance(
   tier: BillingTier;
   seatCount: number;
   grantedMicroUsd: number;
+  suspended: boolean;
+  lock: PlanLock | null;
+  allowanceEligible: boolean;
 }> {
   const scopeId = opts.scopeId ?? DEFAULT_CREDIT_SCOPE;
   const now = opts.now ?? Date.now();
   const periodKey = utcPeriodKey(now);
-  const resolved =
+  const resolved: ResolvedCreditPlan =
     opts.tierOverride !== undefined
       ? {
           tier: opts.tierOverride,
           seatCount: Math.max(1, opts.seatCountOverride ?? 1),
+          status: "active",
+          lock: null,
+          suspended: false,
+          allowanceEligible: true,
         }
       : await resolvePlanForCredits(env, now);
 
-  const grantedMicroUsd = monthlyAllowanceForPlan(
-    resolved.tier,
-    resolved.seatCount,
-  );
+  const grantedMicroUsd = resolved.allowanceEligible
+    ? monthlyAllowanceForPlan(resolved.tier, resolved.seatCount)
+    : 0;
   const grantLedgerId = newId();
   const grantIdempotencyKey = `allowance:${scopeId}:${periodKey}`;
 
-  await env.DB.batch([
+  const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
       `INSERT OR IGNORE INTO ai_credit_accounts (
         scope_id, prepaid_balance_micro_usd,
@@ -370,42 +435,74 @@ export async function ensureScopeAndAllowance(
       periodKey,
       now,
     ),
-    env.DB.prepare(
-      `INSERT INTO ai_credit_allowances (
-        scope_id, period_key, plan_tier, seat_count, granted_micro_usd, used_micro_usd, created_at, updated_at
-      ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)
-      ON CONFLICT (scope_id, period_key) DO UPDATE SET
-        plan_tier = excluded.plan_tier,
-        seat_count = MAX(ai_credit_allowances.seat_count, excluded.seat_count),
-        granted_micro_usd = MAX(ai_credit_allowances.granted_micro_usd, excluded.granted_micro_usd),
-        updated_at = excluded.updated_at
-      WHERE excluded.granted_micro_usd > ai_credit_allowances.granted_micro_usd
-         OR excluded.plan_tier <> ai_credit_allowances.plan_tier
-         OR excluded.seat_count > ai_credit_allowances.seat_count`,
-    ).bind(
-      scopeId,
-      periodKey,
-      resolved.tier,
-      resolved.seatCount,
-      grantedMicroUsd,
-      now,
-    ),
-    env.DB.prepare(
-      `INSERT OR IGNORE INTO ai_credit_ledger (
-        id, scope_id, user_id, kind, period_key,
-        amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd,
-        idempotency_key, metadata_json, created_at
-      ) VALUES (?1, ?2, NULL, 'allowance_grant', ?3, ?4, ?4, 0, ?5, ?6, ?7)`,
-    ).bind(
-      grantLedgerId,
-      scopeId,
-      periodKey,
-      grantedMicroUsd,
-      grantIdempotencyKey,
-      JSON.stringify({ tier: resolved.tier, seatCount: resolved.seatCount }),
-      now,
-    ),
-  ]);
+  ];
+
+  if (resolved.allowanceEligible) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO ai_credit_allowances (
+          scope_id, period_key, plan_tier, seat_count, granted_micro_usd, used_micro_usd, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)
+        ON CONFLICT (scope_id, period_key) DO UPDATE SET
+          plan_tier = excluded.plan_tier,
+          seat_count = MAX(ai_credit_allowances.seat_count, excluded.seat_count),
+          granted_micro_usd = MAX(ai_credit_allowances.granted_micro_usd, excluded.granted_micro_usd),
+          updated_at = excluded.updated_at
+        WHERE excluded.granted_micro_usd > ai_credit_allowances.granted_micro_usd
+           OR excluded.plan_tier <> ai_credit_allowances.plan_tier
+           OR excluded.seat_count > ai_credit_allowances.seat_count`,
+      ).bind(
+        scopeId,
+        periodKey,
+        resolved.tier,
+        resolved.seatCount,
+        grantedMicroUsd,
+        now,
+      ),
+    );
+    if (grantedMicroUsd > 0) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO ai_credit_ledger (
+            id, scope_id, user_id, kind, period_key,
+            amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd,
+            idempotency_key, metadata_json, created_at
+          ) VALUES (?1, ?2, NULL, 'allowance_grant', ?3, ?4, ?4, 0, ?5, ?6, ?7)`,
+        ).bind(
+          grantLedgerId,
+          scopeId,
+          periodKey,
+          grantedMicroUsd,
+          grantIdempotencyKey,
+          JSON.stringify({
+            tier: resolved.tier,
+            seatCount: resolved.seatCount,
+          }),
+          now,
+        ),
+      );
+    }
+  } else {
+    // Lapsed / suspended / payment_failed / solo_unpaid / trial_ended:
+    // grant 0 unpaid monthly allowance (and clamp any unspent current-period
+    // included allowance down to used_micro_usd so included_remaining = 0,
+    // without touching prepaid credits or past usage history).
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO ai_credit_allowances (
+          scope_id, period_key, plan_tier, seat_count, granted_micro_usd, used_micro_usd, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5)
+        ON CONFLICT (scope_id, period_key) DO UPDATE SET
+          plan_tier = excluded.plan_tier,
+          granted_micro_usd = MIN(ai_credit_allowances.granted_micro_usd, ai_credit_allowances.used_micro_usd),
+          updated_at = excluded.updated_at
+        WHERE ai_credit_allowances.granted_micro_usd > ai_credit_allowances.used_micro_usd
+           OR excluded.plan_tier <> ai_credit_allowances.plan_tier`,
+      ).bind(scopeId, periodKey, resolved.tier, resolved.seatCount, now),
+    );
+  }
+
+  await env.DB.batch(stmts);
 
   return {
     scopeId,
@@ -413,6 +510,9 @@ export async function ensureScopeAndAllowance(
     tier: resolved.tier,
     seatCount: resolved.seatCount,
     grantedMicroUsd,
+    suspended: resolved.suspended,
+    lock: resolved.lock,
+    allowanceEligible: resolved.allowanceEligible,
   };
 }
 
@@ -429,20 +529,21 @@ export interface AiCreditBalanceSnapshot {
   prepaidBalanceMicroUsd: number;
   reservedMicroUsd: number;
   availableMicroUsd: number;
+  includedCredits: number;
+  includedRemainingCredits: number;
+  prepaidCredits: number;
+  totalRemainingCredits: number;
   autoReload: AiCreditsAutoReloadView;
 }
 
 function toAutoReloadView(
   row: AccountRow | null,
   periodKey: string,
+  ledgerMonthlySpentMicroUsd: number,
 ): AiCreditsAutoReloadView {
   const packUsd = (
     row?.auto_reload_pack_usd === 20 ? 20 : 5
   ) as AiCreditPackUsd;
-  const monthlySpentMicroUsd =
-    row && row.auto_reload_month === periodKey
-      ? row.auto_reload_month_spent_micro_usd
-      : 0;
   return {
     enabled: row ? row.auto_reload_enabled === 1 : false,
     thresholdMicroUsd:
@@ -452,9 +553,25 @@ function toAutoReloadView(
     monthlyCapMicroUsd:
       row?.auto_reload_monthly_cap_micro_usd ??
       AI_CREDIT_AUTO_RELOAD_DEFAULTS.monthlyCapMicroUsd,
-    monthlySpentMicroUsd,
+    monthlySpentMicroUsd: Math.max(0, ledgerMonthlySpentMicroUsd),
     monthlyPeriodKey: periodKey,
   };
+}
+
+/** Read authoritative monthly auto-reload spend directly from immutable ai_credit_ledger. */
+async function readMonthlyAutoReloadSpent(
+  env: Env,
+  scopeId: string,
+  periodKey: string,
+): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(SUM(amount_micro_usd), 0) AS total
+     FROM ai_credit_ledger
+     WHERE scope_id = ?1 AND kind = 'auto_reload' AND period_key = ?2`,
+  )
+    .bind(scopeId, periodKey)
+    .first<{ total: number }>();
+  return row?.total ?? 0;
 }
 
 /** Read current balance snapshot for `scopeId` at `now`. */
@@ -485,29 +602,35 @@ export async function getCreditBalanceSnapshot(
       prepaidBalanceMicroUsd: 0,
       reservedMicroUsd: 0,
       availableMicroUsd: 0,
-      autoReload: toAutoReloadView(null, periodKey),
+      includedCredits: 0,
+      includedRemainingCredits: 0,
+      prepaidCredits: 0,
+      totalRemainingCredits: 0,
+      autoReload: toAutoReloadView(null, periodKey, 0),
     };
   }
 
   const ensured = await ensureScopeAndAllowance(env, opts);
 
-  const [account, allowance, reserved] = await Promise.all([
-    env.DB.prepare("SELECT * FROM ai_credit_accounts WHERE scope_id = ?1")
-      .bind(scopeId)
-      .first<AccountRow>(),
-    env.DB.prepare(
-      "SELECT * FROM ai_credit_allowances WHERE scope_id = ?1 AND period_key = ?2",
-    )
-      .bind(scopeId, ensured.periodKey)
-      .first<AllowanceRow>(),
-    env.DB.prepare(
-      `SELECT COALESCE(SUM(reserved_micro_usd), 0) AS total
-       FROM ai_credit_reservations
-       WHERE scope_id = ?1 AND state = 'active' AND expires_at > ?2`,
-    )
-      .bind(scopeId, now)
-      .first<{ total: number }>(),
-  ]);
+  const [account, allowance, reserved, ledgerAutoReloadSpent] =
+    await Promise.all([
+      env.DB.prepare("SELECT * FROM ai_credit_accounts WHERE scope_id = ?1")
+        .bind(scopeId)
+        .first<AccountRow>(),
+      env.DB.prepare(
+        "SELECT * FROM ai_credit_allowances WHERE scope_id = ?1 AND period_key = ?2",
+      )
+        .bind(scopeId, ensured.periodKey)
+        .first<AllowanceRow>(),
+      env.DB.prepare(
+        `SELECT COALESCE(SUM(reserved_micro_usd), 0) AS total
+         FROM ai_credit_reservations
+         WHERE scope_id = ?1 AND state = 'active' AND expires_at > ?2`,
+      )
+        .bind(scopeId, now)
+        .first<{ total: number }>(),
+      readMonthlyAutoReloadSpent(env, scopeId, ensured.periodKey),
+    ]);
 
   const monthlyAllowanceMicroUsd =
     allowance?.granted_micro_usd ?? ensured.grantedMicroUsd;
@@ -541,7 +664,15 @@ export async function getCreditBalanceSnapshot(
     prepaidBalanceMicroUsd,
     reservedMicroUsd,
     availableMicroUsd,
-    autoReload: toAutoReloadView(account, ensured.periodKey),
+    includedCredits: microUsdToCredits(monthlyAllowanceMicroUsd),
+    includedRemainingCredits: microUsdToCredits(includedRemainingMicroUsd),
+    prepaidCredits: microUsdToCredits(prepaidBalanceMicroUsd),
+    totalRemainingCredits: microUsdToCredits(availableMicroUsd),
+    autoReload: toAutoReloadView(
+      account,
+      ensured.periodKey,
+      ledgerAutoReloadSpent,
+    ),
   };
 }
 
@@ -631,6 +762,9 @@ function creditsExhaustedError(snap: AiCreditBalanceSnapshot): ApiError {
     includedRemainingMicroUsd: snap.includedRemainingMicroUsd,
     prepaidBalanceMicroUsd: snap.prepaidBalanceMicroUsd,
     reservedMicroUsd: snap.reservedMicroUsd,
+    includedRemainingCredits: snap.includedRemainingCredits,
+    prepaidCredits: snap.prepaidCredits,
+    totalRemainingCredits: snap.totalRemainingCredits,
     planTier: snap.planTier,
     periodKey: snap.periodKey,
     canTopUp: true,
@@ -747,6 +881,16 @@ export function createHostedAiMeter(
         tierOverride: input.tierOverride,
         seatCountOverride: input.seatCountOverride,
       });
+
+      if (ensured.suspended) {
+        throw planError(
+          ensured.lock ?? {
+            mode: "readOnly",
+            tier: ensured.tier,
+            reason: "suspended",
+          },
+        );
+      }
 
       const reservationId = `res_${newId()}`;
       const expiresAt = now + limits.reservationTtlMs;
@@ -884,8 +1028,8 @@ export function createHostedAiMeter(
         extraTariffs: options.extraTariffs,
       });
 
-      // Self-hosted / unmetered bypass.
-      if (!billingOn(env) || !input.reservationId) {
+      // Self-hosted bypass only. On hosted, reservationId is mandatory (fail closed).
+      if (!billingOn(env)) {
         return {
           unmetered: true,
           duplicate: false,
@@ -899,6 +1043,12 @@ export function createHostedAiMeter(
           tariffVersion: calc.tariff.tariffVersion,
           autoReload: null,
         };
+      }
+      if (!input.reservationId?.trim()) {
+        throw new ApiError(
+          "bad_request",
+          "reservationId is required to settle a hosted AI turn",
+        );
       }
 
       const reservation = await env.DB.prepare(
@@ -963,7 +1113,7 @@ export function createHostedAiMeter(
             ON al.scope_id = r.scope_id AND al.period_key = r.period_key
           LEFT JOIN ai_credit_accounts ac
             ON ac.scope_id = r.scope_id
-          WHERE r.id = ?11 AND r.state = 'active'
+          WHERE r.id = ?11 AND r.state IN ('active', 'expired')
           RETURNING id, amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd`,
         ).bind(
           ledgerId,
@@ -1005,7 +1155,7 @@ export function createHostedAiMeter(
         env.DB.prepare(
           `UPDATE ai_credit_reservations
            SET state = 'settled', settled_at = ?1
-           WHERE id = ?2 AND state = 'active'
+           WHERE id = ?2 AND state IN ('active', 'expired')
              AND EXISTS (SELECT 1 FROM ai_credit_ledger WHERE id = ?3)`,
         ).bind(now, reservation.id, ledgerId),
       ]);
@@ -1075,14 +1225,23 @@ export function createHostedAiMeter(
         inserted.prepaid_delta_micro_usd === 0
           ? 0
           : -inserted.prepaid_delta_micro_usd;
-      const postAccount = await env.DB.prepare(
-        "SELECT * FROM ai_credit_accounts WHERE scope_id = ?1",
-      )
-        .bind(reservation.scope_id)
-        .first<AccountRow>();
+      const [postAccount, postAutoReloadSpent] = await Promise.all([
+        env.DB.prepare("SELECT * FROM ai_credit_accounts WHERE scope_id = ?1")
+          .bind(reservation.scope_id)
+          .first<AccountRow>(),
+        readMonthlyAutoReloadSpent(
+          env,
+          reservation.scope_id,
+          reservation.period_key,
+        ),
+      ]);
       const autoReload = evaluateAutoReload({
         prepaidBalanceMicroUsd: postAccount?.prepaid_balance_micro_usd ?? 0,
-        autoReload: toAutoReloadView(postAccount, reservation.period_key),
+        autoReload: toAutoReloadView(
+          postAccount,
+          reservation.period_key,
+          postAutoReloadSpent,
+        ),
       });
 
       return {
@@ -1176,6 +1335,11 @@ export async function getAiCreditsView(
     prepaidBalanceMicroUsd: snap.prepaidBalanceMicroUsd,
     reservedMicroUsd: snap.reservedMicroUsd,
     availableMicroUsd: snap.availableMicroUsd,
+    includedCredits: snap.includedCredits,
+    includedRemainingCredits: snap.includedRemainingCredits,
+    prepaidCredits: snap.prepaidCredits,
+    totalRemainingCredits: snap.totalRemainingCredits,
+    modelCreditWeights: { ...AI_MODEL_CREDIT_WEIGHTS },
     autoReload: snap.autoReload,
     packs: AI_CREDIT_PACKS.map((p) => ({ ...p })),
     recentLedger: recent,
@@ -1242,13 +1406,14 @@ export async function updateAutoReloadConfig(
     )
     .run();
 
-  const updated = await env.DB.prepare(
-    "SELECT * FROM ai_credit_accounts WHERE scope_id = ?1",
-  )
-    .bind(scopeId)
-    .first<AccountRow>();
+  const [updated, ledgerMonthlySpent] = await Promise.all([
+    env.DB.prepare("SELECT * FROM ai_credit_accounts WHERE scope_id = ?1")
+      .bind(scopeId)
+      .first<AccountRow>(),
+    readMonthlyAutoReloadSpent(env, scopeId, periodKey),
+  ]);
 
-  return toAutoReloadView(updated, periodKey);
+  return toAutoReloadView(updated, periodKey, ledgerMonthlySpent);
 }
 
 export interface CreditPrepaidTopUpInput {
@@ -1256,9 +1421,16 @@ export interface CreditPrepaidTopUpInput {
   userId?: string | null;
   packUsd: AiCreditPackUsd;
   creditMicroUsd?: number;
-  /** Unique idempotency key (e.g. `stripe:session:<cs_id>`). */
+  /** Unique idempotency key (e.g. `billing:session:<cs_id>`). */
   idempotencyKey: string;
   kind?: "prepaid_topup" | "auto_reload";
+  /**
+   * When `kind === "auto_reload"`, enforce `auto_reload_enabled = 1` and the
+   * monthly cap atomically against `ai_credit_ledger` (default `true`).
+   * Set `false` ONLY when ingesting already-paid confirmed grants from trusted
+   * `BillingGate GET /ai/topups` so paid grants are never dropped or poison sync.
+   */
+  enforceAutoReloadCap?: boolean;
   metadata?: Record<string, unknown>;
   now?: number;
 }
@@ -1307,7 +1479,61 @@ export async function creditPrepaidTopUp(
   });
 
   if (kind === "auto_reload") {
-    // Auto-reload must atomically check enabled + monthly cap inside SQLite.
+    const enforceCap = input.enforceAutoReloadCap !== false;
+    // Monthly auto-reload spend is derived atomically from immutable
+    // `ai_credit_ledger`, and `auto_reload_month` never rolls backwards.
+    const insertLedgerStmt = enforceCap
+      ? env.DB.prepare(
+          `INSERT OR IGNORE INTO ai_credit_ledger (
+            id, scope_id, user_id, kind, period_key,
+            amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd,
+            idempotency_key, metadata_json, created_at
+          )
+          SELECT
+            ?1, ac.scope_id, ?2, 'auto_reload', ?3,
+            ?4, 0, ?4,
+            ?5, ?6, ?7
+          FROM ai_credit_accounts ac
+          WHERE ac.scope_id = ?8
+            AND ac.auto_reload_enabled = 1
+            AND (
+              COALESCE((
+                SELECT SUM(l.amount_micro_usd)
+                FROM ai_credit_ledger l
+                WHERE l.scope_id = ac.scope_id
+                  AND l.kind = 'auto_reload'
+                  AND l.period_key = ?3
+              ), 0) + ?4
+            ) <= ac.auto_reload_monthly_cap_micro_usd
+          RETURNING id`,
+        ).bind(
+          ledgerId,
+          input.userId ?? null,
+          periodKey,
+          creditMicroUsd,
+          input.idempotencyKey,
+          metaJson,
+          now,
+          scopeId,
+        )
+      : env.DB.prepare(
+          `INSERT OR IGNORE INTO ai_credit_ledger (
+            id, scope_id, user_id, kind, period_key,
+            amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd,
+            idempotency_key, metadata_json, created_at
+          ) VALUES (?1, ?2, ?3, 'auto_reload', ?4, ?5, 0, ?5, ?6, ?7, ?8)
+          RETURNING id`,
+        ).bind(
+          ledgerId,
+          scopeId,
+          input.userId ?? null,
+          periodKey,
+          creditMicroUsd,
+          input.idempotencyKey,
+          metaJson,
+          now,
+        );
+
     const batch = await env.DB.batch([
       env.DB.prepare(
         `INSERT OR IGNORE INTO ai_credit_accounts (
@@ -1324,41 +1550,24 @@ export async function creditPrepaidTopUp(
         periodKey,
         now,
       ),
-      env.DB.prepare(
-        `INSERT OR IGNORE INTO ai_credit_ledger (
-          id, scope_id, user_id, kind, period_key,
-          amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd,
-          idempotency_key, metadata_json, created_at
-        )
-        SELECT
-          ?1, ac.scope_id, ?2, 'auto_reload', ?3,
-          ?4, 0, ?4,
-          ?5, ?6, ?7
-        FROM ai_credit_accounts ac
-        WHERE ac.scope_id = ?8
-          AND ac.auto_reload_enabled = 1
-          AND (
-            CASE WHEN ac.auto_reload_month = ?3 THEN ac.auto_reload_month_spent_micro_usd ELSE 0 END
-            + ?4
-          ) <= ac.auto_reload_monthly_cap_micro_usd
-        RETURNING id`,
-      ).bind(
-        ledgerId,
-        input.userId ?? null,
-        periodKey,
-        creditMicroUsd,
-        input.idempotencyKey,
-        metaJson,
-        now,
-        scopeId,
-      ),
+      insertLedgerStmt,
       env.DB.prepare(
         `UPDATE ai_credit_accounts
          SET prepaid_balance_micro_usd = prepaid_balance_micro_usd + ?1,
-             auto_reload_month_spent_micro_usd = (
-               CASE WHEN auto_reload_month = ?2 THEN auto_reload_month_spent_micro_usd ELSE 0 END
-             ) + ?1,
-             auto_reload_month = ?2,
+             auto_reload_month = CASE
+               WHEN ?2 >= COALESCE(auto_reload_month, '') THEN ?2
+               ELSE auto_reload_month
+             END,
+             auto_reload_month_spent_micro_usd = COALESCE((
+               SELECT SUM(l.amount_micro_usd)
+               FROM ai_credit_ledger l
+               WHERE l.scope_id = ai_credit_accounts.scope_id
+                 AND l.kind = 'auto_reload'
+                 AND l.period_key = CASE
+                   WHEN ?2 >= COALESCE(ai_credit_accounts.auto_reload_month, '') THEN ?2
+                   ELSE ai_credit_accounts.auto_reload_month
+                 END
+             ), 0),
              updated_at = ?3
          WHERE scope_id = ?4
            AND EXISTS (SELECT 1 FROM ai_credit_ledger WHERE id = ?5)`,
@@ -1383,16 +1592,17 @@ export async function creditPrepaidTopUp(
     }
 
     // Either duplicate idempotencyKey OR auto-reload disabled/cap reached.
-    const existing = await env.DB.prepare(
-      "SELECT id, amount_micro_usd FROM ai_credit_ledger WHERE idempotency_key = ?1",
-    )
-      .bind(input.idempotencyKey)
-      .first<{ id: string; amount_micro_usd: number }>();
-    const acc = await env.DB.prepare(
-      "SELECT * FROM ai_credit_accounts WHERE scope_id = ?1",
-    )
-      .bind(scopeId)
-      .first<AccountRow>();
+    const [existing, acc, ledgerSpent] = await Promise.all([
+      env.DB.prepare(
+        "SELECT id, amount_micro_usd FROM ai_credit_ledger WHERE idempotency_key = ?1",
+      )
+        .bind(input.idempotencyKey)
+        .first<{ id: string; amount_micro_usd: number }>(),
+      env.DB.prepare("SELECT * FROM ai_credit_accounts WHERE scope_id = ?1")
+        .bind(scopeId)
+        .first<AccountRow>(),
+      readMonthlyAutoReloadSpent(env, scopeId, periodKey),
+    ]);
 
     if (existing) {
       return {
@@ -1404,7 +1614,7 @@ export async function creditPrepaidTopUp(
       };
     }
 
-    const ar = toAutoReloadView(acc, periodKey);
+    const ar = toAutoReloadView(acc, periodKey, ledgerSpent);
     throw new ApiError(
       "conflict",
       ar.enabled

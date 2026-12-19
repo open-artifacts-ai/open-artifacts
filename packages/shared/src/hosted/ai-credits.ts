@@ -10,11 +10,42 @@ import { BillingTierSchema } from "./billing.js";
 /** Integer micro-USD per 1 US dollar ($1.00 = 1_000_000 micro-USD). */
 export const MICRO_USD_PER_USD = 1_000_000 as const;
 
-/** Default hosted Workers AI model for Phase 1 (#5211 / #5212). */
+/**
+ * Integer micro-USD per 1 user-facing AI credit (1 credit = 1 DeepSeek v4.1
+ * Flash response = $0.005 = 5_000 micro-USD; locked on kKXGob6sk1rSPgAh).
+ */
+export const MICRO_USD_PER_AI_CREDIT = 5_000 as const;
+
+/**
+ * User-facing integer credit weight per model family (locked on
+ * kKXGob6sk1rSPgAh): DeepSeek = 1, Luna = 1, Terra = 4, Sonnet = 8.
+ */
+export const AI_MODEL_CREDIT_WEIGHTS = {
+  deepseek: 1,
+  luna: 1,
+  terra: 4,
+  sonnet: 8,
+} as const;
+export type AiModelCreditFamily = keyof typeof AI_MODEL_CREDIT_WEIGHTS;
+
+export const AiModelCreditWeightsSchema = z.object({
+  deepseek: z.number().int().positive(),
+  luna: z.number().int().positive(),
+  terra: z.number().int().positive(),
+  sonnet: z.number().int().positive(),
+});
+
+/** Convert an integer micro-USD balance into whole user-facing AI credits (floored, never negative). */
+export function microUsdToCredits(microUsd: number): number {
+  if (!Number.isFinite(microUsd) || microUsd <= 0) return 0;
+  return Math.floor(microUsd / MICRO_USD_PER_AI_CREDIT);
+}
+
+/** Default hosted AI model for Phase 1 (#5211 / #5212). */
 export const HOSTED_AI_DEFAULT_MODEL =
   "@cf/deepseek-ai/deepseek-v4.1-flash-1214" as const;
 
-/** Supported prepaid Stripe Checkout credit packs in whole USD ($5 and $20). */
+/** Supported prepaid credit packs in whole USD ($5 and $20). */
 export const AI_CREDIT_PACK_USD_VALUES = [5, 20] as const;
 export const AiCreditPackUsdSchema = z.union([z.literal(5), z.literal(20)]);
 export type AiCreditPackUsd = z.infer<typeof AiCreditPackUsdSchema>;
@@ -23,6 +54,7 @@ export interface AiCreditPackSpec {
   packUsd: AiCreditPackUsd;
   amountCents: number;
   creditMicroUsd: number;
+  packCredits: number;
   label: string;
 }
 
@@ -31,13 +63,15 @@ export const AI_CREDIT_PACKS: readonly AiCreditPackSpec[] = [
     packUsd: 5,
     amountCents: 500,
     creditMicroUsd: 5 * MICRO_USD_PER_USD,
-    label: "$5 Hosted AI Credit Pack",
+    packCredits: 1_000,
+    label: "1,000 Hosted AI Credits ($5)",
   },
   {
     packUsd: 20,
     amountCents: 2000,
     creditMicroUsd: 20 * MICRO_USD_PER_USD,
-    label: "$20 Hosted AI Credit Pack",
+    packCredits: 4_000,
+    label: "4,000 Hosted AI Credits ($20)",
   },
 ] as const;
 
@@ -73,6 +107,7 @@ export const AiCreditsCheckoutResponseSchema = z.object({
   sessionId: z.string().optional(),
   packUsd: AiCreditPackUsdSchema,
   creditMicroUsd: z.number().int().positive(),
+  packCredits: z.number().int().positive(),
 });
 export type AiCreditsCheckoutResponse = z.infer<
   typeof AiCreditsCheckoutResponseSchema
@@ -208,12 +243,18 @@ export const AiCreditsViewSchema = z.object({
   prepaidBalanceMicroUsd: z.number().int().nonnegative(),
   reservedMicroUsd: z.number().int().nonnegative(),
   availableMicroUsd: z.number().int().nonnegative(),
+  includedCredits: z.number().int().nonnegative(),
+  includedRemainingCredits: z.number().int().nonnegative(),
+  prepaidCredits: z.number().int().nonnegative(),
+  totalRemainingCredits: z.number().int().nonnegative(),
+  modelCreditWeights: AiModelCreditWeightsSchema,
   autoReload: AiCreditsAutoReloadViewSchema,
   packs: z.array(
     z.object({
       packUsd: AiCreditPackUsdSchema,
       amountCents: z.number().int().positive(),
       creditMicroUsd: z.number().int().positive(),
+      packCredits: z.number().int().positive(),
       label: z.string(),
     }),
   ),
@@ -227,6 +268,9 @@ export const HostedAiCreditsExhaustedDetailsSchema = z.object({
   includedRemainingMicroUsd: z.number().int().nonnegative(),
   prepaidBalanceMicroUsd: z.number().int().nonnegative(),
   reservedMicroUsd: z.number().int().nonnegative(),
+  includedRemainingCredits: z.number().int().nonnegative(),
+  prepaidCredits: z.number().int().nonnegative(),
+  totalRemainingCredits: z.number().int().nonnegative(),
   planTier: BillingTierSchema,
   periodKey: z.string().regex(/^\d{4}-\d{2}$/),
   canTopUp: z.boolean(),
