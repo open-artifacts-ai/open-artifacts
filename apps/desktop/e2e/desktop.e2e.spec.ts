@@ -588,6 +588,7 @@ async function launchDesktopForTest(opts: {
   /** A throwaway home folder, so connector configs are never the real ones. */
   homeDir?: string;
   withBus?: boolean;
+  headless?: boolean;
   onboardingEntry?: string;
   initialLink?: string;
 }): Promise<ElectronApplication> {
@@ -603,7 +604,7 @@ async function launchDesktopForTest(opts: {
       ? [join(env.SystemRoot ?? "C:\\Windows", "System32")]
       : ["/usr/bin", "/bin"]),
   ].join(delimiter);
-  env.OA_DESKTOP_HEADLESS = "1";
+  env.OA_DESKTOP_HEADLESS = opts.headless === false ? "0" : "1";
   env.OA_DESKTOP_USER_DATA_DIR = opts.userDataDir;
   env.OA_DESKTOP_HOME_URL = opts.homeOrigin;
   env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
@@ -2434,42 +2435,105 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
   });
 
   test("#5227 OOPIF sandboxed iframe 2-finger wheel swipe navigates Back over private MessageChannel", async () => {
-    const contentServer = createServer((_req, res) => {
+    const runtimeDist = join(
+      E2E_DIR,
+      "..",
+      "..",
+      "..",
+      "packages",
+      "runtime",
+      "dist",
+    );
+    const manifestPath = join(runtimeDist, "runtime.manifest.json");
+    if (!existsSync(manifestPath)) {
+      throw new Error(
+        `Missing built @oa/runtime manifest at ${manifestPath}; run pnpm --filter @oa/runtime build first`,
+      );
+    }
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<
+      string,
+      { file?: string }
+    >;
+    const entryFile = manifest["src/index.ts"]?.file;
+    if (!entryFile || !/^runtime\.[\w-]+\.js$/.test(entryFile)) {
+      throw new Error(`Invalid @oa/runtime entry in ${manifestPath}`);
+    }
+    const nonce = "AbCdEfGhIjKlMnOpQrStUv";
+    const contentServer = createServer((req, res) => {
+      const reqPath = (req.url ?? "/").split("?")[0] ?? "/";
+      if (/^\/[\w.-]+\.js$/.test(reqPath)) {
+        const assetPath = join(runtimeDist, reqPath.slice(1));
+        if (!existsSync(assetPath)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Access-Control-Allow-Origin": "*",
+        });
+        res.end(readFileSync(assetPath));
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(`<!doctype html>
 <html><body style="margin:0;height:100vh;background:#fff;">
-  <script>
-    (() => {
-      const nonce = "oa-e2e-5227";
-      const IS_TRUSTED =
-        Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted")?.get ||
-        Object.getOwnPropertyDescriptor(new Event(""), "isTrusted")?.get;
-      const PORTS_OF = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "ports").get;
-      const PORT_POST = MessagePort.prototype.postMessage;
-      const STOP_IMM = Event.prototype.stopImmediatePropagation;
-      let port = null;
-      window.addEventListener("message", (e) => {
-        if (port || e.source !== window.parent) return;
-        const d = e.data;
-        if (!d || d.oa !== 1 || d.t !== "swipe.port" || d.nonce !== nonce) return;
-        const p = PORTS_OF.call(e)?.[0];
-        if (!p) return;
-        STOP_IMM.call(e);
-        port = p;
-      }, true);
-      window.addEventListener("wheel", (e) => {
-        if (!IS_TRUSTED.call(e) || !port || e.deltaMode) return;
-        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2) return;
-        PORT_POST.call(port, { oa: 1, type: "swipe.wheel", deltaX: e.deltaX, deltaY: e.deltaY, cancelable: e.cancelable });
-      }, { passive: true });
-      window.parent.postMessage({ oa: 1, type: "e2e.hello", nonce }, "*");
-    })();
-  </script>
-  <script>
+  <script type="module" src="/${entryFile}"></script>
+  <script type="module">
+    const nonce = ${JSON.stringify(nonce)};
+    const origParent = window.parent;
+    const origDataGet = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;
     window.__portLeaked = false;
-    window.addEventListener("message", (e) => {
-      if (e.data && e.data.t === "swipe.port") window.__portLeaked = true;
+    window.__untrustedSeen = false;
+    window.__synced = false;
+    window.__adversarialRan = false;
+    window.__frameWheels = [];
+    window.addEventListener("wheel", (e) => window.__frameWheels.push({ t: e.isTrusted, c: e.cancelable, dx: e.deltaX }), true);
+    const onLate = (e) => {
+      const d = origDataGet.call(e);
+      if (d && d.t === "swipe.port") {
+        if (e.isTrusted) window.__portLeaked = true;
+        else window.__untrustedSeen = true;
+      }
+      if (d && d.t === "e2e.sync") window.__synced = true;
+    };
+    window.addEventListener("message", onLate, true);
+    window.addEventListener("message", onLate);
+
+    // Adversarial checks: synthetic untrusted swipe.port with decoy port,
+    // prototype/global tampering, and duplicate hello (worst case: attacker knows nonce).
+    const decoy = new MessageChannel();
+    window.dispatchEvent(new MessageEvent("message", {
+      source: origParent,
+      data: { oa: 1, t: "swipe.port", nonce },
+      ports: [decoy.port2],
+    }));
+    Object.defineProperty(MessageEvent.prototype, "data", {
+      configurable: true,
+      get: () => ({ spoofed: true }),
     });
+    Object.defineProperty(MessageEvent.prototype, "source", {
+      configurable: true,
+      get: () => null,
+    });
+    Object.defineProperty(MessageEvent.prototype, "ports", {
+      configurable: true,
+      get: () => [],
+    });
+    Object.defineProperty(window, "parent", {
+      configurable: true,
+      get: () => null,
+    });
+    Event.prototype.stopImmediatePropagation = () => {
+      throw new Error("hijacked stop");
+    };
+    MessagePort.prototype.close = () => {
+      throw new Error("hijacked close");
+    };
+    window.__adversarialRan = true;
+    // Duplicate hello (parent must only transfer swipe.port ONCE).
+    origParent.postMessage({ oa: 1, type: "hello", protocol: 1, kind: "html", nonce }, "*");
+    origParent.postMessage({ oa: 1, type: "hello", protocol: 1, kind: "html", nonce }, "*");
   </script>
   <div id="art">Sandboxed Artifact</div>
 </body></html>`);
@@ -2485,6 +2549,9 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     const app = await launchDesktopForTest({
       homeOrigin: mock.origin,
       userDataDir,
+      // Real (non-OSR) rendering is required so Chromium's Viz compositor
+      // hit-tests and routes cross-origin OOPIF wheel events to the iframe.
+      headless: false,
     });
     try {
       const chrome = await getChromeWindow(app);
@@ -2502,66 +2569,151 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       const back = chrome.getByRole("button", { name: "Back", exact: true });
       await expect(back).toBeEnabled();
 
-      // Mount a real cross-origin OOPIF iframe.oa-vframe and perform the private
-      // MessageChannel handshake (mirroring bridge.ts + packages/runtime).
-      await home.evaluate((src) => {
-        const frame = document.createElement("iframe");
-        frame.className = "oa-vframe";
-        frame.setAttribute("sandbox", "allow-scripts");
-        frame.style.cssText =
-          "position:fixed;inset:0;width:100vw;height:100vh;border:0;";
-        const nonce = "oa-e2e-5227";
-        window.addEventListener("message", (e) => {
-          if (
-            e.source !== frame.contentWindow ||
-            e.origin !== "null" ||
-            e.data?.type !== "e2e.hello" ||
-            e.data?.nonce !== nonce
-          )
-            return;
-          const ch = new MessageChannel();
-          ch.port1.onmessage = (ev) => {
-            const d = ev.data;
-            if (d?.oa === 1 && d.type === "swipe.wheel") {
-              window.dispatchEvent(
-                new CustomEvent("oa-desktop-frame-wheel", {
-                  detail: {
-                    deltaX: d.deltaX,
-                    deltaY: d.deltaY,
-                    timeStamp: ev.timeStamp,
-                    cancelable: d.cancelable,
-                  },
-                }),
-              );
-            }
+      await home.evaluate(() => {
+        for (const el of document.querySelectorAll("iframe")) el.remove();
+      });
+      await home.evaluate(
+        ({ src, nonce: loadNonce }) => {
+          const w = window as unknown as {
+            __swipePortsSent?: number;
+            __wheelSamples?: Array<{ cancelable: boolean; deltaX: number }>;
           };
-          frame.contentWindow?.postMessage(
-            { oa: 1, t: "swipe.port", nonce },
-            "*",
-            [ch.port2],
-          );
-          frame.dataset.portReady = "1";
-        });
-        frame.src = src;
-        document.body.append(frame);
-      }, `${contentOrigin}/artifact`);
+          w.__swipePortsSent = 0;
+          w.__wheelSamples = [];
+          const frame = document.createElement("iframe");
+          frame.className = "oa-vframe";
+          frame.setAttribute("sandbox", "allow-scripts");
+          frame.style.cssText =
+            "position:fixed;inset:0;width:100vw;height:100vh;border:0;";
+          let channel: MessageChannel | null = null;
+          window.addEventListener("message", (e) => {
+            if (
+              e.source !== frame.contentWindow ||
+              e.origin !== "null" ||
+              e.data?.type !== "hello" ||
+              e.data?.nonce !== loadNonce
+            )
+              return;
+            if (channel) return;
+            channel = new MessageChannel();
+            channel.port1.onmessage = (ev) => {
+              const d = ev.data;
+              if (d?.oa === 1 && d.type === "swipe.wheel") {
+                w.__wheelSamples?.push({
+                  cancelable: d.cancelable,
+                  deltaX: d.deltaX,
+                });
+                window.dispatchEvent(
+                  new CustomEvent("oa-desktop-frame-wheel", {
+                    detail: {
+                      deltaX: d.deltaX,
+                      deltaY: d.deltaY,
+                      timeStamp: ev.timeStamp,
+                      cancelable: d.cancelable,
+                    },
+                  }),
+                );
+              }
+            };
+            w.__swipePortsSent = (w.__swipePortsSent ?? 0) + 1;
+            frame.contentWindow?.postMessage(
+              { oa: 1, t: "swipe.port", nonce: loadNonce },
+              "*",
+              [channel.port2],
+            );
+            // FIFO sentinel queued strictly after swipe.port so the iframe
+            // proves swipe.port was already processed before wheel starts.
+            frame.contentWindow?.postMessage({ oa: 1, t: "e2e.sync" }, "*");
+          });
+          frame.src = `${src}#oa=${loadNonce}`;
+          document.body.append(frame);
+        },
+        { src: `${contentOrigin}/artifact`, nonce },
+      );
 
-      const frameEl = home.locator("iframe.oa-vframe[data-port-ready='1']");
+      const frameEl = home.locator("iframe.oa-vframe");
       await expect(frameEl).toBeAttached();
       const frame = home.frameLocator("iframe.oa-vframe");
       await expect(frame.locator("#art")).toBeVisible();
+      await expect
+        .poll(() =>
+          frame.locator("#art").evaluate(() => {
+            const w = window as unknown as {
+              __adversarialRan?: boolean;
+              __synced?: boolean;
+            };
+            return w.__adversarialRan === true && w.__synced === true;
+          }),
+        )
+        .toBe(true);
       expect(
         await frame.locator("#art").evaluate(() => {
-          return (window as unknown as { __portLeaked?: boolean }).__portLeaked;
+          const w = window as unknown as {
+            __portLeaked?: boolean;
+            __untrustedSeen?: boolean;
+          };
+          return { leaked: w.__portLeaked, untrustedSeen: w.__untrustedSeen };
         }),
-      ).toBe(false);
+      ).toEqual({ leaked: false, untrustedSeen: true });
+      expect(
+        await home.evaluate(() => {
+          return (window as unknown as { __swipePortsSent?: number })
+            .__swipePortsSent;
+        }),
+      ).toBe(1);
 
-      // Perform a real horizontal wheel swipe directly over the OOPIF artifact frame.
+      // Wait for two compositor frames inside the OOPIF so Viz commits the
+      // cross-origin hit-test region, then dispatch 3 real wheel frames over
+      // the OOPIF running the real built @oa/runtime bundle.
+      await frame
+        .locator("#art")
+        .evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve()),
+              ),
+            ),
+        );
       const box = await frameEl.boundingBox();
       if (!box) throw new Error("Missing OOPIF bounding box");
+      await frame.locator("#art").click();
       await home.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await home.mouse.wheel(-120, 0);
+      await home.mouse.wheel(-40, 0);
+      await home.mouse.wheel(-40, 0);
+      await home.mouse.wheel(-40, 0);
       await expect(home).toHaveURL(/\/inbox$/);
+      const samples = await home.evaluate(() => {
+        const w = window as unknown as {
+          __wheelSamples?: Array<{ cancelable: boolean; deltaX: number }>;
+          __swipePortsSent?: number;
+        };
+        return {
+          samples: w.__wheelSamples,
+          portsSent: w.__swipePortsSent,
+        };
+      });
+      const frameInfo = await frame.locator("#art").evaluate(() => ({
+        wheels: (window as unknown as { __frameWheels?: unknown[] })
+          .__frameWheels,
+        leaked: (window as unknown as { __portLeaked?: boolean }).__portLeaked,
+      }));
+      expect({ ...samples, frameInfo }).toEqual({
+        portsSent: 1,
+        samples: [
+          { cancelable: true, deltaX: -40 },
+          { cancelable: true, deltaX: -40 },
+          { cancelable: true, deltaX: -40 },
+        ],
+        frameInfo: {
+          wheels: [
+            { t: true, c: true, dx: -40 },
+            { t: true, c: true, dx: -40 },
+            { t: true, c: true, dx: -40 },
+          ],
+          leaked: false,
+        },
+      });
     } finally {
       await app.close();
       await mock.close();

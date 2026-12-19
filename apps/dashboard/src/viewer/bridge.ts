@@ -318,7 +318,7 @@ export function createBridge(opts: BridgeOptions) {
       typeof MessageChannel !== "function"
     )
       return;
-    swipeChannel?.port1.close();
+    if (swipeChannel) return;
     const channel = new MessageChannel();
     swipeChannel = channel;
     channel.port1.onmessage = (ev: MessageEvent) => {

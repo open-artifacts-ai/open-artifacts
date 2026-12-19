@@ -2190,13 +2190,23 @@ describe("host-mediated agent actions (#5034)", () => {
       // Desktop creates a private MessageChannel on hello and transfers port2.
       (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
       send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
-      const portMsg = portMessages.find(
+      const portMsgs = portMessages.filter(
         (m) => (m.data as { t?: string } | null)?.t === "swipe.port",
       );
-      expect(portMsg).toBeDefined();
+      expect(portMsgs).toHaveLength(1);
+      const portMsg = portMsgs[0];
       expect(portMsg?.transfer).toHaveLength(1);
       const port2 = portMsg?.transfer?.[0] as MessagePort;
       expect(port2).toBeInstanceOf(MessagePort);
+
+      // A duplicate hello from an untrusted artifact script MUST NOT mint or
+      // transfer a second swipe.port.
+      send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
+      expect(
+        portMessages.filter(
+          (m) => (m.data as { t?: string } | null)?.t === "swipe.port",
+        ),
+      ).toHaveLength(1);
 
       // Window-level swipe.wheel is ALWAYS ignored (must arrive on private port1).
       send({
@@ -2233,6 +2243,10 @@ describe("host-mediated agent actions (#5034)", () => {
           } catch (err) {
             reject(err);
           } finally {
+            const closeSpy = vi.spyOn(MessagePort.prototype, "close");
+            bridge.dispose();
+            expect(closeSpy).toHaveBeenCalledTimes(1);
+            closeSpy.mockRestore();
             port2.close();
           }
         };

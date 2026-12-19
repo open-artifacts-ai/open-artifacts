@@ -1,11 +1,13 @@
-// Asserts dist/runtime.<hash>.js is ≤ 8.5 KB gzip, the manifest names it, and the
+// Asserts dist/runtime.<hash>.js is ≤ 8.75 KB gzip, the manifest names it, and the
 // snapshot (html-to-image) and schemas (zod) chunks are lazy dynamic imports.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-// #5227 added the ~550 B gzip swipe-frame relay to the previously 95%-full 8 KB budget.
-export const MAX_GZIP = 8.5 * 1024;
+// #5227 added the hardened uncurried MessageChannel swipe-frame relay (~945 B gzip
+// total, incl. Chromium instance isTrusted getter & extra-port cleanup) to the
+// previously 95%-full 8 KB (7799 B) budget.
+export const MAX_GZIP = 8.75 * 1024;
 
 export function checkRuntime(dist) {
   const m = JSON.parse(
