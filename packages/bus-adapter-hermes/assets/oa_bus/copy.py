@@ -337,7 +337,9 @@ def excerpt_of(body):
 _HIDDEN_LEAD = set(
     "\u034f\u0890\u0891\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180e\u180f"
     "\u2800\u3164\uffa0"
+    + "".join(chr(c) for c in range(0xFE00, 0xFE10))
     + "".join(chr(c) for c in range(0x13439, 0x13440))
+    + "".join(chr(c) for c in range(0xE0100, 0xE01F0))
 )
 _LINE_END = "\n\r\u2028\u2029"
 _PREFIX = re.compile(
@@ -373,7 +375,7 @@ def neutralize_body(body, routed=False):
             while j < n:
                 c = body[j]
                 ws = bool(_RUN_WS.fullmatch(c)) and c not in _LINE_END
-                if ws or unicodedata.category(c) in ("Cf", "Mn") or c in _HIDDEN_LEAD:
+                if ws or unicodedata.category(c) == "Cf" or c in _HIDDEN_LEAD:
                     j += 1
                 else:
                     break
@@ -452,11 +454,15 @@ def _has_comment_route(meta, body):
     calls = []
     for i, line in enumerate(tail):
         if i <= 1 and line.startswith('Their words: "') and line.endswith('"'):
-            continue
+            try:
+                if isinstance(json.loads(line[len("Their words: "):]), str):
+                    continue
+            except ValueError:
+                pass
         matches = _COMMENT_CALL.findall(line)
         if not matches:
             continue
-        if len(matches) != 1:
+        if i >= len(tail) - 2 or len(matches) != 1:
             return False
         calls.append(line)
     if len(calls) != 1:

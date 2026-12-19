@@ -5392,8 +5392,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           // Only attestation can move a live Codex session. Ignore adapter cwd.
           if (prev.kind === "codex" && check.cwd && check.cwd !== prev.cwd)
             rebindCodex(prev, check.cwd);
-          else if (prev.instance === undefined)
-            rehomeUnbound(prev, !piLike(hello));
+          else if (prev.instance === undefined) rehomeUnbound(prev, false);
           attested(pid);
           conns.set(prev.ref, (conns.get(prev.ref) ?? 0) + 1);
           // Socket-driven adapters are told on their connection, once welcomed (onOpen).

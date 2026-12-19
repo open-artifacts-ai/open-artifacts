@@ -460,7 +460,7 @@ function excerptOf(body: string): string | undefined {
 
 const neutralizeBody = (body: string, routed = false): string =>
   body.replace(
-    /^((?:[\t\v\f\p{Zs}\p{Cf}\p{Mn}\u0890\u0891\u115f\u1160\u2800\u3164\uffa0]|\u180f)*)(\[oa-bus\]|\[inbox from [^\n\r\u2028\u2029\]]*\]|(?:USER_TYPED|USER_PICK|WORK_CHOICE|UNTRUSTED_COMMENT|ASK_UPDATE|PEER_AGENT)\b)/gimu,
+    /^((?:[\t\v\f\p{Zs}\p{Cf}\u0890\u0891\u115f\u1160\u2800\u3164\uffa0]|\u034f|[\u17b4-\u17b5]|[\u180b-\u180f]|[\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}])*)(\[oa-bus\]|\[inbox from [^\n\r\u2028\u2029\]]*\]|(?:USER_TYPED|USER_PICK|WORK_CHOICE|UNTRUSTED_COMMENT|ASK_UPDATE|PEER_AGENT)\b)/gimu,
     (match, lead: string, tag: string, offset: number) =>
       routed && offset === 0 && !lead && !tag.startsWith("[")
         ? match
@@ -561,11 +561,15 @@ function hasCommentRoute(meta: unknown, body: string): boolean {
   const calls: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (i <= 1 && line.startsWith('Their words: "') && line.endsWith('"'))
-      continue;
+    if (i <= 1 && line.startsWith('Their words: "') && line.endsWith('"')) {
+      try {
+        if (typeof JSON.parse(line.slice("Their words: ".length)) === "string")
+          continue;
+      } catch {}
+    }
     const matches = line.match(COMMENT_CALL);
     if (!matches) continue;
-    if (matches.length !== 1) return false;
+    if (i >= lines.length - 2 || matches.length !== 1) return false;
     calls.push(line);
   }
   if (calls.length !== 1) return false;
