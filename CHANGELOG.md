@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.542.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.542.0...v0.542.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **copy:** scrub Cloudflare and infra vendor mentions ([#5216](https://github.com/open-artifacts-ai/open-artifacts/issues/5216)) ([#5219](https://github.com/open-artifacts-ai/open-artifacts/issues/5219)) ([e4e45fb](https://github.com/open-artifacts-ai/open-artifacts/commit/e4e45fbf0c8fb9a2172cbe2766e46a5ec9a770d7))
+
 ## [0.542.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.4...v0.542.0) (2026-12-19)
 
 
