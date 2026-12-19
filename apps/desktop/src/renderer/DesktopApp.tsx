@@ -533,6 +533,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
+  const liveAgentCountRef = useRef(0);
   const [liveAgents, setLiveAgents] = useState<LiveAgentSummary[]>([]);
   const [tabSnapshot, setTabSnapshot] =
     useState<TabBarSnapshot>(EMPTY_TAB_SNAPSHOT);
@@ -623,6 +624,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setDuplicateId(undefined);
           setSelectedFolderId(undefined);
           setLocalSyncEnabled(false);
+          liveAgentCountRef.current = 0;
           setLiveAgentCount(0);
           setLiveAgents([]);
           setScreen("signin");
@@ -675,12 +677,19 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (appStatus.busState === "running") setConnectorOutcomes(clearPaused);
         if (appStatus.offline !== undefined) setOffline(appStatus.offline);
         if (appStatus.liveAgentCount !== undefined) {
+          const prevCount = liveAgentCountRef.current;
+          liveAgentCountRef.current = appStatus.liveAgentCount;
           setLiveAgentCount(appStatus.liveAgentCount);
-        }
-        if (appStatus.liveAgents !== undefined) {
+          if (appStatus.liveAgents !== undefined) {
+            setLiveAgents(appStatus.liveAgents);
+          } else if (
+            appStatus.liveAgentCount === 0 ||
+            appStatus.liveAgentCount !== prevCount
+          ) {
+            setLiveAgents([]);
+          }
+        } else if (appStatus.liveAgents !== undefined) {
           setLiveAgents(appStatus.liveAgents);
-        } else if (appStatus.liveAgentCount === 0) {
-          setLiveAgents([]);
         }
         if (appStatus.update !== undefined) {
           setUpdateState(appStatus.update);
@@ -804,10 +813,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           Number.isFinite(payload.liveAgentCount)
         ) {
           const nextCount = Math.max(0, Math.floor(payload.liveAgentCount));
+          const prevCount = liveAgentCountRef.current;
+          liveAgentCountRef.current = nextCount;
           setLiveAgentCount(nextCount);
           if ("liveAgents" in payload) {
             setLiveAgents(parseLiveAgentSummaries(payload.liveAgents));
-          } else if (nextCount === 0) {
+          } else if (nextCount === 0 || nextCount !== prevCount) {
             setLiveAgents([]);
           }
           return;

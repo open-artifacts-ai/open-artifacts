@@ -95,49 +95,76 @@ describe("live-agents snapshot parser & sorter (#5236)", () => {
     });
 
     expect(snapshot.count).toBe(5);
-    expect(snapshot.agents).toEqual(
-      [
+    expect(snapshot.agents).toEqual([
+      {
+        id: "a5",
+        name: "Design",
+        product: "Antigravity",
+        namespace: "open-artifacts",
+        state: "working",
+      },
+      {
+        id: "a4",
+        name: "Manager",
+        product: "Claude Code",
+        namespace: "open-artifacts",
+        state: "working",
+      },
+      {
+        id: "fb:ns:Fallback:gemini-cli",
+        name: "Fallback",
+        product: "Gemini CLI",
+        namespace: "ns",
+        state: "idle",
+      },
+      {
+        id: "a6",
+        name: "Product",
+        product: "custom-tool",
+        namespace: "open-artifacts",
+        state: "idle",
+      },
+      {
+        id: "a1",
+        name: "Runtime",
+        product: "Codex",
+        namespace: "open-artifacts",
+        state: "idle",
+      },
+    ]);
+    // Fallback IDs contain no control chars and round-trip cleanly across IPC.
+    expect(parseLiveAgentSummaries(snapshot.agents)).toEqual(snapshot.agents);
+  });
+
+  it("produces printable, collision-free fallback IDs for long names/namespaces and round-trips through IPC", () => {
+    const ns = "very-long-namespace-".repeat(6);
+    const snapshot = parseLiveAgentsRoster({
+      live: true,
+      agents: [
         {
-          id: "a5",
-          name: "Design",
-          product: "Antigravity",
-          namespace: "open-artifacts",
-          state: "working",
+          name: "Agent Alpha",
+          namespace: ns,
+          kind: "claude-code",
+          state: "live",
+          status: "working",
         },
         {
-          id: "a4",
-          name: "Manager",
-          product: "Claude Code",
-          namespace: "open-artifacts",
-          state: "working",
+          name: "Agent Beta",
+          namespace: ns,
+          kind: "claude-code",
+          state: "live",
+          status: "idle",
         },
-        {
-          id: "Fallback",
-          name: "Fallback",
-          product: "Gemini CLI",
-          namespace: "ns",
-          state: "idle",
-        },
-        {
-          id: "a6",
-          name: "Product",
-          product: "custom-tool",
-          namespace: "open-artifacts",
-          state: "idle",
-        },
-        {
-          id: "a1",
-          name: "Runtime",
-          product: "Codex",
-          namespace: "open-artifacts",
-          state: "idle",
-        },
-      ].map((row) =>
-        row.id === "Fallback"
-          ? { ...row, id: "ns\0Fallback\0gemini-cli" }
-          : row,
-      ),
-    );
+      ],
+    });
+    expect(snapshot.count).toBe(2);
+    expect(snapshot.agents).toHaveLength(2);
+    for (const agent of snapshot.agents) {
+      expect(agent.id).not.toMatch(/\p{Cc}/u);
+      expect(agent.id.length).toBeLessThanOrEqual(128);
+    }
+    expect(snapshot.agents[0]?.id).not.toBe(snapshot.agents[1]?.id);
+    expect(parseLiveAgentSummaries(snapshot.agents)).toEqual(snapshot.agents);
   });
 
   it("caps returned agent rows at 5 while keeping exact deduplicated total count", () => {

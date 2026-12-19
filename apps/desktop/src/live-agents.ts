@@ -42,6 +42,32 @@ function cleanText(value: unknown, maxLen: number): string {
   return value.replace(CONTROL_CHARS_RE, " ").trim().slice(0, maxLen);
 }
 
+function fnv1aHex(input: string, seed: number): string {
+  let h = seed >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * Produces a printable, control-character-free, bounded fallback ID so synthetic
+ * IDs round-trip cleanly through `parseLiveAgentSummaries` with zero mutation.
+ */
+function fallbackAgentId(
+  namespace: string,
+  name: string,
+  kind: string,
+): string {
+  const encoded = `fb:${encodeURIComponent(namespace)}:${encodeURIComponent(name)}:${encodeURIComponent(kind)}`;
+  if (encoded.length <= MAX_ID_LEN) return encoded;
+  const raw = JSON.stringify([namespace, name, kind]);
+  const digest = `${fnv1aHex(raw, 0x811c9dc5)}${fnv1aHex(raw, 0x9e3779b9)}`;
+  const prefixLen = MAX_ID_LEN - digest.length - 4;
+  return `fb:${encoded.slice(3, 3 + prefixLen)}:${digest}`;
+}
+
 function productLabel(rawProduct: unknown, rawKind: unknown): string {
   const product = cleanText(rawProduct, MAX_LABEL_LEN);
   if (product) return product;
@@ -97,7 +123,7 @@ export function parseLiveAgentsRoster(raw: unknown): LiveAgentsSnapshot {
       cleanText(agent.role, MAX_LABEL_LEN) ||
       kind ||
       "Agent";
-    const key = rawId || `${namespace}\0${name}\0${kind}`;
+    const key = rawId || fallbackAgentId(namespace, name, kind);
     if (seen.has(key)) continue;
     seen.add(key);
 
@@ -106,7 +132,7 @@ export function parseLiveAgentsRoster(raw: unknown): LiveAgentsSnapshot {
       agent.status === "working" ? "working" : "idle";
 
     deduped.push({
-      id: rawId || key,
+      id: key,
       name,
       product,
       ...(namespace ? { namespace } : {}),
@@ -133,11 +159,13 @@ export function parseLiveAgentSummaries(raw: unknown): LiveAgentSummary[] {
     const agent = entry as Record<string, unknown>;
     const name = cleanText(agent.name, MAX_LABEL_LEN);
     if (!name) continue;
-    const id = cleanText(agent.id, MAX_ID_LEN) || `${name}\0${out.length}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
     const product = cleanText(agent.product, MAX_LABEL_LEN);
     const namespace = cleanText(agent.namespace, MAX_LABEL_LEN);
+    const id =
+      cleanText(agent.id, MAX_ID_LEN) ||
+      fallbackAgentId(namespace, name, product || String(out.length));
+    if (seen.has(id)) continue;
+    seen.add(id);
     const state: LiveAgentState =
       agent.state === "working" ? "working" : "idle";
     out.push({

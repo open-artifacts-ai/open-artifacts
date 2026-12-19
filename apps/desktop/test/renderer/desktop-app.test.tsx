@@ -1764,5 +1764,23 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     fireEvent.click(screen.getByRole("button", { name: /View all agents/ }));
     expect(activate).toHaveBeenCalledWith("tab_agents");
     expect(open).toHaveBeenCalledTimes(1);
+
+    // Partial/legacy payload changing liveAgentCount without liveAgents clears stale rows.
+    act(() => {
+      for (const listener of stateListeners) {
+        listener({ liveAgentCount: 1 });
+      }
+    });
+    expect(screen.getByTitle("Desktop helper")).toHaveTextContent(
+      "1 agent live · Synced",
+    );
+    fireEvent.click(screen.getByTitle("Desktop helper"));
+    dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    expect(dialog).toHaveTextContent("1 live");
+    expect(dialog).not.toHaveTextContent("Manager");
+    expect(dialog).not.toHaveTextContent("Design");
+    expect(dialog).toHaveTextContent(
+      "1 live agent connected. Open Agents to view details.",
+    );
   });
 });
