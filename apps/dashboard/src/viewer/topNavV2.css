@@ -178,6 +178,79 @@
     color: var(--oa-accent-fg);
     font-weight: 600;
   }
+
+  /* #5215: Version indicator chip (.vchip / [data-versions-chip]) */
+  .vchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid var(--oa-divider);
+    background: var(--oa-surface-2);
+    color: var(--oa-text-2);
+    font: 550 11.5px / 1 var(--oa-font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex: none;
+    transition:
+      background-color 140ms,
+      border-color 140ms,
+      color 140ms;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .vchip {
+      transition: none;
+    }
+  }
+  :where(button).vchip {
+    cursor: pointer;
+  }
+  :where(button).vchip:hover:where(:not(:disabled)) {
+    background: var(--oa-sunken);
+    border-color: var(--oa-border-strong);
+    color: var(--oa-text);
+  }
+  :where(button).vchip:focus-visible {
+    outline: 2px solid var(--oa-accent);
+    outline-offset: 2px;
+  }
+  :where(button).vchip:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .vchip[aria-expanded="true"] {
+    background: var(--oa-surface-2);
+    border-color: var(--oa-border-strong);
+    color: var(--oa-text);
+    font-weight: 650;
+  }
+  .vchip.older {
+    background: var(--oa-warning-soft);
+    border-color: var(--oa-warning-border);
+    color: var(--oa-warning);
+    font-weight: 650;
+  }
+  .vchip.updated {
+    background: var(--oa-accent-soft);
+    border-color: color-mix(in srgb, var(--oa-accent) 32%, transparent);
+    color: var(--oa-accent-fg);
+    font-family: var(--oa-font-sans);
+    font-weight: 600;
+  }
+  .vchip .vdot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+    flex: none;
+  }
+  &[data-topnav-bar2] [data-topnav-actions] .vchip {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+  }
 }
 [data-flat-shelf] {
   border-color: var(--oa-divider);
@@ -507,8 +580,21 @@
   .mob-row.sub {
     min-height: 38px;
     background: var(--oa-chrome);
-    justify-content: flex-end;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .mob-sub-left,
+  .mob-sub-right {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .mob-sub-left {
+    gap: 5px;
+  }
+  .mob-sub-right {
     gap: 2px;
+    flex: none;
   }
   .mob-title-wrap {
     display: inline-flex;
@@ -529,6 +615,8 @@
     width: 28px;
   }
   & .vbtn.newVersion {
+    height: 26px;
+    padding: 0 7px;
     font-size: 11.5px;
   }
 }
