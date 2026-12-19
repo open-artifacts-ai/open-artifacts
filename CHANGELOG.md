@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.541.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.0...v0.541.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **auth,security:** accurately disclose MCP and Memory access on /bus/approve and /mcp consent screens ([#5200](https://github.com/open-artifacts-ai/open-artifacts/issues/5200)) ([ea5f2bb](https://github.com/open-artifacts-ai/open-artifacts/commit/ea5f2bb0b41087e4c9cdc923ca0126397bc39fdb))
+
 ## [0.541.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.540.0...v0.541.0) (2026-12-19)
 
 
