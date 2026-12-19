@@ -6,8 +6,10 @@ import type {
   Member,
   SyncStatus,
 } from "@oa/shared";
+import { brokerTransportKind } from "../auth/broker-transport.js";
 import { authConfig } from "../auth/config.js";
 import { deriveKey } from "../auth/keys.js";
+import { scopedPlan } from "../billing/features.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -102,8 +104,42 @@ const setCookie = (env: Env, value: string, maxAge: number) =>
   `${dirCookieName(env)}=${value}; ${cookieAttrs(env)}; Max-Age=${maxAge}`;
 export const clearDirCookie = (env: Env) => setCookie(env, "", 0);
 
-/** Connect is offered only with a transport and directory sync running. */
+export const HOSTED_BROKER_UNAVAILABLE =
+  "directory broker capability is unavailable";
+
+/**
+ * Why directory connect cannot run in this invocation, or null when the
+ * transport is configured and reachable. Unlike directoryTransport(env)
+ * (memoized on env), this also checks whether a broker transport can actually
+ * be reached in this invocation (binding, ctx.props capability, or self-host
+ * HTTPS) via brokerTransportKind.
+ */
+export function connectProblem(env: Env): string | null {
+  const t = directoryTransport(env);
+  if (t.kind === "none") return t.problem;
+  if (t.kind === "broker" && brokerTransportKind(env, "directory") === null)
+    return HOSTED_BROKER_UNAVAILABLE;
+  return null;
+}
+
+/** True when directory sync is running ("google"), the plan is unlocked, and connect has a reachable transport. */
+export function connectAvailable(env: Env): boolean {
+  if (scopedPlan()?.lock) return false;
+  return directoryMode(env) === "google" && connectProblem(env) === null;
+}
+
+/** Connect is offered only with a reachable transport and directory sync running. */
 export function connectClient(env: Env): DirectoryClient | null {
+  if (!connectAvailable(env)) return null;
+  return directoryClient(env);
+}
+
+/**
+ * Callback resolves the env transport (not invocation broker props) so a
+ * callback arriving without DIRECTORY_BROKER props still clears oa_dir and
+ * redirects cleanly to /settings/directory?error=failed (#4838).
+ */
+export function callbackClient(env: Env): DirectoryClient | null {
   if (directoryMode(env) !== "google") return null;
   return directoryClient(env);
 }
@@ -726,7 +762,6 @@ export async function directoryStatus(
   // grant first, and the DO has no broker capability on hosted (review 33).
   if (o.expire !== false) await expirePending(env);
   const t = directoryTransport(env);
-  const mode = t.kind === "none" ? "off" : (o.mode ?? directoryMode(env));
   const [{ binding }, pending, health, tomb, prior, next] = await Promise.all([
     readBinding(env),
     readPending(env),
@@ -735,6 +770,17 @@ export async function directoryStatus(
     readPrior(env),
     readBinding(env, "pending"),
   ]);
+  // Only downgrade to "off" when env transport config is "none", or when
+  // unbound and the hosted broker capability is absent in this request.
+  // An existing live binding keeps its real mode, healthy, and sync lastError
+  // even if a request invocation lacks ctx.props.DIRECTORY_BROKER (#4838).
+  const problem =
+    t.kind === "none"
+      ? t.problem
+      : o.expire !== false && !binding
+        ? connectProblem(env)
+        : null;
+  const mode = problem !== null ? "off" : (o.mode ?? directoryMode(env));
   // A consent for another Workspace than the one a disconnect during
   // customer_mismatch removed: the confirm step says so.
   const change =
@@ -773,8 +819,8 @@ export async function directoryStatus(
     unhealthySince: h.unhealthySince,
     lastSuccessAt: h.lastSuccessAt,
     lastError:
-      t.kind === "none" && o.showProblem
-        ? { at: new Date().toISOString(), message: t.problem }
+      problem !== null && o.showProblem
+        ? { at: new Date().toISOString(), message: problem }
         : h.lastError,
     nextRunAt: h.nextRunAt,
     staleAt: h.staleAt,

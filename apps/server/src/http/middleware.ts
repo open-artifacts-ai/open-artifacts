@@ -74,6 +74,8 @@ export type AppVariables = {
   tokenScope: TokenScope | null;
   /** The one stream a "stream" PAT may produce (#3998), else null. */
   tokenStream: string | null;
+  /** True when authenticated via active customer_mismatch break-glass recovery (T18). */
+  breakGlass?: boolean;
   /** Set once the session has been read (the policy gate may read it first). */
   sessionResolved?: boolean;
   renewal?: { session: Session; at: number };
@@ -418,6 +420,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   c.set("sessionGeneration", null);
   c.set("sessionHd", null);
   c.set("sessionEpoch", null);
+  c.set("breakGlass", false);
   // Embed mode: anonymous regardless of cookie or Bearer (a downgrade only).
   if (isEmbedRequest(c.req.raw)) return;
   const bearer = BEARER.exec(c.req.header("authorization") ?? "");
@@ -626,6 +629,7 @@ async function breakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
       "Log in with Google again to manage the directory",
     );
   setCookieUser(c, s, row);
+  c.set("breakGlass", true);
   await auditBreakGlass(c, row.user.id, s, now);
   if (row.emailRecycled) return;
   const mail = (async () => {

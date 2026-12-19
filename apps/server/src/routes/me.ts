@@ -13,6 +13,7 @@ import {
   PersonHandleSchema,
   parseTier,
   R,
+  SETTINGS_DIRECTORY_FLAG,
   STALE_TAB_RELOAD_FLAG,
   SYSTEM_ASKS_FLAG,
   type Tier,
@@ -34,6 +35,7 @@ import { clearSessionCookie } from "../auth/session.js";
 import { instanceFeatures, instanceSignIn } from "../auth/sign-in.js";
 import { creatorCount, monthOf } from "../billing/creators.js";
 import { refreshPlan } from "../billing/store.js";
+import { connectAvailable } from "../directory/connect.js";
 import {
   instanceDirectory,
   readHealth,
@@ -176,6 +178,7 @@ async function toMe(
         Date.now(),
         bound,
         thaw,
+        flags[SETTINGS_DIRECTORY_FLAG] === true && connectAvailable(c.env),
       );
     } else
       me.instance.directory = instanceDirectory(

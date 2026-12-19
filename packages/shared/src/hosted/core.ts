@@ -194,6 +194,8 @@ export const InstanceDirectorySchema = z.object({
   staleAt: z.string().nullable(),
   /** A Google directory is connected, live or pending (#2149). Owners and admins only; absent for others and when mode is off. */
   bound: z.boolean().optional(),
+  /** Whether directory connect is configured and reachable in this invocation (#4838). Owners and admins only; absent for others and when mode is off. */
+  connectAvailable: z.boolean().optional(),
   /** Frozen edits the thaw would put back: changed roles on synced people (not removals, manual adds or removed users). Owners and admins only, while the mode is frozen (#2150). */
   pendingReverts: z.number().int().optional(),
   /** The last thaw (Team to Business) that put roles back, within 3 days: id (the thaw's own start marker), people put back, their first 2 names, ISO time of the latest revert. Owners and admins only; absent when none (#2150). */

@@ -4,6 +4,7 @@ import {
   HeldSnoozeInputSchema,
   R,
   type RateKey,
+  SETTINGS_DIRECTORY_FLAG,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
@@ -16,6 +17,7 @@ import {
 import { orgCan } from "../auth/policy.js";
 import {
   afterConsent,
+  callbackClient,
   cancelConnect,
   clearDirCookie,
   connectClient,
@@ -29,6 +31,7 @@ import {
 import { lookupGroups } from "../directory/groups.js";
 import { oneLine } from "../email/templates.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { readCapped } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -85,24 +88,38 @@ export function mountDirectory(app: AppType): void {
     return c.json(await directoryStatus(c.env, { showProblem: manages(c) }));
   });
 
-  // 404 without a transport (HOSTED=1 with direct config, or none) or with
-  // directory sync off.
+  // 404 when settings.directory is off (except active break-glass recovery),
+  // without a transport (HOSTED=1 with direct config, missing broker
+  // capability, or none), or with directory sync off. Top-level browser
+  // navigations by an authorized owner when directory sync is on ("google")
+  // and settings.directory is enabled, but transport is unavailable, redirect
+  // gracefully to /settings/directory instead of dumping raw JSON 404 (#4838).
   app.get(R.directoryConnect, async (c) => {
     if (!manages(c)) throw notFound();
     planned(c);
+    const user = requireUser(c);
+    if (!c.var.breakGlass) {
+      const flags = await runtimeFlags(c.env, user, execCtx(c), {
+        allowStale: false,
+      });
+      if (flags[SETTINGS_DIRECTORY_FLAG] !== true) throw notFound();
+    }
+    if (directoryMode(c.env) !== "google") throw notFound();
     const client = connectClient(c.env);
-    if (!client) throw notFound();
-    const { location, cookie } = await startConnect(
-      c.env,
-      client,
-      requireUser(c),
-    );
+    if (!client) {
+      if (c.req.header("sec-fetch-mode") === "navigate")
+        return redirect(
+          await refuseConnect(c.env, user, "failed", "transport_unavailable"),
+        );
+      throw notFound();
+    }
+    const { location, cookie } = await startConnect(c.env, client, user);
     return redirect(location, cookie);
   });
 
   app.get(R.directoryCallback, async (c) => {
     planned(c);
-    const client = connectClient(c.env);
+    const client = callbackClient(c.env);
     if (!client) throw notFound();
     const user = requireUser(c);
     const clear = clearDirCookie(c.env);

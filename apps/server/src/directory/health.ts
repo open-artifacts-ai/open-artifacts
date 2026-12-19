@@ -345,6 +345,8 @@ export function instanceDirectory(
   bound?: boolean,
   /** pendingReverts and lastThaw (readThawNotice); owners and admins only. */
   thaw: ThawNotice = {},
+  /** Whether directory connect is configured and reachable in this invocation (#4838); owners and admins only. */
+  connectAvailable?: boolean,
 ): InstanceDirectory {
   if (mode === "off" || !admin)
     return {
@@ -367,6 +369,7 @@ export function instanceDirectory(
     tokensUnverified: unhealthy,
     state: h.state,
     ...(bound === undefined ? {} : { bound }),
+    ...(connectAvailable === undefined ? {} : { connectAvailable }),
     ...thaw,
     staleAt: f.staleAt,
     // A snoozed hold doesn't light the Settings dot (#412).
