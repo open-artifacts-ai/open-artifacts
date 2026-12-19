@@ -1,18 +1,38 @@
-import { workerPlanOf } from "@oa/shared";
+import { type Member, type RuntimeFlags, workerPlanOf } from "@oa/shared";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { docCreationOpen } from "./doc-switch.js";
 
+type Deployment = Parameters<typeof docsAvailable>[0];
 /**
- * Whether this deployment creates collaborative docs (#1100): the creation
- * switch (docCreationOpen: DOC_SWITCH, or DOCS_PREVIEW on staging), and a hosted install (Workers for Platforms, always paid) or a
- * self-host on the Workers Paid plan (PLAN=paid).
+ * Whether new Docs creation is open for this deployment given resolved flags:
+ * - Requires the deployment switch (DOC_SWITCH.creation or DOCS_PREVIEW=1).
+ * - Hosted installs and Workers Paid self-hosts keep GA creation (#4843)
+ *   regardless of `docs.enabled`.
+ * - Workers Free self-hosts require `docs.enabled` (default false in prod).
  */
 export const docsAvailable = (
   env: Pick<Env, "HOSTED" | "PLAN" | "DOCS_PREVIEW">,
-): boolean => docCreationOpen(env) && workerPlanOf(env) === "paid";
+  flags: Partial<RuntimeFlags> = {},
+): boolean =>
+  docCreationOpen(env) &&
+  (workerPlanOf(env) === "paid" || flags["docs.enabled"] === true);
 
-/** What /me tells the dashboard: absent while the switch is off. */
+/** Creation capability in /me, absent while creation is closed for this deploy. */
 export const docsState = (
-  env: Parameters<typeof docsAvailable>[0],
-): "on" | "needs_paid" | undefined =>
-  docCreationOpen(env) ? (docsAvailable(env) ? "on" : "needs_paid") : undefined;
+  env: Deployment,
+  flags: Partial<RuntimeFlags>,
+): "on" | undefined => (docsCreationOpenFor(env, flags) ? "on" : undefined);
+
+export const docsCreationOpenFor = docsAvailable;
+export const docsCreationEnabled = async (
+  env: Env,
+  user: Pick<Member, "id" | "email" | "role">,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> => {
+  if (!docCreationOpen(env)) return false;
+  if (workerPlanOf(env) === "paid") return true;
+  return (await runtimeFlags(env, user, ctx, { allowStale: false }))[
+    "docs.enabled"
+  ];
+};

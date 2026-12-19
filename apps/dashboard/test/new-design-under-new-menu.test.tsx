@@ -13,7 +13,11 @@ installHarness();
 const FOLDER_ID = "FldQ4Launch00001";
 
 function setupMe(flags: Record<string, boolean>) {
-  const merged = { ...DEFAULT_RUNTIME_FLAGS, ...flags };
+  const merged = {
+    ...DEFAULT_RUNTIME_FLAGS,
+    "docs.enabled": true,
+    ...flags,
+  };
   server.use(
     ...createHandlers({ events, docs: "on", flags: merged }),
     ...events.handlers,

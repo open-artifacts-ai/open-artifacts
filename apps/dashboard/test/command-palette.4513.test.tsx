@@ -31,6 +31,7 @@ function flag(
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           [APP_COMMAND_PALETTE_FLAG]: on,
+          "docs.enabled": docs === "on",
           ...extra,
         },
       }),
@@ -155,6 +156,43 @@ describe("flag on", () => {
     expect(box).toHaveFocus();
   });
 
+  it.each([
+    [2, 8, 10],
+    [0, 8, 8],
+    [2, 0, 2],
+    [0, 0, 0],
+  ])(
+    "shows %i needs plus %i unread in the sidebar and palette",
+    async (needsYou, unreadUpdates, total) => {
+      server.use(
+        http.get("*/api/v1/me", () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            inbox: { needsYou, unreadUpdates },
+            flags: {
+              ...DEFAULT_RUNTIME_FLAGS,
+              [APP_COMMAND_PALETTE_FLAG]: true,
+            },
+          }),
+        ),
+      );
+      mount("/");
+      await screen.findByRole("button", { name: "Open command palette" });
+      expect(document.querySelector("[data-inbox-count]")?.textContent).toBe(
+        total ? String(total) : undefined,
+      );
+      cmdK();
+      expect(await screen.findByText("Go to Inbox")).toBeVisible();
+      expect(
+        screen.getByText(
+          total
+            ? `${total} items in your inbox`
+            : "Asks, updates and decisions",
+        ),
+      ).toBeVisible();
+    },
+  );
+
   it("lists Recent, Quick actions and Navigation at rest; arrows move, Enter opens, Cmd+Enter opens a new tab", async () => {
     flag(true);
     const router = mount("/");
@@ -270,6 +308,32 @@ describe("flag on", () => {
     expect(
       within(empty).getByRole("option", { name: /Create new Doc/ }),
     ).toBeInTheDocument();
+  });
+
+  it("hides Doc quick creation and fallback when rollout is off despite a stored capability", async () => {
+    flag(true, { "docs.enabled": false });
+    server.use(
+      http.get("*/api/v1/search", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    const posts = calls("POST");
+    mount("/");
+    await searchBox();
+    await screen.findByRole("button", { name: "Open command palette" });
+    cmdK();
+    await screen.findAllByRole("option");
+    expect(screen.queryByRole("option", { name: /^New Doc/ })).toBeNull();
+    fireEvent.change(input(), { target: { value: "quarterly-tax-2029" } });
+    await wait(PALETTE_DEBOUNCE_MS);
+    const empty = await screen.findByTestId("palette-no-matches");
+    expect(
+      within(empty).getByRole("option", { name: /Search full content/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(empty).queryByRole("option", { name: /Create new Doc/ }),
+    ).toBeNull();
+    expect(posts.filter((c) => c.path === R.artifacts)).toHaveLength(0);
   });
 
   it("opens the full-content search from a No Matches fallback", async () => {

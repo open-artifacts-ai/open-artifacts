@@ -6,6 +6,7 @@ export {
   type MarkdownImport,
   markdownToDoc,
 } from "./markdown.ts";
+export { resolvePosition } from "./positions.ts";
 export {
   cleanChipMentionName,
   DOC_IMAGE_NODE,

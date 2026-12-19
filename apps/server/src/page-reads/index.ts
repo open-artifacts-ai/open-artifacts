@@ -455,7 +455,7 @@ export { docImageExists, getDocImage, uploadDocImage } from "./doc-images.js";
 export { ownsRealPage } from "./owner-pages.js";
 export { enqueueXShare, serveXShare, xShareSummary } from "./xshare.js";
 
-export { readDocState } from "./doc-state.js";
+export { readDocState, matchesLiveQuote } from "./doc-state.js";
 export {
   tenantStores,
   transferDoSnapshot,

@@ -49,7 +49,11 @@ import {
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
-import { DOCS_GATE_TITLE, DocsGateBody } from "./NewDoc";
+import {
+  DOCS_GATE_TITLE,
+  DocsGateBody,
+  useDocsCreationAllowed,
+} from "./NewDoc";
 import { useIsPhoneViewport } from "./useIsPhoneViewport";
 import "./createArtifactMenu.css";
 
@@ -379,6 +383,7 @@ export function useCreateDoc(
   >,
   openGate: () => void = () => {},
 ) {
+  const docsEnabled = useDocsCreationAllowed();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -396,6 +401,7 @@ export function useCreateDoc(
         }
         return;
       }
+      if (!docsEnabled || props.docs !== "on") return;
       if (busy) return;
       setBusy(true);
       try {
@@ -431,7 +437,7 @@ export function useCreateDoc(
         setBusy(false);
       }
     },
-    [busy, navigate, openGate, props, qc],
+    [busy, docsEnabled, navigate, openGate, props, qc],
   );
   return { createDoc, busy };
 }
@@ -492,6 +498,7 @@ function useCreateArtifactItems(
   onSelectClose: () => void,
 ) {
   const slidesEnabled = useFlag("slides.enabled");
+  const docsEnabled = useDocsCreationAllowed();
   const foldersEnabled = useFlag("folders.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
   const [docsGateOpen, setDocsGateOpen] = useState(false);
@@ -511,7 +518,7 @@ function useCreateArtifactItems(
   const primaryItems = useMemo<MenuItemDef[]>(() => {
     if (!canCreateArtifacts) return [];
     const list: MenuItemDef[] = [];
-    if (props.docs) {
+    if (props.docs && (docsEnabled || props.docs === "needs_paid")) {
       list.push({
         id: "doc",
         group: "primary",
@@ -563,6 +570,7 @@ function useCreateArtifactItems(
     createDoc,
     createSlides,
     designEnabled,
+    docsEnabled,
     onSelectClose,
     props.docs,
     slidesEnabled,

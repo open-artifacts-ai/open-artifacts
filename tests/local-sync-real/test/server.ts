@@ -153,12 +153,12 @@ function devConfig(port: number, assetsDir: string): Record<string, unknown> {
     ...cfg.vars,
     // dev: AUTH.devLogin exists, so a test can make a user and a token.
     ENVIRONMENT: "dev",
-    // Docs are a preview on a paid plan. Both on, so the suite can put a real
-    // Doc on the server and record what sync does with it (G54).
+    // This positive fixture enables preview and the creation rollout so it
+    // can put a real Doc on the server and record what sync does with it (G54).
     DOCS_PREVIEW: "1",
     FLAG_OVERRIDES: [
       cfg.vars.FLAG_OVERRIDES,
-      "desktop.app=true,desktop.local_sync=true",
+      "docs.enabled=true,desktop.app=true,desktop.local_sync=true",
     ]
       .filter(Boolean)
       .join(","),

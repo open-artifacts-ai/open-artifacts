@@ -5,11 +5,14 @@ import { BRIEF_RULES, habitsOff } from "@oa/bus-ipc";
  * as `instructions` in the initialize result unless `install.json` opted out,
  * matching Claude Code's main.ts.
  */
-export function serverOptions(home: string): {
+export function serverOptions(
+  home: string,
+  brief = BRIEF_RULES,
+): {
   capabilities: { tools: Record<string, never> };
   instructions?: string;
 } {
   return habitsOff(home)
     ? { capabilities: { tools: {} } }
-    : { capabilities: { tools: {} }, instructions: BRIEF_RULES };
+    : { capabilities: { tools: {} }, instructions: brief };
 }

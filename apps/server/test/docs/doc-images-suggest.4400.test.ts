@@ -57,7 +57,12 @@ const savedFlags = (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES;
 const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const setFlags = (...flags: string[]) => {
-  (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = flags.join(",");
+  (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = [
+    "docs.enabled",
+    `${DOCS_SUGGESTING_FLAG}=false`,
+    `${DOCS_IMAGES_FLAG}=false`,
+    ...flags,
+  ].join(",");
   resetFlagsMemoryCache();
 };
 const BOTH = [DOCS_SUGGESTING_FLAG, DOCS_IMAGES_FLAG];
@@ -96,7 +101,7 @@ async function mkDoc(): Promise<{
       content: "# Plan\n\nShip it on Friday.\n",
     },
   });
-  expect(r.status).toBe(201);
+  expect(r.status, await r.clone().text()).toBe(201);
   const { id } = (await r.json()) as { id: string };
   await putShare(env, owner.member, id, {
     email: commenter.email,

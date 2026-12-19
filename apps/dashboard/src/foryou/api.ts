@@ -168,7 +168,7 @@ export function useInbox(open: boolean, opts?: { unreadOnly?: boolean }) {
         signal,
       );
       // The first page's counts are the freshest: the bell follows them.
-      if (!pageParam) syncMe(qc, page.counts);
+      if (!pageParam && !signal.aborted) syncMe(qc, page.counts);
       return page;
     },
     getNextPageParam: (last) => last.cursor ?? undefined,
@@ -289,7 +289,10 @@ const useEdit = <V, T>(
     mutationFn: send,
     onMutate: async (v: V) => {
       if (!edit) return { prev: undefined, me: undefined };
-      await qc.cancelQueries({ queryKey: inboxKey });
+      await Promise.all([
+        qc.cancelQueries({ queryKey: inboxKey }),
+        qc.cancelQueries({ queryKey: qk.me, exact: true }),
+      ]);
       const prev: [QueryKey, Pages | undefined][] = qc.getQueriesData<Pages>({
         queryKey: inboxKey,
       });
@@ -298,10 +301,40 @@ const useEdit = <V, T>(
       return { prev, me };
     },
     onError: (e, _v, ctx) => {
-      if (ctx?.prev) {
-        for (const [key, data] of ctx.prev) qc.setQueryData(key, data);
+      // A refused Mark all read must not undo a concurrent Ask change
+      // (or vice versa), or restore unrelated account data.
+      const field = opts?.clearAllUnread ? "unreadUpdates" : "needsYou";
+      for (const [key, data] of ctx?.prev ?? []) {
+        if (!data) continue;
+        qc.setQueryData<Pages>(
+          key,
+          (current) =>
+            current && {
+              ...current,
+              pages: current.pages.map((page, i) => {
+                const before = data.pages[i];
+                if (!before) return page;
+                return {
+                  ...page,
+                  ...(opts?.clearAllUnread
+                    ? { updates: before.updates }
+                    : { needsYou: before.needsYou }),
+                  counts: { ...page.counts, [field]: before.counts[field] },
+                };
+              }),
+            },
+        );
       }
-      if (ctx?.me) qc.setQueryData(qk.me, ctx.me);
+      const before = ctx?.me?.inbox;
+      if (before)
+        qc.setQueryData<Me>(qk.me, (current) =>
+          current?.inbox
+            ? {
+                ...current,
+                inbox: { ...current.inbox, [field]: before[field] },
+              }
+            : current,
+        );
       failed?.(e);
     },
     onSettled: () => {

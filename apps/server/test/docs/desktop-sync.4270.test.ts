@@ -39,7 +39,7 @@ DOC_SWITCH.creation = true;
 const withFlags = (...on: string[]): Env =>
   ({
     ...env,
-    FLAG_OVERRIDES: on.map((f) => `${f}=true`).join(","),
+    FLAG_OVERRIDES: ["docs.enabled", ...on.map((f) => `${f}=true`)].join(","),
   }) as Env;
 /** Desktop sign-in on, local sync off: production with only desktop.app open. */
 const SYNC_OFF = () => withFlags(DESKTOP_APP_FLAG);
@@ -476,14 +476,14 @@ describe("the token the desktop sign-in mints, on a Doc room", () => {
 
   it("is refused while docs are off for the install, and is never minted while desktop.app is off", async () => {
     const id = await mkDoc();
-    (env as { PLAN?: string }).PLAN = "free";
+    DOC_SWITCH.creation = false;
     try {
       const r = await join(id, owner.token);
       expect(r).toBeInstanceOf(Response);
       expect((r as Response).status).toBe(400);
-      expect((await errOf(r as Response)).code).toBe("docs_need_paid");
+      expect((await errOf(r as Response)).code).toBe("docs_unavailable");
     } finally {
-      (env as { PLAN?: string }).PLAN = "paid";
+      DOC_SWITCH.creation = true;
     }
     const off = await desktopToken(owner.cookie, withFlags());
     expect(off.status).toBe(404);
@@ -607,15 +607,69 @@ describe(`GET .../doc/state (${DESKTOP_LOCAL_SYNC_FLAG})`, () => {
 
   it("is refused while docs are off for the install", async () => {
     const id = await mkDoc();
-    (env as { PLAN?: string }).PLAN = "free";
+    DOC_SWITCH.creation = false;
     try {
       const r = await state(id, owner.token, SYNC_ON());
       expect(r.status).toBe(400);
-      expect((await errOf(r)).code).toBe("docs_need_paid");
+      expect((await errOf(r)).code).toBe("docs_unavailable");
     } finally {
-      (env as { PLAN?: string }).PLAN = "paid";
+      DOC_SWITCH.creation = true;
     }
   });
+
+  it.each(["free", undefined, "paid"])(
+    "gates authorized stored-doc socket/state access when docs.enabled=false on plan %s",
+    async (plan) => {
+      const id = await mkDoc();
+      const prior = (env as { PLAN?: string }).PLAN;
+      (env as { PLAN?: string }).PLAN = plan;
+      const closed = {
+        ...SYNC_ON(),
+        PLAN: plan,
+        FLAG_OVERRIDES: `${DESKTOP_APP_FLAG},${DESKTOP_LOCAL_SYNC_FLAG},docs.enabled=false`,
+      } as Env;
+      try {
+        if (plan !== "paid") {
+          expect((await state(id, owner.token, closed)).status).toBe(400);
+        } else {
+          const desk = await joined(id, owner.token, { e: closed });
+          try {
+            expect(desk.hello.role).toBe("edit");
+            desk.edit({
+              op: "insert",
+              at: "end",
+              markdown: "Still collaborative.",
+            });
+            await desk.ping();
+            const got = await state(id, owner.token, closed);
+            expect(readDoc(await docFrom(got))).toContain(
+              "Still collaborative.",
+            );
+          } finally {
+            desk.ws.close();
+          }
+        }
+        const create = await api(
+          app,
+          R.artifacts,
+          owner.token,
+          {
+            method: "POST",
+            body: { format: "doc", title: "Closed creation", content: "" },
+          },
+          closed,
+        );
+        // Workers Paid stays GA (#4843); Workers Free requires docs.enabled.
+        expect(create.status).toBe(plan === "paid" ? 201 : 400);
+        if (plan !== "paid")
+          expect((await errOf(create)).code).toBe("docs_unavailable");
+        expect((await state(id, stranger.token, closed)).status).toBe(404);
+        expect((await state(id, null, closed)).status).toBe(401);
+      } finally {
+        (env as { PLAN?: string }).PLAN = prior;
+      }
+    },
+  );
 
   it("is budgeted per person and per Doc (429 with Retry-After), apart from that person's sockets", async () => {
     const id = await mkDoc();

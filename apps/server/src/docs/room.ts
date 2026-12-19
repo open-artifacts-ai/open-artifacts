@@ -15,7 +15,9 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   applyDocOps,
+  applyOpsToDoc,
   type DocOpError,
+  hasPendingDocUpdates,
   type OpImportChange,
   readDoc,
   rejectSuggestionOnYDoc,
@@ -30,6 +32,7 @@ import {
   isAllowedAuthorId,
   isAllowedSuggestionId,
   markdownToDoc,
+  resolvePosition,
   SMART_CHIP_NODE,
   SUGGESTION_DELETE_MARK,
   SUGGESTION_INSERT_MARK,
@@ -38,6 +41,7 @@ import {
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
 import {
+  ANCHOR_LIMITS,
   accessChangedCloseReason,
   DOCS_IMAGES_FLAG,
   DOCS_SUGGESTING_FLAG,
@@ -45,11 +49,13 @@ import {
   type DocRoomTextFrame,
   LIMITS,
   newId,
+  planOf,
   RoleSchema,
 } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
+import { billingOn } from "../billing/plan.js";
 import { type Env, objectName } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logError } from "../log.js";
@@ -83,8 +89,11 @@ export const DOC_ROLE_HEADER = "X-OA-Doc-Role";
 /** Trusted header from the route: the artifact's current version (hello frame). */
 export const DOC_VERSION_HEADER = "X-OA-Doc-Version";
 
-/** Trusted header from the route: the socket's display name (agents). */
+/** Trusted header from the route: the socket's display name. */
 export const DOC_NAME_HEADER = "X-OA-Doc-Name";
+/** Trusted viewer metadata; absent metadata fails closed for pre-upgrade sockets. */
+export const DOC_NAMED_HEADER = "X-OA-Doc-Named";
+export const DOC_VIEWER_HEADER = "X-OA-Doc-Viewer";
 /** Trusted header from the route: FlagUser JSON for live flag checks on suggest sockets. */
 export const DOC_FLAG_USER_HEADER = "X-OA-Doc-Flag-User";
 
@@ -96,10 +105,15 @@ export const AUTOSAVE_MAX_MS = 30 * 60_000;
 export const SAVE_RETRY_MS = 60_000;
 const MAX_VERSION_NAME = 200;
 
-/** Doc size cap, one for every plan (docs need Workers Paid): snapshot + pending. */
+/** Doc size cap, one for every plan: snapshot + pending. */
 export const DOC_MAX_BYTES = 2 * 1024 * 1024;
-/** The buffer is written as one merged row at most this often. */
+/** The buffer is written as one merged row at most this often (paid/hosted). */
 export const FLUSH_MS = 1000;
+/** Flush cadence on Workers Free (reduces DO alarm/SQLite requests). */
+export const FREE_FLUSH_MS = 2500;
+/** Suggested client batching intervals on Workers Free (sent in hello). */
+export const FREE_UPDATE_BATCH_MS = 300;
+export const FREE_AWARENESS_MS = 1000;
 /** Compact when pending rows exceed this many rows... */
 export const COMPACT_ROWS = 500;
 /** ...or this many bytes. Compaction runs in the flush alarm only. */
@@ -165,9 +179,92 @@ const MAX_NEW_CLIENTS_PER_UPDATE = 16;
 const ACTOR_RE = /^(u|ip|agent):[\x21-\x7e]{1,250}$/;
 
 export const DOC_TOO_LARGE_FRAME =
-  '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit. Start a new doc to keep writing."}';
+  '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit and is read-only. Start a new doc to keep writing."}';
 /** Awareness frames per socket per second; the excess is dropped. */
 const MAX_AWARENESS_PER_SEC = 10;
+/** Awareness frames per socket per second on Workers Free. */
+const FREE_MAX_AWARENESS_PER_SEC = 2;
+/** How long a transient agent edit cursor stays visible before clearing (#2118). */
+export const AGENT_CURSOR_TTL_MS = 3000;
+
+const AGENT_PALETTE = [
+  "#2563eb",
+  "#c2410c",
+  "#15803d",
+  "#9333ea",
+  "#be185d",
+  "#0e7490",
+  "#a16207",
+];
+
+function agentColor(name: string): string {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return AGENT_PALETTE[h % AGENT_PALETTE.length];
+}
+
+function agentClientId(key: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return 0x70000000 | (h & 0x0fffffff);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+function pmPosToRelPosServer(
+  pmNode: ReturnType<typeof yXmlFragmentToDoc>,
+  yParent: Y.XmlFragment | Y.XmlElement,
+  contentStart: number,
+  targetPos: number,
+): Y.RelativePosition | null {
+  const yChildren = yParent.toArray();
+  if (pmNode.isTextblock) {
+    const yText = yChildren.find((c): c is Y.XmlText => c instanceof Y.XmlText);
+    if (
+      yText &&
+      targetPos >= contentStart &&
+      targetPos <= contentStart + pmNode.content.size
+    ) {
+      const offset = Math.max(
+        0,
+        Math.min(yText.length, targetPos - contentStart),
+      );
+      return Y.createRelativePositionFromTypeIndex(yText, offset);
+    }
+    return null;
+  }
+  let pos = contentStart;
+  let yi = 0;
+  for (let i = 0; i < pmNode.childCount; i++) {
+    const child = pmNode.child(i);
+    while (yi < yChildren.length && !(yChildren[yi] instanceof Y.XmlElement)) {
+      yi++;
+    }
+    const yChild = yChildren[yi];
+    if (yChild instanceof Y.XmlElement) {
+      yi++;
+      // A block boundary belongs to the containing fragment/element. Using
+      // its child index also represents append ranges and empty blocks.
+      if (targetPos === pos)
+        return Y.createRelativePositionFromTypeIndex(yParent, yi - 1);
+      if (targetPos === pos + child.nodeSize)
+        return Y.createRelativePositionFromTypeIndex(yParent, yi);
+      if (!child.isLeaf) {
+        const hit = pmPosToRelPosServer(child, yChild, pos + 1, targetPos);
+        if (hit) return hit;
+      }
+    }
+    pos += child.nodeSize;
+  }
+  return null;
+}
 
 /** A frame the room refuses and closes the socket for. */
 class BadFrame extends Error {}
@@ -184,10 +281,13 @@ export type DocRole = "edit" | "suggest" | "read";
 interface Attachment {
   /** May write (set once at accept from the trusted route header). */
   write: boolean;
+  updateAcks?: boolean;
+  named?: boolean;
+  viewerId?: string;
   /** Granted room role (absent on pre-#4142 hibernated sockets -> write ? edit : read). */
   role?: DocRole;
   actor: string;
-  /** Display name of an agent socket (trusted header, optional). */
+  /** Display name of a socket (trusted header, optional). */
   name?: string;
   /** Flag evaluation user context for live flag checks on suggest sockets. */
   flagUser?: FlagUser;
@@ -287,6 +387,7 @@ function parseContributor(x: unknown): Contributor {
     ...(o.kind === "agent"
       ? {
           agentName: str(o.agentName, 80),
+          agentPublicName: str(o.agentPublicName, 80),
           agentVersion: str(o.agentVersion, 40),
           agentVia: str(o.agentVia, 80),
         }
@@ -300,6 +401,7 @@ function contributorOf(att: Attachment): Contributor {
     return {
       kind: "agent",
       key: att.actor,
+      userId: att.viewerId,
       agentName: att.name ?? null,
     };
   if (att.actor.startsWith("u:")) {
@@ -541,6 +643,22 @@ export class DocRoom extends DurableObject<Env> {
   private synced = new WeakSet<WebSocket>();
   private vs: VsState = freshVs();
   private chain: Promise<unknown> = Promise.resolve();
+  /** Active transient agent cursors awaiting TTL removal (#2118). */
+  private agentCursors = new Map<number, { clock: number; clearAt: number }>();
+
+  private isFreePlan(): boolean {
+    return !billingOn(this.env) && planOf(this.env.PLAN) !== "paid";
+  }
+
+  private flushMs(): number {
+    return this.isFreePlan() ? FREE_FLUSH_MS : FLUSH_MS;
+  }
+
+  private maxAwarenessPerSec(): number {
+    return this.isFreePlan()
+      ? FREE_MAX_AWARENESS_PER_SEC
+      : MAX_AWARENESS_PER_SEC;
+  }
   private suggestChain: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -573,6 +691,7 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   private reloadState() {
+    this.agentCursors = new Map();
     this.vs = freshVs();
     const sv = this.sql
       .exec<{ v: ArrayBuffer }>("SELECT v FROM meta WHERE k = 'sv'")
@@ -589,6 +708,29 @@ export class DocRoom extends DurableObject<Env> {
       .one();
     this.rowCount = rows.n;
     this.rowBytes = rows.b;
+    const cursors = this.sql
+      .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'agent_cursors'")
+      .toArray()[0];
+    if (cursors) {
+      // Only this room writes this metadata. Persisted deadlines let the
+      // already-armed DO alarm remove carets after a hibernation wake.
+      try {
+        const entries = JSON.parse(String(cursors.v));
+        if (Array.isArray(entries))
+          for (const [id, value] of entries) {
+            if (
+              Number.isSafeInteger(id) &&
+              id >= 0x70000000 &&
+              id <= 0x7fffffff &&
+              Number.isSafeInteger(value?.clock) &&
+              Number.isSafeInteger(value?.clearAt)
+            )
+              this.agentCursors.set(id, value);
+          }
+      } catch {
+        this.agentCursors.clear();
+      }
+    }
     const vs = this.sql
       .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'vs'")
       .toArray()[0];
@@ -635,13 +777,22 @@ export class DocRoom extends DurableObject<Env> {
       this.compactPending = this.squeeze = false;
       this.synced = new WeakSet();
       this.awRate = new WeakMap();
+      this.updateSocketRate = new WeakMap();
+      this.updateActorRate.clear();
       this.budgets.clear();
+      this.credits.clear();
       this.editRate.clear();
       this.editMinute = -1;
       this.clientOwners = this.suggestionAuthorMap = null;
       this.seeding = null;
       this.reloadState();
-      const due = this.saveDue();
+      const cursorDue = Math.min(
+        ...[...this.agentCursors.values()].map((cursor) => cursor.clearAt),
+      );
+      const saveDue = this.saveDue();
+      const due = Number.isFinite(cursorDue)
+        ? Math.min(saveDue ?? cursorDue, cursorDue)
+        : saveDue;
       if (due === null) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(due);
       return result;
@@ -708,7 +859,7 @@ export class DocRoom extends DurableObject<Env> {
     const rawName = req.headers.get(DOC_NAME_HEADER);
     let flagUser: FlagUser | undefined;
     const rawFlagUser = req.headers.get(DOC_FLAG_USER_HEADER);
-    if (granted === "suggest" && rawFlagUser) {
+    if (granted !== "read" && rawFlagUser) {
       try {
         const parsed = JSON.parse(rawFlagUser) as Partial<FlagUser>;
         const parsedRole = RoleSchema.safeParse(parsed.role);
@@ -727,12 +878,16 @@ export class DocRoom extends DurableObject<Env> {
         // ignore malformed optional header; fallback derived from actor
       }
     }
+    const viewerId = req.headers.get(DOC_VIEWER_HEADER);
     const t = this.now();
     server.serializeAttachment({
       write: granted !== "read",
       role: granted,
+      updateAcks: new URL(req.url).searchParams.get("acks") === "1",
       actor,
-      ...(rawName ? { name: rawName.slice(0, 80) } : {}),
+      named: req.headers.get(DOC_NAMED_HEADER) === "1",
+      ...(viewerId ? { viewerId } : {}),
+      ...(rawName ? { name: decodeURIComponent(rawName).slice(0, 80) } : {}),
       ...(flagUser ? { flagUser } : {}),
       t,
       aw: [],
@@ -774,11 +929,22 @@ export class DocRoom extends DurableObject<Env> {
     server.send(
       JSON.stringify({
         type: "hello",
+        ...(new URL(req.url).searchParams.get("acks") === "1"
+          ? { updateAcks: true }
+          : {}),
         role: granted,
         ...(reason ? { reason } : {}),
         bytes: this.storedBytes(),
         cap: DOC_MAX_BYTES,
         version: Number.isSafeInteger(version) && version >= 0 ? version : 0,
+        ...(this.isFreePlan()
+          ? {
+              throttle: {
+                updateMs: FREE_UPDATE_BATCH_MS,
+                awarenessMs: FREE_AWARENESS_MS,
+              },
+            }
+          : {}),
       }),
     );
     // Our state vector: the client answers with what we lack (sync step 2).
@@ -931,25 +1097,43 @@ export class DocRoom extends DurableObject<Env> {
     const update = decoding.readVarUint8Array(dec);
     if (decoding.hasContent(dec)) throw new BadFrame("trailing bytes");
     if (!att.write) return;
-    if (isEmptyUpdate(update)) return;
+
+    if (this.isFreePlan() && !this.takeUpdateRate(ws, att.actor)) {
+      ws.send(RATE_LIMITED_FRAME);
+      ws.close(1013, "try_again");
+      return;
+    }
+    if (isEmptyUpdate(update)) {
+      if (att.updateAcks && sub === SYNC_UPDATE)
+        ws.send('{"type":"update_ack"}');
+      return;
+    }
     const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
-    if (effectiveRole === "suggest") {
+    if (effectiveRole === "suggest" || this.isFreePlan()) {
       // Copy update bytes out of the frame view before crossing an async boundary.
       const copy = new Uint8Array(update);
-      return this.handleSuggestUpdate(ws, att, copy);
+      return this.handleFlaggedUpdate(
+        ws,
+        att,
+        copy,
+        sub === SYNC_UPDATE,
+        effectiveRole === "suggest",
+      );
     }
-    this.acceptUpdate(ws, att, update);
+    this.acceptUpdate(ws, att, update, sub === SYNC_UPDATE);
   }
 
   /**
-   * Serialized async gate for `role === "suggest"` writes: re-checks the live
+   * Serialized async gate for Free and suggestion writes: re-checks the live
    * `docs.suggesting_and_ask_bar` Quonfig flag before validating and accepting
    * the update so flipping the flag off immediately blocks existing sockets.
    */
-  private handleSuggestUpdate(
+  private handleFlaggedUpdate(
     ws: WebSocket,
     att: Attachment,
     update: Uint8Array,
+    acknowledge: boolean,
+    suggesting: boolean,
   ): Promise<void> {
     const run = this.suggestChain.then(async () => {
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -961,7 +1145,10 @@ export class DocRoom extends DurableObject<Env> {
       const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
         allowStale: false,
       });
-      if (!flags[DOCS_SUGGESTING_FLAG]) {
+      if (
+        (suggesting && !flags[DOCS_SUGGESTING_FLAG]) ||
+        (this.isFreePlan() && !flags["docs.enabled"])
+      ) {
         try {
           ws.send(FORBIDDEN_EDIT_FRAME);
           ws.close(4403, "flag_disabled");
@@ -971,7 +1158,7 @@ export class DocRoom extends DurableObject<Env> {
         return;
       }
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (!(await this.suggestImagesOk(update, flagUser))) {
+      if (suggesting && !(await this.suggestImagesOk(update, flagUser))) {
         try {
           ws.send(FORBIDDEN_EDIT_FRAME);
           ws.close(1007, "forbidden_edit");
@@ -982,7 +1169,7 @@ export class DocRoom extends DurableObject<Env> {
       }
       if (ws.readyState !== WebSocket.OPEN) return;
       try {
-        this.acceptUpdate(ws, att, update);
+        this.acceptUpdate(ws, att, update, acknowledge);
       } catch {
         this.closeBadFrame(ws);
       }
@@ -1254,10 +1441,14 @@ export class DocRoom extends DurableObject<Env> {
       .exec<{ v: number }>("SELECT v FROM meta WHERE k = 'server_client'")
       .toArray()[0];
     let id = row ? Number(row.v) : 0;
-    if (!id) {
+    if (!id || (id >= 0x70000000 && id <= 0x7fffffff)) {
       const a = new Uint32Array(1);
       do crypto.getRandomValues(a);
-      while (a[0] === 0 || this.owners().has(a[0] as number));
+      while (
+        a[0] === 0 ||
+        ((a[0] ?? 0) >= 0x70000000 && (a[0] ?? 0) <= 0x7fffffff) ||
+        this.owners().has(a[0] as number)
+      );
       id = a[0] as number;
       this.sql.exec(
         "INSERT OR REPLACE INTO meta (k, v) VALUES ('server_client', ?)",
@@ -1275,7 +1466,12 @@ export class DocRoom extends DurableObject<Env> {
     return doc;
   }
 
-  private acceptUpdate(ws: WebSocket, att: Attachment, update: Uint8Array) {
+  private acceptUpdate(
+    ws: WebSocket,
+    att: Attachment,
+    update: Uint8Array,
+    acknowledge = false,
+  ) {
     // Decode the whole update (structs and delete set) before accepting it:
     // parseUpdateMeta skips the delete set, so a truncated update would pass
     // and then wedge every flush, compaction and joiner.
@@ -1376,6 +1572,11 @@ export class DocRoom extends DurableObject<Env> {
     // and an owner is recorded for (that peer's resync would be refused
     // forever, #2177). One write per accepted update; compaction (and the
     // flush alarm) stay batched.
+    if (!this.takeFreeWrite(effectiveRole === "suggest")) {
+      ws.send(RATE_LIMITED_FRAME);
+      ws.close(1013, "daily_write_budget");
+      return;
+    }
     const svBefore = new Map<number, number | undefined>();
     for (const c of cursor.keys()) svBefore.set(c, this.sv.get(c));
     for (const [c, to] of cursor) this.sv.set(c, to);
@@ -1408,7 +1609,8 @@ export class DocRoom extends DurableObject<Env> {
     }
     if (this.rowCount > COMPACT_ROWS || this.rowBytes > COMPACT_ROW_BYTES)
       this.compactPending = true;
-    this.armAlarmLogged(this.now() + FLUSH_MS);
+    this.armAlarmLogged(this.now() + this.flushMs());
+    if (att.updateAcks && acknowledge) ws.send('{"type":"update_ack"}');
     this.touch(contributorOf(att));
     const out = encoding.createEncoder();
     encoding.writeVarUint(out, MSG_SYNC);
@@ -1418,6 +1620,36 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   /** Tokens per actor key (in memory; idle full buckets are evicted). */
+  // Reserve small batches durably. Hibernation can waste credits but cannot
+  // mint any. Suggestions cannot spend the editor reserve.
+  private credits = new Map<string, { day: number; left: number }>();
+  private takeFreeWrite(suggest: boolean) {
+    if (!this.isFreePlan()) return true;
+    const day = Math.floor(this.now() / 86400000);
+    const key = suggest ? "free_suggest" : "free_edit";
+    const credit = this.credits.get(key);
+    if (credit?.day === day && credit.left > 0) {
+      credit.left--;
+      return true;
+    }
+    const row = this.sql
+      .exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", key)
+      .toArray()[0];
+    const [date, used] = String(row?.v ?? "")
+      .split(":")
+      .map(Number);
+    const count = date === day ? Number(used) : 0;
+    const limit = suggest ? 400 : 1600;
+    if (!Number.isSafeInteger(count) || count < 0 || count >= limit)
+      return false;
+    this.sql.exec(
+      "INSERT OR REPLACE INTO meta (k,v) VALUES (?,?)",
+      key,
+      `${day}:${count + 16}`,
+    );
+    this.credits.set(key, { day, left: 15 });
+    return true;
+  }
   private budgets = new Map<string, { tokens: number; at: number }>();
   /** Bucket size for non-anonymous actors (tests may widen it). */
   budgetCap = BUDGET_CAP;
@@ -1503,6 +1735,25 @@ export class DocRoom extends DurableObject<Env> {
     );
   }
 
+  private updateSocketRate = new WeakMap<
+    WebSocket,
+    { at: number; n: number }
+  >();
+  private updateActorRate = new Map<string, { at: number; n: number }>();
+
+  private takeUpdateRate(ws: WebSocket, actor: string): boolean {
+    const at = Math.floor(this.now() / 1000);
+    for (const [key, value] of this.updateActorRate) {
+      if (value.at !== at) this.updateActorRate.delete(key);
+    }
+    const socket = this.updateSocketRate.get(ws);
+    const socketRate = socket?.at === at ? socket : { at, n: 0 };
+    const actorRate = this.updateActorRate.get(actor) ?? { at, n: 0 };
+    this.updateSocketRate.set(ws, socketRate);
+    this.updateActorRate.set(actor, actorRate);
+    return ++socketRate.n <= 4 && ++actorRate.n <= 4;
+  }
+
   private awRate = new WeakMap<WebSocket, { sec: number; n: number }>();
 
   /** True when another socket announced awareness client `id`. */
@@ -1521,12 +1772,12 @@ export class DocRoom extends DurableObject<Env> {
    * peers' client ids. Offending entries are dropped, the rest relayed.
    */
   private onAwareness(ws: WebSocket, att: Attachment, msg: Uint8Array) {
-    if (msg.byteLength > MAX_AWARENESS_BYTES) return;
+    if (!att.write || msg.byteLength > MAX_AWARENESS_BYTES) return;
     // Charge every inbound frame before any parsing or ownership scan.
     const sec = Math.floor(this.now() / 1000);
     const rate = this.awRate.get(ws);
     if (rate && rate.sec === sec) {
-      if (++rate.n > MAX_AWARENESS_PER_SEC) return;
+      if (++rate.n > this.maxAwarenessPerSec()) return;
     } else this.awRate.set(ws, { sec, n: 1 });
     const entries: { id: number; clock: number; state: string }[] = [];
     try {
@@ -1553,11 +1804,29 @@ export class DocRoom extends DurableObject<Env> {
     // state must be a JSON object or null.
     let tracked = att.aw.length;
     const keep = entries.filter((e) => {
+      // This namespace is room-owned, even before a particular agent edits.
+      if (e.id >= 0x70000000 && e.id <= 0x7fffffff) return false;
       if (e.state !== "null") {
         try {
           const v: unknown = JSON.parse(e.state);
           if (typeof v !== "object" || v === null || Array.isArray(v))
             return false;
+          if ("user" in v) {
+            const color =
+              typeof v.user === "object" && v.user && "color" in v.user
+                ? v.user.color
+                : null;
+            v.user = {
+              name: att.name ?? "Someone",
+              kind: "user",
+              cid: e.id,
+              color:
+                typeof color === "string" && /^#[a-f0-9]{6}$/i.test(color)
+                  ? color
+                  : "#6b7280",
+            };
+            e.state = JSON.stringify(v);
+          }
         } catch {
           return false;
         }
@@ -1592,7 +1861,78 @@ export class DocRoom extends DurableObject<Env> {
       }
     }
     if (changed) ws.serializeAttachment(att);
-    this.broadcast(awarenessFrame(keep), ws);
+    this.broadcastAwareness(
+      keep,
+      ws,
+      att.actor.startsWith("agent:") ? contributorOf(att) : undefined,
+    );
+  }
+
+  /** Awareness identity is projected at the wire, never left to client masking. */
+  private broadcastAwareness(
+    entries: { id: number; clock: number; state: string }[],
+    except: WebSocket | null,
+    agent?: Contributor,
+  ) {
+    const full = awarenessFrame(entries);
+    // Serialize each visibility class once, as ArtifactRuntime does. A busy
+    // room must not parse/stringify the same payload for every viewer.
+    let masked: Uint8Array | undefined;
+    const publicFrame = () =>
+      (masked ??= awarenessFrame(
+        entries.map((entry) => {
+          if (entry.state === "null") return entry;
+          const state = JSON.parse(entry.state);
+          if (agent)
+            return {
+              ...entry,
+              state: JSON.stringify({
+                cursor: state.cursor,
+                user: {
+                  kind: "agent",
+                  cid: entry.id,
+                  color: state.user.color,
+                  name: agent.agentPublicName ?? "Agent",
+                },
+              }),
+            };
+          // No arbitrary user/name/face fields reach anonymous, guest or capped
+          // sockets. Human selections still have a generic caret.
+          return {
+            ...entry,
+            state: JSON.stringify({
+              ...(state.cursor ? { cursor: state.cursor } : {}),
+              user: {
+                name: "Someone",
+                color: "#6b7280",
+                kind: "user",
+                cid: entry.id,
+              },
+            }),
+          };
+        }),
+      ));
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except) continue;
+      try {
+        const viewer = ws.deserializeAttachment() as Attachment | null;
+        if (agent && !viewer?.named) continue;
+        const own = !!agent?.userId && viewer?.viewerId === agent.userId;
+        ws.send((agent ? own : viewer?.named) ? full : publicFrame());
+      } catch {
+        // closed socket
+      }
+    }
+  }
+
+  private persistAgentCursors() {
+    if (this.agentCursors.size === 0)
+      this.sql.exec("DELETE FROM meta WHERE k = 'agent_cursors'");
+    else
+      this.sql.exec(
+        "INSERT OR REPLACE INTO meta (k, v) VALUES ('agent_cursors', ?)",
+        JSON.stringify([...this.agentCursors]),
+      );
   }
 
   private broadcast(msg: Uint8Array | string, except: WebSocket | null) {
@@ -1652,6 +1992,7 @@ export class DocRoom extends DurableObject<Env> {
     // Sockets at their TTL close 4401 (the client reconnects, and the cookie
     // re-authorizes); the alarm re-arms for the oldest remaining one.
     const nextTtl = this.expireSockets();
+    const nextAgent = this.expireAgentCursors();
     try {
       this.flush();
       // A refusal at the cap asked for a squeeze (in memory: if lost, the
@@ -1668,13 +2009,37 @@ export class DocRoom extends DurableObject<Env> {
       // A write or compaction failed: the batch and the owed compaction are
       // kept; retry on the next alarm.
       logError("doc_room_alarm_failed", e);
-      await this.armAlarm(this.now() + FLUSH_MS);
+      await this.armAlarm(this.now() + this.flushMs());
       return;
     } finally {
-      if (nextTtl !== null) await this.armAlarm(nextTtl);
+      const next =
+        nextTtl !== null && nextAgent !== null
+          ? Math.min(nextTtl, nextAgent)
+          : (nextTtl ?? nextAgent);
+      if (next !== null) await this.armAlarm(next);
     }
     this.persistVs();
     await this.autosaveTick();
+  }
+
+  /** Clears expired transient agent edit cursors; returns earliest remaining clearAt. */
+  private expireAgentCursors(): number | null {
+    const now = this.now();
+    const expired: { id: number; clock: number; state: string }[] = [];
+    let next: number | null = null;
+    for (const [id, entry] of this.agentCursors) {
+      if (entry.clearAt <= now) {
+        expired.push({ id, clock: entry.clock, state: "null" });
+        this.agentCursors.delete(id);
+      } else if (next === null || entry.clearAt < next) {
+        next = entry.clearAt;
+      }
+    }
+    if (expired.length > 0) {
+      this.persistAgentCursors();
+      this.broadcastAwareness(expired, null, { kind: "agent", key: "server" });
+    }
+    return next;
   }
 
   /**
@@ -1863,7 +2228,7 @@ export class DocRoom extends DurableObject<Env> {
    */
   noteEdit(by: Contributor) {
     this.touch(parseContributor(by));
-    void this.armAlarm(this.now() + FLUSH_MS);
+    void this.armAlarm(this.now() + this.flushMs());
   }
 
   private persistVs() {
@@ -2483,7 +2848,28 @@ export class DocRoom extends DurableObject<Env> {
             auto: o.name === null,
             by,
           };
-    this.broadcast(JSON.stringify(frame), null);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        const viewer = ws.deserializeAttachment() as Attachment | null;
+        const own = !!author?.userId && viewer?.viewerId === author.userId;
+        const visibleBy = !by
+          ? null
+          : !viewer?.named
+            ? { kind: "person" as const, name: null }
+            : {
+                ...by,
+                name:
+                  by.kind === "agent"
+                    ? own
+                      ? by.name
+                      : (author?.agentPublicName ?? "Agent")
+                    : null,
+              };
+        ws.send(JSON.stringify({ ...frame, by: visibleBy }));
+      } catch {
+        // closing socket
+      }
+    }
     return { version };
   }
 
@@ -2650,6 +3036,38 @@ export class DocRoom extends DurableObject<Env> {
     return n > LIMITS.viewerWritesPerMin;
   }
 
+  /** Compare both positions on a single live snapshot before storing a comment. */
+  async matchesQuote(from: Uint8Array, to: Uint8Array, exact: string) {
+    await this.ensureSeeded();
+    const doc = this.loadDoc();
+    try {
+      const fragment = docFragment(doc);
+      const pm = yXmlFragmentToDoc(fragment);
+      const a = resolvePosition(
+        pm,
+        doc,
+        fragment,
+        Y.decodeRelativePosition(from),
+      );
+      const b = resolvePosition(
+        pm,
+        doc,
+        fragment,
+        Y.decodeRelativePosition(to),
+      );
+      return (
+        a !== null &&
+        b !== null &&
+        a < b &&
+        b <= pm.content.size &&
+        b - a <= ANCHOR_LIMITS.exact * 2 &&
+        pm.textBetween(a, b, "\n") === exact
+      );
+    } finally {
+      doc.destroy();
+    }
+  }
+
   /**
    * edit_doc: applies agent operations to the live doc (#1100), or writes
    * tracked `suggestionInsert` / `suggestionDelete` marks when `suggest: true`
@@ -2684,24 +3102,25 @@ export class DocRoom extends DurableObject<Env> {
   > {
     const by = parseContributor(o?.by);
     const suggestMode = o?.suggest === true;
-    if (suggestMode) {
-      const flagUser: FlagUser = o.flagUser ?? {
-        id: by.userId ?? by.key,
-        role: "member",
-        email: "",
+    const flagUser: FlagUser = o.flagUser ?? {
+      id: by.userId ?? by.key,
+      role: "member",
+      email: "",
+    };
+    const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
+      allowStale: false,
+    });
+    if (
+      (suggestMode && !flags[DOCS_SUGGESTING_FLAG]) ||
+      (this.isFreePlan() && !flags["docs.enabled"])
+    ) {
+      return {
+        ok: false as const,
+        error: {
+          code: "feature_disabled" as const,
+          message: "Suggesting mode is disabled on this instance.",
+        },
       };
-      const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
-        allowStale: false,
-      });
-      if (!flags[DOCS_SUGGESTING_FLAG]) {
-        return {
-          ok: false as const,
-          error: {
-            code: "feature_disabled" as const,
-            message: "Suggesting mode is disabled on this instance.",
-          },
-        };
-      }
     }
     if (this.overEditRate(by))
       return {
@@ -2713,29 +3132,81 @@ export class DocRoom extends DurableObject<Env> {
       };
     return this.serial(async () => {
       let savedVersion: number | undefined;
+      await this.ensureSeeded();
+      if (!this.takeFreeWrite(suggestMode))
+        return {
+          ok: false as const,
+          error: {
+            code: "rate_limited" as const,
+            message: "Daily doc write budget reached.",
+          },
+        };
       if (
         !suggestMode &&
         [...this.vs.who.values()].some((w) => w.c.kind === "person")
       ) {
-        const saved = await this.doSave({
-          name: null,
-          by: null,
-          frame: "saved",
-          auto: true,
-          docSave: { kind: "before_agent", by },
-        });
-        savedVersion = saved?.version;
+        // Preflight only dirty human work. Never retain the probe across a save.
+        const probe = this.loadDoc();
+        let needsSave = false;
+        try {
+          if (hasPendingDocUpdates(probe))
+            return {
+              ok: false as const,
+              error: {
+                code: "doc_not_ready" as const,
+                message:
+                  "The doc is still syncing. Wait for its pending updates before editing.",
+              },
+            };
+          const before = yXmlFragmentToDoc(docFragment(probe));
+          const plan = applyOpsToDoc(before, o.ops);
+          if (!plan.ok) return plan;
+          needsSave = !plan.doc.eq(before);
+        } finally {
+          probe.destroy();
+        }
+        if (needsSave) {
+          const saved = await this.doSave({
+            name: null,
+            by: null,
+            frame: "saved",
+            auto: true,
+            docSave: { kind: "before_agent", by },
+          });
+          savedVersion = saved?.version;
+        }
       }
-      await this.ensureSeeded();
-      const doc = this.serverDoc();
+      // No yield between loading this snapshot and flushing the vector.
+      const doc = this.loadDoc();
       let update: Uint8Array;
       let applied: number;
       let changes: OpImportChange[];
+      let agentPresence: {
+        anchor: Y.RelativePosition;
+        head: Y.RelativePosition;
+        fromB64: string;
+        toB64: string;
+      } | null = null;
       let suggestionIds: string[] | undefined;
       let suggestions: SuggestionItem[] | undefined;
       let suggestAuthorId: string | undefined;
       try {
-        const before = Y.encodeStateVector(doc);
+        if (hasPendingDocUpdates(doc))
+          return {
+            ok: false as const,
+            error: {
+              code: "doc_not_ready" as const,
+              message:
+                "The doc is still syncing. Wait for its pending updates before editing.",
+            },
+          };
+        doc.clientID = this.serverClientId();
+        // State-vector encoding includes historical deletes. Capture only
+        // updates emitted by this operation's actual transaction instead.
+        const freshUpdates: Uint8Array[] = [];
+        const capture = (delta: Uint8Array) => freshUpdates.push(delta);
+        doc.on("update", capture);
+
         let suggestOpts:
           | {
               authorId: string;
@@ -2761,10 +3232,7 @@ export class DocRoom extends DurableObject<Env> {
               : sanitizeSuggestionAuthorId(by.userId ?? by.key, "user:unknown");
           const authorName =
             by.kind === "agent"
-              ? sanitizeSuggestionAuthorName(
-                  by.agentName ?? o.authorName,
-                  "Agent",
-                )
+              ? sanitizeSuggestionAuthorName(by.agentPublicName, "Agent")
               : sanitizeSuggestionAuthorName(
                   o.authorName ?? by.userId,
                   "Someone",
@@ -2785,13 +3253,26 @@ export class DocRoom extends DurableObject<Env> {
             },
           };
         }
-        const r = applyDocOps(doc, o.ops, {
-          maxBytes: DOC_MAX_BYTES,
-          origin: "edit_doc",
-          ...(suggestOpts ? { suggest: suggestOpts } : {}),
-        });
+        let pmDoc!: ReturnType<typeof yXmlFragmentToDoc>;
+        let r: ReturnType<typeof applyDocOps>;
+        try {
+          r = applyDocOps(doc, o.ops, {
+            maxBytes: DOC_MAX_BYTES,
+            origin: "edit_doc",
+            disposable: true,
+            onPlanned: (doc) => {
+              pmDoc = doc;
+            },
+            ...(suggestOpts ? { suggest: suggestOpts } : {}),
+          });
+        } finally {
+          doc.off("update", capture);
+        }
         if (!r.ok) return r;
-        update = Y.encodeStateAsUpdate(doc, before);
+        update =
+          freshUpdates.length === 0
+            ? new Uint8Array(0)
+            : Y.mergeUpdates(freshUpdates);
         // The cap counts what the room stores, not only this copy.
         if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
           const size = this.storedBytes() + update.byteLength;
@@ -2820,23 +3301,98 @@ export class DocRoom extends DurableObject<Env> {
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
         applied = r.applied;
         changes = r.changes;
+        if (flags["docs.enabled"] && by.kind === "agent" && r.changedRange) {
+          const frag = docFragment(doc);
+
+          const anchor = pmPosToRelPosServer(
+            pmDoc,
+            frag,
+            0,
+            r.changedRange.from,
+          );
+          const head = pmPosToRelPosServer(pmDoc, frag, 0, r.changedRange.to);
+          if (anchor && head) {
+            agentPresence = {
+              anchor,
+              head,
+              fromB64: bytesToBase64(Y.encodeRelativePosition(anchor)),
+              toB64: bytesToBase64(Y.encodeRelativePosition(head)),
+            };
+          }
+        }
         suggestionIds = r.suggestionIds;
         suggestions = r.suggestions;
       } finally {
         doc.destroy();
       }
-      if (update.byteLength > 0) {
+      const changed = update.byteLength > 0;
+      if (changed) {
         this.buffer.push(update);
         this.bufferBytes += update.byteLength;
+        // Preserve the room's stream-relay contract: peers see each update
+        // immediately, regardless of which later consumer flushes the buffer.
+        // A relay is not a storage acknowledgment or successful agent caret.
         const out = encoding.createEncoder();
         encoding.writeVarUint(out, MSG_SYNC);
         encoding.writeVarUint(out, SYNC_UPDATE);
         encoding.writeVarUint8Array(out, update);
         this.broadcast(encoding.toUint8Array(out), null);
+        this.noteEdit(by);
       }
-      this.noteEdit(by);
-      // Stored before ok: an eviction after the reply must not lose the edit.
+      // Caret/highlight and HTTP success follow persistence. On failure the
+      // existing buffer retry contract remains, without a success indication.
       this.flush();
+      const clock = agentPresence ? this.committedCursorClock() : null;
+      if (
+        by.kind === "agent" &&
+        changed &&
+        agentPresence &&
+        clock !== null &&
+        this.ctx.getWebSockets().length > 0
+      ) {
+        const cid = agentClientId(by.key);
+        const name = by.agentName ?? "Agent";
+        const color = agentColor(String(cid));
+        const user = { name, color, kind: "agent" as const, cid };
+        const clearAt = this.now() + AGENT_CURSOR_TTL_MS;
+        this.agentCursors.set(cid, { clock: clock + 1, clearAt });
+        this.persistAgentCursors();
+        // Broadcast transient agent caret via y-protocols awareness (#2118)...
+        this.broadcastAwareness(
+          [
+            {
+              id: cid,
+              clock,
+              state: JSON.stringify({
+                user,
+                cursor: {
+                  anchor: agentPresence.anchor,
+                  head: agentPresence.head,
+                },
+              }),
+            },
+          ],
+          null,
+          by,
+        );
+        // ...and a lightweight agent_edit frame for transient range highlight.
+        const editFrame = JSON.stringify({
+          type: "agent_edit",
+          agent: { color, kind: "agent", cid },
+          from: agentPresence.fromB64,
+          to: agentPresence.toB64,
+        });
+        for (const ws of this.ctx.getWebSockets()) {
+          try {
+            if (!(ws.deserializeAttachment() as Attachment | null)?.named)
+              continue;
+            ws.send(editFrame);
+          } catch {
+            // closing
+          }
+        }
+        this.armAlarmLogged(clearAt);
+      }
       const row = await this.env.DB.prepare(
         "select current_version as v from artifacts where id = ?",
       )
@@ -2858,6 +3414,28 @@ export class DocRoom extends DurableObject<Env> {
           : {}),
       };
     });
+  }
+
+  /** AUTOINCREMENT survives DELETE/compaction/eviction; read only committed IDs. */
+  private committedUpdateSequence(): string {
+    return (
+      this.sql
+        .exec<{ seq: string }>(
+          "SELECT CAST(seq AS TEXT) AS seq FROM sqlite_sequence WHERE name = 'updates'",
+        )
+        .toArray()[0]?.seq ?? "0"
+    );
+  }
+
+  private committedCursorClock(): number | null {
+    // Reserve the next integer for TTL removal. Never wrap a protocol clock;
+    // at numeric exhaustion only this optional transient caret is omitted.
+    const clock = Number(this.committedUpdateSequence()) * 2;
+    return Number.isSafeInteger(clock) &&
+      clock > 0 &&
+      clock < Number.MAX_SAFE_INTEGER
+      ? clock
+      : null;
   }
 
   /**
@@ -3000,7 +3578,7 @@ export class DocRoom extends DurableObject<Env> {
         // The seed reaches storage before the flag: an eviction between the
         // two leaves stored state and no flag, which only gets the flag later.
         this.writeBuffer();
-        void this.armAlarm(this.now() + FLUSH_MS);
+        void this.armAlarm(this.now() + this.flushMs());
       }
     }
     this.sql.exec(

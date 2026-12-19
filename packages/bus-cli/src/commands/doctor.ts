@@ -82,6 +82,7 @@ import { codexMcpProblems } from "../steps/codex-check.ts";
 import { inspectFreehand } from "../steps/freehand.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { memorySetupHint } from "../steps/machine-proxy.ts";
+import { activeHub, memoryCoverage, memoryHarnesses } from "../steps/memory.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { detectOpenCode } from "../steps/opencode.ts";
@@ -354,6 +355,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
     if (bad) fail(c.badNode(bad.node, bad.reason));
   }
 
+  const active = activeHub(ctx);
   if (hub !== undefined) {
     const { error, problem, recall, memory } = await health();
     if (error === undefined) pass(c.hubReachable(hostOf(hub)));
@@ -363,6 +365,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
     if (error === undefined && problem === undefined) {
       say(ctx, c.hubRecall(recall === "hybrid"));
       if (
+        active === hub &&
         memory &&
         m.state === "ok" &&
         !m.revoked &&
@@ -385,6 +388,24 @@ export async function doctor(ctx: Ctx): Promise<number> {
     codexApp: ctx.codexApp,
     busBin: ctx.service.argv?.(),
   });
+  if (active && memorySetupHint(active) && (m.state !== "ok" || !m.revoked)) {
+    const info = active === hub ? await health() : await healthz(ctx, active);
+    // Older hubs do not advertise Memory. Do not prescribe an endpoint
+    // they may not serve, or suggest setup before login (#5006).
+    const connected =
+      m.state === "ok" && probe.state === "up" && probe.st.hub === "connected";
+    if (info.memory && !info.problem) {
+      for (const h of memoryHarnesses) {
+        const result = memoryCoverage(ctx, h, active);
+        if (!result) continue;
+        if (!result.found && wiring[h] === "absent") continue;
+        if (!connected && !result.pages && !result.memory) continue;
+        if (result.invalid || result.fixes.length)
+          warn([result.line, ...result.fixes.map((fix) => `  Run ${fix}`)]);
+        else pass(result.line);
+      }
+    }
+  }
   for (const h of INSTALL_ORDER) {
     if (wiring[h] === "absent") continue;
     let version: string | undefined;

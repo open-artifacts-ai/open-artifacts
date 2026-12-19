@@ -50,7 +50,6 @@ import {
   MoveArtifactsFolderToolInputSchema,
   MoveFolderToolInputSchema,
   PlaceAskInputSchema,
-  PublishToolInputNeedPaidSchema,
   PublishToolInputNoDocSchema,
   PublishToolInputSchema,
   ReactToCommentInputSchema,
@@ -162,7 +161,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "publish_artifact",
-    inputSchema: PublishToolInputNoDocSchema,
+    inputSchema: PublishToolInputSchema,
     example: {
       title: "Q3 report",
       format: "markdown",
@@ -312,7 +311,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "list_artifacts",
-    inputSchema: McpListQueryNoDocSchema,
+    inputSchema: McpListQuerySchema,
     example: { scope: "mine", format: "html", limit: 10 },
     annotations: {
       title: "List Artifacts",
@@ -514,7 +513,7 @@ export const TOOL_DEFS = [
       openWorldHint: true,
     },
     description:
-      "Open Artifacts: Edit a doc (an artifact with format doc) with small anchored operations; people may be typing in it, and their edits merge with yours. Read it first with get_artifact, then send only what changes, up to 50 operations per call, applied together or not at all. Operations: { op: 'replace', quote, with }; { op: 'insert', after | before: quote, markdown } or { op: 'insert', at: 'start' | 'end', markdown }; { op: 'delete', quote }; { op: 'format', quote, mark } (inline: bold, italic, strike, code, link with href; block: paragraph, heading1-3, blockquote, codeBlock, bulletList, orderedList, taskList; remove: true takes an inline mark off). A quote is the text people see, copied from the doc, and must match exactly one place; add `prefix` and `suffix` (the text right before and after) to pick one when it matches several (quote_ambiguous; quote_not_found names the closest text). Image blocks: put `![alt](oa-doc-image://<imageId>)` in an insert or replace `markdown`, optionally followed on the next line by `*caption*`; the imageId must be an image already uploaded to this doc (POST /api/v1/artifacts/<id>/doc/images), another doc's imageId is refused (image_not_found), and image blocks are refused while images in docs are off (images_disabled). Do not rewrite the whole doc: a whole-content publish to a doc is refused with use_edit_doc. Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`). An image block in a `suggest: true` insert becomes a tracked image insert (an Accept/Reject card). Direct edits need edit access and save a version first if people had unsaved edits; Commenters can submit tracked suggestions with `suggest: true`. Optional `expectedVersion` (the version you read) refuses with version_conflict when another version is current. Returns the version, size in bytes, what each operation changed, and (when `suggest: true`) `suggested`, `suggestionIds` and `threadIds`.",
+      "Open Artifacts: Edit a doc (an artifact with format doc) with small anchored operations; people may be typing in it, and their edits merge with yours. Read it first with get_artifact, then send only what changes, up to 50 operations per call, applied together or not at all. Operations: { op: 'replace', quote, with }; { op: 'insert', after | before: quote, markdown } or { op: 'insert', at: 'start' | 'end', markdown }; { op: 'delete', quote }; { op: 'format', quote, mark } (inline: bold, italic, strike, code, link with href; block: paragraph, heading1-3, blockquote, codeBlock, bulletList, orderedList, taskList; remove: true takes an inline mark off). A quote is the text people see, copied from the doc, and must match exactly one place; add `prefix` and `suffix` (the text right before and after) to pick one when it matches several (quote_ambiguous; quote_not_found names the closest text). Image blocks: put `![alt](oa-doc-image://<imageId>)` in an insert or replace `markdown`, with an optional `*caption*` on the next line; the imageId must be an image already uploaded to this doc (POST /api/v1/artifacts/<id>/doc/images), another doc's imageId is refused (image_not_found), and image blocks are refused while images in docs are off (images_disabled). Do not rewrite the whole doc: a whole-content publish to a doc is refused with use_edit_doc. Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`). An image block in a `suggest: true` insert becomes a tracked image insert (an Accept/Reject card). Direct edits need edit access and save a version first if people had unsaved edits; Commenters can submit tracked suggestions with `suggest: true`. Optional `expectedVersion` (the version you read) refuses with version_conflict when another version is current. Returns the version, size in bytes, what each operation changed, and (when `suggest: true`) `suggested`, `suggestionIds` and `threadIds`.",
   },
   {
     name: "share_artifact",
@@ -1146,7 +1145,7 @@ export const descriptionFor = (name: ToolName, spaces = true): string => {
 export const toolConfig = <N extends ToolName>(
   name: N,
   spaces = true,
-  docs: boolean | "needs_paid" = false,
+  docs: boolean = false,
 ) => {
   const d = defOf(name);
   return {
@@ -1154,13 +1153,15 @@ export const toolConfig = <N extends ToolName>(
     description: descriptionFor(name, spaces),
     annotations: { ...d.annotations },
     // A deployment with docs on (DOCS_ENABLED) takes the schema that names doc.
-    inputSchema: (docs === "needs_paid" && name === "publish_artifact"
-      ? PublishToolInputNeedPaidSchema
-      : docs === true && name === "publish_artifact"
-        ? PublishToolInputSchema
+    inputSchema: (docs === true && name === "publish_artifact"
+      ? PublishToolInputSchema
+      : docs === false && name === "publish_artifact"
+        ? PublishToolInputNoDocSchema
         : docs === true && name === "list_artifacts"
           ? McpListQuerySchema
-          : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
+          : docs === false && name === "list_artifacts"
+            ? McpListQueryNoDocSchema
+            : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
   };
 };
 

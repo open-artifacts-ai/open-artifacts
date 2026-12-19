@@ -81,7 +81,7 @@ import {
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
-import { quoteToNote } from "./comments/noteQuote";
+import { quoteLines, quoteToNote } from "./comments/noteQuote";
 import { countPairedOpenSuggestionThreads } from "./comments/SuggestionCards";
 import {
   CommentsColumn,
@@ -961,6 +961,7 @@ function Viewer({
     (!explicitVersion || version === artifact.currentVersion
       ? artifact.format
       : undefined);
+  const docsRollout = useFlag("docs.enabled");
   const isDocEarly =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
@@ -3324,13 +3325,34 @@ function Viewer({
                   onStatus={setDocStatus}
                   onVersion={onDocVersion}
                   onCurrentVersion={onDocCurrentVersion}
-                  onCommentSelection={
+                  enhancements={docsRollout}
+                  onTouchSelection={cmt.onDocSelection}
+                  onDocPositions={cmt.onPositions}
+                  commentThreads={commentsOn ? cmt.threads : undefined}
+                  commentsVisible={listShown}
+                  selectedThreadId={cmt.active}
+                  draftAnchor={
+                    cmt.draft && "anchor" in cmt.draft
+                      ? cmt.draft.anchor
+                      : (cmt.heldQuote ?? null)
+                  }
+                  onSelectThread={(threadId) => cmt.onOpen(threadId)}
+                  onCommentImage={
                     cmt.canComment && commentsOn
                       ? (quote) => {
-                          // #1100: the selection, quoted, in the whole-page
-                          // composer; the list opens wherever it lives.
                           quoteToNote(artifact.id, quote);
                           openSurface.current();
+                        }
+                      : undefined
+                  }
+                  onCommentSelection={
+                    cmt.canComment && commentsOn
+                      ? (anchor) => {
+                          if (docsRollout) cmt.onSelect(anchor);
+                          else {
+                            quoteToNote(artifact.id, quoteLines(anchor.exact));
+                            openSurface.current();
+                          }
                         }
                       : undefined
                   }

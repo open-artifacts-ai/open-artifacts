@@ -82,7 +82,13 @@ import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
 import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
 import { NewDesign } from "./NewDesign";
-import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
+import {
+  DocsGate,
+  NewDocButton,
+  useCanCreate,
+  useDocsCreationAllowed,
+  useGate,
+} from "./NewDoc";
 import { MorePins, PinReadError } from "./Pins";
 import { usePromptCopy } from "./PromptCard";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
@@ -554,7 +560,12 @@ export function Library({ scope }: { scope: Scope }) {
     ) : undefined;
 
   // Docs (#1100): absent from /me while the doc switch is off.
-  const docs = me.status === "authed" ? me.me.instance.docs : undefined;
+  const docsCreationAllowed = useDocsCreationAllowed();
+  const docs =
+    me.status === "authed" &&
+    (docsCreationAllowed || me.me.instance.docs === "needs_paid")
+      ? me.me.instance.docs
+      : undefined;
   const gate = useGate();
   const showDocsGate =
     docs === "needs_paid" &&

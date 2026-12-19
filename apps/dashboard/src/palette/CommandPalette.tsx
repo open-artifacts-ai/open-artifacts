@@ -1,6 +1,7 @@
 // #4513: the Global Command Palette (Cmd+K / Ctrl+K), behind `app.command_palette`.
 // Design of record: artifact qa4kyjboqSssYV3C v1. Everything mounts only while
 // the flag is on; off, none of this renders and no key listener exists.
+
 import { type Me, PageSchema, R, SearchHitSchema } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -18,14 +19,14 @@ import { useTopFolders } from "../api/folders";
 import { useInboxSearch } from "../api/inbox-search";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
-import { safePath } from "../foryou/model";
+import { inboxTotalCount, safePath } from "../foryou/model";
 import { isDecisionSearch } from "../inbox/searchModel";
 import {
   useCreateDesign,
   useCreateDoc,
   useCreateSlides,
 } from "../library/CreateArtifactMenu";
-import { canMeCreate } from "../library/NewDoc";
+import { canMeCreate, useDocsCreationAllowed } from "../library/NewDoc";
 import { Snippet } from "../library/Snippet";
 import { relativeTime } from "../library/time";
 import { useLibraryQuery } from "../library/useLibraryQuery";
@@ -89,6 +90,7 @@ type PaletteCreate = {
 
 function PaletteRoot({ me }: { me: Me }) {
   const { open } = usePaletteState();
+  const docsEnabled = useDocsCreationAllowed();
   // Where + New would create: the Library shell's context, else the caller's default.
   const host = useCreateHost();
   const canCreate = canMeCreate(me);
@@ -103,7 +105,7 @@ function PaletteRoot({ me }: { me: Me }) {
   const slides = useCreateSlides(where);
   const design = useCreateDesign(where);
   const create: PaletteCreate = {
-    docs: where.docs,
+    docs: docsEnabled ? where.docs : undefined,
     canCreateArtifacts: where.canCreateArtifacts !== false,
     canCreateFolder: where.canCreateFolder !== false && host !== null,
     newDoc: (title) => void doc.createDoc(title),
@@ -391,7 +393,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
       loading,
       folders: folders.map(folderItem),
       desktop: desktopRows,
-      nav: navItems(access, me.inbox?.needsYou),
+      nav: navItems(access, inboxTotalCount(me.inbox)),
       quick: quickActionItems(access, {
         newDoc: () => create.newDoc(),
         newSlides: create.newSlides,

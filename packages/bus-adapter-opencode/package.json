@@ -10,6 +10,7 @@
     ".": "./src/index.ts",
     "./version": "./src/version.ts",
     "./main": "./src/main.ts",
+    "./start": "./src/start.ts",
     "./proxy": "./src/proxy-main.ts"
   },
   "scripts": {

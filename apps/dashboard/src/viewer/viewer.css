@@ -719,11 +719,76 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 /* "Comment" over a selection (#1100), centred on it. */
 .oa-doc-selcomment {
   position: absolute;
-  z-index: 5;
+  z-index: 40;
   transform: translateX(-50%);
+}
+.oa-doc-note-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--oa-border);
+  border-radius: 6px;
+  padding: 4px 10px;
   background: var(--oa-surface);
-  box-shadow: var(--oa-shadow-md, 0 2px 8px rgb(0 0 0 / 0.15));
-  border-radius: var(--radius, 6px);
+  color: var(--oa-text);
+}
+.oa-doc-pill {
+  --ink: #15181c;
+  position: relative;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 0;
+  background: var(--ink);
+  color: #fff;
+  font:
+    600 13.5px / 1.55 Geist,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow:
+    0 8px 28px rgba(20, 24, 30, 0.16),
+    0 1px 3px rgba(20, 24, 30, 0.12);
+}
+.oa-doc-pill::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  background: var(--ink);
+  transform: translateX(-50%) rotate(45deg);
+  border-radius: 2px;
+}
+.oa-doc-pill.below::after {
+  bottom: auto;
+  top: -5px;
+}
+:root[data-theme="dark"] .oa-doc-pill {
+  --ink: #e9ebee;
+  color: #1c1f23;
+  box-shadow:
+    0 10px 32px rgba(0, 0, 0, 0.55),
+    0 0 0 1px #3b414a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-doc-pill {
+    --ink: #e9ebee;
+    color: #1c1f23;
+    box-shadow:
+      0 10px 32px rgba(0, 0, 0, 0.55),
+      0 0 0 1px #3b414a;
+  }
 }
 .oa-doc-scroll {
   flex: 1;
@@ -750,9 +815,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
-/* ProseMirror turns ligatures off; the render keeps them, and "ff"/"fi" change
-   the advance, so a line can wrap one word earlier. Same shaping as the render. */
+/* Keep normal ligatures, matching the render. Disable only editor kerning:
+   Chromium otherwise spends seconds laying out megabyte unbroken text runs. */
 .oa-doc-prose.ProseMirror {
+  font-kerning: none;
   font-variant-ligatures: normal;
   font-feature-settings: normal;
   /* break-spaces counts a space at a line's end toward its width, so a word
@@ -1560,6 +1626,87 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 .oa-doc-selection {
   background-color: color-mix(in srgb, var(--oa-caret) 22%, transparent);
+}
+/* #2535: inline comment & Ask text anchors in collaborative docs. */
+.oa-doc-anchor {
+  background: rgba(255, 200, 0, 0.35);
+  cursor: pointer;
+}
+.oa-doc-anchor-ask {
+  background: rgba(245, 158, 11, 0.45);
+  text-decoration: underline 2px #b45309;
+}
+.oa-doc-anchor-active,
+.oa-doc-anchor-draft {
+  background: rgba(255, 160, 0, 0.6);
+}
+.oa-doc-ask-chip {
+  position: absolute;
+  margin-top: -16px;
+  height: 14px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: #e0a000;
+  color: #1b1300;
+  font:
+    700 10.5px / 14px system-ui,
+    sans-serif;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+:root[data-theme="dark"] .oa-doc-ask-chip {
+  background: #f2b51d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-doc-ask-chip {
+    background: #f2b51d;
+  }
+}
+.oa-doc-ask-popover {
+  position: absolute;
+  z-index: 20;
+  width: min(340px, calc(100% - 16px));
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.oa-doc-ask-popover-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+/* #2118 / #1100: transient highlight for recent agent edits. */
+.oa-doc-agent-edit {
+  background-color: color-mix(
+    in srgb,
+    var(--oa-agent-color, #2563eb) 22%,
+    transparent
+  );
+  border-radius: 2px;
+  animation: oa-doc-agent-fade 3s ease-out forwards;
+}
+@keyframes oa-doc-agent-fade {
+  0% {
+    background-color: color-mix(
+      in srgb,
+      var(--oa-agent-color, #2563eb) 28%,
+      transparent
+    );
+  }
+  70% {
+    background-color: color-mix(
+      in srgb,
+      var(--oa-agent-color, #2563eb) 18%,
+      transparent
+    );
+  }
+  100% {
+    background-color: transparent;
+  }
 }
 .oa-doc-keys {
   margin-left: 6px;

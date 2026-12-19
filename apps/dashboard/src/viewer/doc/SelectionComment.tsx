@@ -1,87 +1,150 @@
-import { Button } from "@oa/ui/shadcn";
+import { ANCHOR_LIMITS, type SelectionAnchor } from "@oa/shared";
 import { MessageSquare } from "lucide-react";
-import { type RefObject, useEffect, useState } from "react";
-import { quoteLines } from "../comments/noteQuote";
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 /**
- * "Comment" over a selection in the doc (#1100; the mockup's selection
- * bubble button): it hands the selection, quoted, to the whole-page
- * composer. People who may only read can comment too, so it follows the
- * page's selection, not the editor's. No live anchor yet (#2535).
+ * "Comment" over a selection in the doc (#2535): captures a live text anchor
+ * (Yjs RelativePosition + exact/prefix/suffix quote fallback) and opens the
+ * anchored comment composer. People who may only read can comment too, so it
+ * follows the page's selection, not the editor's.
  */
 export function SelectionComment({
   page,
   root,
   onComment,
-  textOf,
+  anchorOf,
+  onTouchSelection,
+  enhancements = true,
 }: {
   /** The positioned box the button sits in (the doc's page). */
   page: RefObject<HTMLElement | null>;
   /** The editor's own element: only selections inside it count. */
   root: () => HTMLElement | null;
-  onComment: (quote: string) => void;
-  /**
-   * The selection's text from the doc itself, one block per line (the DOM's
-   * text would carry the checklist boxes' hidden labels).
-   */
-  textOf: (s: Selection) => string | null;
+  onComment: (anchor: SelectionAnchor) => void;
+  /** Builds a live text anchor from the current DOM selection. */
+  enhancements?: boolean;
+  onTouchSelection?: (anchor: SelectionAnchor | null) => void;
+  anchorOf: (s: Selection) => SelectionAnchor | null;
 }) {
-  const [at, setAt] = useState<{ top: number; left: number } | null>(null);
+  const [at, setAt] = useState<{
+    top: number;
+    left: number;
+    below: boolean;
+  } | null>(null);
+  const pill = useRef<HTMLDivElement>(null);
+  const capture = useRef(anchorOf);
+  capture.current = anchorOf;
+  const anchor = useRef<SelectionAnchor | null>(null);
+  useLayoutEffect(() => {
+    if (!at || !pill.current || !page.current) return;
+    pill.current.style.left = `${at.left}px`;
+    const rect = pill.current.getBoundingClientRect();
+    const dx = Math.max(
+      8 - rect.left,
+      Math.min(0, innerWidth - 8 - rect.right),
+    );
+    if (Math.abs(dx) > 0.5)
+      pill.current.style.left =
+        String(at.left + dx / (page.current.currentCSSZoom || 1)) + "px";
+  }, [at, page]);
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = false;
     const update = () => {
-      const s = document.getSelection();
-      const box = root();
-      const host = page.current;
+      const s = document.getSelection(),
+        box = root(),
+        host = page.current;
       if (
         !s ||
         s.isCollapsed ||
         !s.rangeCount ||
         !box ||
         !host ||
-        !s.toString().trim() ||
         !box.contains(s.anchorNode) ||
-        !box.contains(s.focusNode)
+        !box.contains(s.focusNode) ||
+        !s.toString().trim()
       ) {
         setAt(null);
+        if (active && !timer)
+          timer = setTimeout(() => {
+            onTouchSelection?.(null);
+            active = false;
+            timer = undefined;
+          }, 1500);
         return;
       }
-      const r = s.getRangeAt(0).getBoundingClientRect();
-      const h = host.getBoundingClientRect();
-      // Above the selection, centred on it (below it near the top). On a
-      // touch screen always below: the system's Copy menu sits above.
-      const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-      const above = r.top - h.top - 40;
-      const top = coarse || above < 0 ? r.bottom - h.top + 8 : above;
-      const left = Math.max(
-        0,
-        Math.min(r.left - h.left + r.width / 2, h.width),
-      );
-      setAt({ top, left });
+      clearTimeout(timer);
+      timer = undefined;
+      const coarse = window.matchMedia?.("(pointer: coarse)").matches;
+      const exact = s.toString().trim().slice(0, ANCHOR_LIMITS.exact);
+      anchor.current = capture.current(s) ?? {
+        kind: "text",
+        exact,
+        prefix: "",
+        suffix: "",
+      };
+      if (coarse && enhancements) {
+        setAt(null);
+        active = true;
+        onTouchSelection?.(anchor.current);
+        return;
+      }
+      const r = s.getRangeAt(0).getBoundingClientRect(),
+        h = host.getBoundingClientRect();
+      const zoom = host.currentCSSZoom || 1;
+      const below = !!coarse || r.top < 96;
+      const top = (below ? r.bottom + 10 * zoom : r.top - 44 * zoom) - h.top;
+      setAt({
+        top: top / zoom,
+        left: (r.left + r.width / 2 - h.left) / zoom,
+        below,
+      });
     };
     document.addEventListener("selectionchange", update);
-    return () => document.removeEventListener("selectionchange", update);
-  }, [page, root]);
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    document.fonts?.addEventListener("loadingdone", update);
+    return () => {
+      clearTimeout(timer);
+      if (active) onTouchSelection?.(null);
+      document.removeEventListener("selectionchange", update);
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+      document.fonts?.removeEventListener("loadingdone", update);
+    };
+  }, [page, root, onTouchSelection, enhancements]);
   if (!at) return null;
   return (
-    <div className="oa-doc-selcomment" style={{ top: at.top, left: at.left }}>
-      <Button
+    <div
+      ref={pill}
+      className="oa-doc-selcomment"
+      style={{ top: at.top, left: at.left }}
+    >
+      <button
         type="button"
-        size="sm"
-        variant="outline"
-        className="bg-[var(--oa-surface)] text-[var(--oa-text)] hover:bg-[var(--oa-surface-2)] hover:text-[var(--oa-text)] dark:bg-[var(--oa-surface)] dark:hover:bg-[var(--oa-surface-2)]"
-        // Keep the selection: the click reads it.
+        className={
+          enhancements
+            ? at.below
+              ? "oa-doc-pill below"
+              : "oa-doc-pill"
+            : "oa-doc-note-button"
+        }
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
-          const s = document.getSelection();
-          const quote = quoteLines(s ? (textOf(s) ?? s.toString()) : "");
-          if (!quote) return;
-          setAt(null);
-          onComment(quote);
+          if (anchor.current) {
+            setAt(null);
+            onComment(anchor.current);
+          }
         }}
       >
-        <MessageSquare aria-hidden="true" />
-        Comment
-      </Button>
+        <MessageSquare size={14} aria-hidden="true" /> Comment
+      </button>
     </div>
   );
 }

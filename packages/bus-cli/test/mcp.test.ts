@@ -4,9 +4,9 @@ import { fakeCtx } from "./fake.ts";
 
 const seen: { home?: string } = {};
 // The real entry would start a stdio server: record what it would read instead.
-vi.mock("@oa/bus-adapter-claude-code/main", () => {
+vi.mock("@oa/bus-adapter-claude-code/start", () => {
   seen.home = process.env.OA_BUS_HOME;
-  return {};
+  return { start: vi.fn() };
 });
 
 describe("mcp --home", () => {

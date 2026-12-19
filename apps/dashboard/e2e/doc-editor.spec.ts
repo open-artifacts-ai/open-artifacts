@@ -178,7 +178,11 @@ test("hides Saving/Saved on normal edits while keeping Offline, View only, and d
   room = await startRoom(info, page, ["--full"]);
   await page.goto(`/a/${LANDING}?mock=doc`);
   await expect(page.getByRole("alert")).toContainText(
-    "This doc is full (2 MB).",
+    "This doc is full (2 MB) and is read-only. Start a new doc to keep writing.",
+  );
+  await expect(page.locator(".ProseMirror")).toHaveAttribute(
+    "contenteditable",
+    "false",
   );
 });
 
@@ -212,10 +216,8 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(button).toBeVisible();
 
       const expectedBg =
-        scheme === "dark" ? "rgb(28, 31, 35)" : "rgb(255, 255, 255)";
-      const expectedHoverBg =
-        scheme === "dark" ? "rgb(33, 36, 41)" : "rgb(246, 247, 249)";
-
+        scheme === "dark" ? "rgb(233, 235, 238)" : "rgb(21, 24, 28)";
+      const expectedHoverBg = expectedBg;
       const readStyles = () =>
         button.evaluate((el) => {
           const btn = getComputedStyle(el);
@@ -226,15 +228,17 @@ for (const scheme of ["light", "dark"] as const) {
             borderWidth: btn.borderTopWidth,
             borderColor: btn.borderTopColor,
             color: btn.color,
-            shadow: wrap.boxShadow,
+            shadow: btn.boxShadow,
           };
         });
 
       const rest = await readStyles();
       expect(rest.btnBg).toMatch(/^rgb\(\d+,\s*\d+,\s*\d+\)$/);
       expect(rest.btnBg).toBe(expectedBg);
-      expect(rest.wrapBg).toBe(expectedBg);
-      expect(rest.borderWidth).toBe("1px");
+      expect(
+        await button.evaluate((el) => getComputedStyle(el, "::after").width),
+      ).toBe("10px");
+      expect(rest.borderWidth).toBe("0px");
       expect(rest.shadow).not.toBe("none");
 
       // Hover state must also remain fully opaque (not dark:hover:bg-input/50).

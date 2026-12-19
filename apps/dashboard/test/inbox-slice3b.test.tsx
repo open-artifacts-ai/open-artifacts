@@ -11,9 +11,11 @@ import {
   R,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
+import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { beginTriage } from "../src/api/inbox-optimistic";
 import { inboxSearchKeys } from "../src/api/inbox-search";
 import { qk } from "../src/api/queries";
 import { inboxKey } from "../src/foryou/api";
@@ -2879,6 +2881,68 @@ describe("Safe multi-select and background triage", () => {
     scope: "updates",
     level: "update",
   }));
+
+  it.each(["read", "done", "unread"] as const)(
+    "rolls back %s without undoing a concurrent Ask answer",
+    (action) => {
+      const qc = new QueryClient();
+      const archived = action === "unread";
+      const unreadUpdates = archived ? 7 : 8;
+      qc.setQueryData(qk.me, { inbox: { needsYou: 2, unreadUpdates } });
+      const item = {
+        ...updates[0],
+        doneAt: archived ? "2026-12-01T00:00:00Z" : null,
+      };
+      qc.setQueryData(inboxKey, {
+        pages: [{ ...LEGACY_INBOX, updates: [item] }],
+        pageParams: [null],
+      });
+      const edit = beginTriage(qc, inboxSearchKeys.lists(), {
+        action,
+        itemIds: [MENTION_1.id],
+      });
+      const pending = archived ? 8 : 7;
+      expect(qc.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 2, unreadUpdates: pending },
+      });
+      qc.setQueryData(qk.me, {
+        inbox: { needsYou: 1, unreadUpdates: pending },
+      });
+      edit.reconcile();
+      expect(qc.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 1, unreadUpdates },
+      });
+      edit.finish();
+      qc.clear();
+    },
+  );
+
+  it("restores a Done mention to Needs you and rolls back a refusal", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(qk.me, { inbox: { needsYou: 2, unreadUpdates: 8 } });
+    qc.setQueryData(inboxKey, {
+      pages: [
+        {
+          ...LEGACY_INBOX,
+          needsYou: [{ ...MENTION_1, doneAt: "2026-12-01T00:00:00Z" }],
+        },
+      ],
+      pageParams: [null],
+    });
+    const edit = beginTriage(qc, inboxSearchKeys.lists(), {
+      action: "unread",
+      itemIds: [MENTION_1.id],
+    });
+    expect(qc.getQueryData(qk.me)).toMatchObject({
+      inbox: { needsYou: 3, unreadUpdates: 8 },
+    });
+    edit.reconcile();
+    expect(qc.getQueryData(qk.me)).toMatchObject({
+      inbox: { needsYou: 2, unreadUpdates: 8 },
+    });
+    edit.finish();
+    qc.clear();
+  });
 
   it("reorders Unread first and page groups while Mark read is pending", async () => {
     const hold = gate();

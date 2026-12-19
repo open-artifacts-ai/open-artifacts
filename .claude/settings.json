@@ -10,6 +10,9 @@
       "Edit(/.claude/hooks/**)",
       "Edit(/.claude/settings*.json)",
       "Edit(/scripts/check.sh)",
+      "Write(/.claude/hooks/**)",
+      "Write(/.claude/settings*.json)",
+      "Write(/scripts/check.sh)",
       "Bash(git * --hard*)",
       "Bash(git checkout -- *)",
       "Bash(git stash drop *)",
@@ -29,6 +32,19 @@
       "Bash(pnpm exec wrangler deploy *)",
       "Bash(pnpm wrangler deploy *)",
       "Bash(cf deploy *)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/on-stop.sh\"",
+            "timeout": 180
+          }
+        ]
+      }
     ]
   }
 }
