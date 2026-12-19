@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.545.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.544.0...v0.545.0) (2026-12-19)
+
+
+### Features
+
+* **desktop:** add 2-finger swipe navigation with edge arrow overlay and Cmd+Left/Right ([#5227](https://github.com/open-artifacts-ai/open-artifacts/issues/5227)) ([#5232](https://github.com/open-artifacts-ai/open-artifacts/issues/5232)) ([854cd8f](https://github.com/open-artifacts-ai/open-artifacts/commit/854cd8f8a285cadd35d8d9e7aa13ac915a94316f))
+
 ## [0.544.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.543.2...v0.544.0) (2026-12-19)
 
 
