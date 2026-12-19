@@ -1650,6 +1650,13 @@ function Viewer({
   const noteUse = useCallback((cap: keyof Capabilities) => {
     setUsedCaps((prev) => (prev.has(cap) ? prev : new Set(prev).add(cap)));
   }, []);
+  // Fixed at mount: a swap shows this layer on load, before its hello.
+  const restore = useRef(restoreScroll);
+  // Register before the native effect so frames.current.get(version) never misses on cache hits.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: register the same native frame when the version changes
+  useEffect(() => {
+    onFrame?.(fs.current);
+  }, [version]);
   useEffect(() => {
     if (!native) return;
     fs.current.nativeDesign = true;
@@ -1657,12 +1664,6 @@ function Viewer({
     cbs.current.onReady?.();
     cbs.current.onFrameHello?.();
   }, [native]);
-  // Fixed at mount: a swap shows this layer on load, before its hello.
-  const restore = useRef(restoreScroll);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: register the same native frame when the version changes
-  useEffect(() => {
-    onFrame?.(fs.current);
-  }, [version]);
   const markDirty = useCallback(() => {
     if (fs.current.dirty) return;
     fs.current.dirty = true;
@@ -4010,10 +4011,10 @@ export function Shell(props: ShellProps) {
   return <ArtifactShell key={props.id} {...props} />;
 }
 
-/** A menu or dialog is open, or a comment/inline/ask edit is in progress (the side panel doesn't count: it sits beside the frame). */
+/** A menu or dialog is open, or a comment/inline/ask edit or undo-send is in progress (the side panel doesn't count: it sits beside the frame). */
 const chromeOpen = () =>
   document.querySelector(
-    '[role="menu"],[role="dialog"]:not([data-inbox-tray]),[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing],.oa-ask-composer,[data-ask] textarea,[data-edit-source-pane]',
+    '[role="menu"],[role="dialog"]:not([data-inbox-tray]),[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing],.oa-ask-composer,[data-ask] textarea,[data-edit-source-pane],.ask-undo .snack:not(.sent)',
   ) !== null;
 
 function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {

@@ -296,6 +296,44 @@ describe("live version auto-reload (#5214)", () => {
     expect(await screen.findByText("Updated to v3")).toBeTruthy();
     await waitFor(() => expect(frames()).toEqual([v3]));
   });
+
+  it("holds auto-swap during Ask Undo-Send grace period (.ask-undo .snack:not(.sent)) so unconfirmed approvals are never force-sent", async () => {
+    const first = await openViewer(viewerPath(OWNED), {
+      hosted: true,
+      topNavV2: true,
+    });
+
+    const undoWrap = document.createElement("div");
+    undoWrap.className = "ask-undo";
+    const snack = document.createElement("div");
+    snack.className = "snack";
+    undoWrap.append(snack);
+    document.body.append(undoWrap);
+
+    try {
+      // Unconfirmed Ask approval in 5s Undo-Send window -> must HOLD v3, never unmount Ask card!
+      await publish(); // v3
+      expect(
+        await screen.findByRole(
+          "button",
+          { name: "New version" },
+          { timeout: 3_000 },
+        ),
+      ).toBeTruthy();
+      expect(frames()).toEqual([first]);
+
+      // Once marked .sent (grace period elapsed and server confirmed), next publish (v4) auto-swaps!
+      snack.classList.add("sent");
+      await publish(); // v4
+      const v4 = await frame(first);
+      fireEvent.load(v4);
+      postFromFrame(v4, { type: "hello", protocol: 16, kind: "html" });
+      expect(await screen.findByText("Updated to v4")).toBeTruthy();
+      await waitFor(() => expect(frames()).toEqual([v4]));
+    } finally {
+      undoWrap.remove();
+    }
+  });
 });
 
 describe("TopNavV2 live slot rendering (#5214)", () => {
