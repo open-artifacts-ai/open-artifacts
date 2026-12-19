@@ -35,8 +35,10 @@ import { type AiMessage, invokeWorkersAiChat } from "./workers-ai.js";
 export const DEFAULT_MAX_TOOL_CALLS = 8;
 /** Default maximum model round-trips per turn. */
 export const DEFAULT_MAX_STEPS = 10;
-/** Default hard wall-clock budget per turn in milliseconds. */
-export const DEFAULT_WALL_CLOCK_BUDGET_MS = 25_000;
+/** Default hard wall-clock budget per turn in milliseconds (2 minutes). */
+export const DEFAULT_WALL_CLOCK_BUDGET_MS = 120_000;
+/** Time reserved before wallClockBudgetMs for the final tool-less synthesis pass. */
+export const FINAL_SYNTHESIS_RESERVE_MS = 15_000;
 /** Default hard token budget (input + output) per turn. */
 export const DEFAULT_TOKEN_BUDGET = 64_000;
 /** Per-user turns allowed per minute. */
@@ -216,7 +218,15 @@ export async function runHostedAiTurn(
     opts.wallClockBudgetMs ?? DEFAULT_WALL_CLOCK_BUDGET_MS,
   );
   const tokenBudget = Math.max(1, opts.tokenBudget ?? DEFAULT_TOKEN_BUDGET);
-  const attribution = hostedAiAttributionLabel(model);
+  const hosted = isHostedInstall(env);
+  const attribution = hostedAiAttributionLabel(model, hosted);
+  const synthesisReserveMs =
+    wallClockBudgetMs > 20_000
+      ? Math.min(
+          FINAL_SYNTHESIS_RESERVE_MS,
+          Math.floor(wallClockBudgetMs * 0.2),
+        )
+      : 0;
 
   if (!env.AI || typeof env.AI.run !== "function") {
     throw new ApiError(
@@ -241,7 +251,6 @@ export async function runHostedAiTurn(
   }
 
   // Metering: self-hosted runs with zero billing gate; hosted enforces meter pre-flight reserve.
-  const hosted = isHostedInstall(env);
   const turnId = newId();
   let meter: HostedAiMeter | null = null;
   let reservationId: string | null = null;
@@ -309,10 +318,12 @@ export async function runHostedAiTurn(
   const toolCallsList: string[] = [];
   let stoppedReason: HostedAiStoppedReason = "completed";
   let finalReply = "";
+  let hasSubstantiveReply = false;
   const effects: HostedAiToolSideEffects = {
     postedComments: [],
     published: [],
     editedDocs: [],
+    savedMemories: 0,
   };
   let modelInvoked = false;
   let settled = false;
@@ -348,7 +359,16 @@ export async function runHostedAiTurn(
     const tools = hostedAiToolDefinitions();
 
     while (steps < maxSteps) {
-      if (now() - startedAt >= wallClockBudgetMs) {
+      const elapsedMs = now() - startedAt;
+      if (elapsedMs >= wallClockBudgetMs) {
+        stoppedReason = "timeout";
+        break;
+      }
+      if (
+        steps > 0 &&
+        toolCallsExecuted > 0 &&
+        elapsedMs >= wallClockBudgetMs - synthesisReserveMs
+      ) {
         stoppedReason = "timeout";
         break;
       }
@@ -371,11 +391,11 @@ export async function runHostedAiTurn(
       modelInvoked = true;
       usage = addUsage(usage, res.usage);
 
-      if (res.content.trim()) {
-        finalReply = res.content.trim();
-      }
-
       if (res.toolCalls.length === 0) {
+        if (res.content.trim()) {
+          finalReply = res.content.trim();
+          hasSubstantiveReply = true;
+        }
         stoppedReason = "completed";
         break;
       }
@@ -394,15 +414,39 @@ export async function runHostedAiTurn(
       });
 
       let hitCap = false;
-      for (const tc of res.toolCalls) {
-        if (now() - startedAt >= wallClockBudgetMs) {
+      for (let i = 0; i < res.toolCalls.length; i++) {
+        const tc = res.toolCalls[i];
+        const toolElapsedMs = now() - startedAt;
+        if (
+          toolElapsedMs >= wallClockBudgetMs ||
+          (toolCallsExecuted > 0 &&
+            toolElapsedMs >= wallClockBudgetMs - synthesisReserveMs)
+        ) {
           stoppedReason = "timeout";
           hitCap = true;
-          break;
-        }
-        if (toolCallsExecuted >= maxToolCalls) {
+        } else if (toolCallsExecuted >= maxToolCalls) {
           stoppedReason = "max_steps";
           hitCap = true;
+        }
+        if (hitCap) {
+          // Pair remaining tool_calls with synthetic tool responses so a
+          // follow-up synthesis call never fails schema validation.
+          for (let j = i; j < res.toolCalls.length; j++) {
+            const skipped = res.toolCalls[j];
+            messages.push({
+              role: "tool",
+              tool_call_id: skipped.id,
+              name: skipped.name,
+              content: serializeToolResult({
+                ok: false,
+                output: {
+                  error: "turn_limit_reached",
+                  message:
+                    "Skipped because the turn limit was reached. Summarize the context gathered so far.",
+                },
+              }),
+            });
+          }
           break;
         }
         toolCallsExecuted += 1;
@@ -444,6 +488,42 @@ export async function runHostedAiTurn(
       }
     }
 
+    // Graceful tool-less final synthesis pass: if we gathered tool results
+    // and hit the wall-clock/step limit before emitting a reply, make one
+    // final tool-less call at low reasoning effort so the user receives a
+    // real answer instead of a bare limit stub.
+    if (
+      !finalReply &&
+      toolCallsExecuted > 0 &&
+      (stoppedReason === "timeout" || stoppedReason === "max_steps") &&
+      usage.inputTokens + usage.outputTokens < tokenBudget
+    ) {
+      await emitStatus("thinking", "Summarizing...", true);
+      messages.push({
+        role: "user",
+        content:
+          "You have reached the limit for this turn. Do NOT call any tools. Based strictly on the context and tool results already gathered above, write a concise, helpful final answer to the user's request. Note anything you could not finish.",
+      });
+      try {
+        const synth = await invokeWorkersAiChat(env, {
+          messages,
+          tools: [],
+          model,
+          reasoningEffort: "low",
+          maxTokens: 1024,
+        });
+        steps += 1;
+        modelInvoked = true;
+        usage = addUsage(usage, synth.usage);
+        if (synth.content.trim()) {
+          finalReply = synth.content.trim();
+          hasSubstantiveReply = true;
+        }
+      } catch (synthErr) {
+        logWarn("hosted_ai_final_synthesis_failed", synthErr);
+      }
+    }
+
     if (!finalReply) {
       if (stoppedReason === "max_steps") {
         finalReply = `Reached the step limit (${maxToolCalls} tool calls) before finishing. Please follow up if you'd like me to continue.`;
@@ -465,15 +545,33 @@ export async function runHostedAiTurn(
     }
 
     if (meter && reservationId) {
-      await meter.settleTurn({
-        reservationId,
-        userId: user.id,
-        model,
-        turnId,
-        usage,
-        steps,
-        stoppedReason,
-      });
+      const hasCommittedMutation =
+        effects.postedComments.length > 0 ||
+        effects.published.length > 0 ||
+        effects.editedDocs.length > 0 ||
+        effects.savedMemories > 0;
+      if (
+        stoppedReason === "timeout" &&
+        !hasSubstantiveReply &&
+        !hasCommittedMutation
+      ) {
+        await meter.releaseTurn({
+          reservationId,
+          userId: user.id,
+          turnId,
+          reason: "timeout_empty_reply",
+        });
+      } else {
+        await meter.settleTurn({
+          reservationId,
+          userId: user.id,
+          model,
+          turnId,
+          usage,
+          steps,
+          stoppedReason,
+        });
+      }
       settled = true;
     }
 

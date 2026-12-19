@@ -23,6 +23,7 @@ import {
   HELD_LAPSE_MS,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
+  HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_KIND,
   HOSTED_AI_IDENTITY_NAMESPACE,
@@ -329,10 +330,11 @@ const askedByViewer = (c: StoredComment, viewer: CommentViewer): boolean => {
 const outsider = (v: CommentViewer): boolean =>
   v.guest === true || v.capped === true;
 
-const faceViewer = (v: CommentViewer): FaceViewer => ({
+const faceViewer = (v: CommentViewer, hostedInstall?: boolean): FaceViewer => ({
   userId: v.userId,
   guest: v.guest === true || v.userId === null,
   outsider: outsider(v) || v.userId === null,
+  ...(hostedInstall !== undefined ? { hostedInstall } : {}),
 });
 
 const rateKeyOf = (w: CommentWho): string =>
@@ -599,6 +601,8 @@ type Ctx = {
   roles: Map<string, NonNullable<AgentFaceRow["intervals"]>>;
   /** #3335: `${owner}\n${roleId}` to the role's current name and holder, from its owner's hub. */
   roleFaces: Map<string, RoleFaceRow>;
+  /** Whether this install runs in hosted SaaS mode (`env.HOSTED === "1"`). */
+  hosted?: boolean;
 };
 
 const intervalAt = (
@@ -714,7 +718,7 @@ const authorView = (
               }
             : a.agent,
         },
-        faceViewer(viewer),
+        faceViewer(viewer, ctx.hosted),
         u,
         clash,
       ),
@@ -840,7 +844,7 @@ async function ctxFor(
     if (f.name) names.set(id, f.name);
     if (f.intervals) roles.set(id, f.intervals);
   }
-  return { users, clash, names, roles, roleFaces };
+  return { users, clash, names, roles, roleFaces, hosted: env.HOSTED === "1" };
 }
 
 /**
@@ -1667,7 +1671,7 @@ const partyView = (
           ),
           for: forLine(
             users.users.get(p.owner),
-            faceViewer(viewer),
+            faceViewer(viewer, users.hosted),
             users.clash,
           ),
           me: viewer.userId !== null && viewer.userId === p.owner,
@@ -1707,7 +1711,7 @@ const identityFace = (
   if (!id) return isHosted ? { hosted: true as const } : {};
   const f = partyIdentityFace(
     { name: p.name, owner: p.owner, identity: id },
-    faceViewer(viewer),
+    faceViewer(viewer, users.hosted),
     users.users.get(p.owner),
     users.clash,
   );
@@ -2118,7 +2122,7 @@ const commentOfRaw = (
               ? {
                   for: forLine(
                     users.users.get(m.owner),
-                    faceViewer(viewer),
+                    faceViewer(viewer, users.hosted),
                     users.clash,
                   ),
                 }
@@ -2155,7 +2159,7 @@ const commentOfRaw = (
               ? {
                   for: forLine(
                     users.users.get(m.owner),
-                    faceViewer(viewer),
+                    faceViewer(viewer, users.hosted),
                     users.clash,
                   ),
                 }
@@ -3136,7 +3140,7 @@ async function resolveExtras(
       )
         return;
       return {
-        ...hostedAiRosterEntry(),
+        ...hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"),
         userId: viewerId,
         address: {
           namespace: HOSTED_AI_IDENTITY_NAMESPACE,
@@ -5100,7 +5104,7 @@ export async function artifactAgents(
     });
   }
   if (opts?.includeHostedAi && !masked && viewerId !== null && !outside) {
-    out.push(hostedAiRosterEntry());
+    out.push(hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"));
   }
   return out;
 }

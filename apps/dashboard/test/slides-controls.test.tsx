@@ -1,9 +1,12 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SlidesControls } from "../src/viewer/SlidesControls";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it("reads version-specific text in manifest order and returns focus on Escape", async () => {
   const fetchManifest = vi.fn(async () =>
@@ -171,4 +174,74 @@ it("offers a presentation action, keeps progress visible, and announces the end"
     />,
   );
   expect(screen.getByRole("button", { name: "Present" })).toHaveFocus();
+});
+
+it("shows calm guidance when a deck has no slide player and keeps Read slide text available", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        schemaVersion: 1,
+        assets: [],
+        slides: [{ id: "title", title: "Cover", text: "Hello", alt: [] }],
+      }),
+    ),
+  );
+  render(
+    <SlidesControls
+      id="deck"
+      version={1}
+      loaded
+      reading={false}
+      setReading={() => {}}
+      send={() => {}}
+      onInteract={() => {}}
+      presenting={false}
+      onPresent={() => {}}
+    />,
+  );
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(3_000);
+  });
+  expect(
+    screen.getByText(
+      "Slide controls aren’t available for this deck. You can still read slide text below or use the deck’s own navigation.",
+    ),
+  ).toBeVisible();
+  expect(screen.queryByText(/incompatible/i)).toBeNull();
+  expect(screen.getByRole("button", { name: "Read slide text" })).toBeVisible();
+});
+
+it("reports a slide count mismatch when player state disagrees with slides.json", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        schemaVersion: 1,
+        assets: [],
+        slides: [{ id: "only", title: "Only slide", text: "", alt: [] }],
+      }),
+    ),
+  );
+  render(
+    <SlidesControls
+      id="deck"
+      version={1}
+      loaded
+      state={{ index: 0, count: 2, step: 0, steps: 0 }}
+      reading={false}
+      setReading={() => {}}
+      send={() => {}}
+      onInteract={() => {}}
+      presenting={false}
+      onPresent={() => {}}
+    />,
+  );
+  expect(
+    await screen.findByText("This deck’s slides don’t match slides.json."),
+  ).toBeVisible();
+  expect(screen.queryByText(/incompatible/i)).toBeNull();
 });

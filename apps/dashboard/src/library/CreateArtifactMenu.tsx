@@ -68,7 +68,7 @@ const DesignCreateResultSchema = z.object({
   url: z.string(),
 });
 
-const STARTER_SLIDES_MANIFEST: SlidesManifest = {
+export const STARTER_SLIDES_MANIFEST: SlidesManifest = {
   schemaVersion: 1,
   assets: [],
   slides: [
@@ -81,30 +81,252 @@ const STARTER_SLIDES_MANIFEST: SlidesManifest = {
   ],
 };
 
-const STARTER_SLIDES_HTML = `<!doctype html>
+export const STARTER_SLIDES_HTML = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Untitled slides</title>
 <style>
-  :root { color-scheme: light dark; --bg: #ffffff; --fg: #15181c; --muted: #5f6670; --accent: #ea580c; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #17191d; --fg: #e9ebee; --muted: #9097a1; --accent: #fb923c; } }
-  :root[data-theme="dark"] { --bg: #17191d; --fg: #e9ebee; --muted: #9097a1; --accent: #fb923c; }
+  :root {
+    color-scheme: light dark;
+    --stage-bg: #f3f4f6;
+    --bg: #ffffff;
+    --fg: #15181c;
+    --muted: #5f6670;
+    --accent: #ea580c;
+    --counter-bg: rgba(21, 24, 28, 0.08);
+    --counter-fg: #5f6670;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --stage-bg: #0f1115;
+      --bg: #17191d;
+      --fg: #e9ebee;
+      --muted: #9097a1;
+      --accent: #fb923c;
+      --counter-bg: rgba(255, 255, 255, 0.12);
+      --counter-fg: #b8bfc9;
+    }
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --stage-bg: #0f1115;
+    --bg: #17191d;
+    --fg: #e9ebee;
+    --muted: #9097a1;
+    --accent: #fb923c;
+    --counter-bg: rgba(255, 255, 255, 0.12);
+    --counter-fg: #b8bfc9;
+  }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { height: 100%; display: grid; place-items: center; padding: 8vw; text-align: center; }
-  h1 { margin: 0 0 12px; font-size: clamp(28px, 5vw, 56px); font-weight: 650; letter-spacing: -0.025em; }
-  p { margin: 0; font-size: clamp(15px, 2vw, 22px); color: var(--muted); max-width: 42ch; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--stage-bg);
+    color: var(--fg);
+    overflow: hidden;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .os-stage {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .os-frame {
+    width: 1920px;
+    height: 1080px;
+    flex-shrink: 0;
+    background: var(--bg);
+    color: var(--fg);
+    transform-origin: center center;
+    overflow: hidden;
+    position: relative;
+  }
+  .os-page { position: absolute; inset: 0; }
+  .os-page[hidden] { display: none !important; }
+  .os-counter {
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: var(--counter-fg);
+    background: var(--counter-bg);
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    z-index: 10;
+    font-variant-numeric: tabular-nums;
+  }
+  .os-starter-slide {
+    width: 1920px;
+    height: 1080px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    padding: 96px 120px;
+    text-align: center;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  .os-starter-slide h1 {
+    margin: 0;
+    font-size: 88px;
+    line-height: 1.08;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+  }
+  .os-starter-slide p {
+    margin: 0;
+    font-size: 34px;
+    line-height: 1.4;
+    color: var(--muted);
+    max-width: 42ch;
+  }
 </style>
 </head>
 <body>
-  <main>
-    <section data-slide-id="title">
-      <h1>Untitled slides</h1>
-      <p>Add slides or ask an agent to build your deck.</p>
-    </section>
-  </main>
+  <div class="os-stage">
+    <div class="os-frame" id="os-frame" data-osd-canvas>
+      <div class="os-page" data-idx="0">
+        <main class="os-starter-slide" data-slide-id="title">
+          <h1>Untitled slides</h1>
+          <p>Add slides or ask an agent to build your deck.</p>
+        </main>
+      </div>
+    </div>
+  </div>
+  <div class="os-counter"><span id="os-cur">1</span> / <span id="os-total">1</span></div>
+  <script>
+  (function () {
+    var frame = document.getElementById("os-frame");
+    var cur = document.getElementById("os-cur");
+    var total = document.getElementById("os-total");
+    var pages = frame ? frame.querySelectorAll(":scope > .os-page") : [];
+    var idx = 0;
+    var shown = 0;
+    if (!frame || !cur || !pages.length) return;
+    function fit() {
+      var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+      frame.style.transform = "scale(" + s + ")";
+    }
+    function stepsOf(page) {
+      return page ? page.querySelectorAll("[data-osd-step]") : [];
+    }
+    function setStep(el, revealed, animate) {
+      var transition = el.style.transition;
+      if (!animate) el.style.transition = "none";
+      el.setAttribute("data-osd-step", revealed ? "revealed" : "pending");
+      el.style.opacity = revealed ? "1" : "0";
+      el.style.visibility = revealed ? "visible" : "hidden";
+      if (!animate) {
+        void el.offsetWidth;
+        el.style.transition = transition;
+      }
+    }
+    function paintSteps(animate) {
+      var els = stepsOf(pages[idx]);
+      for (var i = 0; i < els.length; i++) setStep(els[i], i < shown, animate);
+    }
+    function syncHash() {
+      if (!location.hash && idx === 0) return;
+      var nextHash = "#" + (idx + 1);
+      if (location.hash === nextHash) return;
+      try {
+        history.replaceState(null, "", nextHash);
+      } catch (e) {}
+    }
+    function go(i, revealAll) {
+      var from = idx;
+      idx = Math.max(0, Math.min(pages.length - 1, i));
+      if (revealAll) shown = stepsOf(pages[idx]).length;
+      else if (idx > from) shown = 0;
+      else if (idx < from) shown = stepsOf(pages[idx]).length;
+      pages.forEach(function (p, n) {
+        p.hidden = n !== idx;
+      });
+      paintSteps(false);
+      cur.textContent = String(idx + 1);
+      if (total) total.textContent = String(pages.length);
+      syncHash();
+    }
+    function next() {
+      if (shown < stepsOf(pages[idx]).length) {
+        shown += 1;
+        paintSteps(true);
+        return;
+      }
+      go(idx + 1);
+    }
+    function prev() {
+      if (shown > 0) {
+        shown -= 1;
+        paintSteps(true);
+        return;
+      }
+      go(idx - 1);
+    }
+    function fromHash() {
+      var n = parseInt((location.hash || "").slice(1), 10);
+      return Number.isFinite(n) && n >= 1 ? n - 1 : 0;
+    }
+    window.addEventListener("resize", fit);
+    window.addEventListener("hashchange", function () {
+      go(fromHash(), true);
+    });
+    window.addEventListener("message", function (e) {
+      if (e.source !== window.parent) return;
+      var m = e.data;
+      if (!m || m.oa !== 1) return;
+      if (m.type === "welcome" || m.type === "theme") {
+        if (m.theme === "light" || m.theme === "dark") {
+          document.documentElement.setAttribute("data-theme", m.theme);
+        }
+      }
+    });
+    window.addEventListener("keydown", function (e) {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      var t = e.target;
+      if (
+        t &&
+        t.nodeType === 1 &&
+        (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
+      )
+        return;
+      if (
+        e.key === "ArrowRight" ||
+        e.key === "ArrowDown" ||
+        e.key === "PageDown" ||
+        e.key === " "
+      ) {
+        e.preventDefault();
+        next();
+      } else if (
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowUp" ||
+        e.key === "PageUp"
+      ) {
+        e.preventDefault();
+        prev();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        go(0, true);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        go(pages.length - 1, true);
+      }
+    });
+    fit();
+    go(fromHash());
+  })();
+  </script>
 </body>
 </html>`;
 

@@ -458,7 +458,9 @@ export { enqueueXShare, serveXShare, xShareSummary } from "./xshare.js";
 export { readDocState, matchesLiveQuote } from "./doc-state.js";
 export {
   broadcastAiStatus,
+  enqueueHostedAiCommentReply,
   type HostedAiStatusFrame,
+  mintHostedAiJobCaller,
   readLiveDocText,
 } from "./hosted-ai.js";
 export {

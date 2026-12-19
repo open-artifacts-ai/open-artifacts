@@ -102,6 +102,7 @@ export type HostedAiToolSideEffects = {
     id: string;
     version: number;
   }>;
+  savedMemories: number;
 };
 
 export type HostedAiToolContext = {
@@ -1088,6 +1089,7 @@ export async function executeHostedAiTool(
           ctx.exec,
           { caller: ctx.caller },
         );
+        ctx.effects.savedMemories += 1;
         return {
           ok: true,
           output: res as unknown as Record<string, unknown>,

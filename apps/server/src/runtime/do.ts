@@ -30,6 +30,7 @@ import {
   HELD_LAPSE_MS,
   isImmediateAsk,
   LIMITS,
+  newId,
   OWN_WORDS_MAX,
   type Page,
   type PassAskBody,
@@ -548,12 +549,25 @@ create table if not exists thumb_job (
 create table if not exists access_change (
   id integer primary key check (id = 1), at integer not null
 );
+create table if not exists hosted_ai_jobs (
+  id text primary key,
+  artifact_id text not null,
+  thread_id text not null,
+  user_id text not null,
+  prompt text not null,
+  created_at integer not null,
+  state text not null,
+  due integer not null,
+  last_error text
+);
 ${AGENT_RUN_SCHEMA}
 ${VIEWER_SCHEMA}
 ${COMMENTS_SCHEMA}`;
 
 /** presence_unbound is logged once per isolate on the accept path. */
 let unboundLogged = false;
+/** Lease duration for an in-flight hosted AI job before marking it interrupted (3 min). */
+const HOSTED_AI_JOB_LEASE_MS = 180_000;
 
 type SqlParam = string | number | null;
 
@@ -665,6 +679,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         this.pendingIndex()?.due,
         this.pendingThumbnail()?.due,
         this.pendingHeldRetry()?.due,
+        this.nextHostedAiAlarmDue(this.now()),
         this.wordRetry()?.due,
         this.ctx.storage.kv.get<{ flushDueAt: number | null }>("ie:room")
           ?.flushDueAt,
@@ -2486,6 +2501,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
     const pendingHeld = this.pendingHeldRetry();
     if (pendingHeld) next = Math.min(next, pendingHeld.due);
+    const runHostedAiNow =
+      !this.hostedAiDraining && this.hasDueHostedAiJobOrStale(now);
+    const preDrainHostedAiDue = this.nextHostedAiAlarmDue(now);
+    if (preDrainHostedAiDue !== null && !runHostedAiNow) {
+      next = Math.min(next, preDrainHostedAiDue);
+    }
     const pending = this.pendingIndex();
     if (pending) next = Math.min(next, pending.due);
     const pendingThumb = thumbs ? this.pendingThumbnail() : null;
@@ -2502,6 +2523,24 @@ export class ArtifactRuntime extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(next);
     else if (!this.ctx.getWebSockets().length)
       await this.ctx.storage.deleteAlarm();
+    // Run hosted AI jobs inside the alarm handler itself so idle eviction is
+    // prevented even on compatibility dates before 2026-10-01. Re-arm after
+    // draining so any newly enqueued job or stale lease is picked up cleanly.
+    if (runHostedAiNow) {
+      await this.drainHostedAiJobs();
+      // Guard against destroy() wiping DO SQLite mid-job (never recreate schema).
+      try {
+        if (this.hostedAiTableExists()) {
+          const postNow = this.now();
+          const afterAiDue = this.nextHostedAiAlarmDue(postNow);
+          if (afterAiDue !== null) {
+            await this.armAt(afterAiDue);
+          }
+        }
+      } catch {
+        // Storage already destroyed.
+      }
+    }
   }
 
   /**
@@ -3090,6 +3129,246 @@ export class ArtifactRuntime extends DurableObject<Env> {
         // closing socket
       }
     }
+  }
+
+  private hostedAiDraining = false;
+
+  /**
+   * Optional test override for executing queued `@Assistant` comment-reply jobs
+   * inside this DO (defaults to dynamic import of `executeHostedAiCommentReplyJob`).
+   */
+  hostedAiJobRunner: (
+    env: Env,
+    job: {
+      artifactId: string;
+      threadId: string;
+      userId: string;
+      prompt: string;
+    },
+    onStatus: (status: {
+      agentKey: string;
+      threadId?: string;
+      phase: string;
+      label: string;
+      model?: string;
+      active: boolean;
+    }) => void,
+    exec?: Pick<ExecutionContext, "waitUntil">,
+  ) => Promise<boolean> = async (env, job, onStatus, exec) => {
+    const { executeHostedAiCommentReplyJob } = await import(
+      "../ai/dispatch.js"
+    );
+    return executeHostedAiCommentReplyJob({
+      env,
+      artifactId: job.artifactId,
+      threadId: job.threadId,
+      userId: job.userId,
+      prompt: job.prompt,
+      exec,
+      onStatus,
+    });
+  };
+
+  private hostedAiTableExists(): boolean {
+    if (!this.ready) return false;
+    try {
+      return (
+        this.ctx.storage.sql
+          .exec(
+            "select 1 from sqlite_master where type = 'table' and name = 'hosted_ai_jobs'",
+          )
+          .toArray().length > 0
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private nextHostedAiAlarmDue(now: number): number | null {
+    this.ensureSchema();
+    const pendingRow = this.sql
+      .exec<{ due: number | null }>(
+        "select min(due) as due from hosted_ai_jobs where state = 'pending'",
+      )
+      .toArray()[0];
+    const runningRow = this.sql
+      .exec<{ due: number | null }>(
+        "select min(due) as due from hosted_ai_jobs where state = 'running'",
+      )
+      .toArray()[0];
+    let best: number | null = null;
+    if (typeof pendingRow?.due === "number") {
+      // Never re-arm a past/immediate alarm while a drain loop is already running
+      // (avoids an infinite tight alarm busy-loop when Job 2 arrives during Job 1).
+      const d = this.hostedAiDraining
+        ? Math.max(pendingRow.due, now + HOSTED_AI_JOB_LEASE_MS)
+        : pendingRow.due;
+      best = d;
+    }
+    if (typeof runningRow?.due === "number") {
+      // Ensure stale evicted `running` jobs are always reaped when their lease expires.
+      const d = this.hostedAiDraining
+        ? Math.max(runningRow.due, now + HOSTED_AI_JOB_LEASE_MS)
+        : runningRow.due;
+      best = best === null ? d : Math.min(best, d);
+    }
+    return best;
+  }
+
+  private hasDueHostedAiJobOrStale(now: number): boolean {
+    this.ensureSchema();
+    const row = this.sql
+      .exec<{ n: number }>(
+        "select count(*) as n from hosted_ai_jobs where (state = 'pending' and due <= ?) or (state = 'running' and due <= ?)",
+        now,
+        now,
+      )
+      .toArray()[0];
+    return (row?.n ?? 0) > 0;
+  }
+
+  private claimNextHostedAiJob(now: number): {
+    id: string;
+    artifact_id: string;
+    thread_id: string;
+    user_id: string;
+    prompt: string;
+  } | null {
+    this.ensureSchema();
+    // Mark interrupted in-flight jobs failed rather than re-running and double-posting replies.
+    this.sql.exec(
+      "update hosted_ai_jobs set state = 'failed', last_error = 'interrupted' where state = 'running' and due <= ?",
+      now,
+    );
+    const row = this.sql
+      .exec<{
+        id: string;
+        artifact_id: string;
+        thread_id: string;
+        user_id: string;
+        prompt: string;
+      }>(
+        "select id, artifact_id, thread_id, user_id, prompt from hosted_ai_jobs where state = 'pending' and due <= ? order by created_at asc limit 1",
+        now,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    this.sql.exec(
+      "update hosted_ai_jobs set state = 'running', due = ? where id = ?",
+      now + HOSTED_AI_JOB_LEASE_MS,
+      row.id,
+    );
+    return row;
+  }
+
+  private async drainHostedAiJobs(): Promise<void> {
+    if (this.hostedAiDraining) return;
+    this.hostedAiDraining = true;
+    try {
+      while (true) {
+        if (!this.hostedAiTableExists()) break;
+        let job: ReturnType<typeof this.claimNextHostedAiJob>;
+        try {
+          job = this.claimNextHostedAiJob(this.now());
+        } catch {
+          break;
+        }
+        if (!job) break;
+        try {
+          await this.hostedAiJobRunner(
+            this.env,
+            {
+              artifactId: job.artifact_id,
+              threadId: job.thread_id,
+              userId: job.user_id,
+              prompt: job.prompt,
+            },
+            (status) => this.broadcastAiStatus(status),
+            this.ctx,
+          );
+        } catch (err) {
+          logWarn("hosted_ai_do_job_failed", err, {
+            artifactId: job.artifact_id,
+            threadId: job.thread_id,
+            jobId: job.id,
+          });
+        } finally {
+          // Guard against destroy() wiping DO SQLite mid-job (never throw or recreate tables).
+          try {
+            if (this.hostedAiTableExists()) {
+              this.ctx.storage.sql.exec(
+                "delete from hosted_ai_jobs where id = ?",
+                job.id,
+              );
+            }
+          } catch {
+            // Storage already destroyed.
+          }
+        }
+      }
+      // Clean up any stale failed rows left behind by prior evictions.
+      try {
+        if (this.hostedAiTableExists()) {
+          this.ctx.storage.sql.exec(
+            "delete from hosted_ai_jobs where state = 'failed' and due <= ?",
+            this.now(),
+          );
+        }
+      } catch {
+        // Storage already destroyed.
+      }
+    } finally {
+      this.hostedAiDraining = false;
+    }
+  }
+
+  /**
+   * #5246: RPC-only internal method to enqueue an asynchronous `@Assistant`
+   * comment-reply turn inside this ArtifactRuntime Durable Object (off the
+   * HTTP Worker's 30s `ctx.waitUntil` cap, zero new DO classes).
+   * Never exposed on public HTTP fetch routes. Does NOT hold
+   * `blockConcurrencyWhile` around AI inference I/O so concurrent comments and
+   * WebSockets continue flowing freely.
+   *
+   * Execution runs inside the DO `alarm()` handler so it is durable across
+   * eviction and avoids idle shutdown even on compatibility dates `< 2026-10-01`.
+   */
+  async enqueueHostedAiCommentReply(input: {
+    artifactId: string;
+    threadId: string;
+    userId: string;
+    prompt: string;
+  }): Promise<{ queued: true; jobId: string }> {
+    const expectedId = this.artifactId();
+    if (
+      !input ||
+      input.artifactId !== expectedId ||
+      typeof input.threadId !== "string" ||
+      !input.threadId.trim() ||
+      typeof input.userId !== "string" ||
+      !input.userId.trim() ||
+      typeof input.prompt !== "string" ||
+      !input.prompt.trim()
+    ) {
+      fail("bad_request", "invalid hosted AI comment job");
+    }
+    this.ensureSchema();
+    const jobId = newId();
+    const now = this.now();
+    this.sql.exec(
+      "insert into hosted_ai_jobs (id, artifact_id, thread_id, user_id, prompt, created_at, state, due, last_error) values (?, ?, ?, ?, ?, ?, 'pending', ?, null)",
+      jobId,
+      input.artifactId,
+      input.threadId,
+      input.userId,
+      input.prompt.slice(0, COMMENT_BODY_MAX),
+      now,
+      now,
+    );
+    await this.armAt(
+      this.hostedAiDraining ? now + HOSTED_AI_JOB_LEASE_MS : now,
+    );
+    return { queued: true, jobId };
   }
 
   private checkBody(body: string, allowEmpty = false): void {
@@ -4923,6 +5202,7 @@ type RpcMethods =
   | "dedupLegacyMirrors"
   | "commentsImport"
   | "broadcastAiStatus"
+  | "enqueueHostedAiCommentReply"
   | "destroy";
 
 /**
