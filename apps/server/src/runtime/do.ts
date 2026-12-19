@@ -37,6 +37,7 @@ import {
   type PassAskBody,
   PRESENCE_KEY_RE,
   QUERY_TOO_LARGE_MESSAGE,
+  SLIDES_LIVE_PRESENT_FLAG,
   type StorageEntry,
   type StorageKey,
   StorageKeyNameSchema,
@@ -45,6 +46,7 @@ import {
 } from "@oa/shared";
 import { withRetries } from "../db/retry.js";
 import { type Env, objectName } from "../env.js";
+import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { INLINE_EDIT_TAG, InlineEditRoom } from "../inline-edit/room.js";
 import { logError, logWarn, redact } from "../log.js";
@@ -698,7 +700,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
       await this.ctx.storage.deleteAlarm();
       const runsDue = this.agentRuns.due();
       if (Number.isFinite(runsDue)) due.push(runsDue);
-      for (const at of due) if (at != null) await this.armAt(at);
+      for (const at of due) {
+        if (at != null && Number.isFinite(at)) await this.armAt(at);
+      }
       return result;
     });
   }
@@ -1976,7 +1980,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (pair[1].readyState !== WebSocket.OPEN)
       return new Response(null, { status: 101, webSocket: pair[0] });
     if (hello) pair[1].send(hello);
-    if (livePresent) this.livePresent().onConnect(pair[1], true);
+    if (livePresent) await this.livePresent().onConnect(pair[1]);
     if (viewer)
       await this.viewers.join(
         pair[1],
@@ -2099,6 +2103,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   /** Moves the one alarm earlier to `t` (never later): it serves every kind of work. */
   private async armAt(t: number): Promise<void> {
+    if (!Number.isFinite(t)) return;
     const cur = await this.ctx.storage.getAlarm();
     if (cur === null || cur > t) await this.ctx.storage.setAlarm(t);
   }
@@ -2521,7 +2526,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       this.livePresentationRoomState !== null ||
       this.ctx.storage.kv.get(LIVE_PRESENT_STATE_KEY) !== undefined
     ) {
-      const lpNext = this.livePresent().onAlarm(now);
+      const lpNext = await this.livePresent().onAlarm(now);
       next = Math.min(next, lpNext);
     }
     const pendingHeld = this.pendingHeldRetry();
@@ -2710,15 +2715,25 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return this.inlineEditRoomState;
   }
 
+  /** Revalidates `slides.live_present` inside the DO (fail closed); overridable in tests. */
+  livePresentFlagCheck: (user?: FlagUser) => Promise<boolean> = async (
+    user = { id: "anon", role: "guest", email: "" },
+  ) =>
+    (
+      await runtimeFlags(this.env, user, this.ctx, {
+        allowStale: false,
+      })
+    )[SLIDES_LIVE_PRESENT_FLAG] === true;
+
   private livePresentationRoomState: LivePresentationRoom | null = null;
 
   private livePresent(): LivePresentationRoom {
     if (!this.livePresentationRoomState) {
       this.livePresentationRoomState = new LivePresentationRoom({
         ctx: this.ctx,
-        eventsTag: EVENTS_TAG,
         now: () => this.now(),
         armAt: (t) => this.armAt(t),
+        isEnabled: () => this.livePresentFlagCheck(),
       });
     }
     return this.livePresentationRoomState;
@@ -2757,7 +2772,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return;
     }
     if (tags.includes(VIEWER_TAG)) await this.viewers.leave(ws);
-    if (tags.includes(EVENTS_TAG)) this.livePresent().onSocketsClosed(ws);
+    if (tags.includes(EVENTS_LIVE_PRESENT_TAG))
+      await this.livePresent().onSocketsClosed(ws);
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, "closed");
     } catch {
@@ -2772,7 +2788,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       await this.inlineEditRoom().handleClose(ws, 1006);
     } else {
       if (tags.includes(VIEWER_TAG)) await this.viewers.leave(ws);
-      if (tags.includes(EVENTS_TAG)) this.livePresent().onSocketsClosed(ws);
+      if (tags.includes(EVENTS_LIVE_PRESENT_TAG))
+        await this.livePresent().onSocketsClosed(ws);
     }
   }
 
@@ -2805,6 +2822,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
     const all = this.ctx.getWebSockets();
     for (const ws of all) {
+      if (this.ctx.getTags(ws).includes(EVENTS_LIVE_PRESENT_TAG))
+        this.livePresent().detach(ws);
       try {
         ws.close(4403, reason.slice(0, 120));
       } catch {
@@ -2855,7 +2874,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       this.livePresentationRoomState !== null ||
       this.ctx.storage.kv.get(LIVE_PRESENT_STATE_KEY) !== undefined
     ) {
-      this.livePresent().onSocketsClosed(socks);
+      await this.livePresent().onSocketsClosed(socks);
     }
     await cleanup;
     return socks.size;
@@ -2874,8 +2893,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const why = String(reason).slice(0, 120);
     const all = this.ctx.getWebSockets();
     for (const ws of all) {
+      const wsTags = this.ctx.getTags(ws);
+      if (wsTags.includes(EVENTS_LIVE_PRESENT_TAG))
+        this.livePresent().detach(ws);
       try {
-        if (this.ctx.getTags(ws).includes(EVENTS_TAG)) ws.send(GONE_CHANGED);
+        if (wsTags.includes(EVENTS_TAG)) ws.send(GONE_CHANGED);
         ws.close(4403, why);
       } catch {
         // already closed
@@ -3044,6 +3066,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
           !(serverThumbnails(this.env) && this.pendingThumbnail()) &&
           !Number.isFinite(this.viewers.due) &&
           !Number.isFinite(this.agentRuns.due()) &&
+          !Number.isFinite(this.livePresent().nextAlarmAt()) &&
+          this.nextHostedAiAlarmDue(this.now()) === null &&
           this.ctx.getWebSockets().length === 0
         )
           await this.ctx.storage.deleteAlarm();

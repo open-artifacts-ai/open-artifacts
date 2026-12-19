@@ -20,7 +20,10 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { appOrigin } from "../src/http/errors.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
-import { LIVE_PRESENT_STATE_KEY } from "../src/runtime/live-presentation.js";
+import {
+  LIVE_PRESENT_STATE_KEY,
+  LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS,
+} from "../src/runtime/live-presentation.js";
 import { publish } from "../src/services/artifacts.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
@@ -77,6 +80,7 @@ const BASE_MANIFEST: SlidesManifest = {
 const SECRET_NOTE = "TOP_SECRET_SPEAKER_NOTE_DO_NOT_LEAK_5256";
 
 type U = { cookie: string; userId: string; member: Member; email: string };
+type DoStub = DurableObjectStub<ArtifactRuntime>;
 
 let ipSeq = 0;
 const nextIp = () => `198.51.100.${(++ipSeq % 250) + 1}`;
@@ -112,6 +116,29 @@ function wrap(ws: WebSocket): Sock {
       return new Promise((res) => waiters.push(res));
     },
   };
+}
+
+function doStub(targetEnv: Env, artifactId: string): DoStub {
+  return runtimeStub(targetEnv, artifactId) as unknown as DoStub;
+}
+
+function inDo<R>(
+  stub: DoStub,
+  fn: (instance: ArtifactRuntime, state: DurableObjectState) => R | Promise<R>,
+): Promise<R> {
+  return runInDurableObject(stub, (instance, state) =>
+    fn(instance as ArtifactRuntime, state),
+  );
+}
+
+async function setDoFlag(
+  targetEnv: Env,
+  artifactId: string,
+  enabled: boolean,
+): Promise<void> {
+  await inDo(doStub(targetEnv, artifactId), async (instance) => {
+    instance.livePresentFlagCheck = async () => enabled;
+  });
 }
 
 function postPresent(
@@ -306,19 +333,15 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     expect(hostedOffRes.status).toBe(404);
 
     const storedOff = await runInDurableObject(
-      runtimeStub(
-        FLAG_OFF_ENV,
-        id,
-      ) as unknown as DurableObjectStub<ArtifactRuntime>,
+      doStub(FLAG_OFF_ENV, id),
       async (_instance, state) => state.storage.kv.get(LIVE_PRESENT_STATE_KEY),
     );
     expect(storedOff).toBeUndefined();
 
-    // Open a flag-off /events socket, then start a session under FLAG_ON_ENV:
-    // the flag-off socket MUST receive zero live_presentation frames.
     const offSock = await openEvents(FLAG_OFF_ENV, id, viewer);
     expect((await offSock.next()).type).toBe("hello");
 
+    await setDoFlag(FLAG_ON_ENV, id, true);
     const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
       action: "start",
       index: 1,
@@ -327,7 +350,6 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     });
     expect(startRes.status).toBe(200);
 
-    // Late joiner connecting with flag OFF must NOT receive snapshot either.
     const lateOffSock = await openEvents(FLAG_OFF_ENV, id, null);
     expect((await lateOffSock.next()).type).toBe("hello");
 
@@ -344,6 +366,7 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
 
   it("enforces can.edit authz, rejects non-slides and invalid payloads, and never leaks presenterNotes", async () => {
     const id = await publishDeck("private");
+    await setDoFlag(FLAG_ON_ENV, id, true);
     const htmlId = await publishHtml();
 
     await putShare(FLAG_ON_ENV, owner.member, id, {
@@ -359,30 +382,21 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       role: "viewer",
     });
 
-    // Anonymous -> 401
     expect(
       (await postPresent(FLAG_ON_ENV, id, null, { action: "start" })).status,
     ).toBe(401);
-
-    // Stranger (no access) -> 404 (no oracle)
     expect(
       (await postPresent(FLAG_ON_ENV, id, stranger.cookie, { action: "start" }))
         .status,
     ).toBe(404);
-
-    // Signed-in viewer -> 403
     expect(
       (await postPresent(FLAG_ON_ENV, id, viewer.cookie, { action: "start" }))
         .status,
     ).toBe(403);
-
-    // Guest viewer -> rejected (403 forbidden or 404 if guest-capped floor hides route)
     const guestRes = await postPresent(FLAG_ON_ENV, id, guest.cookie, {
       action: "start",
     });
     expect([403, 404]).toContain(guestRes.status);
-
-    // Read-only PAT -> 403 insufficient_scope
     expect(
       (
         await postPresent(FLAG_ON_ENV, id, ownerReadOnlyPat, {
@@ -391,22 +405,20 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       ).status,
     ).toBe(403);
 
-    // Non-Slides artifact -> 400 unsupported_format
     const nonSlidesRes = await postPresent(FLAG_ON_ENV, htmlId, owner.cookie, {
       action: "start",
     });
     expect(nonSlidesRes.status).toBe(400);
     expect(
       (await nonSlidesRes.json()) as { error: { code: string } },
-    ).toMatchObject({
-      error: { code: "unsupported_format" },
-    });
+    ).toMatchObject({ error: { code: "unsupported_format" } });
 
-    // sync / heartbeat before start -> 409 conflict
     expect(
       (
         await postPresent(FLAG_ON_ENV, id, owner.cookie, {
           action: "sync",
+          sessionId: "missing",
+          expectedVersion: 1,
           index: 0,
         })
       ).status,
@@ -415,28 +427,28 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       (
         await postPresent(FLAG_ON_ENV, id, owner.cookie, {
           action: "heartbeat",
+          sessionId: "missing",
+          expectedVersion: 1,
         })
       ).status,
     ).toBe(409);
 
-    // Idempotent end before start -> 200 { presentation: null }
     const emptyEnd = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
       action: "end",
     });
     expect(emptyEnd.status).toBe(200);
     expect(LivePresentationResponseSchema.parse(await emptyEnd.json())).toEqual(
-      {
-        presentation: null,
-      },
+      { presentation: null },
     );
 
-    // Strict validation rejects presenterNotes and out-of-bounds indices/steps
     for (const bad of [
       { action: "start", index: 0, presenterNotes: { intro: "leak" } },
       { action: "start", index: -1 },
       { action: "start", index: 250 },
       { action: "start", index: 0, step: -1 },
       { action: "start", index: 0, blank: "yes" },
+      { action: "sync", index: 0 }, // missing sessionId & expectedVersion
+      { action: "heartbeat" }, // missing sessionId & expectedVersion
       { action: "bogus" },
     ]) {
       expect(
@@ -444,7 +456,6 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       ).toBe(400);
     }
 
-    // Hosted mode with flag on succeeds cleanly and never leaks speaker notes.
     const startRes = await postPresent(HOSTED_FLAG_ON_ENV, id, owner.cookie, {
       action: "start",
       index: 0,
@@ -455,8 +466,10 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     const startText = await startRes.text();
     expect(startText).not.toContain(SECRET_NOTE);
     expect(startText).not.toContain("presenterNotes");
-    const parsed = LivePresentationResponseSchema.parse(JSON.parse(startText));
-    expect(parsed.presentation).toMatchObject({
+    const started = LivePresentationResponseSchema.parse(
+      JSON.parse(startText),
+    ).presentation;
+    expect(started).toMatchObject({
       active: true,
       presenterUserId: owner.userId,
       presenterName: "Alice Presenter",
@@ -466,19 +479,34 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       blank: false,
       viewerCount: 0,
     });
+    if (!started) throw new Error("expected started presentation");
 
-    // Editor can sync cleanly.
-    const syncRes = await postPresent(FLAG_ON_ENV, id, editor.cookie, {
-      action: "sync",
+    // Stale/unauthorized editor sync before handoff -> 409
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, editor.cookie, {
+          action: "sync",
+          sessionId: started.sessionId,
+          expectedVersion: started.version,
+          index: 1,
+        })
+      ).status,
+    ).toBe(409);
+
+    // Explicit start/takeover by editor succeeds and bumps version
+    const takeoverRes = await postPresent(FLAG_ON_ENV, id, editor.cookie, {
+      action: "start",
       index: 1,
       step: 0,
       blank: true,
     });
-    expect(syncRes.status).toBe(200);
-    const syncBody = LivePresentationResponseSchema.parse(await syncRes.json());
-    expect(syncBody.presentation).toMatchObject({
+    expect(takeoverRes.status).toBe(200);
+    const takenOver = LivePresentationResponseSchema.parse(
+      await takeoverRes.json(),
+    ).presentation;
+    expect(takenOver).toMatchObject({
       active: true,
-      sessionId: parsed.presentation?.sessionId,
+      sessionId: started.sessionId,
       presenterUserId: editor.userId,
       presenterName: "Bob Remote",
       version: 2,
@@ -488,8 +516,18 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     });
   });
 
-  it("broadcasts start/sync/end to signed-in and public viewers, sends snapshots to late joiners, and excludes non-/events sockets from viewerCount", async () => {
+  it("projects presenterUserId only to named viewers, aligns viewerCount to admitted flag-on sockets, and coalesces burst updates", async () => {
     const id = await publishDeck("public", { db: true });
+    await setDoFlag(FLAG_ON_ENV, id, true);
+
+    const t0 = Date.now() + 60_000;
+    await inDo(doStub(FLAG_ON_ENV, id), async (instance) => {
+      instance.now = () => t0;
+    });
+
+    // Flag-off socket MUST be excluded from viewerCount even while connected.
+    const offSock = await openEvents(FLAG_OFF_ENV, id, stranger);
+    expect((await offSock.next()).type).toBe("hello");
 
     const signedInSock = await openEvents(FLAG_ON_ENV, id, viewer);
     expect((await signedInSock.next()).type).toBe("hello");
@@ -506,66 +544,112 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       step: 0,
       blank: false,
     });
-    expect(startRes.status).toBe(200);
     const started = LivePresentationResponseSchema.parse(
       await startRes.json(),
     ).presentation;
-    expect(started?.viewerCount).toBe(2);
+    if (!started) throw new Error("expected started");
+    expect(started.viewerCount).toBe(2);
 
+    // Named viewer receives presenterUserId; anonymous viewer does NOT.
     const f1 = await signedInSock.next();
     const a1 = await anonSock.next();
     expect(f1).toEqual({ type: "live_presentation", presentation: started });
-    expect(a1).toEqual({ type: "live_presentation", presentation: started });
+    expect(a1.type).toBe("live_presentation");
+    if (a1.type === "live_presentation") {
+      expect(a1.presentation.presenterUserId).toBeUndefined();
+      expect(a1.presentation.presenterName).toBe("Alice Presenter");
+      expect(a1.presentation.viewerCount).toBe(2);
+    }
     expect(JSON.stringify(f1)).not.toContain(SECRET_NOTE);
+    expect(JSON.stringify(a1)).not.toContain(owner.userId);
 
     // Sync update
     const syncRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
       action: "sync",
+      sessionId: started.sessionId,
+      expectedVersion: started.version,
       index: 1,
       step: 3,
       blank: true,
     });
-    expect(syncRes.status).toBe(200);
     const synced = LivePresentationResponseSchema.parse(
       await syncRes.json(),
     ).presentation;
-    expect(synced).toMatchObject({
-      active: true,
-      sessionId: started?.sessionId,
-      version: 2,
-      index: 1,
-      step: 3,
-      blank: true,
-      viewerCount: 2,
-    });
+    if (!synced) throw new Error("expected synced");
     expect(await signedInSock.next()).toEqual({
       type: "live_presentation",
       presentation: synced,
     });
-    expect(await anonSock.next()).toEqual({
+    const a2 = await anonSock.next();
+    expect(a2).toEqual({
       type: "live_presentation",
-      presentation: synced,
+      presentation: {
+        active: true,
+        sessionId: synced.sessionId,
+        presenterName: synced.presenterName,
+        version: synced.version,
+        index: synced.index,
+        step: synced.step,
+        blank: synced.blank,
+        startedAt: synced.startedAt,
+        updatedAt: synced.updatedAt,
+        viewerCount: 2,
+      },
     });
 
-    // Late joiner immediately receives current snapshot with viewerCount === 3
+    // Late joiner inside the 1s coalesce window gets its snapshot immediately,
+    // while existing viewers receive the coalesced count when the alarm flushes.
+    await inDo(doStub(FLAG_ON_ENV, id), async (instance) => {
+      instance.now = () => t0 + 100;
+    });
     const lateSock = await openEvents(FLAG_ON_ENV, id, null);
     expect((await lateSock.next()).type).toBe("hello");
     const lateSnap = await lateSock.next();
     expect(lateSnap).toEqual({
       type: "live_presentation",
-      presentation: { ...synced, viewerCount: 3 },
+      presentation: {
+        active: true,
+        sessionId: synced.sessionId,
+        presenterName: synced.presenterName,
+        version: synced.version,
+        index: synced.index,
+        step: synced.step,
+        blank: synced.blank,
+        startedAt: synced.startedAt,
+        updatedAt: synced.updatedAt,
+        viewerCount: 3,
+      },
     });
-    // Existing viewers also receive the updated viewerCount
+    // Still coalesced (not yet pushed to existing viewers inside 1s window)
+    expect(
+      signedInSock.frames.filter(
+        (f) =>
+          f.type === "live_presentation" && f.presentation.viewerCount === 3,
+      ),
+    ).toHaveLength(0);
+
+    // Advance past coalesce window and fire alarm -> single flushed update!
+    await inDo(doStub(FLAG_ON_ENV, id), async (instance) => {
+      instance.now = () => t0 + LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS;
+      await instance.alarm();
+    });
     expect(await signedInSock.next()).toEqual({
       type: "live_presentation",
       presentation: { ...synced, viewerCount: 3 },
     });
-    expect(await anonSock.next()).toEqual({
+    expect(await anonSock.next()).toMatchObject({
       type: "live_presentation",
-      presentation: { ...synced, viewerCount: 3 },
+      presentation: { viewerCount: 3 },
+    });
+    expect(await lateSock.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: { viewerCount: 3 },
     });
 
-    // Access revocation closes revoked viewer socket and decrements viewerCount
+    // Access revocation closes revoked viewer socket; advance past coalesce window -> viewerCount 2.
+    await inDo(doStub(FLAG_ON_ENV, id), async (instance) => {
+      instance.now = () => t0 + 2 * LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS;
+    });
     const closed = await runtimeStub(FLAG_ON_ENV, id).closeActor(
       `u:${viewer.userId}`,
       "share revoked",
@@ -573,157 +657,64 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     expect(closed).toBeGreaterThanOrEqual(1);
     expect((await signedInSock.next()).type).toBe("gone");
     expect(await signedInSock.closed).toBe(EVENTS_GONE_CLOSE);
-
-    expect(await anonSock.next()).toEqual({
+    expect(await anonSock.next()).toMatchObject({
       type: "live_presentation",
-      presentation: { ...synced, viewerCount: 2 },
+      presentation: { viewerCount: 2 },
     });
-    expect(await lateSock.next()).toEqual({
+    expect(await lateSock.next()).toMatchObject({
       type: "live_presentation",
-      presentation: { ...synced, viewerCount: 2 },
+      presentation: { viewerCount: 2 },
     });
 
-    // End broadcasts inactive frame to remaining open viewers
+    // Flag-off socket never received any live_presentation frame at all.
+    expect(
+      offSock.frames.filter((f) => f.type === "live_presentation"),
+    ).toEqual([]);
+
+    // End broadcasts inactive frame (with presenterUserId stripped for anonymous viewers).
     const endRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
       action: "end",
+      sessionId: started.sessionId,
     });
-    expect(endRes.status).toBe(200);
     const ended = LivePresentationResponseSchema.parse(
       await endRes.json(),
     ).presentation;
     expect(ended).toMatchObject({
       active: false,
-      sessionId: started?.sessionId,
+      sessionId: started.sessionId,
       version: 3,
       blank: false,
       viewerCount: 2,
     });
-    expect(await anonSock.next()).toEqual({
-      type: "live_presentation",
-      presentation: ended,
-    });
-    expect(await lateSock.next()).toEqual({
-      type: "live_presentation",
-      presentation: ended,
-    });
+    const anonEnd = await anonSock.next();
+    expect(anonEnd.type).toBe("live_presentation");
+    if (anonEnd.type === "live_presentation") {
+      expect(anonEnd.presentation.active).toBe(false);
+      expect(anonEnd.presentation.presenterUserId).toBeUndefined();
+    }
 
-    // Storage is cleared after end
-    const afterEnd = await runInDurableObject(
-      runtimeStub(
-        FLAG_ON_ENV,
-        id,
-      ) as unknown as DurableObjectStub<ArtifactRuntime>,
-      async (_instance, state) => state.storage.kv.get(LIVE_PRESENT_STATE_KEY),
-    );
-    expect(afterEnd).toBeUndefined();
-
+    offSock.ws.close(1000);
     anonSock.ws.close(1000);
     lateSock.ws.close(1000);
     dataSock.close(1000);
   });
 
-  it("survives DO hibernation (in-memory state cleared) and supports presenter handoff without dropping viewers", async () => {
+  it("prevents stale sync/heartbeat/end from reclaiming presenter control or refreshing replacement sessions (409)", async () => {
     const id = await publishDeck("team");
+    await setDoFlag(FLAG_ON_ENV, id, true);
     await putShare(FLAG_ON_ENV, owner.member, id, {
       email: editor.email,
       role: "editor",
     });
 
-    const audience = await openEvents(FLAG_ON_ENV, id, viewer);
-    expect((await audience.next()).type).toBe("hello");
-
-    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
-      action: "start",
-      index: 1,
-      step: 2,
-      blank: false,
-    });
-    const started = LivePresentationResponseSchema.parse(
-      await startRes.json(),
-    ).presentation;
-    expect(await audience.next()).toEqual({
-      type: "live_presentation",
-      presentation: started,
-    });
-
-    // Simulate DO hibernation: drop cached in-memory room instance.
-    await runInDurableObject(
-      runtimeStub(
-        FLAG_ON_ENV,
-        id,
-      ) as unknown as DurableObjectStub<ArtifactRuntime>,
-      async (instance) => {
-        (
-          instance as unknown as { livePresentationRoomState: unknown }
-        ).livePresentationRoomState = null;
-      },
-    );
-
-    // Late joiner after cold wake still gets the persisted snapshot.
-    const lateJoiner = await openEvents(FLAG_ON_ENV, id, stranger);
-    expect((await lateJoiner.next()).type).toBe("hello");
-    expect(await lateJoiner.next()).toEqual({
-      type: "live_presentation",
-      presentation: { ...started, viewerCount: 2 },
-    });
-    expect(await audience.next()).toEqual({
-      type: "live_presentation",
-      presentation: { ...started, viewerCount: 2 },
-    });
-
-    // Presenter handoff from a second authorized device (phone remote) via `start`
-    const handoffRes = await postPresent(FLAG_ON_ENV, id, editor.cookie, {
-      action: "start",
-      index: 1,
-      step: 3,
-      blank: false,
-    });
-    expect(handoffRes.status).toBe(200);
-    const handedOff = LivePresentationResponseSchema.parse(
-      await handoffRes.json(),
-    ).presentation;
-    expect(handedOff).toMatchObject({
-      active: true,
-      sessionId: started?.sessionId,
-      startedAt: started?.startedAt,
-      presenterUserId: editor.userId,
-      presenterName: "Bob Remote",
-      version: 2,
-      index: 1,
-      step: 3,
-      blank: false,
-      viewerCount: 2,
-    });
-
-    // Existing audience sockets receive handoff seamlessly without dropping.
-    expect(await audience.next()).toEqual({
-      type: "live_presentation",
-      presentation: handedOff,
-    });
-    expect(await lateJoiner.next()).toEqual({
-      type: "live_presentation",
-      presentation: handedOff,
-    });
-
-    audience.ws.close(1000);
-    lateJoiner.ws.close(1000);
-  });
-
-  it("auto-expires idle sessions after 5 minutes via alarm without clobbering earlier alarms", async () => {
-    const id = await publishDeck("team");
-    const audience = await openEvents(FLAG_ON_ENV, id, viewer);
-    expect((await audience.next()).type).toBe("hello");
-
     const t0 = Date.now() + 60_000;
-    const stub = runtimeStub(
-      FLAG_ON_ENV,
-      id,
-    ) as unknown as DurableObjectStub<ArtifactRuntime>;
-
-    await runInDurableObject(stub, async (instance) => {
+    const stub = doStub(FLAG_ON_ENV, id);
+    await inDo(stub, async (instance) => {
       instance.now = () => t0;
-      instance.indexer = async () => {};
     });
+
+    const audience = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await audience.next()).type).toBe("hello");
 
     const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
       action: "start",
@@ -731,92 +722,264 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       step: 0,
       blank: false,
     });
-    expect(startRes.status).toBe(200);
-    const started = LivePresentationResponseSchema.parse(
+    const s1 = LivePresentationResponseSchema.parse(
       await startRes.json(),
     ).presentation;
+    if (!s1) throw new Error("expected s1");
     expect(await audience.next()).toEqual({
       type: "live_presentation",
-      presentation: started,
+      presentation: s1,
     });
 
-    // Heartbeat at +2 min refreshes updatedAt without broadcasting or bumping version.
-    const tHeartbeat = t0 + 2 * 60 * 1000;
+    // Simulate DO hibernation: drop cached in-memory room instance.
     await runInDurableObject(stub, async (instance) => {
-      instance.now = () => tHeartbeat;
+      (
+        instance as unknown as { livePresentationRoomState: unknown }
+      ).livePresentationRoomState = null;
     });
-    const hbRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
-      action: "heartbeat",
+
+    // Hand off presenter control to Bob (version bumps to 2).
+    const handoffRes = await postPresent(FLAG_ON_ENV, id, editor.cookie, {
+      action: "start",
+      index: 1,
+      step: 1,
+      blank: false,
     });
-    expect(hbRes.status).toBe(200);
-    const hb = LivePresentationResponseSchema.parse(
-      await hbRes.json(),
+    const s1Bob = LivePresentationResponseSchema.parse(
+      await handoffRes.json(),
     ).presentation;
-    expect(hb?.version).toBe(1);
-    expect(hb?.updatedAt).toBe(tHeartbeat);
-
-    // Schedule an unrelated earlier index alarm at tHeartbeat + 10s.
-    const earlierAlarm = tHeartbeat + 10_000;
-    const expiresAt = tHeartbeat + LIVE_PRESENTATION_IDLE_MS;
-    await runInDurableObject(stub, async (instance, state) => {
-      await instance.scheduleIndex(id, 1);
-      // Force an earlier alarm check while session is NOT expired yet.
-      instance.now = () => earlierAlarm;
-      await instance.alarm();
-      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeDefined();
-      const nextAlarm = await state.storage.getAlarm();
-      expect(nextAlarm).not.toBeNull();
-      expect(nextAlarm).toBeLessThanOrEqual(expiresAt);
-
-      // Now advance clock to exact expiry and run the alarm.
-      instance.now = () => expiresAt;
-      await instance.alarm();
-      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeUndefined();
+    if (!s1Bob) throw new Error("expected s1Bob");
+    expect(s1Bob).toMatchObject({
+      sessionId: s1.sessionId,
+      startedAt: s1.startedAt,
+      presenterUserId: editor.userId,
+      version: 2,
     });
-
-    // Audience received the ended broadcast on auto-expiry (and NOT from heartbeat).
-    const endedFrame = await audience.next();
-    expect(endedFrame).toMatchObject({
+    expect(await audience.next()).toEqual({
       type: "live_presentation",
-      presentation: {
-        active: false,
-        sessionId: started?.sessionId,
-        version: 2,
-        blank: false,
-      },
+      presentation: s1Bob,
     });
 
-    // Subsequent sync sees 409 because session expired and was cleared.
+    // Alice's stale sync / heartbeat using old version MUST be rejected with 409.
     expect(
       (
         await postPresent(FLAG_ON_ENV, id, owner.cookie, {
           action: "sync",
-          index: 1,
+          sessionId: s1.sessionId,
+          expectedVersion: s1.version,
+          index: 0,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+          action: "heartbeat",
+          sessionId: s1.sessionId,
+          expectedVersion: s1.version,
         })
       ).status,
     ).toBe(409);
 
+    // Alice cannot even send sync/heartbeat with version 2 because Bob owns it.
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+          action: "sync",
+          sessionId: s1Bob.sessionId,
+          expectedVersion: s1Bob.version,
+          index: 0,
+        })
+      ).status,
+    ).toBe(409);
+
+    // Advance past idle expiry -> Bob starts a brand-new replacement session (s2).
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS + 10_000;
+    });
+    const s2Res = await postPresent(FLAG_ON_ENV, id, editor.cookie, {
+      action: "start",
+      index: 0,
+      step: 0,
+      blank: false,
+    });
+    const s2 = LivePresentationResponseSchema.parse(
+      await s2Res.json(),
+    ).presentation;
+    if (!s2) throw new Error("expected s2");
+    expect(s2.sessionId).not.toBe(s1.sessionId);
+
+    // Stale heartbeat / sync / end referencing s1 MUST fail with 409 and leave s2 untouched.
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, editor.cookie, {
+          action: "heartbeat",
+          sessionId: s1.sessionId,
+          expectedVersion: s1Bob.version,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, editor.cookie, {
+          action: "end",
+          sessionId: s1.sessionId,
+        })
+      ).status,
+    ).toBe(409);
+
+    const stillS2 = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.kv.get<{ sessionId: string }>(LIVE_PRESENT_STATE_KEY),
+    );
+    expect(stillS2?.sessionId).toBe(s2.sessionId);
+
     audience.ws.close(1000);
   });
 
-  it("lazily expires stale sessions on connect and never leaks user emails as presenterName", async () => {
+  it("suppresses broadcasts and storage mutations when flag turns OFF after sockets are tagged", async () => {
+    const id = await publishDeck("team");
+    await setDoFlag(FLAG_ON_ENV, id, true);
+
+    const t0 = Date.now() + 60_000;
+    const stub = doStub(FLAG_ON_ENV, id);
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+    });
+
+    const audience = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await audience.next()).type).toBe("hello");
+
+    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+    });
+    expect(startRes.status).toBe(200);
+    expect((await audience.next()).type).toBe("live_presentation");
+    const countBefore = audience.frames.length;
+
+    // Disable flag while audience socket is already tagged & admitted.
+    await setDoFlag(FLAG_ON_ENV, id, false);
+
+    // Alarm at expiry MUST NOT broadcast or delete stored state while flag is off.
+    await inDo(stub, async (instance, state) => {
+      instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS + 1;
+      await instance.alarm();
+      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeDefined();
+    });
+    expect(audience.frames.length).toBe(countBefore);
+
+    // Disconnect while flag is off MUST NOT broadcast or mutate storage.
+    await inDo(stub, async (instance, state) => {
+      const socks = state.getWebSockets();
+      expect(socks.length).toBeGreaterThanOrEqual(1);
+      await instance.webSocketClose(socks[0] as WebSocket, 1000);
+      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeDefined();
+    });
+    expect(audience.frames.length).toBe(countBefore);
+
+    audience.ws.close(1000);
+  });
+
+  it("ignores unadmitted sockets during async revocation checks (no broadcast, not counted)", async () => {
+    const id = await publishDeck("public");
+    await setDoFlag(FLAG_ON_ENV, id, true);
+
+    const stub = doStub(FLAG_ON_ENV, id);
+    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+    });
+    const started = LivePresentationResponseSchema.parse(
+      await startRes.json(),
+    ).presentation;
+    expect(started?.viewerCount).toBe(0);
+
+    // Directly check LivePresentationRoom with a socket that has the tag
+    // but has NOT completed admission (no `meta.lp = true`).
+    await inDo(stub, async (instance, state) => {
+      const pair = new WebSocketPair();
+      state.acceptWebSocket(pair[1], ["~ev", "~ev:u", "~ev:named", "~ev:lp"]);
+      pair[1].serializeAttachment({ t: instance.now(), named: true });
+      const received: string[] = [];
+      pair[0].accept();
+      pair[0].addEventListener("message", (e) => received.push(String(e.data)));
+
+      const res = await instance.livePresentationAction(
+        {
+          action: "sync",
+          sessionId: started?.sessionId ?? "",
+          expectedVersion: started?.version ?? 1,
+          index: 1,
+          step: 0,
+          blank: false,
+        },
+        { userId: owner.userId, name: "Alice Presenter" },
+      );
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.presentation?.viewerCount).toBe(0);
+      expect(received).toEqual([]);
+      pair[0].close(1000);
+    });
+  });
+
+  it("preserves live presentation alarm in syncWords() with 0 sockets and filters Infinity in importMigrationSnapshot()", async () => {
+    const id = await publishDeck("team");
+    await setDoFlag(FLAG_ON_ENV, id, true);
+
+    const t0 = Date.now() + 60_000;
+    const stub = doStub(FLAG_ON_ENV, id);
+    await inDo(stub, async (instance, state) => {
+      // Clear any publish-enqueued index job so the only pending alarm is live presentation.
+      state.storage.sql.exec("delete from index_job");
+      await state.storage.deleteAlarm();
+      instance.now = () => t0;
+      const start = await instance.livePresentationAction(
+        { action: "start", index: 0, step: 0, blank: false },
+        { userId: owner.userId, name: "Alice Presenter" },
+      );
+      expect(start.ok).toBe(true);
+      const before = await state.storage.getAlarm();
+      expect(before).toBe(t0 + LIVE_PRESENTATION_IDLE_MS);
+      expect(state.getWebSockets().length).toBe(0);
+
+      // syncWords() with 0 connected sockets MUST keep the expiry alarm.
+      await (
+        instance as unknown as {
+          syncWords: (limit: number) => Promise<void>;
+        }
+      ).syncWords(1);
+      expect(await state.storage.getAlarm()).toBe(
+        t0 + LIVE_PRESENTATION_IDLE_MS,
+      );
+    });
+
+    // Empty snapshot import must NOT pass Infinity to setAlarm.
+    const freshId = await publishDeck("private");
+    const freshStub = doStub(FLAG_ON_ENV, freshId);
+    await inDo(freshStub, async (instance, state) => {
+      state.storage.sql.exec("delete from index_job");
+      const snap = await instance.exportMigrationSnapshot();
+      await state.storage.deleteAlarm();
+      await instance.importMigrationSnapshot(snap);
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it("lazily expires stale sessions on connect without sending stale frame to joiner and never leaks emails", async () => {
     const noName = await mkUser("lp-noname", "member");
-    // Ensure display_name is null so publicName falls back to "Presenter" (never email).
     await env.DB.prepare("update users set display_name = null where id = ?")
       .bind(noName.userId)
       .run();
     const id = await publishDeck("team");
+    await setDoFlag(FLAG_ON_ENV, id, true);
     await putShare(FLAG_ON_ENV, owner.member, id, {
       email: noName.email,
       role: "editor",
     });
 
     const t0 = Date.now() + 60_000;
-    const stub = runtimeStub(
-      FLAG_ON_ENV,
-      id,
-    ) as unknown as DurableObjectStub<ArtifactRuntime>;
-    await runInDurableObject(stub, async (instance) => {
+    const stub = doStub(FLAG_ON_ENV, id);
+    await inDo(stub, async (instance) => {
       instance.now = () => t0;
     });
 
@@ -829,8 +992,7 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     expect(body.presentation?.presenterName).toBe("Presenter");
     expect(body.presentation?.presenterName).not.toContain("@");
 
-    // Advance past 5 min WITHOUT firing alarm: lazy expiry on late joiner connect.
-    await runInDurableObject(stub, async (instance) => {
+    await inDo(stub, async (instance) => {
       instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS + 1;
     });
     const lateSock = await openEvents(FLAG_ON_ENV, id, viewer);

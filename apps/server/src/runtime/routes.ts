@@ -688,7 +688,8 @@ export function mountRuntime(app: AppType): void {
     let newPresenceId: string | undefined;
     const flags = !isEmbedRequest(c.req.raw)
       ? await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
-          allowStale: !capsOf(r.artifact.capabilities).agent,
+          allowStale:
+            !capsOf(r.artifact.capabilities).agent && r.artifact.slides !== 1,
         })
       : undefined;
     if (

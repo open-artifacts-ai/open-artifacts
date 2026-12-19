@@ -203,11 +203,12 @@ export const LIVE_PRESENTATION_LIMITS = {
 /**
  * Live Presentation state broadcast on `/events` and returned by
  * `POST /api/v1/artifacts/:id/presentation` (#5256). Never contains speaker notes.
+ * `presenterUserId` is omitted on anonymous/public `/events` projections.
  */
 export const LivePresentationStateSchema = z.strictObject({
   active: z.boolean(),
   sessionId: z.string().min(1).max(64),
-  presenterUserId: z.string().max(128),
+  presenterUserId: z.string().max(128).optional(),
   presenterName: z.string().max(LIVE_PRESENTATION_LIMITS.maxPresenterNameChars),
   version: z.number().int().min(0),
   index: z.number().int().min(0).max(LIVE_PRESENTATION_LIMITS.maxIndex),
@@ -239,6 +240,8 @@ export const LivePresentationActionSchema = z.discriminatedUnion("action", [
   }),
   z.strictObject({
     action: z.literal("sync"),
+    sessionId: z.string().min(1).max(64),
+    expectedVersion: z.number().int().min(1),
     index: z.number().int().min(0).max(LIVE_PRESENTATION_LIMITS.maxIndex),
     step: z
       .number()
@@ -250,9 +253,12 @@ export const LivePresentationActionSchema = z.discriminatedUnion("action", [
   }),
   z.strictObject({
     action: z.literal("heartbeat"),
+    sessionId: z.string().min(1).max(64),
+    expectedVersion: z.number().int().min(1),
   }),
   z.strictObject({
     action: z.literal("end"),
+    sessionId: z.string().min(1).max(64).optional(),
   }),
 ]);
 export type LivePresentationAction = z.infer<
