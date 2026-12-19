@@ -12,6 +12,8 @@ export const HOSTED_AI_IDENTITY_NAMESPACE = "hosted" as const;
 export const HOSTED_AI_DEFAULT_REASONING_EFFORT = "high" as const;
 export const HOSTED_AI_ATTRIBUTION_PRODUCT =
   "Hosted · DeepSeek v4.1 Flash" as const;
+export const HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT =
+  "Self-hosted · DeepSeek v4.1 Flash" as const;
 
 export const HOSTED_AI_PROMPT_MAX = 8_000;
 export const HOSTED_AI_ASK_PROMPT_MAX = 4_000;

@@ -21,6 +21,7 @@ import {
 } from "../auth/authz.js";
 import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import { notSealedPageSql } from "../auth/sealed.js";
+import { billingOn } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
@@ -713,7 +714,12 @@ export async function search(
       ),
       level,
     );
-    out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
+    out.lastAgent = shownLastAgent(
+      r.lastPub,
+      caller,
+      lastFaces,
+      billingOn(env),
+    );
     if (
       opts?.agent !== undefined &&
       !matchesAgentFilter(r.lastPub, out.lastAgent, opts.agent)

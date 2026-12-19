@@ -7,6 +7,7 @@ import {
   HOSTED_AI_FLAG,
   MICRO_USD_PER_USD,
 } from "@oa/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -27,6 +28,7 @@ import {
   HostedAiEmptyLibraryCard,
 } from "../src/ai/HostedAiOnboarding";
 import { type AiStatusFrame, isCreditsExhaustedMessage } from "../src/api/ai";
+import { qk } from "../src/api/queries";
 import { MentionMenu } from "../src/viewer/comments/asks";
 import {
   CommentsBody,
@@ -949,5 +951,94 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         "Self-hosted AI active",
       );
     });
+  });
+
+  describe("CommentsBody Who byline badge wrapping & attribution parity (#5246)", () => {
+    it.each([
+      {
+        hosted: true,
+        expected: "Hosted · DeepSeek v4.1 Flash",
+        wrong: "Self-hosted",
+      },
+      {
+        hosted: false,
+        expected: "Self-hosted · DeepSeek v4.1 Flash",
+        wrong: "Hosted ·",
+      },
+    ])(
+      "renders consistent badge with flex-wrap and omits duplicated model in AuthorSub when hosted=$hosted",
+      ({ hosted, expected, wrong }) => {
+        const thread = makeExhaustedThread("Looks good.");
+        const reply = thread.comments[1];
+        if (reply && reply.author.kind === "agent") {
+          reply.author = {
+            ...reply.author,
+            linked: true,
+            for: "Leo Urbina",
+            product: expected,
+          };
+        }
+        const qc = new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        });
+        qc.setQueryData(qk.me, {
+          user: {
+            id: "u_1",
+            email: "leo@example.com",
+            name: "Leo Urbina",
+            role: "owner",
+            lastSeenAt: null,
+          },
+          instance: {
+            name: "Open Artifacts",
+            defaultVisibility: "private",
+            appUrl: "http://localhost",
+            mcpUrl: "http://localhost/mcp",
+            emailEnabled: false,
+            plan: "paid",
+            docs: "on",
+            update: null,
+            features: [],
+            hosted,
+            tier: hosted ? "team" : null,
+            signIn: { mode: "access", providers: ["access"] },
+          },
+          displayName: "Leo Urbina",
+          handle: "leo",
+          suggestedName: null,
+          needsDisplayName: false,
+          commentEmail: true,
+          nameHiddenAs: null,
+          flags: { [HOSTED_AI_FLAG]: true },
+          inbox: { needsYou: 0, unreadUpdates: 0, openDecisions: 0 },
+          auth: {
+            method: "access",
+            readOnly: false,
+            cap: null,
+            expiresAt: null,
+          },
+          canConnect: true,
+          busOn: false,
+        });
+
+        const { container } = render(
+          <QueryClientProvider client={qc}>
+            <CommentsProvider value={makeFakeCommentsApi([thread]) as never}>
+              <CommentsBody />
+            </CommentsProvider>
+          </QueryClientProvider>,
+        );
+
+        const badge = container.querySelector("[data-hosted-ai-badge]");
+        expect(badge).toBeTruthy();
+        expect(badge?.textContent).toBe(expected);
+        expect(badge?.closest("p")?.className).toContain("flex-wrap");
+
+        const sub = badge?.closest("div")?.querySelector("[data-for]");
+        expect(sub?.textContent).toContain("for Leo Urbina");
+        expect(sub?.textContent).not.toContain("DeepSeek v4.1 Flash");
+        expect(container.textContent).not.toContain(wrong);
+      },
+    );
   });
 });

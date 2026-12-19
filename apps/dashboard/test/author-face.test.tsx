@@ -293,4 +293,31 @@ describe("#3942 PartyFace, PresenceDot and medium faces", () => {
     ).container.querySelector<HTMLElement>("[data-presence]");
     expect(off?.dataset.presence).toBe("off");
   });
+  it("AuthorSub aligns hosted vs self-hosted label with the badge for the built-in assistant (#5246)", () => {
+    const assistant: CommentAuthor = {
+      ...base,
+      kind: "agent",
+      name: "Assistant",
+      for: "Leo Urbina",
+      linked: true,
+      hosted: true,
+      model: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      product: "Hosted · DeepSeek v4.1 Flash",
+    };
+    const hostedSub = render(<AuthorSub a={assistant} hosted />).container
+      .textContent;
+    expect(hostedSub).toContain("Hosted · DeepSeek v4.1 Flash");
+    expect(hostedSub).not.toContain("Self-hosted");
+
+    const selfHostedSub = render(<AuthorSub a={assistant} hosted={false} />)
+      .container.textContent;
+    expect(selfHostedSub).toContain("Self-hosted · DeepSeek v4.1 Flash");
+    expect(selfHostedSub).not.toContain("Hosted · DeepSeek v4.1 Flash");
+
+    const omittedSub = render(<AuthorSub a={assistant} hosted omitProduct />)
+      .container.textContent;
+    expect(omittedSub).toContain("for Leo Urbina");
+    expect(omittedSub).not.toContain("DeepSeek v4.1 Flash");
+    expect(omittedSub).not.toContain(" · ");
+  });
 });
