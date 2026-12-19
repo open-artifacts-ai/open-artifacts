@@ -489,6 +489,7 @@ export interface DetectedConnector {
   readonly configured?: boolean;
   readonly localVerified?: boolean;
   readonly memoryFailed?: boolean;
+  readonly canRestart?: boolean;
   readonly services?: ServiceChecks;
   readonly proof?: { artifactId?: string; delivered: boolean };
   readonly backup?: boolean;

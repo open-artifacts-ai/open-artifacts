@@ -1305,4 +1305,74 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       screen.getByText("You’ll sign in at acme.open-artifacts.app."),
     ).toBeInTheDocument();
   });
+
+  it("reopens the active signup handoff without restarting startSignIn, and retries directly to the provisioned workspace after a post-signup error", async () => {
+    let resolveSignup!: (value: unknown) => void;
+    const reopenBrowser = vi.fn().mockResolvedValue({ ok: true });
+    const startSignIn = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSignup = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true });
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        reopenBrowser,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({ signedIn: false }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Create workspace" }));
+    expect(startSignIn).toHaveBeenCalledTimes(1);
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://signup.open-artifacts.app",
+    );
+    expect(
+      screen.getByText("Finish setup in your browser"),
+    ).toBeInTheDocument();
+
+    // Clicking Reopen browser invokes reopenBrowser without calling startSignIn again.
+    fireEvent.click(screen.getByRole("button", { name: "Reopen browser" }));
+    expect(reopenBrowser).toHaveBeenCalledTimes(1);
+    expect(startSignIn).toHaveBeenCalledTimes(1);
+
+    // Post-signup failure with a known workspace origin surfaces the error and retries sign-in directly to that workspace.
+    resolveSignup({
+      ok: false,
+      reason: "error",
+      instanceOrigin: "https://acme.open-artifacts.app",
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          /Your workspace was created, but we couldn’t finish signing in/,
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Setup paused")).toBeNull();
+    expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+      "acme",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(startSignIn).toHaveBeenCalledTimes(2);
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://acme.open-artifacts.app",
+    );
+  });
 });

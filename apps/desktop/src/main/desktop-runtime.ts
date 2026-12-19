@@ -35,6 +35,7 @@ import {
 } from "@oa/shared";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 import { SignInError } from "../sign-in.ts";
+import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import {
   compareArtifactUrls,
   matchArtifactTabs,
@@ -208,6 +209,7 @@ export interface DesktopRuntimeOptions {
     instanceOrigin: string;
     webSessionCookie?: DesktopWebSessionCookie;
   }>;
+  reopenSignIn?: () => Promise<boolean> | boolean;
   cancelSignIn?: () => Promise<void> | void;
   hasWebSession?: (instanceOrigin: string) => Promise<boolean>;
   onInstallSessionCookie?: (
@@ -2113,6 +2115,9 @@ export function createDesktopRuntime(
             await opts
               .revokeSession?.(nextOrigin, result.tokenId, result.sessionToken)
               .catch(() => {});
+          if (origin === SIGNUP_ORIGIN && !(error instanceof SignInError)) {
+            throw new SignInError("error", nextOrigin);
+          }
           throw error;
         }
         completeSignIn();
@@ -2129,6 +2134,9 @@ export function createDesktopRuntime(
       getInstanceOrigin: () => currentInstanceOrigin,
       getSavedInstanceOrigin: () =>
         opts.instanceConfigStore?.getInstanceOrigin() ?? null,
+      reopenSignIn: async () => ({
+        ok: Boolean(await opts.reopenSignIn?.()),
+      }),
       cancelSignIn: async () => {
         signInGeneration += 1;
         cancelConnectorSession();
@@ -2254,6 +2262,8 @@ export function createDesktopRuntime(
           "claude-code": "https://code.claude.com/docs/en/setup",
           codex: "https://developers.openai.com/codex/cli/",
           antigravity: "https://antigravity.google/download",
+          opencode: "https://opencode.ai",
+          windsurf: "https://windsurf.com",
         };
         const url = urls[id];
         if (url) opts.shell.openExternal(url);

@@ -7,7 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
-import { signInFailure } from "../sign-in.ts";
+import { signInFailure, signInFailureOrigin } from "../sign-in.ts";
+import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import {
   type Section,
@@ -272,6 +273,9 @@ function parseConnectors(raw: unknown): ConnectorItemState[] {
       configured: obj.configured === true,
       localVerified: obj.localVerified === true,
       memoryFailed: obj.memoryFailed === true,
+      ...(typeof obj.canRestart === "boolean"
+        ? { canRestart: obj.canRestart }
+        : {}),
       error: typeof obj.error === "string" ? obj.error : undefined,
       proof:
         item.proof && typeof item.proof.delivered === "boolean"
@@ -498,6 +502,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [workspaceOrigin, setWorkspaceOrigin] = useState("");
   const [signInWorkspaceInput, setSignInWorkspaceInput] = useState("");
   const [signInWaitingOrigin, setSignInWaitingOrigin] = useState<string | null>(
+    null,
+  );
+  const [signInServerError, setSignInServerError] = useState<string | null>(
     null,
   );
   const [authIssue, setAuthIssue] = useState<DesktopAuthIssue | null>(null);
@@ -846,6 +853,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const handleStartSignIn = (origin: string) => {
     const attemptId = Symbol();
     signInAttemptRef.current = attemptId;
+    setSignInServerError(null);
     setSignInWaitingOrigin(origin);
     setSignInMode("waiting");
     if (!bridge) return;
@@ -855,6 +863,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (signInAttemptRef.current !== attemptId) return;
         const failure = signInFailure(result);
         if (failure) {
+          const knownOrigin = signInFailureOrigin(result);
+          if (knownOrigin) {
+            setSignInWaitingOrigin(knownOrigin);
+            const formatted = formatSavedWorkspaceInput(knownOrigin);
+            if (formatted) setSignInWorkspaceInput(formatted);
+            if (origin === SIGNUP_ORIGIN && failure === "error") {
+              setSignInServerError(
+                "Your workspace was created, but we couldn’t finish signing in. Try again to connect.",
+              );
+            }
+          }
           setSignInMode(failure);
           return;
         }
@@ -873,6 +892,19 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (signInAttemptRef.current === attemptId)
           signInAttemptRef.current = null;
       });
+  };
+
+  const handleReopenBrowser = (origin: string) => {
+    if (bridge?.auth.reopenBrowser) {
+      void bridge.auth
+        .reopenBrowser()
+        .then((res) => {
+          if (!parseOk(res)) handleStartSignIn(origin);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    handleStartSignIn(origin);
   };
 
   const handleRetryAuth = useCallback(() => {
@@ -1234,6 +1266,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       signInMode={signInMode}
       signInWorkspaceInput={signInWorkspaceInput}
       signInWaitingOrigin={signInWaitingOrigin}
+      signInServerError={signInServerError}
       workspaceHost={workspaceHost}
       workspaceOrigin={workspaceOrigin}
       soloRecovery={soloRecovery}
@@ -1291,7 +1324,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       onLocateFolder={bridge?.folders.locate}
       onStartSignIn={handleStartSignIn}
-      onReopenBrowser={handleStartSignIn}
+      onReopenBrowser={handleReopenBrowser}
+      onClearSignInError={() => setSignInServerError(null)}
       onCancelSignIn={() => {
         signInAttemptRef.current = null;
         setSignInMode("cancelled");

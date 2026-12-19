@@ -57,10 +57,11 @@ export function SignInView({
   const creating = waitingOrigin === SIGNUP_ORIGIN;
   const waiting = mode === "waiting";
   const opening = mode === "opening";
-  const cancelled = mode === "cancelled" || (mode === "error" && creating);
+  const cancelled = mode === "cancelled";
+  const signupError = mode === "error" && creating;
   const expired = mode === "expired";
   const retry = mode === "timeout" || mode === "denied";
-  const recovery = cancelled || expired || retry;
+  const recovery = cancelled || expired || retry || signupError;
   const unreachable = mode === "error" && !creating;
   const editing =
     !waiting && !opening && !recovery && (showForm || unreachable);
@@ -157,6 +158,11 @@ export function SignInView({
       title = "This link has expired";
       description =
         "Sign in again to finish opening your workspace. Your work is still there.";
+    } else if (signupError) {
+      title = "Couldn’t finish setup";
+      description =
+        serverError ||
+        "We couldn’t finish connecting your workspace. Check your connection and try again.";
     } else {
       title = creating ? "Setup paused" : "Sign-in cancelled";
       description = "You can come back when you’re ready.";
@@ -174,7 +180,14 @@ export function SignInView({
         {expired ? "Sign in again" : "Try again"}
       </button>
     );
-    footer = (
+    footer = signupError ? (
+      <>
+        Already created your workspace?{" "}
+        <button type="button" onClick={() => changeView(true)}>
+          Sign in
+        </button>
+      </>
+    ) : (
       <button type="button" onClick={() => changeView(false)}>
         Back to welcome
       </button>

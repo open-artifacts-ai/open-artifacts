@@ -388,6 +388,16 @@ describe("Electron main-process DesktopRuntime orchestrator", {
         CONNECTOR_DOCS_URLS["claude-desktop"],
       );
 
+      // Connector downloads open official install URLs including OpenCode and Windsurf.
+      await ipcHandlers.get("connectors:download")?.(VALID_EVENT, {
+        connectorId: "opencode",
+      });
+      await ipcHandlers.get("connectors:download")?.(VALID_EVENT, {
+        connectorId: "windsurf",
+      });
+      expect(openedExternalUrls).toContain("https://opencode.ai");
+      expect(openedExternalUrls).toContain("https://windsurf.com");
+
       // Restart runs once per app: a second click while it is quitting joins the first.
       const restartHandler = ipcHandlers.get("connectors:restart-app");
       const firstRestart = restartHandler?.(VALID_EVENT, {
