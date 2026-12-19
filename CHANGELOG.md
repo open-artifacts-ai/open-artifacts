@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.545.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.0...v0.545.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ai:** run async @Assistant turns in ArtifactRuntime DO with 120s budget and final synthesis ([#5246](https://github.com/open-artifacts-ai/open-artifacts/issues/5246)) ([#5248](https://github.com/open-artifacts-ai/open-artifacts/issues/5248)) ([8efa591](https://github.com/open-artifacts-ai/open-artifacts/commit/8efa5914e573fb18dfed05f045646c2eab174b71))
+* **slides:** emit player-compatible Open Slide markup in starter Slides template ([#5249](https://github.com/open-artifacts-ai/open-artifacts/issues/5249)) ([#5251](https://github.com/open-artifacts-ai/open-artifacts/issues/5251)) ([ffe7f44](https://github.com/open-artifacts-ai/open-artifacts/commit/ffe7f44d964103eb136bedd3dcc6bf33dcaa6c1c))
+
 ## [0.545.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.544.0...v0.545.0) (2026-12-19)
 
 

@@ -121,9 +121,11 @@ export function SlidesControls({
   };
   const problem = manifestFailed
     ? "This version’s slide information couldn’t be read."
-    : deck && !current && (timedOut || state)
-      ? "This deck’s player is incompatible with Open Artifacts."
-      : null;
+    : deck && !current && state
+      ? "This deck’s slides don’t match slides.json."
+      : deck && !current && timedOut
+        ? "Slide controls aren’t available for this deck. You can still read slide text below or use the deck’s own navigation."
+        : null;
 
   return (
     <>

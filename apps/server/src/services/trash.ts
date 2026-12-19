@@ -30,6 +30,7 @@ import {
   notSealedPageSql,
   roleRankSql,
 } from "../auth/authz.js";
+import { billingOn } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import { artifacts, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
@@ -221,7 +222,7 @@ export async function listTrash(
       ),
       level,
     );
-    s.lastAgent = shownLastAgent(r.lastPub, c, lastFaces);
+    s.lastAgent = shownLastAgent(r.lastPub, c, lastFaces, billingOn(env));
     return {
       ...s,
       deletedAt: iso(deletedAt),

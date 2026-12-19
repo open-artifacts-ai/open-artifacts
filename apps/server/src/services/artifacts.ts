@@ -72,7 +72,7 @@ import {
 } from "../auth/policy.js";
 import { sealedRaw } from "../auth/sealed.js";
 import { featuresOf } from "../billing/features.js";
-import { isViewOnly, planError } from "../billing/plan.js";
+import { billingOn, isViewOnly, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
@@ -484,6 +484,7 @@ export function shownLastAgent(
   pub: string | null | undefined,
   caller: Caller,
   faces?: ReadonlyMap<string, VersionLiveFace>,
+  hostedInstall?: boolean,
 ): AgentRef | null {
   if (!pub || hidesAgents(caller)) return null;
   const [
@@ -519,7 +520,11 @@ export function shownLastAgent(
     }),
     caller.kind === "user" ? caller.user.id : null,
     false,
-    { face, markUnlinked: false },
+    {
+      face,
+      markUnlinked: false,
+      ...(hostedInstall !== undefined ? { hostedInstall } : {}),
+    },
   );
 }
 
@@ -702,7 +707,7 @@ export async function getSummary(
   ]);
   const out = toSummary(env, r.artifact, owner, r.level);
   const faces = await lastAgentFaces(env, caller, [pub]);
-  out.lastAgent = shownLastAgent(pub, caller, faces);
+  out.lastAgent = shownLastAgent(pub, caller, faces, billingOn(env));
   await resolveCopiedDescriptions(env, caller, [{ row: r.artifact, out }]);
   let decorated: ArtifactSummary;
   if (!decorates(env, caller)) {
@@ -1330,7 +1335,12 @@ export async function list(
           entries.push({
             row: r,
             level: r.level,
-            lastAgent: shownLastAgent(r.lastPub, caller, lastFaces),
+            lastAgent: shownLastAgent(
+              r.lastPub,
+              caller,
+              lastFaces,
+              billingOn(env),
+            ),
           });
         }
         nextCursor = moreInSql && last ? encodeCursor(last.a) : null;
@@ -1379,7 +1389,7 @@ export async function list(
       for (const [k, v] of batchFaces) faces.set(k, v);
       for (const r of batch) {
         if (!r.level) continue;
-        const la = shownLastAgent(r.lastPub, caller, faces);
+        const la = shownLastAgent(r.lastPub, caller, faces, billingOn(env));
         if (!matchesAgentFilter(r.lastPub, la, q.agent ?? "")) continue;
         if (entries.length < q.limit) {
           entries.push({ row: r, level: r.level, lastAgent: la });
