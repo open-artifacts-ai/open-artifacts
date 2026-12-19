@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.544.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.543.2...v0.544.0) (2026-12-19)
+
+
+### Features
+
+* **dashboard:** add Hosted Built-in Agent UX behind agents.hosted_ai ([#5213](https://github.com/open-artifacts-ai/open-artifacts/issues/5213)) ([#5237](https://github.com/open-artifacts-ai/open-artifacts/issues/5237)) ([79192f7](https://github.com/open-artifacts-ai/open-artifacts/commit/79192f72e81dfa238baa7860561e6e8315211733))
+
 ## [0.543.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.543.1...v0.543.2) (2026-12-19)
 
 
