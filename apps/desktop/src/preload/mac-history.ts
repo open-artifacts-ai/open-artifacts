@@ -2,7 +2,6 @@ import {
   createSwipeGesture,
   IDLE_SWIPE_STATE,
   mountSwipeNavOverlay,
-  SWIPE_HARDWARE_GATE_MS,
   type SwipeDirection,
   type SwipeHistoryState,
   type SwipeOverlayState,
@@ -147,8 +146,6 @@ export interface HistoryNavigationController {
   setHistoryState(state: SwipeHistoryState): void;
   cancelGesture(): void;
   cancelUncommittedGesture(): void;
-  noteHardwareWheel(at?: number): void;
-  noteHardwareCmdArrow(direction: SwipeDirection, at?: number): void;
   dispose(): void;
 }
 
@@ -157,9 +154,11 @@ export interface HistoryNavigationController {
  * floating edge arrow indicator) on all platforms supporting pixel wheel
  * gestures, plus editable-safe macOS Cmd+ArrowLeft / Cmd+ArrowRight shortcuts.
  *
- * Also accepts nonce-validated artifact-iframe events forwarded by the
- * dashboard bridge, strictly gated on recent OS hardware input reported by
- * Electron's main process.
+ * Also accepts artifact-iframe events forwarded by the dashboard bridge:
+ * - `oa-desktop-frame-wheel` arrives over a private MessagePort captured by
+ *   `@oa/runtime` before any artifact script executes.
+ * - `oa-desktop-frame-key` is validated by Electron main's single-use
+ *   direction-scoped `before-input-event` gate before navigating.
  */
 export function installHistoryNavigation(opts: {
   mac: boolean;
@@ -176,9 +175,6 @@ export function installHistoryNavigation(opts: {
   };
   let disposed = false;
   let activeSource: "wheel" | "iframe-wheel" = "wheel";
-  let lastHardwareWheelAt = -Infinity;
-  let lastHardwareCmdArrow: { direction: SwipeDirection; at: number } | null =
-    null;
 
   const overlay = mountSwipeNavOverlay(doc, win);
   const canNavigate = (direction: SwipeDirection) =>
@@ -244,7 +240,6 @@ export function installHistoryNavigation(opts: {
 
   const onFrameWheel = (event: Event) => {
     if (disposed) return;
-    if (Date.now() - lastHardwareWheelAt > SWIPE_HARDWARE_GATE_MS) return;
     const detail = (event as CustomEvent<unknown>).detail;
     if (!detail || typeof detail !== "object") return;
     const { deltaX, deltaY, timeStamp, cancelable } = detail as Record<
@@ -285,14 +280,7 @@ export function installHistoryNavigation(opts: {
     if (!detail || typeof detail !== "object") return;
     const direction = (detail as Record<string, unknown>).direction;
     if (direction !== "back" && direction !== "forward") return;
-    if (
-      !lastHardwareCmdArrow ||
-      lastHardwareCmdArrow.direction !== direction ||
-      Date.now() - lastHardwareCmdArrow.at > SWIPE_HARDWARE_GATE_MS
-    )
-      return;
     if (!canNavigate(direction)) return;
-    lastHardwareCmdArrow = null;
     opts.navigate(direction, "iframe-key");
   };
 
@@ -329,12 +317,6 @@ export function installHistoryNavigation(opts: {
     },
     cancelGesture,
     cancelUncommittedGesture,
-    noteHardwareWheel(at = Date.now()) {
-      lastHardwareWheelAt = at;
-    },
-    noteHardwareCmdArrow(direction, at = Date.now()) {
-      lastHardwareCmdArrow = { direction, at };
-    },
     dispose() {
       if (disposed) return;
       disposed = true;

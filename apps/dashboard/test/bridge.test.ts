@@ -2143,7 +2143,18 @@ describe("host-mediated agent actions (#5034)", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it("forwards valid swipe.wheel and swipe.key iframe messages only in Desktop (#5227)", () => {
+  it("sets up private MessageChannel swipe port on hello and rejects window swipe.wheel (#5227)", async () => {
+    const portMessages: Array<{
+      data: unknown;
+      origin: string;
+      transfer?: unknown[];
+    }> = [];
+    const origPost = contentWindow.postMessage;
+    contentWindow.postMessage = vi.fn(
+      (data: unknown, origin: string, transfer?: unknown[]) => {
+        portMessages.push({ data, origin, transfer });
+      },
+    );
     const bridge = createBridge({
       iframe,
       url: URL_,
@@ -2165,8 +2176,29 @@ describe("host-mediated agent actions (#5034)", () => {
     window.addEventListener("oa-desktop-frame-key", onKey);
     const prevDesktop = window.oaDesktop;
     try {
-      // Non-Desktop browser ignores swipe relays.
+      // Non-Desktop browser does not create a swipe port or forward swipe.key.
       delete (window as { oaDesktop?: unknown }).oaDesktop;
+      send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
+      send({ oa: 1, type: "swipe.key", protocol: 1, direction: "back" });
+      expect(
+        portMessages.some(
+          (m) => (m.data as { t?: string } | null)?.t === "swipe.port",
+        ),
+      ).toBe(false);
+      expect(keyEvents).toHaveLength(0);
+
+      // Desktop creates a private MessageChannel on hello and transfers port2.
+      (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
+      send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
+      const portMsg = portMessages.find(
+        (m) => (m.data as { t?: string } | null)?.t === "swipe.port",
+      );
+      expect(portMsg).toBeDefined();
+      expect(portMsg?.transfer).toHaveLength(1);
+      const port2 = portMsg?.transfer?.[0] as MessagePort;
+      expect(port2).toBeInstanceOf(MessagePort);
+
+      // Window-level swipe.wheel is ALWAYS ignored (must arrive on private port1).
       send({
         oa: 1,
         type: "swipe.wheel",
@@ -2175,66 +2207,62 @@ describe("host-mediated agent actions (#5034)", () => {
         deltaY: 0,
         cancelable: true,
       });
-      send({ oa: 1, type: "swipe.key", protocol: 1, direction: "back" });
       expect(wheelEvents).toHaveLength(0);
-      expect(keyEvents).toHaveLength(0);
 
-      // Desktop forwards valid messages and clamps extreme deltas.
-      (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
-      send({
-        oa: 1,
-        type: "swipe.wheel",
-        protocol: 1,
-        deltaX: -5000,
-        deltaY: 12,
-        cancelable: true,
-      });
+      // Valid swipe.key forwards in Desktop; bad origin/direction rejected.
       send({ oa: 1, type: "swipe.key", protocol: 1, direction: "forward" });
-      // Reject wrong nonce, extra keys, non-finite deltas, non-null origin, invalid direction.
-      send(
-        {
-          oa: 1,
-          type: "swipe.wheel",
-          protocol: 1,
-          nonce: "wrong",
-          deltaX: -100,
-          deltaY: 0,
-          cancelable: true,
-        },
-        { raw: true },
-      );
-      send({
-        oa: 1,
-        type: "swipe.wheel",
-        protocol: 1,
-        deltaX: Number.NaN,
-        deltaY: 0,
-        cancelable: true,
-      });
-      send({
-        oa: 1,
-        type: "swipe.wheel",
-        protocol: 1,
-        deltaX: -100,
-        deltaY: 0,
-        cancelable: true,
-        extra: 1,
-      });
       send(
         { oa: 1, type: "swipe.key", protocol: 1, direction: "back" },
         { origin: "https://evil.test" },
       );
       send({ oa: 1, type: "swipe.key", protocol: 1, direction: "up" });
-
-      expect(wheelEvents).toHaveLength(1);
-      expect(wheelEvents[0]).toMatchObject({
-        deltaX: -2000,
-        deltaY: 12,
-        cancelable: true,
-      });
-      expect(typeof wheelEvents[0]?.timeStamp).toBe("number");
       expect(keyEvents).toEqual([{ direction: "forward" }]);
+
+      // Deliver a valid wheel sample over the private MessageChannel port2 -> port1.
+      await new Promise<void>((resolve, reject) => {
+        const done = () => {
+          try {
+            expect(wheelEvents).toHaveLength(1);
+            expect(wheelEvents[0]).toMatchObject({
+              deltaX: -2000,
+              deltaY: 12,
+              cancelable: true,
+            });
+            expect(typeof wheelEvents[0]?.timeStamp).toBe("number");
+            resolve();
+          } catch (err) {
+            reject(err);
+          } finally {
+            port2.close();
+          }
+        };
+        window.addEventListener("oa-desktop-frame-wheel", done, { once: true });
+        // Invalid payloads on port are ignored.
+        port2.postMessage({
+          oa: 1,
+          type: "swipe.wheel",
+          deltaX: Number.NaN,
+          deltaY: 0,
+          cancelable: true,
+        });
+        port2.postMessage({
+          oa: 1,
+          type: "swipe.wheel",
+          deltaX: -100,
+          deltaY: 0,
+          cancelable: true,
+          extra: 1,
+        });
+        port2.postMessage({
+          oa: 1,
+          type: "swipe.wheel",
+          deltaX: -5000,
+          deltaY: 12,
+          cancelable: true,
+        });
+      });
     } finally {
+      contentWindow.postMessage = origPost;
       window.removeEventListener("oa-desktop-frame-wheel", onWheel);
       window.removeEventListener("oa-desktop-frame-key", onKey);
       (window as { oaDesktop?: unknown }).oaDesktop = prevDesktop;

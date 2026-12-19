@@ -3,10 +3,7 @@ import {
   type HistoryNavigationController,
   installHistoryNavigation,
 } from "../preload/mac-history.ts";
-import type {
-  SwipeDirection,
-  SwipeHistoryState,
-} from "../preload/swipe-nav.ts";
+import type { SwipeHistoryState } from "../preload/swipe-nav.ts";
 
 // Each injection evaluates a fresh bundle, but the public API and its
 // subscriptions belong to the lifetime of the surviving document.
@@ -131,16 +128,6 @@ export function install(
     cancelUncommittedSwipe: () => {
       if (host[binding] === connection) {
         historyNav.cancelUncommittedGesture();
-      }
-    },
-    noteHardwareWheel: () => {
-      if (host[binding] === connection) {
-        historyNav.noteHardwareWheel();
-      }
-    },
-    noteHardwareCmdArrow: (direction: SwipeDirection) => {
-      if (host[binding] === connection) {
-        historyNav.noteHardwareCmdArrow(direction);
       }
     },
   };

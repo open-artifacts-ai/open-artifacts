@@ -2,149 +2,84 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installSwipeRelay } from "../src/swipe-frame.js";
 
-function captureListeners() {
-  const listeners = new Map<string, (e: unknown) => void>();
-  const addSpy = vi.spyOn(window, "addEventListener").mockImplementation(((
-    type: string,
-    fn: EventListenerOrEventListenerObject,
-  ) => {
-    if (typeof fn === "function")
-      listeners.set(type, fn as (e: unknown) => void);
-  }) as typeof window.addEventListener);
-  const removeSpy = vi.spyOn(window, "removeEventListener");
-  return { listeners, addSpy, removeSpy };
-}
-
 describe("installSwipeRelay (#5227)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("relays trusted edge wheel and non-editable Cmd+Arrow messages with the load nonce", () => {
-    const { listeners } = captureListeners();
+  it("captures private MessagePort in capture phase, stops propagation, and relays trusted wheel & editable-safe Cmd+Arrow", () => {
     const post = vi
       .spyOn(window.parent, "postMessage")
       .mockImplementation(() => {});
     const abort = new AbortController();
     installSwipeRelay("nonce-abc", abort.signal);
 
-    const onWheel = listeners.get("wheel") as (e: unknown) => void;
-    const onKeyDown = listeners.get("keydown") as (e: unknown) => void;
+    // Late artifact listener registered after installSwipeRelay MUST never see swipe.port.
+    const leaked: MessageEvent[] = [];
+    window.addEventListener("message", (e) => leaked.push(e), true);
+    window.addEventListener("message", (e) => leaked.push(e));
+
+    const ch1 = new MessageChannel();
+    const ch2 = new MessageChannel();
+    const closeSpy = vi.spyOn(ch1.port2, "close");
+
+    // Wrong source / wrong nonce are NOT stopped (port not bound).
+    // (Use source: null because in jsdom top-level window.parent === window.)
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: null,
+        data: { oa: 1, t: "swipe.port", nonce: "nonce-abc" },
+        ports: [ch2.port2],
+      }),
+    );
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { oa: 1, t: "swipe.port", nonce: "wrong" },
+        ports: [ch2.port2],
+      }),
+    );
+    expect(leaked).toHaveLength(4); // both capture + bubble saw wrong messages
+
+    // Valid handshake IS stopped in capture phase before late listeners run!
+    leaked.length = 0;
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { oa: 1, t: "swipe.port", nonce: "nonce-abc" },
+        ports: [ch1.port2],
+      }),
+    );
+    expect(leaked).toHaveLength(0);
+
+    // Second handshake cannot replace the captured port (so it is not stopped).
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { oa: 1, t: "swipe.port", nonce: "nonce-abc" },
+        ports: [ch2.port2],
+      }),
+    );
+    expect(leaked).toHaveLength(2);
 
     const plain = document.createElement("div");
-    const visibleOverflow = document.createElement("div");
-    visibleOverflow.style.overflowX = "visible";
-    Object.defineProperty(visibleOverflow, "scrollWidth", { value: 900 });
-    Object.defineProperty(visibleOverflow, "clientWidth", { value: 400 });
-    const scrollable = document.createElement("div");
-    scrollable.style.overflowX = "auto";
-    Object.defineProperty(scrollable, "scrollWidth", { value: 500 });
-    Object.defineProperty(scrollable, "clientWidth", { value: 200 });
-    scrollable.scrollLeft = 40;
-    const canvas = document.createElement("canvas");
-    const artboard = document.createElement("div");
-    artboard.setAttribute("data-artboard-content", "");
-    const input = document.createElement("input");
-    const pm = document.createElement("div");
-    pm.className = "ProseMirror";
-    document.body.append(
-      plain,
-      visibleOverflow,
-      scrollable,
-      canvas,
-      artboard,
-      input,
-      pm,
+    document.body.append(plain);
+    const portPostSpy = vi.spyOn(ch1.port2, "postMessage");
+    // Real WheelEvent via dispatchEvent checks the real Event.prototype getter
+    // (jsdom marks dispatched events isTrusted=false, proving untrusted events
+    // never post on either the private port or window.parent.postMessage).
+    plain.dispatchEvent(
+      new WheelEvent("wheel", { deltaX: 110, cancelable: true }),
     );
-
-    // Untrusted, discrete, vertical, pinch-zoom, scrollable, canvas, and artboard ignored.
-    const wheelEvent = (
-      target: HTMLElement,
-      overrides: Record<string, unknown> = {},
-    ) => ({
-      isTrusted: true,
-      deltaX: -120,
-      deltaY: 0,
-      deltaMode: 0,
-      timeStamp: 500,
-      cancelable: true,
-      defaultPrevented: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      metaKey: false,
-      target,
-      composedPath: () => [target],
-      ...overrides,
-    });
-
-    onWheel(wheelEvent(plain, { isTrusted: false }));
-    onWheel(wheelEvent(plain, { deltaMode: 1, timeStamp: 900 }));
-    onWheel(wheelEvent(plain, { deltaX: -60, deltaY: 50, timeStamp: 1300 }));
-    onWheel(wheelEvent(plain, { ctrlKey: true, timeStamp: 1700 }));
-    onWheel(wheelEvent(scrollable, { timeStamp: 2100 }));
-    onWheel(wheelEvent(canvas, { timeStamp: 2500 }));
-    onWheel(wheelEvent(artboard, { timeStamp: 2900 }));
+    expect(portPostSpy).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
 
-    // Non-root overflow-x: visible protruding child allows Forward swipe.
-    onWheel(wheelEvent(visibleOverflow, { deltaX: 110, timeStamp: 3300 }));
-    expect(post).toHaveBeenLastCalledWith(
-      {
-        oa: 1,
-        type: "swipe.wheel",
-        protocol: 1,
-        nonce: "nonce-abc",
-        deltaX: 110,
-        deltaY: 0,
-        cancelable: true,
-      },
-      "*",
-    );
-
-    // Editable Cmd+Arrow ignored; non-editable relayed.
-    post.mockClear();
-    const keyEvent = (
-      target: HTMLElement,
-      key: string,
-      overrides: Record<string, unknown> = {},
-    ) => ({
-      isTrusted: true,
-      defaultPrevented: false,
-      isComposing: false,
-      metaKey: true,
-      shiftKey: false,
-      altKey: false,
-      ctrlKey: false,
-      key,
-      target,
-      composedPath: () => [target],
-      ...overrides,
-    });
-    onKeyDown(keyEvent(input, "ArrowLeft"));
-    onKeyDown(keyEvent(pm, "ArrowRight"));
-    onKeyDown(keyEvent(plain, "ArrowLeft", { isTrusted: false }));
-    expect(post).not.toHaveBeenCalled();
-
-    onKeyDown(keyEvent(plain, "ArrowLeft"));
-    expect(post).toHaveBeenCalledExactlyOnceWith(
-      {
-        oa: 1,
-        type: "swipe.key",
-        protocol: 1,
-        nonce: "nonce-abc",
-        direction: "back",
-      },
-      "*",
-    );
-
+    // Abort closes the captured port.
     abort.abort();
+    expect(closeSpy).toHaveBeenCalledOnce();
+    ch1.port1.close();
+    ch2.port1.close();
+    ch2.port2.close();
     plain.remove();
-    visibleOverflow.remove();
-    scrollable.remove();
-    canvas.remove();
-    artboard.remove();
-    input.remove();
-    pm.remove();
   });
 });

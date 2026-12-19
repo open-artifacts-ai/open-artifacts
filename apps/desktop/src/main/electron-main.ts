@@ -960,7 +960,6 @@ export async function bootElectronDesktop(
   let runtimeRef: DesktopRuntime | null = null;
   let lastWheelCommit: { direction: "back" | "forward"; at: number } | null =
     null;
-  let lastHardwareWheelAt = -Infinity;
   let lastHardwareCmdArrow: {
     direction: "back" | "forward";
     at: number;
@@ -1437,11 +1436,8 @@ export async function bootElectronDesktop(
       onWheelHistoryCommit: (direction) => {
         lastWheelCommit = { direction, at: Date.now() };
       },
-      canAcceptIframeHistory: (direction, source) => {
+      canAcceptIframeKey: (direction) => {
         const now = Date.now();
-        if (source === "iframe-wheel") {
-          return now - lastHardwareWheelAt <= SWIPE_HARDWARE_GATE_MS;
-        }
         if (
           lastHardwareCmdArrow &&
           lastHardwareCmdArrow.direction === direction &&
@@ -1525,34 +1521,8 @@ export async function bootElectronDesktop(
       const cancelUncommittedSwipe = () => {
         document.cancelUncommittedSwipe();
       };
-      let lastHardwareWheelPushAt = -Infinity;
-      // Record real OS hardware input timestamps so untrusted artifact iframes
-      // cannot trigger navigation or spoof the overlay via synthetic messages.
-      wc.on("input-event", (_event, raw) => {
-        const ev = raw as { type?: string; modifiers?: string[] };
-        if (ev?.type !== "mouseWheel") return;
-        const mods = Array.isArray(ev.modifiers) ? ev.modifiers : [];
-        if (
-          mods.some((m) =>
-            [
-              "shift",
-              "control",
-              "ctrl",
-              "alt",
-              "meta",
-              "command",
-              "cmd",
-            ].includes(m),
-          )
-        )
-          return;
-        const now = Date.now();
-        lastHardwareWheelAt = now;
-        if (now - lastHardwareWheelPushAt >= 100) {
-          lastHardwareWheelPushAt = now;
-          document.noteHardwareWheel();
-        }
-      });
+      // Record real OS macOS Cmd+Arrow keyDown timestamps so untrusted
+      // artifact iframes cannot trigger navigation via forged swipe.key posts.
       wc.on("before-input-event", (_event, raw) => {
         if (platform !== "darwin") return;
         const input = raw as {
@@ -1581,7 +1551,6 @@ export async function bootElectronDesktop(
               : null;
         if (!direction) return;
         lastHardwareCmdArrow = { direction, at: Date.now() };
-        document.noteHardwareCmdArrow(direction);
       });
       wc.on("blur", cancelSwipe);
       let presenter: InstanceType<typeof BrowserWindow> | undefined;

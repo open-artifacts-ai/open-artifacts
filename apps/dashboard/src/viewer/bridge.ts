@@ -310,6 +310,50 @@ export function createBridge(opts: BridgeOptions) {
   const subs = new Map<string, Sub>();
   const streamSubs = new Map<string, Sub>();
   let disposed = false;
+  let swipeChannel: MessageChannel | null = null;
+  const setupSwipePort = () => {
+    if (
+      disposed ||
+      !window.oaDesktop?.isDesktop ||
+      typeof MessageChannel !== "function"
+    )
+      return;
+    swipeChannel?.port1.close();
+    const channel = new MessageChannel();
+    swipeChannel = channel;
+    channel.port1.onmessage = (ev: MessageEvent) => {
+      if (disposed) return;
+      const d = ev.data as Record<string, unknown> | null;
+      if (
+        d?.oa !== 1 ||
+        d.type !== "swipe.wheel" ||
+        Object.keys(d).length !== 5 ||
+        typeof d.deltaX !== "number" ||
+        !Number.isFinite(d.deltaX) ||
+        typeof d.deltaY !== "number" ||
+        !Number.isFinite(d.deltaY) ||
+        typeof d.cancelable !== "boolean"
+      )
+        return;
+      const clampDelta = (v: number) => Math.max(-2000, Math.min(2000, v));
+      // Use the parent MessageEvent clock so iframe and shell wheel events share one timeline.
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-wheel", {
+          detail: {
+            deltaX: clampDelta(d.deltaX),
+            deltaY: clampDelta(d.deltaY),
+            timeStamp: ev.timeStamp,
+            cancelable: d.cancelable,
+          },
+        }),
+      );
+    };
+    iframe.contentWindow?.postMessage(
+      { oa: 1, t: "swipe.port", nonce: current.nonce },
+      "*",
+      [channel.port2],
+    );
+  };
   let slidesActive = false;
   /** The frame's `hello` protocol, 0 until it says hello (#1698). */
   let frameProtocol = 0;
@@ -954,33 +998,6 @@ export function createBridge(opts: BridgeOptions) {
     if (
       window.oaDesktop?.isDesktop &&
       e.data?.oa === 1 &&
-      e.data.type === "swipe.wheel" &&
-      e.data.protocol === 1 &&
-      e.data.nonce === current.nonce &&
-      Object.keys(e.data).length === 7 &&
-      typeof e.data.deltaX === "number" &&
-      Number.isFinite(e.data.deltaX) &&
-      typeof e.data.deltaY === "number" &&
-      Number.isFinite(e.data.deltaY) &&
-      typeof e.data.cancelable === "boolean"
-    ) {
-      const clampDelta = (v: number) => Math.max(-2000, Math.min(2000, v));
-      // Use the parent MessageEvent clock so iframe and shell wheel events share one timeline.
-      window.dispatchEvent(
-        new CustomEvent("oa-desktop-frame-wheel", {
-          detail: {
-            deltaX: clampDelta(e.data.deltaX),
-            deltaY: clampDelta(e.data.deltaY),
-            timeStamp: e.timeStamp,
-            cancelable: e.data.cancelable,
-          },
-        }),
-      );
-      return;
-    }
-    if (
-      window.oaDesktop?.isDesktop &&
-      e.data?.oa === 1 &&
       e.data.type === "swipe.key" &&
       e.data.protocol === 1 &&
       e.data.nonce === current.nonce &&
@@ -1011,6 +1028,7 @@ export function createBridge(opts: BridgeOptions) {
         frameProtocol = m.protocol;
         welcome();
         if (shortcutsEnabled) syncShortcuts();
+        setupSwipePort();
         onHello?.();
         break;
       }
@@ -1118,6 +1136,8 @@ export function createBridge(opts: BridgeOptions) {
   const dispose = () => {
     disposed = true;
     slidesActive = false;
+    swipeChannel?.port1.close();
+    swipeChannel = null;
     abort.abort();
     window.removeEventListener("message", onMessage);
     iframe.removeEventListener("load", onLoad);

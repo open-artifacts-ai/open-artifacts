@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type {
-  SwipeDirection,
-  SwipeHistoryState,
-} from "../preload/swipe-nav.ts";
+import type { SwipeHistoryState } from "../preload/swipe-nav.ts";
 import type { WorkspaceContents } from "./workspace-ipc.ts";
 
 type Frame = WorkspaceContents["mainFrame"] & {
@@ -59,24 +56,6 @@ export function workspaceDocument(
       )
       ?.catch(() => {});
   }
-  function noteHardwareWheel() {
-    if (!current || !authorized()) return;
-    const frame: Frame = contents.mainFrame;
-    void frame
-      .executeJavaScript?.(
-        `window[${JSON.stringify(current)}]?.noteHardwareWheel()`,
-      )
-      ?.catch(() => {});
-  }
-  function noteHardwareCmdArrow(direction: SwipeDirection) {
-    if (!current || !authorized()) return;
-    const frame: Frame = contents.mainFrame;
-    void frame
-      .executeJavaScript?.(
-        `window[${JSON.stringify(current)}]?.noteHardwareCmdArrow(${JSON.stringify(direction)})`,
-      )
-      ?.catch(() => {});
-  }
   async function notify(
     dispatch: (payload: unknown, frame: Frame) => Promise<unknown>,
   ) {
@@ -130,7 +109,5 @@ export function workspaceDocument(
     setHistory,
     cancelSwipe,
     cancelUncommittedSwipe,
-    noteHardwareWheel,
-    noteHardwareCmdArrow,
   };
 }

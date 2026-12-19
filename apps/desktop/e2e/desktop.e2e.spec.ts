@@ -2433,6 +2433,143 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("#5227 OOPIF sandboxed iframe 2-finger wheel swipe navigates Back over private MessageChannel", async () => {
+    const contentServer = createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><body style="margin:0;height:100vh;background:#fff;">
+  <script>
+    (() => {
+      const nonce = "oa-e2e-5227";
+      const IS_TRUSTED = Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted").get;
+      const PORTS_OF = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "ports").get;
+      const PORT_POST = MessagePort.prototype.postMessage;
+      const STOP_IMM = Event.prototype.stopImmediatePropagation;
+      let port = null;
+      window.addEventListener("message", (e) => {
+        if (port || e.source !== window.parent) return;
+        const d = e.data;
+        if (!d || d.oa !== 1 || d.t !== "swipe.port" || d.nonce !== nonce) return;
+        const p = PORTS_OF.call(e)?.[0];
+        if (!p) return;
+        STOP_IMM.call(e);
+        port = p;
+      }, true);
+      window.addEventListener("wheel", (e) => {
+        if (!IS_TRUSTED.call(e) || !port || e.deltaMode) return;
+        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2) return;
+        PORT_POST.call(port, { oa: 1, type: "swipe.wheel", deltaX: e.deltaX, deltaY: e.deltaY, cancelable: e.cancelable });
+      }, { passive: true });
+      window.parent.postMessage({ oa: 1, type: "e2e.hello", nonce }, "*");
+    })();
+  </script>
+  <script>
+    window.__portLeaked = false;
+    window.addEventListener("message", (e) => {
+      if (e.data && e.data.t === "swipe.port") window.__portLeaked = true;
+    });
+  </script>
+  <div id="art">Sandboxed Artifact</div>
+</body></html>`);
+    });
+    await new Promise<void>((resolve) =>
+      contentServer.listen(0, "127.0.0.1", () => resolve()),
+    );
+    const contentOrigin = `http://127.0.0.1:${(contentServer.address() as AddressInfo).port}`;
+    const mock = await startMockServer({
+      frames: { content: contentOrigin, widget: "http://127.0.0.1:1" },
+    });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-swipe-oopif-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url().startsWith(`${mock.origin}/`));
+      if (!home) throw new Error("Missing Home view");
+
+      // Push /inbox then /a/artifact so canGoBack is true.
+      await home.evaluate(() => history.pushState({}, "", "/inbox"));
+      await home.evaluate(() => history.pushState({}, "", "/a/artifact"));
+      await expect(home).toHaveURL(/\/a\/artifact$/);
+      const back = chrome.getByRole("button", { name: "Back", exact: true });
+      await expect(back).toBeEnabled();
+
+      // Mount a real cross-origin OOPIF iframe.oa-vframe and perform the private
+      // MessageChannel handshake (mirroring bridge.ts + packages/runtime).
+      await home.evaluate((src) => {
+        const frame = document.createElement("iframe");
+        frame.className = "oa-vframe";
+        frame.setAttribute("sandbox", "allow-scripts");
+        frame.style.cssText =
+          "position:fixed;inset:0;width:100vw;height:100vh;border:0;";
+        const nonce = "oa-e2e-5227";
+        window.addEventListener("message", (e) => {
+          if (
+            e.source !== frame.contentWindow ||
+            e.origin !== "null" ||
+            e.data?.type !== "e2e.hello" ||
+            e.data?.nonce !== nonce
+          )
+            return;
+          const ch = new MessageChannel();
+          ch.port1.onmessage = (ev) => {
+            const d = ev.data;
+            if (d?.oa === 1 && d.type === "swipe.wheel") {
+              window.dispatchEvent(
+                new CustomEvent("oa-desktop-frame-wheel", {
+                  detail: {
+                    deltaX: d.deltaX,
+                    deltaY: d.deltaY,
+                    timeStamp: ev.timeStamp,
+                    cancelable: d.cancelable,
+                  },
+                }),
+              );
+            }
+          };
+          frame.contentWindow?.postMessage(
+            { oa: 1, t: "swipe.port", nonce },
+            "*",
+            [ch.port2],
+          );
+          frame.dataset.portReady = "1";
+        });
+        frame.src = src;
+        document.body.append(frame);
+      }, `${contentOrigin}/artifact`);
+
+      const frameEl = home.locator("iframe.oa-vframe[data-port-ready='1']");
+      await expect(frameEl).toBeAttached();
+      const frame = home.frameLocator("iframe.oa-vframe");
+      await expect(frame.locator("#art")).toBeVisible();
+      expect(
+        await frame.locator("#art").evaluate(() => {
+          return (window as unknown as { __portLeaked?: boolean }).__portLeaked;
+        }),
+      ).toBe(false);
+
+      // Perform a real horizontal wheel swipe directly over the OOPIF artifact frame.
+      const box = await frameEl.boundingBox();
+      if (!box) throw new Error("Missing OOPIF bounding box");
+      await home.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await home.mouse.wheel(-120, 0);
+      await expect(home).toHaveURL(/\/inbox$/);
+    } finally {
+      await app.close();
+      await mock.close();
+      await new Promise<void>((resolve) =>
+        contentServer.close(() => resolve()),
+      );
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("#4659 compact recovery keeps Home, Artifact and the focused picker visible", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-recovery-tabs-"));

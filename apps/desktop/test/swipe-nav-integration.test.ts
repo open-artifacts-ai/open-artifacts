@@ -3,6 +3,26 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const isWorkspaceBundle = (p: unknown) =>
+    typeof p === "string" &&
+    /(?:^|[\\/])src[\\/]main[\\/]workspace\.js$/.test(p);
+  return {
+    ...actual,
+    existsSync: (p: Parameters<typeof actual.existsSync>[0]) =>
+      isWorkspaceBundle(p) ? true : actual.existsSync(p),
+    readFileSync: ((
+      p: Parameters<typeof actual.readFileSync>[0],
+      opts?: Parameters<typeof actual.readFileSync>[1],
+    ) =>
+      isWorkspaceBundle(p)
+        ? "/* workspace bundle stub for test */"
+        : actual.readFileSync(p, opts)) as typeof actual.readFileSync,
+  };
+});
+
 import {
   createDesktopRuntime,
   type HostWebContentsViewAdapter,
@@ -42,7 +62,7 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
   }
 
   for (const { label, origin } of ORIGINS) {
-    it(`workspaceDocument injects initial history, dedups setHistory, relays swipeState/cancelSwipe, and stops on reset (${label})`, async () => {
+    it(`workspaceDocument injects initial history, dedups setHistory, calls cancelSwipe/cancelUncommittedSwipe, and stops on reset (${label})`, async () => {
       const scripts: string[] = [];
       let resolveNext: ((v: unknown) => void) | undefined;
       const executeJavaScript = vi.fn(async (code: string) => {
@@ -94,19 +114,12 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       expect(scripts).toHaveLength(1);
       expect(scripts[0]).toContain("?.setHistory(true,true)");
 
-      // cancelSwipe, cancelUncommittedSwipe, noteHardwareWheel, and noteHardwareCmdArrow
-      // forward cleanly while authorized.
+      // cancelSwipe and cancelUncommittedSwipe forward cleanly while authorized.
       doc.cancelSwipe();
       expect(scripts.at(-1)).toContain("?.cancelSwipe()");
 
       doc.cancelUncommittedSwipe();
       expect(scripts.at(-1)).toContain("?.cancelUncommittedSwipe()");
-
-      doc.noteHardwareWheel();
-      expect(scripts.at(-1)).toContain("?.noteHardwareWheel()");
-
-      doc.noteHardwareCmdArrow("forward");
-      expect(scripts.at(-1)).toContain('?.noteHardwareCmdArrow("forward")');
 
       // After reset or unauthorized, calls are no-ops.
       doc.reset();
@@ -115,8 +128,6 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       doc.setHistory({ canGoBack: false, canGoForward: false });
       doc.cancelSwipe();
       doc.cancelUncommittedSwipe();
-      doc.noteHardwareWheel();
-      doc.noteHardwareCmdArrow("back");
       expect(scripts).toHaveLength(0);
 
       resolveNext?.(undefined);
@@ -463,6 +474,7 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       on: vi.fn(),
       setWindowOpenHandler: vi.fn(),
     };
+    const mainScripts: string[] = [];
     const electron: ElectronModuleLike = {
       app: {
         isPackaged: true,
@@ -507,6 +519,13 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
             url: "https://hq.open-artifacts.app/inbox",
             origin: "https://hq.open-artifacts.app",
             send: vi.fn(),
+            executeJavaScript: vi.fn(async (code: string) => {
+              mainScripts.push(code);
+              if (code.includes(".next()")) {
+                return new Promise(() => {});
+              }
+              return undefined;
+            }),
           },
           isDestroyed: () => false,
           loadURL: vi.fn(async () => {}),
@@ -610,42 +629,23 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       emitSwipe("left");
       expect(goBack).toHaveBeenCalledTimes(2);
 
-      // Hardware-input anti-spoof gate for iframe-wheel and iframe-key:
-      // 1. Spoofed iframe-wheel without recent OS mouseWheel input-event is rejected.
-      await ws?.(
-        { sender: homeWc, senderFrame: homeWc.mainFrame },
-        { action: "history", direction: "forward", source: "iframe-wheel" },
-      );
-      expect(goForward).toHaveBeenCalledTimes(1);
-
-      // 2. Modified wheel input-event (e.g. ctrl+wheel pinch zoom) does not open gate.
-      homeWc.emit(
-        "input-event",
-        {},
-        { type: "mouseWheel", modifiers: ["control"] },
-      );
-      await ws?.(
-        { sender: homeWc, senderFrame: homeWc.mainFrame },
-        { action: "history", direction: "forward", source: "iframe-wheel" },
-      );
-      expect(goForward).toHaveBeenCalledTimes(1);
-
-      // 3. Genuine OS mouseWheel input-event opens gate and allows iframe-wheel commit.
-      homeWc.emit("input-event", {}, { type: "mouseWheel", modifiers: [] });
+      // Private-port iframe-wheel commits directly once active/visible/history-enabled
+      // and updates direction-scoped lastWheelCommit dedup.
       await ws?.(
         { sender: homeWc, senderFrame: homeWc.mainFrame },
         { action: "history", direction: "forward", source: "iframe-wheel" },
       );
       expect(goForward).toHaveBeenCalledTimes(2);
 
-      // 4. Spoofed iframe-key without recent before-input-event Cmd+Arrow is rejected.
+      // Single-use direction-scoped before-input-event gate for iframe-key:
+      // 1. Spoofed iframe-key without recent before-input-event Cmd+Arrow is rejected.
       await ws?.(
         { sender: homeWc, senderFrame: homeWc.mainFrame },
         { action: "history", direction: "back", source: "iframe-key" },
       );
       expect(goBack).toHaveBeenCalledTimes(2);
 
-      // 5. Genuine before-input-event Cmd+ArrowLeft allows one matching iframe-key commit.
+      // 2. Genuine before-input-event Cmd+ArrowLeft allows one matching iframe-key commit.
       homeWc.emit(
         "before-input-event",
         {},
@@ -676,23 +676,26 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       );
       expect(goBack).toHaveBeenCalledTimes(3);
 
-      // 6. did-navigate-in-page uses cancelUncommittedSwipe (not hard cancelSwipe).
-      const scripts: string[] = [];
-      (
-        homeWc.mainFrame as unknown as {
-          executeJavaScript?: (code: string) => Promise<unknown>;
-        }
-      ).executeJavaScript = vi.fn(async (code: string) => {
-        scripts.push(code);
-        return undefined;
-      });
+      // 3. Non-vacuous did-navigate-in-page check: ensure workspaceDocument has
+      // initialized `current` (via notify/dom-ready), then assert
+      // cancelUncommittedSwipe() IS emitted and hard cancelSwipe() is NOT emitted.
+      homeWc.emit("dom-ready");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mainScripts.join("\n")).toContain("Workspace.install(");
+      mainScripts.length = 0;
       homeWc.emit(
         "did-navigate-in-page",
         {},
         "https://hq.open-artifacts.app/inbox",
         true,
       );
-      expect(scripts.some((s) => s.includes("?.cancelSwipe()"))).toBe(false);
+      expect(
+        mainScripts.some((s) => s.includes("?.cancelUncommittedSwipe()")),
+      ).toBe(true);
+      expect(mainScripts.some((s) => s.includes("?.cancelSwipe()"))).toBe(
+        false,
+      );
     } finally {
       booted?.runtime?.stop();
     }

@@ -625,7 +625,7 @@ describe("Puck geometry & Shadow DOM overlay", () => {
     });
   });
 
-  it("gates iframe-relayed wheel and Cmd+Arrow events on recent OS hardware input and disables Cmd+Arrow on Windows", () => {
+  it("handles private-port iframe wheel events, gates history boundaries, and disables Cmd+Arrow on Windows", () => {
     vi.useFakeTimers();
     try {
       const navigate = vi.fn();
@@ -637,8 +637,7 @@ describe("Puck geometry & Shadow DOM overlay", () => {
 
       expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
 
-      // Spoofed iframe wheel without recent OS hardware wheel is ignored.
-      ctrl.setHistoryState({ canGoBack: true, canGoForward: false });
+      // History false suppresses iframe wheel even when dispatched from the private port.
       window.dispatchEvent(
         new CustomEvent("oa-desktop-frame-wheel", {
           detail: { deltaX: -120, deltaY: 0, timeStamp: 500, cancelable: true },
@@ -646,8 +645,8 @@ describe("Puck geometry & Shadow DOM overlay", () => {
       );
       expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
 
-      // Genuine hardware wheel opens the 250ms gate and commits with "iframe-wheel".
-      ctrl.noteHardwareWheel();
+      // Enable history and commit via private-port iframe wheel with "iframe-wheel".
+      ctrl.setHistoryState({ canGoBack: true, canGoForward: false });
       window.dispatchEvent(
         new CustomEvent("oa-desktop-frame-wheel", {
           detail: { deltaX: -120, deltaY: 0, timeStamp: 900, cancelable: true },
@@ -662,25 +661,8 @@ describe("Puck geometry & Shadow DOM overlay", () => {
       vi.advanceTimersByTime(SWIPE_COMMIT_MS);
       expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
 
-      // History false suppresses iframe wheel even with fresh hardware input.
-      navigate.mockClear();
-      ctrl.setHistoryState({ canGoBack: false, canGoForward: false });
-      ctrl.noteHardwareWheel();
-      window.dispatchEvent(
-        new CustomEvent("oa-desktop-frame-wheel", {
-          detail: {
-            deltaX: -120,
-            deltaY: 0,
-            timeStamp: 1400,
-            cancelable: true,
-          },
-        }),
-      );
-      expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
-
       // Windows (mac: false) ignores both Cmd+ArrowLeft and iframe Cmd+Arrow.
-      ctrl.setHistoryState({ canGoBack: true, canGoForward: false });
-      ctrl.noteHardwareCmdArrow("back");
+      navigate.mockClear();
       window.dispatchEvent(
         new KeyboardEvent("keydown", {
           metaKey: true,
@@ -697,20 +679,14 @@ describe("Puck geometry & Shadow DOM overlay", () => {
 
       ctrl.dispose();
 
-      // macOS accepts iframe Cmd+Arrow only once with a fresh matching hardware keypress.
+      // macOS forwards iframe Cmd+Arrow to main process (which enforces the
+      // single-use direction-scoped before-input-event gate).
       const macNav = vi.fn();
       const macCtrl = installHistoryNavigation({
         mac: true,
-        initialHistory: { canGoBack: true, canGoForward: true },
+        initialHistory: { canGoBack: false, canGoForward: true },
         navigate: macNav,
       });
-      window.dispatchEvent(
-        new CustomEvent("oa-desktop-frame-key", {
-          detail: { direction: "back" },
-        }),
-      );
-      expect(macNav).not.toHaveBeenCalled();
-      macCtrl.noteHardwareCmdArrow("forward");
       window.dispatchEvent(
         new CustomEvent("oa-desktop-frame-key", {
           detail: { direction: "back" },
@@ -723,13 +699,6 @@ describe("Puck geometry & Shadow DOM overlay", () => {
         }),
       );
       expect(macNav).toHaveBeenCalledExactlyOnceWith("forward", "iframe-key");
-      // Single-use token is consumed so replay is blocked.
-      window.dispatchEvent(
-        new CustomEvent("oa-desktop-frame-key", {
-          detail: { direction: "forward" },
-        }),
-      );
-      expect(macNav).toHaveBeenCalledTimes(1);
       macCtrl.dispose();
     } finally {
       vi.useRealTimers();
@@ -914,7 +883,6 @@ describe("Puck geometry & Shadow DOM overlay", () => {
         initialHistory: { canGoBack: true, canGoForward: true },
         navigate: vi.fn(),
       });
-      ctrl.noteHardwareWheel();
       window.dispatchEvent(
         new CustomEvent("oa-desktop-frame-wheel", {
           detail: { deltaX: -60, deltaY: 0, timeStamp: 500, cancelable: true },
