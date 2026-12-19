@@ -10,7 +10,7 @@ const LIVE_MS = DEBOUNCE_MS + 3_000;
 
 const LANDING = "Cd5fGhJkLm6nPqRs"; // owned, private, v2 current
 
-/** The artifact: says hello, and reports the first pointerdown like the runtime. */
+/** The artifact: says hello, and reports dirty form edits (input/change) like the runtime. */
 const ARTIFACT = `<!doctype html><style>body{font:16px system-ui;margin:24px}</style>
 <script>
   const nonce = new URLSearchParams(location.hash.slice(1)).get("oa");
@@ -19,8 +19,14 @@ const ARTIFACT = `<!doctype html><style>body{font:16px system-ui;margin:24px}</s
       document.documentElement.dataset.oaReady = "1";
   });
   parent.postMessage({ oa: 1, type: "hello", protocol: 1, kind: "html", nonce }, "*");
-  addEventListener("pointerdown", () =>
-    parent.postMessage({ oa: 1, type: "interacted", nonce }, "*"), { once: true });
+  const markDirty = (e) => {
+    if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)) return;
+    removeEventListener("input", markDirty, true);
+    removeEventListener("change", markDirty, true);
+    parent.postMessage({ oa: 1, type: "interacted", nonce }, "*");
+  };
+  addEventListener("input", markDirty, true);
+  addEventListener("change", markDirty, true);
 </script><h1>Q3 pipeline</h1><input aria-label="Note" value="Follow up with Ac">`;
 
 test.beforeEach(async ({ context }) => {
@@ -60,8 +66,11 @@ const loaded = async (page: Page) => {
   ).toHaveAttribute("data-oa-ready", "1");
 };
 
-const touchFrame = (page: Page) =>
+const clickFrame = (page: Page) =>
   page.frameLocator("iframe.oa-vframe").getByRole("heading").click();
+
+const dirtyFrameInput = (page: Page) =>
+  page.frameLocator("iframe.oa-vframe").getByLabel("Note").fill("Unsaved note");
 
 /** Attached to the report; also saved to $SHOTS_DIR (the PR's shots). */
 const shot = async (page: Page, name: string) => {
@@ -108,12 +117,12 @@ const shot = async (page: Page, name: string) => {
       await shot(page, `swapped-dashboard-${tag}`);
     });
 
-    test(`dashboard: touched shows the chip, View swaps (${tag})`, async ({
+    test(`dashboard: dirty form input shows the chip, View swaps (${tag})`, async ({
       page,
     }) => {
       await page.goto(`/a/${LANDING}`);
       await loaded(page);
-      await touchFrame(page);
+      await dirtyFrameInput(page);
       const before = await page.locator("iframe.oa-vframe").getAttribute("src");
       const v = await publish(page);
       const view = page.getByRole("button", { name: `View version ${v}` });
@@ -150,7 +159,7 @@ const shot = async (page: Page, name: string) => {
       await expect(page.getByText(`Updated to v${v}`)).toHaveCount(0, {
         timeout: 5_000,
       });
-      await touchFrame(page);
+      await dirtyFrameInput(page);
       v = await publish(page);
       const pill = page.getByRole("button", { name: `View version ${v}` });
       await expect(pill).toBeVisible({ timeout: LIVE_MS });
@@ -194,7 +203,7 @@ test("a burst of versions: one chip with the newest number", async ({
 }) => {
   await page.goto(`/a/${LANDING}`);
   await loaded(page);
-  await touchFrame(page);
+  await dirtyFrameInput(page);
   await publish(page);
   await publish(page);
   const v = await publish(page);
@@ -209,32 +218,38 @@ test("a burst of versions: one chip with the newest number", async ({
 });
 
 for (const width of [390, 1280]) {
-  test(`flagged viewer auto-swaps an untouched frame on publish at ${width}px`, async ({
+  test(`flagged viewer auto-swaps after generic click and shows Updated note at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
     await page.goto(`/a/${LANDING}?flags=viewer.top_nav_v2`);
     await loaded(page);
+    await clickFrame(page);
     const frame = page.locator("iframe.oa-vframe");
     const before = await frame.getAttribute("src");
     const latest = page.getByRole("button", { name: "New version" });
     await expect(latest).toHaveCount(0);
-    await publish(page);
+    const v = await publish(page);
     await expect(
       page.locator(".oa-vlayer:not([inert]) iframe.oa-vframe"),
     ).not.toHaveAttribute("src", before ?? "", { timeout: LIVE_MS });
+    const chip = page.locator(".oa-vlayer:not([inert]) [data-versions-chip]");
+    await expect(chip).toHaveClass(/\bvchip\b.*\bupdated\b/, {
+      timeout: LIVE_MS,
+    });
+    await expect(chip).toContainText(`Updated to v${v}`);
     await expect(latest).toHaveCount(0);
     await loaded(page);
     expect(await frame.getAttribute("src")).not.toBe(before);
   });
 
-  test(`flagged viewer holds a touched frame until New version is clicked at ${width}px`, async ({
+  test(`flagged viewer holds a dirty frame until New version is clicked at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
     await page.goto(`/a/${LANDING}?flags=viewer.top_nav_v2`);
     await loaded(page);
-    await touchFrame(page);
+    await dirtyFrameInput(page);
     const frame = page.locator("iframe.oa-vframe");
     const before = await frame.getAttribute("src");
     const latest = page.getByRole("button", { name: "New version" });

@@ -66,7 +66,7 @@ function usePausableTimer(ms: number, onExpire: () => void) {
     const sync = () => {
       const open =
         document.querySelector(
-          "[role=menu],[role=dialog],[role=alertdialog],[data-oa-composing]",
+          "[role=menu],[role=dialog]:not([data-inbox-tray]),[role=alertdialog],[data-oa-composing]",
         ) !== null;
       if (open === surfaceHeld) return;
       surfaceHeld = open;
@@ -80,7 +80,7 @@ function usePausableTimer(ms: number, onExpire: () => void) {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["role", "data-oa-composing"],
+      attributeFilter: ["role", "data-oa-composing", "data-inbox-tray"],
     });
     return () => {
       observer.disconnect();

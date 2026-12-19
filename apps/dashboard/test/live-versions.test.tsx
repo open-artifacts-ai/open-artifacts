@@ -126,7 +126,7 @@ describe("live versions: the safe swap", () => {
     );
   });
 
-  it("touched (runtime interacted): the chip, and the frame never reloads", async () => {
+  it("dirty form input (runtime interacted): the chip, and the frame never reloads", async () => {
     const first = await open(viewerPath(OWNED));
     post(first, "interacted");
     await publish();
@@ -273,7 +273,7 @@ describe("live versions: the safe swap", () => {
     expect(screen.queryByRole("button", { name: /View version/ })).toBeNull();
   });
 
-  it("focus inside the frame (window blur): touched", async () => {
+  it("focus inside the frame (window blur) does not block auto-swap (#5214)", async () => {
     const first = await open(viewerPath(OWNED));
     first.focus();
     act(() => {
@@ -281,9 +281,10 @@ describe("live versions: the safe swap", () => {
     });
     await settle(10);
     await publish();
-    expect(
-      await screen.findByRole("button", { name: "View version 3" }, LONG),
-    ).toBeTruthy();
+    const next = await frame(first);
+    fireEvent.load(next);
+    expect(await screen.findByText("Updated to v3")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /View version/ })).toBeNull();
   });
 
   it("an explicit version never swaps or chips: the older-version banner says so", async () => {

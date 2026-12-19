@@ -92,6 +92,8 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
   let paused = false;
   /** A connect failed: wait for `retry` (a window focus) instead. */
   let idle = false;
+  /** Dropped after a prior hello: waiting on exponential backoff timer. */
+  let backingOff = false;
   /** Some connect in this life got a hello: the server takes us, so keep trying. */
   let everHello = false;
   /** A gone's retryAfterMs (#816): no reconnect before this time. */
@@ -100,6 +102,7 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
   const open = () => {
     if (stopped || paused) return;
     idle = false;
+    backingOff = false;
     let hello = false;
     let you: string | undefined;
     let lastReply = 0;
@@ -165,6 +168,7 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
         idle = true;
         return;
       }
+      backingOff = true;
       const delay = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** attempt++);
       timer = setTimeout(open, delay);
     };
@@ -173,6 +177,8 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
   const gone = (sock: WebSocket, reason: GoneReason, retryAfterMs?: number) => {
     if (paused) return;
     paused = true;
+    idle = false;
+    backingOff = false;
     reset();
     notBefore = Date.now() + clampRetryHint(retryAfterMs);
     if (ws === sock) ws = null;
@@ -195,9 +201,30 @@ export function connectArtifactEvents(opts: ArtifactEventsOptions) {
       if (wait > 0) timer = setTimeout(open, wait);
       else open();
     },
-    /** After a failed first connect: one more try (focus, visible, online). */
+    /** After a failed connect or backoff drop: reconnect right away (focus, visible, online). */
     retry() {
-      if (stopped || paused || !idle) return;
+      if (stopped || paused) return;
+      if (
+        ws &&
+        ws.readyState !== WebSocket.CLOSED &&
+        ws.readyState !== WebSocket.CLOSING
+      )
+        return;
+      if (ws) {
+        const old = ws;
+        ws = null;
+        reset();
+        old.close();
+        clearTimeout(timer);
+        timer = undefined;
+        attempt = 0;
+        open();
+        return;
+      }
+      if (!idle && !backingOff) return;
+      clearTimeout(timer);
+      timer = undefined;
+      attempt = 0;
       open();
     },
     close() {

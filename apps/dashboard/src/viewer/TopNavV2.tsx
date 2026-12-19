@@ -1107,6 +1107,7 @@ export function TopNavV2({
           data-topnav-actions=""
           className="flex shrink-0 items-center gap-[5px]"
         >
+          {embedded && !phone && live}
           {!phone && actions}
           {embedded?.openFull}
         </div>

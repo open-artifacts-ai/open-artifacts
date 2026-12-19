@@ -12,7 +12,10 @@ import { isSafeSwap } from "../src/viewer/useLiveVersions";
 
 class FakeWS {
   static all: FakeWS[] = [];
+  static CONNECTING = 0;
   static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
   readyState = FakeWS.OPEN;
   onmessage: ((e: { data: unknown }) => void) | null = null;
   onclose: ((e: { code: number }) => void) | null = null;
@@ -196,8 +199,8 @@ describe("events socket", () => {
     expect(FakeWS.all).toHaveLength(2);
   });
 
-  it("a drop after a working connect reconnects with backoff", () => {
-    const { onDown } = mk();
+  it("a drop after a working connect reconnects with backoff, and retry() wakes it immediately", () => {
+    const { c, onDown } = mk();
     last().frame({ type: "hello", version: 1 });
     last().closed(1006);
     expect(onDown).toHaveBeenCalledTimes(1);
@@ -205,6 +208,19 @@ describe("events socket", () => {
     expect(FakeWS.all).toHaveLength(1);
     vi.advanceTimersByTime(1);
     expect(FakeWS.all).toHaveLength(2);
+    // Drop again -> now waiting on 2s backoff; retry() on wake reconnects immediately.
+    last().closed(1006);
+    vi.advanceTimersByTime(500);
+    expect(FakeWS.all).toHaveLength(2);
+    c.retry();
+    expect(FakeWS.all).toHaveLength(3);
+    // Cancelling backoff must not fire a duplicate timer later.
+    vi.advanceTimersByTime(5_000);
+    expect(FakeWS.all).toHaveLength(3);
+    // A half-closed socket (readyState CLOSED before onclose) also reconnects on retry().
+    last().readyState = FakeWS.CLOSED;
+    c.retry();
+    expect(FakeWS.all).toHaveLength(4);
   });
 
   it("a reconnect that fails before hello keeps backing off, capped", () => {
@@ -321,11 +337,11 @@ describe("events socket", () => {
   });
 });
 
-describe("safe swap (Design's Spec for B)", () => {
+describe("safe swap (dirty-input safety, #5214)", () => {
   const all = {
     following: true,
     hello: true,
-    touched: false,
+    dirty: false,
     engaged: false,
     chromeOpen: false,
   };
@@ -333,10 +349,10 @@ describe("safe swap (Design's Spec for B)", () => {
     [{}, true],
     [{ following: false }, false],
     [{ hello: false }, false],
-    [{ touched: true }, false],
+    [{ dirty: true }, false],
     [{ chromeOpen: true }, false],
     [{ engaged: true }, false],
-    [{ hello: false, touched: true }, false],
+    [{ hello: false, dirty: true }, false],
     [{ following: false, chromeOpen: true }, false],
   ])("%o → swap %s", (patch, swap) => {
     expect(isSafeSwap({ ...all, ...patch })).toBe(swap);

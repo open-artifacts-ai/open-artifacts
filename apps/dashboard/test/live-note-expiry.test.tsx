@@ -111,3 +111,40 @@ it("balances an existing menu hold through StrictMode effect replay", async () =
   act(() => vi.advanceTimersByTime(1));
   expect(screen.queryByText(/Updated to v/)).toBeNull();
 });
+
+it("expires cleanly inside InboxTray ([role=dialog][data-inbox-tray]) while still pausing on real dialogs", async () => {
+  const view = render(
+    <div role="dialog" data-inbox-tray="">
+      <Slot />
+    </div>,
+  );
+  expect(screen.getByText("Updated to v2")).toBeTruthy();
+  // Inside InboxTray alone, the timer is NOT paused and expires after NOTE_MS.
+  act(() => vi.advanceTimersByTime(NOTE_MS - 1));
+  expect(screen.getByText("Updated to v2")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.queryByText(/Updated to v/)).toBeNull();
+
+  // A nested real dialog (without data-inbox-tray) inside InboxTray still pauses expiry.
+  act(() => swap({ version: 3, prev: 2 }));
+  expect(screen.getByText("Updated to v3")).toBeTruthy();
+  await act(async () => {
+    view.rerender(
+      <div role="dialog" data-inbox-tray="">
+        <Slot />
+        <div role="dialog" />
+      </div>,
+    );
+  });
+  act(() => vi.advanceTimersByTime(NOTE_MS * 2));
+  expect(screen.getByText("Updated to v3")).toBeTruthy();
+  await act(async () => {
+    view.rerender(
+      <div role="dialog" data-inbox-tray="">
+        <Slot />
+      </div>,
+    );
+  });
+  act(() => vi.advanceTimersByTime(NOTE_MS));
+  expect(screen.queryByText(/Updated to v/)).toBeNull();
+});

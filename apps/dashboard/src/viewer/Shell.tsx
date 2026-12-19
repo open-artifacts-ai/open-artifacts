@@ -379,7 +379,8 @@ function Viewer({
   gone = null,
   onFrame,
   onReady,
-  onTouched,
+  onFrameHello,
+  onDirty,
   onScroll,
   restoreScroll,
   onAccessLost,
@@ -431,12 +432,14 @@ function Viewer({
   newer?: boolean;
   onLatest?: () => void;
   gone?: Gone | null;
-  /** Registers this frame's state (hello, touched) for the safe-swap rule. */
+  /** Registers this frame's state (hello, dirty, engaged) for the safe-swap rule. */
   onFrame?: (s: FrameState) => void;
   /** The artifact loaded (or failed to): a preloaded layer can be shown. */
   onReady?: () => void;
-  /** The viewer touched the frame (runtime `interacted`, or focus inside it). */
-  onTouched?: () => void;
+  /** The artifact runtime announced hello for this frame. */
+  onFrameHello?: () => void;
+  /** The frame became dirty (unsaved form/input mutation or in-frame navigation). */
+  onDirty?: () => void;
   /** The shown frame scrolled. */
   onScroll?: (pos: ScrollPos) => void;
   /** A live swap's new frame: where to scroll once it says hello. */
@@ -1633,14 +1636,21 @@ function Viewer({
   // URL; one reload per frame load, so a double click counts once.
   const cpu = useCpuSignals(role, plan);
   // Since this frame's last intentional load: did the runtime say hello, has
-  // the viewer touched it. Read by the safe-swap rule.
+  // the viewer mutated unsaved form/input state, or is the frame engaged. Read
+  // by the safe-swap rule.
   const fs = useRef<FrameState>({
     hello: false,
-    touched: false,
+    dirty: false,
     engaged: false,
   });
-  const cbs = useRef({ onReady, onTouched, onAccessLost, onScroll });
-  cbs.current = { onReady, onTouched, onAccessLost, onScroll };
+  const cbs = useRef({
+    onReady,
+    onFrameHello,
+    onDirty,
+    onAccessLost,
+    onScroll,
+  });
+  cbs.current = { onReady, onFrameHello, onDirty, onAccessLost, onScroll };
   // #3037: the live data boxes this page's code has called for. The layer
   // remounts per version, so a new version starts the marks over.
   const [usedCaps, setUsedCaps] = useState<ReadonlySet<keyof Capabilities>>(
@@ -1649,24 +1659,26 @@ function Viewer({
   const noteUse = useCallback((cap: keyof Capabilities) => {
     setUsedCaps((prev) => (prev.has(cap) ? prev : new Set(prev).add(cap)));
   }, []);
+  // Fixed at mount: a swap shows this layer on load, before its hello.
+  const restore = useRef(restoreScroll);
+  // Register before the native effect so frames.current.get(version) never misses on cache hits.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: register the same native frame when the version changes
+  useEffect(() => {
+    onFrame?.(fs.current);
+  }, [version]);
   useEffect(() => {
     if (!native) return;
     fs.current.nativeDesign = true;
     fs.current.hello = true;
     cbs.current.onReady?.();
+    cbs.current.onFrameHello?.();
   }, [native]);
-  // Fixed at mount: a swap shows this layer on load, before its hello.
-  const restore = useRef(restoreScroll);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: register the same native frame when the version changes
-  useEffect(() => {
-    onFrame?.(fs.current);
-  }, [version]);
-  const touch = useCallback(() => {
-    if (fs.current.touched) return;
-    fs.current.touched = true;
-    cbs.current.onTouched?.();
+  const markDirty = useCallback(() => {
+    if (fs.current.dirty) return;
+    fs.current.dirty = true;
+    cbs.current.onDirty?.();
   }, []);
-  slideTouchRef.current = touch;
+  slideTouchRef.current = markDirty;
   const helloSeen = useRef(false);
   const slowTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dismissed = useRef(false);
@@ -2134,17 +2146,18 @@ function Viewer({
     renavigated.current = true;
     setSlideReport(undefined);
     // The viewer followed a link inside the artifact.
-    touch();
+    markDirty();
     // No bridge, so no hello: the slow notice would be wrong.
     clearTimeout(slowTimer.current);
     setSlow(false);
     setRenav(live);
-  }, [live, touch]);
+  }, [live, markDirty]);
   const frameKey = frame.key;
   const onHello = useCallback(() => {
     setPaintedKey(frameKey);
     helloSeen.current = true;
     fs.current.hello = true;
+    cbs.current.onFrameHello?.();
     clearTimeout(slowTimer.current);
     setSlow(false);
   }, [frameKey]);
@@ -2196,7 +2209,7 @@ function Viewer({
     reloading.current = true;
     helloSeen.current = false;
     fs.current.hello = false;
-    fs.current.touched = false;
+    fs.current.dirty = false;
     fs.current.engaged = false;
     viewerElement.current?.removeAttribute("data-frame-engaged");
     clearTimeout(slowTimer.current);
@@ -2377,7 +2390,7 @@ function Viewer({
       onRenavigated,
       onNavigate: onArtifactNavigate,
       onOpen: onArtifactOpen,
-      onInteracted: touch,
+      onInteracted: markDirty,
       onSlideState: (state) => setSlideReport({ frame: el, state }),
       onSlideEscape: () => slideEscape.current(),
       // #4513: Cmd/Ctrl+K pressed inside the page's frame (no-op unless the palette is mounted).
@@ -2403,24 +2416,13 @@ function Viewer({
     version,
     onHello,
     onRenavigated,
-    touch,
+    markDirty,
     gone,
     noteUse,
     liveAsks,
     agentHost,
     askSlots,
   ]);
-
-  // Focus moved into the frame (a window blur with the frame active): touched.
-  useEffect(() => {
-    if (!el) return;
-    const onBlur = () =>
-      setTimeout(() => {
-        if (document.activeElement === el) touch();
-      }, 0);
-    window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
-  }, [el, touch]);
 
   // A preload that can't load the artifact still swaps in, to show why.
   const failed = !url && Boolean(content.current || content.error);
@@ -2881,7 +2883,7 @@ function Viewer({
           author={
             versionInfo?.version === version ? versionInfo.createdBy : undefined
           }
-          onReview={touch}
+          onReview={markDirty}
           onView={(n) => void navigate({ to: viewerPath(artifact.id, n) })}
         />
       )}
@@ -3787,7 +3789,7 @@ function Viewer({
                         reading={readingSlides}
                         setReading={setReadingSlides}
                         send={sendSlideCommand}
-                        onInteract={touch}
+                        onInteract={markDirty}
                         presenting={presentingSlides}
                         onPresent={() => {
                           if (!presentingSlides && slideCanEdit) {
@@ -3875,7 +3877,7 @@ function Viewer({
                         reading={readingSlides}
                         setReading={setReadingSlides}
                         send={sendSlideCommand}
-                        onInteract={touch}
+                        onInteract={markDirty}
                         presenting={presentingSlides}
                         onPresent={togglePresentation}
                         canPresenter={
@@ -4018,10 +4020,10 @@ export function Shell(props: ShellProps) {
   return <ArtifactShell key={props.id} {...props} />;
 }
 
-/** A menu or dialog is open, or a comment/inline edit is in progress (the side panel doesn't count: it sits beside the frame). */
+/** A menu or dialog is open, or a comment/inline/ask edit or undo-send is in progress (the side panel doesn't count: it sits beside the frame). */
 const chromeOpen = () =>
   document.querySelector(
-    '[role="menu"],[role="dialog"]:not([data-inbox-tray]),[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing]',
+    '[role="menu"],[role="dialog"]:not([data-inbox-tray]),[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing],.oa-ask-composer,[data-ask] textarea,[data-edit-source-pane],.ask-undo .snack:not(.sent)',
   ) !== null;
 
 function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
@@ -4089,10 +4091,10 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     doc: data ? isDocArtifact(data) : false,
     inlineSaveInFlight,
     actionLabel: topNavV2 && !chromeless ? "New version" : undefined,
-    frame: () =>
-      frames.current.get(shownRef.current ?? -1) ?? {
+    frame: (ver) =>
+      frames.current.get(ver ?? shownRef.current ?? -1) ?? {
         hello: false,
-        touched: true,
+        dirty: true,
         engaged: false,
       },
     chromeOpen: () =>
@@ -4195,7 +4197,10 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     nativeLayer.current ??= shownRef.current;
   shownRef.current = version;
   const preload = live.preload?.version;
-  const newer = live.latest > (v ?? preload ?? version);
+  const newer =
+    v !== undefined
+      ? live.latest > v
+      : live.held !== null && live.held.version > (preload ?? version);
   const docFollows = v === undefined && isDocArtifact(data);
   const layers = [
     ...(live.leaving !== null && live.leaving !== version
@@ -4287,7 +4292,8 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
               gone={live.gone}
               onFrame={(s) => frames.current.set(n, s)}
               onReady={() => live.ready(n)}
-              onTouched={shown ? live.touched : undefined}
+              onFrameHello={() => live.hello(n)}
+              onDirty={shown ? live.markDirty : undefined}
               onScroll={
                 shown
                   ? (p) => {
