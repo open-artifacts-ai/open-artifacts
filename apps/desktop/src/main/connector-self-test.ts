@@ -158,9 +158,35 @@ export function testConnector(
       child.stdin.destroy();
       child.stdout.destroy();
       child.stderr.destroy();
-      if (child.exitCode === null && child.signalCode === null)
+      const alive = child.exitCode === null && child.signalCode === null;
+      if (!alive || typeof child.pid !== "number") {
+        if (alive) child.kill("SIGKILL");
+        resolve(result);
+        return;
+      }
+      // Wait for the OS to reap the child before resolving so Windows releases
+      // the executable image lock (e.g. node.exe) prior to cleanup or refresh.
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        child.off("exit", settle);
+        child.off("close", settle);
+        child.off("error", settle);
+        resolve(result);
+      };
+      child.once("exit", settle);
+      child.once("close", settle);
+      child.once("error", settle);
+      try {
         child.kill("SIGKILL");
-      resolve(result);
+      } catch {
+        settle();
+        return;
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        settle();
+      }
     }
     function fail(message: string, at: ProbeFailure["stage"] = stage()) {
       finish({ ok: false, stage: at, error: diagnostic(message) });

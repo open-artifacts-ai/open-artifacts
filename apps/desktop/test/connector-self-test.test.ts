@@ -206,7 +206,12 @@ describe("private launcher and stdio failure boundaries (#4847)", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    });
   });
   it("can still run the native interpreter after the app moves and refreshes the same paths", async () => {
     const app = join(
@@ -381,5 +386,23 @@ describe("private launcher and stdio failure boundaries (#4847)", () => {
       error: expect.stringMatching(/too long/),
     });
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it("waits for the spawned probe process to exit before resolving", async () => {
+    const pidFile = join(dir, "probe.pid");
+    const source = `
+      const fs = require("node:fs");
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      process.stdin.resume();
+      process.stdin.once("data", () => {
+        console.log(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", serverInfo: { name: "open-artifacts", websiteUrl: ${JSON.stringify(origin)} } } }));
+        console.log(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [{ name: "publish_artifact" }] } }));
+      });
+    `;
+    const result = await testConnector(processLaunch(source), origin);
+    expect(result).toEqual({ ok: true });
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(Number.isInteger(pid) && pid > 0).toBe(true);
+    // Process must already be reaped so Windows does not fail unlink with EPERM.
+    expect(() => process.kill(pid, 0)).toThrow();
   });
 });
