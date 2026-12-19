@@ -105,3 +105,49 @@ export const CODEX_REFUSALS = {
   oneExec:
     "this exec already made an Open Artifacts bus call. Make each Open Artifacts bus call in its own exec.",
 } as const;
+
+/** Used by T3 Code token checks, daemon event keys, and adapter refusal handling. */
+export const T3CODE_TOKEN_BINDING_ERRORS = {
+  t3code_token_unbound:
+    "t3code-token.json is not bound to a verified T3 Code origin or instance. Run 'oa-bus install --t3code-oauth'",
+  t3code_token_origin_mismatch:
+    "t3code-token.json origin does not match running T3 Code server. Run 'oa-bus install --t3code-oauth'",
+  t3code_token_home_mismatch:
+    "t3code-token.json instance home does not match T3CODE_HOME. Run 'oa-bus install --t3code-oauth'",
+} as const;
+
+/** Canonical T3 Code refusal messages shared between daemon attestation and adapters. */
+export const T3CODE_REFUSALS = {
+  ...T3CODE_TOKEN_BINDING_ERRORS,
+  t3code_bad_ref: "T3 Code hello agent_ref must be t3code:<threadId>",
+  t3code_thread_id_mismatch: "T3 Code hello thread_id mismatch",
+  t3code_session_id_mismatch: "T3 Code hello session_id mismatch",
+  t3code_missing_codex_meta:
+    "T3 Code Codex hello is missing Codex identity metadata",
+  t3code_not_running:
+    "T3 Code server is not running (missing server-runtime.json)",
+  t3code_not_running_short: "T3 Code server is not running",
+  t3code_not_descendant:
+    "caller is not a descendant of the T3 Code server process",
+  t3code_env_unreadable:
+    "could not verify caller process T3CODE_THREAD_ID environment",
+  t3code_thread_mismatch:
+    "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
+  t3code_token_missing:
+    "T3 Code session token is missing. Run 'oa-bus install --t3code-oauth'",
+  t3code_token_rejected:
+    "T3 Code session token was rejected. Run 'oa-bus install --t3code-oauth'",
+  t3code_thread_not_found: "T3 Code thread was not found",
+  t3code_cwd_mismatch:
+    "caller working directory does not match T3 Code thread workspace",
+  t3code_proc_cwd_mismatch:
+    "caller process cwd does not match T3 Code thread workspace",
+  t3code_no_workspace:
+    "could not resolve the T3 Code thread's workspace (no worktreePath, and its project's workspaceRoot was not found)",
+} as const;
+
+/** Additional static T3 Code token file refusals surfaced verbatim to the user. */
+export const T3CODE_EXTRA_REFUSALS = [
+  "t3code-token.json must have mode 0600 (run chmod 600)",
+  "t3code-token.json is not bound to T3CODE_HOME. Run 'oa-bus install --t3code-oauth'",
+] as const;

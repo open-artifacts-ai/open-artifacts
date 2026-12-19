@@ -22,7 +22,7 @@ import {
   procStartOf,
   resolveT3CodeHome,
 } from "@oa/bus-adapter-claude-code";
-import { systemTool } from "@oa/bus-ipc";
+import { systemTool, T3CODE_TOKEN_BINDING_ERRORS } from "@oa/bus-ipc";
 import { parseProcNetTcp } from "../presence/attached.ts";
 import { lstartEpoch } from "../presence/opencode.ts";
 import { isRunning } from "./claude.ts";
@@ -1120,15 +1120,8 @@ export function inspectT3CodeToken(
   };
 }
 
-/** Used by both the token checks and the daemon's event keys. */
-export const T3CODE_TOKEN_BINDING_ERRORS = {
-  t3code_token_unbound:
-    "t3code-token.json is not bound to a verified T3 Code origin or instance. Run 'oa-bus install --t3code-oauth'",
-  t3code_token_origin_mismatch:
-    "t3code-token.json origin does not match running T3 Code server. Run 'oa-bus install --t3code-oauth'",
-  t3code_token_home_mismatch:
-    "t3code-token.json instance home does not match T3CODE_HOME. Run 'oa-bus install --t3code-oauth'",
-} as const;
+/** Re-exported from `@oa/bus-ipc` for daemon callers and tests. */
+export { T3CODE_TOKEN_BINDING_ERRORS };
 
 /**
  * Verifies that a stored T3 Code bearer token is explicitly bound to the target

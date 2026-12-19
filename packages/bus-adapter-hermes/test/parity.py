@@ -19,6 +19,7 @@ CALLS = {
     "messageHeader": copy.message_header,
     "deliveredText": copy.delivered_text,
     "oversizedText": copy.oversized_text,
+    "fetchedBodyText": copy.fetched_body_text,
     "excerptOf": copy.excerpt_of,
     "cleanStatusLabel": copy.clean_status_label,
     "statusSetText": copy.status_set_text,
