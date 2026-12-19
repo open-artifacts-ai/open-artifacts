@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.540.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.539.1...v0.540.0) (2026-12-19)
+
+
+### Features
+
+* **desktop:** reuse already-open tab when clicking a Desktop notification ([#5173](https://github.com/open-artifacts-ai/open-artifacts/issues/5173)) ([#5179](https://github.com/open-artifacts-ai/open-artifacts/issues/5179)) ([66cca9f](https://github.com/open-artifacts-ai/open-artifacts/commit/66cca9f207093a20fe4421bb2d86bf4d3a45bcd1))
+
 ## [0.539.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.539.0...v0.539.1) (2026-12-19)
 
 
