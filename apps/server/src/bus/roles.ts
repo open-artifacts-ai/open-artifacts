@@ -78,6 +78,12 @@ export type PutRoleEffects = {
   } | null;
   /** #3524: pending proposal ids closed by this change, so queued pushes drop. */
   closedProposals: string[];
+  /**
+   * #5177: set when an existing role (vacant or with a purged prior holder,
+   * so no RoleMove row) is assigned to a new holder, so the incoming holder
+   * still receives the offline/no-prior-holder self-orient notice.
+   */
+  roleTakenOver?: { roleId: string; toAgentId: string };
 };
 
 /** #3389: options passed from BusHub into putRole / handOver / decideProposal. */
@@ -1249,6 +1255,8 @@ export function putRole(
       at: moved.at,
       roleId: id,
     };
+  } else if (c.existing !== null && prior !== agentId) {
+    effects.roleTakenOver = { roleId: id, toAgentId: agentId };
   }
 
   const row = one<StoredRole>(sql, `${ROLE_SELECT} where r.id = ?`, id);

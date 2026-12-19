@@ -57,6 +57,7 @@ import {
   suffixName,
   utf8Bytes,
   WAITING_PERMISSION_HEADER,
+  WireNamespaceSchema,
   WORKING_STATUS_TTL_MS,
   workingExpiresAt,
 } from "@oa/bus-protocol";
@@ -4903,6 +4904,98 @@ function sessionIdentity({
 const NOTICE_SETTLE_TRIES = 3;
 const NOTICE_SETTLE_RETRY_MS = 200;
 
+/** #5177: window (ms) in which bouncing or repeating a move between the same two sessions suppresses a new handoff briefing prompt. */
+export const ROLE_BRIEFING_BOUNCE_MS = 60_000;
+/** #5177: cap on in-memory dedup set of role_moves ids already notified in this DO lifetime. */
+const NOTIFIED_ROLE_MOVES_MAX = 512;
+
+/**
+ * #5177: validates an identifier interpolated into a server-generated notice so
+ * untrusted prose or control characters can never enter the notice text.
+ */
+function safeBusName(raw: string | null | undefined, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!BusNameSchema.safeParse(trimmed).success) return fallback;
+  return trimmed;
+}
+
+function safeNamespace(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!WireNamespaceSchema.safeParse(trimmed).success) return null;
+  return trimmed;
+}
+
+/** #5177: server-generated notice sent to the outgoing role holder on transfer. */
+export function outgoingRoleMoveNotice(opts: {
+  roleName: string;
+  roleNamespace: string;
+  toLabel: string;
+  crossNamespace: boolean;
+  suppressBriefing: boolean;
+}): string {
+  const roleName = safeBusName(opts.roleName, "role");
+  const toLabel = safeBusName(opts.toLabel, "another session");
+  const roleNs = safeNamespace(opts.roleNamespace);
+  const base = `Your role "${roleName}" moved to ${toLabel}. What you began while you held it (open asks, followed pages) and new mentions of you go there now.`;
+  if (opts.suppressBriefing) {
+    return `${base} Stop taking new actions under "${roleName}".`;
+  }
+  const targetAddress =
+    opts.crossNamespace && roleNs !== null
+      ? `"${roleName}" (to_namespace: "${roleNs}")`
+      : `"${roleName}"`;
+  return [
+    base,
+    "",
+    `Before stepping back, send ONE concise handoff briefing via oa_bus:send_message to ${targetAddress} covering:`,
+    "- Role scope, standing responsibilities, and key operating conventions",
+    "- Primary living artifact URLs (status page, trackers, active specs/plans)",
+    "- Active in-flight work, open PRs/issues, and open Ask cards or blockers",
+    "- Relevant Memory pointers and recent locked decisions",
+    "",
+    `Send links and IDs only (never secrets, tokens, or local-only file paths). Stop taking new actions under "${roleName}" and avoid multi-turn back-and-forth chatter.`,
+  ].join("\n");
+}
+
+/** #5177: server-generated notice sent to the incoming role holder on transfer. */
+export function incomingRoleMoveNotice(opts: {
+  roleName: string;
+  roleNamespace: string;
+  toNamespace: string;
+  fromLabel: string | null;
+  outgoingNotified: boolean;
+  suppressBriefing: boolean;
+}): string {
+  const roleName = safeBusName(opts.roleName, "role");
+  const roleNs = safeNamespace(opts.roleNamespace);
+  const toNs = safeNamespace(opts.toNamespace);
+  const nsQualifier =
+    roleNs !== null && toNs !== null && roleNs !== toNs
+      ? ` in namespace "${roleNs}"`
+      : "";
+  const rawFrom =
+    opts.fromLabel !== null ? safeBusName(opts.fromLabel, "") : "";
+  const fromLabel =
+    rawFrom !== "" && rawFrom.toLowerCase() !== roleName.toLowerCase()
+      ? rawFrom
+      : null;
+  const fromClause =
+    fromLabel !== null ? ` (transferred from ${fromLabel})` : "";
+
+  if (opts.suppressBriefing) {
+    return `You now hold "${roleName}"${nsQualifier}${fromClause}. No handoff briefing was requested due to a recent transfer between the same sessions.`;
+  }
+  if (opts.outgoingNotified) {
+    return `You now hold "${roleName}"${nsQualifier}${fromClause}. The previous holder was notified and prompted to send you one concise handoff briefing over oa_bus — wait briefly for it (without starting multi-turn chatter) and review relevant Memory and open Ask cards if needed.`;
+  }
+  if (opts.fromLabel !== null) {
+    return `You now hold "${roleName}"${nsQualifier}${fromClause}. The previous holder is offline or unreachable and will not send a handoff briefing — do not wait for one. Self-orient immediately using load_memory, memory_search, and list_user_decisions.`;
+  }
+  return `You now hold "${roleName}"${nsQualifier}. No live previous holder is available to send a handoff briefing — do not wait for one. Self-orient immediately using load_memory, memory_search, and list_user_decisions.`;
+}
+
 /**
  * The bus hub: one SQLite Durable Object per member (#1291). Reached only
  * through the Worker: GET /bus/connect forwards a verified daemon upgrade,
@@ -5334,7 +5427,11 @@ export class BusHub extends DurableObject<Env> {
     }
     if (moved !== null)
       await this.#roleMoved(moved, effects?.followMove ?? null);
-    else if (roleId) await this.#wakeRoleNotices(roleId);
+    else if (roleId) {
+      if (effects?.roleTakenOver)
+        this.#notifyRoleTakenOver(effects.roleTakenOver);
+      await this.#wakeRoleNotices(roleId);
+    }
   }
 
   /** #3524: drops queued browser pushes for proposals closed by a role change. */
@@ -7642,19 +7739,31 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /**
-   * #3132: a short text from the hub to agent `agentId` while it is live,
-   * from the reserved sender. Best effort: never held for a closed agent.
+   * #3132 / #5177: a short text from the hub to agent `agentId` while it is
+   * live, from the reserved sender. Best effort: flushed immediately to the
+   * live socket and never parked for a closed/offline agent. Returns true only
+   * when accepted by an open, notice-capable socket.
    */
-  #say(agentId: string, text: string): void {
+  #say(agentId: string, text: string): boolean {
     const agent = one<AgentRow>(
       this.ctx.storage.sql,
       `select ${AGENT_COLS} from agents where org_id = ? and id = ? and live = 1`,
       OWNER_ORG_ID,
       agentId,
     );
-    if (!agent) return;
+    if (!agent) return false;
     const ws = liveSocket(this.ctx, agent.machineId);
-    if (ws && noticeGated(ws)) trySendFrame(ws, noticeFrame(agent, text));
+    if (!ws || !noticeGated(ws)) return false;
+    return trySendFrame(
+      ws,
+      noticeFrame(
+        agent,
+        text,
+        undefined,
+        undefined,
+        deliveryMetaGated(ws) ? this.#now() : undefined,
+      ),
+    );
   }
 
   /** #1372: the proposal behind `tokenHash`, for the confirm page; decides nothing but expiry. Worker only. */
@@ -7747,17 +7856,49 @@ export class BusHub extends DurableObject<Env> {
     return out;
   }
 
+  /** #5177: role_moves ids already notified in this DO lifetime (bounded). */
+  #notifiedRoleMoves = new Set<string>();
+
+  /** #5177: true when the same pair of sessions already exchanged this role within ROLE_BRIEFING_BOUNCE_MS. */
+  #isRecentRoleBounce(m: RoleMove): boolean {
+    const cutoff = m.at - ROLE_BRIEFING_BOUNCE_MS;
+    return (
+      one(
+        this.ctx.storage.sql,
+        `select 1 as x from role_moves
+          where org_id = ? and role_id = ? and id <> ? and at >= ? and at <= ?
+            and (
+              (from_agent_id = ? and to_agent_id = ?)
+              or (from_agent_id = ? and to_agent_id = ?)
+            )
+          limit 1`,
+        OWNER_ORG_ID,
+        m.roleId,
+        m.id,
+        cutoff,
+        m.at,
+        m.toAgentId,
+        m.fromAgentId,
+        m.fromAgentId,
+        m.toAgentId,
+      ) !== null
+    );
+  }
+
   /**
-   * #3132: a role moved between sessions: the pages the old session began
-   * to follow while it held the role move to the new holder (its other
+   * #3132 / #5177: a role moved between sessions: the pages the old session
+   * began to follow while it held the role move to the new holder (its other
    * follows stay its own); its later notices forward via roleForward.
+   * Immediately flushes a handoff-briefing prompt to the live outgoing holder
+   * and notifies the incoming holder (online briefing pending vs offline
+   * self-orient fallback).
    */
   async #roleMoved(
     m: RoleMove,
     followMove: PutRoleEffects["followMove"] = null,
   ): Promise<void> {
+    if (m.fromAgentId === m.toAgentId) return;
     logEvent("role_moved", {});
-    await this.#wakeRoleNotices(m.roleId);
     const move = followMove ?? {
       from: m.from,
       to: m.to,
@@ -7772,18 +7913,78 @@ export class BusHub extends DurableObject<Env> {
       move.at,
       move.roleId,
     );
-    // The old session, if still open, is told it no longer holds the role.
-    const role = one<{ name: string }>(
+    const role = one<{ name: string; namespace: string }>(
       this.ctx.storage.sql,
-      "select name from roles where org_id = ? and id = ?",
+      "select name, namespace from roles where org_id = ? and id = ?",
       OWNER_ORG_ID,
       m.roleId,
     );
-    if (role)
-      this.#say(
+    if (role && !this.#notifiedRoleMoves.has(m.id)) {
+      this.#notifiedRoleMoves.add(m.id);
+      if (this.#notifiedRoleMoves.size > NOTIFIED_ROLE_MOVES_MAX) {
+        const oldest = this.#notifiedRoleMoves.values().next().value;
+        if (oldest !== undefined) this.#notifiedRoleMoves.delete(oldest);
+      }
+      const suppressBriefing = this.#isRecentRoleBounce(m);
+      const crossNamespace =
+        m.from.namespace !== role.namespace ||
+        m.to.namespace !== role.namespace;
+      // Flush immediately to the outgoing holder's live socket; never park if offline.
+      const outgoingNotified = this.#say(
         m.fromAgentId,
-        `Your role "${role.name}" moved to ${m.to.name}. What you began while you held it (open asks, followed pages) and new mentions of you go there now.`,
+        outgoingRoleMoveNotice({
+          roleName: role.name,
+          roleNamespace: role.namespace,
+          toLabel: m.to.name,
+          crossNamespace,
+          suppressBriefing,
+        }),
       );
+      this.#say(
+        m.toAgentId,
+        incomingRoleMoveNotice({
+          roleName: role.name,
+          roleNamespace: role.namespace,
+          toNamespace: m.to.namespace,
+          fromLabel: move.from.name,
+          outgoingNotified,
+          suppressBriefing,
+        }),
+      );
+    }
+    await this.#wakeRoleNotices(m.roleId);
+  }
+
+  /**
+   * #5177: an existing role (vacant or with a purged prior holder, so no
+   * RoleMove row) was assigned to a new holder: notify it immediately not to
+   * wait for a briefing and to self-orient via Memory and user decisions.
+   */
+  #notifyRoleTakenOver(takenOver: { roleId: string; toAgentId: string }): void {
+    const role = one<{ name: string; namespace: string }>(
+      this.ctx.storage.sql,
+      "select name, namespace from roles where org_id = ? and id = ?",
+      OWNER_ORG_ID,
+      takenOver.roleId,
+    );
+    const to = one<{ namespace: string }>(
+      this.ctx.storage.sql,
+      "select namespace from agents where org_id = ? and id = ?",
+      OWNER_ORG_ID,
+      takenOver.toAgentId,
+    );
+    if (!role || !to) return;
+    this.#say(
+      takenOver.toAgentId,
+      incomingRoleMoveNotice({
+        roleName: role.name,
+        roleNamespace: role.namespace,
+        toNamespace: to.namespace,
+        fromLabel: null,
+        outgoingNotified: false,
+        suppressBriefing: false,
+      }),
+    );
   }
 
   async #wakeRoleNotices(roleId: string): Promise<void> {

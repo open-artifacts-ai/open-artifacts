@@ -57,7 +57,9 @@ const uniq = (t: string) => `${t}${++seq}x${Date.now() % 1e8}`;
 
 const isRoleText = (f: ServerFrame) =>
   f.type === "deliver" &&
-  /^(Your role "|A proposal would move your role ")/.test(f.body ?? "");
+  /^(Your role "|You now hold "|A proposal would move your role ")/.test(
+    f.body ?? "",
+  );
 
 async function openLinkedSession(
   userId: string,

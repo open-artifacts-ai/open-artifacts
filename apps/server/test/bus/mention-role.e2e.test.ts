@@ -257,7 +257,12 @@ describe("an @-mention of a role (#3132)", () => {
         expect(all.some((a) => a.name === names[0])).toBe(false);
       for (;;) {
         const f = await d.next();
-        if (f.type !== "deliver" || f.body?.startsWith("Your role ")) continue;
+        if (
+          f.type !== "deliver" ||
+          f.body?.startsWith("Your role ") ||
+          f.body?.startsWith("You now hold ")
+        )
+          continue;
         expect(f.to_ref).toBe("ref1");
         expect(f.body).toContain(id);
         break;
