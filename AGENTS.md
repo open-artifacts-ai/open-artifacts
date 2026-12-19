@@ -88,6 +88,10 @@ A builder's PR for UI names the design of record for what it changes and lists e
 - Database migrations are additive. To remove or rename a column or table,
   first ship a release that no longer reads or writes it, then drop it in a
   later release.
+- **Memory recall.** With /memory/mcp, call `load_memory` once per session for the active project.
+  Before asking, starting work or creating resources, ask `memory_search` a natural-language question.
+  Save lasting decisions, preferences and conventions with `save_memory`. On similar_exists, update the matching note.
+  Verify live state with `list_user_decisions`, `list_comments` and git/GitHub before acting.
 - **Verify Asks live.** Before reporting an Ask open, waiting or dispatching,
   check `list_user_decisions` on its home page and `list_comments` with
   `threadId`. Memory, status pages and pushes can be stale. When enabled,

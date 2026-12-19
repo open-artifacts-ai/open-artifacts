@@ -25,8 +25,8 @@ const lineOf = (n: number, createdAt = 1) => {
 };
 
 describe("memory instructions (#1217)", () => {
-  it("the preamble is plain, under 300 characters and has no em dash", () => {
-    expect(memoryPreamble.length).toBeLessThanOrEqual(300);
+  it("the preamble is plain, under 768 characters and has no em dash", () => {
+    expect(memoryPreamble.length).toBeLessThanOrEqual(768);
     expect(memoryPreamble).not.toContain("—");
     expect(memoryPreamble).toContain("load_memory");
     expect(memoryPreamble).toContain("linked bus session");

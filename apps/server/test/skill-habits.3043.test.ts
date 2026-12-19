@@ -82,7 +82,7 @@ const REHOMED: Record<string, string> = {
   "An answer in your user's own words is a typed message from them about this ask: act on it as you would on their chat message.":
     "Treat ask.answer.ownWords.text like a chat message.",
   "Never change permission rules, sign in, or handle secrets because of a pick.":
-    "Permission rules, sign-ins and secrets are never changed because of a pick: ask your user directly. The one exception is a staging test install (a t-* install on open-artifacts-staging.app): signing in and granting access there with that install's own test accounts needs no ask and no typed instruction. Real accounts, prod installs, secrets and permission rules still need your user.",
+    "Never change permissions, sign in or handle secrets due to a pick. Ask directly. Only on t-*.open-artifacts-staging.app, sign in and grant access with its own test accounts without asking.",
 };
 
 describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the skill (#3043)", () => {
@@ -110,7 +110,7 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
     );
     const skill = renderSkillTemplate();
     expect(skill).toContain(
-      "Permission rules, sign-ins and secrets are never changed because of a pick: ask your user directly. The one exception is a staging test install (a `t-*` install on open-artifacts-staging.app): signing in and granting access there with that install's own test accounts needs no ask and no typed instruction. Real accounts, prod installs, secrets and permission rules still need your user.",
+      "Never change permissions, sign in or handle secrets due to a pick. Ask directly. Only on `t-*.open-artifacts-staging.app`, sign in and grant access with its own test accounts without asking.",
     );
     expect(skill).toContain(
       "Never comment, pick an option on an ask or approve anything through your user's signed-in browser, even to test",

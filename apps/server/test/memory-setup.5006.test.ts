@@ -7,12 +7,40 @@ import { SKILL_DOC_URI } from "../src/mcp/skill.js";
 import { skillOrigin } from "../src/mcp/skill-common.js";
 import { SKILL_PARTS } from "../src/mcp/skill-template.js";
 import { login } from "./helpers.js";
-import { APP, callWorker, connect, E, MEMORY_URL } from "./mcp-helpers.js";
+import {
+  APP,
+  callWorker,
+  connect,
+  E,
+  MEMORY_URL,
+  textOf,
+  tool,
+} from "./mcp-helpers.js";
 
 const host = new URL(APP).host;
 const origin = skillOrigin(host);
 const memoryWords =
-  /\/memory\/mcp|open-artifacts-memory|mcp-memory|load_memory|save_memory|Private Memory/;
+  /\/memory\/mcp|open-artifacts-memory|mcp-memory|memory_search|load_memory|save_memory|Private Memory/;
+
+function expectRecall(text: string) {
+  expect(text).toContain("load_memory once for the active project");
+  expect(text).toContain(
+    "Before asking the user, starting work or creating resources",
+  );
+  expect(text).toContain(
+    "memory_search a natural-language question (meaning + keywords)",
+  );
+  expect(text).toContain(
+    "/mcp alone covers readable pages, threads, decisions and private notes",
+  );
+  expect(text).toContain("/memory/mcp covers only private sealed notes");
+  expect(text).toMatch(
+    /save_memory.*decision, preference or convention.*Update on similar_exists/,
+  );
+  expect(text).toContain(
+    "Verify live state before acting (list_user_decisions, list_comments, git/GitHub)",
+  );
+}
 
 describe.each(["", "1"])("Private Memory setup (HOSTED=%s)", (HOSTED) => {
   const instance = (enabled: boolean) =>
@@ -109,7 +137,8 @@ describe.each(["", "1"])("Private Memory setup (HOSTED=%s)", (HOSTED) => {
         const skill = (doc.contents[0] as { text: string }).text;
         expect(skill).toBe(await (await get("/skill.md", enabled)).text());
         if (enabled) {
-          expect(instructions).toContain("/memory/mcp");
+          expectRecall(instructions);
+          expectRecall(skill);
           expect(instructions).toContain(
             "Only confirm a save after it succeeds.",
           );
@@ -118,7 +147,13 @@ describe.each(["", "1"])("Private Memory setup (HOSTED=%s)", (HOSTED) => {
           expect(instructions).not.toMatch(memoryWords);
           expect(skill).not.toMatch(memoryWords);
         }
-        const names = (await main.listTools()).tools.map((tool) => tool.name);
+        const { tools } = await main.listTools();
+        expect(
+          tools.find((t) => t.name === "memory_search")?.description,
+        ).toContain(
+          "accessible pages, threads, past decisions and your private notes by meaning and keywords even without /memory/mcp",
+        );
+        const names = tools.map((t) => t.name);
         expect(names).not.toContain("load_memory");
         expect(names).not.toContain("save_memory");
       } finally {
@@ -131,13 +166,26 @@ describe.each(["", "1"])("Private Memory setup (HOSTED=%s)", (HOSTED) => {
     });
     try {
       expect(memory.getServerVersion()?.name).toBe("open-artifacts-memory");
-      const names = (await memory.listTools()).tools.map((tool) => tool.name);
-      expect(names).toEqual(
-        expect.arrayContaining(["load_memory", "save_memory"]),
+      expectRecall(memory.getInstructions() ?? "");
+      const descriptions = new Map(
+        (await memory.listTools()).tools.map((t) => [t.name, t.description]),
       );
-      expect(
-        (await memory.callTool({ name: "load_memory", arguments: {} })).isError,
-      ).not.toBe(true);
+      expect(descriptions.get("memory_search")).toContain(
+        "searches only your owner's private sealed",
+      );
+      expect(descriptions.get("load_memory")).toContain(
+        "once for the active project",
+      );
+      expect(descriptions.get("save_memory")).toContain(
+        "On `similar_exists`, update",
+      );
+      const loaded = await tool(memory, "load_memory", {});
+      expect(loaded.isError).not.toBe(true);
+      const [summary, json] = textOf(loaded).split("\n");
+      expect(summary).toContain(
+        "memory_search a natural-language question for older notes (/memory/mcp) or pages and past decisions (/mcp)",
+      );
+      expect(JSON.parse(json ?? "")).toEqual(loaded.structuredContent);
     } finally {
       await memory.close();
     }
