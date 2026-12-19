@@ -33,6 +33,11 @@ import {
   OnboardingEventSchema,
   R,
 } from "@oa/shared";
+import {
+  EMPTY_LIVE_AGENTS,
+  type LiveAgentsSnapshot,
+  sameLiveAgentsSnapshot,
+} from "../live-agents.ts";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 import { SignInError } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
@@ -183,6 +188,7 @@ export interface DesktopRuntimeOptions {
   ): "unknown" | "unavailable" | "failed" | "requested";
   settings?: (action: Exclude<SettingsAction, "restart">) => Promise<unknown>;
   readAgentCount?: (origin: string) => Promise<number>;
+  readLiveAgents?: (origin: string) => Promise<LiveAgentsSnapshot>;
   allowedInstanceOrigins: readonly string[];
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
@@ -645,7 +651,7 @@ export function createDesktopRuntime(
   function notifySidebar() {
     for (const view of viewsByTabId.values()) notifyView(view);
   }
-  let liveAgentCount = 0;
+  let liveAgentsSnapshot: LiveAgentsSnapshot = EMPTY_LIVE_AGENTS;
   let connectedAppCount = 0;
   let rosterGeneration = 0;
   let rosterTimer: ReturnType<typeof setInterval> | undefined;
@@ -654,7 +660,7 @@ export function createDesktopRuntime(
     feed?.stop();
     feed = undefined;
     clearInterval(rosterTimer);
-    liveAgentCount = 0;
+    liveAgentsSnapshot = EMPTY_LIVE_AGENTS;
     connectedAppCount = 0;
   }
   function startRoster(token: string) {
@@ -671,20 +677,31 @@ export function createDesktopRuntime(
           open: showArtifact,
         },
       );
-    const read = opts.readAgentCount;
-    if (!read) return;
+    const readRoster = opts.readLiveAgents;
+    const readCount = opts.readAgentCount;
+    if (!readRoster && !readCount) return;
     const generation = rosterGeneration;
     const refresh = async () => {
-      const count = await read(currentInstanceOrigin).catch(() => 0);
+      const next: LiveAgentsSnapshot = readRoster
+        ? await readRoster(currentInstanceOrigin).catch(() => EMPTY_LIVE_AGENTS)
+        : readCount
+          ? {
+              count: await readCount(currentInstanceOrigin).catch(() => 0),
+              agents: [],
+            }
+          : EMPTY_LIVE_AGENTS;
       if (
         !signedInOrigin() ||
         generation !== rosterGeneration ||
-        liveAgentCount === count
+        sameLiveAgentsSnapshot(liveAgentsSnapshot, next)
       )
         return;
-      liveAgentCount = count;
+      liveAgentsSnapshot = next;
       notifySidebar();
-      opts.windowHost.sendToChrome("app:state-changed", { liveAgentCount });
+      opts.windowHost.sendToChrome("app:state-changed", {
+        liveAgentCount: liveAgentsSnapshot.count,
+        liveAgents: liveAgentsSnapshot.agents,
+      });
     };
     void refresh();
     rosterTimer = setInterval(refresh, 30000);
@@ -1916,7 +1933,7 @@ export function createDesktopRuntime(
     },
     contents: workspaceContents,
     state: () => ({
-      liveAgentCount,
+      liveAgentCount: liveAgentsSnapshot.count,
       connectedAppCount,
       folders: listFolderSummaries().map((folder) =>
         workspaceFolder(folder, folderSnapshots.get(folder.id)),
@@ -2572,7 +2589,8 @@ export function createDesktopRuntime(
       quit: handleCloseAttempt,
       status: () => ({
         offline,
-        liveAgentCount,
+        liveAgentCount: liveAgentsSnapshot.count,
+        liveAgents: liveAgentsSnapshot.agents,
         localSyncEnabled:
           signedIn &&
           liveSyncEngine !== null &&

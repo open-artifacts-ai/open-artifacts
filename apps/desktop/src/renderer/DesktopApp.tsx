@@ -4,6 +4,10 @@ import type {
   DesktopLoadError,
 } from "@oa/desktop-core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type LiveAgentSummary,
+  parseLiveAgentSummaries,
+} from "../live-agents.ts";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
@@ -459,6 +463,7 @@ function parseAppStatus(raw: unknown): {
   busState?: BusState;
   offline?: boolean;
   liveAgentCount?: number;
+  liveAgents?: LiveAgentSummary[];
   update?: UpdateBannerState;
 } {
   if (!raw || typeof raw !== "object") return {};
@@ -472,6 +477,8 @@ function parseAppStatus(raw: unknown): {
       Number.isFinite(obj.liveAgentCount)
         ? Math.max(0, Math.floor(obj.liveAgentCount))
         : undefined,
+    liveAgents:
+      "liveAgents" in obj ? parseLiveAgentSummaries(obj.liveAgents) : undefined,
     update: obj.update !== undefined ? parseUpdateState(obj.update) : undefined,
   };
 }
@@ -526,6 +533,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
+  const [liveAgents, setLiveAgents] = useState<LiveAgentSummary[]>([]);
   const [tabSnapshot, setTabSnapshot] =
     useState<TabBarSnapshot>(EMPTY_TAB_SNAPSHOT);
   const [checkingApps, setCheckingApps] = useState(false);
@@ -615,6 +623,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setDuplicateId(undefined);
           setSelectedFolderId(undefined);
           setLocalSyncEnabled(false);
+          setLiveAgentCount(0);
+          setLiveAgents([]);
           setScreen("signin");
           return;
         }
@@ -666,6 +676,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (appStatus.offline !== undefined) setOffline(appStatus.offline);
         if (appStatus.liveAgentCount !== undefined) {
           setLiveAgentCount(appStatus.liveAgentCount);
+        }
+        if (appStatus.liveAgents !== undefined) {
+          setLiveAgents(appStatus.liveAgents);
+        } else if (appStatus.liveAgentCount === 0) {
+          setLiveAgents([]);
         }
         if (appStatus.update !== undefined) {
           setUpdateState(appStatus.update);
@@ -785,9 +800,16 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
         if (
           "liveAgentCount" in payload &&
-          typeof payload.liveAgentCount === "number"
+          typeof payload.liveAgentCount === "number" &&
+          Number.isFinite(payload.liveAgentCount)
         ) {
-          setLiveAgentCount(payload.liveAgentCount);
+          const nextCount = Math.max(0, Math.floor(payload.liveAgentCount));
+          setLiveAgentCount(nextCount);
+          if ("liveAgents" in payload) {
+            setLiveAgents(parseLiveAgentSummaries(payload.liveAgents));
+          } else if (nextCount === 0) {
+            setLiveAgents([]);
+          }
           return;
         }
         if ("screen" in payload && payload.screen === "quick-open") {
@@ -974,6 +996,43 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     },
     [bridge, refreshState],
   );
+
+  const handleOpenAgents = useCallback(() => {
+    if (!workspaceOrigin) return;
+    let targetOrigin: string;
+    try {
+      targetOrigin = new URL(workspaceOrigin).origin;
+    } catch {
+      return;
+    }
+    const allTabs = [
+      tabSnapshot.homeTab,
+      ...tabSnapshot.visibleTabs,
+      ...tabSnapshot.overflowTabs,
+    ];
+    const existing = allTabs.find((tab) => {
+      if (tab.zone !== "server") return false;
+      try {
+        const parsed = new URL(tab.url);
+        return (
+          parsed.origin === targetOrigin &&
+          parsed.pathname.replace(/\/+$/, "") === "/agents"
+        );
+      } catch {
+        return false;
+      }
+    });
+    if (existing) {
+      handleActivateTab(existing.id);
+      return;
+    }
+    setScreen("workspace");
+    if (!bridge) return;
+    void bridge.tabs
+      .open(`${targetOrigin}/agents`)
+      .then(() => refreshState())
+      .catch(() => undefined);
+  }, [workspaceOrigin, tabSnapshot, handleActivateTab, bridge, refreshState]);
 
   const quickOpenItems = useMemo<QuickOpenItem[]>(() => {
     const allTabs = [
@@ -1228,6 +1287,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setRequestedSection("advanced");
         setScreen("settings");
       }}
+      onOpenAgents={handleOpenAgents}
       onCheckHelper={async () => {
         if (!bridge?.app.settings) return;
         setBusState("starting");
@@ -1303,6 +1363,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       localSyncEnabled={localSyncEnabled}
       busState={busState}
       liveAgentCount={liveAgentCount}
+      liveAgents={liveAgents}
       folderStatuses={folders.map((folder) => folder.status)}
       tabSnapshot={tabSnapshot}
       updateState={updateState}
