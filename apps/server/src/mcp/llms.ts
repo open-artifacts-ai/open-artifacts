@@ -377,7 +377,7 @@ ${
     : `## Verify\n\n${verifySteps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\nTell the person: "${PRODUCT_NAME} is connected." Include the address ${origin}.\n\n`
 }## Troubleshoot
 
-- The browser sign-in never opened: start it from the client (for example \`claude mcp login ${SERVER_NAME}\` or \`codex mcp login ${SERVER_NAME}\`), then ask the person to approve it in the browser.
+- The browser sign-in never opened: start it from the client (for example, run \`/mcp\` in Claude Code and select \`${SERVER_NAME}\`, or run \`codex mcp login ${SERVER_NAME}\`), then ask the person to approve it in the browser.
 - 401 or "unauthorized" after it worked before: the sign-in expired or was revoked. Sign in again the same way. Don't switch to a token unless the person asks.
 - 404 or "not found" on the server address: check it is exactly the address above, including \`/mcp\`: ${mcpUrl}
 - The tools don't appear: restart the client as in Restart, then list the tools again.

@@ -440,7 +440,7 @@ exports[`agentClients snapshots > default output is unchanged (file form) 1`] = 
     "language": "bash",
     "reload": "Start a new Claude Code session, or reconnect from \`/mcp\`.",
     "variant": "oauth",
-    "verify": "In a Claude Code session, run \`/mcp\` (or \`claude mcp login open-artifacts\`) and sign in with your browser. Then \`claude mcp list\` shows open-artifacts as connected.",
+    "verify": "In a Claude Code session, run \`/mcp\`, pick open-artifacts and sign in with your browser. Then \`claude mcp list\` shows open-artifacts as connected.",
   },
   {
     "agent": "Codex CLI",

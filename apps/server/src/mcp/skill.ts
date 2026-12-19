@@ -58,7 +58,8 @@ import {
 } from "./skill-template.js";
 
 export const SKILL_PATH = "/skill.md";
-export const SKILL_PART_PATH = "/skill/:part";
+export const SKILL_PART_PREFIX = "/skill/";
+export const SKILL_PART_PATH = `${SKILL_PART_PREFIX}:part`;
 export { SKILL_DOC_URI } from "./instructions.js";
 export const IMPORT_DOC_URI = "openartifacts://docs/import";
 
@@ -173,35 +174,40 @@ export const applyFeatureGates = (
   features: FormatFeatures & { github?: boolean; bus?: boolean },
 ): string => {
   const docs = Boolean(features.docs);
-  const out =
+  let out =
     applyDocTools(md, docs) +
     (docs && features.docCreation === false
       ? "\nNew Docs creation is off.\n"
       : "");
-  return out.replace(
-    FLAG_IF_RE,
-    (
-      _,
-      neg: string,
-      flag:
-        | "docs"
-        | "docCreation"
-        | "slides"
-        | "folders"
-        | "docSuggest"
-        | "reactRuntime"
-        | "memory"
-        | "github"
-        | "bus",
-      inner: string,
-    ) => {
-      const on =
-        flag === "docCreation"
-          ? docs && features.docCreation !== false
-          : Boolean(features[flag]);
-      return (neg === "!" ? !on : on) ? inner : "";
-    },
-  );
+  // Loop so nested feature gates (e.g. bus inside github for tool counts) resolve.
+  for (;;) {
+    const next = out.replace(
+      FLAG_IF_RE,
+      (
+        _,
+        neg: string,
+        flag:
+          | "docs"
+          | "docCreation"
+          | "slides"
+          | "folders"
+          | "docSuggest"
+          | "reactRuntime"
+          | "memory"
+          | "github"
+          | "bus",
+        inner: string,
+      ) => {
+        const on =
+          flag === "docCreation"
+            ? docs && features.docCreation !== false
+            : Boolean(features[flag]);
+        return (neg === "!" ? !on : on) ? inner : "";
+      },
+    );
+    if (next === out) return out;
+    out = next;
+  }
 };
 
 /**

@@ -179,6 +179,16 @@ describe("GET /llms.txt", () => {
     expect(await guide(E({ HOSTED: "1", BUS_HUB: undefined }))).toBe(self);
   });
 
+  it("never recommends non-existent `claude mcp login` and uses in-session `/mcp` for Claude Code", async () => {
+    for (const e of [E({ BUS_HUB: undefined }), E({ HOSTED: undefined })]) {
+      const txt = await guide(e);
+      expect(txt).not.toContain("claude mcp login");
+      const troubleshoot = sections(txt).get("Troubleshoot") ?? "";
+      expect(troubleshoot).toContain("`/mcp` in Claude Code");
+      expect(troubleshoot).toContain("`open-artifacts`");
+    }
+  });
+
   it("bus on: chat guard first, then coding-agent intro and numbered Setup steps", async () => {
     const txt = await guide(E({ HOSTED: undefined }));
     expect([...sections(txt).keys()]).toEqual([

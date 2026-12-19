@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index.js";
+import { SKILL_PARTS } from "../src/mcp/skill-template.js";
 import { VERSION } from "../src/version.gen.js";
 
 const call = (url: string, init?: RequestInit) =>
@@ -25,12 +26,33 @@ describe("skeleton", () => {
     });
   });
 
-  it("robots.txt on the app host: only the agent guides are open", async () => {
+  it("robots.txt on the app host: only the agent guides are open, including /skill/*.md", async () => {
     const res = await call(`${APP}/robots.txt`);
     expect(res.status).toBe(200);
-    expect(await res.text()).toBe(
-      "User-agent: *\nAllow: /llms.txt\nAllow: /skill.md\nAllow: /upgrade.md\nDisallow: /",
+    const body = await res.text();
+    expect(body).toBe(
+      "User-agent: *\nAllow: /llms.txt\nAllow: /skill.md\nAllow: /skill/\nAllow: /upgrade.md\nDisallow: /",
     );
+    const lines = body.split("\n");
+    const disallowIdx = lines.indexOf("Disallow: /");
+    const allowPrefixes = lines
+      .slice(0, disallowIdx)
+      .filter((l) => l.startsWith("Allow: "))
+      .map((l) => l.slice("Allow: ".length));
+    for (const part of SKILL_PARTS) {
+      const path = `/skill/${part}.md`;
+      expect(
+        allowPrefixes.some((p) => path.startsWith(p)),
+        `${path} allowed before Disallow: /`,
+      ).toBe(true);
+      expect((await call(`${APP}${path}`)).status, path).toBe(200);
+    }
+    for (const blocked of ["/api/v1/artifacts", "/a/abc", "/settings"]) {
+      expect(
+        allowPrefixes.some((p) => blocked.startsWith(p)),
+        `${blocked} stays disallowed`,
+      ).toBe(false);
+    }
   });
 
   it("robots.txt on the content host: everything is disallowed", async () => {
