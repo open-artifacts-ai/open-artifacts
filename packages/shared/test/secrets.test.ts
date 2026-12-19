@@ -334,12 +334,17 @@ describe("redactDiagnostic", () => {
     expect(jsonOidc).not.toContain("super_secret_cookie_val");
   });
 
-  it("handles repeated /bus segments in linear time without catastrophic backtracking", () => {
-    const evil = `${"/bus".repeat(5000)}#frag`;
+  it("handles repeated /bus and oa_oidc_ segments in linear time without catastrophic backtracking", () => {
+    const evilBus = `${"/bus".repeat(5000)}#frag`;
     const t0 = performance.now();
-    const out = redactDiagnostic(evil);
-    const elapsed = performance.now() - t0;
-    expect(out).toBe(evil);
-    expect(elapsed).toBeLessThan(200);
+    const outBus = redactDiagnostic(evilBus);
+    expect(outBus).toBe(evilBus);
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    const evilOidc = "oa_oidc_".repeat(5000);
+    const t1 = performance.now();
+    const outOidc = redactDiagnostic(evilOidc);
+    expect(outOidc).toBe("[redacted]");
+    expect(performance.now() - t1).toBeLessThan(200);
   });
 });

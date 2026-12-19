@@ -3091,7 +3091,7 @@ export class DocRoom extends DurableObject<Env> {
       this.quoteQueue.push({ from, to, exact, resolve, reject });
       if (!this.quoteDraining) {
         this.quoteDraining = true;
-        void this.serial(() => this.drainQuoteQueue());
+        void this.serial(() => this.drainQuoteQueue()).catch(() => {});
       }
     });
   }
@@ -3141,12 +3141,11 @@ export class DocRoom extends DurableObject<Env> {
     } catch (e) {
       for (const item of batch) item.reject(e);
       for (const item of this.quoteQueue.splice(0)) item.reject(e);
-      throw e;
     } finally {
       this.quoteDraining = false;
       if (this.quoteQueue.length > 0) {
         this.quoteDraining = true;
-        void this.serial(() => this.drainQuoteQueue());
+        void this.serial(() => this.drainQuoteQueue()).catch(() => {});
       }
     }
   }

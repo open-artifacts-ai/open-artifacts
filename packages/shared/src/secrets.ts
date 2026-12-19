@@ -127,7 +127,7 @@ export function redactDiagnostic(text: string): string {
       // Plain 1-4 digit status/exit codes (e.g. code=1006, {"code": 1006}, code='1006')
       // are preserved unless they appear as a URL query/fragment parameter (?code= / &code= / #code=).
       .replace(
-        /(?:authorization|(?:set-)?cookie|x-oa-agent-link-proof|(?:__Host-)?oa_oidc_[a-z0-9_-]*|token|secret|password|api[_-]?key|code_verifier|oa_session|[?&#](?:state|code)|(?:\b|_|oauth)code(?=["']?[ \t]*[:=](?![ \t]*["']?[0-9]{1,4}["']?(?:[\s,});]|$))))["']?[ \t]*[:=][^\r\n]*/gi,
+        /(?:authorization|(?:set-)?cookie|x-oa-agent-link-proof|(?:__Host-)?oa_oidc_[a-z0-9_-]{0,64}|token|secret|password|api[_-]?key|code_verifier|oa_session|[?&#](?:state|code)|(?:\b|_|oauth)code(?=["']?[ \t]*[:=](?![ \t]*["']?[0-9]{1,4}["']?(?:[\s,});]|$))))["']?[ \t]*[:=][^\r\n]*/gi,
         "[redacted]",
       )
       // OA tokens, OIDC state cookies, gateway/provision tokens, and Bearer values.
