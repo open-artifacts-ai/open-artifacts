@@ -648,4 +648,49 @@ describe("POST /auth/logout live WebSocket revocation (M-8)", () => {
       spy.mockRestore();
     }
   });
+
+  it("still returns 204 and clears the session cookie when USER_PRESENCE is unbound or fails", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // Unbound USER_PRESENCE
+      const u1 = await mk("dr-logout-unbound", "member");
+      const unboundEnv = { ...env, USER_PRESENCE: undefined };
+      const r1 = await api(
+        app,
+        AUTH.logout,
+        u1.cookie,
+        { method: "POST", headers: { origin: appOrigin(env) } },
+        unboundEnv,
+      );
+      expect(r1.status).toBe(204);
+      expect(r1.headers.get("set-cookie")).toContain("Max-Age=0");
+      expect((await api(app, R.me, u1.cookie)).status).toBe(401);
+
+      // Throwing USER_PRESENCE stub
+      const u2 = await mk("dr-logout-fail", "member");
+      const failingEnv = {
+        ...env,
+        USER_PRESENCE: {
+          idFromName: () => {
+            throw new Error("presence down");
+          },
+          get: () => {
+            throw new Error("presence down");
+          },
+        } as unknown as typeof env.USER_PRESENCE,
+      };
+      const r2 = await api(
+        app,
+        AUTH.logout,
+        u2.cookie,
+        { method: "POST", headers: { origin: appOrigin(env) } },
+        failingEnv,
+      );
+      expect(r2.status).toBe(204);
+      expect(r2.headers.get("set-cookie")).toContain("Max-Age=0");
+      expect((await api(app, R.me, u2.cookie)).status).toBe(401);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

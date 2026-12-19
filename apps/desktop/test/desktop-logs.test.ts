@@ -152,6 +152,8 @@ it("redacts credentials, cookies and OAuth callbacks without losing the next lin
     "Bearer private",
     "oa_machine_private oa_pat_private oa_session_private oa_token_private oa_key_private oa_oauth_private",
     "oa_send_private oa_sk_private oagw_private oat_private oa_oidc_private=val __Host-oa_oidc_private=val",
+    '{"__Host-oa_oidc_AbCdEf1234": "private-oidc-json"}',
+    '{"oa_oidc_AbCdEf1234": "private-oidc-json"}',
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwcml2YXRlIn0.private_sig",
     "https://private:private@workspace.example",
     "https://content.example.com/c/private-sig/art1/v1/index.html",
@@ -159,6 +161,7 @@ it("redacts credentials, cookies and OAuth callbacks without losing the next lin
     "GET /c/private-sig/art1/v1/index.html HTTP/1.1",
     "GET /p/private-sig/art1/v1/index.html HTTP/1.1",
     "https://hq.open-artifacts.app/bus/links/confirm#private-secret",
+    "https://hq.open-artifacts.app/bus/links/confirm?x=1#private-secret",
     "https://hq.open-artifacts.app/bus/roles/confirm#private-secret",
     "https://hq.open-artifacts.app/bus/reach/confirm#private-secret",
     "open-artifacts://auth/callback?state=private&code=private",
@@ -184,6 +187,9 @@ it("redacts credentials, cookies and OAuth callbacks without losing the next lin
   // Preserve normal diagnostic readability (numeric close/status codes, local paths, non-secret anchors).
   for (const benign of [
     "2026-12-19T02:00:00.000Z hub_close code=1006 reason=normal",
+    '{"event":"ws_close","code": 1006}',
+    "{'code': 1006}",
+    "code='1006'",
     "GET /home/leo/p/project/c/main.c ok",
     "boat_name=float_val",
     "https://hq.open-artifacts.app/a/abc123#section-2",

@@ -117,17 +117,17 @@ export function redactDiagnostic(text: string): string {
         "$1/[redacted]",
       )
       .replace(/(^|[\s"'=(])\/(?:[cp]|xv1)\/[^\s"'<>)}\]]+/g, "$1/[redacted]")
-      // Bus confirm link secret fragments (/bus/{links,roles,reach}/confirm#<secret>)
+      // Bus confirm link secret fragments (/bus/{links,roles,reach}/confirm(?query)?#<secret>)
       .replace(
-        /(\/bus(?:\/[a-z0-9_-]+)*\/confirm)#[^\s"'<>)}\]]+/gi,
+        /(\/bus(?:\/[a-z0-9_-]{1,32}){1,2}\/confirm(?:\?[^\s#"'<>)}\]]{0,256})?)#[^\s"'<>)}\]]+/gi,
         "$1#[redacted]",
       )
       // Drop entire credential headers and key-value fields (multiple cookies,
-      // quoted values, non-Bearer auth schemes, agent link proofs, OAuth params).
-      // Plain 1-4 digit status/exit codes (e.g. code=1006) are preserved unless
-      // they appear as a URL query/fragment parameter (?code= / &code= / #code=).
+      // quoted values, non-Bearer auth schemes, agent link proofs, OIDC cookies, OAuth params).
+      // Plain 1-4 digit status/exit codes (e.g. code=1006, {"code": 1006}, code='1006')
+      // are preserved unless they appear as a URL query/fragment parameter (?code= / &code= / #code=).
       .replace(
-        /(?:authorization|(?:set-)?cookie|x-oa-agent-link-proof|token|secret|password|api[_-]?key|code_verifier|oa_session|[?&#](?:state|code)|(?:\b|_|oauth)code(?=["']?[ \t]*[:=][ \t]*["']?(?![0-9]{1,4}(?:["']?(?:[\s,})]|$)))))["']?[ \t]*[:=][^\r\n]*/gi,
+        /(?:authorization|(?:set-)?cookie|x-oa-agent-link-proof|(?:__Host-)?oa_oidc_[a-z0-9_-]*|token|secret|password|api[_-]?key|code_verifier|oa_session|[?&#](?:state|code)|(?:\b|_|oauth)code(?=["']?[ \t]*[:=](?![ \t]*["']?[0-9]{1,4}["']?(?:[\s,});]|$))))["']?[ \t]*[:=][^\r\n]*/gi,
         "[redacted]",
       )
       // OA tokens, OIDC state cookies, gateway/provision tokens, and Bearer values.

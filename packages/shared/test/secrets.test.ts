@@ -13,6 +13,7 @@ import { agentClients, TOKEN_PLACEHOLDER } from "../src/agent-clients.js";
 import {
   DEFAULT_INSTALL_NAME,
   hostSlug,
+  redactDiagnostic,
   SECRET_ENV_VARS,
   SECRET_LABELS,
   secretFile,
@@ -283,5 +284,62 @@ describe("agentClients", () => {
     expect(
       valid({ type: "remote", url: "x", oauth: true }, schema, schema),
     ).toBe(false);
+  });
+});
+
+describe("redactDiagnostic", () => {
+  it("preserves JSON and spaced 1-4 digit numeric codes while redacting secret/query codes", () => {
+    for (const benign of [
+      '{"event":"ws_close","code": 1006,"reason":"normal"}',
+      "{'code': 1006}",
+      "code='1006'",
+      'code="1006"',
+      "code= 4403;",
+      "hub_close code=1006 reason=normal",
+    ]) {
+      expect(redactDiagnostic(benign)).toBe(benign);
+    }
+
+    for (const secret of [
+      "http://localhost/cb?code=1006&state=abc",
+      "http://localhost/cb?code=private",
+      '{"code": "123456"}',
+      '{"code": "oauth-secret"}',
+      "oauth_code=secret_val",
+    ]) {
+      const out = redactDiagnostic(secret);
+      expect(out).toContain("[redacted]");
+      expect(out).not.toMatch(/1006|123456|private|oauth-secret|secret_val/);
+    }
+  });
+
+  it("redacts query-bearing bus confirm URLs and JSON-encoded oa_oidc_ values", () => {
+    const queryConfirm = redactDiagnostic(
+      "https://hq.open-artifacts.app/bus/links/confirm?x=1&tab=2#super_secret_frag",
+    );
+    expect(queryConfirm).toBe(
+      "https://hq.open-artifacts.app/bus/links/confirm?x=1&tab=2#[redacted]",
+    );
+
+    const jsonHostOidc = redactDiagnostic(
+      '{"__Host-oa_oidc_AbCdEf1234": "super_secret_cookie_val"}',
+    );
+    expect(jsonHostOidc).toContain("[redacted]");
+    expect(jsonHostOidc).not.toContain("super_secret_cookie_val");
+
+    const jsonOidc = redactDiagnostic(
+      '{"oa_oidc_AbCdEf1234": "super_secret_cookie_val"}',
+    );
+    expect(jsonOidc).toContain("[redacted]");
+    expect(jsonOidc).not.toContain("super_secret_cookie_val");
+  });
+
+  it("handles repeated /bus segments in linear time without catastrophic backtracking", () => {
+    const evil = `${"/bus".repeat(5000)}#frag`;
+    const t0 = performance.now();
+    const out = redactDiagnostic(evil);
+    const elapsed = performance.now() - t0;
+    expect(out).toBe(evil);
+    expect(elapsed).toBeLessThan(200);
   });
 });
