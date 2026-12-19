@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { keyId, publicFromPkcs8 } from "@oa/auth-core";
-import { R } from "@oa/shared";
+import { R, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { clearRegistryCache } from "../../../packages/broker-core/src/index.js";
 import broker, {
   type Env as BrokerEnv,
@@ -69,6 +69,7 @@ const propsFor = (e: Env) => (e.HOSTED === "1" ? hostedProps() : undefined);
 export const directEnv = (over: Partial<Env> = {}): Env =>
   direct({
     FEATURES: SYNC,
+    FLAG_OVERRIDES: SETTINGS_DIRECTORY_FLAG,
     GOOGLE_DIRECTORY_CLIENT_ID: DIR_CID,
     GOOGLE_DIRECTORY_CLIENT_SECRET: "dir-secret",
     DIRECTORY_TOKEN_KEY: DIR_KEY,
@@ -83,6 +84,7 @@ export const hostedEnv = (over: Partial<Env> = {}): Env => {
   const e = direct({
     HOSTED: "1",
     FEATURES: SYNC,
+    FLAG_OVERRIDES: SETTINGS_DIRECTORY_FLAG,
     DIRECTORY_BROKER_URL: BROKER,
     BROKER_SIGNING_KEY: TEST_BROKER_KEY,
     DIRECTORY_TOKEN_KEY: DIR_KEY,

@@ -9,6 +9,7 @@ import type {
 import { brokerTransportKind } from "../auth/broker-transport.js";
 import { authConfig } from "../auth/config.js";
 import { deriveKey } from "../auth/keys.js";
+import { scopedPlan } from "../billing/features.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -121,14 +122,25 @@ export function connectProblem(env: Env): string | null {
   return null;
 }
 
-/** True when directory sync is running ("google") and connect has a reachable transport. */
+/** True when directory sync is running ("google"), the plan is unlocked, and connect has a reachable transport. */
 export function connectAvailable(env: Env): boolean {
+  if (scopedPlan()?.lock) return false;
   return directoryMode(env) === "google" && connectProblem(env) === null;
 }
 
 /** Connect is offered only with a reachable transport and directory sync running. */
 export function connectClient(env: Env): DirectoryClient | null {
   if (!connectAvailable(env)) return null;
+  return directoryClient(env);
+}
+
+/**
+ * Callback resolves the env transport (not invocation broker props) so a
+ * callback arriving without DIRECTORY_BROKER props still clears oa_dir and
+ * redirects cleanly to /settings/directory?error=failed (#4838).
+ */
+export function callbackClient(env: Env): DirectoryClient | null {
+  if (directoryMode(env) !== "google") return null;
   return directoryClient(env);
 }
 
@@ -750,16 +762,6 @@ export async function directoryStatus(
   // grant first, and the DO has no broker capability on hosted (review 33).
   if (o.expire !== false) await expirePending(env);
   const t = directoryTransport(env);
-  // Request-scoped status checks invocation broker reachability too; the
-  // DirectorySync DO (expire: false) never holds ctx.props capabilities
-  // (it receives tokens via feedSync), so it checks env config only.
-  const problem =
-    o.expire === false
-      ? t.kind === "none"
-        ? t.problem
-        : null
-      : connectProblem(env);
-  const mode = problem !== null ? "off" : (o.mode ?? directoryMode(env));
   const [{ binding }, pending, health, tomb, prior, next] = await Promise.all([
     readBinding(env),
     readPending(env),
@@ -768,6 +770,17 @@ export async function directoryStatus(
     readPrior(env),
     readBinding(env, "pending"),
   ]);
+  // Only downgrade to "off" when env transport config is "none", or when
+  // unbound and the hosted broker capability is absent in this request.
+  // An existing live binding keeps its real mode, healthy, and sync lastError
+  // even if a request invocation lacks ctx.props.DIRECTORY_BROKER (#4838).
+  const problem =
+    t.kind === "none"
+      ? t.problem
+      : o.expire !== false && !binding
+        ? connectProblem(env)
+        : null;
+  const mode = problem !== null ? "off" : (o.mode ?? directoryMode(env));
   // A consent for another Workspace than the one a disconnect during
   // customer_mismatch removed: the confirm step says so.
   const change =
