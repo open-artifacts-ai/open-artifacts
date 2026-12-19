@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { FolderSyncStatus } from "@oa/local-sync";
-import type { ConnectorFailureStage } from "@oa/shared";
+import { type ConnectorFailureStage, redactDiagnostic } from "@oa/shared";
 import { checkedFile, privateDirectory } from "./bus-profile.ts";
 import type { BusSupervisorState } from "./bus-supervisor.ts";
 import type { FeedFailure } from "./desktop-feed.ts";
@@ -21,17 +21,7 @@ export const LOG_LIMIT = 64 * 1024;
 // Drop entire credential fields to cover multiple cookies, quoted values
 // and authorization schemes other than Bearer. Memory grants may be bare.
 export function safeDiagnostic(text: string) {
-  return text
-    .replace(/((?:https?|wss?):\/\/)[^/\s]+@/gi, "$1[redacted]@")
-    .replace(
-      /(?:authorization|(?:set-)?cookie|token|secret|password|api[_-]?key|(?:\b|_|oauth)code|code_verifier|oa_session|[?&#]state)["']?[ \t]*[:=][^\r\n]*/gi,
-      "[redacted]",
-    )
-    .replace(
-      /(?:oa_(?:machine|pat|key|token|oauth|session)_|bearer[ \t]+)[^\s"']*/gi,
-      "[redacted]",
-    )
-    .replace(/[1-9A-HJ-NP-Za-km-z]{16}:[\w-]+:[\w-]+/g, "[redacted]");
+  return redactDiagnostic(text);
 }
 
 // Both logs use the caller's bus home, including in disposable profiles.

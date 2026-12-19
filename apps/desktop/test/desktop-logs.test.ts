@@ -148,9 +148,19 @@ it("redacts credentials, cookies and OAuth callbacks without losing the next lin
     "Authorization: Basic private",
     "Cookie: foo=private; bar=private",
     "Set-Cookie: __Host-oa_session=private; Path=/",
+    "X-OA-Agent-Link-Proof: private-proof-sig",
     "Bearer private",
     "oa_machine_private oa_pat_private oa_session_private oa_token_private oa_key_private oa_oauth_private",
+    "oa_send_private oa_sk_private oagw_private oat_private oa_oidc_private=val __Host-oa_oidc_private=val",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwcml2YXRlIn0.private_sig",
     "https://private:private@workspace.example",
+    "https://content.example.com/c/private-sig/art1/v1/index.html",
+    "https://content.example.com/p/private-sig/art1/v1/index.html?x=1",
+    "GET /c/private-sig/art1/v1/index.html HTTP/1.1",
+    "GET /p/private-sig/art1/v1/index.html HTTP/1.1",
+    "https://hq.open-artifacts.app/bus/links/confirm#private-secret",
+    "https://hq.open-artifacts.app/bus/roles/confirm#private-secret",
+    "https://hq.open-artifacts.app/bus/reach/confirm#private-secret",
     "open-artifacts://auth/callback?state=private&code=private",
     "http://localhost/cb?code=private&scope=private",
     "https://workspace.example/#access_token=private",
@@ -160,12 +170,24 @@ it("redacts credentials, cookies and OAuth callbacks without losing the next lin
   for (const input of inputs) {
     const output = safeDiagnostic(`before\n${input}\nafter\n`);
     expect(output).toContain("[redacted]");
-    expect(output).not.toMatch(/private|authorization|cookie/i);
+    expect(output).not.toMatch(
+      /private|authorization|cookie|x-oa-agent-link-proof|eyJhbGci/i,
+    );
     expect(output.split("\n")).toEqual([
       "before",
       expect.any(String),
       "after",
       "",
     ]);
+  }
+
+  // Preserve normal diagnostic readability (numeric close/status codes, local paths, non-secret anchors).
+  for (const benign of [
+    "2026-12-19T02:00:00.000Z hub_close code=1006 reason=normal",
+    "GET /home/leo/p/project/c/main.c ok",
+    "boat_name=float_val",
+    "https://hq.open-artifacts.app/a/abc123#section-2",
+  ]) {
+    expect(safeDiagnostic(benign)).toBe(benign);
   }
 });

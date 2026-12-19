@@ -434,6 +434,17 @@ const freeDataCap = (
 const dataTouch = async (c: C, g: Gate, write: boolean) =>
   agentTouch(c.env, g.artifactId, await restViewerAgent(c), write);
 
+function encodeDocNameHeader(user: { name: string | null }): string {
+  const safe = Array.from(publicName(user) ?? "Someone")
+    .slice(0, 80)
+    .join("");
+  try {
+    return encodeURIComponent(safe);
+  } catch {
+    return "Someone";
+  }
+}
+
 export function mountRuntime(app: AppType): void {
   // viewer.anonId() for an anonymous viewer: their per-artifact public id.
   app.get(ANON_ID, async (c) => {
@@ -826,9 +837,7 @@ export function mountRuntime(app: AppType): void {
                 : "0",
             ...(who.kind === "user"
               ? {
-                  [DOC_NAME_HEADER]: encodeURIComponent(
-                    (who.user.name || "Someone").slice(0, 80),
-                  ),
+                  [DOC_NAME_HEADER]: encodeDocNameHeader(who.user),
                   [DOC_VIEWER_HEADER]: who.user.id,
                 }
               : {}),

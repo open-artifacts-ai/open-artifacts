@@ -147,6 +147,7 @@ export type BusCloseKind = "access" | "revoked";
  */
 const ACCESS_REASONS: ReadonlySet<string> = new Set([
   "token_revoked",
+  "session_logout",
   "space role lowered",
   "removed from space",
   "space mapping lowered",

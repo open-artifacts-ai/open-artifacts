@@ -49,8 +49,9 @@ import { SignInRefused } from "../directory/signin.js";
 import { readCapped } from "../http/body.js";
 import { ApiError, toErrorResponse } from "../http/errors.js";
 import { FAVICON_TAGS } from "../http/head.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
 import { seedWelcomeAfter } from "../http/seed-welcome.js";
+import { revokeUserLive } from "../runtime/revoke.js";
 import { checkDirectorySignIn } from "../services/directory.js";
 import { admit } from "../services/identity.js";
 import {
@@ -465,7 +466,13 @@ export function mountAuth(app: AppType): void {
 
   // CSRF-guarded by csrf() in createApp.
   app.post(AUTH.logout, async (c) => {
-    await revokeSession(c.env, getCookie(c, sessionCookieName(c.env)));
+    const revoked = await revokeSession(
+      c.env,
+      getCookie(c, sessionCookieName(c.env)),
+    );
+    if (revoked) {
+      await revokeUserLive(c.env, revoked.uid, "session_logout", execCtx(c));
+    }
     const h = new Headers({ "cache-control": "no-store" });
     h.append("set-cookie", clearSessionCookie(c.env));
     return new Response(null, { status: 204, headers: h });

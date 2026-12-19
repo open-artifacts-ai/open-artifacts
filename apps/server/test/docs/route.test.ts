@@ -1,7 +1,7 @@
 // R.doc (#1100): the doc room socket through the live-socket checks.
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { type Member, newId, R, retryAfterFromClose } from "@oa/shared";
+import { AUTH, type Member, newId, R, retryAfterFromClose } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
@@ -23,6 +23,7 @@ import {
   retryBackoffMs,
   type UserPresence,
 } from "../../src/runtime/presence.js";
+import * as revokeMod from "../../src/runtime/revoke.js";
 import { revokeUserLive } from "../../src/runtime/revoke.js";
 import { publish } from "../../src/services/artifacts.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
@@ -545,4 +546,106 @@ it("stamps trusted viewer visibility and identity and ignores forged room header
   } finally {
     for (const s of sockets) s.ws.close();
   }
+});
+
+describe("DOC_NAME_HEADER sanitization (M-13)", () => {
+  const docRoom = (id: string) => {
+    const ns = env.DOC_ROOM;
+    if (!ns) throw new Error("DOC_ROOM unbound");
+    return ns.get(ns.idFromName(id));
+  };
+
+  it("never leaks raw user email when display name is unset or email-shaped", async () => {
+    const emailUser = await mk("dr-noname", "member");
+    await env.DB.prepare(
+      "update users set name = ?, display_name = null where id = ?",
+    )
+      .bind(emailUser.email, emailUser.userId)
+      .run();
+    const id = await mkDoc("public");
+    const s = await sock(id, emailUser.cookie);
+    try {
+      await s.hello;
+      const attachments = await runInDurableObject(
+        docRoom(id),
+        (_room, state) =>
+          state.getWebSockets().map(
+            (ws) =>
+              ws.deserializeAttachment() as {
+                viewerId?: string;
+                name?: string;
+              },
+          ),
+      );
+      const mine = attachments.find((a) => a.viewerId === emailUser.userId);
+      expect(mine?.name).toBe("Someone");
+      expect(mine?.name).not.toContain("@");
+      expect(mine?.name).not.toContain(emailUser.email);
+    } finally {
+      s.ws.close();
+    }
+  });
+
+  it("handles emoji surrogate pairs across the 80-codepoint boundary without 500", async () => {
+    const emojiUser = await mk("dr-emoji", "member");
+    const longEmojiName = `${"a".repeat(79)}🚀tail`;
+    await env.DB.prepare("update users set name = ? where id = ?")
+      .bind(longEmojiName, emojiUser.userId)
+      .run();
+    const id = await mkDoc("public");
+    const s = await sock(id, emojiUser.cookie);
+    try {
+      await s.hello;
+      const attachments = await runInDurableObject(
+        docRoom(id),
+        (_room, state) =>
+          state.getWebSockets().map(
+            (ws) =>
+              ws.deserializeAttachment() as {
+                viewerId?: string;
+                name?: string;
+              },
+          ),
+      );
+      const mine = attachments.find((a) => a.viewerId === emojiUser.userId);
+      expect(mine?.name).toBe(`${"a".repeat(79)}🚀`);
+    } finally {
+      s.ws.close();
+    }
+  });
+});
+
+describe("POST /auth/logout live WebSocket revocation (M-8)", () => {
+  it("closes active DocRoom WebSockets promptly on logout and ignores replayed revoked cookies", async () => {
+    const spy = vi.spyOn(revokeMod, "revokeUserLive");
+    try {
+      const u = await mk("dr-logout", "member");
+      const id = await mkDoc("public");
+      const s = await sock(id, u.cookie);
+      await s.hello;
+      const logoutRes = await api(app, AUTH.logout, u.cookie, {
+        method: "POST",
+        headers: { origin: appOrigin(env) },
+      });
+      expect(logoutRes.status).toBe(204);
+      expect((await s.closed).code).toBe(4403);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith(
+        expect.anything(),
+        u.userId,
+        "session_logout",
+        expect.anything(),
+      );
+
+      // Replaying the already-revoked cookie must not trigger another revocation.
+      const replayRes = await api(app, AUTH.logout, u.cookie, {
+        method: "POST",
+        headers: { origin: appOrigin(env) },
+      });
+      expect(replayRes.status).toBe(204);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

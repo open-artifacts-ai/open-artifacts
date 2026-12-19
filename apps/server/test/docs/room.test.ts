@@ -1,6 +1,8 @@
 // DocRoom (#1100): relay, batching, compaction, caps, hibernation wake.
+
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { docFragment, docToYXmlFragment, markdownToDoc } from "@oa/doc-schema";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -11,10 +13,12 @@ import {
   COMPACT_ROW_BYTES,
   COMPACT_ROWS,
   DOC_MAX_BYTES,
+  DOC_NAME_HEADER,
   DOC_ROLE_HEADER,
   DOC_TOO_LARGE_FRAME,
   DocRoom,
   MAX_EDIT_SOCKETS,
+  MAX_PENDING_QUOTES,
   MAX_SOCKETS_PER_ACTOR,
 } from "../../src/docs/room.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../../src/runtime/do.js";
@@ -1260,4 +1264,139 @@ it("isolates Free suggestion credits and tolerates corrupt cursor snapshots", as
   } finally {
     (env as { PLAN?: string }).PLAN = prior;
   }
+});
+
+describe("DOC_NAME_HEADER decode hardening (M-13)", () => {
+  it("falls back to Someone on malformed percent-encoding and slices by code points", async () => {
+    const stub = roomStub();
+    const badRes = await stub.fetch("https://room/ws", {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: "u:bad-pct",
+        [DOC_ROLE_HEADER]: "read",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+        [DOC_NAME_HEADER]: "%E0%A4%A",
+      },
+    });
+    expect(badRes.status).toBe(101);
+    const badWs = badRes.webSocket as WebSocket;
+    badWs.accept();
+
+    const emojiName = `${"b".repeat(79)}🚀extra`;
+    const emojiRes = await stub.fetch("https://room/ws", {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: "u:emoji-pct",
+        [DOC_ROLE_HEADER]: "read",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+        [DOC_NAME_HEADER]: encodeURIComponent(emojiName),
+      },
+    });
+    expect(emojiRes.status).toBe(101);
+    const emojiWs = emojiRes.webSocket as WebSocket;
+    emojiWs.accept();
+    try {
+      const attachments = await runInDurableObject(stub, (_r, state) =>
+        state.getWebSockets().map(
+          (ws) =>
+            ws.deserializeAttachment() as {
+              actor: string;
+              name?: string;
+            },
+        ),
+      );
+      expect(attachments.find((a) => a.actor === "u:bad-pct")?.name).toBe(
+        "Someone",
+      );
+      expect(attachments.find((a) => a.actor === "u:emoji-pct")?.name).toBe(
+        `${"b".repeat(79)}🚀`,
+      );
+    } finally {
+      badWs.close();
+      emojiWs.close();
+    }
+  });
+});
+
+describe("DocRoom.matchesQuote concurrency and rate guard (M-14)", () => {
+  async function seedQuoteRoom() {
+    const stub = roomStub();
+    const c = await connect(stub);
+    docToYXmlFragment(
+      markdownToDoc("Hello collaborative world").doc,
+      docFragment(c.doc),
+    );
+    await c.ping();
+    const frag = docFragment(c.doc);
+    const para = frag.get(0) as Y.XmlElement;
+    const text = para.get(0) as Y.XmlText;
+    const from = Y.encodeRelativePosition(
+      Y.createRelativePositionFromTypeIndex(text, 6),
+    );
+    const to = Y.encodeRelativePosition(
+      Y.createRelativePositionFromTypeIndex(text, 19),
+    );
+    c.ws.close();
+    await runInDurableObject(stub, (r: DocRoom) => {
+      r.docLoads = 0;
+    });
+    return { stub, from, to };
+  }
+
+  it("coalesces concurrent matchesQuote calls onto a single serialized loadDoc", async () => {
+    const { stub, from, to } = await seedQuoteRoom();
+    const results = await runInDurableObject(stub, async (r: DocRoom) => {
+      const checks = await Promise.all([
+        r.matchesQuote(from, to, "collaborative", "u:a1"),
+        r.matchesQuote(from, to, "collaborative", "u:a2"),
+        r.matchesQuote(from, to, "wrong quote", "u:a3"),
+        r.matchesQuote(
+          new Uint8Array([0xff, 0xff]),
+          to,
+          "collaborative",
+          "u:a4",
+        ),
+        r.matchesQuote(from, to, "collaborative", "u:a5"),
+        r.matchesQuote(from, to, "collaborative", "u:a6"),
+      ]);
+      return { checks, loads: r.docLoads };
+    });
+    expect(results.checks).toEqual([true, true, false, false, true, true]);
+    expect(results.loads).toBe(1);
+  });
+
+  it("enforces per-actor quote budget and bounds pending queue size", async () => {
+    const { stub, from, to } = await seedQuoteRoom();
+    const res = await runInDurableObject(stub, async (r: DocRoom) => {
+      r.budgetCap = 2;
+      const first = await r.matchesQuote(from, to, "collaborative", "u:spam");
+      const second = await r.matchesQuote(from, to, "collaborative", "u:spam");
+      const loadsBeforeReject = r.docLoads;
+      const third = await r.matchesQuote(from, to, "collaborative", "u:spam");
+      const loadsAfterReject = r.docLoads;
+
+      // Widen budget and overflow the pending queue in a single tick.
+      r.budgetCap = 1000;
+      const burst = await Promise.all(
+        Array.from({ length: MAX_PENDING_QUOTES + 5 }, (_, i) =>
+          r.matchesQuote(from, to, "collaborative", `u:burst-${i}`),
+        ),
+      );
+      return {
+        first,
+        second,
+        third,
+        loadsBeforeReject,
+        loadsAfterReject,
+        burstAccepted: burst.filter(Boolean).length,
+        burstRejected: burst.filter((v) => !v).length,
+      };
+    });
+    expect(res.first).toBe(true);
+    expect(res.second).toBe(true);
+    expect(res.third).toBe(false);
+    expect(res.loadsAfterReject).toBe(res.loadsBeforeReject);
+    expect(res.burstAccepted).toBe(MAX_PENDING_QUOTES);
+    expect(res.burstRejected).toBe(5);
+  });
 });

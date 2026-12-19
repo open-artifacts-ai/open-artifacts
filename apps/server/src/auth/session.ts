@@ -211,17 +211,20 @@ export async function readSignedSession(
   }
 }
 
-export async function revokeSession(env: Env, cookie: string | undefined) {
+export async function revokeSession(
+  env: Env,
+  cookie: string | undefined,
+): Promise<{ uid: string } | null> {
   const now = Date.now();
   const s = await readSignedSession(env, cookie, now);
-  if (!s) return;
+  if (!s) return null;
   const existing = await stmt(
     env.DB,
     "select 1 from revoked_sessions where sid = ? and expires_at > ?",
   )
     .bind(s.sid, now)
     .first();
-  if (existing) return;
+  if (existing) return null;
   // A concurrent request or another tab may hold a later renewal of this
   // same session. Retain the tombstone for a full window from logout.
   await env.DB.batch([
@@ -231,6 +234,7 @@ export async function revokeSession(env: Env, cookie: string | undefined) {
       "insert into revoked_sessions (sid, expires_at) values (?, ?) on conflict(sid) do update set expires_at = excluded.expires_at where revoked_sessions.expires_at <= ?",
     ).bind(s.sid, Math.max(s.exp, now + MAX_AGE_S * 1000), now),
   ]);
+  return { uid: s.uid };
 }
 
 /** Daily cron: deletes a bounded batch of expired revoked_sessions tombstones. */
