@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.543.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.543.1...v0.543.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **desktop,settings:** land Desktop Settings on Account and match Web sub-tabs ([#5234](https://github.com/open-artifacts-ai/open-artifacts/issues/5234)) ([#5238](https://github.com/open-artifacts-ai/open-artifacts/issues/5238)) ([1f3fb3d](https://github.com/open-artifacts-ai/open-artifacts/commit/1f3fb3d5509594a805ab4bb5927f24aa3408b553))
+
 ## [0.543.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.543.0...v0.543.1) (2026-12-19)
 
 
