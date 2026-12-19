@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.539.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.539.0...v0.539.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **bus-daemon,test:** stabilize macOS hermes and Codex discovery tests ([#5079](https://github.com/open-artifacts-ai/open-artifacts/issues/5079), [#5018](https://github.com/open-artifacts-ai/open-artifacts/issues/5018)) ([#5175](https://github.com/open-artifacts-ai/open-artifacts/issues/5175)) ([3773022](https://github.com/open-artifacts-ai/open-artifacts/commit/37730229e836f5ef66196a89b902f4377b0e8656))
+* **bus,security:** harden oa_bus.fetch framing, hasCommentRoute, neutralizeBody and refusal errors ([#5189](https://github.com/open-artifacts-ai/open-artifacts/issues/5189)) ([18733f9](https://github.com/open-artifacts-ai/open-artifacts/commit/18733f985d95e65b927df600143446be2a71cdbd))
+* **directory:** enable /api/v1/directory/connect on hosted installs ([#4838](https://github.com/open-artifacts-ai/open-artifacts/issues/4838)) ([#5184](https://github.com/open-artifacts-ai/open-artifacts/issues/5184)) ([dad7bfd](https://github.com/open-artifacts-ai/open-artifacts/commit/dad7bfd34fd59285d59bb5614fc5d1865ed4171d))
+* **onboarding,mcp:** allow /skill/*.md in robots.txt, fix Claude MCP login docs and bus_role_propose drift ([#5186](https://github.com/open-artifacts-ai/open-artifacts/issues/5186)) ([efd163e](https://github.com/open-artifacts-ai/open-artifacts/commit/efd163e9d37bca5049e3adaf87dae7c5a3d5c412))
+
 ## [0.539.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.538.0...v0.539.0) (2026-12-19)
 
 
