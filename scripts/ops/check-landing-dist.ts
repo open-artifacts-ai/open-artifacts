@@ -132,6 +132,31 @@ export function scan(
               token: "download link without a live https:// URL",
             });
       }
+      if (file === join(dist, "pricing/index.html")) {
+        const expectedSignup = signupUrlInDist(dist);
+        const signups = linksLabelled(body, SIGNUP_LABEL);
+        const starts = linksLabelled(body, "Get started").filter(
+          (l) => l.href !== "#get",
+        );
+        const browsers = linksLabelled(body, browserLabel);
+        const pricingUrl = expectedSignup ?? signups[0]?.href;
+        if (
+          !pricingUrl?.startsWith("https://") ||
+          signups.length === 0 ||
+          starts.length === 0 ||
+          browsers.length === 0 ||
+          !signups.every((l) => l.href === pricingUrl) ||
+          !starts.every((l) => l.href === pricingUrl) ||
+          !browsers.every((l) => l.href === pricingUrl)
+        ) {
+          hits.push({
+            file,
+            line: 1,
+            token:
+              "pricing/index.html Sign up, Get started, and Open in your browser links must point to the same live https:// hosted sign-up URL",
+          });
+        }
+      }
       if (file === join(dist, "index.html")) {
         if (v10) {
           const url = links[0]?.href;

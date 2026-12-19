@@ -301,7 +301,11 @@ describe("v10 landing dist checks", () => {
       <a href="#get">Get started</a><a href="${url}">Get started</a>
       <a href="${url}">Open in your browser</a>${closer}</body></html>`;
   const pricingPage = `<html data-landing="v10"><head><meta charset="utf-8"></head><body>
-    <a href="${url}">Sign up</a></body></html>`;
+    <a href="${url}">Get started</a>
+    <a href="${url}">Sign up</a>
+    <a href="${url}">Sign up</a>
+    <a href="${url}">Open in your browser</a>
+  </body></html>`;
   const downloadLive = `<html><head><meta charset="utf-8"></head><body>
     <a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg">Download .dmg (arm64)</a>
     <a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-x64.dmg">Download .dmg (x64)</a>
@@ -366,5 +370,60 @@ describe("v10 landing dist checks", () => {
     const broken = run(dir);
     expect(broken.code).toBe(1);
     expect(broken.out).toContain("download link without a live https:// URL");
+  });
+
+  it("fails when pricing/index.html is missing or mismatches Sign up, Get started, or Open in your browser links", () => {
+    put("index.html", page(`<a href="${url}">Open in your browser</a>`));
+    put("download/index.html", downloadLive);
+
+    const makePricing = (links: string) =>
+      `<html data-landing="v10"><head><meta charset="utf-8"></head><body>${links}</body></html>`;
+    const other = "https://elsewhere.example.com/sign-up";
+
+    for (const badPricing of [
+      // Missing Sign up
+      makePricing(
+        `<a href="${url}">Get started</a><a href="${url}">Open in your browser</a>`,
+      ),
+      // Missing Get started
+      makePricing(
+        `<a href="${url}">Sign up</a><a href="${url}">Open in your browser</a>`,
+      ),
+      // Missing Open in your browser
+      makePricing(
+        `<a href="${url}">Get started</a><a href="${url}">Sign up</a>`,
+      ),
+      // Non-https / dead href on Get started
+      makePricing(
+        `<a href="/pricing">Get started</a><a href="${url}">Sign up</a><a href="${url}">Open in your browser</a>`,
+      ),
+      // Non-https / dead href on Open in your browser
+      makePricing(
+        `<a href="${url}">Get started</a><a href="${url}">Sign up</a><a href="http://app.example.com/sign-up">Open in your browser</a>`,
+      ),
+      // Mismatched Sign up URL vs index.html hosted signup URL
+      makePricing(
+        `<a href="${url}">Get started</a><a href="${other}">Sign up</a><a href="${url}">Open in your browser</a>`,
+      ),
+      // Mismatched Get started URL vs index.html hosted signup URL
+      makePricing(
+        `<a href="${other}">Get started</a><a href="${url}">Sign up</a><a href="${url}">Open in your browser</a>`,
+      ),
+      // Mismatched Open in your browser URL vs index.html hosted signup URL
+      makePricing(
+        `<a href="${url}">Get started</a><a href="${url}">Sign up</a><a href="${other}">Open in your browser</a>`,
+      ),
+    ]) {
+      put("pricing/index.html", badPricing);
+      const r = run(dir);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(
+        "pricing/index.html Sign up, Get started, and Open in your browser links",
+      );
+    }
+
+    // Valid pricing page passes cleanly
+    put("pricing/index.html", pricingPage);
+    expect(run(dir).code).toBe(0);
   });
 });

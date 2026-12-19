@@ -1,9 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  desktopRelease,
-  parseDesktopRelease,
-  resetDesktopReleaseCache,
-} from "../src/desktop-release.js";
+import { describe, expect, it, vi } from "vitest";
+import { desktopRelease, parseDesktopRelease } from "../src/desktop-release.js";
 import { REPO_URL } from "../src/meta.js";
 
 const releases = `${REPO_URL}/releases`;
@@ -37,84 +33,83 @@ function getEnv(): Record<string, string | undefined> {
 }
 
 describe("desktopRelease", () => {
-  let savedGithubToken: string | undefined;
-  let savedGhToken: string | undefined;
-
-  beforeEach(() => {
+  it("sends Authorization Bearer header only when an explicit token is passed", async () => {
     const env = getEnv();
-    savedGithubToken = env.GITHUB_TOKEN;
-    savedGhToken = env.GH_TOKEN;
-    delete env.GITHUB_TOKEN;
-    delete env.GH_TOKEN;
-    resetDesktopReleaseCache();
+    const savedGithub = env.GITHUB_TOKEN;
+    const savedGh = env.GH_TOKEN;
+    env.GITHUB_TOKEN = "ghp_ambient_secret";
+    env.GH_TOKEN = "ghp_ambient_gh";
+    try {
+      // Ambient env tokens must never be sent implicitly from @oa/shared.
+      const unauthReq = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json(baseRelease));
+      await desktopRelease(unauthReq);
+      expect(unauthReq.mock.calls[0]?.[1]?.headers).toBeUndefined();
+
+      // Explicit token is sent as Bearer authorization.
+      const authReq = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json(baseRelease));
+      await desktopRelease(authReq, { token: "ghs_explicit_token" });
+      expect(authReq).toHaveBeenCalledWith(
+        expect.stringContaining("/releases/tags/desktop-stable"),
+        expect.objectContaining({
+          headers: { Authorization: "Bearer ghs_explicit_token" },
+        }),
+      );
+
+      // Blank/whitespace token is ignored.
+      const blankReq = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json(baseRelease));
+      await desktopRelease(blankReq, { token: "   " });
+      expect(blankReq.mock.calls[0]?.[1]?.headers).toBeUndefined();
+    } finally {
+      if (savedGithub === undefined) delete env.GITHUB_TOKEN;
+      else env.GITHUB_TOKEN = savedGithub;
+      if (savedGh === undefined) delete env.GH_TOKEN;
+      else env.GH_TOKEN = savedGh;
+    }
   });
 
-  afterEach(() => {
-    const env = getEnv();
-    if (savedGithubToken === undefined) delete env.GITHUB_TOKEN;
-    else env.GITHUB_TOKEN = savedGithubToken;
-    if (savedGhToken === undefined) delete env.GH_TOKEN;
-    else env.GH_TOKEN = savedGhToken;
-    resetDesktopReleaseCache();
-  });
-
-  it("sends Authorization Bearer header when GITHUB_TOKEN or GH_TOKEN is set", async () => {
-    const env = getEnv();
-    env.GITHUB_TOKEN = "ghp_github_token";
-    const req1 = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json(baseRelease));
-    await desktopRelease(req1);
-    expect(req1).toHaveBeenCalledWith(
-      expect.stringContaining("/releases/tags/desktop-stable"),
-      expect.objectContaining({
-        headers: { Authorization: "Bearer ghp_github_token" },
-      }),
-    );
-
-    delete env.GITHUB_TOKEN;
-    env.GH_TOKEN = "ghp_gh_token";
-    const req2 = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json(baseRelease));
-    await desktopRelease(req2);
-    expect(req2).toHaveBeenCalledWith(
-      expect.stringContaining("/releases/tags/desktop-stable"),
-      expect.objectContaining({
-        headers: { Authorization: "Bearer ghp_gh_token" },
-      }),
-    );
-
-    delete env.GH_TOKEN;
-    const req3 = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json(baseRelease));
-    await desktopRelease(req3);
-    const init = req3.mock.calls[0]?.[1];
-    expect(init?.headers).toBeUndefined();
-  });
-
-  it("memoizes the fetch promise across multiple calls and resets cleanly", async () => {
+  it("falls back to an unauthenticated retry when an authenticated request returns 401", async () => {
     const request = vi
       .fn<typeof fetch>()
-      .mockImplementation(async () => Response.json(baseRelease));
+      .mockResolvedValueOnce(new Response("Bad credentials", { status: 401 }))
+      .mockResolvedValueOnce(Response.json(baseRelease));
 
-    const [a, b, c] = await Promise.all([
-      desktopRelease(request),
-      desktopRelease(request),
-      desktopRelease(request),
-    ]);
-    const d = await desktopRelease(request);
+    const result = await desktopRelease(request, { token: "ghs_expired" });
 
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(a?.version).toBe("1.2.3");
-    expect(b).toBe(a);
-    expect(c).toBe(a);
-    expect(d).toBe(a);
-
-    resetDesktopReleaseCache();
-    await desktopRelease(request);
     expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0]?.[1]?.headers).toEqual({
+      Authorization: "Bearer ghs_expired",
+    });
+    expect(request.mock.calls[1]?.[1]?.headers).toBeUndefined();
+    expect(result?.version).toBe("1.2.3");
+  });
+
+  it("does not retry 401 when unauthenticated and does not cache results across calls", async () => {
+    const unauth401 = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("Unauthorized", { status: 401 }));
+    expect(await desktopRelease(unauth401)).toBeNull();
+    expect(unauth401).toHaveBeenCalledTimes(1);
+
+    const fresh = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+      .mockResolvedValueOnce(Response.json(baseRelease))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...baseRelease,
+          assets: [asset("mac-arm64.dmg", "2.0.0")],
+        }),
+      );
+    expect(await desktopRelease(fresh)).toBeNull();
+    expect((await desktopRelease(fresh))?.version).toBe("1.2.3");
+    expect((await desktopRelease(fresh))?.version).toBe("2.0.0");
+    expect(fresh).toHaveBeenCalledTimes(3);
   });
 
   it("returns available verified platforms even when Windows is absent", () => {

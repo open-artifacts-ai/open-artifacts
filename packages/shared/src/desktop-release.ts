@@ -82,46 +82,29 @@ export function parseDesktopRelease(data: unknown) {
     : null;
 }
 
-type DesktopReleaseResult = ReturnType<typeof parseDesktopRelease>;
+export type DesktopReleaseOptions = {
+  token?: string;
+};
 
-function githubToken(): string | undefined {
-  const env = (
-    globalThis as { process?: { env?: Record<string, string | undefined> } }
-  ).process?.env;
-  const token = env?.GITHUB_TOKEN?.trim() || env?.GH_TOKEN?.trim();
-  return token || undefined;
-}
-
-async function fetchDesktopRelease(
-  request: typeof fetch,
-): Promise<DesktopReleaseResult> {
+export async function desktopRelease(
+  request: typeof fetch = fetch,
+  options?: DesktopReleaseOptions,
+) {
+  const token = options?.token?.trim() || undefined;
+  const init = (authToken?: string): RequestInit => ({
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+    ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+  });
   try {
-    const token = githubToken();
-    const response = await request(api, {
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
-      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
-    });
+    let response = await request(api, init(token));
+    if (response.status === 401 && token) {
+      await response.body?.cancel();
+      response = await request(api, init());
+    }
     if (response.ok) return parseDesktopRelease(await response.json());
   } catch {
     // An offline build must still produce a usable page without dead links.
   }
   return null;
-}
-
-let cached:
-  | { request: typeof fetch; promise: Promise<DesktopReleaseResult> }
-  | undefined;
-
-export function resetDesktopReleaseCache() {
-  cached = undefined;
-}
-
-export function desktopRelease(
-  request: typeof fetch = fetch,
-): Promise<DesktopReleaseResult> {
-  if (cached && cached.request === request) return cached.promise;
-  const promise = fetchDesktopRelease(request);
-  cached = { request, promise };
-  return promise;
 }
