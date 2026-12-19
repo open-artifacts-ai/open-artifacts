@@ -1,4 +1,8 @@
-import { type CommentAuthor, PRESENCE_PALETTE_SIZE } from "@oa/shared";
+import {
+  type CommentAuthor,
+  HOSTED_AI_AGENT_KEY,
+  PRESENCE_PALETTE_SIZE,
+} from "@oa/shared";
 import { render, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
@@ -292,5 +296,68 @@ describe("#3942 PartyFace, PresenceDot and medium faces", () => {
       <PresenceDot on={false} />,
     ).container.querySelector<HTMLElement>("[data-presence]");
     expect(off?.dataset.presence).toBe("off");
+  });
+
+  it("renders HostedAiMark (never an animal tile) for hosted: true or HOSTED_AI_AGENT_KEY (#5253)", () => {
+    const byHosted = render(
+      <PartyFace
+        p={{
+          hosted: true,
+          linked: true,
+          animal: { id: "rhino", color: 5 },
+        }}
+      />,
+    ).container;
+    expect(byHosted.querySelector("[data-hosted-ai-mark]")).not.toBeNull();
+    expect(byHosted.querySelector("[data-animal]")).toBeNull();
+    expect(byHosted.querySelector('[data-avatar="agent"]')).toBeNull();
+    expect(
+      byHosted
+        .querySelector("[data-hosted-ai-mark]")
+        ?.className.includes("oa-ai-face-xs"),
+    ).toBe(true);
+
+    const byKeyMedium = render(
+      <PartyFace p={{ key: HOSTED_AI_AGENT_KEY }} medium />,
+    ).container;
+    expect(byKeyMedium.querySelector("[data-hosted-ai-mark]")).not.toBeNull();
+    expect(
+      byKeyMedium
+        .querySelector("[data-hosted-ai-mark]")
+        ?.className.includes("oa-ai-face-sm"),
+    ).toBe(true);
+    expect(byKeyMedium.querySelector("[data-avatar]")).toBeNull();
+
+    const byKeyLarge = render(
+      <PartyFace p={{ key: HOSTED_AI_AGENT_KEY }} large />,
+    ).container;
+    expect(
+      byKeyLarge
+        .querySelector("[data-hosted-ai-mark]")
+        ?.className.includes("oa-ai-face-xl"),
+    ).toBe(true);
+
+    const guestHosted = render(
+      <PartyFace p={{ hosted: true, key: HOSTED_AI_AGENT_KEY }} guest />,
+    ).container;
+    expect(guestHosted.innerHTML).toBe("");
+  });
+
+  it("AuthorFace always renders HostedAiMark for a server-verified hosted agent even without the hostedAi prop (#5253)", () => {
+    const c = render(
+      <AuthorFace
+        a={{
+          kind: "agent",
+          name: "Assistant",
+          hosted: true,
+          linked: true,
+          animal: { id: "rhino", color: 5 },
+          me: false,
+        }}
+      />,
+    ).container;
+    expect(c.querySelector("[data-hosted-ai-mark]")).not.toBeNull();
+    expect(c.querySelector("[data-animal]")).toBeNull();
+    expect(c.querySelector('[data-avatar="agent"]')).toBeNull();
   });
 });

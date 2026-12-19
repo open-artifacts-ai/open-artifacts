@@ -1,4 +1,8 @@
-import type { Comment, CommentNotified } from "@oa/shared";
+import {
+  type Comment,
+  type CommentNotified,
+  HOSTED_AI_AGENT_KEY,
+} from "@oa/shared";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -862,5 +866,55 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
     expect(screen.getByRole("tooltip").textContent).toBe(
       "Web: offline, gets it when back",
     );
+  });
+
+  it("renders HostedAiMark (zero animal tiles) in delivery faces, tooltip, and problems for @Assistant (#5253)", () => {
+    const assistant: CommentNotified = {
+      key: HOSTED_AI_AGENT_KEY,
+      name: "Assistant",
+      hosted: true,
+      linked: true,
+      animal: { id: "rhino", color: 5 },
+      delivery: "delivered",
+    };
+    const busAgent = ag("OA Agy Link", "queued");
+    const { container } = render(
+      <>
+        <DeliveryFaces
+          mentions={[assistant]}
+          told={[busAgent]}
+          createdAt={at(0)}
+        />
+        <Delivery
+          c={comment("c1", {
+            createdAt: at(0),
+            mentions: [{ ...assistant, delivery: "gone" }],
+          })}
+        />
+      </>,
+    );
+    const faces = container.querySelector("[data-delivery-faces]");
+    expect(faces?.querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(1);
+    expect(faces?.querySelectorAll('[data-animal="rhino"]')).toHaveLength(0);
+    // Linked bus agent keeps its exact fox animal tile.
+    expect(faces?.querySelectorAll('[data-animal="fox"]')).toHaveLength(1);
+
+    fireEvent.mouseEnter(
+      container.querySelector("[data-delivery-faces] button") as Element,
+    );
+    const tip = screen.getByRole("tooltip");
+    const asstRow = tip.querySelector(`[data-told="${HOSTED_AI_AGENT_KEY}"]`);
+    expect(asstRow?.querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(1);
+    expect(asstRow?.querySelectorAll("[data-animal]")).toHaveLength(0);
+    const busRow = tip.querySelector('[data-told="agent:OA Agy Link"]');
+    expect(busRow?.querySelectorAll('[data-animal="fox"]')).toHaveLength(1);
+
+    const problemRow = container.querySelector(
+      `[data-mention="${HOSTED_AI_AGENT_KEY}"]`,
+    );
+    expect(problemRow?.querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(
+      1,
+    );
+    expect(problemRow?.querySelectorAll("[data-animal]")).toHaveLength(0);
   });
 });

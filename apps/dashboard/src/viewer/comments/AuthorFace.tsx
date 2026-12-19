@@ -1,6 +1,7 @@
 import {
   type AnimalId,
   type CommentAuthor,
+  HOSTED_AI_AGENT_KEY,
   PRESENCE_PALETTE_SIZE,
 } from "@oa/shared";
 import { Bot } from "lucide-react";
@@ -129,14 +130,23 @@ export function PartyFace({
   large = false,
   robot = false,
 }: {
-  p: { linked?: boolean; animal?: { id: string; color: number } };
+  p: {
+    key?: string;
+    hosted?: boolean;
+    linked?: boolean;
+    animal?: { id: string; color: number };
+  };
   guest?: boolean;
   medium?: boolean;
   large?: boolean;
   /** An unknown link (`linked` undefined) still draws the dashed robot. */
   robot?: boolean;
 }) {
-  if (guest || (p.linked === undefined && !robot)) return null;
+  if (guest) return null;
+  if (p.hosted === true || p.key === HOSTED_AI_AGENT_KEY) {
+    return <HostedAiMark size={large ? "xl" : medium ? "sm" : "xs"} />;
+  }
+  if (p.linked === undefined && !robot) return null;
   return (
     <AgentTile
       size={large ? 48 : medium ? 20 : 16}
@@ -167,17 +177,17 @@ export function AuthorFace({
   small = false,
   medium = false,
   large = false,
-  hostedAi = false,
+  hostedAi: _hostedAi = false,
 }: {
   a: CommentAuthor;
   small?: boolean;
   /** 20px, for the picker rows and who-is-notified menu (#3942). */
   medium?: boolean;
   large?: boolean;
-  /** #5213: true when `agents.hosted_ai` is enabled. */
+  /** #5213: kept for caller compatibility; server-verified hosted authors always render HostedAiMark (#5253). */
   hostedAi?: boolean;
 }) {
-  if (hostedAi && isHostedAiAuthor(a)) {
+  if (isHostedAiAuthor(a)) {
     return (
       <HostedAiMark size={large ? "xl" : small ? "xs" : medium ? "sm" : "md"} />
     );

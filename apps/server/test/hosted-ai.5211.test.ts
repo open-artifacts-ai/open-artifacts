@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type ArtifactAgent,
@@ -8,6 +9,9 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_DEFAULT_REASONING_EFFORT,
   HOSTED_AI_FLAG,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_KIND,
+  HOSTED_AI_IDENTITY_NAMESPACE,
   type HostedAiAskResult,
   type HostedAiDraftResult,
   type Member,
@@ -33,6 +37,8 @@ import type { Env } from "../src/env.js";
 import { type SharedEnv, withTenantEnv } from "../src/multitenant/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { authorizePage, readLiveDocText } from "../src/page-reads/index.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { agentKey } from "../src/services/comment-agents.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -1638,6 +1644,294 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       const e2 = withTenantEnv(baseNoGw, cfg);
       expect(e2.AI).toBe(mockAi);
       expect(e2.AI_GATEWAY_ID).toBeUndefined();
+    });
+  });
+
+  describe("Hosted AI thread participants & legacy deduplication (#5253)", () => {
+    it("canonicalizes @Assistant reply participant to HOSTED_AI_AGENT_KEY and exposes hosted: true on thread.agents and mentions", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [
+          {
+            message: { content: "All set." },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 12 },
+      }));
+      const onEnv = envWith({
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+        AI: mock.AI,
+      });
+
+      const post = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "@Assistant please confirm",
+          },
+        },
+        onEnv,
+      );
+      expect(post.status).toBe(201);
+      const created = (await post.json()) as { id: string };
+
+      const listRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      expect(listRes.status).toBe(200);
+      const list = (await listRes.json()) as CommentList;
+      const thread = list.threads.find((t) => t.id === created.id);
+      expect(thread).toBeDefined();
+      expect(thread?.comments).toHaveLength(2);
+      expect(thread?.agents).toHaveLength(1);
+      expect(thread?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+      expect(thread?.comments[0]?.mentions).toHaveLength(1);
+      expect(thread?.comments[0]?.mentions?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+      expect(thread?.comments[1]?.author).toMatchObject({
+        kind: "agent",
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+
+      // Also verify notified on a subsequent human reply carries hosted: true and keeps 1 agent.
+      const followUp = await api(
+        app as never,
+        R.commentReplies(alicePrivateId, created.id),
+        alice.cookie,
+        {
+          method: "POST",
+          body: { body: "Thanks!" },
+        },
+        onEnv,
+      );
+      expect(followUp.status).toBe(201);
+      const afterRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const afterThread = ((await afterRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(afterThread?.agents).toHaveLength(1);
+      expect(afterThread?.agents?.[0]?.key).toBe(HOSTED_AI_AGENT_KEY);
+      expect(afterThread?.agents?.[0]?.hosted).toBe(true);
+      const notified = afterThread?.comments[2]?.notified;
+      if (notified?.length) {
+        expect(notified[0]).toMatchObject({
+          key: HOSTED_AI_AGENT_KEY,
+          hosted: true,
+        });
+      }
+    });
+
+    it("deduplicates legacy hashed-key participant alongside hosted:assistant and removes both", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [
+          {
+            message: { content: "Legacy check reply." },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 90, completion_tokens: 10 },
+      }));
+      const onEnv = envWith({
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+        AI: mock.AI,
+      });
+
+      const post = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "@Assistant check legacy duplicate",
+          },
+        },
+        onEnv,
+      );
+      expect(post.status).toBe(201);
+      const created = (await post.json()) as { id: string };
+
+      const legacyKey = await agentKey(alicePrivateId, alice.userId, {
+        namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+        name: HOSTED_AI_AGENT_NAME,
+      });
+      await runInDurableObject(
+        runtimeStub(
+          onEnv,
+          alicePrivateId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
+             values (?, ?, ?, ?, ?, 0, ?, ?)`,
+            created.id,
+            legacyKey,
+            HOSTED_AI_AGENT_NAME,
+            alice.userId,
+            HOSTED_AI_IDENTITY_NAMESPACE,
+            JSON.stringify({
+              identityId: HOSTED_AI_IDENTITY_ID,
+              kind: HOSTED_AI_IDENTITY_KIND,
+            }),
+            new Date().toISOString(),
+          );
+        },
+      );
+
+      const listRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      expect(listRes.status).toBe(200);
+      const thread = ((await listRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(thread?.agents).toHaveLength(1);
+      expect(thread?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+
+      // Removing HOSTED_AI_AGENT_KEY marks both canonical and legacy rows removed so neither pops back.
+      const del = await api(
+        app as never,
+        R.commentThreadAgent(alicePrivateId, created.id, HOSTED_AI_AGENT_KEY),
+        alice.cookie,
+        { method: "DELETE" },
+        onEnv,
+      );
+      expect(del.status).toBe(204);
+      const afterDelRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const afterDel = ((await afterDelRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(afterDel?.agents).toHaveLength(1);
+      expect(afterDel?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        hosted: true,
+        removed: true,
+      });
+    });
+
+    it("canonicalizes a legacy-only hashed-key participant row and lets callers remove it by HOSTED_AI_AGENT_KEY", async () => {
+      const onEnv = envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` });
+      const post = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "Plain thread for legacy-only hosted row",
+          },
+        },
+        onEnv,
+      );
+      expect(post.status).toBe(201);
+      const created = (await post.json()) as { id: string };
+
+      const legacyKey = await agentKey(alicePrivateId, alice.userId, {
+        namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+        name: HOSTED_AI_AGENT_NAME,
+      });
+      await runInDurableObject(
+        runtimeStub(
+          onEnv,
+          alicePrivateId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
+             values (?, ?, ?, ?, ?, 0, ?, ?)`,
+            created.id,
+            legacyKey,
+            HOSTED_AI_AGENT_NAME,
+            alice.userId,
+            HOSTED_AI_IDENTITY_NAMESPACE,
+            JSON.stringify({
+              identityId: HOSTED_AI_IDENTITY_ID,
+              kind: HOSTED_AI_IDENTITY_KIND,
+            }),
+            new Date().toISOString(),
+          );
+        },
+      );
+
+      const listRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const thread = ((await listRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(thread?.agents).toHaveLength(1);
+      expect(thread?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+
+      const del = await api(
+        app as never,
+        R.commentThreadAgent(alicePrivateId, created.id, HOSTED_AI_AGENT_KEY),
+        alice.cookie,
+        { method: "DELETE" },
+        onEnv,
+      );
+      expect(del.status).toBe(204);
+      const afterDelRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const afterDel = ((await afterDelRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(afterDel?.agents).toHaveLength(1);
+      expect(afterDel?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        hosted: true,
+        removed: true,
+      });
     });
   });
 });
