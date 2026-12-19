@@ -174,6 +174,10 @@ export const AgentRefSchema = z.object({
   animal: z
     .object({ id: z.string(), color: z.number().int().min(0) })
     .optional(),
+  /** Server-verified hosted built-in agent flag (#5211). */
+  hosted: z.literal(true).optional(),
+  /** Server-verified model identifier for hosted built-in agent actions (#5211). */
+  model: z.string().optional(),
 });
 export type AgentRef = z.infer<typeof AgentRefSchema>;
 
@@ -2495,6 +2499,16 @@ export const ArtifactEventSchema = z.discriminatedUnion("type", [
   }),
   /** #682: a comment changed; `open` is the number of open threads. Refetch the list. */
   z.object({ type: z.literal("comments"), open: z.number().int().min(0) }),
+  /** #5211: live status update emitted by the hosted built-in agent while working on an artifact. */
+  z.object({
+    type: z.literal("ai_status"),
+    agentKey: z.string(),
+    threadId: z.string().optional(),
+    phase: z.string(),
+    label: z.string(),
+    model: z.string().optional(),
+    active: z.boolean(),
+  }),
   z.object({
     type: z.literal("gone"),
     reason: z.enum(["deleted", "changed"]),

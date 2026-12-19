@@ -1,0 +1,237 @@
+import {
+  HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_DEFAULT_REASONING_EFFORT,
+  type HostedAiTokenUsage,
+} from "@oa/shared";
+import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
+import { logError } from "../log.js";
+
+export type AiRole = "system" | "user" | "assistant" | "tool";
+
+export type AiToolCall = {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  rawArguments?: string;
+};
+
+export type AiMessage =
+  | { role: "system" | "user"; content: string }
+  | {
+      role: "assistant";
+      content: string | null;
+      tool_calls?: Array<{
+        id: string;
+        type: "function";
+        function: { name: string; arguments: string };
+      }>;
+    }
+  | {
+      role: "tool";
+      tool_call_id: string;
+      name: string;
+      content: string;
+    };
+
+export type AiToolDefinition = {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+};
+
+export type WorkersAiChatInput = {
+  messages: AiMessage[];
+  tools?: AiToolDefinition[];
+  model?: string;
+  reasoningEffort?: "low" | "medium" | "high";
+  maxTokens?: number;
+};
+
+export type WorkersAiChatResult = {
+  content: string;
+  toolCalls: AiToolCall[];
+  usage: HostedAiTokenUsage;
+  finishReason: string | null;
+};
+
+type WorkersAiRunner = {
+  run(
+    model: string,
+    input: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ): Promise<unknown>;
+};
+
+function nonNegInt(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+    return 0;
+  return Math.floor(value);
+}
+
+/** Extracts normalized `(inputTokens, cachedInputTokens, outputTokens)` from OpenAI or Workers AI usage objects. */
+export function extractTokenUsage(raw: unknown): HostedAiTokenUsage {
+  if (!raw || typeof raw !== "object") {
+    return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  }
+  const u = raw as Record<string, unknown>;
+  const inputTokens = nonNegInt(
+    u.input_tokens ?? u.prompt_tokens ?? u.inputTokens,
+  );
+  const outputTokens = nonNegInt(
+    u.output_tokens ?? u.completion_tokens ?? u.outputTokens,
+  );
+  const promptDetails =
+    u.prompt_tokens_details && typeof u.prompt_tokens_details === "object"
+      ? (u.prompt_tokens_details as Record<string, unknown>)
+      : undefined;
+  const inputDetails =
+    u.input_tokens_details && typeof u.input_tokens_details === "object"
+      ? (u.input_tokens_details as Record<string, unknown>)
+      : undefined;
+  const rawCached = nonNegInt(
+    u.cached_input_tokens ??
+      u.cachedInputTokens ??
+      u.cached_tokens ??
+      promptDetails?.cached_tokens ??
+      inputDetails?.cached_tokens,
+  );
+  const cachedInputTokens = Math.min(rawCached, inputTokens);
+  return { inputTokens, cachedInputTokens, outputTokens };
+}
+
+function parseToolArgs(raw: unknown): {
+  parsed: Record<string, unknown>;
+  rawStr?: string;
+} {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return { parsed: raw as Record<string, unknown> };
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return { parsed: {}, rawStr: raw };
+    try {
+      const value = JSON.parse(trimmed);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        return { parsed: value as Record<string, unknown>, rawStr: raw };
+      }
+      return { parsed: {}, rawStr: raw };
+    } catch {
+      return { parsed: {}, rawStr: raw };
+    }
+  }
+  return { parsed: {} };
+}
+
+function normalizeToolCalls(rawCalls: unknown): AiToolCall[] {
+  if (!Array.isArray(rawCalls)) return [];
+  const out: AiToolCall[] = [];
+  for (let i = 0; i < rawCalls.length; i++) {
+    const entry = rawCalls[i];
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const fn =
+      rec.function && typeof rec.function === "object"
+        ? (rec.function as Record<string, unknown>)
+        : undefined;
+    const name =
+      typeof fn?.name === "string"
+        ? fn.name
+        : typeof rec.name === "string"
+          ? rec.name
+          : "";
+    if (!name) continue;
+    const id =
+      typeof rec.id === "string" && rec.id.trim() ? rec.id : `call_${i + 1}`;
+    const { parsed, rawStr } = parseToolArgs(
+      fn?.arguments ?? rec.arguments ?? {},
+    );
+    out.push({
+      id,
+      name,
+      arguments: parsed,
+      ...(rawStr !== undefined ? { rawArguments: rawStr } : {}),
+    });
+  }
+  return out;
+}
+
+/** Parses both OpenAI chat-completions and Workers AI native response envelopes. */
+export function parseWorkersAiResponse(raw: unknown): WorkersAiChatResult {
+  if (!raw || typeof raw !== "object") {
+    return {
+      content: "",
+      toolCalls: [],
+      usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+      finishReason: null,
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const usage = extractTokenUsage(obj.usage);
+
+  // OpenAI-compatible envelope: { choices: [{ message: { content, tool_calls }, finish_reason }], usage }
+  if (Array.isArray(obj.choices) && obj.choices.length > 0) {
+    const first = obj.choices[0] as Record<string, unknown> | undefined;
+    const msg =
+      first?.message && typeof first.message === "object"
+        ? (first.message as Record<string, unknown>)
+        : undefined;
+    const content = typeof msg?.content === "string" ? msg.content : "";
+    const toolCalls = normalizeToolCalls(msg?.tool_calls);
+    const finishReason =
+      typeof first?.finish_reason === "string" ? first.finish_reason : null;
+    return { content, toolCalls, usage, finishReason };
+  }
+
+  // Native Workers AI envelope: { response, tool_calls, usage }
+  const content = typeof obj.response === "string" ? obj.response : "";
+  const toolCalls = normalizeToolCalls(obj.tool_calls);
+  return {
+    content,
+    toolCalls,
+    usage,
+    finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
+  };
+}
+
+/** Invokes Workers AI (optionally routed via Cloudflare AI Gateway when AI_GATEWAY_ID is set). */
+export async function invokeWorkersAiChat(
+  env: Env,
+  input: WorkersAiChatInput,
+): Promise<WorkersAiChatResult> {
+  const ai = env.AI as unknown as WorkersAiRunner | undefined;
+  if (!ai || typeof ai.run !== "function") {
+    throw new ApiError(
+      "ai_unavailable",
+      "Hosted AI is currently unavailable on this instance.",
+    );
+  }
+  const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
+  const payload: Record<string, unknown> = {
+    messages: input.messages,
+    reasoning_effort:
+      input.reasoningEffort ?? HOSTED_AI_DEFAULT_REASONING_EFFORT,
+    ...(input.maxTokens !== undefined ? { max_tokens: input.maxTokens } : {}),
+    ...(input.tools && input.tools.length > 0
+      ? { tools: input.tools, tool_choice: "auto" }
+      : {}),
+  };
+  const gatewayId = env.AI_GATEWAY_ID?.trim();
+  const options = gatewayId ? { gateway: { id: gatewayId } } : undefined;
+  let raw: unknown;
+  try {
+    raw = options
+      ? await ai.run(model, payload, options)
+      : await ai.run(model, payload);
+  } catch (err) {
+    logError("hosted_ai_run_failed", err, { model });
+    throw new ApiError(
+      "ai_unavailable",
+      "Hosted AI is temporarily unavailable. Please try again.",
+    );
+  }
+  return parseWorkersAiResponse(raw);
+}

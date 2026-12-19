@@ -138,6 +138,9 @@ export const ERROR_CODES = [
   "esigning_unavailable",
   // Library pins (#3929).
   "pin_limit_reached",
+  // Hosted built-in AI runtime (#5211).
+  "ai_unavailable",
+  "insufficient_credits",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -357,6 +360,10 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   esigning_unavailable: 503,
   /** Library pins (#3929): MAX_PINS_PER_FOLDER pins already in this folder (or the Library root); details PinLimitDetails. */
   pin_limit_reached: 409,
+  /** Hosted built-in agent runtime is unavailable (unbound env.AI or provider outage, #5211). */
+  ai_unavailable: 503,
+  /** Hosted built-in agent credits exhausted or meter declined turn (#5211). */
+  insufficient_credits: 402,
 };
 
 /**

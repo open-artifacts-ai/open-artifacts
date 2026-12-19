@@ -3073,6 +3073,25 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
   }
 
+  /** #5211: Emit hosted built-in agent live status to events sockets authorized for comments.read. */
+  broadcastAiStatus(status: {
+    agentKey: string;
+    threadId?: string;
+    phase: string;
+    label: string;
+    model?: string;
+    active: boolean;
+  }): void {
+    const msg = JSON.stringify({ type: "ai_status", ...status });
+    for (const ws of this.ctx.getWebSockets(EVENTS_COMMENTS_TAG)) {
+      try {
+        ws.send(msg);
+      } catch {
+        // closing socket
+      }
+    }
+  }
+
   private checkBody(body: string, allowEmpty = false): void {
     // #2508: a comment with pictures may have no text.
     if (allowEmpty && typeof body === "string" && body.trim() === "") return;
@@ -4903,6 +4922,7 @@ type RpcMethods =
   | "backfillWords"
   | "dedupLegacyMirrors"
   | "commentsImport"
+  | "broadcastAiStatus"
   | "destroy";
 
 /**

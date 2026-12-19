@@ -1,0 +1,8 @@
+{
+  "compatibility": "additive",
+  "tests": "Hosted AI runtime unit and integration tests cover flag-off 404 denial, flag-on Workers AI bounded tool loops, invoking-user ACL enforcement, Private Memory auto-enable with alwaysOn tap-confirm Ask protection, prompt-injection refusal, and self-hosted vs hosted metering.",
+  "changes": [
+    "add routes POST /api/v1/ai/draft",
+    "add routes POST /api/v1/artifacts/:id/ai/ask"
+  ]
+}

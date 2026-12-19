@@ -144,11 +144,14 @@ export interface Env {
    */
   IMAGES?: ImagesBinding;
   /**
-   * Embeds recorded words for recall by meaning (services/user-word-recall.ts).
+   * Embeds recorded words for recall by meaning (services/user-word-recall.ts)
+   * and powers the hosted built-in agent runtime (ai/workers-ai.ts, #5211).
    * Optional: without this or RECALL_INDEX, list_user_decisions with q matches
-   * by keyword only.
+   * by keyword only; without AI, hosted AI endpoints report ai_unavailable.
    */
   AI?: Ai;
+  /** Optional Cloudflare AI Gateway ID for Workers AI inference routing (#5211). */
+  AI_GATEWAY_ID?: string;
   /**
    * The vector index that holds those embeddings (created with
    * RECALL_METADATA_INDEXES before any vector is written). Optional, as AI.

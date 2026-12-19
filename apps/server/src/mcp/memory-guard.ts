@@ -205,6 +205,12 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     folderPaths: ["body.folderPath"],
     spaceField: "body.spaceId",
   },
+  // #5211: Hosted AI "Draft with AI" may target a folderId/spaceId in the body;
+  // never allow drafting directly into a sealed Memory folder.
+  "POST /api/v1/ai/draft": {
+    targets: ["body.folderId"],
+    spaceField: "body.spaceId",
+  },
   "POST /api/v1/artifacts/:id/design": { targets: ID },
   "POST /api/v1/artifacts/:id/design/undo": { targets: ID },
   // Settings, visibility and sharing changes: also refused by the sealed-folder
@@ -263,6 +269,8 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   // #5034: both operations use the artifact's runtime, scoped to this page.
   "POST /api/v1/artifacts/:id/agent-actions": { targets: ID },
   "POST /api/v1/artifacts/:id/agent-actions/:runId/cancel": { targets: ID },
+  // #5211: Hosted AI "Ask Agent" on an artifact; token-authenticated calls never target sealed memory.
+  "POST /api/v1/artifacts/:id/ai/ask": { targets: ID },
   "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },

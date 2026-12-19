@@ -104,6 +104,8 @@ const READS: Record<string, string> = {
     "reports: the install.hosted attribute of the Quonfig evaluation context (#3947); the flag evaluator never enables a feature or loosens a check from it",
   "hosted-env.ts: validateHostedEnv":
     "fail closed: enforces hosted cross-field env invariants (opt-out platform, Google broker, directory broker) only when HOSTED=1",
+  "ai/loop.ts: isHostedInstall":
+    "fail closed (#5211): hosted installs enforce the credit meter reserve/settle gate before invoking Workers AI; self-hosted installs run directly on the owner's env.AI binding",
 };
 
 function files(dir: string): string[] {

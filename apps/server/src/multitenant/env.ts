@@ -48,6 +48,7 @@ export type SharedEnv = Pick<
   | "ASSETS"
   | "RECALL_INDEX"
   | "AI"
+  | "AI_GATEWAY_ID"
   | "BROWSER"
   | "IMAGES"
   | "EMAIL"
@@ -105,6 +106,7 @@ export function withTenantEnv(
   // Detect a rotated or withdrawn binding without serializing it into the key.
   if (
     prior?.key === key &&
+    prior.env.AI_GATEWAY_ID === (vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID) &&
     apnsBindings.every((name) => prior.env[name] === base[name])
   ) {
     cache.set(installId, prior);
@@ -121,6 +123,9 @@ export function withTenantEnv(
     ANALYTICS_TOKEN: undefined,
     ASSETS: base.ASSETS,
     AI: base.AI,
+    ...((vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID)
+      ? { AI_GATEWAY_ID: vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID }
+      : {}),
     BROWSER: base.BROWSER,
     IMAGES: base.IMAGES,
     EMAIL: base.EMAIL,

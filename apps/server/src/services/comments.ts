@@ -21,6 +21,9 @@ import {
   type CompactCommentList,
   type CompactMention,
   HELD_LAPSE_MS,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_KIND,
+  HOSTED_AI_IDENTITY_NAMESPACE,
   isId,
   type KeyRef,
   MENTIONS_MAX,
@@ -34,6 +37,11 @@ import {
   type WorkerPlanEnv,
 } from "@oa/shared";
 import * as Y from "yjs";
+import {
+  hostedAiRosterEntry,
+  isHostedAiAgentKey,
+  isHostedAiEnabled,
+} from "../ai/identity.js";
 import { canConnect } from "../auth/agents.js";
 import {
   type ArtifactRow,
@@ -211,6 +219,7 @@ import {
 import { mutedSet } from "./inbox-mutes.js";
 import {
   isGuestMember,
+  isGuestUser,
   isOutsideMember,
   isOutsideUser,
   MentionGate,
@@ -337,6 +346,8 @@ const actorOf = (w: CommentWho): StoredActor =>
               agent: {
                 name: w.agent.name,
                 via: w.agent.via ? viaKey(w.agent.via) : null,
+                ...(w.agent.hosted ? { hosted: true as const } : {}),
+                ...(w.agent.model ? { model: w.agent.model } : {}),
                 // Only the server sets this, from a proof it checked (#1822).
                 ...(w.agent.identity
                   ? {
@@ -3049,6 +3060,25 @@ async function resolveExtras(
   const find = async (key: string): Promise<RosterAgent | undefined> => {
     const a = roster.find((r) => r.key === key);
     if (a || !viewerId) return a;
+    if (isHostedAiAgentKey(key)) {
+      const u = await getUser(env, viewerId);
+      if (
+        !u ||
+        isGuestUser(u) ||
+        isOutsideUser(env, u) ||
+        !(await isHostedAiEnabled(env, u))
+      )
+        return;
+      return {
+        ...hostedAiRosterEntry(),
+        userId: viewerId,
+        address: {
+          namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+          name: "assistant",
+        },
+        identityId: HOSTED_AI_IDENTITY_ID,
+      };
+    }
     if (roleIdFromKey(key)) {
       roles ??= agentRoster(env, artifactId, viewerId, true, true);
       return (await roles).find((r) => r.key === key);
@@ -3414,26 +3444,28 @@ async function deliver(
   try {
     const outs = await Promise.all(
       r.agents.map(({ agent, kind }) =>
-        Promise.all([
-          Promise.race([
-            notifyAgent(
-              env,
-              a.id,
-              version,
-              threadId,
-              c.id,
-              kind,
-              agent,
-              // Only a comment a person typed, to an agent of that same person.
-              isTyped(c.author) && c.author.ref === agent.userId,
-              c.body,
-              askPictureSummary(c.ask),
-            ),
-            late,
-          ]),
-          // Never delays delivery: the record is raced against `late` (best effort).
-          Promise.race([listedFrom(env, a.id, c, agent), late]),
-        ]).then(([o]) => o),
+        isHostedAiAgentKey(agent.key)
+          ? Promise.resolve<DeliveryState>("delivered")
+          : Promise.all([
+              Promise.race([
+                notifyAgent(
+                  env,
+                  a.id,
+                  version,
+                  threadId,
+                  c.id,
+                  kind,
+                  agent,
+                  // Only a comment a person typed, to an agent of that same person.
+                  isTyped(c.author) && c.author.ref === agent.userId,
+                  c.body,
+                  askPictureSummary(c.ask),
+                ),
+                late,
+              ]),
+              // Never delays delivery: the record is raced against `late` (best effort).
+              Promise.race([listedFrom(env, a.id, c, agent), late]),
+            ]).then(([o]) => o),
       ),
     );
     r.agents.forEach(({ agent }, i) => {
@@ -3518,6 +3550,12 @@ async function withIdentities(env: Env, r: Resolved): Promise<Resolved> {
   const keys = [...byKey.keys()];
   const found = await Promise.all(
     keys.map((k) => {
+      if (isHostedAiAgentKey(k)) {
+        return {
+          identityId: HOSTED_AI_IDENTITY_ID,
+          kind: HOSTED_AI_IDENTITY_KIND,
+        };
+      }
       const a = byKey.get(k) as { userId: string; address: BusAddress };
       return roleIdFromKey(k)
         ? null
@@ -4936,7 +4974,7 @@ export async function artifactAgents(
   artifactId: string,
   viewerId: string | null,
   guest = false,
-  opts?: { ownOnly?: boolean },
+  opts?: { ownOnly?: boolean; includeHostedAi?: boolean },
 ): Promise<ArtifactAgent[]> {
   const masked = guest || viewerId === null;
   // #2559: an outside member's @ list holds only their own agents.
@@ -4980,6 +5018,9 @@ export async function artifactAgents(
       owner: a.owner,
       ...(st ? { askState: st } : {}),
     });
+  }
+  if (opts?.includeHostedAi && !masked && viewerId !== null && !outside) {
+    out.push(hostedAiRosterEntry());
   }
   return out;
 }
@@ -5618,7 +5659,12 @@ export async function addThread(
   ...args: Parameters<typeof addThreadInner>
 ): ReturnType<typeof addThreadInner> {
   let written: StoredComment | undefined;
-  const opts: ExtrasOpts = { ...args[5], written: (c) => (written = c) };
+  const opts: ExtrasOpts = {
+    ...args[5],
+    written: (c) => {
+      written = c;
+    },
+  };
   const t = await addThreadInner(
     args[0],
     args[1],
@@ -5630,6 +5676,7 @@ export async function addThread(
   // A replay rebuilt the view without writing a row. Do not count it as
   // fresh activity, including onboarding and mention notifications.
   if (opts.mobile && !written) return t;
+  if (written) args[5]?.written?.(written);
   // A thread on someone's seeded Welcome: it is no longer untouched (#2632).
   await markWelcomeTouched(args[0], args[1].id);
   // Only the person's own comment counts, never one an agent posted for them.
@@ -5660,7 +5707,12 @@ export async function addReply(
   ...args: Parameters<typeof addReplyInner>
 ): ReturnType<typeof addReplyInner> {
   let written: StoredComment | undefined;
-  const opts: ExtrasOpts = { ...args[7], written: (c) => (written = c) };
+  const opts: ExtrasOpts = {
+    ...args[7],
+    written: (c) => {
+      written = c;
+    },
+  };
   const c = await addReplyInner(
     args[0],
     args[1],

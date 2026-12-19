@@ -457,6 +457,11 @@ export { enqueueXShare, serveXShare, xShareSummary } from "./xshare.js";
 
 export { readDocState, matchesLiveQuote } from "./doc-state.js";
 export {
+  broadcastAiStatus,
+  type HostedAiStatusFrame,
+  readLiveDocText,
+} from "./hosted-ai.js";
+export {
   tenantStores,
   transferDoSnapshot,
   type PageStores,

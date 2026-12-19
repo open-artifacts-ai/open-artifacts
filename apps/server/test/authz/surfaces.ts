@@ -1491,6 +1491,18 @@ export const SURFACES: readonly Surface[] = [
       (r) => r.status === 400,
     ),
   ),
+  // #5211: Hosted AI "Ask Agent" on an artifact (signed-in uncapped commenters; empty body fails schema at 400).
+  rest(
+    "hosted ai ask",
+    "copy",
+    [`POST ${ARTS}/ai/ask`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/ai/ask`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   // #2508 comment pictures: the reservation is a comment write (the handler
   // adds signed-in and never a guest, after the body check, so an empty body is
   // a 400 for every caller the policy admits); the GET reads like the
@@ -3246,6 +3258,14 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  // #5211: Hosted AI "Draft with AI" (artifact.create, flag-gated; unbound AI returns ai_unavailable).
+  "POST /api/v1/ai/draft": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { prompt: "probe" } }),
+      allow: either(ok(201), code("ai_unavailable")),
+    },
+  },
   "POST /api/v1/artifacts": {
     refuse: invalid(),
     real: {
@@ -4153,6 +4173,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/notices/guest_shares/dismiss", org("notices.own")],
   ["POST /api/v1/notices/guest_summary/dismiss", org("notices.manage")],
   ["POST /api/v1/design", org("artifact.create")],
+  ["POST /api/v1/ai/draft", org("artifact.create")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.

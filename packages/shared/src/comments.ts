@@ -87,6 +87,10 @@ export const CommentAuthorSchema = z.object({
   session: z.string().optional(),
   /** @deprecated Old "via <label>"; the server no longer sets it (`kind: "agent"` carries the name). */
   agent: z.string().optional(),
+  /** Server-verified hosted built-in agent flag (#5211). */
+  hosted: z.literal(true).optional(),
+  /** Server-verified model identifier for hosted built-in agent replies (#5211). */
+  model: z.string().optional(),
   me: z.boolean(),
 });
 export type CommentAuthor = z.infer<typeof CommentAuthorSchema>;
@@ -837,6 +841,10 @@ export const ArtifactAgentSchema = z.object({
   owner: z.string().nullable().optional(),
   /** #2577: what asking this agent does for the viewer here and now: "listening" (it hears them: their own agents always, or an owner who lists them), "held" (the request waits for the owner to allow it), "off" (the owner's agents hear nobody outside; a mention is refused). Absent for a guest or signed-out viewer. */
   askState: z.enum(["listening", "held", "off"]).optional(),
+  /** Server-verified hosted built-in agent flag (#5211). */
+  hosted: z.literal(true).optional(),
+  /** Server-verified model identifier for the hosted built-in agent (#5211). */
+  model: z.string().optional(),
 });
 export type ArtifactAgent = z.infer<typeof ArtifactAgentSchema>;
 

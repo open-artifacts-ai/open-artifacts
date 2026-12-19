@@ -525,6 +525,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/artifacts": {
     org: "artifact.create",
   },
+  // #5211: Hosted built-in agent "Draft with AI" (fail-closed 404 when agents.hosted_ai is off).
+  "POST /api/v1/ai/draft": {
+    org: "artifact.create",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
   "POST /api/v1/design": { org: "artifact.create" },
   [`GET ${ARTS}/design`]: art("version.file"),
   [`POST ${ARTS}/design`]: art("publish", signedIn),
@@ -796,6 +801,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     "comments.write",
     { anon401: COMMENT },
   ),
+  // #5211: Live Docs / artifact "Ask Agent" invocation targeting @Assistant (fail-closed 404 when off).
+  [`POST ${ARTS}/ai/ask`]: art("comments.write", {
+    ...signedIn,
+    runtimeFlag: HOSTED_AI_FLAG,
+  }),
   [`GET ${ARTS}/agents`]: art("comments.read"),
   // #2770: the people an owner or editor may @mention; everyone else gets none (handler).
   [`POST ${ARTS}/mention-candidates`]: art("comments.write"),
