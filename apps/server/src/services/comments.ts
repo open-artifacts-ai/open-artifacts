@@ -59,6 +59,7 @@ import {
   storeCall as call,
   decisionSubscriptionsEnabled,
   designBoardInVersion,
+  markThreadInboxItemsDone,
   matchesLiveQuote,
   type PageProof,
   pageOf,
@@ -5375,6 +5376,9 @@ export async function setStatus(
     async (t, changed) => {
       onChanged?.(changed);
       await indexStatus(env, artifactId, threadId, status);
+      if (status === "resolved" && who.kind === "user" && !who.agent) {
+        await markThreadInboxItemsDone(env, who.id, artifactId, threadId);
+      }
       invalidateAskSlotsCache(artifactId, env);
       return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
     },
