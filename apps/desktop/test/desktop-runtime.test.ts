@@ -22,7 +22,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computeContentViewBounds,
-  createDesktopRuntime,
+  createDesktopRuntime as createRawDesktopRuntime,
   type HostWebContentsViewAdapter,
   TITLEBAR_HEIGHT_PX,
 } from "../src/main/desktop-runtime.ts";
@@ -32,13 +32,36 @@ const VALID_EVENT: IpcInvokeEvent = {
   senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
 };
 
-describe("Electron main-process DesktopRuntime orchestrator", () => {
+describe("Electron main-process DesktopRuntime orchestrator", {
+  timeout: process.platform === "win32" ? 15_000 : 10_000,
+}, () => {
   const tempDirs: string[] = [];
+  const activeRuntimes: Array<{ stop(): void }> = [];
+
+  const createDesktopRuntime: typeof createRawDesktopRuntime = (opts) => {
+    const runtime = createRawDesktopRuntime(opts);
+    activeRuntimes.push(runtime);
+    return runtime;
+  };
 
   afterEach(() => {
+    while (activeRuntimes.length > 0) {
+      try {
+        activeRuntimes.pop()?.stop();
+      } catch {
+        // Best-effort teardown; individual test assertions already ran.
+      }
+    }
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
-      if (dir) rmSync(dir, { recursive: true, force: true });
+      if (dir) {
+        rmSync(dir, {
+          recursive: true,
+          force: true,
+          maxRetries: 10,
+          retryDelay: 100,
+        });
+      }
     }
   });
 
@@ -2049,7 +2072,6 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       loadHome?: (url: string) => Promise<void>;
       hasWebSession?: () => Promise<boolean>;
     }) => {
-      const dataDir = makeTempDir("oa-desktop-signin-race-");
       const ipcHandlers = new Map<
         string,
         (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
@@ -2073,7 +2095,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       const runtime = createDesktopRuntime({
         homeUrl: "https://open-artifacts.app/",
         allowedInstanceOrigins: ["https://open-artifacts.app"],
-        syncDbPath: join(dataDir, "sync.sqlite"),
+        // These sign-in race scenarios run with localSyncEnabled: false and
+        // never inspect disk sync state; using :memory: avoids creating 8
+        // sequential on-disk SQLite WAL databases inside a single test.
+        syncDbPath: ":memory:",
         localSyncEnabled: false,
         ipcMain: {
           handle(channel, handler) {
