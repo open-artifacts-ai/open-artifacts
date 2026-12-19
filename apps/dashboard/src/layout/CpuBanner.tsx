@@ -75,7 +75,7 @@ export function CpuBanner({
   const first =
     n > 0
       ? `Your instance hit the limit ${n} ${n === 1 ? "time" : "times"} today, usually from bursts of large publishes.`
-      : "A request just hit Cloudflare's free CPU limit.";
+      : "A request just hit a temporary compute limit.";
   const dismiss = () => {
     // The day it is now, not at the last render (the tab may have sat past midnight).
     const day = utcDay();
@@ -91,7 +91,7 @@ export function CpuBanner({
       <div className={`oa-cpu-banner ${className}`}>
         <Notice
           tone="warning"
-          title="Some requests hit Cloudflare's CPU limit"
+          title="Some requests hit a compute limit"
           icon={GaugeIcon}
           onDismiss={dismiss}
         >
@@ -127,12 +127,12 @@ export function CpuBanner({
     <div className={`oa-cpu-banner ${className}`}>
       <Notice
         tone="warning"
-        title="Some requests hit Cloudflare's free CPU limit"
+        title="Some requests hit your free-plan compute limit"
         icon={GaugeIcon}
         onDismiss={dismiss}
       >
         <p>
-          {first} Retrying generally works. Workers Paid ($5 a month) raises the
+          {first} Retrying generally works. Upgrading to a paid plan raises the
           limit to 30 seconds.
           {!admin && " Ask your instance owner about upgrading."}
         </p>

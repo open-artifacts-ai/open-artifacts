@@ -16,7 +16,7 @@ import { installHarness, mount, server, wait } from "./harness";
 installHarness();
 installClock();
 
-const TITLE = "Some requests hit Cloudflare's free CPU limit";
+const TITLE = "Some requests hit your free-plan compute limit";
 const DAY = "2026-10-19";
 
 let served = 0;
@@ -78,15 +78,11 @@ describe("CPU banner", () => {
     );
     mount("/");
     expect(
-      await screen.findByText(
-        "Some requests hit Cloudflare's CPU limit",
-        {},
-        SLOW,
-      ),
+      await screen.findByText("Some requests hit a compute limit", {}, SLOW),
     ).toBeVisible();
     expect(screen.getByRole("link", { name: /Report an issue/ })).toBeVisible();
     expect(screen.queryByText(TITLE)).toBeNull();
-    expect(screen.queryByText(/Workers Paid/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Cloudflare|Workers Paid/i);
     expect(screen.queryByRole("link", { name: /See plans/ })).toBeNull();
   });
 
@@ -97,7 +93,12 @@ describe("CPU banner", () => {
     expect(
       screen.getByText(/Your instance hit the limit 4 times today/),
     ).toBeTruthy();
-    expect(screen.getByText(/Workers Paid \(\$5 a month\)/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Upgrading to a paid plan raises the limit to 30 seconds\./,
+      ),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Cloudflare|Workers Paid/i);
     const plans = screen.getByRole("link", { name: /See plans/ });
     expect(plans.getAttribute("href")).toBe(
       "https://dash.cloudflare.com/?to=/:account/workers/plans",
@@ -133,7 +134,7 @@ describe("CPU banner", () => {
     act(() => recordCpuLimit());
     await banner();
     expect(
-      screen.getByText(/A request just hit Cloudflare's free CPU limit\./),
+      screen.getByText(/A request just hit a temporary compute limit\./),
     ).toBeTruthy();
   });
 
@@ -211,7 +212,7 @@ describe("CPU banner", () => {
   });
 
   describe("on Workers Paid (#279)", () => {
-    const PAID_TITLE = "Some requests hit Cloudflare's CPU limit";
+    const PAID_TITLE = "Some requests hit a compute limit";
     /** The plan comes from Me, for every role. */
     const paidMe = (role: "owner" | "admin" | "member" = "owner") =>
       server.use(

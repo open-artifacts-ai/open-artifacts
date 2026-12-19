@@ -236,7 +236,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "RUNTIME_DOC [020d24624aff] let s = memo.get(key);": 1,
       "RUNTIME_DOC [a9ed56b42a81] memo.set(key, s);": 2,
       "RUNTIME_DOC [e674bd7de1f9] return s;": 1,
-      'SECTIONS [41c41a764e92] export const SECTIONS = { formats: { title: "Formats"...': 8,
+      'SECTIONS [26bf5746d8c1] export const SECTIONS = { formats: { title: "Formats"...': 8,
       "foldersPublishingLine [8bd5d875f2e6] export function foldersPublishingLine(folders: boolea...": 1,
       'foldersPublishingLine [b95668ba5d6b] return folders ? "\\n- Organize related artifacts into...': 1,
       'instructionFormatHabits [7b198f492ea4] extra.push("File via folderId or suggest_folder.");': 1,
@@ -331,8 +331,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [6eabc185a4a4] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [611a73c86ae1] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [f79c1742717b] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [6525b1d6bb76] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [e0da0fc88adf] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [edb971a4b3d3] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -404,7 +404,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "toolConfig [fc0fd911b148] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [0816b4fa99ce] return { title: d.annotations.title, description: des...": 4,
-      'TOOL_DEFS [89db5aad35c6] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
+      'TOOL_DEFS [dda562771ba1] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [94bc7a9f5e2c] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 8,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,

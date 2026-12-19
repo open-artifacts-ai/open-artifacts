@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AGENTS, ANIMALS, PRESENCE } from "../src/lib/agents";
 import { GEMINI_MARK } from "../src/lib/copy";
+import { PLAN_LIST, WORDS } from "../src/lib/pricing";
 
 // The landing page (#1457), read from the built HTML: no script runs here, so
 // everything below is what a reader gets with scripts off.
@@ -586,15 +587,60 @@ describe("landing sections", () => {
     );
   });
 
-  it("keeps the three self-host steps and the jump to them", () => {
+  it("keeps the three self-host steps and the jump to them without vendor jargon", () => {
     expect(index).toMatch(/<section[^>]*id="self-host"/);
-    for (const step of [
-      "Tell your agent",
-      "Log in to Cloudflare",
-      "Publish and share",
-    ])
+    for (const step of ["Tell your agent", "Run setup", "Publish and share"])
       expect(index).toContain(`<h3>${step}</h3>`);
-    expect(index).toContain("<code>npx wrangler login</code>");
+    expect(text).not.toMatch(
+      /cloudflare|wrangler|workers\s+(?:ai|paid|free)|\bD1\b|\bR2\b/i,
+    );
     expect(index).toMatch(/<a class="btn" href="#self-host">Self-host it<\/a>/);
+  });
+
+  it("omits Cloudflare and infra vendor names across built marketing pages, general docs, and pricing copy (#5216)", () => {
+    const forbidden =
+      /cloudflare|wrangler|workers\s+(?:ai|paid|free)|worker\s+(?:secrets?|requests?)|durable\s+objects?|\bD1\b|\bR2\b/i;
+    const stripHtml = (html: string) =>
+      html
+        .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ");
+    for (const rel of [
+      "../dist/index.html",
+      "../dist/download/index.html",
+      "../dist/terms/index.html",
+    ]) {
+      const visible = stripHtml(
+        readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8"),
+      );
+      expect(visible, rel).not.toMatch(forbidden);
+    }
+    const pricingPath = fileURLToPath(
+      new URL("../dist/pricing/index.html", import.meta.url),
+    );
+    if (existsSync(pricingPath)) {
+      const visible = stripHtml(readFileSync(pricingPath, "utf8"));
+      expect(visible, "../dist/pricing/index.html").not.toMatch(forbidden);
+    }
+    for (const rel of [
+      "../dist/docs/mcp-tools.md",
+      "../dist/docs/security.md",
+      "../dist/docs/formats.md",
+      "../dist/docs/runtime-api.md",
+    ]) {
+      const md = readFileSync(
+        fileURLToPath(new URL(rel, import.meta.url)),
+        "utf8",
+      );
+      expect(md, rel).not.toMatch(forbidden);
+    }
+    for (const plan of PLAN_LIST) {
+      expect(`${plan.name} ${plan.blurb} ${plan.detail}`, plan.key).not.toMatch(
+        forbidden,
+      );
+    }
+    for (const val of Object.values(WORDS)) {
+      if (typeof val === "string") expect(val).not.toMatch(forbidden);
+    }
   });
 });

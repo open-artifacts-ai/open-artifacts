@@ -66,13 +66,45 @@ describe("usage", () => {
 
   it("renders a meter per metric with used / limit, date and reset note", async () => {
     mount("/settings/usage");
-    const m = await meter("Worker requests");
+    const m = await meter("Requests");
     expect(m.getAttribute("aria-valuenow")).toBe("1200");
     expect(m.getAttribute("aria-valuemax")).toBe("100000");
     expect(screen.getAllByRole("meter").length).toBe(4);
     expect(screen.getByText(/1,200/)).toBeTruthy();
     expect(screen.getByText(/Resets at 00:00 UTC/)).toBeTruthy();
     expect(screen.getByText(/2026-10-18/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(
+      /Cloudflare|Workers Paid|Workers Free/i,
+    );
+  });
+
+  it("hosted: never shows self-hosted plan or CLI setup instructions", async () => {
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          instance: { ...fixtures.me.instance, hosted: true, plan: "paid" },
+        }),
+      ),
+      http.get(`*${R.usage}`, () =>
+        HttpResponse.json({
+          available: false,
+          plan: "paid",
+          date: "2026-10-18",
+          metrics: [],
+        }),
+      ),
+    );
+    mount("/settings/usage");
+    expect(
+      await screen.findByText(
+        "Usage metrics aren't available on this workspace.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/pnpm oa:setup/)).toBeNull();
+    expect(screen.queryByText(/ANALYTICS_TOKEN/)).toBeNull();
+    expect(screen.queryByText(/See pricing/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Cloudflare|Workers Paid/i);
   });
 
   it("85% is the warning tone", async () => {
@@ -89,10 +121,8 @@ describe("usage", () => {
       { key: "d1_reads", used: 799, limit: 1000 },
     ]);
     mount("/settings/usage");
-    expect((await meter("Worker requests")).getAttribute("data-tone")).toBe(
-      "warning",
-    );
-    expect((await meter("D1 rows read")).getAttribute("data-tone")).toBe(
+    expect((await meter("Requests")).getAttribute("data-tone")).toBe("warning");
+    expect((await meter("Database rows read")).getAttribute("data-tone")).toBe(
       "normal",
     );
   });
@@ -103,10 +133,8 @@ describe("usage", () => {
       { key: "d1_reads", used: 949, limit: 1000 },
     ]);
     mount("/settings/usage");
-    expect((await meter("Worker requests")).getAttribute("data-tone")).toBe(
-      "danger",
-    );
-    expect((await meter("D1 rows read")).getAttribute("data-tone")).toBe(
+    expect((await meter("Requests")).getAttribute("data-tone")).toBe("danger");
+    expect((await meter("Database rows read")).getAttribute("data-tone")).toBe(
       "warning",
     );
   });
@@ -119,14 +147,16 @@ describe("usage", () => {
     ]);
     mount("/settings/usage");
     const card = (await screen.findByRole("region", {
-      name: "Worker requests",
+      name: "Requests",
     })) as HTMLElement;
     expect(card.textContent).toContain("182,400today");
     expect(card.textContent).not.toMatch(/\/|left|%/);
-    expect(screen.queryByRole("meter", { name: "Worker requests" })).toBeNull();
-    expect(screen.queryByRole("meter", { name: "D1 rows read" })).toBeNull();
+    expect(screen.queryByRole("meter", { name: "Requests" })).toBeNull();
+    expect(
+      screen.queryByRole("meter", { name: "Database rows read" }),
+    ).toBeNull();
     // Capped metrics keep their bar.
-    expect(await meter("D1 rows written")).toBeTruthy();
+    expect(await meter("Database rows written")).toBeTruthy();
     expect(screen.queryByText(/have reached today's limit/)).toBeNull();
     expect(document.body.textContent).not.toMatch(/NaN|Infinity/);
   });
@@ -134,7 +164,7 @@ describe("usage", () => {
   it("clamps over-limit percentage and bar", async () => {
     usage([{ key: "requests", used: 250, limit: 100 }]);
     mount("/settings/usage");
-    const m = await meter("Worker requests");
+    const m = await meter("Requests");
     expect(m.getAttribute("data-tone")).toBe("danger");
     expect(screen.getByText("Limit reached")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/250%/);
@@ -151,7 +181,7 @@ describe("usage", () => {
   it("admins can see usage", async () => {
     asRole("admin");
     mount("/settings/usage");
-    expect(await meter("Worker requests")).toBeTruthy();
+    expect(await meter("Requests")).toBeTruthy();
   });
 });
 
@@ -208,7 +238,7 @@ describe("usage CPU card", () => {
       expect(row.textContent).toContain(hits);
       expect(row.textContent).toMatch(
         Number(hits)
-          ? /stopped with Cloudflare error 1102/
+          ? /stopped by the compute limit/
           : /No request was stopped/,
       );
       cleanup();
@@ -247,7 +277,7 @@ describe("usage CPU card", () => {
   it("no card when both metrics are absent; one row when one is", async () => {
     usage(BASE);
     mount("/settings/usage");
-    await meter("Worker requests");
+    await meter("Requests");
     expect(screen.queryByRole("region", { name: "CPU" })).toBeNull();
     cleanup();
 
@@ -290,10 +320,10 @@ describe("usage CPU card", () => {
       if (role) asRole(role);
       mount("/settings/usage");
       const line = await screen.findByText(
-        /Workers Free is sized for one person\./,
+        /The free plan is sized for one person\./,
       );
       expect(line.textContent).toContain(
-        "Workers Paid ($5 a month) is sized for a team: it sends invite emails and gives each request up to 30 seconds of CPU.",
+        "A paid plan is sized for a team: it sends invite emails and gives each request up to 30 seconds of CPU.",
       );
       expect(
         screen
@@ -318,7 +348,7 @@ describe("usage per plan (#279)", () => {
         HttpResponse.json({ available: true, date: "2026-10-18", ...body }),
       ),
     );
-  const PLAN_LINE = /Workers Free is sized for one person\./;
+  const PLAN_LINE = /The free plan is sized for one person\./;
 
   it("Free: daily caps, the 10 ms CPU line and the plan line", async () => {
     respond({
@@ -330,7 +360,7 @@ describe("usage per plan (#279)", () => {
       ],
     });
     mount("/settings/usage");
-    expect(await meter("Worker requests")).toBeTruthy();
+    expect(await meter("Requests")).toBeTruthy();
     expect(screen.getByText("/ 100,000 today")).toBeTruthy();
     expect(screen.getByText("/ 1,000 today")).toBeTruthy();
     expect(screen.getByText("of 10 ms")).toBeTruthy();
@@ -357,16 +387,15 @@ describe("usage per plan (#279)", () => {
     );
     expect(screen.queryByText("of 10 ms")).toBeNull();
     expect(screen.queryByText(PLAN_LINE)).toBeNull();
-    const line = screen.getByText(/This instance is on Workers Paid\./);
+    const line = screen.getByText(/This instance is on a paid plan\./);
     expect(line.textContent).toBe(
-      "This instance is on Workers Paid. There are no daily limits, and each request gets up to 30 seconds of CPU. Usage beyond what the plan includes is billed by Cloudflare. See pricing",
+      "This instance is on a paid plan. There are no daily limits, and each request gets up to 30 seconds of CPU. Usage beyond what the plan includes is billed by your hosting provider. See pricing",
     );
     expect(
       screen.getByRole("link", { name: /See pricing/ }).getAttribute("href"),
     ).toBe("https://developers.cloudflare.com/workers/platform/pricing/");
     expect(
-      (await screen.findByRole("region", { name: "Worker requests" }))
-        .textContent,
+      (await screen.findByRole("region", { name: "Requests" })).textContent,
     ).toContain("182,400today");
   });
 });

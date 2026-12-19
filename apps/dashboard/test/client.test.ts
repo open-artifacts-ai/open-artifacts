@@ -185,7 +185,10 @@ describe("Cloudflare 1102 (CPU limit)", () => {
     const e = await caught(api.get(R.me, MeSchema));
     expect(e).toBeInstanceOf(ApiClientError);
     expect(e).toMatchObject({ code: "cpu_limit", status: 503 });
-    expect((e as Error).message).toMatch(/CPU limit/);
+    expect((e as Error).message).toBe(
+      "This request hit a temporary compute limit. Retrying generally works.",
+    );
+    expect((e as Error).message).not.toMatch(/Cloudflare/i);
     expect(lastCpuLimitAt()).toBeGreaterThanOrEqual(before);
   });
 

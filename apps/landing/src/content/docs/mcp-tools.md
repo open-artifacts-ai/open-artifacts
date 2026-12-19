@@ -55,7 +55,7 @@ Entry bytes must match the format. Text must be UTF-8, a PDF must start with `%P
 
 ## Docs
 
-Collaborative Docs creation is available on hosted installs and Workers Paid self-hosts, and on Workers Free self-hosts when the instance enables the `docs.enabled` rollout. On Workers Free the same flag controls live access to existing Docs and edit_doc. Use `publish_artifact` with `format: "doc"` and optional Markdown `content` to create a Doc. A whole-content publish to an existing Doc fails with use_edit_doc.
+Collaborative Docs creation is available on hosted workspaces and paid-plan self-hosted instances, and on free-plan self-hosted instances when the instance enables the `docs.enabled` rollout. On free-plan self-hosted instances, the same flag controls live access to existing Docs and edit_doc. Use `publish_artifact` with `format: "doc"` and optional Markdown `content` to create a Doc. A whole-content publish to an existing Doc fails with use_edit_doc.
 
 Read the Doc with `get_artifact` first. Call `edit_doc` with its `id` and 1 to 50 operations in `ops`. The server applies them together or leaves the Doc unchanged. Pass the `expectedVersion` you read to refuse a stale edit. On version_conflict, read again before retrying.
 
@@ -140,7 +140,7 @@ For a new version, send the complete bundle again with `id` and `expectedVersion
 
 Inline `content` and `files` are capped at {LIMIT_INLINE} in total. Send anything larger as an upload, one file at a time. A file can be up to {LIMIT_FILE}, and one publish up to {LIMIT_PUBLISH}.
 
-1. **Reserve the upload:** compute the SHA-256 of the exact file locally (`sha256sum file` or `shasum -a 256 file`), then call `create_upload` with the file's `path` in the artifact, optionally its exact `size` in bytes (leave it out and the server measures the file when you PUT it), and optionally its `contentType` (by default, it's taken from the extension). Pass the 64-character hex checksum as optional `sha256`: R2 verifies it without hashing in the Worker, so Free uploads also get a content hash. Send the same bytes you hashed. Pass `artifactId` to add to an existing artifact you can edit; leave it out to reserve a new artifact id. It returns `uploadId`, `artifactId`, a signed `url`, and `expiresAt`, {LIMIT_UPLOAD_URL_TTL} from now.
+1. **Reserve the upload:** compute the SHA-256 of the exact file locally (`sha256sum file` or `shasum -a 256 file`), then call `create_upload` with the file's `path` in the artifact, optionally its exact `size` in bytes (leave it out and the server measures the file when you PUT it), and optionally its `contentType` (by default, it's taken from the extension). Pass the 64-character hex checksum as optional `sha256`: object storage verifies it directly on upload, so every plan gets a content hash. Send the same bytes you hashed. Pass `artifactId` to add to an existing artifact you can edit; leave it out to reserve a new artifact id. It returns `uploadId`, `artifactId`, a signed `url`, and `expiresAt`, {LIMIT_UPLOAD_URL_TTL} from now.
 2. **Send the bytes:** a raw `PUT` of the file to `url`, with no auth header (the URL is signed) and a `Content-Length` header (always required; with a declared `size` it must equal it, and without one the PUT is refused with a length-required error; `curl -T` sends it for you). Each upload takes one PUT; it answers `204` when it's done.
 
    ```sh
@@ -163,7 +163,7 @@ An upload is used once. One that's never published is deleted by the daily clean
 
 When your client cannot run `curl -T` (no shell or no network access), send the file through MCP in pieces. Reserve it with `create_upload` as above, then call `append_upload_chunk` with `uploadId`, `index` 0, 1, 2 and so on, and `data` (base64, or plain text with `encoding: "utf8"`). A chunk is at most 96 KiB once decoded. Send them in order with no repeats; a repeated or skipped `index` is refused with the index to send next. Set `final: true` on the last chunk: the server joins the parts, and you publish with `files: { "<path>": { "uploadId": "…" } }` exactly as for a PUT. Not available on every instance (it needs the `artifacts.react_runtime` feature).
 
-On Workers Free, an MCP request larger than {LIMIT_MCP_BODY_FREE} is refused before it's read, with a message pointing to `create_upload` (Workers Paid allows {LIMIT_MCP_BODY_PAID}). This also affects live-page data written with `artifact_data_set` or `artifact_data_update`. JSON escaping can double a quote- or backslash-heavy document, so one close to the {LIMIT_DATA_DOC_FREE} data-document limit can push the MCP request over {LIMIT_MCP_BODY_FREE}, even though the REST API accepts the same document.
+On a free plan, an MCP request larger than {LIMIT_MCP_BODY_FREE} is refused before it's read, with a message pointing to `create_upload` (paid plans allow {LIMIT_MCP_BODY_PAID}). This also affects live-page data written with `artifact_data_set` or `artifact_data_update`. JSON escaping can double a quote- or backslash-heavy document, so one close to the {LIMIT_DATA_DOC_FREE} data-document limit can push the MCP request over {LIMIT_MCP_BODY_FREE}, even though the REST API accepts the same document.
 
 ## Search freshness
 

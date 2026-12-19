@@ -41,8 +41,8 @@ const ID = (
 const GENERIC =
   "This artifact hasn't responded yet. If it looks wrong, reload it.";
 const CPU =
-  /This artifact may have hit your instance's CPU limit\. Reloading usually works\./;
-const UPSELL = /Workers Paid raises the limit\./;
+  /This artifact may have hit your instance's compute limit\. Reloading usually works\./;
+const UPSELL = /Upgrading to a paid plan raises the limit\./;
 
 const frame = () =>
   waitFor(() => {
@@ -279,9 +279,8 @@ describe("viewer slow notice", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.load(f);
     await advance(8_000);
-    expect(text()).toBe(
-      "This request hit Cloudflare's 30-second CPU limit. Try again.",
-    );
+    expect(text()).toBe("This request took too long and timed out. Try again.");
+    expect(text()).not.toMatch(/Cloudflare|Workers Paid/i);
     expect(screen.queryByRole("link", { name: /Learn more/ })).toBeNull();
     await reloadAndWait();
     await reloadAndWait();

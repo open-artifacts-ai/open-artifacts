@@ -24,7 +24,7 @@ Element.prototype.hasPointerCapture ??= () => false;
 Element.prototype.scrollIntoView ??= () => {};
 
 const HOSTED = "Hosted by Open Artifacts";
-const SELF = "Self-hosted on Cloudflare";
+const SELF = "Self-hosted workspace";
 
 describe("login hosting line", () => {
   it("hosted: Hosted by Open Artifacts", async () => {
@@ -33,7 +33,7 @@ describe("login hosting line", () => {
     expect(screen.queryByText(SELF)).toBeNull();
   });
 
-  it("self-hosted direct mode: Self-hosted on Cloudflare", async () => {
+  it("self-hosted direct mode: Self-hosted workspace", async () => {
     mountHosted("/sign-in", { selfHosted: true });
     expect(await screen.findByText(SELF)).toBeVisible();
     expect(screen.queryByText(HOSTED)).toBeNull();

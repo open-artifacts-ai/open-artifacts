@@ -102,7 +102,7 @@ function Shell({
             ? "\u00a0"
             : hosted
               ? "Hosted by Open Artifacts"
-              : "Self-hosted on Cloudflare"}
+              : "Self-hosted workspace"}
         </small>
       </section>
       <section className="oa-split-form">

@@ -29,7 +29,7 @@ The [runtime API](/docs/runtime-api/) talks to the shell over `postMessage`. The
 
 ## Login
 
-Cloudflare Access is the identity provider, using a one-time PIN by email, or GitHub or Google if you turn them on. Open Artifacts stores no passwords. After login, the Worker issues its own `HttpOnly`, `Secure`, `SameSite=Lax` session cookie that lasts 7 days. Requests that change data with that cookie must also send the header `X-OA-Request: 1`.
+Open Artifacts stores no passwords. Users sign in through the workspace's configured sign-in methods, such as email login codes, Google, Microsoft, GitHub, Apple, or a self-hosted SSO provider. After login, the server issues its own `HttpOnly`, `Secure`, `SameSite=Lax` session cookie that lasts 7 days. Requests that change data with that cookie must also send the header `X-OA-Request: 1`.
 
 ## Who can see what
 

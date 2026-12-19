@@ -23,7 +23,7 @@ Choose **New → Doc** in the Library, or ask your agent to publish a Doc with a
 
 For a review, ask the agent to suggest a change to an existing sentence. When suggesting is enabled, open **Comments** and choose **Accept** or **Reject** for each suggestion.
 
-Collaborative Docs are generally available on hosted workspaces and self-hosted instances on Workers Paid. Agents create them with `format: "doc"` and make changes with [`edit_doc`](/docs/mcp-tools/#docs).
+Collaborative Docs are generally available on hosted workspaces and self-hosted instances on a paid plan. Agents create them with `format: "doc"` and make changes with [`edit_doc`](/docs/mcp-tools/#docs).
 
 ## Present a Slides deck
 

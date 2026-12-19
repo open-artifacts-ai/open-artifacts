@@ -9,7 +9,7 @@ These terms are an agreement between you and **Leo Urbina Consulting LLC** ("we"
 - **Hosted Open Artifacts**, the service at open-artifacts.app and its subdomains ("the Service"); and
 - **this website**, open-artifacts.com, including its docs and llms.txt.
 
-They don't cover a **self-hosted** Open Artifacts instance. If you run Open Artifacts yourself, in your own Cloudflare account, you're the operator: you set the rules for your instance, and the software is provided under its [MIT license](https://github.com/open-artifacts-ai/open-artifacts/blob/main/LICENSE). If you use an instance someone else runs, its operator's terms apply, not these.
+They don't cover a **self-hosted** Open Artifacts instance. If you run Open Artifacts yourself, on your own infrastructure, you're the operator: you set the rules for your instance, and the software is provided under its [MIT license](https://github.com/open-artifacts-ai/open-artifacts/blob/main/LICENSE). If you use an instance someone else runs, its operator's terms apply, not these.
 
 By creating an account or using the Service, you agree to these terms. If you use it for an organization, you confirm you're allowed to accept them for that organization. You must be at least 16 to use the Service.
 

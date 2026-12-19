@@ -273,7 +273,7 @@ describe("Connect GitHub manifest flow & callback banners", () => {
       ),
     ).toBeVisible();
     expect(
-      await screen.findByText(/Finish owner-only Worker secrets setup/i),
+      await screen.findByText(/Finish owner-only server secrets setup/i),
     ).toBeVisible();
     expect(screen.getByText("GITHUB_APP_PRIVATE_KEY")).toBeVisible();
     expect(screen.getByText("GITHUB_WEBHOOK_SECRET")).toBeVisible();
@@ -334,9 +334,9 @@ describe("Configured GitHub App verify & disconnect", () => {
     expect(await screen.findByText("Shared GitHub reads paused")).toBeVisible();
     // Secrets are already configured in writable state: keep guide collapsed.
     expect(
-      screen.queryByText(/Finish owner-only Worker secrets setup/i),
+      screen.queryByText(/Finish owner-only server secrets setup/i),
     ).toBeNull();
-    expect(screen.getByText(/Worker secrets & key rotation/i)).toBeVisible();
+    expect(screen.getByText(/Server secrets & key rotation/i)).toBeVisible();
 
     const verifyBtn = screen.getByRole("button", {
       name: "Verify permissions",

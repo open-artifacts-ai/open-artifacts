@@ -488,7 +488,7 @@ export const EXAMPLES_BY_ROLE: Record<RoleId, ExampleDef[]> = {
     calculator(
       "eng",
       "Cloud Capacity & Cost Estimator",
-      "Adjust traffic and retention to forecast monthly Workers, D1 and R2 costs.",
+      "Adjust traffic and retention to forecast monthly compute, database and object storage costs.",
       "Estimated monthly spend",
       [
         ["Traffic (million requests/month)", 60, 10, 200, 10],

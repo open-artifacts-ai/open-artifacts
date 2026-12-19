@@ -595,7 +595,7 @@ describe("plan-aware limits", () => {
     expect(dataDocLimit("free")).toBe(256 * 1024);
     expect(dataDocLimit("paid")).toBe(1024 * 1024);
     expect(dataDocTooLargeMessage("free")).toBe(
-      "Data docs are limited to 256 KB on this instance; Workers Paid allows 1 MB.",
+      "Data docs are limited to 256 KB on this instance; paid plans allow 1 MB.",
     );
   });
   it("/mcp body: Free = 2 × inline + 64 KB (320 KB), Paid = Paid doc + 64 KB", () => {
@@ -608,7 +608,7 @@ describe("plan-aware limits", () => {
     expect(m).toContain("320 KB");
     expect(m).toContain("create_upload({ path, size, contentType })");
     expect(m).toContain(
-      "Data docs on this instance are limited to 256 KB; clients that escape non-ASCII as \\u inflate the request, so send UTF-8 or use the REST data API. Workers Paid allows 1 MB.",
+      "Data docs on this instance are limited to 256 KB; clients that escape non-ASCII as \\u inflate the request, so send UTF-8 or use the REST data API. Paid plans allow 1 MB.",
     );
   });
 });

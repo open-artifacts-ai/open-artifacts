@@ -17,7 +17,7 @@ test("Settings > Integrations: unconfigured state shows Connect GitHub form", as
   await expect(page.getByText("No repositories connected yet.")).toBeVisible();
 });
 
-test("Settings > Integrations: connected callback shows Worker secrets setup guide", async ({
+test("Settings > Integrations: connected callback shows server secrets setup guide", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -26,7 +26,7 @@ test("Settings > Integrations: connected callback shows Worker secrets setup gui
   );
   await expect(page.getByText("GitHub App created")).toBeVisible();
   await expect(
-    page.getByText("Finish owner-only Worker secrets setup"),
+    page.getByText("Finish owner-only server secrets setup"),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Verify permissions" }),
@@ -118,7 +118,7 @@ test("Settings > Integrations: mobile dark layout has no horizontal overflow", a
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/settings/integrations?mock=github");
   await expect(
-    page.getByText("Finish owner-only Worker secrets setup"),
+    page.getByText("Finish owner-only server secrets setup"),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "acme/core" })).toBeVisible();
   const overflow = await page.evaluate(

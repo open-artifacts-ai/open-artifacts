@@ -135,7 +135,7 @@ it("direct: Google navigates to its start with next; no Access or self-hosted co
     await screen.findByRole("link", { name: "Continue with Google" }),
   ).toHaveAttribute("href", "/auth/login/google?next=%2Fa%2FDe6gHjKmNp7qRsTu");
   expect(screen.queryByText(/Cloudflare Access/)).toBeNull();
-  expect(screen.queryByText("Self-hosted on Cloudflare")).toBeNull();
+  expect(screen.queryByText("Self-hosted workspace")).toBeNull();
 });
 
 it.each([
@@ -850,7 +850,7 @@ it("self-hosted: ?error= shows today's banner and never echoes the value", async
   expect(
     screen.getByText("The login link expired or was cancelled. Try again."),
   ).toBeVisible();
-  expect(screen.getByText("Self-hosted on Cloudflare")).toBeVisible();
+  expect(screen.getByText("Self-hosted workspace")).toBeVisible();
   expect(screen.queryByText("Continue with Google")).toBeNull();
   expect(document.body.textContent).not.toContain("alert(1)");
 });

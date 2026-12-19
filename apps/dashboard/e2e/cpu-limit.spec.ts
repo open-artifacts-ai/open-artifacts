@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 
-const TITLE = "Some requests hit Cloudflare's free CPU limit";
+const TITLE = "Some requests hit your free-plan compute limit";
 const banner = (page: Page) =>
   page.getByRole("status").filter({ hasText: TITLE });
 

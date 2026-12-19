@@ -1263,7 +1263,7 @@ describe("tool manifest", () => {
 
   it("runtime doc states the plan's data-doc limit", () => {
     expect(RUNTIME_DOC("free")).toContain(
-      `${LIMITS.dataDocBytesFree / 1024} KB per document on this instance (free plan; Workers Paid allows ${LIMITS.dataDocBytesPaid / 1024 / 1024} MB)`,
+      `${LIMITS.dataDocBytesFree / 1024} KB per document on this instance (free plan; paid plans allow ${LIMITS.dataDocBytesPaid / 1024 / 1024} MB)`,
     );
     expect(RUNTIME_DOC("paid")).toContain(
       `${LIMITS.dataDocBytesPaid / 1024 / 1024} MB per document on this instance (paid plan),`,

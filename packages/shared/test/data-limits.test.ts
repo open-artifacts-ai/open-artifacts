@@ -145,7 +145,7 @@ describe("dataLimits (DATA_DOC_BYTES, DATA_DAILY_WRITES)", () => {
 describe("messages carry the effective numbers", () => {
   it("data doc 413", () => {
     expect(dataDocTooLargeMessage("free", 64 * KB)).toBe(
-      "Data docs are limited to 64 KB on this instance; Workers Paid allows 1 MB.",
+      "Data docs are limited to 64 KB on this instance; paid plans allow 1 MB.",
     );
     expect(dataDocTooLargeMessage("paid", 1536 * KB)).toBe(
       "Data docs are limited to 1536 KB on this instance.",
@@ -161,7 +161,7 @@ describe("messages carry the effective numbers", () => {
     const m = mcpTooLargeMessage("paid", 1536 * KB);
     expect(m).toContain("Request body exceeds 1600 KB on this instance.");
     expect(m).toContain("Data docs on this instance are limited to 1536 KB;");
-    expect(m).not.toContain("Workers Paid allows");
+    expect(m).not.toContain("Paid plans allow");
   });
   it("daily writes", () => {
     expect(dailyWritesMessage(250_000)).toBe(

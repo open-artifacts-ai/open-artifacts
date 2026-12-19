@@ -240,13 +240,13 @@ function WorkerSecretsGuide({
           .
         </li>
         <li>
-          Save the App ID, private key, and webhook secret as Cloudflare Worker
-          secrets on your instance:
+          Save the App ID, private key, and webhook secret as deployment secrets
+          on your instance:
         </li>
       </ol>
       <Code
         code={secretsCmd}
-        label="Copy Worker secret commands"
+        label="Copy secret commands"
         disabled={frozen}
         wrap
       />
@@ -272,7 +272,7 @@ function WorkerSecretsGuide({
     return (
       <div className="grid gap-[var(--oa-space-2)] rounded-md border border-border bg-secondary/35 p-[var(--oa-space-4)]">
         <h3 className="m-0 text-[length:var(--oa-text-sm)] font-semibold">
-          Finish owner-only Worker secrets setup
+          Finish owner-only server secrets setup
         </h3>
         {body}
       </div>
@@ -282,7 +282,7 @@ function WorkerSecretsGuide({
   return (
     <details className="rounded-md border border-border px-[var(--oa-space-3)] py-[var(--oa-space-2)]">
       <summary className="cursor-pointer text-[length:var(--oa-text-sm)] font-medium">
-        Worker secrets &amp; key rotation
+        Server secrets &amp; key rotation
       </summary>
       <div className="pt-[var(--oa-space-3)]">{body}</div>
     </details>
@@ -458,7 +458,7 @@ function GithubAppCard({
               </Button>
               <span className={muted}>
                 You&apos;ll save the private key and webhook secret as
-                Cloudflare Worker secrets yourself after GitHub creates the App.
+                deployment secrets yourself after GitHub creates the App.
               </span>
             </div>
           </WriteLock>
@@ -494,11 +494,11 @@ function GithubAppCard({
               </dd>
             </div>
             <div className="grid gap-[2px]">
-              <dt className={muted}>Worker secrets</dt>
+              <dt className={muted}>Server secrets</dt>
               <dd className="m-0 font-medium">
                 {app.hasPrivateKey && appId
                   ? "App ID and private key configured"
-                  : "Waiting for Worker secrets"}
+                  : "Waiting for server secrets"}
               </dd>
             </div>
             <div className="grid gap-[2px]">
@@ -550,7 +550,7 @@ function GithubAppCard({
             </Button>
             {(!app.hasPrivateKey || !appId) && (
               <span className={muted}>
-                Set Worker secrets below before checking permissions.
+                Set server secrets below before checking permissions.
               </span>
             )}
           </div>
@@ -574,8 +574,8 @@ function GithubAppCard({
             </p>
             <p className={`m-0 ${muted}`}>
               Connected repositories stay listed until you remove them, and your
-              Cloudflare Worker secrets stay until you delete them in
-              Cloudflare.
+              deployment secrets stay until you delete them from your hosting
+              environment.
             </p>
           </>
         }
@@ -1254,7 +1254,7 @@ export function Integrations({ search = {} }: { search?: IntegrationsSearch }) {
           {appSlugFromQuery ? ` ${appSlugFromQuery}` : " your GitHub App"}
           {appIdFromQuery ? ` (App ID ${appIdFromQuery})` : ""} and discarded
           GitHub&apos;s generated private key and webhook secret right away,
-          without storing or logging them. Finish the owner-only Worker secrets
+          without storing or logging them. Finish the owner-only server secrets
           steps below, then click Verify permissions.
         </Notice>
       )}
