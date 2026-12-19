@@ -137,6 +137,7 @@ export function AiCreditsCard() {
   const creditsQ = useAiCredits(canManageBilling);
   const checkout = useAiCreditsCheckout();
   const syncCredits = useAiCreditsSync();
+  const syncCreditsMutate = syncCredits.mutate;
   const autoReload = useAiCreditsAutoReload();
   const syncedReturnRef = useRef(false);
   const searchStr = useRouterState({
@@ -155,9 +156,15 @@ export function AiCreditsCard() {
       params.get("topup") === "success";
     if (!returnedFromTopup) return;
     syncedReturnRef.current = true;
-    syncCredits.mutate(undefined, {
+    syncCreditsMutate(undefined, {
       onSuccess: () => {
         toast({ title: "AI credits updated." });
+      },
+      onError: (e) => {
+        toast({
+          title: errorCopy(e, "Couldn't refresh AI credits right now."),
+          tone: "danger",
+        });
       },
       onSettled: () => {
         params.delete("ai_topup");
@@ -168,7 +175,7 @@ export function AiCreditsCard() {
         window.history.replaceState(window.history.state, "", nextUrl);
       },
     });
-  }, [canManageBilling, searchStr, syncCredits]);
+  }, [canManageBilling, searchStr, syncCreditsMutate]);
 
   // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
   if (meState.status === "loading" || (meState.status === "authed" && !me)) {
@@ -181,44 +188,7 @@ export function AiCreditsCard() {
       </SettingsCard>
     );
   }
-  if (!me) return null;
-
-  if (!hosted) {
-    return (
-      <SettingsCard id="ai-credits-card" title="Built-in AI (Self-hosted)">
-        <div
-          className="flex flex-wrap items-start justify-between gap-2"
-          data-ai-credits-card="selfhosted"
-        >
-          <p className="m-0 text-[12.5px] text-[var(--oa-text-muted)]">
-            @Assistant runs directly on your self-hosted AI provider. Open
-            Artifacts does not meter or bill self-hosted usage.
-          </p>
-          <span className="oa-ai-model-tag ok">Self-hosted AI active</span>
-        </div>
-        <div className="oa-ai-topup-row">
-          <div>
-            <div className="text-[13px] font-semibold text-[var(--oa-text)]">
-              Default model: DeepSeek v4.1 Flash 1214
-            </div>
-            <div className="text-[12px] text-[var(--oa-text-muted)]">
-              High reasoning effort · Managed and billed directly on your own
-              account
-            </div>
-          </div>
-          <Button size="sm" variant="outline" asChild>
-            <a
-              href="https://open-artifacts.com/docs/self-hosting-costs/"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Self-hosting docs ↗
-            </a>
-          </Button>
-        </div>
-      </SettingsCard>
-    );
-  }
+  if (!me || !hosted) return null;
 
   const buyPack = (packUsd: AiCreditPackUsd) => {
     checkout.mutate(
@@ -512,7 +482,7 @@ export function AiCreditsCard() {
                           <td>
                             {entry.model
                               ? resolveHostedAiModelName(entry.model)
-                              : "—"}
+                              : "-"}
                           </td>
                           <td className="num">{formatLedgerCredits(entry)}</td>
                         </tr>

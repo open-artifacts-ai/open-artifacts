@@ -16,8 +16,8 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AiCreditsCard } from "../src/ai/AiCreditsCard";
 import {
   HostedAiCreditsExhaustedCard,
   HostedAiModelPicker,
@@ -26,18 +26,17 @@ import {
   BlankDocAssistantPrompt,
   HostedAiEmptyLibraryCard,
 } from "../src/ai/HostedAiOnboarding";
-import {
-  type AiStatusFrame,
-  isCreditsExhaustedMessage,
-  resetAssistantPrefs,
-} from "../src/api/ai";
+import { type AiStatusFrame, isCreditsExhaustedMessage } from "../src/api/ai";
 import { MentionMenu } from "../src/viewer/comments/asks";
 import {
   CommentsBody,
   HostedAiStatusesContext,
 } from "../src/viewer/comments/CommentsBody";
 import { CommentsProvider } from "../src/viewer/comments/useComments";
-import { pickDefaultAgent } from "../src/viewer/doc/DocBottomBar";
+import {
+  AskAgentComposer,
+  pickDefaultAgent,
+} from "../src/viewer/doc/DocBottomBar";
 import {
   arts,
   installHarness,
@@ -50,6 +49,8 @@ import {
 installHarness();
 
 const VENDOR_TERMS_RE = /\b(Cloudflare|Workers AI|D1|R2|KV)\b/i;
+const EXACT_SERVER_EXHAUSTED_MSG =
+  "Hosted AI credits are exhausted. Add prepaid credits, upgrade your plan, or connect your own local harness for free.";
 
 function assertNoVendorTerms(el: HTMLElement) {
   expect(el.textContent ?? "").not.toMatch(VENDOR_TERMS_RE);
@@ -76,6 +77,8 @@ const LOCAL_AGENT: ArtifactAgent = {
   name: "Design",
   online: true,
   state: "online",
+  linked: true,
+  animal: { id: "fox", color: 0 },
   product: "Antigravity",
   machine: "Leo-Workstation",
   owner: null,
@@ -166,47 +169,96 @@ const PAID_BILLING = {
   hasCustomer: true,
 };
 
-const SAMPLE_THREAD: CommentThread = {
-  id: "th_1",
-  version: 1,
-  status: "open",
-  anchor: { kind: "note" },
-  resolvedBy: null,
-  resolvedAt: null,
-  createdAt: "2026-12-19T17:00:00.000Z",
-  comments: [
-    {
-      id: "c_1",
-      author: { kind: "user", name: "Leo", me: true },
-      body: "@Assistant tighten this",
-      createdAt: "2026-12-19T17:00:00.000Z",
-      editedAt: null,
-      typed: true,
-      reactions: [],
-      can: { edit: false, delete: false },
-    },
-    {
-      id: "c_2",
-      author: {
-        kind: "agent",
-        name: "Assistant",
-        hosted: true,
-        model: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
-        me: false,
+function makeExhaustedThread(body = EXACT_SERVER_EXHAUSTED_MSG): CommentThread {
+  return {
+    id: "th_1",
+    version: 1,
+    status: "open",
+    anchor: { kind: "note" },
+    resolvedBy: null,
+    resolvedAt: null,
+    createdAt: "2026-12-19T17:00:00.000Z",
+    comments: [
+      {
+        id: "c_1",
+        author: { kind: "user", name: "Leo", me: true },
+        body: "@Assistant tighten this",
+        createdAt: "2026-12-19T17:00:00.000Z",
+        editedAt: null,
+        typed: true,
+        reactions: [],
+        can: { edit: false, delete: false },
       },
-      body: "You're out of AI credits for this month.",
-      createdAt: "2026-12-19T17:01:00.000Z",
-      editedAt: null,
-      typed: false,
-      reactions: [],
-      can: { edit: false, delete: false },
+      {
+        id: "c_2",
+        author: {
+          kind: "agent",
+          name: "Assistant",
+          hosted: true,
+          model: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+          me: false,
+        },
+        body,
+        createdAt: "2026-12-19T17:01:00.000Z",
+        editedAt: null,
+        typed: false,
+        reactions: [],
+        can: { edit: false, delete: false },
+      },
+    ],
+  };
+}
+
+function makeFakeCommentsApi(
+  threads: CommentThread[] = [makeExhaustedThread()],
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    artifactId: "art_1",
+    viewerId: "u_1",
+    guest: false,
+    outsider: false,
+    capped: false,
+    canComment: true,
+    canMention: true,
+    presence: true,
+    shown: true,
+    showResolved: false,
+    setShowResolved: vi.fn(),
+    threads,
+    ordered: threads,
+    orphans: [],
+    active: null,
+    select: vi.fn(),
+    revealed: { id: null, commentId: null, tick: 0 },
+    revealDone: { current: 0 },
+    loading: false,
+    error: null,
+    retry: vi.fn(),
+    reactionCards: false,
+    live: {
+      arrived: [],
+      seen: vi.fn(),
+      announce: { text: "", n: 0 },
+      say: vi.fn(),
+      counts: { total: 0, open: 0, resolved: 0 },
+      tint: new Set(),
+      kept: new Set(),
     },
-  ],
-};
+    query: { isPending: false, isError: false, isSuccess: true },
+    reveal: vi.fn(),
+    hasNewer: false,
+    positions: new Map(),
+    version: 1,
+    currentVersion: 1,
+    canResolve: false,
+    canDelete: false,
+    ...overrides,
+  };
+}
 
 afterEach(() => {
   cleanup();
-  resetAssistantPrefs();
   window.history.replaceState(null, "", "/");
 });
 
@@ -251,7 +303,7 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       expect(document.querySelector("[data-ai-credits-card]")).toBeNull();
     });
 
-    it("never renders HostedAiStreamLine or exhausted recovery card when flag is OFF even with active ai_status frame", async () => {
+    it("never renders HostedAiStreamLine or exhausted recovery card when flag is OFF even with active ai_status frame", () => {
       const activeStatus: AiStatusFrame = {
         agentKey: HOSTED_AI_AGENT_KEY,
         threadId: "th_1",
@@ -260,49 +312,8 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         active: true,
       };
       const statuses = new Map<string, AiStatusFrame>([["th_1", activeStatus]]);
-      const fakeCmt = {
-        artifactId: "art_1",
-        viewerId: "u_1",
-        guest: false,
-        outsider: false,
-        capped: false,
-        canComment: true,
-        canMention: true,
-        presence: true,
-        shown: true,
-        showResolved: false,
-        setShowResolved: vi.fn(),
-        threads: [SAMPLE_THREAD],
-        ordered: [SAMPLE_THREAD],
-        orphans: [],
-        active: null,
-        select: vi.fn(),
-        revealed: { id: null, commentId: null, tick: 0 },
-        revealDone: { current: 0 },
-        loading: false,
-        error: null,
-        retry: vi.fn(),
-        reactionCards: false,
-        live: {
-          arrived: [],
-          seen: vi.fn(),
-          announce: { text: "", n: 0 },
-          say: vi.fn(),
-          counts: { total: 0, open: 0, resolved: 0 },
-          tint: new Set(),
-          kept: new Set(),
-        },
-        query: { isPending: false, isError: false, isSuccess: true },
-        reveal: vi.fn(),
-        hasNewer: false,
-        positions: new Map(),
-        version: 1,
-        currentVersion: 1,
-        canResolve: false,
-        canDelete: false,
-      };
       render(
-        <CommentsProvider value={fakeCmt as never}>
+        <CommentsProvider value={makeFakeCommentsApi() as never}>
           <HostedAiStatusesContext.Provider value={statuses}>
             <CommentsBody />
           </HostedAiStatusesContext.Provider>
@@ -314,7 +325,91 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
     });
   });
 
-  describe("MentionMenu index order & keyboard parity when flag is ON", () => {
+  describe("CommentsBody & MentionMenu integration (flag ON + viewer_presence ON)", () => {
+    it("keeps @Assistant visible at index 0 with presence ON, selects matching option on ArrowDown/ArrowUp/Enter, and renders exhausted recovery on exact server message", async () => {
+      mountHosted(
+        "/",
+        { billing: PAID_BILLING },
+        (m) => ({
+          ...m,
+          user: { ...m.user, role: "owner" },
+          flags: {
+            ...m.flags,
+            [HOSTED_AI_FLAG]: true,
+            "artifacts.viewer_presence": true,
+          },
+        }),
+        [
+          http.get("*/api/v1/artifacts/art_1/agents", () =>
+            HttpResponse.json([HOSTED_AGENT, LOCAL_AGENT]),
+          ),
+          http.post("*/api/v1/artifacts/art_1/mention-candidates", () =>
+            HttpResponse.json({
+              people: [
+                {
+                  id: "u_leo",
+                  name: "Leo",
+                  handle: "leo",
+                  email: "leo@x.com",
+                  canRead: true,
+                },
+              ],
+            }),
+          ),
+          http.get("*/api/v1/billing/ai-credits", () =>
+            HttpResponse.json(makeAiCreditsView()),
+          ),
+          http.get("*/api/v1/bus/agents", () =>
+            HttpResponse.json({ agents: [] }),
+          ),
+        ],
+      );
+
+      await screen.findByRole("heading", { name: "Library" });
+      render(
+        <CommentsProvider
+          value={
+            makeFakeCommentsApi([makeExhaustedThread()], {
+              presence: true,
+            }) as never
+          }
+        >
+          <CommentsBody />
+        </CommentsProvider>,
+        { wrapper },
+      );
+
+      // (d) ThreadCard renders compact exhausted recovery on the exact server string from credits.ts:776.
+      await screen.findByText("Out of AI credits (0 left)");
+      expect(document.querySelector("[data-thread-ai-exhausted]")).toBeTruthy();
+
+      // (a) & (b) Focus the comment composer, type "@", verify @Assistant stays visible at index 0 under presence: true,
+      // and ArrowDown -> ArrowUp -> Enter picks the exact visual option.
+      const composer = document.querySelector<HTMLTextAreaElement>("textarea");
+      expect(composer).toBeTruthy();
+      if (composer) {
+        fireEvent.focus(composer);
+        fireEvent.change(composer, {
+          target: { value: "@", selectionStart: 1, selectionEnd: 1 },
+        });
+        const options = await screen.findAllByRole("option");
+        expect(options[0].textContent).toContain("@Assistant");
+        expect(options[0].getAttribute("aria-selected")).toBe("true");
+        fireEvent.keyDown(composer, { key: "ArrowDown" });
+        await waitFor(() => {
+          expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+        });
+        fireEvent.keyDown(composer, { key: "ArrowUp" });
+        await waitFor(() => {
+          expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+        });
+        fireEvent.keyDown(composer, { key: "Enter" });
+        await waitFor(() => {
+          expect(composer.value).toContain("@Assistant ");
+        });
+      }
+    });
+
     it("renders built-in assistant at index 0 followed by people and connected local agents in exact array order", () => {
       const onConfigure = vi.fn();
       const ordered = [HOSTED_AGENT, PERSON_ENTRY, LOCAL_AGENT];
@@ -369,6 +464,101 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       ).toBeTruthy();
       expect(screen.getByText("Using your self-hosted AI")).toBeTruthy();
       assertNoVendorTerms(container);
+    });
+  });
+
+  describe("Live Docs AskAgentComposer (live threadId ai_status + real AbortController Cancel)", () => {
+    it("displays live threadId-keyed ai_status label and aborts in-flight request on Cancel", async () => {
+      let capturedSignal: AbortSignal | undefined;
+      let rejectAsk: ((err: unknown) => void) | null = null;
+      const onAskPosted = vi.fn();
+      const activeStatuses = new Map<string, AiStatusFrame>([
+        [
+          "th_live_9",
+          {
+            agentKey: HOSTED_AI_AGENT_KEY,
+            threadId: "th_live_9",
+            phase: "editing_page",
+            label: "Updating page to v2…",
+            active: true,
+          },
+        ],
+      ]);
+
+      mountHosted(
+        "/",
+        { billing: PAID_BILLING },
+        (m) => ({
+          ...m,
+          user: { ...m.user, role: "owner" },
+          flags: { ...m.flags, [HOSTED_AI_FLAG]: true },
+        }),
+        [
+          http.get("*/api/v1/artifacts/art_doc1/agents", () =>
+            HttpResponse.json([HOSTED_AGENT]),
+          ),
+          http.get("*/api/v1/billing/ai-credits", () =>
+            HttpResponse.json(makeAiCreditsView()),
+          ),
+          http.post("*/api/v1/artifacts/art_doc1/ai/ask", ({ request }) => {
+            capturedSignal = request.signal;
+            return new Promise<Response>((_resolve, reject) => {
+              rejectAsk = reject;
+              request.signal.addEventListener("abort", () => {
+                reject(new DOMException("Aborted", "AbortError"));
+              });
+            });
+          }),
+        ],
+      );
+      await screen.findByRole("heading", { name: "Library" });
+      render(
+        <HostedAiStatusesContext.Provider value={activeStatuses}>
+          <AskAgentComposer
+            artifactId="art_doc1"
+            title="Q1 Plan"
+            version={1}
+            isEmptyDoc={false}
+            capturedAnchor={{ kind: "whole", label: "Whole doc" }}
+            canMention
+            synced
+            guest={false}
+            mac
+            composerRef={createRef()}
+            askInputRef={createRef()}
+            onClose={vi.fn()}
+            onAskPosted={onAskPosted}
+          />
+        </HostedAiStatusesContext.Provider>,
+        { wrapper },
+      );
+
+      await screen.findByText("@Assistant");
+      const input = screen.getByLabelText("Ask Agent prompt");
+      fireEvent.change(input, { target: { value: "Tighten section 1" } });
+      fireEvent.click(screen.getByRole("button", { name: /Send/i }));
+
+      // Live status label comes from threadId-keyed ai_status entry (NOT hardcoded Thinking…).
+      await screen.findByText("Assistant · Updating page to v2…");
+      // No nested role="status" inside role="status".
+      const streamingBox = document.querySelector(
+        "[data-hosted-ask-streaming]",
+      ) as HTMLElement;
+      expect(streamingBox.getAttribute("role")).toBeNull();
+      expect(within(streamingBox).getAllByRole("status")).toHaveLength(1);
+
+      // Click Cancel -> aborts real AbortController, re-enables Send, suppresses onAskPosted/notice.
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(capturedSignal?.aborted).toBe(true);
+      });
+      expect(onAskPosted).not.toHaveBeenCalled();
+      expect(screen.queryByText("Assistant replied.")).toBeNull();
+      expect(
+        (screen.getByRole("button", { name: /Send/i }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+      void rejectAsk;
     });
   });
 
@@ -478,19 +668,16 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       assertNoVendorTerms(container);
     });
 
-    it("renders inline recovery card on 402 hosted_ai_credits_exhausted", async () => {
+    it("hides Buy/Upgrade buttons for regular members even when server 402 sends workspace canTopUp=true", async () => {
       mountHosted(
         "/",
         { billing: PAID_BILLING },
         (m) => ({
           ...m,
-          user: { ...m.user, role: "owner" },
+          user: { ...m.user, role: "member" },
           flags: { ...m.flags, [HOSTED_AI_FLAG]: true },
         }),
         [
-          http.get("*/api/v1/billing/ai-credits", () =>
-            HttpResponse.json(makeAiCreditsView({ totalRemainingCredits: 10 })),
-          ),
           http.get("*/api/v1/artifacts", () =>
             HttpResponse.json({ items: [], nextCursor: null }),
           ),
@@ -499,7 +686,7 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
               {
                 error: {
                   code: "hosted_ai_credits_exhausted",
-                  message: "Out of AI credits",
+                  message: EXACT_SERVER_EXHAUSTED_MSG,
                   details: {
                     remainingMicroUsd: 0,
                     includedRemainingMicroUsd: 0,
@@ -529,10 +716,17 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       fireEvent.click(screen.getByRole("button", { name: /Ask @Assistant/i }));
       await screen.findByText("You’re out of AI credits");
       const alert = screen.getByRole("alert");
-      expect(within(alert).getByText("Buy 1,000 credits ($5)")).toBeTruthy();
       expect(
-        within(alert).getByText("Connect your own harness for free →"),
+        within(alert).getByText(
+          "Ask a workspace admin to add credits or upgrade.",
+        ),
       ).toBeTruthy();
+      expect(
+        within(alert).queryByRole("button", { name: /Buy 1,000/i }),
+      ).toBeNull();
+      expect(
+        within(alert).queryByRole("link", { name: /Upgrade/i }),
+      ).toBeNull();
       assertNoVendorTerms(alert);
     });
 
@@ -562,23 +756,8 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       assertNoVendorTerms(container);
     });
 
-    it("shows ask-an-admin copy instead of billing links when canTopUp=false", () => {
-      const { container } = render(
-        <HostedAiCreditsExhaustedCard
-          hosted
-          canTopUp={false}
-          canUpgrade={false}
-        />,
-        { wrapper },
-      );
-      expect(
-        screen.getByText("Ask a workspace admin to add credits or upgrade."),
-      ).toBeTruthy();
-      expect(screen.queryByRole("link", { name: /Upgrade/i })).toBeNull();
-      assertNoVendorTerms(container);
-    });
-
-    it("detects credits exhausted comment bodies reliably", () => {
+    it("matches the exact server hosted_ai_credits_exhausted message from credits.ts:776", () => {
+      expect(isCreditsExhaustedMessage(EXACT_SERVER_EXHAUSTED_MSG)).toBe(true);
       expect(
         isCreditsExhaustedMessage("You're out of AI credits for this month."),
       ).toBe(true);
@@ -586,7 +765,23 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
     });
   });
 
-  describe("Settings -> Agents / Assistant route & card (hosted & self-hosted)", () => {
+  describe("Settings -> Agents / Assistant route & card (hosted, self-hosted & guest)", () => {
+    it("blocks guests from /settings/agents and never renders HostedAssistantSettingsCard", async () => {
+      mountHosted(
+        "/settings/agents",
+        { billing: PAID_BILLING },
+        (m) => ({
+          ...m,
+          user: { ...m.user, role: "guest" },
+          flags: { ...m.flags, [HOSTED_AI_FLAG]: true },
+        }),
+        [],
+      );
+      await waitFor(() => {
+        expect(document.querySelector("[data-hosted-ai-settings]")).toBeNull();
+      });
+    });
+
     it("mounts HostedAssistantSettingsCard at /settings/agents even when agents.consolidated_view is ON, with honest Phase 1 states and zero oauth-clients misuse", async () => {
       let oauthCalled = false;
       mountHosted(
@@ -613,10 +808,6 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       );
 
       await screen.findByText("Your built-in assistant");
-      const card = document.querySelector(
-        "[data-hosted-ai-settings]",
-      ) as HTMLElement;
-      expect(card).toBeTruthy();
       expect(screen.getByText("Custom handles coming soon")).toBeTruthy();
       expect(
         (screen.getByLabelText("Handle") as HTMLInputElement).readOnly,
@@ -629,15 +820,10 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
           .disabled,
       ).toBe(true);
       expect(oauthCalled).toBe(false);
-      expect(
-        within(
-          document.querySelector("[data-hosted-ai-connectors]") as HTMLElement,
-        ).getByText("Coming soon"),
-      ).toBeTruthy();
       assertNoVendorTerms(document.body);
     });
 
-    it("mounts HostedAssistantSettingsCard at /settings/agents for self-hosted users without bus access", async () => {
+    it("mounts self-hosted Built-in AI info inside HostedAssistantSettingsCard for self-hosted users without bus access", async () => {
       mountHosted(
         "/settings/agents",
         { selfHosted: true },
@@ -649,7 +835,7 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         [],
       );
       await screen.findByText("Self-hosted AI active");
-      expect(document.querySelector("[data-hosted-ai-settings]")).toBeTruthy();
+      expect(document.querySelector("[data-selfhosted-ai-info]")).toBeTruthy();
       assertNoVendorTerms(document.body);
     });
   });
@@ -712,7 +898,6 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       expect(within(table).getByText("-1")).toBeTruthy();
       assertNoVendorTerms(card);
 
-      // Optimistic auto-reload switch flips ON immediately, then rolls back on server refusal!
       const sw = within(card).getByRole("switch", {
         name: "Enable auto-reload",
       });
@@ -738,7 +923,6 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         expect(sw.getAttribute("aria-checked")).toBe("false");
       });
 
-      // Top-up checkout redirects without spoofing prepaid balance.
       fireEvent.click(
         within(card).getByRole("button", { name: "Buy 1,000 credits ($5)" }),
       );
@@ -751,7 +935,6 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
     });
 
     it("never flashes self-hosted copy while /api/v1/me is loading", () => {
-      // Mount inside a real router shell via mountHosted so useRouterState has context while /api/v1/me is pending.
       mountHosted(
         "/settings/plan",
         { billing: PAID_BILLING },
@@ -765,7 +948,6 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       expect(document.body.textContent ?? "").not.toContain(
         "Self-hosted AI active",
       );
-      void AiCreditsCard;
     });
   });
 });

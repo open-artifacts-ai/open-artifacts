@@ -11,7 +11,6 @@ import {
   type ArtifactAgent,
   type CommentAuthor,
   HOSTED_AI_AGENT_KEY,
-  HOSTED_AI_AGENT_NAME,
   type HostedAiAskInput,
   HostedAiAskResultSchema,
   type HostedAiCreditsExhaustedDetails,
@@ -21,7 +20,6 @@ import {
   type HostedAiStatusPhase,
 } from "@oa/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
 import { ApiClientError, api } from "./client";
 import { commentsKey } from "./comments";
 
@@ -283,7 +281,7 @@ export function isCreditsExhaustedMessage(
   body: string | null | undefined,
 ): boolean {
   if (!body) return false;
-  return /out of (?:hosted )?ai credits|insufficient (?:ai )?credits|hosted_ai_credits_exhausted|credit balance.*(?:0|exhausted|empty)/i.test(
+  return /(?:hosted )?ai credits.*exhausted|out of (?:hosted )?ai credits|insufficient (?:ai )?credits|hosted_ai_credits_exhausted|credit balance.*(?:0|exhausted|empty)/i.test(
     body,
   );
 }
@@ -308,148 +306,4 @@ export function useHostedAiAsk(artifactId: string) {
       void qc.invalidateQueries({ queryKey: aiQk.credits });
     },
   });
-}
-
-// --- Per-user built-in assistant local preference store ---
-// Syncs handle, selected model, and optional instructions live across MentionMenu,
-// AskAgentComposer, Empty Library, Blank Doc prompt, and Settings -> Agents.
-
-export interface AssistantPrefs {
-  name: string;
-  model: AiModelCreditFamily;
-  instructions: string;
-  /** Enabled connector IDs (attached personal apps/OAuth grants) for this assistant. */
-  enabledConnectors: string[];
-}
-
-const DEFAULT_ASSISTANT_PREFS: AssistantPrefs = {
-  name: HOSTED_AI_AGENT_NAME,
-  model: "deepseek",
-  instructions: "",
-  enabledConnectors: [],
-};
-
-const STORAGE_PREFIX = "oa:assistant-prefs:";
-const listeners = new Set<() => void>();
-const memoryStore = new Map<string, AssistantPrefs>();
-
-export function normalizeAssistantName(raw: string | undefined): string {
-  const cleaned = (raw ?? "")
-    .trim()
-    .replace(/^@+/, "")
-    .replace(/[\r\n\t]+/g, " ")
-    .slice(0, 24);
-  return cleaned || HOSTED_AI_AGENT_NAME;
-}
-
-function storageKey(userId?: string | null): string {
-  return `${STORAGE_PREFIX}${userId || "default"}`;
-}
-
-function readPrefs(userId?: string | null): AssistantPrefs {
-  const key = storageKey(userId);
-  const cached = memoryStore.get(key);
-  if (cached) return cached;
-  try {
-    const raw =
-      typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AssistantPrefs>;
-      const model: AiModelCreditFamily =
-        parsed.model === "deepseek" ||
-        parsed.model === "luna" ||
-        parsed.model === "terra" ||
-        parsed.model === "sonnet"
-          ? parsed.model
-          : "deepseek";
-      const val: AssistantPrefs = {
-        name: normalizeAssistantName(parsed.name),
-        model,
-        instructions:
-          typeof parsed.instructions === "string"
-            ? parsed.instructions.slice(0, 500)
-            : "",
-        enabledConnectors: Array.isArray(parsed.enabledConnectors)
-          ? parsed.enabledConnectors.filter(
-              (x): x is string => typeof x === "string",
-            )
-          : [],
-      };
-      memoryStore.set(key, val);
-      return val;
-    }
-  } catch {
-    // Ignore storage access errors (private browsing / SSR / tests).
-  }
-  return DEFAULT_ASSISTANT_PREFS;
-}
-
-export function writeAssistantPrefs(
-  patch: Partial<AssistantPrefs>,
-  userId?: string | null,
-): AssistantPrefs {
-  const key = storageKey(userId);
-  const current = readPrefs(userId);
-  const next: AssistantPrefs = {
-    name:
-      patch.name !== undefined
-        ? normalizeAssistantName(patch.name)
-        : current.name,
-    model: patch.model !== undefined ? patch.model : current.model,
-    instructions:
-      patch.instructions !== undefined
-        ? patch.instructions.slice(0, 500)
-        : current.instructions,
-    enabledConnectors:
-      patch.enabledConnectors !== undefined
-        ? patch.enabledConnectors
-        : current.enabledConnectors,
-  };
-  memoryStore.set(key, next);
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(key, JSON.stringify(next));
-    }
-  } catch {
-    // Ignore storage write errors.
-  }
-  for (const fn of listeners) fn();
-  return next;
-}
-
-/** Tests only: clear in-memory and localStorage assistant prefs. */
-export function resetAssistantPrefs(): void {
-  memoryStore.clear();
-  try {
-    if (typeof localStorage !== "undefined") {
-      for (const k of Object.keys(localStorage)) {
-        if (k.startsWith(STORAGE_PREFIX)) localStorage.removeItem(k);
-      }
-    }
-  } catch {
-    // Ignore.
-  }
-  for (const fn of listeners) fn();
-}
-
-function subscribePrefs(fn: () => void): () => void {
-  listeners.add(fn);
-  return () => {
-    listeners.delete(fn);
-  };
-}
-
-export function useAssistantPrefs(userId?: string | null): {
-  prefs: AssistantPrefs;
-  setPrefs: (patch: Partial<AssistantPrefs>) => AssistantPrefs;
-} {
-  const prefs = useSyncExternalStore(
-    subscribePrefs,
-    () => readPrefs(userId),
-    () => DEFAULT_ASSISTANT_PREFS,
-  );
-  return {
-    prefs,
-    setPrefs: (patch) => writeAssistantPrefs(patch, userId),
-  };
 }

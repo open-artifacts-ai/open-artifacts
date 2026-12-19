@@ -532,7 +532,7 @@ type AgentChoice =
   | { kind: "teammates" };
 
 /** Comment-backed Ask Agent composer card mounted above the floating pill when open. */
-function AskAgentComposer({
+export function AskAgentComposer({
   artifactId,
   title,
   version,
@@ -673,7 +673,16 @@ function AskAgentComposer({
   const hostedAsk = useHostedAiAsk(artifactId);
   const askAbortRef = useRef<AbortController | null>(null);
   const aiStatuses = useContext(HostedAiStatusesContext);
-  const livePageAiStatus = hostedAiOn ? aiStatuses.get("__page__") : undefined;
+  const livePageAiStatus = useMemo(() => {
+    if (!hostedAiOn) return undefined;
+    const pageLevel = aiStatuses.get("__page__");
+    if (pageLevel?.active) return pageLevel;
+    let latestActive: typeof pageLevel;
+    for (const st of aiStatuses.values()) {
+      if (st.active) latestActive = st;
+    }
+    return latestActive;
+  }, [hostedAiOn, aiStatuses]);
   useEffect(() => {
     return () => {
       askAbortRef.current?.abort();
@@ -768,8 +777,8 @@ function AskAgentComposer({
           const d = parseCreditsExhaustedError(err);
           setHostedExhausted({
             planTier: d?.planTier ?? planTier,
-            canTopUp: d?.canTopUp ?? canManageAiBilling,
-            canUpgrade: d?.canUpgrade ?? canManageAiBilling,
+            canTopUp: canManageAiBilling && (d?.canTopUp ?? true),
+            canUpgrade: canManageAiBilling && (d?.canUpgrade ?? true),
           });
         } else if (!isHostedInstance && isSelfHostedAiLimitError(err)) {
           setHostedExhausted({
@@ -877,7 +886,7 @@ function AskAgentComposer({
                   className="oa-ask-target"
                   data-ask-target=""
                   aria-label={`Target agent: ${targetAgent.name}`}
-                  title="Switch target oa-bus agent"
+                  title="Switch target agent"
                 >
                   {isHostedTarget ? (
                     <HostedAiMark size="xs" />
@@ -923,7 +932,7 @@ function AskAgentComposer({
                   className="oa-ask-target oa-ask-target-teammates"
                   data-ask-target=""
                   aria-label="Target: Teammates"
-                  title="Switch target to a live oa-bus agent"
+                  title="Switch target to a live agent"
                 >
                   <Users className="size-3 shrink-0" aria-hidden="true" />
                   <span className="oa-ask-target-name">Teammates</span>

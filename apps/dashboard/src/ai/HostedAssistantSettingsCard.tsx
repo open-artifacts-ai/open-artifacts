@@ -1,4 +1,5 @@
 import { HOSTED_AI_AGENT_HANDLE, HOSTED_AI_AGENT_NAME } from "@oa/shared";
+import { Button, Skeleton } from "@oa/ui/shadcn";
 import {
   HOSTED_AI_MODEL_OPTIONS,
   modelWeightOf,
@@ -14,6 +15,8 @@ import "./hostedAi.css";
  * Settings -> Agents / Assistant configuration card ported from DoR v8 Section 3.
  * Phase 1 runs DeepSeek v4.1 Flash under @Assistant; custom handles, frontier models,
  * instructions, and outbound connectors are displayed honestly as Coming soon.
+ * Self-hosted installs also display their unmetered Built-in AI info here so admins
+ * can always reach it cleanly without needing a Plan & Billing tab.
  */
 export function HostedAssistantSettingsCard() {
   const meState = useMe();
@@ -26,6 +29,17 @@ export function HostedAssistantSettingsCard() {
     planTier === "solo" || planTier === "team" || planTier === "business";
 
   const creditsQ = useAiCredits(canManageBilling);
+
+  // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
+  if (meState.status === "loading" || (meState.status === "authed" && !me)) {
+    return (
+      <SettingsCard id="oa-assistant-settings" title="Your built-in assistant">
+        <Skeleton className="h-[140px] rounded-lg" aria-busy="true" />
+      </SettingsCard>
+    );
+  }
+  if (!me) return null;
+
   const creditsLeft = creditsQ.data?.totalRemainingCredits;
   const exhausted = typeof creditsLeft === "number" && creditsLeft <= 0;
 
@@ -84,7 +98,7 @@ export function HostedAssistantSettingsCard() {
           </span>
         </div>
 
-        {hosted && (
+        {hosted ? (
           <div>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-[12.5px] font-semibold text-[var(--oa-text)]">
@@ -151,7 +165,7 @@ export function HostedAssistantSettingsCard() {
                       <b>
                         {opt.name}
                         {opt.comingSoon && (
-                          <span className="ml-1.5 rounded-full bg-[var(--oa-sunken)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
+                          <span className="ml-1.5 inline-flex whitespace-nowrap rounded-full bg-[var(--oa-sunken)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
                             Coming soon
                           </span>
                         )}
@@ -165,6 +179,28 @@ export function HostedAssistantSettingsCard() {
                 );
               })}
             </div>
+          </div>
+        ) : (
+          <div className="oa-ai-topup-row" data-selfhosted-ai-info="">
+            <div>
+              <div className="text-[13px] font-semibold text-[var(--oa-text)]">
+                Built-in AI (Self-hosted) · DeepSeek v4.1 Flash 1214
+              </div>
+              <div className="text-[12px] text-[var(--oa-text-muted)]">
+                {HOSTED_AI_AGENT_HANDLE} runs directly on your self-hosted AI
+                provider. Open Artifacts does not meter or bill self-hosted
+                usage.
+              </div>
+            </div>
+            <Button size="sm" variant="outline" asChild>
+              <a
+                href="https://open-artifacts.com/docs/self-hosting-costs/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Self-hosting docs ↗
+              </a>
+            </Button>
           </div>
         )}
 

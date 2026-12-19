@@ -763,6 +763,13 @@
   border: 1px solid var(--oa-divider);
   border-radius: 8px;
   overflow-x: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+[data-ai-credits-card],
+[data-ai-credits-card] > *,
+#ai-credits-card {
+  min-width: 0;
   max-width: 100%;
 }
 table.oa-ai-usage {

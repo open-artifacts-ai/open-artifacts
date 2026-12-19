@@ -98,8 +98,8 @@ export function HostedAiEmptyLibraryCard({
         const d = parseCreditsExhaustedError(err);
         setExhausted({
           planTier: d?.planTier ?? planTier,
-          canTopUp: d?.canTopUp ?? canManageBilling,
-          canUpgrade: d?.canUpgrade ?? true,
+          canTopUp: canManageBilling && (d?.canTopUp ?? true),
+          canUpgrade: canManageBilling && (d?.canUpgrade ?? true),
         });
       } else if (!hosted && isSelfHostedAiLimitError(err)) {
         setExhausted({
@@ -187,8 +187,8 @@ export function HostedAiEmptyLibraryCard({
         <HostedAiCreditsExhaustedCard
           hosted={hosted}
           planTier={exhausted?.planTier ?? creditsQ.data?.planTier ?? planTier}
-          canTopUp={exhausted?.canTopUp ?? canManageBilling}
-          canUpgrade={exhausted?.canUpgrade ?? true}
+          canTopUp={canManageBilling && (exhausted?.canTopUp ?? true)}
+          canUpgrade={canManageBilling && (exhausted?.canUpgrade ?? true)}
           onRetry={() => {
             setExhausted(null);
             void submit();
@@ -354,7 +354,7 @@ export function BlankDocAssistantPrompt({
             compact
             planTier={creditsQ.data?.planTier ?? planTier}
             canTopUp={canManageBilling}
-            canUpgrade
+            canUpgrade={canManageBilling}
             onRetry={() => {
               setExhausted(false);
               void submit();

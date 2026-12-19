@@ -223,7 +223,7 @@ export function HostedAiModelPicker({
                   <span>
                     {opt.name}
                     {opt.comingSoon && (
-                      <span className="ml-1.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
+                      <span className="ml-1.5 inline-flex whitespace-nowrap text-[10px] font-medium text-[var(--oa-text-muted)]">
                         Coming soon
                       </span>
                     )}

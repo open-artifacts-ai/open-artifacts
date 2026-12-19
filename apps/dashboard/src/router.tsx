@@ -496,6 +496,28 @@ const sessions = createRoute({
  * to Agents › Roles, keeping `?ns=` and `?proposal=` (so a handover link
  * still lands on its card).
  */
+function HostedAssistantSettingsPage() {
+  useDocumentTitle("Agents");
+  const canUseBus = useCanUseBus();
+  const on = useFlagState("agents.consolidated_view");
+  return (
+    <div className="grid min-w-0 gap-[var(--oa-space-5)]">
+      <HostedAssistantSettingsCard />
+      {canUseBus && on && (
+        <p className="m-0 text-[12.5px] text-[var(--oa-text-muted)]">
+          Manage roles, projects, and sessions in{" "}
+          <AppLink
+            href="/agents/roles"
+            className="text-[var(--oa-accent-fg)] hover:underline"
+          >
+            Agents →
+          </AppLink>
+        </p>
+      )}
+    </div>
+  );
+}
+
 function AgentsSettingsRoute() {
   const q = useSearch({ strict: false }) as { ns?: string; proposal?: string };
   const on = useFlagState("agents.consolidated_view");
@@ -504,20 +526,12 @@ function AgentsSettingsRoute() {
   if (on === null || hostedAiOn === null || canUseBus === null) return null;
   if (hostedAiOn && !q.ns && !q.proposal && (on || !canUseBus)) {
     return (
-      <div className="grid min-w-0 gap-[var(--oa-space-5)]">
-        <HostedAssistantSettingsCard />
-        {canUseBus && on && (
-          <p className="m-0 text-[12.5px] text-[var(--oa-text-muted)]">
-            Manage roles, projects, and sessions in{" "}
-            <AppLink
-              href="/agents/roles"
-              className="text-[var(--oa-accent-fg)] hover:underline"
-            >
-              Agents →
-            </AppLink>
-          </p>
-        )}
-      </div>
+      <Gate
+        allow={["owner", "admin", "member"]}
+        redirects={{ guest: "/shared" }}
+      >
+        <HostedAssistantSettingsPage />
+      </Gate>
     );
   }
   return (
