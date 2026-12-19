@@ -144,7 +144,7 @@ function fileClients(
       variant: "oauth",
       language: "bash",
       code: `claude mcp add --transport http -s user ${name} ${sh(url)}`,
-      verify: `In a Claude Code session, run \`/mcp\` (or \`claude mcp login ${name}\`) and sign in with your browser. Then \`claude mcp list\` shows ${name} as connected.`,
+      verify: `In a Claude Code session, run \`/mcp\`, pick ${name} and sign in with your browser. Then \`claude mcp list\` shows ${name} as connected.`,
       reload: CLAUDE_RELOAD,
     },
     {

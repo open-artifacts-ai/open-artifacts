@@ -78,7 +78,14 @@ import { DOC_GATED_TOOLS, DOC_SWITCH } from "../src/services/doc-switch.js";
 import { docsAvailable } from "../src/services/docs-available.js";
 import { VERSION } from "../src/version.gen.js";
 import { login } from "./helpers.js";
-import { APP, callWorker, connect, E, GITHUB_TOOLS } from "./mcp-helpers.js";
+import {
+  APP,
+  BUS_TOOLS,
+  callWorker,
+  connect,
+  E,
+  GITHUB_TOOLS,
+} from "./mcp-helpers.js";
 
 const CONTENT = "https://content.localhost";
 const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -383,6 +390,57 @@ describe("skill.md drift", () => {
         `tools/list shows the ${sections.size} tools`,
       );
     }
+  });
+
+  it("gates bus_role_propose in /skill/tools.md and /skill/setup.md identically to tools/list across bus off, bus on, hosted, and GitHub combinations", async () => {
+    const u = await login(
+      `skill-bus-${newId().slice(0, 6).toLowerCase()}@x.com`,
+    );
+    const pat = (await createPat(env, u.userId, "s")).token;
+    const gh = { GITHUB_APP_ID: "123", GITHUB_APP_PRIVATE_KEY: "fixture" };
+    const cases: [string, Record<string, unknown>, boolean][] = [
+      ["bus on, github off", {}, true],
+      ["bus off (BUS_HUB unbound), github off", { BUS_HUB: undefined }, false],
+      ["bus off (hosted default), github off", { HOSTED: "1" }, false],
+      [
+        "bus on (hosted with bus feature), github off",
+        { HOSTED: "1", FEATURES: "bus" },
+        true,
+      ],
+      ["bus on, github on", gh, true],
+      [
+        "bus off (BUS_HUB unbound), github on",
+        { ...gh, BUS_HUB: undefined },
+        false,
+      ],
+    ];
+    for (const [label, over, expectBus] of cases) {
+      const e = E(over);
+      expect(busOn(e), label).toBe(expectBus);
+      const client = await connect(pat, { env: e });
+      const { tools } = await client.listTools();
+      await client.close();
+      const toolsMd = await skillPart("tools", e);
+      const setupMd = await skillPart("setup", e);
+      const sections = toolSections(toolsMd);
+      expect(toolsMd, label).not.toContain("<!--if:");
+      expect(setupMd, label).not.toContain("<!--if:");
+      expect(setupMd, label).not.toContain("@@tools:");
+      expect(setupMd, label).not.toContain("claude mcp login");
+      expect([...sections.keys()].sort(), label).toEqual(
+        tools.map((t) => t.name).sort(),
+      );
+      expect(sections.has("bus_role_propose"), label).toBe(expectBus);
+      expect(setupMd, label).toContain(
+        `tools/list shows the ${tools.length} tools`,
+      );
+    }
+    expect(skillPartEtag("tools", E())).not.toBe(
+      skillPartEtag("tools", E({ BUS_HUB: undefined })),
+    );
+    expect(skillPartEtag("setup", E())).not.toBe(
+      skillPartEtag("setup", E({ BUS_HUB: undefined })),
+    );
   });
 
   it("an install without spaces gets a skill with no spaces lines; with spaces they are back", async () => {
@@ -1480,7 +1538,10 @@ describe("edit_doc in the skill is per install (#2578)", () => {
           /`format\?`[^,]*?"doc"/,
         );
         expect(Number(count(setupMd))).toBe(
-          TOOL_DEFS.length - GITHUB_TOOLS.length - 1,
+          TOOL_DEFS.length -
+            GITHUB_TOOLS.length -
+            1 -
+            (busOn(e) ? 0 : BUS_TOOLS.length),
         );
         expect(skillPartEtag("tools", e)).toContain("-docs");
       }

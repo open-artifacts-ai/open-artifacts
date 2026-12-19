@@ -33,6 +33,7 @@ import { mountOAuthCopy } from "./mcp/oauth-copy.js";
 import { oauthStoreHealth } from "./mcp/oauth-store.js";
 import {
   SKILL_PART_PATH,
+  SKILL_PART_PREFIX,
   SKILL_PATH,
   serveSkill,
   serveSkillPart,
@@ -61,7 +62,7 @@ export const ROBOTS = "User-agent: *\nDisallow: /";
 
 // The app host also opens the guides any AI agent is sent to read.
 // Allow comes first for parsers that take the first match.
-const APP_ROBOTS = `User-agent: *\nAllow: ${LLMS_PATH}\nAllow: ${SKILL_PATH}\nAllow: ${UPGRADE_PATH}\nDisallow: /`;
+const APP_ROBOTS = `User-agent: *\nAllow: ${LLMS_PATH}\nAllow: ${SKILL_PATH}\nAllow: ${SKILL_PART_PREFIX}\nAllow: ${UPGRADE_PATH}\nDisallow: /`;
 
 export const methodNotAllowed = () =>
   errorJson(405, "bad_request", "Method not allowed", undefined, {
