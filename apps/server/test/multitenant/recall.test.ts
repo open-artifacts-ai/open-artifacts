@@ -630,3 +630,172 @@ it("tracks an in-flight decision ID before a concurrent word deletion can remove
     await DB.prepare("select * from user_word_vectors").first(),
   ).toBeNull();
 });
+
+it("purges 6,000 tenant vectors in bounded batched passes respecting deleteByIds <= 1000, getByIds <= 20, and D1 bind limits", async () => {
+  const { base, index, lookups } = bindings();
+  const a = await workspace(base, "ibulk000000a", "saffron");
+  const install = a.config.installId;
+  const { DB } = a.e;
+
+  const total = 6000;
+  const foreign = "ibulk000000b:m:keep";
+  await index.upsert([{ id: foreign, values: [0] }]);
+
+  // Seed 6,000 vectors into both the shared Vectorize fake and tenant recall_vectors ledger.
+  const logicalIds = Array.from({ length: total }, (_, i) => `m:v${i}`);
+  for (let i = 0; i < total; i += 1000) {
+    const chunk = logicalIds.slice(i, i + 1000);
+    await index.upsert(
+      chunk.map((id) => ({ id: `${install}:${id}`, values: [0] })),
+    );
+    await DB.prepare(
+      `insert into recall_vectors(vector_id, physical_id, artifact_id, user_id)
+       select value, ?1 || value, 'note', 'u' from json_each(?2)`,
+    )
+      .bind(`${install}:`, JSON.stringify(chunk))
+      .run();
+  }
+  expect(index.store.size).toBe(total + 1);
+
+  let maxBindParams = 0;
+
+  lookups.mockClear();
+
+  // Run full 6,000-vector purge via purgeTenantRecall.
+  let passes = 0;
+  let done = false;
+  while (!done && passes < 50) {
+    passes++;
+    done = await purgeTenantRecall(base, install);
+  }
+
+  expect(done).toBe(true);
+  const deleteLens = index.deletes.map((ids) => ids.length);
+  const getLens = lookups.mock.calls.map(([ids]) => ids.length);
+  // 6,000 vectors at 500/pass = 12 passes (vs ~300+ passes / >1,024 workflow steps previously).
+  expect(passes).toBe(12);
+  expect(deleteLens.length).toBe(12);
+  expect(Math.max(...deleteLens)).toBeLessThanOrEqual(1000);
+  expect(Math.max(...deleteLens)).toBe(500);
+  expect(getLens.length).toBe(300);
+  expect(Math.max(...getLens)).toBeLessThanOrEqual(20);
+  expect(Math.min(...getLens)).toBeGreaterThan(0);
+  expect([...index.store.keys()]).toEqual([foreign]);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(0);
+  expect(
+    await DB.prepare(
+      "select count(*) as n from user_word_vector_deletes",
+    ).first("n"),
+  ).toBe(0);
+
+  // Idempotent on subsequent call.
+  expect(await purgeTenantRecall(base, install)).toBe(true);
+  expect(index.deletes.length).toBe(12);
+
+  // Verify D1 bind-parameter ceiling (< 100) on a 1,200-vector drainRecallDeletes call.
+  const moreIds = Array.from({ length: 1200 }, (_, i) => `m:b${i}`);
+  for (let i = 0; i < moreIds.length; i += 600) {
+    const chunk = moreIds.slice(i, i + 600);
+    await index.upsert(
+      chunk.map((id) => ({ id: `${install}:${id}`, values: [0] })),
+    );
+    await DB.batch([
+      DB.prepare(
+        `insert into recall_vectors(vector_id, physical_id, artifact_id, user_id)
+         select value, ?1 || value, 'note', 'u' from json_each(?2)`,
+      ).bind(`${install}:`, JSON.stringify(chunk)),
+      DB.prepare(
+        `insert or ignore into user_word_vector_deletes(vector_id)
+         select value from json_each(?1)`,
+      ).bind(JSON.stringify(chunk)),
+    ]);
+  }
+  const origPrepare = DB.prepare.bind(DB);
+  vi.spyOn(DB, "prepare").mockImplementation((query: string) => {
+    const s = origPrepare(query);
+    const origBind = s.bind.bind(s);
+    s.bind = (...vals: unknown[]) => {
+      if (vals.length > maxBindParams) maxBindParams = vals.length;
+      return origBind(...vals);
+    };
+    return s;
+  });
+  let drainPasses = 0;
+  let drainDone = false;
+  while (!drainDone && drainPasses < 10) {
+    drainPasses++;
+    drainDone = await drainRecallDeletes(a.e, Date.now(), "workspace");
+  }
+  expect(drainDone).toBe(true);
+  expect(drainPasses).toBe(3);
+  expect(maxBindParams).toBeGreaterThan(0);
+  expect(maxBindParams).toBeLessThan(100);
+});
+
+it("handles async settlement and mid-batch getByIds failure across >1,000 vectors without duplicate deletes", async () => {
+  const { base, index, lookups } = bindings();
+  const a = await workspace(base, "iasync00000a", "saffron");
+  const install = a.config.installId;
+  const { DB } = a.e;
+
+  const total = 1500;
+  const logicalIds = Array.from({ length: total }, (_, i) => `m:a${i}`);
+  for (let i = 0; i < total; i += 500) {
+    const chunk = logicalIds.slice(i, i + 500);
+    await index.upsert(
+      chunk.map((id) => ({ id: `${install}:${id}`, values: [0] })),
+    );
+    await DB.prepare(
+      `insert into recall_vectors(vector_id, physical_id, artifact_id, user_id)
+       select value, ?1 || value, 'note', 'u' from json_each(?2)`,
+    )
+      .bind(`${install}:`, JSON.stringify(chunk))
+      .run();
+  }
+
+  // Simulate async Vectorize: deleteByIds returns a receipt that is NOT yet
+  // processed on the immediate describe() check, and settles on the next pass.
+  let settledTime = 0;
+  const origDescribe = index.describe.bind(index);
+  vi.spyOn(index, "describe").mockImplementation(async () => ({
+    ...(await origDescribe()),
+    processedUpToMutation: "none",
+    processedUpToDatetime: new Date(settledTime).toISOString(),
+  }));
+
+  // Also inject a single transient getByIds failure midway through verifying
+  // the first settled 500-vector batch to prove partial progress + no re-delete.
+  lookups.mockRestore();
+  let getCalls = 0;
+  const origGet = index.getByIds.bind(index);
+  vi.spyOn(index, "getByIds").mockImplementation(async (ids) => {
+    expect(ids.length).toBeLessThanOrEqual(20);
+    getCalls++;
+    if (getCalls === 5) throw new Error("transient getByIds error");
+    return origGet(ids);
+  });
+
+  let passes = 0;
+  let done = false;
+  while (!done && passes < 20) {
+    passes++;
+    // Mutations accepted in earlier passes settle before the next pass starts.
+    if (passes > 3) settledTime = Date.now() + 60_000;
+    done = await purgeTenantRecall(base, install);
+  }
+
+  expect(done).toBe(true);
+  // 3 delete passes + 3 verify passes + 1 retry pass after the injected getByIds fault = 7 passes.
+  expect(passes).toBe(7);
+  // Exactly 3 deleteByIds calls (500 each) — the getByIds retry did NOT re-issue deleteByIds.
+  expect(index.deletes).toHaveLength(3);
+  for (const batch of index.deletes) {
+    expect(batch.length).toBe(500);
+  }
+  expect(index.store.size).toBe(0);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(0);
+});

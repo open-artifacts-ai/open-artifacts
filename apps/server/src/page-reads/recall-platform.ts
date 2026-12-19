@@ -2,7 +2,7 @@ import { workspaceDatabase } from "../multitenant/d1.js";
 import type { SharedEnv } from "../multitenant/env.js";
 import { validInstall } from "../multitenant/namespace.js";
 import { tenantIndex } from "../multitenant/vector.js";
-import { drainRecallDeletes } from "./recall-vectors.js";
+import { DELETE_BATCH, drainRecallDeletes } from "./recall-vectors.js";
 
 type Platform = Pick<SharedEnv, "WORKSPACE_DB" | "RECALL_INDEX">;
 
@@ -69,7 +69,7 @@ export async function purgeTenantRecall(base: Platform, installId: string) {
     DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
       select vector_id from recall_vectors r where not exists (
         select 1 from user_word_vector_deletes d where d.vector_id=r.vector_id
-      ) limit 20`),
+      ) limit ${DELETE_BATCH}`),
   ]);
   return drainRecallDeletes(env, Date.now(), "workspace");
 }

@@ -295,7 +295,8 @@
     "0118_recall_vectors.sql": "additive-reviewed",
     "0119_ask_follows.sql": "unmarked",
     "0120_agent_comment_activity.sql": "additive-reviewed",
-    "0121_artifacts_connection.sql": "additive-reviewed"
+    "0121_artifacts_connection.sql": "additive-reviewed",
+    "0122_user_words_held_owners.sql": "additive-reviewed"
   },
   "rateLimits": {
     "anonId": {
