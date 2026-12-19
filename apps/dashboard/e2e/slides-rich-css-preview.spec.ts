@@ -1063,6 +1063,15 @@ test("pause-autosave keeps iframe focus, caret, and slide 1 intact so resumed ty
   page,
 }) => {
   await wireRichDeckInlineEditMock(page);
+  const setStateWarnings: string[] = [];
+  page.on("console", (msg) => {
+    if (
+      msg.type() === "error" &&
+      msg.text().includes("Cannot update a component")
+    ) {
+      setStateWarnings.push(msg.text());
+    }
+  });
   let frameNavigations = 0;
   page.on("framenavigated", (f) => {
     if (f !== page.mainFrame()) frameNavigations += 1;
@@ -1109,4 +1118,5 @@ test("pause-autosave keeps iframe focus, caret, and slide 1 intact so resumed ty
       name: /Select slide 1.*An edited title\. More/i,
     }),
   ).toBeVisible();
+  expect(setStateWarnings).toEqual([]);
 });
