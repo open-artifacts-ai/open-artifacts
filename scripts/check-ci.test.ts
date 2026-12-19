@@ -1616,6 +1616,82 @@ describe("release-please", () => {
     expect(rp.with.token).toBe("${{ steps.app.outputs.token }}");
     expect(steps.indexOf(app)).toBeLessThan(steps.indexOf(rp));
   });
+  it("publish-npm and recover-npm keep npm-publish isolation and allow only the 0.0.0-stage bootstrap stub in .versions (#5158)", () => {
+    const w = wf("release-please.yml");
+    for (const name of ["publish-npm", "recover-npm"]) {
+      const job = w.jobs[name];
+      expect(job.environment, name).toBe("npm-publish");
+      expect(job.permissions, name).toEqual({
+        contents: "read",
+        "id-token": "write",
+      });
+    }
+    const check = (
+      w.jobs["publish-npm"].steps as { id?: string; run?: string }[]
+    ).find((s) => s.id === "check");
+    const run = check?.run ?? "";
+    const match = run.match(
+      /jq -se --arg v "\$VERSION" '\n([\s\S]+?)' "\$body"/,
+    );
+    expect(match?.[1]).toBeDefined();
+    const jqExpr = match?.[1] ?? "";
+    const evalPackument = (doc: unknown, version = "0.536.0") =>
+      spawnSync("jq", ["-se", "--arg", "v", version, jqExpr], {
+        input: JSON.stringify(doc),
+        encoding: "utf8",
+      }).status;
+
+    expect(
+      evalPackument({
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.532.0" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-stage" },
+          "0.532.0": { version: "0.532.0" },
+        },
+      }),
+    ).toBe(0);
+    // Still fails closed for 0.0.0-stage as latest, tampered stub version,
+    // other prereleases, or any version >= VERSION.
+    for (const bad of [
+      {
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.0.0-stage" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-stage" },
+          "0.532.0": { version: "0.532.0" },
+        },
+      },
+      {
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.532.0" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-tampered" },
+          "0.532.0": { version: "0.532.0" },
+        },
+      },
+      {
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.532.0" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-stage" },
+          "0.532.0": { version: "0.532.0" },
+          "0.536.0-rc.1": { version: "0.536.0-rc.1" },
+        },
+      },
+      {
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.532.0" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-stage" },
+          "0.532.0": { version: "0.532.0" },
+          "0.536.0": { version: "0.536.0" },
+        },
+      },
+    ]) {
+      expect(evalPackument(bad), JSON.stringify(bad)).not.toBe(0);
+    }
+  });
   describe("only the release commit's own run creates GitHub releases", () => {
     // 2026-11-03: a non-release push queued behind the concurrency group ran
     // after release PR #1256 merged and created v0.105.0 (the action reads

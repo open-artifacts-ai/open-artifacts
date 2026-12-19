@@ -715,12 +715,15 @@ jobs:
           jq -se --arg sha "$GITHUB_SHA" 'length == 1 and (.[0] | .sha == $sha and (has("errors") | not))' "$body"
           status=$(guard_get "$url")
           [[ "$status" == 200 ]]
+          # The one-time 2026-11-05 npm staged-publishing stub (0.0.0-stage)
+          # remains in .versions permanently; allow only it alongside strict
+          # x.y.z versions below VERSION, never as dist-tags.latest (#5158).
           jq -se --arg v "$VERSION" '
             def parts: if test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$") then split(".") | map(tonumber) else error("unsafe dist-tag") end;
             length == 1 and (.[0] | .["dist-tags"].latest as $latest |
               .name == "@open-artifacts/bus" and (has("errors") or has("error") | not) and (.versions | type == "object") and
               .versions[$latest].version == $latest and ($latest | parts) < ($v | parts) and
-              (.versions | to_entries | all(.[]; .key == .value.version and (.key | parts) < ($v | parts))))' "$body"
+              (.versions | to_entries | all(.[]; .key == .value.version and (.key == "0.0.0-stage" or (.key | parts) < ($v | parts)))))' "$body"
           { echo "tarball=$tgz"; echo "publish=true"; } >> "$GITHUB_OUTPUT"
       - id: write
         name: Attempt one trusted publish
