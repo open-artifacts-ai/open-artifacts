@@ -6,11 +6,12 @@ import {
   R,
   setupSteps,
 } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   memoryCredentialGuardSql,
   oauthTokenIdOf,
 } from "../src/mcp/memory-auth.js";
+import { KV_WRITES_OFF_KEY } from "../src/mcp/oauth-store.js";
 import { sha256Hex } from "../src/util/crypto.js";
 import { daemon, hello, upgrade, waitFor } from "./bus/helpers.js";
 import { login } from "./helpers.js";
@@ -177,6 +178,28 @@ describe("Desktop Memory consent (#4889)", () => {
       expect(html.includes(row)).toBe(visible);
       expect(html).not.toContain("{{desktop_memory}}");
       expect(memory_oauth).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "Desktop combined consent renders a single Memory bullet with no duplicate /mcp recall row (hosted=%s)",
+    async (hosted) => {
+      const overrides = hosted
+        ? { HOSTED: "1", OAUTH_STORE: "d1", OAUTH_KV: undefined }
+        : {};
+      if (hosted) {
+        onTestFinished(async () => {
+          await env.DB.prepare("delete from settings where key = ?")
+            .bind(KV_WRITES_OFF_KEY)
+            .run();
+        });
+      }
+      const s = await signIn({ enabled: [true, true, true], overrides });
+      expect(s.html).toContain(row);
+      expect(s.html).not.toContain("Search and read your private Memory");
+      expect(s.html).not.toContain("{{desktop_memory}}");
+      expect(s.html).not.toContain("\u2014");
+      expect(s.html.match(/<li>/g)).toHaveLength(4);
     },
   );
 

@@ -192,11 +192,12 @@ export function renderApprove(v: ApproveView): string {
       <div><b>${label(v.label)}</b><small>${requested(v)} · code ${code(v.userCode)}</small></div>
     </div>
     <h1>Connect ${label(v.label)} to Open Artifacts?</h1>
-    <p>If you approve, this machine's agents can reach your agents on other machines, as you.</p>
+    <p>If you approve, this machine's agents can reach your agents on other machines and act as you over MCP on this workspace.</p>
     <ul>
       <li>${CHECK}<div><b>Connect your own agents on this machine</b><small>Its agents can message your agents on your other machines.</small></div></li>
-      <li>${CHECK}<div><b>Stay connected until you revoke it</b><small>It keeps a token on that machine that only works for this.</small></div></li>
-      <li class="no">${CROSS}<div><b>Nothing else</b><small>No artifacts, no API and no MCP access. It never reaches anyone else's agents.</small></div></li>
+      <li>${CHECK}<div><b>Use workspace MCP as you</b><small>Publish, read, share and delete artifacts, manage live data, and search and read workspace and private memory via /mcp.</small></div></li>
+      <li>${CHECK}<div><b>Stay connected until you revoke it</b><small>It keeps a token on that machine until you revoke it in Settings.</small></div></li>
+      <li class="no">${CROSS}<div><b>No other people's agents or web sign-in</b><small>It never reaches anyone else's agents, cannot sign in to the dashboard, and cannot edit private memory via /memory/mcp.</small></div></li>
     </ul>
     <div class="who">Logged in as <b>${v.userEmail}</b><a href="${v.switchUrl}">Not you?</a></div>
     <div class="note" role="note">${WARN}<span>Only approve if you started this setup yourself. If you don't recognise where it came from, choose Deny.</span></div>

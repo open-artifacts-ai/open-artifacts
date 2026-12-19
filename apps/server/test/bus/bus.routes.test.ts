@@ -80,12 +80,17 @@ async function poll(deviceCode: string): Promise<Response> {
 
 const APPROVE = "/bus/approve";
 
-const page = (cookie: string | null, host = "app.localhost") =>
+const page = (
+  cookie: string | null,
+  host = "app.localhost",
+  ev: unknown = env,
+) =>
   fetchAndWait(
     app,
     new Request(`http://${host}${APPROVE}`, {
       headers: cookie ? { cookie } : {},
     }),
+    ev,
   );
 
 const csrfOf = (html: string) =>
@@ -123,7 +128,7 @@ async function enter(
   typed: string,
   opts: { host?: string; ev?: unknown; extra?: Record<string, string> } = {},
 ) {
-  const entry = await page(who.cookie, opts.host);
+  const entry = await page(who.cookie, opts.host, opts.ev);
   expect(entry.status).toBe(200);
   return form(
     who.cookie,
@@ -532,7 +537,22 @@ describe("approval page: the person types the code (RFC 8628 5.4)", () => {
     expect(html).toContain(
       "Only approve if you started this setup yourself. If you don't recognise where it came from, choose Deny.",
     );
-    expect(html).toContain("No artifacts, no API and no MCP access");
+    expect(html).not.toContain("No artifacts, no API and no MCP access");
+    expect(html).not.toContain("Nothing else");
+    expect(html).toContain(
+      "If you approve, this machine's agents can reach your agents on other machines and act as you over MCP on this workspace.",
+    );
+    expect(html).toContain("<b>Use workspace MCP as you</b>");
+    expect(html).toContain(
+      "Publish, read, share and delete artifacts, manage live data, and search and read workspace and private memory via /mcp.",
+    );
+    expect(html).toContain(
+      "It keeps a token on that machine until you revoke it in Settings.",
+    );
+    expect(html).toContain(
+      "It never reaches anyone else's agents, cannot sign in to the dashboard, and cannot edit private memory via /memory/mcp.",
+    );
+    expect(html).not.toContain("\u2014");
     expect(html).not.toContain(d.device_code);
     // No IP is stored with the code.
     const row = await env.DB.prepare(
@@ -542,6 +562,36 @@ describe("approval page: the person types the code (RFC 8628 5.4)", () => {
       .first<{ c: string; n: string }>();
     expect(row).toEqual({ c: "DE", n: "Deutsche Telekom AG" });
   });
+
+  it.each([false, true])(
+    "confirm screen honestly discloses /mcp artifact and memory access (hosted=%s)",
+    async (hosted) => {
+      const ev = hosted ? { ...env, HOSTED: "1", FEATURES: "bus" } : env;
+      const r = await post(
+        BUS_ROUTES.device,
+        { machine_label: `consent-box-${hosted ? "hosted" : "self"}` },
+        nextIp(),
+        ev,
+      );
+      expect(r.status).toBe(201);
+      const d = (await r.json()) as DeviceCodeResponse;
+      const confirmRes = await enter(alice, d.user_code, { ev });
+      expect(confirmRes.status).toBe(200);
+      const html = await confirmRes.text();
+      expect(html).not.toContain("No artifacts, no API and no MCP access");
+      expect(html).toContain("<b>Connect your own agents on this machine</b>");
+      expect(html).toContain("<b>Use workspace MCP as you</b>");
+      expect(html).toContain(
+        "Publish, read, share and delete artifacts, manage live data, and search and read workspace and private memory via /mcp.",
+      );
+      expect(html).toContain("<b>Stay connected until you revoke it</b>");
+      expect(html).toContain(
+        "It keeps a token on that machine until you revoke it in Settings.",
+      );
+      expect(html).toContain("<b>No other people's agents or web sign-in</b>");
+      expect(html).not.toContain("\u2014");
+    },
+  );
 
   it("the network is only ever cf.asOrganization: with colo but no organization, the country alone", async () => {
     const d = await startDevice("colo-only", nextIp(), {
