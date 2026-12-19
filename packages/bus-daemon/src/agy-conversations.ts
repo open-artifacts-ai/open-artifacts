@@ -6,7 +6,7 @@ import {
   statSync,
 } from "node:fs";
 import { join } from "node:path";
-import { holdingFiles } from "./codex-attest.ts";
+import { holdingFiles, holdingLinux } from "./codex-attest.ts";
 import { sqliteReadOnlyHolds } from "./codex-queue-store.ts";
 
 /**
@@ -25,7 +25,6 @@ export type AgyConversationMeta = {
   conversationId: string;
   parentConversationId: string;
   nestingDepth: number;
-  agentName: string;
   killed: boolean;
   status: string;
   notFullyIdle: boolean;
@@ -108,19 +107,28 @@ export function readAgyConversationMeta(
         } catch {
           // Older schemas may not have `conversation_parents`; rely on summary columns.
         }
-        const rows = db
-          .prepare(
-            `SELECT conversation_id, parent_conversation_id, nesting_depth, agent_name, killed, status, not_fully_idle FROM conversation_summaries WHERE conversation_id IN (${placeholders})`,
-          )
-          .all(...batch) as {
+        let rows: {
           conversation_id?: unknown;
           parent_conversation_id?: unknown;
           nesting_depth?: unknown;
-          agent_name?: unknown;
           killed?: unknown;
           status?: unknown;
           not_fully_idle?: unknown;
         }[];
+        try {
+          rows = db
+            .prepare(
+              `SELECT conversation_id, parent_conversation_id, nesting_depth, killed, status, not_fully_idle FROM conversation_summaries WHERE conversation_id IN (${placeholders})`,
+            )
+            .all(...batch) as typeof rows;
+        } catch {
+          // Older schemas may not have `not_fully_idle`.
+          rows = db
+            .prepare(
+              `SELECT conversation_id, parent_conversation_id, nesting_depth, killed, status FROM conversation_summaries WHERE conversation_id IN (${placeholders})`,
+            )
+            .all(...batch) as typeof rows;
+        }
         for (const r of rows) {
           if (typeof r.conversation_id !== "string") continue;
           out.set(r.conversation_id, {
@@ -134,10 +142,9 @@ export function readAgyConversationMeta(
               Number.isFinite(r.nesting_depth)
                 ? r.nesting_depth
                 : 0,
-            agentName: typeof r.agent_name === "string" ? r.agent_name : "",
-            killed: Boolean(r.killed),
+            killed: r.killed === 1 || r.killed === true,
             status: typeof r.status === "string" ? r.status : "",
-            notFullyIdle: Boolean(r.not_fully_idle),
+            notFullyIdle: r.not_fully_idle === 1 || r.not_fully_idle === true,
             hasParentLink: parentSet.has(r.conversation_id),
           });
         }
@@ -180,13 +187,16 @@ export function agyPresenceLockHeld(
   } = {},
 ): Map<string, boolean> | undefined {
   if (pairs.length === 0) return new Map();
+  const platform = opts.platform ?? process.platform;
+  // #5235 / #3593: fail safe on Windows — never run synchronous PowerShell
+  // lock probing on the event loop or risk falsely evicting idle conversations.
+  if (platform === "win32") return undefined;
   const presenceDir = join(cliHome, "presence");
   try {
     if (!statSync(presenceDir).isDirectory()) return undefined;
   } catch {
     return undefined;
   }
-  const platform = opts.platform ?? process.platform;
   const procRoot = opts.procRoot ?? "/proc";
   if (platform === "linux") {
     try {
@@ -231,12 +241,15 @@ export function agyPresenceLockHeld(
     toProbe.push({ ref, pid, file });
   }
   if (toProbe.length === 0) return out;
-  const holding = opts.holding ?? holdingFiles;
-  const held = holding(
-    toProbe.map((p) => ({ pid: p.pid, file: p.file })),
-    [],
-    platform,
-  );
+  const probePairs = toProbe.map((p) => ({ pid: p.pid, file: p.file }));
+  const held =
+    !opts.holding && platform === "linux"
+      ? holdingLinux(probePairs, procRoot)
+      : (opts.holding ?? holdingFiles)(
+          probePairs,
+          platform === "darwin" ? toProbe.map((p) => p.file) : [],
+          platform,
+        );
   if (!held) return out;
   toProbe.forEach((p, i) => {
     out.set(p.ref, Boolean(held[i]));

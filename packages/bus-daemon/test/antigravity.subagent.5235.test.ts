@@ -254,7 +254,7 @@ describe("agy-conversations metadata helpers (#5235)", () => {
     );
   });
 
-  it("handles older schemas without conversation_parents and returns undefined when DB is missing", () => {
+  it("handles older schemas without conversation_parents or not_fully_idle, ignores truthy string '0', and returns undefined when DB is missing", () => {
     const missing = mkdtempSync(join(tmpdir(), "ob-agy-miss-"));
     expect(readAgyConversationMeta(missing, [PARENT])).toBeUndefined();
 
@@ -271,16 +271,54 @@ describe("agy-conversations metadata helpers (#5235)", () => {
     const map = readAgyConversationMeta(old, [PARENT, SUB1]);
     expect(agyConversationRejection(map?.get(PARENT))).toBeUndefined();
     expect(agyConversationRejection(map?.get(SUB1))).toBe("subagent");
+
+    // Older schema missing `not_fully_idle` column, plus string "0" in `killed`.
+    const legacy = mkdtempSync(join(tmpdir(), "ob-agy-legacy-"));
+    const db = new DatabaseSync(join(legacy, "conversation_summaries.db"));
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        parent_conversation_id TEXT NOT NULL DEFAULT '',
+        nesting_depth INTEGER NOT NULL DEFAULT 0,
+        killed DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'CASCADE_RUN_STATUS_IDLE'
+      );
+      INSERT INTO conversation_summaries (conversation_id, killed) VALUES ('${PARENT}', '0');
+      INSERT INTO conversation_summaries (conversation_id, killed) VALUES ('${KILLED}', 1);
+    `);
+    db.close();
+    const legacyMap = readAgyConversationMeta(legacy, [PARENT, KILLED]);
+    expect(legacyMap?.get(PARENT)?.notFullyIdle).toBe(false);
+    expect(legacyMap?.get(PARENT)?.killed).toBe(false);
+    expect(agyConversationRejection(legacyMap?.get(PARENT))).toBeUndefined();
+    expect(legacyMap?.get(KILLED)?.killed).toBe(true);
+    expect(agyConversationRejection(legacyMap?.get(KILLED))).toBe(
+      "conversation_killed",
+    );
   });
 
-  it("reports presence locks safely (missing dir -> undefined, ENOENT -> false, failed probe -> omitted)", () => {
+  it("reports presence locks safely (win32 -> undefined, darwin passes continuing, linux uses procRoot, missing dir -> undefined, ENOENT -> false, failed probe -> omitted)", () => {
     const cli = mkdtempSync(join(tmpdir(), "ob-agy-pres-"));
     expect(
       agyPresenceLockHeld(cli, [{ ref: PARENT, pid: AGY }]),
     ).toBeUndefined();
 
     mkdirSync(join(cli, "presence"), { recursive: true });
-    writeFileSync(join(cli, "presence", `${PARENT}.lock`), "");
+    const lockFile = join(cli, "presence", `${PARENT}.lock`);
+    writeFileSync(lockFile, "");
+
+    // Windows always fails safe without probing.
+    expect(
+      agyPresenceLockHeld(cli, [{ ref: PARENT, pid: AGY }], {
+        platform: "win32",
+        holding: () => {
+          throw new Error("must not probe on win32");
+        },
+      }),
+    ).toBeUndefined();
+
+    // Darwin passes probed files as `continuing` so lsof scopes to -p <pids>.
+    let seenContinuing: string[] = [];
     const res = agyPresenceLockHeld(
       cli,
       [
@@ -289,11 +327,24 @@ describe("agy-conversations metadata helpers (#5235)", () => {
       ],
       {
         platform: "darwin",
-        holding: (pairs) => pairs.map(() => true),
+        holding: (pairs, continuing = []) => {
+          seenContinuing = continuing;
+          return pairs.map(() => true);
+        },
       },
     );
+    expect(seenContinuing).toEqual([lockFile]);
     expect(res?.get(PARENT)).toBe(true);
     expect(res?.get(SUB1)).toBe(false);
+
+    // Linux respects custom procRoot (missing /proc/locks -> undefined).
+    const emptyProc = mkdtempSync(join(tmpdir(), "ob-agy-proc-"));
+    expect(
+      agyPresenceLockHeld(cli, [{ ref: PARENT, pid: AGY }], {
+        platform: "linux",
+        procRoot: emptyProc,
+      }),
+    ).toBeUndefined();
 
     // Failed OS probe omits the existing lock file (unknown) while keeping ENOENT false.
     const failed = agyPresenceLockHeld(
@@ -455,8 +506,10 @@ describe("bus-daemon Antigravity subagent rejection & reaping (#5235)", () => {
     expect(h.daemon.agents.byRef(PARENT)?.live).toBe(true);
   });
 
-  it("reaps an idle DB-tracked conversation after consecutive unheld presence locks while keeping held and RUNNING ones live", async () => {
+  it("reaps an idle DB-tracked conversation after consecutive unheld presence locks while keeping held, RUNNING, BUSY, CANCELING, and not_fully_idle ones live", async () => {
     const cli = mkdtempSync(join(tmpdir(), "ob-agy5235-lock-"));
+    const BUSY_REF = "11111111-1111-4222-8333-444444444444";
+    const NOT_IDLE_REF = "22222222-1111-4222-8333-444444444444";
     createSummariesDb(cli, [
       {
         conversation_id: PARENT,
@@ -470,11 +523,22 @@ describe("bus-daemon Antigravity subagent rejection & reaping (#5235)", () => {
         conversation_id: KILLED,
         status: "CASCADE_RUN_STATUS_RUNNING",
       },
+      {
+        conversation_id: BUSY_REF,
+        status: "CASCADE_RUN_STATUS_BUSY",
+      },
+      {
+        conversation_id: NOT_IDLE_REF,
+        status: "CASCADE_RUN_STATUS_IDLE",
+        not_fully_idle: 1,
+      },
     ]);
     let held: Map<string, boolean> | undefined = new Map([
       [PARENT, true],
       [OTHER_TOP, true],
       [KILLED, false],
+      [BUSY_REF, false],
+      [NOT_IDLE_REF, false],
     ]);
     const { h, hook, agentsFile } = await setup({
       cliHome: cli,
@@ -482,32 +546,39 @@ describe("bus-daemon Antigravity subagent rejection & reaping (#5235)", () => {
       presenceMisses: 2,
       presenceHeld: () => held,
     });
-    await hook({ conversationId: PARENT });
-    await hook({ conversationId: OTHER_TOP });
-    await hook({ conversationId: KILLED });
-    await upFor(h, PARENT);
-    await upFor(h, OTHER_TOP);
-    await upFor(h, KILLED);
+    for (const ref of [PARENT, OTHER_TOP, KILLED, BUSY_REF, NOT_IDLE_REF]) {
+      await hook({ conversationId: ref });
+      await upFor(h, ref);
+    }
 
-    // Drop OTHER_TOP's lock; RUNNING (KILLED) must never be reaped even without a lock.
+    // Drop OTHER_TOP's lock; RUNNING, BUSY, and not_fully_idle must never be reaped.
     held = new Map([
       [PARENT, true],
       [OTHER_TOP, false],
       [KILLED, false],
+      [BUSY_REF, false],
+      [NOT_IDLE_REF, false],
     ]);
     await closedRef(h, OTHER_TOP);
     expect(h.daemon.agents.byRef(PARENT)?.live).toBe(true);
     expect(h.daemon.agents.byRef(KILLED)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(BUSY_REF)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(NOT_IDLE_REF)?.live).toBe(true);
     await vi.waitFor(() => {
       const refs = JSON.parse(readFileSync(agentsFile, "utf8")).agents.map(
         (a: { ref: string }) => a.ref,
       );
-      expect(refs.sort()).toEqual([KILLED, PARENT].sort());
+      expect(refs.sort()).toEqual(
+        [BUSY_REF, KILLED, NOT_IDLE_REF, PARENT].sort(),
+      );
     });
 
-    // If the probe becomes undefined (unknown), PARENT must never be evicted (#3593).
+    // If the probe becomes undefined (unknown), PARENT must never be evicted
+    // even across multiple sync ticks (#3593).
     held = undefined;
+    for (let i = 0; i < 4; i++) h.daemon.syncNow();
     expect(h.daemon.agents.byRef(PARENT)?.live).toBe(true);
+    expect(h.of("sessions").some((f) => f.closed.includes(PARENT))).toBe(false);
   });
 
   it("cleans existing leaked subagent and killed entries on startup while preserving the active parent (#3593)", async () => {
@@ -607,19 +678,52 @@ describe("bus-daemon Antigravity subagent rejection & reaping (#5235)", () => {
     ).toBe(true);
   });
 
-  it("preserves active conversations when conversation_summaries.db is missing or row is absent (#3593)", async () => {
+  it("preserves active conversations when conversation_summaries.db is missing across multiple sync ticks (#3593)", async () => {
     const cli = mkdtempSync(join(tmpdir(), "ob-agy5235-nodb-"));
-    const { h, hook } = await setup({ cliHome: cli });
+    const { h, hook } = await setup({
+      cliHome: cli,
+      presenceEvery: 1,
+      presenceMisses: 2,
+      presenceHeld: () => new Map(),
+    });
     await hook({ conversationId: PARENT });
     await hook({ conversationId: OTHER_TOP });
     await upFor(h, PARENT);
     await upFor(h, OTHER_TOP);
 
-    // Even after a sync tick, missing DB never evicts live conversations.
-    await vi.waitFor(() =>
-      expect(h.daemon.agents.byRef(PARENT)?.live).toBe(true),
-    );
+    for (let i = 0; i < 4; i++) h.daemon.syncNow();
+    expect(h.daemon.agents.byRef(PARENT)?.live).toBe(true);
     expect(h.daemon.agents.byRef(OTHER_TOP)?.live).toBe(true);
+    expect(
+      h
+        .of("sessions")
+        .some((f) => f.closed.includes(PARENT) || f.closed.includes(OTHER_TOP)),
+    ).toBe(false);
     expect(h.of("agent_down")).toEqual([]);
+  });
+
+  it("preserves an active parent when DB and presence/ exist but the parent row is absent across multiple sync ticks (#3593)", async () => {
+    const cli = mkdtempSync(join(tmpdir(), "ob-agy5235-absrow-"));
+    createSummariesDb(cli, [
+      { conversation_id: OTHER_TOP, status: "CASCADE_RUN_STATUS_IDLE" },
+    ]);
+    mkdirSync(join(cli, "presence"), { recursive: true });
+    const { h, hook } = await setup({
+      cliHome: cli,
+      presenceEvery: 1,
+      presenceMisses: 2,
+      // Even if the probe reports false for every candidate, PARENT has no DB row so it is never evicted.
+      presenceHeld: (pairs) => new Map(pairs.map((p) => [p.ref, false])),
+    });
+    await hook({ conversationId: PARENT });
+    await hook({ conversationId: OTHER_TOP });
+    await upFor(h, PARENT);
+    await upFor(h, OTHER_TOP);
+
+    // OTHER_TOP IS in DB and unheld so it gets reaped — proving syncNow ticks actually ran.
+    for (let i = 0; i < 4; i++) h.daemon.syncNow();
+    await closedRef(h, OTHER_TOP);
+    expect(h.daemon.agents.byRef(PARENT)?.live).toBe(true);
+    expect(h.of("sessions").some((f) => f.closed.includes(PARENT))).toBe(false);
   });
 });

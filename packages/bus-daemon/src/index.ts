@@ -7926,7 +7926,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ev("agent_leave", agentFields(a, agyReason));
           continue;
         }
-        if (!meta || meta.status === "CASCADE_RUN_STATUS_RUNNING") {
+        if (
+          !meta ||
+          meta.notFullyIdle ||
+          (meta.status !== "" && meta.status !== "CASCADE_RUN_STATUS_IDLE")
+        ) {
           agyMissedLock.delete(a.ref);
           continue;
         }

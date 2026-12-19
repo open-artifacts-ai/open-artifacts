@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAgyConversation } from "@oa/bus-adapter-claude-code";
+import { HelloRefused } from "@oa/bus-ipc";
 import { describe, expect, it } from "vitest";
 import { agyHello, agyPayloadIsSubagent } from "../src/commands/agy-hello.ts";
 import type { Ctx } from "../src/context.ts";
@@ -181,6 +182,45 @@ describe("oa-bus agy-hello subagent & killed filtering (#5235)", () => {
     });
     expect(code).toBe(0);
     expect(helloCalls).toBe(0);
+    expect(readAgyConversation(home, AGY, SUB)).toBeUndefined();
+    expect(out.join("")).toBe("{}\n");
+  });
+
+  it("does not emit local bus/memory rules when the daemon refuses hello with HelloRefused", async () => {
+    const { ctx, home, out } = makeCtx();
+    let localRulesCalls = 0;
+    const code = await agyHello(ctx, {
+      stdin: async () =>
+        JSON.stringify({
+          hookEventName: "SessionStart",
+          conversationId: SUB,
+          cwd: "/w/app",
+        }),
+      ppid: AGY,
+      proc: () => ({ ppid: 1, name: "agy" }),
+      procStart: () => "t0",
+      title: async () => undefined,
+      renamed: () => undefined,
+      conversationState: () => undefined,
+      hello: async () => {
+        throw new HelloRefused({
+          v: 1,
+          id: "hello",
+          type: "error",
+          code: "unauthorized",
+          message:
+            "oa-bus: a subagent is not on the bus; only the main Antigravity conversation can use Open Artifacts bus",
+        });
+      },
+      localRules: () => {
+        localRulesCalls += 1;
+        return "bundled rules";
+      },
+      watcherLive: () => false,
+      watchLine: () => "/bin/oa-bus agy-watch",
+    });
+    expect(code).toBe(0);
+    expect(localRulesCalls).toBe(0);
     expect(readAgyConversation(home, AGY, SUB)).toBeUndefined();
     expect(out.join("")).toBe("{}\n");
   });

@@ -313,13 +313,17 @@ export async function agyHello(
                 watchLine === undefined ? "watch_no_line" : "watch_asked";
             }
           } catch (e) {
-            fields.reason =
-              e instanceof HelloRefused
-                ? "refused"
-                : (e as { code?: unknown })?.code === "ENOENT" ||
-                    (e as { code?: unknown })?.code === "ECONNREFUSED"
+            if (e instanceof HelloRefused) {
+              fields.reason = "refused";
+              // #5235: never inject local bus/memory rules into a refused session.
+              atStart = false;
+            } else {
+              fields.reason =
+                (e as { code?: unknown })?.code === "ENOENT" ||
+                (e as { code?: unknown })?.code === "ECONNREFUSED"
                   ? "daemon_unreachable"
                   : "daemon_error";
+            }
           }
       }
     }

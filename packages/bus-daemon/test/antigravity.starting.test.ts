@@ -152,7 +152,7 @@ async function setup(
           os.plugin === undefined
             ? { home: busHomeNow(), pinned: !os.unpinned }
             : os.plugin),
-      ...(home !== undefined ? { home } : {}),
+      home: home ?? busHomeNow(),
       pids:
         pids ??
         (() =>

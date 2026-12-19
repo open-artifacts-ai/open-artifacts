@@ -308,8 +308,12 @@ export function removeAgyConversation(
   const file = convFile(busHome, pid, ref);
   const existing = readAgyFile(file, pid, ref);
   if (!existing || existing.procStart !== procStart) return false;
-  rmSync(file, { force: true });
-  return true;
+  try {
+    rmSync(file, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The ref a join would accept, else undefined. */
