@@ -36,7 +36,11 @@ import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { type SharedEnv, withTenantEnv } from "../src/multitenant/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
-import { authorizePage, readLiveDocText } from "../src/page-reads/index.js";
+import {
+  authorizePage,
+  mintHostedAiJobCaller,
+  readLiveDocText,
+} from "../src/page-reads/index.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -1863,6 +1867,41 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         expect(rows).toHaveLength(0);
       });
       expect(reexecuted).toBe(false);
+      // Verify destroy() mid-job never throws or recreates DO SQLite schema.
+      const destroyArtifactId = `destroy-ai-${tag}`;
+      const destroyStub = env.ARTIFACT_RUNTIME.get(
+        env.ARTIFACT_RUNTIME.idFromName(destroyArtifactId),
+      );
+      await runInDurableObject(destroyStub, async (instance, state) => {
+        const inst = instance as unknown as {
+          hostedAiJobRunner: () => Promise<boolean>;
+          enqueueHostedAiCommentReply: (input: {
+            artifactId: string;
+            threadId: string;
+            userId: string;
+            prompt: string;
+          }) => Promise<{ queued: true; jobId: string }>;
+          alarm: () => Promise<void>;
+          destroy: () => Promise<void>;
+        };
+        inst.hostedAiJobRunner = async () => {
+          await inst.destroy();
+          return true;
+        };
+        await inst.enqueueHostedAiCommentReply({
+          artifactId: destroyArtifactId,
+          threadId: "thread-destroy-1",
+          userId: alice.userId,
+          prompt: "destroy mid-job",
+        });
+        await expect(inst.alarm()).resolves.toBeUndefined();
+        const tables = state.storage.sql
+          .exec<{ name: string }>(
+            "select name from sqlite_master where type = 'table' and name = 'hosted_ai_jobs'",
+          )
+          .toArray();
+        expect(tables).toHaveLength(0);
+      });
     });
 
     it("fails closed inside executeHostedAiCommentReplyJob when user lacks access or flag is off", async () => {
@@ -1954,7 +1993,98 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             prompt: "hello",
           }),
         ).toBe(false);
+        // Hosted install with cached lapsed plan (no BILLING gate in DO) -> fail closed!
+        await env.DB.prepare(
+          "insert into settings (key, value) values ('billing.plan', ?) on conflict(key) do update set value = excluded.value",
+        )
+          .bind(
+            JSON.stringify({
+              tier: "team",
+              status: "lapsed",
+              trialEndsAt: null,
+              graceUntil: null,
+              version: 2,
+              asOf: Date.now(),
+            }),
+          )
+          .run();
+        expect(
+          await executeHostedAiCommentReplyJob({
+            env: envWith({
+              HOSTED: "1",
+              FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+              AI: mock.AI,
+            }),
+            artifactId: alicePrivateId,
+            threadId: "t_none",
+            userId: alice.userId,
+            prompt: "hello",
+          }),
+        ).toBe(false);
+
+        // Hosted Solo install: paying owner (pinned via billing.contact_id) is
+        // allowed without "plan" cap even when OWNER_EMAIL is unset; a regular
+        // member is capped with "plan"; a demoted member whose email still
+        // matches OWNER_EMAIL is also capped with "plan".
+        await env.DB.prepare(
+          "insert into settings (key, value) values ('billing.plan', ?) on conflict(key) do update set value = excluded.value",
+        )
+          .bind(
+            JSON.stringify({
+              tier: "solo",
+              status: "active",
+              trialEndsAt: null,
+              graceUntil: null,
+              version: 3,
+              asOf: Date.now(),
+            }),
+          )
+          .run();
+        await env.DB.prepare(
+          "insert into settings (key, value) values ('billing.contact_id', ?) on conflict(key) do update set value = excluded.value",
+        )
+          .bind(alice.userId)
+          .run();
+        const soloEnvNoOwnerEmail = envWith({
+          HOSTED: "1",
+          OWNER_EMAIL: undefined,
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+          AI: mock.AI,
+        });
+        const ownerAuth = await mintHostedAiJobCaller(
+          soloEnvNoOwnerEmail,
+          alice.userId,
+        );
+        expect(ownerAuth).not.toBeNull();
+        expect(ownerAuth?.caller.kind).toBe("user");
+        if (ownerAuth?.caller.kind === "user") {
+          expect(ownerAuth.caller.cap).toBeNull();
+        }
+        const memberAuth = await mintHostedAiJobCaller(
+          soloEnvNoOwnerEmail,
+          bob.userId,
+        );
+        expect(memberAuth?.caller.kind).toBe("user");
+        if (memberAuth?.caller.kind === "user") {
+          expect(memberAuth.caller.cap).toBe("plan");
+        }
+        const demotedAuth = await mintHostedAiJobCaller(
+          envWith({
+            HOSTED: "1",
+            OWNER_EMAIL: bobMember.email,
+            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+            AI: mock.AI,
+          }),
+          bob.userId,
+        );
+        expect(demotedAuth?.caller.kind).toBe("user");
+        if (demotedAuth?.caller.kind === "user") {
+          expect(demotedAuth.caller.cap).toBe("plan");
+        }
       } finally {
+        await env.DB.prepare(
+          "delete from settings where key = 'billing.contact_id'",
+        ).run();
         if (prevPlan) {
           await env.DB.prepare(
             "insert into settings (key, value) values ('billing.plan', ?) on conflict(key) do update set value = excluded.value",
@@ -1965,6 +2095,62 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           await env.DB.prepare(
             "delete from settings where key = 'billing.plan'",
           ).run();
+        }
+      }
+
+      // Deactivated/suspended user -> false, zero model calls.
+      const prevBobStatus = await env.DB.prepare(
+        "select status, restricted_manual from users where id = ?",
+      )
+        .bind(bob.userId)
+        .first<{ status: string; restricted_manual: number }>();
+      try {
+        await env.DB.prepare(
+          "update users set status = 'suspended' where id = ?",
+        )
+          .bind(bob.userId)
+          .run();
+        expect(
+          await executeHostedAiCommentReplyJob({
+            env: onEnv,
+            artifactId: alicePrivateId,
+            threadId: "t_none",
+            userId: bob.userId,
+            prompt: "hello",
+          }),
+        ).toBe(false);
+
+        // Restricted user -> cap = "restricted" (blocked from comments.write on Alice's private page).
+        await env.DB.prepare(
+          "update users set status = 'active', restricted_manual = 1 where id = ?",
+        )
+          .bind(bob.userId)
+          .run();
+        const restrictedAuth = await mintHostedAiJobCaller(onEnv, bob.userId);
+        expect(restrictedAuth?.caller.kind).toBe("user");
+        if (restrictedAuth?.caller.kind === "user") {
+          expect(restrictedAuth.caller.cap).toBe("restricted");
+        }
+        expect(
+          await executeHostedAiCommentReplyJob({
+            env: onEnv,
+            artifactId: alicePrivateId,
+            threadId: "t_none",
+            userId: bob.userId,
+            prompt: "hello",
+          }),
+        ).toBe(false);
+      } finally {
+        if (prevBobStatus) {
+          await env.DB.prepare(
+            "update users set status = ?, restricted_manual = ? where id = ?",
+          )
+            .bind(
+              prevBobStatus.status,
+              prevBobStatus.restricted_manual,
+              bob.userId,
+            )
+            .run();
         }
       }
 
@@ -2255,9 +2441,10 @@ describe("Hosted built-in agent runtime (#5211)", () => {
                       function: {
                         name: "save_memory",
                         arguments: JSON.stringify({
-                          title: "Timeout test note",
-                          summary: "Short summary before timeout",
-                          body: "Saved before timeout.",
+                          title: "Quarterly release checklist",
+                          summary: "Run staging checks before shipping",
+                          body: "Always verify staging before cutting a release.",
+                          confirmNew: true,
                         }),
                       },
                     },

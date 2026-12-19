@@ -1661,7 +1661,7 @@ const identityFace = (
   if (!id) return {};
   const f = partyIdentityFace(
     { name: p.name, owner: p.owner, identity: id },
-    faceViewer(viewer),
+    faceViewer(viewer, users.hosted),
     users.users.get(p.owner),
     users.clash,
   );

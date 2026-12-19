@@ -2528,10 +2528,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
     // draining so any newly enqueued job or stale lease is picked up cleanly.
     if (runHostedAiNow) {
       await this.drainHostedAiJobs();
-      const postNow = this.now();
-      const afterAiDue = this.nextHostedAiAlarmDue(postNow);
-      if (afterAiDue !== null) {
-        await this.armAt(afterAiDue);
+      // Guard against destroy() wiping DO SQLite mid-job (never recreate schema).
+      try {
+        if (this.hostedAiTableExists()) {
+          const postNow = this.now();
+          const afterAiDue = this.nextHostedAiAlarmDue(postNow);
+          if (afterAiDue !== null) {
+            await this.armAt(afterAiDue);
+          }
+        }
+      } catch {
+        // Storage already destroyed.
       }
     }
   }

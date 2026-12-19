@@ -7,18 +7,14 @@ import {
   withPlan,
 } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
-import { configuredOwnerEmail } from "../billing/contact.js";
+import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
 import { seedPlan } from "../billing/features.js";
 import {
   billingActive,
   billingOn,
   CHECK_KEY,
-  effectivePlan,
   PLAN_KEY,
-  PlanCheckSchema,
-  parseStored,
   planOfRaw,
-  TierAnswerSchema,
 } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -63,13 +59,16 @@ export async function mintHostedAiJobCaller(
     const row = await env.DB.prepare(
       `SELECT
         (SELECT value FROM settings WHERE key = '${PLAN_KEY}') AS plan,
-        (SELECT value FROM settings WHERE key = '${CHECK_KEY}') AS "check"`,
-    ).first<{ plan: string | null; check: string | null }>();
-    const storedPlan = parseStored(TierAnswerSchema, row?.plan);
-    const storedCheck = parseStored(PlanCheckSchema, row?.check);
-    const plan = storedPlan
-      ? effectivePlan(storedPlan, storedCheck, env.TIER, now)
-      : planOfRaw(env, row?.plan, row?.check, now, { gate: true });
+        (SELECT value FROM settings WHERE key = '${CHECK_KEY}') AS "check",
+        ${contactIdSql("?1")} AS contactId`,
+    )
+      .bind(configuredOwnerEmail(env))
+      .first<{
+        plan: string | null;
+        check: string | null;
+        contactId: string | null;
+      }>();
+    const plan = planOfRaw(env, row?.plan, row?.check, now, { gate: true });
     if (plan) {
       seedPlan(plan);
       user = withPlan(user, plan);
@@ -78,10 +77,10 @@ export async function mintHostedAiJobCaller(
           return null;
         }
         const existingCap = capOfCaller(callerOf(user));
-        const ownerEmail = configuredOwnerEmail(env);
         const isBillingContact =
-          Boolean(ownerEmail) &&
-          user.email.toLowerCase() === ownerEmail.toLowerCase();
+          user.role === "owner" &&
+          row?.contactId != null &&
+          row.contactId === user.id;
         if (!existingCap && !isBillingContact) {
           user = withCap(user, "plan");
         }
