@@ -10,10 +10,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { hasPreloads, stagePreloads } from "./desktop-preloads.mjs";
 import {
   ensureElectronBinary,
@@ -35,6 +35,9 @@ export const WIN_EXE_NAME = "Open Artifacts.exe";
 // electron-builder skips its resource editor for a prepackaged tree. Stamp
 // the verified Electron copy once, before signing it for both ZIP and NSIS.
 export function stampWindowsExecutable(file, version, iconPath) {
+  const { Data, NtExecutable, NtExecutableResource, Resource } = createRequire(
+    import.meta.url,
+  )("resedit");
   const exe = NtExecutable.from(readFileSync(file));
   const resources = NtExecutableResource.from(exe);
   const [info] = Resource.VersionInfo.fromEntries(resources.entries);
@@ -168,6 +171,78 @@ export function azureUninstallerSigner(installer, run = execFileSync) {
   };
 }
 
+export function preSignedUninstallerSigner(
+  installer,
+  signedUninstallerPath,
+  copy = copyFileSync,
+  exists = existsSync,
+) {
+  return (file) => {
+    if (file === installer) return;
+    if (file !== installer.replace(/\.exe$/, ".__uninstaller.exe"))
+      throw new Error(`Unexpected NSIS signing target: ${file}`);
+    if (!exists(signedUninstallerPath))
+      throw new Error(
+        `Missing pre-signed Windows uninstaller: ${signedUninstallerPath}`,
+      );
+    copy(signedUninstallerPath, file);
+  };
+}
+
+class UninstallerExtracted extends Error {}
+
+export async function extractWindowsUninstaller(
+  desktopRoot,
+  appOutDir,
+  version,
+) {
+  const { build, Platform, Arch } = await import("electron-builder");
+  const releaseDir = join(desktopRoot, "release", "win-x64");
+  const installer = installerPath(desktopRoot, version);
+  const outPath = join(releaseDir, "uninstaller.exe");
+  rmSync(outPath, { force: true });
+  try {
+    await build({
+      projectDir: desktopRoot,
+      prepackaged: appOutDir,
+      targets: Platform.WINDOWS.createTarget("nsis", Arch.x64),
+      publish: "never",
+      config: {
+        extends: "./packaging/electron-builder.win.yml",
+        electronVersion: loadElectronManifest().version,
+        extraMetadata: {
+          name: buildPackagedAppPackageJson(version).name,
+          version,
+          description: WIN_APP_NAME,
+          author: { name: WIN_APP_NAME },
+        },
+        directories: { output: releaseDir },
+        nsis: { differentialPackage: false },
+        forceCodeSigning: true,
+        win: {
+          signtoolOptions: {
+            signingHashAlgorithms: ["sha256"],
+            sign: ({ path }) => {
+              if (path !== installer.replace(/\.exe$/, ".__uninstaller.exe"))
+                throw new Error(`Unexpected NSIS signing target: ${path}`);
+              copyFileSync(path, outPath);
+              throw new UninstallerExtracted();
+            },
+          },
+        },
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof UninstallerExtracted)) throw error;
+  } finally {
+    rmSync(installer, { force: true });
+    rmSync(installer.replace(/\.exe$/, ".__uninstaller.exe"), { force: true });
+  }
+  if (!existsSync(outPath) || !readFileSync(outPath).length)
+    throw new Error(`Failed to extract Windows uninstaller to ${outPath}`);
+  return outPath;
+}
+
 // NSIS wraps the same verified Electron tree as the portable ZIP. Keep
 // electron-builder out of the ordinary portable build and disable auto-publish.
 export async function buildWindowsInstaller(
@@ -176,11 +251,17 @@ export async function buildWindowsInstaller(
   version,
   pfxSigner,
   azure = false,
+  preSignedApp = false,
 ) {
   const { build, Platform, Arch } = await import("electron-builder");
   const releaseDir = join(desktopRoot, "release", "win-x64");
   const installer = installerPath(desktopRoot, version);
-  const sign = azure ? azureUninstallerSigner(installer) : pfxSigner;
+  const sign = preSignedApp
+    ? preSignedUninstallerSigner(installer, join(releaseDir, "uninstaller.exe"))
+    : azure
+      ? azureUninstallerSigner(installer)
+      : pfxSigner;
+  const deferOuterSigning = azure || preSignedApp;
   await build({
     projectDir: desktopRoot,
     prepackaged: appOutDir,
@@ -197,7 +278,7 @@ export async function buildWindowsInstaller(
       },
       directories: { output: releaseDir },
       // An electron-builder block map would describe the unsigned setup.
-      ...(azure && { nsis: { differentialPackage: false } }),
+      ...(deferOuterSigning && { nsis: { differentialPackage: false } }),
       forceCodeSigning: Boolean(sign),
       win: sign
         ? {
@@ -209,8 +290,8 @@ export async function buildWindowsInstaller(
         : {},
     },
   });
-  // Azure signs setup outside electron-builder. Never write an unsigned digest.
-  if (!azure) writeWindowsChecksum(installer);
+  // Isolated signing jobs sign setup outside electron-builder. Never write an unsigned digest.
+  if (!deferOuterSigning) writeWindowsChecksum(installer);
   return installer;
 }
 
@@ -295,15 +376,20 @@ export async function packageWinApp(opts = {}) {
   const releaseDir = join(desktopRoot, "release", "win-x64");
   const appOutDir = join(releaseDir, WIN_APP_NAME);
   const exePath = join(appOutDir, WIN_EXE_NAME);
-  const sign = opts.azure ? null : windowsSigner();
-  if (opts.azure) {
-    // Re-staging or stamping here would discard the Azure signatures.
+  const reuseStaged = Boolean(
+    opts.azure || opts.preSignedApp || opts.preStaged,
+  );
+  const sign = reuseStaged ? null : windowsSigner();
+  if (reuseStaged) {
+    // Re-staging or stamping here would discard staged or signed binaries.
     if (
       !opts.installer ||
       !existsSync(exePath) ||
       !existsSync(join(appOutDir, "resources", "runtime", "node.exe"))
     )
-      throw new Error("Azure packaging requires the staged app and runtime");
+      throw new Error(
+        "Pre-staged Windows packaging requires the staged app and runtime",
+      );
   } else {
     await stageWindowsApp(desktopRoot, version);
     sign?.(exePath);
@@ -314,7 +400,8 @@ export async function packageWinApp(opts = {}) {
         appOutDir,
         version,
         sign,
-        opts.azure,
+        Boolean(opts.azure),
+        Boolean(opts.preSignedApp),
       )
     : undefined;
 
@@ -344,14 +431,43 @@ export function parseWindowsArgs(args) {
       installer: { type: "boolean" },
       azure: { type: "boolean" },
       stage: { type: "boolean" },
+      "extract-uninstaller": { type: "boolean" },
+      "pre-staged": { type: "boolean" },
+      "pre-signed-app": { type: "boolean" },
       checksum: { type: "boolean" },
     },
   });
-  if ((values.stage || values.checksum) && Object.keys(values).length > 1)
-    throw new Error("--stage and --checksum must each run alone");
-  if (values.azure && !values.installer)
-    throw new Error("--azure requires --installer");
-  return values;
+  const extractUninstaller = values["extract-uninstaller"];
+  const preStaged = values["pre-staged"];
+  const preSignedApp = values["pre-signed-app"];
+  if (values.checksum && Object.keys(values).length > 1)
+    throw new Error("--checksum must run alone");
+  if (
+    values.stage &&
+    Object.keys(values).some(
+      (k) => k !== "stage" && k !== "extract-uninstaller",
+    )
+  )
+    throw new Error("--stage may only be combined with --extract-uninstaller");
+  if (extractUninstaller && !values.stage)
+    throw new Error("--extract-uninstaller requires --stage");
+  if ((values.azure || preStaged || preSignedApp) && !values.installer)
+    throw new Error(
+      "--azure, --pre-staged, and --pre-signed-app require --installer",
+    );
+  if ([values.azure, preStaged, preSignedApp].filter(Boolean).length > 1)
+    throw new Error(
+      "--azure, --pre-staged, and --pre-signed-app are mutually exclusive",
+    );
+  return {
+    installer: values.installer,
+    azure: values.azure,
+    stage: values.stage,
+    extractUninstaller,
+    preStaged,
+    preSignedApp,
+    checksum: values.checksum,
+  };
 }
 
 const isEntrypoint =
@@ -360,14 +476,20 @@ const isEntrypoint =
 if (isEntrypoint) {
   const opts = parseWindowsArgs(process.argv.slice(2));
   if (opts.stage) {
-    await stageWindowsApp(DESKTOP_ROOT, resolveDesktopVersion());
+    const version = resolveDesktopVersion();
+    await stageWindowsApp(DESKTOP_ROOT, version);
+    if (opts.extractUninstaller) {
+      const appOutDir = join(DESKTOP_ROOT, "release", "win-x64", WIN_APP_NAME);
+      await extractWindowsUninstaller(DESKTOP_ROOT, appOutDir, version);
+    }
   } else if (opts.checksum) {
     writeWindowsChecksum(installerPath(DESKTOP_ROOT, resolveDesktopVersion()));
   } else {
     const result = await packageWinApp(opts);
-    const signing = opts.azure
-      ? "setup awaiting Azure signing"
-      : `signed=${result.signed}`;
+    const signing =
+      opts.azure || opts.preSignedApp
+        ? "setup awaiting isolated signing"
+        : `signed=${result.signed}`;
     console.log(
       `[package-win] Built ${result.appOutDir} and ${result.zipPath} (sha256=${result.zipSha256}, ${signing})`,
     );

@@ -10,6 +10,8 @@ import {
 } from "../../packages/bus-daemon/test/update-helpers.ts";
 import { releaseCommits } from "./release-fixtures.ts";
 import {
+  PROPAGATION_RETRY_MS,
+  PROPAGATION_WAIT_CAP_MS,
   type Publication,
   verifyBusPublication,
 } from "./verify-bus-publication.ts";
@@ -118,12 +120,18 @@ describe("npm delivery, independent of the command exit and deploy", () => {
       expect(await verifyBusPublication(pack, r)).toMatchObject({
         status: "recover",
       });
-      expect(r.hits).toEqual([...Array(4).fill(`${url}/${tag.slice(1)}`), url]);
-      expect(r.waits).toEqual([1000, 2000, 4000]);
+      expect(r.hits).toEqual([
+        ...Array(PROPAGATION_RETRY_MS.length + 1).fill(
+          `${url}/${tag.slice(1)}`,
+        ),
+        url,
+      ]);
+      expect(r.waits).toEqual([...PROPAGATION_RETRY_MS]);
       const final = registry({ status: 404 });
       await expect(
         verifyBusPublication(pack, { ...final, recovery: undefined }),
       ).rejects.toThrow(/missing on npm/);
+      expect(final.waits).toEqual([...PROPAGATION_RETRY_MS]);
       expect(final.hits).not.toContain(url);
     },
   );
@@ -156,6 +164,53 @@ describe("npm delivery, independent of the command exit and deploy", () => {
     },
   );
 
+  it("waits out 35s+ npm CDN 404 propagation lag and still verifies full provenance", async () => {
+    vi.useFakeTimers({ now: GOLDEN_NOW });
+    const r = registry();
+    const read = r.fetch;
+    let exactTries = 0;
+    r.fetch = async (input, init) => {
+      if (String(input) === `${url}/${g.version}` && exactTries++ < 6) {
+        r.hits.push(String(input));
+        return Response.json({ error: "Not found" }, { status: 404 });
+      }
+      return read(input, init);
+    };
+    const res = await verifyBusPublication(p, { ...r, recovery: undefined });
+    expect(res).toEqual({ ...p, status: "verified", integrity });
+    // 6 initial 404s -> sleeps 1s + 2s + 4s + 8s + 10s + 15s = 40s before 200
+    expect(r.waits).toEqual([1000, 2000, 4000, 8000, 10000, 15000]);
+    expect(r.now()).toBe(40_000);
+    expect(r.hits.slice(-2)).toEqual([
+      attestationsUrl(g.version),
+      tarballUrl(g.version),
+    ]);
+  });
+
+  it("caps npm CDN propagation retries cleanly when requests consume the budget", async () => {
+    let time = 0;
+    const waits: number[] = [];
+    const r = registry({ status: 404 });
+    const read = r.fetch;
+    await expect(
+      verifyBusPublication(p, {
+        ...r,
+        recovery: undefined,
+        now: () => time,
+        sleep: async (ms) => {
+          waits.push(ms);
+          time += ms;
+        },
+        fetch: async (input, init) => {
+          time += 10_000;
+          return read(input, init);
+        },
+      }),
+    ).rejects.toThrow(/missing on npm/);
+    expect(time).toBeLessThanOrEqual(PROPAGATION_WAIT_CAP_MS);
+    expect(waits.length).toBeLessThan(PROPAGATION_RETRY_MS.length);
+  });
+
   it("does not turn a mixture of timeouts and 404s into evidence of absence", async () => {
     const r = registry({ status: 404 });
     const read = r.fetch;
@@ -167,7 +222,7 @@ describe("npm delivery, independent of the command exit and deploy", () => {
     await expect(
       verifyBusPublication({ ...p, tag: "v0.506.0" }, r),
     ).rejects.toThrow(/missing on npm/);
-    expect(r.hits).toHaveLength(3);
+    expect(r.hits).toHaveLength(PROPAGATION_RETRY_MS.length);
     expect(r.hits).not.toContain(url);
   });
 

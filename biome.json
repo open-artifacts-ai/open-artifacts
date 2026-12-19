@@ -19,6 +19,7 @@
       "!**/dist-assets",
       "!apps/dashboard/e2e/real/fixtures/slides-demo/public-fixture.html",
       "!pnpm-lock.yaml",
+      "!scripts/ci/wrangler-cli/package-lock.json",
       "!packages/bus-adapter-hermes/fixtures",
       "!packages/bus-cli/test/fixtures/claude-2.1.322",
       "!.release-please-manifest.json",

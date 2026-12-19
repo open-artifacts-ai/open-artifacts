@@ -72,6 +72,16 @@ export function parseMacArchArg(argv) {
   return resolveMacArch(value);
 }
 
+export function parseMacPackageArgs(argv) {
+  const arch = parseMacArchArg(argv);
+  const stage = argv.includes("--stage");
+  const signStaged = argv.includes("--sign-staged");
+  if (stage && signStaged) {
+    throw new Error("--stage and --sign-staged cannot be combined");
+  }
+  return { arch, stage, signStaged };
+}
+
 export function readMacBinaryArchs(binaryPath) {
   return execFileSync("/usr/bin/lipo", ["-archs", binaryPath], {
     encoding: "utf8",
@@ -587,94 +597,117 @@ export async function packageMacApp(opts = {}) {
   if (process.platform !== "darwin") {
     throw new Error("package-mac.mjs must be run on macOS (darwin)");
   }
-  const signing = macSigning();
+  if (opts.stage && opts.signStaged) {
+    throw new Error("--stage and --sign-staged cannot be combined");
+  }
+  const signing = opts.stage ? null : macSigning();
   const arch = resolveMacArch(opts.arch);
   const target = `darwin-${arch}`;
   const desktopRoot = opts.desktopRoot ?? DESKTOP_ROOT;
   const version = opts.version ?? resolveDesktopVersion(desktopRoot);
 
-  ensureBuiltDist(desktopRoot);
-  stageBusRuntime({ resourcesDir: join(desktopRoot, "resources"), version });
-  const electron = await ensureElectronBinary({ target });
-  if (electron.skipped) {
-    throw new Error(
-      "Cannot package macOS app when ELECTRON_SKIP_BINARY_DOWNLOAD=1 and no cached Electron binary exists",
-    );
-  }
-
   const releaseDir = join(desktopRoot, "release", `mac-${arch}`);
-  rmSync(releaseDir, { recursive: true, force: true });
-  mkdirSync(releaseDir, { recursive: true });
-
   const appBundlePath = join(releaseDir, `${MAC_APP_NAME}.app`);
-  const srcElectronApp = join(electron.dir, "Electron.app");
-  execFileSync("/usr/bin/ditto", [srcElectronApp, appBundlePath], {
-    stdio: "inherit",
-  });
 
-  // Rename executable Electron -> Open Artifacts.
-  const macOsDir = join(appBundlePath, "Contents", "MacOS");
-  renameSync(join(macOsDir, "Electron"), join(macOsDir, MAC_APP_NAME));
+  if (opts.signStaged) {
+    if (!existsSync(appBundlePath)) {
+      throw new Error(
+        `--sign-staged requires an existing staged app at ${appBundlePath}`,
+      );
+    }
+    assertMacAppIcon(appBundlePath, desktopRoot);
+  } else {
+    ensureBuiltDist(desktopRoot);
+    stageBusRuntime({ resourcesDir: join(desktopRoot, "resources"), version });
+    const electron = await ensureElectronBinary({ target });
+    if (electron.skipped) {
+      throw new Error(
+        "Cannot package macOS app when ELECTRON_SKIP_BINARY_DOWNLOAD=1 and no cached Electron binary exists",
+      );
+    }
 
-  // Configure the main bundle before signing.
-  const bundleResourcesDir = join(appBundlePath, "Contents", "Resources");
-  rmSync(join(bundleResourcesDir, "default_app.asar"), { force: true });
-  configureInfoPlist(
-    join(appBundlePath, "Contents", "Info.plist"),
-    version,
-    desktopRoot,
-  );
+    rmSync(releaseDir, { recursive: true, force: true });
+    mkdirSync(releaseDir, { recursive: true });
 
-  // Stage self-contained app/ bundle (zero node_modules required).
-  const appDir = join(bundleResourcesDir, "app");
-  mkdirSync(join(appDir, "dist", "main"), { recursive: true });
-  mkdirSync(join(appDir, "dist", "preload"), { recursive: true });
-  writeFileSync(
-    join(appDir, "package.json"),
-    `${JSON.stringify(buildPackagedAppPackageJson(version), null, 2)}\n`,
-    "utf8",
-  );
-  copyFileSync(
-    join(desktopRoot, "dist", "main", "electron-main.mjs"),
-    join(appDir, "dist", "main", "electron-main.mjs"),
-  );
-  copyFileSync(
-    join(desktopRoot, "dist", "main", "workspace.js"),
-    join(appDir, "dist", "main", "workspace.js"),
-  );
-  stagePreloads(desktopRoot, appDir);
-  cpSync(
-    join(desktopRoot, "dist", "renderer"),
-    join(appDir, "dist", "renderer"),
-    { recursive: true },
-  );
+    const srcElectronApp = join(electron.dir, "Electron.app");
+    execFileSync("/usr/bin/ditto", [srcElectronApp, appBundlePath], {
+      stdio: "inherit",
+    });
 
-  // Stage bundled oa-bus runtime, assets, and tray icons into Contents/Resources/.
-  cpSync(
-    join(desktopRoot, "resources", "runtime"),
-    join(bundleResourcesDir, "runtime"),
-    { recursive: true },
-  );
-  if (existsSync(join(desktopRoot, "resources", "assets"))) {
+    // Rename executable Electron -> Open Artifacts.
+    const macOsDir = join(appBundlePath, "Contents", "MacOS");
+    renameSync(join(macOsDir, "Electron"), join(macOsDir, MAC_APP_NAME));
+
+    // Configure the main bundle before signing.
+    const bundleResourcesDir = join(appBundlePath, "Contents", "Resources");
+    rmSync(join(bundleResourcesDir, "default_app.asar"), { force: true });
+    configureInfoPlist(
+      join(appBundlePath, "Contents", "Info.plist"),
+      version,
+      desktopRoot,
+    );
+
+    // Stage self-contained app/ bundle (zero node_modules required).
+    const appDir = join(bundleResourcesDir, "app");
+    mkdirSync(join(appDir, "dist", "main"), { recursive: true });
+    mkdirSync(join(appDir, "dist", "preload"), { recursive: true });
+    writeFileSync(
+      join(appDir, "package.json"),
+      `${JSON.stringify(buildPackagedAppPackageJson(version), null, 2)}\n`,
+      "utf8",
+    );
+    copyFileSync(
+      join(desktopRoot, "dist", "main", "electron-main.mjs"),
+      join(appDir, "dist", "main", "electron-main.mjs"),
+    );
+    copyFileSync(
+      join(desktopRoot, "dist", "main", "workspace.js"),
+      join(appDir, "dist", "main", "workspace.js"),
+    );
+    stagePreloads(desktopRoot, appDir);
     cpSync(
-      join(desktopRoot, "resources", "assets"),
-      join(bundleResourcesDir, "assets"),
+      join(desktopRoot, "dist", "renderer"),
+      join(appDir, "dist", "renderer"),
       { recursive: true },
     );
-  }
-  if (existsSync(join(desktopRoot, "resources", "icons"))) {
+
+    // Stage bundled oa-bus runtime, assets, and tray icons into Contents/Resources/.
     cpSync(
-      join(desktopRoot, "resources", "icons"),
-      join(bundleResourcesDir, "icons"),
+      join(desktopRoot, "resources", "runtime"),
+      join(bundleResourcesDir, "runtime"),
       { recursive: true },
     );
-  }
+    if (existsSync(join(desktopRoot, "resources", "assets"))) {
+      cpSync(
+        join(desktopRoot, "resources", "assets"),
+        join(bundleResourcesDir, "assets"),
+        { recursive: true },
+      );
+    }
+    if (existsSync(join(desktopRoot, "resources", "icons"))) {
+      cpSync(
+        join(desktopRoot, "resources", "icons"),
+        join(bundleResourcesDir, "icons"),
+        { recursive: true },
+      );
+    }
 
-  stageMacIcon(bundleResourcesDir, releaseDir, desktopRoot);
-  assertMacAppIcon(appBundlePath, desktopRoot);
+    stageMacIcon(bundleResourcesDir, releaseDir, desktopRoot);
+    assertMacAppIcon(appBundlePath, desktopRoot);
+  }
 
   // Include native code brought in by the staged app and runtime resources.
   const lipoArch = assertMacAppArch(appBundlePath, arch);
+
+  if (opts.stage) {
+    return {
+      version,
+      arch,
+      lipoArch,
+      appBundlePath,
+      signed: false,
+    };
+  }
 
   // Env-gated Developer ID signing (inside-out, no deprecated `--deep`) or ad-hoc local signing.
   // Note: Electron fuses (EnableNodeOptionsEnvironmentVariable=false, EnableNodeCliInspectArguments=false,
@@ -763,8 +796,15 @@ const isEntrypoint =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
-  const result = await packageMacApp({ arch: parseMacArchArg(process.argv) });
-  console.log(
-    `[package-mac] Built ${result.appBundlePath} and ${result.dmgPath} (arch=${result.arch}, lipo=${result.lipoArch}, sha256=${result.dmgSha256}, signed=${result.signed})`,
-  );
+  const args = parseMacPackageArgs(process.argv);
+  const result = await packageMacApp(args);
+  if (args.stage) {
+    console.log(
+      `[package-mac] Staged ${result.appBundlePath} (arch=${result.arch}, lipo=${result.lipoArch})`,
+    );
+  } else {
+    console.log(
+      `[package-mac] Built ${result.appBundlePath} and ${result.dmgPath} (arch=${result.arch}, lipo=${result.lipoArch}, sha256=${result.dmgSha256}, signed=${result.signed})`,
+    );
+  }
 }

@@ -1365,6 +1365,40 @@ describe("landing-preview.yml", () => {
     expect(comment.steps).toHaveLength(1);
     expect(JSON.stringify(comment)).not.toContain("secrets.");
   });
+  it("installs wrangler from a committed SHA-512 lockfile with --ignore-scripts", () => {
+    const pkg = JSON.parse(read("scripts/ci/wrangler-cli/package.json"));
+    const lock = JSON.parse(read("scripts/ci/wrangler-cli/package-lock.json"));
+    expect(pkg.private).toBe(true);
+    expect(pkg.dependencies.wrangler).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(lock.lockfileVersion).toBe(3);
+    expect(lock.packages["node_modules/wrangler"]?.version).toBe(
+      pkg.dependencies.wrangler,
+    );
+    const entries = Object.entries(
+      lock.packages as Record<
+        string,
+        { integrity?: string; resolved?: string }
+      >,
+    ).filter(([k]) => k !== "");
+    expect(entries.length).toBeGreaterThan(10);
+    for (const [name, meta] of entries) {
+      expect(meta.integrity, name).toMatch(/^sha512-/);
+      expect(meta.resolved, name).toMatch(/^https:\/\/registry\.npmjs\.org\//);
+    }
+    for (const [name, job] of [
+      ["landing-publish.yml", publish],
+      ["landing-preview-cleanup.yml", cleanup],
+    ] as const) {
+      const cliStep = (job.steps as typeof steps).find((s) =>
+        (s.run ?? "").includes("wrangler-cli/package-lock.json"),
+      );
+      expect(cliStep, name).toBeDefined();
+      expect(cliStep.run, name).toContain(
+        'npm ci --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund',
+      );
+      expect(JSON.stringify(job), name).not.toMatch(/\bnpm install\b/);
+    }
+  });
   it("uses wrangler preview, never versions upload", () => {
     const script = ci("landing-preview-url.sh");
     expect(script).toContain('wrangler preview --name "pr-$pr"');
@@ -1476,8 +1510,17 @@ describe("trusted policy and release sources", () => {
       "${{ github.event.pull_request.base.sha }}",
     );
   });
-  it("requires main ancestry before any signing secrets", () => {
-    const { prepare } = wf("desktop-release.yml").jobs;
+  it("requires main ancestry and production environment before any signing secrets", () => {
+    const {
+      prepare,
+      "sign-mac": signMac,
+      "sign-windows-app": signWinApp,
+      "sign-windows": signWin,
+      "publish-release": publishRelease,
+    } = wf("desktop-release.yml").jobs;
+    expect(prepare.if).toBe("github.ref == 'refs/heads/main'");
+    for (const job of [prepare, signMac, signWinApp, signWin, publishRelease])
+      expect(job.environment).toBe("production");
     const [checkout, source, signing] = prepare.steps;
     expect(checkout.with["fetch-depth"]).toBe(0);
     expect(source.run).toContain('[[ "$GITHUB_REF" == refs/heads/main ]]');
@@ -3443,7 +3486,7 @@ describe("Windows per-user installer (#4655)", () => {
   };
   const desktop = wf("desktop.yml");
   const windows = desktop.jobs["desktop-windows"];
-  const release = wf("desktop-release.yml").jobs.windows;
+  const releaseJobs = wf("desktop-release.yml").jobs;
   const pack = "pnpm --filter @oa/desktop run package:win --installer";
   const smoke = "./apps/desktop/scripts/verify-packaged-win.ps1";
 
@@ -3463,40 +3506,59 @@ describe("Windows per-user installer (#4655)", () => {
     }
   });
 
-  it.each([
-    ["PR", windows],
-    ["release", release],
-  ] as const)("checks the same setup before %s uploads", (_, job) => {
-    const steps: Step[] = job.steps;
-    const build = steps.findIndex(
-      (s) =>
-        s.run === pack &&
-        (job === windows ? !s.if : s.if === "env.WIN_SIGN_MODE != 'azure'"),
-    );
+  it("checks the same setup before PR uploads", () => {
+    const steps: Step[] = windows.steps;
+    const build = steps.findIndex((s) => s.run === pack && !s.if);
     const check = steps.findIndex((s) => s.run === smoke && !s.if);
     const upload = steps.findIndex(
       (s) => s.uses?.startsWith("actions/upload-artifact@") && !s.if,
     );
     expect(build).toBeGreaterThan(-1);
     expect(check).toBeGreaterThan(build);
-    if (job === release) {
-      const azure = steps.findIndex(
-        (s) =>
-          s.run === `${pack} --azure` &&
-          s.if === "env.WIN_SIGN_MODE == 'azure'",
-      );
-      expect(azure).toBeGreaterThan(-1);
-      expect(check).toBeGreaterThan(azure);
-    }
     expect(upload).toBeGreaterThan(check);
     const options = steps[upload].with;
     expect(options?.["if-no-files-found"]).toBe("error");
     const paths = options?.path?.trim().split(/\s+/);
-    const suffixes = ["*-setup.exe", "*-setup.exe.sha256"];
-    if (job === windows) suffixes.push("*.zip", "*.zip.sha256");
-    for (const suffix of suffixes) {
+    for (const suffix of [
+      "*-setup.exe",
+      "*-setup.exe.sha256",
+      "*.zip",
+      "*.zip.sha256",
+    ]) {
       expect(paths).toContain(`apps/desktop/release/win-x64/${suffix}`);
     }
+  });
+
+  it("builds, signs, hashes, and smoke-tests the same setup before release publish", () => {
+    const pkgSteps: Step[] = releaseJobs["package-windows"].steps;
+    const signSteps: Step[] = releaseJobs["sign-windows"].steps;
+    const verifySteps: Step[] = releaseJobs["verify-windows"].steps;
+    expect(
+      pkgSteps.some(
+        (s) =>
+          s.run === `${pack} --pre-signed-app` &&
+          s.if === "env.WIN_SIGN_MODE != 'none'",
+      ),
+    ).toBe(true);
+    expect(
+      pkgSteps.some(
+        (s) =>
+          s.run === `${pack} --pre-staged` &&
+          s.if === "env.WIN_SIGN_MODE == 'none'",
+      ),
+    ).toBe(true);
+    const upload = signSteps.findIndex(
+      (s) => s.uses?.startsWith("actions/upload-artifact@") && !s.if,
+    );
+    expect(upload).toBeGreaterThan(-1);
+    const options = signSteps[upload].with;
+    expect(options?.["if-no-files-found"]).toBe("error");
+    const paths = options?.path?.trim().split(/\s+/);
+    for (const suffix of ["*-setup.exe", "*-setup.exe.sha256"]) {
+      expect(paths).toContain(`apps/desktop/release/win-x64/${suffix}`);
+    }
+    expect(verifySteps.some((s) => s.run === smoke && !s.if)).toBe(true);
+    expect(releaseJobs["publish-release"].needs).toContain("verify-windows");
   });
 });
 

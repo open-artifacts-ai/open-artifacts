@@ -19,9 +19,16 @@ import {
   type Clock,
   httpError,
   PendingRead,
-  RETRY_MS,
   readWithRetry,
 } from "./provider-read.ts";
+
+// npm registry CDN propagation lag can return 404 for ~20-35s after a
+// successful publish (observed on v0.539.1 and v0.540.0). Bounded retries
+// wait up to 80s across 8 sleeps (9 attempts) for MissingVersion (404) only.
+export const PROPAGATION_RETRY_MS = [
+  1000, 2000, 4000, 8000, 10000, 15000, 20000, 20000,
+] as const;
+export const PROPAGATION_WAIT_CAP_MS = 120_000;
 
 const PACKAGE = `${PINS.registry}/${PINS.packageName.replace("/", "%2F")}`;
 export type Publication = {
@@ -93,30 +100,42 @@ export async function verifyBusPublication(p: Publication, o: Options) {
     throw new Error("invalid release identity or digest");
   const integrity = `sha512-${Buffer.from(p.sha512, "hex").toString("base64")}`;
   const exact = `${PACKAGE}/${version}`;
+  let attempts = 0;
   let absent = 0;
   const read = (url: string) =>
-    readWithRetry(async (signal) => {
-      const res = await o.fetch(url, {
-        signal,
-        redirect: "error",
-        cache: "no-store",
-        headers: {
-          accept:
-            url === exact
-              ? "application/json"
-              : "application/vnd.npm.install-v1+json",
-        },
-      });
-      if (res.status === 404 && url === exact) {
-        absent++;
-        await res.body?.cancel();
-        throw new MissingVersion(
-          `${PINS.packageName}@${version} missing on npm (404). Verify this version or explicitly disposition it.`,
-        );
-      }
-      if (res.status !== 200) throw httpError(res, "npm metadata");
-      return res.json();
-    }, o);
+    readWithRetry(
+      async (signal) => {
+        if (url === exact) attempts++;
+        const res = await o.fetch(url, {
+          signal,
+          redirect: "error",
+          cache: "no-store",
+          headers: {
+            accept:
+              url === exact
+                ? "application/json"
+                : "application/vnd.npm.install-v1+json",
+          },
+        });
+        if (res.status === 404 && url === exact) {
+          absent++;
+          await res.body?.cancel();
+          throw new MissingVersion(
+            `${PINS.packageName}@${version} missing on npm (404). Verify this version or explicitly disposition it.`,
+          );
+        }
+        if (res.status !== 200) throw httpError(res, "npm metadata");
+        return res.json();
+      },
+      o,
+      url === exact
+        ? {
+            retryMs: PROPAGATION_RETRY_MS,
+            totalWaitCapMs: PROPAGATION_WAIT_CAP_MS,
+            match: (e) => e instanceof MissingVersion,
+          }
+        : undefined,
+    );
 
   let record: RecordOnNpm;
   try {
@@ -126,7 +145,8 @@ export async function verifyBusPublication(p: Publication, o: Options) {
     // never evidence of absence. Neither is a bare registry conflict.
     if (
       !(e instanceof MissingVersion) ||
-      absent !== RETRY_MS.length + 1 ||
+      absent !== PROPAGATION_RETRY_MS.length + 1 ||
+      attempts !== absent ||
       o.recovery?.attempt !== "1" ||
       !["rekor", "lost-ack"].includes(o.recovery.reason)
     )

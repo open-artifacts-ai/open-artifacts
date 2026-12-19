@@ -30,6 +30,8 @@ concurrency:
 
 jobs:
   prepare:
+    if: github.ref == 'refs/heads/main'
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -101,7 +103,7 @@ jobs:
           pfx=$(credentials WIN_CERT_PFX_BASE64 WIN_CERT_PASSWORD)
           if [[ "$azure" == complete ]]; then
             # The Entra subject uses the repository's immutable OIDC prefix
-            # and the workflow dispatch branch, independent of inputs.ref.
+            # and the main-locked production environment.
             if [[ "$GITHUB_REF" != refs/heads/main ]]; then
               echo "::error::Dispatch Azure signing from the main branch"
               exit 1
@@ -118,7 +120,7 @@ jobs:
           fi
           echo "win_mode=$mode" >> "$GITHUB_OUTPUT"
 
-  mac:
+  build-mac:
     needs: prepare
     strategy:
       fail-fast: false
@@ -129,7 +131,7 @@ jobs:
           - arch: x64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       ARCH: ${{ matrix.arch }}
     steps:
@@ -141,13 +143,55 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - name: Build and verify Electron before importing credentials
+      - name: Build and stage unsigned macOS app
         run: |
+          set -euo pipefail
           test "$(node -p process.arch)" = "$ARCH"
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --ignore-scripts
           pnpm --filter @oa/desktop... run build
           pnpm --filter @oa/desktop run stage:bus
           pnpm --filter @oa/desktop run ensure:electron
+          pnpm --filter @oa/desktop run package:mac --arch "$ARCH" --stage
+          tar -cf "$RUNNER_TEMP/unsigned-mac-$ARCH.tar" -C "apps/desktop/release/mac-$ARCH" "Open Artifacts.app"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-mac-${{ matrix.arch }}
+          path: ${{ runner.temp }}/unsigned-mac-${{ matrix.arch }}.tar
+          if-no-files-found: error
+
+  sign-mac:
+    needs: [prepare, build-mac]
+    environment: production
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-mac-${{ matrix.arch }}
+          path: ${{ runner.temp }}
+      - name: Unpack unsigned macOS app
+        run: |
+          set -euo pipefail
+          test "$(node -p process.arch)" = "$ARCH"
+          mkdir -p "apps/desktop/release/mac-$ARCH"
+          tar -xf "$RUNNER_TEMP/unsigned-mac-$ARCH.tar" -C "apps/desktop/release/mac-$ARCH"
       - name: Import Developer ID and notarization credentials
         if: needs.prepare.outputs.mac == 'true'
         env:
@@ -174,7 +218,7 @@ jobs:
           xcrun notarytool store-credentials "oa-notary" --key "$dir/notary.p8" \
             --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" --keychain "$keychain"
           rm -P -f "$dir/developer.p12" "$dir/notary.p8"
-      - name: Package macOS
+      - name: Sign and package macOS
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           SIGNING: ${{ needs.prepare.outputs.mac }}
@@ -183,7 +227,7 @@ jobs:
             export APPLE_NOTARY_KEYCHAIN_PROFILE=oa-notary
             export APPLE_NOTARY_KEYCHAIN_PATH="$RUNNER_TEMP/oa-sign/signing.keychain-db"
           fi
-          pnpm --filter @oa/desktop run package:mac --arch "$ARCH"
+          node apps/desktop/scripts/package-mac.mjs --arch "$ARCH" --sign-staged
       - name: Remove signing credentials
         if: always()
         run: |
@@ -201,10 +245,6 @@ jobs:
           spctl --assess --type open --context context:primary-signature --verbose=4 ./*.dmg
           xcrun stapler validate "Open Artifacts.app"
           xcrun stapler validate ./*.dmg
-      - name: Smoke-test the packaged app and disk image
-        run: |
-          node apps/desktop/scripts/verify-packaged-mac.mjs --arch "$ARCH"
-          node apps/desktop/scripts/desktop-release.mjs "mac-$ARCH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mac-${{ matrix.arch }}
@@ -213,10 +253,89 @@ jobs:
             apps/desktop/release/mac-${{ matrix.arch }}/*.dmg.sha256
           if-no-files-found: error
 
-  windows:
+  verify-mac:
+    needs: [prepare, sign-mac]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: apps/desktop/release/mac-${{ matrix.arch }}
+      - name: Extract packaged app from signed disk image
+        run: |
+          set -euo pipefail
+          dir="apps/desktop/release/mac-$ARCH"
+          dmg=("$dir"/*.dmg)
+          test "${#dmg[@]}" -eq 1
+          mount="$RUNNER_TEMP/dmg-mount-$ARCH"
+          mkdir -p "$mount"
+          hdiutil attach "${dmg[0]}" -readonly -nobrowse -noautoopen -mountpoint "$mount"
+          trap 'hdiutil detach "$mount" || hdiutil detach "$mount" -force' EXIT
+          ditto "$mount/Open Artifacts.app" "$dir/Open Artifacts.app"
+      - name: Install verification tools
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm --filter @oa/shared build
+      - name: Smoke-test the packaged app and disk image
+        run: |
+          node apps/desktop/scripts/verify-packaged-mac.mjs --arch "$ARCH"
+          node apps/desktop/scripts/desktop-release.mjs "mac-$ARCH"
+
+  build-windows:
     needs: prepare
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter @oa/desktop... run build
+      - run: pnpm --filter @oa/desktop run stage:bus
+      - run: pnpm --filter @oa/desktop run ensure:electron
+      - name: Stage unsigned Windows app and extract NSIS uninstaller
+        run: pnpm --filter @oa/desktop run package:win --stage --extract-uninstaller
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-win-x64
+          path: |
+            apps/desktop/release/win-x64/Open Artifacts
+            apps/desktop/release/win-x64/uninstaller.exe
+          if-no-files-found: error
+
+  sign-windows-app:
+    needs: [prepare, build-windows]
+    if: needs.prepare.outputs.win_mode != 'none'
+    environment: production
+    runs-on: windows-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -230,22 +349,17 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          node-version: "22"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @oa/desktop... run build
-      - run: pnpm --filter @oa/desktop run stage:bus
-      - run: pnpm --filter @oa/desktop run ensure:electron
+          name: unsigned-win-x64
+          path: apps/desktop/release/win-x64
       - name: Locate Windows SDK SignTool
-        if: env.WIN_SIGN_MODE != 'none'
         run: |
           $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
           if (!$tool) { throw 'Windows SDK signtool.exe not found' }
           "WIN_SIGNTOOL_PATH=$($tool.FullName)" >> $env:GITHUB_ENV
-      - name: Import Authenticode certificate
+      - name: Import Authenticode certificate and sign app binaries
         if: env.WIN_SIGN_MODE == 'pfx'
         env:
           WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
@@ -259,13 +373,13 @@ jobs:
           Remove-Item -LiteralPath $pfx -Force
           $signer = @($certs | Where-Object HasPrivateKey)
           if ($signer.Count -ne 1) { throw 'Expected one signing certificate with a private key' }
-          "WIN_SIGN_THUMBPRINT=$($signer[0].Thumbprint)" >> $env:GITHUB_ENV
-      - name: Package the app and per-user NSIS installer
-        if: env.WIN_SIGN_MODE != 'azure'
-        run: pnpm --filter @oa/desktop run package:win --installer
-      - name: Stage and stamp the Windows app before Azure login
-        if: env.WIN_SIGN_MODE == 'azure'
-        run: pnpm --filter @oa/desktop run package:win --stage
+          $thumbprint = $signer[0].Thumbprint
+          "WIN_SIGN_THUMBPRINT=$thumbprint" >> $env:GITHUB_ENV
+          $app = 'apps/desktop/release/win-x64/Open Artifacts'
+          foreach ($file in @("$app/Open Artifacts.exe", "$app/resources/runtime/node.exe", 'apps/desktop/release/win-x64/uninstaller.exe')) {
+            & $env:WIN_SIGNTOOL_PATH sign /fd SHA256 /sha1 $thumbprint /tr http://timestamp.digicert.com /td SHA256 $file
+            if ($LASTEXITCODE -ne 0) { throw "SignTool failed for $file" }
+          }
       - name: Sign in to Azure with GitHub OIDC
         id: azure-login
         if: env.WIN_SIGN_MODE == 'azure'
@@ -276,7 +390,7 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Sign the app and bundled runtime for both NSIS and the portable ZIP
+      - name: Sign the app, bundled runtime, and uninstaller
         if: env.WIN_SIGN_MODE == 'azure'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
@@ -285,51 +399,18 @@ jobs:
           certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
           files-folder: ${{ github.workspace }}\apps\desktop\release\win-x64\Open Artifacts
           files-folder-filter: Open Artifacts.exe
-          files: ${{ github.workspace }}\apps\desktop\release\win-x64\Open Artifacts\resources\runtime\node.exe
+          files: ${{ github.workspace }}\apps\desktop\release\win-x64\Open Artifacts\resources\runtime\node.exe,${{ github.workspace }}\apps\desktop\release\win-x64\uninstaller.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
           exclude-environment-credential: true
           exclude-azure-cli-credential: false
           cache-dependencies: false
-      - name: Verify the signed app before packaging
-        if: env.WIN_SIGN_MODE == 'azure'
+      - name: Verify the signed app, runtime, and uninstaller before packaging
         run: |
           $app = 'apps/desktop/release/win-x64/Open Artifacts'
-          ./apps/desktop/scripts/verify-win-signature.ps1 -Files "$app/Open Artifacts.exe", "$app/resources/runtime/node.exe"
-      - name: Wrap the signed app and sign the embedded NSIS uninstaller
-        if: env.WIN_SIGN_MODE == 'azure'
-        env:
-          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
-        run: pnpm --filter @oa/desktop run package:win --installer --azure
-      - name: Sign the finished per-user NSIS installer
-        if: env.WIN_SIGN_MODE == 'azure'
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
-          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
-          files-folder: ${{ github.workspace }}\apps\desktop\release\win-x64
-          files-folder-filter: "*-setup.exe"
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-          exclude-environment-credential: true
-          exclude-azure-cli-credential: false
-          cache-dependencies: false
-      - name: Verify the shipped installer and its app
-        if: env.WIN_SIGN_MODE != 'none'
-        run: |
-          $dir = 'apps/desktop/release/win-x64'
-          $setup = @(Get-Item "$dir/*-setup.exe")
-          if ($setup.Count -ne 1) { throw 'Expected exactly one Windows installer' }
-          ./apps/desktop/scripts/verify-win-signature.ps1 -Files "$dir/Open Artifacts/Open Artifacts.exe", $setup[0].FullName
-      - name: Hash the verified Azure-signed installer
-        if: env.WIN_SIGN_MODE == 'azure'
-        run: node apps/desktop/scripts/package-win.mjs --checksum
-      - name: Sign out of Azure before installer smoke tests
+          ./apps/desktop/scripts/verify-win-signature.ps1 -Files "$app/Open Artifacts.exe", "$app/resources/runtime/node.exe", "apps/desktop/release/win-x64/uninstaller.exe"
+      - name: Sign out of Azure
         if: always() && steps.azure-login.outcome == 'success'
         run: az logout
       - name: Remove temporary certificate and private key
@@ -347,9 +428,169 @@ jobs:
             }
             Remove-Item -LiteralPath $list -Force
           }
-      - name: Check installer name, SHA-256 and per-user install lifecycle
-        timeout-minutes: 5
-        run: ./apps/desktop/scripts/verify-packaged-win.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-win-app
+          path: |
+            apps/desktop/release/win-x64/Open Artifacts
+            apps/desktop/release/win-x64/uninstaller.exe
+          if-no-files-found: error
+
+  package-windows:
+    needs: [prepare, build-windows, sign-windows-app]
+    if: >-
+      always() && !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      (needs.sign-windows-app.result == 'success' ||
+        (needs.prepare.outputs.win_mode == 'none' && needs.sign-windows-app.result == 'skipped'))
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      WIN_SIGN_MODE: ${{ needs.prepare.outputs.win_mode }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: env.WIN_SIGN_MODE != 'none'
+        with:
+          name: signed-win-app
+          path: apps/desktop/release/win-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: env.WIN_SIGN_MODE == 'none'
+        with:
+          name: unsigned-win-x64
+          path: apps/desktop/release/win-x64
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Wrap the signed app and uninstaller into the per-user NSIS installer
+        if: env.WIN_SIGN_MODE != 'none'
+        run: pnpm --filter @oa/desktop run package:win --installer --pre-signed-app
+      - name: Wrap the unsigned app into the per-user NSIS installer
+        if: env.WIN_SIGN_MODE == 'none'
+        run: pnpm --filter @oa/desktop run package:win --installer --pre-staged
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-win-installer
+          path: apps/desktop/release/win-x64/*-setup.exe
+          if-no-files-found: error
+
+  sign-windows:
+    needs: [prepare, package-windows]
+    environment: production
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      thumbprint: ${{ steps.pfx.outputs.thumbprint }}
+    env:
+      WIN_SIGN_MODE: ${{ needs.prepare.outputs.win_mode }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-win-installer
+          path: apps/desktop/release/win-x64
+      - name: Locate Windows SDK SignTool
+        if: env.WIN_SIGN_MODE != 'none'
+        run: |
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$tool) { throw 'Windows SDK signtool.exe not found' }
+          "WIN_SIGNTOOL_PATH=$($tool.FullName)" >> $env:GITHUB_ENV
+      - name: Import Authenticode certificate and sign the per-user NSIS installer
+        id: pfx
+        if: env.WIN_SIGN_MODE == 'pfx'
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP oa.pfx
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
+          $password = ConvertTo-SecureString $env:WIN_CERT_PASSWORD -AsPlainText -Force
+          $certs = @(Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My)
+          $certs.Thumbprint | Set-Content "$env:RUNNER_TEMP\oa-certs.txt"
+          Remove-Item -LiteralPath $pfx -Force
+          $signer = @($certs | Where-Object HasPrivateKey)
+          if ($signer.Count -ne 1) { throw 'Expected one signing certificate with a private key' }
+          $thumbprint = $signer[0].Thumbprint
+          "WIN_SIGN_THUMBPRINT=$thumbprint" >> $env:GITHUB_ENV
+          "thumbprint=$thumbprint" >> $env:GITHUB_OUTPUT
+          $setup = @(Get-Item 'apps/desktop/release/win-x64/*-setup.exe')
+          if ($setup.Count -ne 1) { throw 'Expected exactly one Windows installer' }
+          & $env:WIN_SIGNTOOL_PATH sign /fd SHA256 /sha1 $thumbprint /tr http://timestamp.digicert.com /td SHA256 $setup[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "SignTool failed for $($setup[0].FullName)" }
+      - name: Sign in to Azure with GitHub OIDC
+        id: azure-login
+        if: env.WIN_SIGN_MODE == 'azure'
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
+        env:
+          AZURE_CORE_OUTPUT: none
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the finished per-user NSIS installer
+        if: env.WIN_SIGN_MODE == 'azure'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
+          files-folder: ${{ github.workspace }}\apps\desktop\release\win-x64
+          files-folder-filter: "*-setup.exe"
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          cache-dependencies: false
+      - name: Verify the shipped installer signature
+        if: env.WIN_SIGN_MODE != 'none'
+        run: |
+          $dir = 'apps/desktop/release/win-x64'
+          $setup = @(Get-Item "$dir/*-setup.exe")
+          if ($setup.Count -ne 1) { throw 'Expected exactly one Windows installer' }
+          ./apps/desktop/scripts/verify-win-signature.ps1 -Files $setup[0].FullName
+      - name: Hash the verified installer
+        run: node apps/desktop/scripts/package-win.mjs --checksum
+      - name: Sign out of Azure
+        if: always() && steps.azure-login.outcome == 'success'
+        run: az logout
+      - name: Remove temporary certificate and private key
+        if: always() && env.WIN_SIGN_MODE == 'pfx'
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP oa.pfx
+          if (Test-Path $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          $list = "$env:RUNNER_TEMP\oa-certs.txt"
+          if (Test-Path $list) {
+            foreach ($id in Get-Content $list) {
+              $cert = "Cert:\CurrentUser\My\$id"
+              if (Test-Path -LiteralPath $cert) {
+                Remove-Item -LiteralPath $cert -DeleteKey -Force
+              }
+            }
+            Remove-Item -LiteralPath $list -Force
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: win-x64
@@ -358,9 +599,63 @@ jobs:
             apps/desktop/release/win-x64/*-setup.exe.sha256
           if-no-files-found: error
 
+  verify-windows:
+    needs: [prepare, build-windows, sign-windows-app, sign-windows]
+    if: >-
+      always() && !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      needs.sign-windows.result == 'success' &&
+      (needs.sign-windows-app.result == 'success' ||
+        (needs.prepare.outputs.win_mode == 'none' && needs.sign-windows-app.result == 'skipped'))
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      WIN_SIGN_MODE: ${{ needs.prepare.outputs.win_mode }}
+      WIN_SIGN_THUMBPRINT: ${{ needs.sign-windows.outputs.thumbprint }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: win-x64
+          path: apps/desktop/release/win-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: env.WIN_SIGN_MODE != 'none'
+        with:
+          name: signed-win-app
+          path: apps/desktop/release/win-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: env.WIN_SIGN_MODE == 'none'
+        with:
+          name: unsigned-win-x64
+          path: apps/desktop/release/win-x64
+      - name: Locate Windows SDK SignTool
+        if: env.WIN_SIGN_MODE != 'none'
+        run: |
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$tool) { throw 'Windows SDK signtool.exe not found' }
+          "WIN_SIGNTOOL_PATH=$($tool.FullName)" >> $env:GITHUB_ENV
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter @oa/shared build
+      - name: Check installer name, SHA-256 and per-user install lifecycle
+        timeout-minutes: 5
+        run: ./apps/desktop/scripts/verify-packaged-win.ps1
+
   publish-release:
     if: inputs.publish == true
-    needs: [prepare, mac, windows]
+    environment: production
+    needs: [prepare, sign-mac, verify-mac, sign-windows, verify-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -380,7 +675,16 @@ jobs:
           pnpm --filter @oa/shared build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          path: apps/desktop/release
+          name: mac-arm64
+          path: apps/desktop/release/mac-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-x64
+          path: apps/desktop/release/mac-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: win-x64
+          path: apps/desktop/release/win-x64
       - name: Verify, publish and check desktop-stable with gh release
         env:
           GH_TOKEN: ${{ github.token }}

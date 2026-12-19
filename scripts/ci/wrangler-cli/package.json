@@ -1,0 +1,8 @@
+{
+  "name": "oa-ci-wrangler-cli",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "wrangler": "4.151.1"
+  }
+}

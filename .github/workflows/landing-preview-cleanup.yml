@@ -42,8 +42,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-      - run: |
-          npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund wrangler@4.151.1
+      - name: Install lockfile-pinned wrangler CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/cli"
+          cp scripts/ci/wrangler-cli/package.json scripts/ci/wrangler-cli/package-lock.json "$RUNNER_TEMP/cli/"
+          npm ci --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund
           echo "$RUNNER_TEMP/cli/node_modules/.bin" >> "$GITHUB_PATH"
       - if: steps.verify.outputs.state == 'closed'
         working-directory: apps/landing
