@@ -2441,7 +2441,9 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
   <script>
     (() => {
       const nonce = "oa-e2e-5227";
-      const IS_TRUSTED = Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted").get;
+      const IS_TRUSTED =
+        Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted")?.get ||
+        Object.getOwnPropertyDescriptor(new Event(""), "isTrusted")?.get;
       const PORTS_OF = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "ports").get;
       const PORT_POST = MessagePort.prototype.postMessage;
       const STOP_IMM = Event.prototype.stopImmediatePropagation;

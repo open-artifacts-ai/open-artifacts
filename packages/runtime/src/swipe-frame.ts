@@ -3,10 +3,9 @@ import { EDITABLE } from "@oa/shared";
 // Capture pristine DOM intrinsics synchronously at boot (before any artifact
 // script executes) so untrusted code cannot spoof `isTrusted`, intercept the
 // private MessagePort transfer, or tamper with port delivery.
-const IS_TRUSTED = Object.getOwnPropertyDescriptor(
-  Event.prototype,
-  "isTrusted",
-)?.get;
+const IS_TRUSTED =
+  Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted")?.get ??
+  Object.getOwnPropertyDescriptor(new Event(""), "isTrusted")?.get;
 const PORTS_OF = Object.getOwnPropertyDescriptor(
   MessageEvent.prototype,
   "ports",
