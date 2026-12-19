@@ -82,8 +82,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: "page copy for the bus approval screen",
     statements: {
       "shell [5e50784da350] return ( HEAD_START + String(html`<title>${title} · O...": 1,
-      "renderApprove [a246ccdb4c24] export function renderApprove(v: ApproveView): string...": 1,
-      "renderApprove [2109fc205d7e] return shell( `Connect ${v.label}`, v.instanceHost, h...": 1,
+      "renderApprove [8203d681bb97] export function renderApprove(v: ApproveView): string...": 1,
+      "renderApprove [28c0102d3eaf] return shell( `Connect ${v.label}`, v.instanceHost, h...": 1,
     },
   },
   "bus/hub.ts": {

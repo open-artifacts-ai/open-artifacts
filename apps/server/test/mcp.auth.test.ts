@@ -17,6 +17,7 @@ import { CONSENT_TEMPLATE } from "../src/mcp/consent-template.js";
 import { clientNameOf, oauthApi, resourceServer } from "../src/mcp/oauth.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
 import { authServer, oauthApi as helpers } from "../src/mcp/oauth-api.js";
+import { KV_WRITES_OFF_KEY } from "../src/mcp/oauth-store.js";
 import {
   MAX_REGISTRATIONS_PER_DAY,
   sweepUngrantedClients,
@@ -737,8 +738,61 @@ describe("MCP auth: OAuth", () => {
     expect(page.body).toContain(
       "<small>Delete artifacts and share them, including with anyone with the link.</small>",
     );
+    expect(page.body).not.toContain("Search and read your private Memory");
+    expect(page.body).not.toContain("{{desktop_memory}}");
     expect(page.body).not.toContain("\u2014");
   });
+
+  it.each([false, true])(
+    "standard /mcp OAuth consent discloses private Memory search/read when memory.enabled is on and omits it when off (hosted=%s)",
+    async (hosted) => {
+      const base = hosted
+        ? { HOSTED: "1", OAUTH_STORE: "d1", OAUTH_KV: undefined }
+        : {};
+      if (hosted) {
+        onTestFinished(async () => {
+          await env.DB.prepare("delete from settings where key = ?")
+            .bind(KV_WRITES_OFF_KEY)
+            .run();
+        });
+      }
+      const memOnEnv = E({ ...base, FLAG_OVERRIDES: "memory.enabled=1" });
+      const memOffEnv = E({ ...base, FLAG_OVERRIDES: "memory.enabled=0" });
+      const m = await login(
+        `oauth-mem-disc-${hosted ? "h" : "s"}-${tag}@x.com`,
+      );
+      const clientId = await register("Memory Recall Agent", memOnEnv);
+
+      const onPage = await consentPage(
+        authorizeUrl(clientId, (await pkce()).challenge),
+        m.cookie,
+        memOnEnv,
+      );
+      expect(onPage.r.status).toBe(200);
+      expect(onPage.body).toContain(
+        "<b>Search and read your private Memory</b>",
+      );
+      expect(onPage.body).toContain(
+        "<small>Search and read your private memory notes, decisions, and threads. Cannot save or delete memory notes.</small>",
+      );
+      expect(onPage.body).not.toContain("Read and change your private Memory");
+      expect(onPage.body).not.toContain("{{desktop_memory}}");
+      expect(onPage.body).not.toContain("\u2014");
+      expect(onPage.body.match(/<li>/g)).toHaveLength(4);
+
+      const offPage = await consentPage(
+        authorizeUrl(clientId, (await pkce()).challenge),
+        m.cookie,
+        memOffEnv,
+      );
+      expect(offPage.r.status).toBe(200);
+      expect(offPage.body).not.toContain("Search and read your private Memory");
+      expect(offPage.body).not.toContain("Read and change your private Memory");
+      expect(offPage.body).not.toContain("{{desktop_memory}}");
+      expect(offPage.body).not.toContain("\u2014");
+      expect(offPage.body.match(/<li>/g)).toHaveLength(3);
+    },
+  );
 
   it("the consent template is Design's file, comment stripped", () => {
     expect(CONSENT_TEMPLATE).toBe(stripTemplateComment(designConsent));

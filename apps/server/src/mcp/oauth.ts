@@ -718,6 +718,13 @@ const membersOnly = () =>
 /** The consent form's CSRF scope (http/pages.ts formCsrf). */
 const CONSENT_SCOPE = "oauth-consent";
 
+// Server-owned row for standard /mcp OAuth consent when memory.enabled is on:
+// /mcp tokens can call memory_search and memory_read across workspace records
+// and sealed private memory (allowWorkspace: true), while /memory/mcp writes
+// remain separated by RFC 9728 resource binding.
+const MCP_MEMORY_ROW = `
+      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Search and read your private Memory</b><small>Search and read your private memory notes, decisions, and threads. Cannot save or delete memory notes.</small></div></li>`;
+
 /** `{exp}.{hmac}` bound to the session user and the consent handle (itself single-use). */
 const consentCsrf = (env: Env, uid: string, handle: string) =>
   formCsrf(env, CONSENT_SCOPE, uid, handle);
@@ -822,18 +829,21 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
       return html(page, 200, consent.headers);
     }
     const settings = await getSettings(c.env);
-    const page = fillTemplate(CONSENT_TEMPLATE, {
-      client_name: clientName,
-      redirect_host: details.redirectHost,
-      user_email: user.email,
-      instance_name: settings.name,
-      instance_host: c.env.APP_HOST,
-      form_action: OAUTH.authorize,
-      csrf_token: csrfToken,
-      request_id: consent.handle,
-      switch_url: login,
-      desktop_memory: "",
-    });
+    const page = fillTemplate(
+      CONSENT_TEMPLATE,
+      {
+        client_name: clientName,
+        redirect_host: details.redirectHost,
+        user_email: user.email,
+        instance_name: settings.name,
+        instance_host: c.env.APP_HOST,
+        form_action: OAUTH.authorize,
+        csrf_token: csrfToken,
+        request_id: consent.handle,
+        switch_url: login,
+      },
+      { desktop_memory: memoryOn ? MCP_MEMORY_ROW : "" },
+    );
     return html(page, 200, consent.headers);
   } catch (e) {
     return authorizeError(e);
