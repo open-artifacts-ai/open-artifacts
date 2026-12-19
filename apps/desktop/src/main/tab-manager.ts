@@ -30,6 +30,7 @@ export interface WebContentsViewAdapter {
     clear(): void;
   };
   loadURL(url: string): void | Promise<void>;
+  navigateInPage?(url: string): Promise<boolean>;
   blocksClose?(waitForSave: boolean): Promise<boolean>;
   onBlocked?(handler: () => void): void;
   onTitle?(handler: (title: string) => void): void;
@@ -106,6 +107,16 @@ export interface TabManager {
     commit(): void;
   };
   navigateHome(url: string): Promise<DesktopTabSummary>;
+  navigateTab(
+    tabId: string,
+    url: string,
+    opts?: { inPage?: boolean },
+  ): DesktopTabSummary | null;
+  navigateTabInPage(
+    tabId: string,
+    url: string,
+    shouldCommit?: () => boolean,
+  ): Promise<boolean>;
   openExternally(tabId: string): boolean;
   retryTab(tabId: string): Promise<boolean>;
   navigateHistory(direction: "back" | "forward"): boolean;
@@ -132,6 +143,7 @@ interface InternalTab {
   view: WebContentsViewAdapter | null;
   failureCode?: string;
   loadId?: number;
+  navSeq?: number;
 }
 
 function toSummary(t: InternalTab): DesktopTabSummary {
@@ -272,6 +284,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
           !url.password
         ) {
           tab.url = url.href;
+          tab.navSeq = (tab.navSeq ?? 0) + 1;
           if (tab !== candidate) opts.onTabsChanged?.();
         }
       });
@@ -508,6 +521,60 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         opts.onTabsChanged?.();
       }
       return toSummary(homeTab);
+    },
+
+    navigateTab(
+      tabId: string,
+      rawUrl: string,
+      navOpts?: { inPage?: boolean },
+    ): DesktopTabSummary | null {
+      const target = findTab(tabId);
+      if (target?.zone !== "server") return null;
+      const url = assertAllowedServerUrl(rawUrl);
+      target.url = url;
+      activeTabId = target.id;
+      if (navOpts?.inPage) {
+        setFailure(target);
+      } else {
+        void loadTab(target);
+      }
+      return toSummary(target);
+    },
+
+    async navigateTabInPage(
+      tabId: string,
+      rawUrl: string,
+      shouldCommit?: () => boolean,
+    ): Promise<boolean> {
+      const target = findTab(tabId);
+      const view = target?.view;
+      const navigateInPage = view?.navigateInPage;
+      if (target?.zone !== "server" || target.failureCode || !navigateInPage)
+        return false;
+      const url = assertAllowedServerUrl(rawUrl);
+      const seqBefore = target.navSeq ?? 0;
+      let jumped = false;
+      try {
+        jumped = (await navigateInPage.call(view, url)) === true;
+      } catch {
+        jumped = false;
+      }
+      if (
+        !jumped ||
+        target.view !== view ||
+        !tabs.includes(target) ||
+        (shouldCommit && !shouldCommit())
+      ) {
+        return false;
+      }
+      // Preserve live URL if did-navigate-in-page already committed (for example,
+      // after Shell strips ?thread= on reveal).
+      if ((target.navSeq ?? 0) === seqBefore) {
+        target.url = url;
+      }
+      activeTabId = target.id;
+      setFailure(target);
+      return true;
     },
 
     openExternally(tabId: string) {

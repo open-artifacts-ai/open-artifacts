@@ -1,4 +1,5 @@
 import { type DesktopFeedItem, DesktopFeedSchema, R } from "@oa/shared";
+import { parseCanonicalArtifactUrl } from "./artifact-tab-match.ts";
 
 export interface FeedAlert {
   title: string;
@@ -38,13 +39,9 @@ export function notificationText(item: DesktopFeedItem) {
 export function artifactUrl(origin: string, id: string, href = `/a/${id}`) {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return;
   const url = URL.parse(href, origin);
-  if (
-    !url ||
-    url.origin !== origin ||
-    url.username ||
-    url.password ||
-    url.pathname !== `/a/${id}`
-  )
+  if (!url || url.origin !== origin || url.username || url.password) return;
+  const canonical = parseCanonicalArtifactUrl(url.href);
+  if (!canonical || canonical.origin !== origin || canonical.artifactId !== id)
     return;
   return url.href;
 }
