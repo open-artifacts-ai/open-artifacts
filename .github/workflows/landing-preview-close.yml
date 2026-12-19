@@ -1,0 +1,16 @@
+name: Landing preview close
+# Closed PRs can disappear from workflow_run.pull_requests. Pass only a
+# candidate number here. The trusted workflow verifies it with the API.
+run-name: ${{ github.event.pull_request.number }}
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+    paths: [apps/landing/**]
+permissions: {}
+jobs:
+  signal:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Landing preview closed"
