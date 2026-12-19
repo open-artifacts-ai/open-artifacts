@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.541.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.540.0...v0.541.0) (2026-12-19)
+
+
+### Features
+
+* **mcp,skill:** teach consistent semantic memory recall across MCP instructions and /skill.md ([#5164](https://github.com/open-artifacts-ai/open-artifacts/issues/5164)) ([#5167](https://github.com/open-artifacts-ai/open-artifacts/issues/5167)) ([712a73a](https://github.com/open-artifacts-ai/open-artifacts/commit/712a73a10e1d1b6bd0e3e926f1a3069fa3f9ca26))
+
+
+### Bug Fixes
+
+* **security:** enforce DO held_owners in memory_search and batch tenant recall purge ([#5203](https://github.com/open-artifacts-ai/open-artifacts/issues/5203)) ([0ba6b5f](https://github.com/open-artifacts-ai/open-artifacts/commit/0ba6b5fc378c851f5f40cf9406652982c772d790))
+
 ## [0.540.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.539.1...v0.540.0) (2026-12-19)
 
 
