@@ -290,7 +290,6 @@ export function hostedAiToolDefinitions(): AiToolDefinition[] {
               type: "boolean",
               description: "Propose changes as tracked suggestions.",
             },
-            message: { type: "string" },
           },
           required: ["id", "ops"],
           additionalProperties: false,
@@ -613,7 +612,7 @@ export async function executeHostedAiTool(
           ok: true,
           output: {
             id: page.id,
-            title: page.title,
+            title: wrapUntrustedContent(`page_title:${page.id}`, page.title),
             format: page.format,
             version: v,
             visibility: page.visibility,
@@ -640,7 +639,7 @@ export async function executeHostedAiTool(
           output: {
             items: result.items.map((item) => ({
               id: item.id,
-              title: item.title,
+              title: wrapUntrustedContent(`page_title:${item.id}`, item.title),
               format: item.format,
               currentVersion: item.currentVersion,
               visibility: item.visibility,
@@ -667,7 +666,7 @@ export async function executeHostedAiTool(
           output: {
             items: result.items.map((hit) => ({
               id: hit.id,
-              title: hit.title,
+              title: wrapUntrustedContent(`search_title:${hit.id}`, hit.title),
               format: hit.format,
               snippet: hit.snippet
                 ? wrapUntrustedContent(`search:${hit.id}`, hit.snippet)

@@ -32,6 +32,7 @@ import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { type SharedEnv, withTenantEnv } from "../src/multitenant/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { authorizePage, readLiveDocText } from "../src/page-reads/index.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -442,7 +443,10 @@ describe("Hosted built-in agent runtime (#5211)", () => {
     });
 
     it("executes Live Docs Ask Agent edit_doc + Ask card creation and emits live status updates", async () => {
-      const mock = makeMockAi((_call, idx) => {
+      let editDocToolResult:
+        | { ok: boolean; output?: Record<string, unknown> }
+        | undefined;
+      const mock = makeMockAi((call, idx) => {
         if (idx === 0) {
           return {
             choices: [
@@ -472,7 +476,6 @@ describe("Hosted built-in agent runtime (#5211)", () => {
                               with: "Target launch date is January 20.",
                             },
                           ],
-                          message: "Set launch date to Jan 20",
                         }),
                       },
                     },
@@ -484,6 +487,15 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             usage: { prompt_tokens: 300, completion_tokens: 60 },
           };
         }
+        const msgs = call.input.messages as Array<{
+          role: string;
+          name?: string;
+          content: string;
+        }>;
+        const editMsg = msgs.find(
+          (m) => m.role === "tool" && m.name === "edit_doc",
+        );
+        editDocToolResult = editMsg ? JSON.parse(editMsg.content) : undefined;
         return {
           choices: [
             {
@@ -527,11 +539,23 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(body.attribution).toBe(HOSTED_AI_ATTRIBUTION_PRODUCT);
       expect(body.toolCalls).toEqual(["get_artifact", "edit_doc"]);
       expect(body.stoppedReason).toBe("completed");
+      expect(editDocToolResult?.ok).toBe(true);
       expect(body.usage).toEqual({
         inputTokens: 750,
         cachedInputTokens: 200,
         outputTokens: 80,
       });
+
+      // Verify the Live Doc content was actually updated in the room.
+      const docProof = await authorizePage(
+        onEnv,
+        mintRequestCaller(callerOf(aliceMember)),
+        aliceDocId,
+        "view",
+      );
+      const liveText = await readLiveDocText(onEnv, docProof);
+      expect(liveText).toContain("Target launch date is January 20.");
+      expect(liveText).not.toContain("Target launch date is TBD.");
 
       // Verify live status events via direct loop call as well.
       const statuses: HostedAiStatusUpdate[] = [];
@@ -811,9 +835,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         };
       });
       await runHostedAiTurn({
-        env: onEnv.AI
-          ? envWith({ AI: searchAi.AI })
-          : envWith({ AI: searchAi.AI }),
+        env: envWith({ AI: searchAi.AI }),
         user: aliceMember,
         caller: mintRequestCaller(callerOf(aliceMember)),
         prompt: "Search my memory for bullet summaries",
