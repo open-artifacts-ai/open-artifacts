@@ -3722,9 +3722,11 @@ function Viewer({
                                   : null
                               }
                               canvasTools={
-                                effectiveSlideMode === "editing"
-                                  ? slideCanEdit
-                                  : visualCanvasActive && slideSuggesting
+                                visualCanvasActive ||
+                                (slideCanEdit &&
+                                  effectiveSlideMode === "editing" &&
+                                  slidesEditor.deckHtml !== null &&
+                                  !slidesEditor.canEditCanvas)
                               }
                               onAddText={
                                 slideSuggesting

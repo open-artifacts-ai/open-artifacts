@@ -3481,3 +3481,234 @@ describe("Codex round-5 review regressions (#4249 3 surgical fixes)", () => {
     expect(emDesc?.style.getPropertyPriority("visibility")).toBe("important");
   });
 });
+
+describe("Stylesheet-driven rich HTML/CSS slide decks (#5250)", () => {
+  const PITCH_STYLE_DECK_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Pitch Deck Repro</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;600&display=swap');
+  :root { --matte: #eef0f3; --t1: #15181c; --accent: #2350d0; --line: #e0e3e8; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --matte: #14171b; --t1: #e9ebee; --accent: #7f9cff; }
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  .os-stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #0b0d0f; }
+  .os-frame { width: 1920px; height: 1080px; position: relative; overflow: hidden; background: var(--matte); color: var(--t1); }
+  .os-page { position: absolute; inset: 0; }
+  .os-page[hidden] { display: none !important; }
+  .slide { width: 1920px; height: 1080px; display: flex; flex-direction: column; padding: 56px 80px; }
+  .s-cobalt { color: #ffffff; background: linear-gradient(225deg, rgba(140,170,255,0.5) 0%, rgba(140,170,255,0) 46%), radial-gradient(80% 70% at 0% 100%, #15308f 0%, rgba(21,48,143,0) 62%), #2350d0; }
+  .deck-top { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.16); padding-bottom: 24px; }
+  .oa-mark { width: 32px; height: 32px; flex: none; }
+  .hero-grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 64px; align-items: center; flex: 1; }
+  .tile { background: var(--matte); border: 1px solid var(--line); border-radius: 24px; padding: 36px; box-shadow: 0 18px 42px -14px rgba(21,24,28,0.22); }
+  .tier-list li::before { content: "✓"; position: absolute; left: 0; }
+</style>
+</head>
+<body>
+<div class="os-stage"><div class="os-frame" id="os-frame" data-osd-canvas>
+  <div class="os-page" data-idx="0">
+    <section data-slide-id="title" class="slide s-cobalt">
+      <header class="deck-top">
+        <div class="brand-lockup"><svg class="oa-mark" viewBox="0 0 32 32" aria-label="Logo"><path d="M4 4h24v24H4z" fill="currentColor"/></svg><span>Open Artifacts</span></div>
+        <span>01 / 03</span>
+      </header>
+      <div class="hero-grid">
+        <div><h1>The context layer.</h1><p>Keep every artifact in one workspace.</p></div>
+        <div class="tile"><p>Live mock window</p><ul class="tier-list"><li>Governance</li></ul></div>
+      </div>
+    </section>
+  </div>
+  <div class="os-page" data-idx="1" hidden>
+    <section data-slide-id="bento" class="slide">
+      <div class="hero-grid">
+        <article class="tile"><h2>Problem</h2><p>Context trapped in chat.</p></article>
+        <article class="tile"><h2>Solution</h2><p>Durable artifacts.</p></article>
+      </div>
+    </section>
+  </div>
+  <div class="os-page" data-idx="2" hidden>
+    <section data-slide-id="closing" class="slide s-cobalt">
+      <h1>Thank you</h1>
+    </section>
+  </div>
+</div></div>
+<div class="os-counter"><span id="os-cur">1</span> / <span id="os-total">3</span></div>
+</body>
+</html>`;
+
+  const PITCH_MANIFEST: SlidesManifest = {
+    schemaVersion: 1,
+    assets: [],
+    slides: [
+      {
+        id: "title",
+        title: "The context layer.",
+        text: "Keep every artifact in one workspace.",
+        alt: [],
+      },
+      {
+        id: "bento",
+        title: "Problem",
+        text: "Context trapped in chat. Durable artifacts.",
+        alt: [],
+      },
+      { id: "closing", title: "Thank you", text: "", alt: [] },
+    ],
+  };
+
+  it("returns null from parseSlideCanvas on every slide of a rich CSS/grid/gradient/SVG .os-page deck", () => {
+    expect(
+      parseSlideCanvas(PITCH_MANIFEST, PITCH_STYLE_DECK_HTML, 0),
+    ).toBeNull();
+    expect(
+      parseSlideCanvas(PITCH_MANIFEST, PITCH_STYLE_DECK_HTML, 1),
+    ).toBeNull();
+    expect(
+      parseSlideCanvas(PITCH_MANIFEST, PITCH_STYLE_DECK_HTML, 2),
+    ).toBeNull();
+    expect(
+      addCanvasTextElementInDeck(PITCH_MANIFEST, PITCH_STYLE_DECK_HTML, {}, 0),
+    ).toBeNull();
+    expect(
+      addCanvasShapeElementInDeck(PITCH_MANIFEST, PITCH_STYLE_DECK_HTML, {}, 0),
+    ).toBeNull();
+  });
+
+  it("keeps the real slide iframe visible and hides visual-only box controls in the editor for rich CSS decks", async () => {
+    setupSlidesCanvasMock({
+      manualEdit: true,
+      access: "owner",
+      initialHtml: PITCH_STYLE_DECK_HTML,
+      initialManifest: PITCH_MANIFEST,
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+
+    await screen.findByRole(
+      "button",
+      { name: "Slide mode: Editing" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-slides-floating-bar]"),
+      ).not.toBeNull(),
+    );
+
+    // Wait for deck.html fetch to settle in slidesEditor
+    await waitFor(() =>
+      expect(document.querySelector("[data-slides-canvas-tools]")).toBeNull(),
+    );
+
+    // Real iframe stays visible (NOT hidden behind lossy SlidesVisualCanvas)
+    expect(document.querySelector("[data-slides-visual-canvas]")).toBeNull();
+    const iframe =
+      document.querySelector<HTMLIFrameElement>("iframe.oa-vframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe?.hidden).toBe(false);
+
+    // Visual-only box buttons are hidden; Notes, Source, Ask Agent remain usable
+    expect(document.querySelector("[data-slides-add-text]")).toBeNull();
+    expect(document.querySelector("[data-slides-add-shape]")).toBeNull();
+    expect(document.querySelector("[data-slides-notes-toggle]")).not.toBeNull();
+    expect(
+      document.querySelector("[data-slides-source-toggle]"),
+    ).not.toBeNull();
+    expect(document.querySelector("[data-slides-ask-trigger]")).not.toBeNull();
+
+    // Filmstrip navigation still renders all slides
+    expect(document.querySelector("[data-slides-filmstrip]")).not.toBeNull();
+  });
+
+  it("returns null for mixed decks, inline grid/gradient/table/media/iframe, external stylesheets, non-font @import, and CSS-var starter decks", () => {
+    const mixedHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>Plain Cover</h1></main></div>
+        <div class="os-page" data-idx="1" hidden><main data-slide-id="rich"><table><tr><td>Cell</td></tr></table></main></div>
+      </div></body></html>`;
+    const twoManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        { id: "cover", title: "Plain Cover", text: "", alt: [] },
+        { id: "rich", title: "Table", text: "Cell", alt: [] },
+      ],
+    };
+    expect(parseSlideCanvas(twoManifest, mixedHtml, 0)).toBeNull();
+    expect(parseSlideCanvas(twoManifest, mixedHtml, 1)).toBeNull();
+
+    const oneManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Cover", text: "", alt: [] }],
+    };
+
+    const inlineGridHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover"><div style="display:grid;grid-template-columns:1fr 1fr"><h1>A</h1><p>B</p></div></main></div>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, inlineGridHtml, 0)).toBeNull();
+
+    const inlineGradientHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:linear-gradient(135deg,#2350d0,#15308f);color:#fff"><h1>Gradient</h1></main></div>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, inlineGradientHtml, 0)).toBeNull();
+
+    const embeddedIframeHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>Demo</h1><iframe src="https://example.com/embed"></iframe></main></div>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, embeddedIframeHtml, 0)).toBeNull();
+
+    const externalCssHtml = `<!doctype html><html><head><link rel="stylesheet" href="https://cdn.example.com/deck.css" /></head><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>External</h1></main></div>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, externalCssHtml, 0)).toBeNull();
+
+    const nonFontImportHtml = `<!doctype html><html><head><style>@import url('https://cdn.example.com/theme.css');</style></head><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>Imported</h1></main></div>
+      </div></body></html>`;
+    expect(parseSlideCanvas(oneManifest, nonFontImportHtml, 0)).toBeNull();
+
+    const starterLikeHtml = `<!doctype html><html><head><style>
+      :root { --bg: #fff; --fg: #15181c; --muted: #5f6670; }
+      main { height: 100%; display: grid; place-items: center; text-align: center; }
+      p { color: var(--muted); }
+    </style></head><body>
+      <main><section data-slide-id="cover"><h1>Untitled slides</h1><p>Add slides or ask an agent.</p></section></main>
+    </body></html>`;
+    expect(parseSlideCanvas(oneManifest, starterLikeHtml, 0)).toBeNull();
+  });
+
+  it("still parses explicit visual-canvas box-geometry slides with positioned elements and shell CSS", () => {
+    const nativeBoxHtml = `<!doctype html><html><head><style>
+      html, body { margin: 0; height: 100%; }
+      .os-page { position: absolute; inset: 0; }
+      .os-page[hidden] { display: none; }
+    </style></head><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="box" style="background:#0b0d12;color:#f6f3ec;position:relative;width:100%;height:100%">
+          <h1 data-oa-el-id="box-title" data-oa-el-kind="text" data-oa-el-label="Title" style="position:absolute;left:8%;top:14%;width:72%;height:20%;color:#f6f3ec">Manual Title</h1>
+          <div data-oa-el-id="box-card" data-oa-el-kind="shape" data-oa-el-label="Card" style="position:absolute;left:10%;top:48%;width:32%;height:24%;display:flex;align-items:center;justify-content:center;background:#2350d0;color:#ffffff">Positioned Card</div>
+        </main></div>
+      </div></body></html>`;
+    const boxManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        { id: "box", title: "Manual Title", text: "Positioned Card", alt: [] },
+      ],
+    };
+    const parsed = parseSlideCanvas(boxManifest, nativeBoxHtml, 0);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.elements).toHaveLength(2);
+    expect(parsed?.elements[0]?.id).toBe("box-title");
+    expect(parsed?.elements[1]?.id).toBe("box-card");
+  });
+});
