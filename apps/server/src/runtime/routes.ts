@@ -90,7 +90,10 @@ import {
   runtimeCall,
   runtimeStub,
 } from "./do.js";
-import { EVENTS_LIVE_PRESENT_HEADER } from "./live-presentation.js";
+import {
+  EVENTS_LIVE_PRESENT_HEADER,
+  EVENTS_LIVE_PRESENT_USER_HEADER,
+} from "./live-presentation.js";
 import {
   EVENTS_PING_HEADER,
   VIEWER_PRESENCE_HEADER,
@@ -706,8 +709,15 @@ export function mountRuntime(app: AppType): void {
       flags?.[SLIDES_LIVE_PRESENT_FLAG] &&
       r.artifact.slides === 1 &&
       r.artifact.doc !== 1
-    )
+    ) {
       presence[EVENTS_LIVE_PRESENT_HEADER] = "1";
+      const fu = flagUserOf(who);
+      presence[EVENTS_LIVE_PRESENT_USER_HEADER] = JSON.stringify({
+        id: fu.id,
+        role: fu.role,
+        emailDomain: fu.email.split("@")[1]?.toLowerCase() ?? "",
+      });
+    }
     if (flags?.[VIEWER_PRESENCE_FLAG]) {
       let identity = actor;
       if (who.kind !== "user") {

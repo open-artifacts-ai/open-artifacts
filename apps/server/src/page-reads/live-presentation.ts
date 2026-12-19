@@ -64,10 +64,13 @@ export async function applyLivePresentationAction(
   }
   const action = await parseAction();
   const presenterName = publicName(who.user) ?? "Presenter";
+  const emailDomain = who.user.email.split("@")[1]?.toLowerCase() ?? "";
   const res = await runtimeCall(() =>
     runtimeStub(env, artifactId).livePresentationAction(action, {
       userId: who.user.id,
       name: presenterName,
+      role: who.user.role,
+      emailDomain,
     }),
   );
   if (!res.ok) {

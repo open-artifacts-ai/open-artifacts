@@ -173,10 +173,12 @@ import {
 import {
   EVENTS_LIVE_PRESENT_HEADER,
   EVENTS_LIVE_PRESENT_TAG,
+  EVENTS_LIVE_PRESENT_USER_HEADER,
   LIVE_PRESENT_STATE_KEY,
   type LivePresentationActionResult,
   LivePresentationRoom,
   type LivePresenter,
+  parseLivePresentFlagMeta,
 } from "./live-presentation.js";
 import {
   INDEX_REPORT_MS,
@@ -1857,6 +1859,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     let hello: string | null = null;
     let named: boolean | undefined;
     let livePresent = false;
+    let livePresentUser: ReturnType<typeof parseLivePresentFlagMeta> = null;
     let viewer: ReturnType<typeof parseViewer> = null;
     if (url.pathname === "/events") {
       const v = Number(req.headers.get(EVENTS_VERSION_HEADER));
@@ -1881,6 +1884,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         tags.push(EVENTS_COMMENTS_TAG);
       if (req.headers.get(EVENTS_LIVE_PRESENT_HEADER) === "1") {
         livePresent = true;
+        livePresentUser = parseLivePresentFlagMeta(
+          req.headers.get(EVENTS_LIVE_PRESENT_USER_HEADER),
+        );
         tags.push(EVENTS_LIVE_PRESENT_TAG);
       }
       if (userId && req.headers.get(EVENTS_AGENT_HEADER) === "1")
@@ -1931,9 +1937,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], tags);
     const t = this.now();
-    pair[1].serializeAttachment(
-      (named === undefined ? { t } : { t, named }) satisfies SocketMeta,
-    );
+    pair[1].serializeAttachment({
+      t,
+      ...(named === undefined ? {} : { named }),
+      ...(livePresentUser ? { lpUser: livePresentUser } : {}),
+    } satisfies SocketMeta);
     await this.armAt(t + SOCKET_TTL_MS);
     // Authorized before this artifact's last access change (closeSockets):
     // the check may have seen the old access, so refuse (any actor).
@@ -2733,7 +2741,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         ctx: this.ctx,
         now: () => this.now(),
         armAt: (t) => this.armAt(t),
-        isEnabled: () => this.livePresentFlagCheck(),
+        isEnabled: (user) => this.livePresentFlagCheck(user),
       });
     }
     return this.livePresentationRoomState;

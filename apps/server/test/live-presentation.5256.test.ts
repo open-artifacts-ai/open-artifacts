@@ -628,7 +628,8 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       ),
     ).toHaveLength(0);
 
-    // Advance past coalesce window and fire alarm -> single flushed update!
+    // Advance past coalesce window and fire alarm -> single flushed update
+    // (only to sockets whose per-socket lpVc is stale; lateSock already got 3).
     await inDo(doStub(FLAG_ON_ENV, id), async (instance) => {
       instance.now = () => t0 + LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS;
       await instance.alarm();
@@ -641,10 +642,9 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       type: "live_presentation",
       presentation: { viewerCount: 3 },
     });
-    expect(await lateSock.next()).toMatchObject({
-      type: "live_presentation",
-      presentation: { viewerCount: 3 },
-    });
+    expect(
+      lateSock.frames.filter((f) => f.type === "live_presentation"),
+    ).toHaveLength(1);
 
     // Access revocation closes revoked viewer socket; advance past coalesce window -> viewerCount 2.
     await inDo(doStub(FLAG_ON_ENV, id), async (instance) => {
@@ -671,7 +671,7 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       offSock.frames.filter((f) => f.type === "live_presentation"),
     ).toEqual([]);
 
-    // End broadcasts inactive frame (with presenterUserId stripped for anonymous viewers).
+    // End broadcasts inactive frame (Bob took over? No, Alice owns it; anonymous omits presenterUserId).
     const endRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
       action: "end",
       sessionId: started.sessionId,
@@ -793,6 +793,29 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
       ).status,
     ).toBe(409);
 
+    // Alice's stale end MUST return 409 (neither sessionId-only nor omitting sessionId nor old version kills Bob's session).
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+          action: "end",
+          sessionId: s1.sessionId,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (await postPresent(FLAG_ON_ENV, id, owner.cookie, { action: "end" }))
+        .status,
+    ).toBe(409);
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+          action: "end",
+          sessionId: s1.sessionId,
+          expectedVersion: s1.version,
+        })
+      ).status,
+    ).toBe(409);
+
     // Advance past idle expiry -> Bob starts a brand-new replacement session (s2).
     await inDo(stub, async (instance) => {
       instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS + 10_000;
@@ -809,7 +832,7 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     if (!s2) throw new Error("expected s2");
     expect(s2.sessionId).not.toBe(s1.sessionId);
 
-    // Stale heartbeat / sync / end referencing s1 MUST fail with 409 and leave s2 untouched.
+    // Stale heartbeat / sync / end (even force: true) referencing s1 MUST fail with 409 and leave s2 untouched.
     expect(
       (
         await postPresent(FLAG_ON_ENV, id, editor.cookie, {
@@ -827,11 +850,32 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
         })
       ).status,
     ).toBe(409);
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, editor.cookie, {
+          action: "end",
+          sessionId: s1.sessionId,
+          force: true,
+        })
+      ).status,
+    ).toBe(409);
 
     const stillS2 = await runInDurableObject(stub, async (_instance, state) =>
       state.storage.kv.get<{ sessionId: string }>(LIVE_PRESENT_STATE_KEY),
     );
     expect(stillS2?.sessionId).toBe(s2.sessionId);
+
+    // Explicit force: true with matching sessionId lets an authorized editor end cleanly.
+    const forceEnd = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "end",
+      sessionId: s2.sessionId,
+      force: true,
+    });
+    expect(forceEnd.status).toBe(200);
+    expect(
+      LivePresentationResponseSchema.parse(await forceEnd.json()).presentation
+        ?.active,
+    ).toBe(false);
 
     audience.ws.close(1000);
   });
@@ -877,7 +921,25 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     });
     expect(audience.frames.length).toBe(countBefore);
 
+    // Re-enable flag before expiry after a disabled alarm fired: reconnecting
+    // serves the active snapshot AND re-arms the idle expiry deadline.
+    await inDo(stub, async (instance, state) => {
+      instance.livePresentFlagCheck = async () => true;
+      state.storage.sql.exec("delete from index_job");
+      await state.storage.deleteAlarm();
+      instance.now = () => t0 + 60_000;
+    });
+    const reconnected = await openEvents(FLAG_ON_ENV, id, stranger);
+    expect((await reconnected.next()).type).toBe("hello");
+    expect((await reconnected.next()).type).toBe("live_presentation");
+    const rearmed = await inDo(stub, async (_instance, state) =>
+      state.storage.getAlarm(),
+    );
+    expect(rearmed).not.toBeNull();
+    expect(rearmed).toBeLessThanOrEqual(t0 + LIVE_PRESENTATION_IDLE_MS);
+
     audience.ws.close(1000);
+    reconnected.ws.close(1000);
   });
 
   it("ignores unadmitted sockets during async revocation checks (no broadcast, not counted)", async () => {
@@ -1007,5 +1069,193 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     ).toEqual([]);
 
     lateSock.ws.close(1000);
+  });
+
+  it("validates user-targeted flag rollouts using user context instead of anon guest", async () => {
+    const id = await publishDeck("team");
+    const stub = doStub(FLAG_ON_ENV, id);
+    const t0 = Date.now() + 60_000;
+    const seenUsers: (string | undefined)[] = [];
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+      instance.livePresentFlagCheck = async (user) => {
+        seenUsers.push(user?.id);
+        // Enabled strictly for owner and viewer, OFF for anon/guest.
+        return user?.id === owner.userId || user?.id === viewer.userId;
+      };
+    });
+
+    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+    });
+    expect(startRes.status).toBe(200);
+
+    // Viewer is admitted despite anon evaluating to false.
+    const viewerSock = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await viewerSock.next()).type).toBe("hello");
+    const snap = await viewerSock.next();
+    expect(snap).toMatchObject({
+      type: "live_presentation",
+      presentation: { active: true, viewerCount: 1 },
+    });
+    expect(seenUsers).toContain(viewer.userId);
+
+    // Expiry alarm uses presenter context (owner.userId) and auto-expires cleanly.
+    await inDo(stub, async (instance, state) => {
+      instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS;
+      await instance.alarm();
+      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeUndefined();
+    });
+    expect(seenUsers).toContain(owner.userId);
+    expect(await viewerSock.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: { active: false },
+    });
+
+    viewerSock.ws.close(1000);
+  });
+
+  it("flushes coalesced viewerCount when A sees 1, B sees 2, then A leaves inside coalesce window", async () => {
+    const id = await publishDeck("public");
+    await setDoFlag(FLAG_ON_ENV, id, true);
+    const stub = doStub(FLAG_ON_ENV, id);
+    const t0 = Date.now() + 60_000;
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+    });
+
+    await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+    });
+
+    // A joins at t0 and sees 1.
+    const sockA = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await sockA.next()).type).toBe("hello");
+    expect(await sockA.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: { viewerCount: 1 },
+    });
+
+    // B joins at t0 + 100ms and sees 2.
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0 + 100;
+    });
+    const sockB = await openEvents(FLAG_ON_ENV, id, stranger);
+    expect((await sockB.next()).type).toBe("hello");
+    expect(await sockB.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: { viewerCount: 2 },
+    });
+
+    // A leaves at t0 + 200ms (count returns to 1 inside coalescing window).
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0 + 200;
+    });
+    await runtimeStub(FLAG_ON_ENV, id).closeActor(`u:${viewer.userId}`, "left");
+    expect((await sockA.next()).type).toBe("gone");
+
+    // When coalescing window flushes, B MUST receive viewerCount: 1 (not stuck at 2).
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0 + LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS;
+      await instance.alarm();
+    });
+    expect(await sockB.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: { viewerCount: 1 },
+    });
+
+    sockB.ws.close(1000);
+  });
+
+  it("extends expiry via valid heartbeat without broadcasting and auto-expires after 5 idle minutes", async () => {
+    const id = await publishDeck("team");
+    await setDoFlag(FLAG_ON_ENV, id, true);
+    const stub = doStub(FLAG_ON_ENV, id);
+    const t0 = Date.now() + 60_000;
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+      instance.indexer = async () => {};
+    });
+
+    const audience = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await audience.next()).type).toBe("hello");
+
+    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+      step: 0,
+      blank: false,
+    });
+    expect(startRes.status).toBe(200);
+    const started = LivePresentationResponseSchema.parse(
+      await startRes.json(),
+    ).presentation;
+    if (!started) throw new Error("expected started");
+    expect(await audience.next()).toEqual({
+      type: "live_presentation",
+      presentation: started,
+    });
+
+    // Heartbeat at +2 min refreshes updatedAt without broadcasting or bumping version.
+    const tHeartbeat = t0 + 2 * 60 * 1000;
+    await inDo(stub, async (instance) => {
+      instance.now = () => tHeartbeat;
+    });
+    const hbRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "heartbeat",
+      sessionId: started.sessionId,
+      expectedVersion: started.version,
+    });
+    expect(hbRes.status).toBe(200);
+    const hb = LivePresentationResponseSchema.parse(
+      await hbRes.json(),
+    ).presentation;
+    expect(hb?.version).toBe(1);
+    expect(hb?.updatedAt).toBe(tHeartbeat);
+
+    // Unrelated earlier alarm must NOT expire the active session and keeps expiry armed.
+    const earlierAlarm = tHeartbeat + 10_000;
+    const expiresAt = tHeartbeat + LIVE_PRESENTATION_IDLE_MS;
+    await inDo(stub, async (instance, state) => {
+      await instance.scheduleIndex(id, 1);
+      instance.now = () => earlierAlarm;
+      await instance.alarm();
+      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeDefined();
+      const nextAlarm = await state.storage.getAlarm();
+      expect(nextAlarm).not.toBeNull();
+      expect(nextAlarm).toBeLessThanOrEqual(expiresAt);
+
+      // Advance to exact expiry and run the alarm.
+      instance.now = () => expiresAt;
+      await instance.alarm();
+      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeUndefined();
+    });
+
+    // Audience received the ended broadcast on auto-expiry (and NOT from heartbeat).
+    expect(await audience.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: {
+        active: false,
+        sessionId: started.sessionId,
+        version: 2,
+        blank: false,
+      },
+    });
+
+    // Subsequent sync fails with 409 because the session expired.
+    expect(
+      (
+        await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+          action: "sync",
+          sessionId: started.sessionId,
+          expectedVersion: started.version,
+          index: 1,
+        })
+      ).status,
+    ).toBe(409);
+
+    audience.ws.close(1000);
   });
 });

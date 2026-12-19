@@ -259,6 +259,8 @@ export const LivePresentationActionSchema = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("end"),
     sessionId: z.string().min(1).max(64).optional(),
+    expectedVersion: z.number().int().min(1).optional(),
+    force: z.boolean().optional(),
   }),
 ]);
 export type LivePresentationAction = z.infer<
