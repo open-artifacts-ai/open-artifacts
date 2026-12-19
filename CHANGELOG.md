@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.537.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.537.0...v0.537.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** fix landing preview cleanup startup_failure on PR close ([#5170](https://github.com/open-artifacts-ai/open-artifacts/issues/5170)) ([#5171](https://github.com/open-artifacts-ai/open-artifacts/issues/5171)) ([4880155](https://github.com/open-artifacts-ai/open-artifacts/commit/4880155c442bb91c8c0a1d5efd09ea8002e453b6))
+
 ## [0.537.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.536.0...v0.537.0) (2026-12-19)
 
 
