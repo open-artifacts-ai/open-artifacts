@@ -13,7 +13,7 @@ import {
   type MemorySource,
   type ProjectKey,
 } from "@oa/shared";
-import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import {
   type Access,
@@ -657,10 +657,19 @@ type WordRow = {
 
 const cmpDesc = (a: string, b: string) => (a === b ? 0 : a < b ? 1 : -1);
 
-function buildWordScopeSelect(
+function buildWordScoreExpr(terms: readonly string[], guest: boolean): SQL {
+  const guestFlag = guest ? sql`1` : sql`0`;
+  const prefixTerm = terms[terms.length - 1] as string;
+  const prefixUpper = `${prefixTerm}\u{10ffff}`;
+  const prefixMatch = sql`(exists (select 1 from user_words_search k where k.entry_id = w.id and k.guest = ${guestFlag} and k.term >= ${prefixTerm} and k.term < ${prefixUpper}))`;
+  if (terms.length === 1) return prefixMatch;
+  const exactJson = JSON.stringify(terms.slice(0, -1));
+  return sql`((select count(*) from json_each(${exactJson}) j where exists (select 1 from user_words_search k where k.entry_id = w.id and k.guest = ${guestFlag} and k.term = j.value)) + ${prefixMatch})`;
+}
+
+function buildWordBaseSelect(
   caller: Extract<Caller, { kind: "user" }>,
   kinds: readonly string[],
-  limit: number,
   opts: {
     guest: boolean;
     email: string | null;
@@ -711,10 +720,30 @@ function buildWordScopeSelect(
            and aa.comment_id = w.comment_id
            and aa.addressee = ${caller.user.id}
            and aa.held = 1
-      )
-      ${vectorIds ? sql`` : sql`and (${scoreExpr}) > 0`}
-    order by ${vectorIds ? sql`w.at desc,` : sql`matchedTerms desc, w.at desc,`} w.artifact_id desc, w.comment_id desc
-    limit ${vectorIds ? RECALL_TOP_K : limit}`;
+      )`;
+}
+
+function buildWordScopeSelect(
+  caller: Extract<Caller, { kind: "user" }>,
+  kinds: readonly string[],
+  limit: number,
+  opts: {
+    guest: boolean;
+    email: string | null;
+    scoreExpr?: SQL;
+    vectorIds?: string[];
+  },
+): SQL {
+  const base = buildWordBaseSelect(caller, kinds, opts);
+  if (opts.vectorIds) {
+    return sql`${base}
+      order by w.at desc, w.artifact_id desc, w.comment_id desc
+      limit ${RECALL_TOP_K}`;
+  }
+  return sql`select * from (${base})
+    where matchedTerms > 0
+    order by matchedTerms desc, at desc, artifactId desc, commentId desc
+    limit ${limit}`;
 }
 
 function mapWordRowsToHits(
@@ -793,18 +822,9 @@ async function searchWordsScopes(
     return { decisions: [], threads: [] };
   const guest = isGuestRole(caller.user.role);
   const email = normalizeEmail(caller.user.email);
-  const scoreExpr = vectorIds
-    ? undefined
-    : sql.join(
-        terms.map((term, index) => {
-          const match =
-            index === terms.length - 1
-              ? sql`k.term >= ${term} and k.term < ${`${term}\u{10ffff}`}`
-              : sql`k.term = ${term}`;
-          return sql`(exists (select 1 from user_words_search k where k.entry_id = w.id and k.guest = ${guest ? sql`1` : sql`0`} and ${match}))`;
-        }),
-        sql` + `,
-      );
+  // Constant O(1) bound params via json_each so 16-term queries stay well under
+  // Cloudflare D1's 100-bound-parameter limit.
+  const scoreExpr = vectorIds ? undefined : buildWordScoreExpr(terms, guest);
 
   const queryOpts = { guest, email, scoreExpr, vectorIds };
   let rows: WordRow[];
@@ -815,21 +835,33 @@ async function searchWordsScopes(
         buildWordScopeSelect(caller, ALL_WORD_KINDS, limit, queryOpts),
       );
     } else {
-      // One D1 round-trip with independent per-scope LIMITs so neither scope starves the other.
-      const decisionsSql = buildWordScopeSelect(
-        caller,
-        DECISION_KINDS,
-        limit,
-        queryOpts,
+      // One CTE + UNION ALL: evaluates ACL + scoreExpr ONCE (O(1) bound params,
+      // well under D1's 100-variable ceiling) while preserving independent
+      // per-scope LIMITs so neither scope starves the other.
+      const base = buildWordBaseSelect(caller, ALL_WORD_KINDS, queryOpts);
+      const decisionKindsSql = sql.join(
+        DECISION_KINDS.map((k) => sql`${k}`),
+        sql`, `,
       );
-      const threadsSql = buildWordScopeSelect(
-        caller,
-        THREAD_KINDS,
-        limit,
-        queryOpts,
+      const threadKindsSql = sql.join(
+        THREAD_KINDS.map((k) => sql`${k}`),
+        sql`, `,
       );
       rows = await pageDb(env).all<WordRow>(
-        sql`select * from (${decisionsSql}) union all select * from (${threadsSql})`,
+        sql`with matched as (select * from (${base}) where matchedTerms > 0)
+          select * from (
+            select * from matched
+             where kind in (${decisionKindsSql})
+             order by matchedTerms desc, at desc, artifactId desc, commentId desc
+             limit ${limit}
+          )
+          union all
+          select * from (
+            select * from matched
+             where kind in (${threadKindsSql})
+             order by matchedTerms desc, at desc, artifactId desc, commentId desc
+             limit ${limit}
+          )`,
       );
     }
   } else {
@@ -1359,7 +1391,7 @@ async function filterLiveSearchHits(
             .leftJoin(shares, callerShareOn(liveWho))
             .where(
               and(
-                inArray(artifacts.id, [...artifactIds]),
+                sql`${artifacts.id} in (select value from json_each(${JSON.stringify([...artifactIds])}))`,
                 eq(artifacts.archived, 0),
                 listFilterSql(liveWho, "all"),
                 notSealedPageSql(),

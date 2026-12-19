@@ -623,6 +623,219 @@ describe("#5166 end-to-end recall telemetry redaction across /mcp and /memory/mc
     }
     expect(telemetrySerialized).not.toContain(savedId as string);
   });
+
+  it("emits recall=none, hitCount=0, and zero secret leakage on thrown error catch(e) paths (memory_search, save_memory, load_memory)", async () => {
+    const email = `telemetry-err-5166-${tag}@secreterr.test`;
+    const u = await login(email, "owner");
+    const pat = (await createPat(env, u.userId, "Secret Error PAT")).token;
+    const e = hostedEnv();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const secretProject = `github.com/secreterr/private-repo-${tag}`;
+    const secretTitle = "CONFIDENTIAL-ERROR-TITLE-5166";
+    const secretSummary = "Confidential error summary text";
+    const secretBody = "TOP-SECRET-BODY-PAYLOAD-5166";
+
+    // Seed one note so a follow-up save_memory triggers `similar_exists`.
+    const seed = await callMcpRpc(
+      rpcReq(MEMORY_URL, pat, {
+        method: "tools/call",
+        params: {
+          name: "save_memory",
+          arguments: {
+            title: secretTitle,
+            summary: secretSummary,
+            body: secretBody,
+            confirmNew: true,
+          },
+        },
+      }),
+      e,
+    );
+    expect(seed.status).toBe(200);
+    const seedId = /"id":"([A-Za-z0-9_-]+)"/.exec(seed.text)?.[1];
+    expect(seedId).toBeTruthy();
+    await indexVersionOrThrow(e, seedId as string, 1);
+
+    // Reset spies so we inspect ONLY the error-path calls below.
+    logSpy.mockClear();
+    fetchSpy.mockClear();
+
+    // 1. memory_search bad_request (punctuation-only query -> sanitizeQuery returns null) on /mcp
+    const badSearchMain = await callMcpRpc(
+      rpcReq(
+        MCP_URL,
+        pat,
+        {
+          method: "tools/call",
+          params: {
+            name: "memory_search",
+            arguments: { q: "!!! ??? ---", scopes: ["threads", "decisions"] },
+          },
+        },
+        { "user-agent": "claude-code/2.1.0" },
+      ),
+      e,
+    );
+    expect(badSearchMain.status).toBe(200);
+    expect(badSearchMain.text).toContain("bad_request");
+
+    // 2. memory_search bad_request on /memory/mcp
+    const badSearchMem = await callMcpRpc(
+      rpcReq(
+        MEMORY_URL,
+        pat,
+        {
+          method: "tools/call",
+          params: {
+            name: "memory_search",
+            arguments: { q: "!!!" },
+          },
+        },
+        { "user-agent": "codex-mcp-client/0.9.0" },
+      ),
+      e,
+    );
+    expect(badSearchMem.status).toBe(200);
+    expect(badSearchMem.text).toContain("bad_request");
+
+    // 3. save_memory similar_exists with secret title/summary/body
+    const dupSave = await callMcpRpc(
+      rpcReq(
+        MEMORY_URL,
+        pat,
+        {
+          method: "tools/call",
+          params: {
+            name: "save_memory",
+            arguments: {
+              title: secretTitle,
+              summary: secretSummary,
+              body: `${secretBody}-duplicate`,
+            },
+          },
+        },
+        { "user-agent": "cursor-vscode/1.0.0" },
+      ),
+      e,
+    );
+    expect(dupSave.status).toBe(200);
+    expect(dupSave.text).toContain("similar_exists");
+
+    // 4. save_memory too_large with oversized body containing secret marker and secret project key
+    const hugeBody = `${secretBody}-oversized-${"x".repeat(40_000)}`;
+    const bigSave = await callMcpRpc(
+      rpcReq(MEMORY_URL, pat, {
+        method: "tools/call",
+        params: {
+          name: "save_memory",
+          arguments: {
+            project: secretProject,
+            title: `${secretTitle}-big`,
+            summary: secretSummary,
+            body: hugeBody,
+            confirmNew: true,
+          },
+          _meta: { "antigravity.google/conversation_id": "conv-err-5166" },
+        },
+      }),
+      e,
+    );
+    expect(bigSave.status).toBe(200);
+    expect(bigSave.text).toContain("too_large");
+
+    // 5. load_memory error (transient D1 failure inside loadMemory with secret project key)
+    const origPrepare = e.DB.prepare.bind(e.DB);
+    const failLoadSpy = vi.spyOn(e.DB, "prepare").mockImplementation((sql) => {
+      if (sql.includes("from memory_projects mp")) {
+        throw new Error(`D1 fault on ${secretProject}`);
+      }
+      return origPrepare(sql);
+    });
+    const loadErr = await callMcpRpc(
+      rpcReq(MEMORY_URL, pat, {
+        method: "tools/call",
+        params: {
+          name: "load_memory",
+          arguments: { project: secretProject },
+          _meta: { "ai.opencode/sessionID": "sess-err-5166" },
+        },
+      }),
+      e,
+    );
+    failLoadSpy.mockRestore();
+    expect(loadErr.status).toBe(200);
+    expect(loadErr.text).toContain('"isError":true');
+
+    const logs = parseRecallLogs(logSpy);
+    expect(logs).toHaveLength(5);
+    expect(logs[0]).toMatchObject({
+      tool: "memory_search",
+      endpoint: "/mcp",
+      recall: "none",
+      scopes: "decisions,threads",
+      hitCount: 0,
+      clientProduct: "claude_code",
+    });
+    expect(logs[1]).toMatchObject({
+      tool: "memory_search",
+      endpoint: "/memory/mcp",
+      recall: "none",
+      scopes: "memory",
+      hitCount: 0,
+      clientProduct: "codex",
+    });
+    expect(logs[2]).toMatchObject({
+      tool: "save_memory",
+      endpoint: "/memory/mcp",
+      recall: "none",
+      scopes: "global",
+      hitCount: 0,
+      clientProduct: "cursor",
+    });
+    expect(logs[3]).toMatchObject({
+      tool: "save_memory",
+      endpoint: "/memory/mcp",
+      recall: "none",
+      scopes: "project",
+      hitCount: 0,
+      clientProduct: "antigravity",
+    });
+    expect(logs[4]).toMatchObject({
+      tool: "load_memory",
+      endpoint: "/memory/mcp",
+      recall: "none",
+      scopes: "global,project",
+      hitCount: 0,
+      clientProduct: "opencode",
+    });
+
+    const ph = recallPostHogEvents();
+    expect(ph).toHaveLength(5);
+    for (const ev of ph) {
+      expect(ev.properties.recall).toBe("none");
+      expect(ev.properties.hitCount).toBe(0);
+    }
+
+    const serialized = JSON.stringify([
+      logs,
+      posthogCalls().map(([, init]) => String(init.body)),
+    ]);
+    for (const forbidden of [
+      secretTitle,
+      secretSummary,
+      secretBody,
+      secretProject,
+      "!!! ??? ---",
+      email,
+      u.userId,
+      "Secret Error PAT",
+      "conv-err-5166",
+      "sess-err-5166",
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
+  });
 });
 
 describe("#5166 cold-start all-scope semantic recall optimization", () => {
@@ -883,6 +1096,45 @@ describe("#5166 cold-start all-scope semantic recall optimization", () => {
           s.includes("from user_words w") && s.includes("user_word_vectors"),
       );
       expect(meaningWordsQueries).toHaveLength(1);
+
+      // 4. Regression check for Cloudflare D1's hard 100-bound-parameter ceiling:
+      //    a 16-word all-scope query (the max term cap) MUST keep EVERY single
+      //    D1 statement strictly <= 100 bound parameters while returning hits
+      //    across all four scopes.
+      let maxBindings = 0;
+      const bindCounts: { sql: string; count: number }[] = [];
+      const paramSpy = vi.spyOn(e.DB, "prepare").mockImplementation((sql) => {
+        const prepared = origPrepare(sql);
+        const origBind = prepared.bind.bind(prepared);
+        prepared.bind = (...values: unknown[]) => {
+          bindCounts.push({ sql: sql.slice(0, 80), count: values.length });
+          if (values.length > maxBindings) maxBindings = values.length;
+          return origBind(...values);
+        };
+        return prepared;
+      });
+
+      let wideOut: MemorySearchOutput;
+      try {
+        const sixteenWords =
+          "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november activate staging";
+        const wideRes = await tool(mainClient, "memory_search", {
+          q: sixteenWords,
+          project: projectKey,
+          limit: 20,
+        });
+        expect(wideRes.isError, textOf(wideRes)).toBeFalsy();
+        wideOut = wideRes.structuredContent as unknown as MemorySearchOutput;
+      } finally {
+        paramSpy.mockRestore();
+      }
+      expect(wideOut.recall).toBe("hybrid");
+      expect(bindCounts.length).toBeGreaterThan(0);
+      expect(maxBindings).toBeLessThanOrEqual(100);
+      const wideKinds = new Set(wideOut.hits.map((h) => h.kind));
+      expect(wideKinds.has("memory")).toBe(true);
+      expect(wideKinds.has("decision")).toBe(true);
+      expect(wideKinds.has("thread")).toBe(true);
     } finally {
       await Promise.all([
         close(memClient),
