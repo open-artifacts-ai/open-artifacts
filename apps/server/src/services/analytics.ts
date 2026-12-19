@@ -26,6 +26,8 @@ import {
   MCP_PATH,
   MEMORY_MCP_PATH,
   type Member,
+  type MemorySearchScope,
+  MemorySearchScopeSchema,
   type ParsedOnboardingEvent,
   type RuntimeFlags,
   STATUS_FOR,
@@ -37,7 +39,7 @@ import { billingOn, readPlan } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
-import { logWarn } from "../log.js";
+import { logInfo, logWarn } from "../log.js";
 import { MEMORY_TOOL_NAMES, TOOL_DEFS } from "../mcp/tool-defs.js";
 import { notSealedRaw } from "../page-reads/index.js";
 import { VERSION } from "../version.gen.js";
@@ -1196,4 +1198,209 @@ export function trackMcpResourceRead(
   if (!ctx || typeof ctx.waitUntil !== "function") return;
   if (!isTrackableMember(input.userId, input.userRole)) return;
   ctx.waitUntil(sendMcpResourceRead(env, input));
+}
+
+// -------------------------------------------- Memory recall telemetry (#5166)
+//
+// Lightweight, strictly allowlisted adoption telemetry for `load_memory`,
+// `memory_search`, and `save_memory`. Emits a structured Workers log on every
+// install (hosted and self-hosted) and an optional PostHog event when
+// `mcpTrackingOn(env, flags)` is on. Never logs or sends query text (`q`),
+// memory titles, summaries, bodies, snippets, project keys, IDs, or user PII.
+
+export const MEMORY_RECALL_TOOLS = [
+  "load_memory",
+  "memory_search",
+  "save_memory",
+] as const;
+export type MemoryRecallTool = (typeof MEMORY_RECALL_TOOLS)[number];
+
+export const MEMORY_RECALL_MODES = ["hybrid", "keyword", "none"] as const;
+export type MemoryRecallMode = (typeof MEMORY_RECALL_MODES)[number];
+
+export type MemoryRecallScope = MemorySearchScope | "global" | "project";
+export const MEMORY_RECALL_SCOPES: readonly MemoryRecallScope[] = [
+  ...MemorySearchScopeSchema.options,
+  "global",
+  "project",
+].sort() as MemoryRecallScope[];
+
+const MEMORY_RECALL_TOOL_SET: ReadonlySet<string> = new Set(
+  MEMORY_RECALL_TOOLS,
+);
+const MEMORY_RECALL_MODE_SET: ReadonlySet<string> = new Set(
+  MEMORY_RECALL_MODES,
+);
+const MEMORY_RECALL_SCOPE_SET: ReadonlySet<string> = new Set(
+  MEMORY_RECALL_SCOPES,
+);
+
+/** Strict allowlist for instrumented memory adoption tools. */
+export function normalizeMemoryRecallTool(
+  raw: string | null | undefined,
+): MemoryRecallTool | null {
+  return typeof raw === "string" && MEMORY_RECALL_TOOL_SET.has(raw)
+    ? (raw as MemoryRecallTool)
+    : null;
+}
+
+/** Strict allowlist for recall mode: "hybrid" | "keyword" | "none". */
+export function normalizeMemoryRecallMode(
+  raw: string | null | undefined,
+): MemoryRecallMode {
+  return typeof raw === "string" && MEMORY_RECALL_MODE_SET.has(raw)
+    ? (raw as MemoryRecallMode)
+    : "none";
+}
+
+/**
+ * Strict allowlist for scopes: drops any unrecognized value (e.g. private
+ * project keys or freeform strings), deduplicates, and sorts lexicographically.
+ */
+export function normalizeMemoryRecallScopes(
+  raw: readonly string[] | null | undefined,
+): MemoryRecallScope[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<MemoryRecallScope>();
+  for (const s of raw) {
+    if (typeof s === "string" && MEMORY_RECALL_SCOPE_SET.has(s)) {
+      out.add(s as MemoryRecallScope);
+    }
+  }
+  return [...out].sort();
+}
+
+/** Clamps hit count to a non-negative integer. */
+export const normalizeMemoryRecallHitCount = (
+  hitCount: number | null | undefined,
+): number =>
+  typeof hitCount === "number" && Number.isFinite(hitCount)
+    ? Math.max(0, Math.round(hitCount))
+    : 0;
+
+export type MemoryRecallTelemetryInput = {
+  userId: string;
+  userRole?: Member["role"];
+  tool: string | null | undefined;
+  endpoint: McpAnalyticsEndpoint;
+  recall: string | null | undefined;
+  scopes: readonly string[] | null | undefined;
+  hitCount: number;
+  latencyMs: number;
+  clientProduct: string | null | undefined;
+  authKind: McpAuthKind;
+};
+
+export type MemoryRecallTelemetryPayload = {
+  tool: MemoryRecallTool;
+  endpoint: McpAnalyticsEndpoint;
+  recall: MemoryRecallMode;
+  scopes: MemoryRecallScope[];
+  hitCount: number;
+  latencyMs: number;
+  clientProduct: McpClientProduct;
+};
+
+/** Reduces any input to strictly allowlisted metadata; returns null for non-memory tools. */
+export function sanitizeMemoryRecallTelemetry(
+  input: Pick<
+    MemoryRecallTelemetryInput,
+    | "tool"
+    | "endpoint"
+    | "recall"
+    | "scopes"
+    | "hitCount"
+    | "latencyMs"
+    | "clientProduct"
+  >,
+): MemoryRecallTelemetryPayload | null {
+  const tool = normalizeMemoryRecallTool(input.tool);
+  if (!tool) return null;
+  return {
+    tool,
+    endpoint: normalizeMcpEndpoint(input.endpoint),
+    recall: normalizeMemoryRecallMode(input.recall),
+    scopes: normalizeMemoryRecallScopes(input.scopes),
+    hitCount: normalizeMemoryRecallHitCount(input.hitCount),
+    latencyMs: normalizeMcpDurationMs(input.latencyMs),
+    clientProduct: normalizeMcpClientProduct(input.clientProduct),
+  };
+}
+
+/**
+ * Sends one privacy-safe `memory_recall_telemetry` PostHog event now; never
+ * throws. Unexported so callers must go through `trackMemoryRecallTelemetry`.
+ */
+async function sendMemoryRecallTelemetry(
+  env: Env,
+  userId: string,
+  userRole: Member["role"] | undefined,
+  payload: MemoryRecallTelemetryPayload,
+  authKind: McpAuthKind,
+  now = Date.now(),
+): Promise<void> {
+  if (!analyticsOn(env)) return;
+  if (!isTrackableMember(userId, userRole)) return;
+  try {
+    const { distinctId, props } = await mcpBase(env, userId, now);
+    await postCaptures(env, [
+      {
+        api_key: env.POSTHOG_KEY?.trim(),
+        event: "memory_recall_telemetry",
+        distinct_id: distinctId,
+        properties: {
+          ...props,
+          tool: payload.tool,
+          endpoint: payload.endpoint,
+          recall: payload.recall,
+          scopes: payload.scopes,
+          hitCount: payload.hitCount,
+          latencyMs: payload.latencyMs,
+          clientProduct: payload.clientProduct,
+          auth_kind: normalizeMcpAuthKind(authKind),
+        },
+      },
+    ]);
+  } catch (e) {
+    logWarn("analytics_send_failed", {
+      code: e instanceof Error ? e.name : "error",
+    });
+  }
+}
+
+/**
+ * Emits a privacy-safe structured server log (`memory_recall_telemetry`) on
+ * every install and, when hosted MCP tracking (`analytics.mcp_tracking`) is
+ * enabled with `ctx.waitUntil`, enqueues the matching PostHog event. Never
+ * blocks or throws; never logs queries, titles, bodies, summaries, or PII.
+ */
+export function trackMemoryRecallTelemetry(
+  env: Env,
+  flags: Pick<RuntimeFlags, typeof ANALYTICS_MCP_TRACKING_FLAG> | undefined,
+  input: MemoryRecallTelemetryInput,
+  ctx?: Ctx,
+): void {
+  const payload = sanitizeMemoryRecallTelemetry(input);
+  if (!payload) return;
+  logInfo("memory_recall_telemetry", {
+    tool: payload.tool,
+    endpoint: payload.endpoint,
+    recall: payload.recall,
+    scopes: payload.scopes.join(","),
+    hitCount: payload.hitCount,
+    latencyMs: payload.latencyMs,
+    clientProduct: payload.clientProduct,
+  });
+  if (!mcpTrackingOn(env, flags)) return;
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
+  if (!isTrackableMember(input.userId, input.userRole)) return;
+  ctx.waitUntil(
+    sendMemoryRecallTelemetry(
+      env,
+      input.userId,
+      input.userRole,
+      payload,
+      input.authKind,
+    ),
+  );
 }
