@@ -125,6 +125,7 @@ function ConnectorRow({
   item,
   host,
   theme,
+  os,
   onConnect,
   onDisconnect,
   onRestartApp,
@@ -150,14 +151,23 @@ function ConnectorRow({
   ].includes(status);
   const connected = verified(item);
   const reopen = status === "restart_needed";
-  const rawIssue = !busy && repairIssue(item);
+  const canAutoRestart =
+    Boolean(onRestartApp) &&
+    (item.canRestart !== undefined ? item.canRestart : os !== "win");
+  const on = connected || reopen;
+  const rawIssue =
+    !busy &&
+    (on && item.memoryFailed
+      ? item.disconnectFailed
+        ? item.note
+        : undefined
+      : repairIssue(item));
   const issue =
     rawIssue && !item.backup && sharedError && rawIssue === sharedError
       ? undefined
       : rawIssue;
   const damage =
     status === "config_error" || item.detectedStatus === "config_error";
-  const on = connected || reopen;
   const toggle = () => {
     if (on) onDisconnect?.(id);
     else if (status === "unreadable") onRedetect();
@@ -232,15 +242,21 @@ function ConnectorRow({
           <span>
             {item.restartFailed
               ? item.note
-              : `${name} is open — reopen it once so its new tools appear.`}
+              : canAutoRestart
+                ? `${name} is open — reopen it once so its new tools appear.`
+                : `Quit and reopen ${name} so its new tools appear.`}
           </span>
-          {onRestartApp && (
+          {canAutoRestart ? (
             <button
               type="button"
               className="oa-btn sm"
-              onClick={() => onRestartApp(id)}
+              onClick={() => onRestartApp?.(id)}
             >
               Reopen {id === "claude-desktop" ? "Claude" : name}
+            </button>
+          ) : (
+            <button type="button" className="oa-btn sm" onClick={onRedetect}>
+              Re-check
             </button>
           )}
         </div>

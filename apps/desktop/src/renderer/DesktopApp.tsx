@@ -7,7 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
-import { signInFailure } from "../sign-in.ts";
+import { signInFailure, signInFailureOrigin } from "../sign-in.ts";
+import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import {
   type Section,
@@ -272,6 +273,9 @@ function parseConnectors(raw: unknown): ConnectorItemState[] {
       configured: obj.configured === true,
       localVerified: obj.localVerified === true,
       memoryFailed: obj.memoryFailed === true,
+      ...(typeof obj.canRestart === "boolean"
+        ? { canRestart: obj.canRestart }
+        : {}),
       error: typeof obj.error === "string" ? obj.error : undefined,
       proof:
         item.proof && typeof item.proof.delivered === "boolean"
@@ -500,6 +504,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [signInWaitingOrigin, setSignInWaitingOrigin] = useState<string | null>(
     null,
   );
+  const [signInServerError, setSignInServerError] = useState<string | null>(
+    null,
+  );
   const [authIssue, setAuthIssue] = useState<DesktopAuthIssue | null>(null);
   // "Sign in again" leaves the Session Expired card for the browser sign-in.
   const [leftExpiredCard, setLeftExpiredCard] = useState(false);
@@ -514,6 +521,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const tabRetryInFlightRef = useRef(new Set<string>());
   const hasEditedWorkspaceInputRef = useRef(false);
   const signInAttemptRef = useRef<symbol | null>(null);
+  const signInWaitingAttemptRef = useRef<symbol | null>(null);
   const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
@@ -846,15 +854,33 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const handleStartSignIn = (origin: string) => {
     const attemptId = Symbol();
     signInAttemptRef.current = attemptId;
+    signInWaitingAttemptRef.current = attemptId;
+    setSignInServerError(null);
     setSignInWaitingOrigin(origin);
     setSignInMode("waiting");
     if (!bridge) return;
     void bridge.auth
       .startSignIn(origin)
       .then((result) => {
+        if (signInWaitingAttemptRef.current === attemptId)
+          signInWaitingAttemptRef.current = null;
         if (signInAttemptRef.current !== attemptId) return;
         const failure = signInFailure(result);
         if (failure) {
+          const knownOrigin = signInFailureOrigin(result);
+          if (knownOrigin) {
+            setSignInWaitingOrigin(knownOrigin);
+            const formatted = formatSavedWorkspaceInput(knownOrigin);
+            if (formatted) {
+              hasEditedWorkspaceInputRef.current = true;
+              setSignInWorkspaceInput(formatted);
+            }
+            if (origin === SIGNUP_ORIGIN && failure === "error") {
+              setSignInServerError(
+                "Your workspace was created, but we couldn’t finish signing in. Try again to connect.",
+              );
+            }
+          }
           setSignInMode(failure);
           return;
         }
@@ -867,12 +893,36 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         });
       })
       .catch(() => {
+        if (signInWaitingAttemptRef.current === attemptId)
+          signInWaitingAttemptRef.current = null;
         if (signInAttemptRef.current === attemptId) setSignInMode("error");
       })
       .finally(() => {
+        if (signInWaitingAttemptRef.current === attemptId)
+          signInWaitingAttemptRef.current = null;
         if (signInAttemptRef.current === attemptId)
           signInAttemptRef.current = null;
       });
+  };
+
+  const handleReopenBrowser = (origin: string) => {
+    const waitingAttempt = signInWaitingAttemptRef.current;
+    if (!waitingAttempt) return;
+    if (bridge?.auth.reopenBrowser) {
+      void bridge.auth
+        .reopenBrowser()
+        .then((res) => {
+          if (
+            !parseOk(res) &&
+            signInWaitingAttemptRef.current === waitingAttempt
+          ) {
+            handleStartSignIn(origin);
+          }
+        })
+        .catch(() => undefined);
+      return;
+    }
+    handleStartSignIn(origin);
   };
 
   const handleRetryAuth = useCallback(() => {
@@ -1096,6 +1146,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   function cancelSwitch() {
     if (signInAttemptRef.current) {
       signInAttemptRef.current = null;
+      signInWaitingAttemptRef.current = null;
       void bridge?.auth.cancelSignIn?.().catch(() => undefined);
     }
     setSignInWaitingOrigin(null);
@@ -1234,6 +1285,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       signInMode={signInMode}
       signInWorkspaceInput={signInWorkspaceInput}
       signInWaitingOrigin={signInWaitingOrigin}
+      signInServerError={signInServerError}
       workspaceHost={workspaceHost}
       workspaceOrigin={workspaceOrigin}
       soloRecovery={soloRecovery}
@@ -1291,9 +1343,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       onLocateFolder={bridge?.folders.locate}
       onStartSignIn={handleStartSignIn}
-      onReopenBrowser={handleStartSignIn}
+      onReopenBrowser={handleReopenBrowser}
+      onClearSignInError={() => setSignInServerError(null)}
       onCancelSignIn={() => {
         signInAttemptRef.current = null;
+        signInWaitingAttemptRef.current = null;
         setSignInMode("cancelled");
         void bridge?.auth.cancelSignIn?.().catch(() => undefined);
       }}
@@ -1302,6 +1356,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setSignInWorkspaceInput(value);
       }}
       onSignInModeChange={(nextMode) => {
+        if (nextMode !== "waiting") signInWaitingAttemptRef.current = null;
         setSignInMode(nextMode);
       }}
       onUseCustomServer={

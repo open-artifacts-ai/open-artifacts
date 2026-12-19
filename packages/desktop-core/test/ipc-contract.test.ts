@@ -23,6 +23,17 @@ describe("desktop IPC contract", () => {
 
   it("requires pinned app://desktop main-frame sender on every IPC request", () => {
     expect(
+      validateIpcRequest("auth:reopen-browser", {}, { sender: VALID_SENDER }),
+    ).toEqual({});
+    expect(() =>
+      validateIpcRequest(
+        "auth:reopen-browser",
+        { url: "https://evil.example" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
+
+    expect(
       validateIpcRequest("app:status", {}, { sender: VALID_SENDER }),
     ).toEqual({});
 

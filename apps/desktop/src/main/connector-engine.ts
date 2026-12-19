@@ -38,7 +38,10 @@ import {
   receiptProof,
   registeredAttempt,
 } from "./connector-receipts.ts";
-import { claudeDesktopRunning } from "./connector-restart.ts";
+import {
+  canRestartConnectorApp,
+  claudeDesktopRunning,
+} from "./connector-restart.ts";
 import {
   createConnectorVerifier,
   type Launch,
@@ -196,8 +199,9 @@ export function createConnectorEngine(deps: EngineOptions) {
     });
     // Review, cancellation and superseded attempts are not setup errors.
     if (
-      !result.ok &&
-      !["confirm", "cancel", "shown", "changed"].includes(result.error)
+      (!result.ok &&
+        !["confirm", "cancel", "shown", "changed"].includes(result.error)) ||
+      (result.ok && result.memoryFailed)
     )
       logDesktop(
         busHome,
@@ -440,7 +444,11 @@ export function createConnectorEngine(deps: EngineOptions) {
         checks.delete(id);
         return failure(id, "changed");
       }
-      if (!result.ok) {
+      const memoryFailed =
+        !result.ok &&
+        result.services?.main.ok === true &&
+        result.services.memory?.ok === false;
+      if (!result.ok && !memoryFailed) {
         fail(result.error, result.services);
         return {
           ...result,
@@ -470,6 +478,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         stamp: saved.stamp,
         status,
         services: result.services,
+        ...(memoryFailed ? { error: result.error } : {}),
         ...(id === "opencode" && options.openCodePlugin
           ? {
               openCode: {
@@ -480,7 +489,15 @@ export function createConnectorEngine(deps: EngineOptions) {
           : {}),
       });
       receipts.reset();
-      return { ...result, status, memoryFailed: false };
+      return {
+        ok: true,
+        id,
+        status,
+        configPath: result.configPath,
+        changed: result.ok ? result.changed : saved.stamp !== item.stamp,
+        memoryFailed,
+        services: result.services,
+      };
     } catch (error) {
       return fail(setupDiagnostic(error));
     } finally {
@@ -522,6 +539,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         backup: backups.has(id),
         configured: !!row.stamp,
         ...verification,
+        canRestart: canRestartConnectorApp(id, platform),
         memoryFailed: check?.services?.memory?.ok === false,
         localVerified:
           !!row.exact &&
