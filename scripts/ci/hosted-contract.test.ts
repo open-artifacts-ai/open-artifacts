@@ -90,6 +90,12 @@ describe("the public hosted contract", () => {
       auth: "org",
       interactive: true,
     });
+    expect(data.routes["GET /api/v1/bus/agent-profile"]).toEqual({
+      auth: "org",
+      action: "mcp.connect",
+      interactive: true,
+      runtimeFlags: ["agents.consolidated_view"],
+    });
     expect(data.routes["GET /api/v1/me"]).toMatchObject({
       auth: "user",
       readOnlyToken: true,

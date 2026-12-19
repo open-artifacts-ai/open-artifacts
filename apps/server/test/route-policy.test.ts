@@ -9,6 +9,7 @@ import {
   ROUTE_POLICY,
   TOOL_POLICY,
 } from "../src/auth/route-policy.js";
+import { INTERACTIVE_ROUTES } from "../src/auth/route-policy-table.js";
 import { contentApp } from "../src/content/app.js";
 import manifest from "../src/mcp/tool-manifest.json";
 import { docToolOff } from "../src/services/doc-switch.js";
@@ -51,6 +52,12 @@ describe("policy coverage", () => {
         .sort(),
     ).toEqual(manifest.map((t) => t.name).sort());
   });
+  it("every INTERACTIVE_ROUTES entry has a policy, including GET /api/v1/bus/agent-profile", () => {
+    expect([...INTERACTIVE_ROUTES].filter((k) => !(k in ROUTE_POLICY))).toEqual(
+      [],
+    );
+    expect(INTERACTIVE_ROUTES.has("GET /api/v1/bus/agent-profile")).toBe(true);
+  });
   it("an unlisted route answers 404 even when mounted", async () => {
     const a = createApp((x) => {
       x.get("/api/v1/unlisted", (c) => c.json({ leaked: true }));
@@ -89,12 +96,14 @@ const send = (
 describe("enforcement", () => {
   const tag = newId().slice(0, 6).toLowerCase();
   let ownerCookie: string;
+  let ownerPat: string;
   let strangerCookie: string;
   let strangerPat: string;
   let id: string;
   beforeAll(async () => {
     const owner = await login(`rp-owner-${tag}@x.com`);
     ownerCookie = owner.cookie;
+    ownerPat = (await createPat(env, owner.userId, "rp-owner")).token;
     const stranger = await login(`rp-stranger-${tag}@x.com`);
     strangerCookie = stranger.cookie;
     strangerPat = (await createPat(env, stranger.userId, "rp")).token;
@@ -199,5 +208,22 @@ describe("enforcement", () => {
       const r = await api(app as never, p, ownerCookie);
       expect(r.status, p).toBe(200);
     }
+  });
+
+  it("GET /api/v1/bus/agent-profile requires an interactive session and refuses tokens", async () => {
+    const disabled = { ...env, FLAG_OVERRIDES: "agents.consolidated_view=0" };
+    const enabled = { ...env, FLAG_OVERRIDES: "agents.consolidated_view=1" };
+    const path = `${R.busAgentProfile}?session=agent1`;
+    expect(
+      (await api(app as never, path, ownerCookie, {}, disabled)).status,
+    ).toBe(404);
+    expect((await api(app as never, path, null, {}, enabled)).status).toBe(401);
+    expect((await api(app as never, path, ownerPat, {}, enabled)).status).toBe(
+      404,
+    );
+    expect(
+      (await api(app as never, R.busAgentProfile, ownerCookie, {}, enabled))
+        .status,
+    ).toBe(400);
   });
 });

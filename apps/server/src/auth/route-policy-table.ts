@@ -1181,6 +1181,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "PUT /api/v1/bus/run-version",
   "PUT /api/v1/bus/updates-paused",
   "POST /api/v1/bus/machines/:id/install-now",
+  "GET /api/v1/bus/agent-profile",
   "POST /api/v1/bus/roles",
   "PUT /api/v1/bus/roles",
   "DELETE /api/v1/bus/roles/:id",
