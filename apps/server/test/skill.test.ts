@@ -431,6 +431,25 @@ describe("skill.md drift", () => {
         tools.map((t) => t.name).sort(),
       );
       expect(sections.has("bus_role_propose"), label).toBe(expectBus);
+      const core = await skill(e);
+      expect(core.includes("bus_role_propose"), label).toBe(expectBus);
+      if (expectBus) {
+        for (const text of [
+          core,
+          tools.find((t) => t.name === "bus_role_propose")?.description,
+        ]) {
+          expect(text).toContain(
+            "set_status only edits display text. It never claims or transfers roles",
+          );
+          expect(text).toContain(
+            "For either, call bus_role_propose on the Open Artifacts MCP server",
+          );
+          expect(text).toContain("directly to the user in chat");
+          expect(text).toContain(
+            "Never publish it in an artifact, comment, or Ask card",
+          );
+        }
+      }
       expect(setupMd, label).toContain(
         `tools/list shows the ${tools.length} tools`,
       );

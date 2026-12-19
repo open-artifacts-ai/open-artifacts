@@ -176,6 +176,12 @@ describe("role handover over /mcp always requires browser confirmation (#3393)",
     });
     expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
     expect(r.structuredContent).toHaveProperty("confirmUrl");
+    const text = JSON.stringify(r.content);
+    expect(text).toContain("directly to the user in chat");
+    expect(text).toContain(
+      "Never publish it in an artifact, comment, or Ask card",
+    );
+    expect(text).toContain("never claims or transfers roles");
     expect(r.structuredContent).not.toHaveProperty("handedOver");
     const confirmUrl = (r.structuredContent as { confirmUrl: string })
       .confirmUrl;

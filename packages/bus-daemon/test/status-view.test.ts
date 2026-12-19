@@ -19,6 +19,7 @@ async function bus(name: string, silent = false, server_version = GATE) {
     h.toDaemon({
       id: f.id,
       type: "roster",
+      self_role: name === "A" ? { name: "Design", namespace: "team" } : null,
       agents: [
         {
           bus_name: "other",
@@ -102,6 +103,7 @@ describe("self with row", () => {
       type: "agent",
       agent: {
         name: "A",
+        role: { name: "Design", namespace: "team" },
         namespace: "ns",
         status: "working",
         status_label: "writing tests",
@@ -113,11 +115,21 @@ describe("self with row", () => {
     ]);
   });
 
+  it("reports a confirmed absence of a role", async () => {
+    const h = await bus("B");
+    const b = await h.adapter("B");
+    expect(await b.request({ type: "self", row: true })).toMatchObject({
+      type: "agent",
+      agent: { role: null },
+    });
+  });
+
   it("without row: no hub round trip and no status", async () => {
     const h = await bus("A");
     const a = await h.adapter("A", { client_version: GATE });
     const before = h.of("list").length;
     const r = await a.request({ type: "self" });
+    expect(r.type === "agent" && r.agent).not.toHaveProperty("role");
     expect(r.type === "agent" && r.agent).not.toHaveProperty("status");
     await h.quiet();
     expect(h.of("list").length).toBe(before);
@@ -128,6 +140,7 @@ describe("self with row", () => {
     const a = await h.adapter("A", { client_version: GATE });
     const r = await a.request({ type: "self", row: true });
     expect(r).toMatchObject({ type: "agent", agent: { name: "A" } });
+    expect(r.type === "agent" && r.agent).not.toHaveProperty("role");
     expect(r.type === "agent" && r.agent).not.toHaveProperty("status");
   });
 });

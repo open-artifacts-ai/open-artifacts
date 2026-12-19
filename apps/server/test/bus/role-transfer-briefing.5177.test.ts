@@ -61,6 +61,7 @@ async function setupHub(
     BUS_CAPS.roles,
     BUS_CAPS.links,
     BUS_CAPS.deliveryMeta,
+    BUS_CAPS.selfRole,
   ],
 ) {
   const m = await member();
@@ -120,6 +121,10 @@ describe("role transfer handoff briefing (#5177)", () => {
       (f): f is DeliverFrame => f.type === "deliver",
     );
     expect(initDelivers).toHaveLength(0);
+    await s.sql(
+      `update agents set status = 'idle', status_label = 'Design', status_next = '{"state":"working","label":"Design"}' where id = ?`,
+      old.id,
+    );
 
     const transfer = await s.hub.putRole(s.space, role, next.id);
     expect(transfer.ok).toBe(true);
@@ -133,6 +138,10 @@ describe("role transfer handoff briefing (#5177)", () => {
     const incoming = delivers.find((f) => f.to_ref === next.ref);
 
     expect(outgoing).toBeDefined();
+    expect(outgoing?.body).toContain("Active git worktrees");
+    expect(outgoing?.body).toContain("running subagents or workers");
+    expect(outgoing?.body).not.toContain("\u2014");
+    expect(incoming?.body).not.toContain("\u2014");
     expect(outgoing?.body).toContain(
       `Your role "${role}" moved to ${next.name}.`,
     );
@@ -159,6 +168,24 @@ describe("role transfer handoff briefing (#5177)", () => {
       "previous holder was notified and prompted to send you one concise handoff briefing over oa_bus",
     );
     expect(incoming?.body).not.toContain("offline or unreachable");
+
+    expect(
+      await s.sql(
+        "select status_label, status_next from agents where id = ?",
+        old.id,
+      ),
+    ).toEqual([{ status_label: null, status_next: '{"state":"working"}' }]);
+    for (const [ref, expected] of [
+      [old.ref, null],
+      [next.ref, { name: role, namespace: s.space }],
+    ] as const) {
+      s.d.send({ v: 1, id: id("roles"), type: "list", from_ref: ref } as never);
+      const roster = await waitFor(s.d, "roster");
+      expect(roster.self_role).toEqual(expected);
+      expect(roster.agents.some((a) => a.status_label === "Design")).toBe(
+        false,
+      );
+    }
 
     // Outgoing holder can immediately send the briefing to `role` and it routes to `next`.
     const sendId = id("send");
