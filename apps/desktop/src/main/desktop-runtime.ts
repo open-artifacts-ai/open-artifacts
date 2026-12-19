@@ -95,6 +95,8 @@ export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
   workspaceContents?: WorkspaceContents;
   openPresenter?(url: string): Promise<void>;
   command?(action: string, query?: string): Promise<void>;
+  setHistoryState?(back: boolean, forward: boolean): void;
+  cancelSwipe?(): void;
   notifyWorkspace?(
     dispatch: (
       payload: unknown,
@@ -114,6 +116,8 @@ export interface DesktopWindowHost {
     rect: import("@oa/desktop-core").SettingsSlot | null,
   ): void;
   updateHistory?(back: boolean, forward: boolean): void;
+  onWheelHistoryCommit?(direction: "back" | "forward"): void;
+  canAcceptIframeKey?(direction: "back" | "forward"): boolean;
   minimize(): void;
   maximize(): void;
   close(): void;
@@ -282,6 +286,7 @@ export interface DesktopRuntime {
   stop(): void;
   handleWindowResize(): void;
   navigateHistory(direction: "back" | "forward"): boolean;
+  cancelSwipe?(): void;
   handleWorkspaceLink(link: string): void;
   openFile(path: string): void;
   command(action: string): Promise<void>;
@@ -1133,10 +1138,15 @@ export function createDesktopRuntime(
 
   function updateHistory(tab: DesktopTabSummary | undefined) {
     const active = historyAvailable(tab) ? tab : undefined;
-    opts.windowHost.updateHistory?.(
-      !!active?.canGoBack,
-      !!active?.canGoForward,
-    );
+    const back = !!active?.canGoBack;
+    const forward = !!active?.canGoForward;
+    opts.windowHost.updateHistory?.(back, forward);
+    for (const [id, view] of viewsByTabId.entries()) {
+      view.setHistoryState?.(
+        active?.id === id && back,
+        active?.id === id && forward,
+      );
+    }
   }
 
   function navigateHistory(direction: "back" | "forward") {
@@ -1784,7 +1794,10 @@ export function createDesktopRuntime(
     closingTab = undefined;
     pendingFile = undefined;
     files.reset();
-    for (const view of viewsByTabId.values()) view.invalidate?.();
+    for (const view of viewsByTabId.values()) {
+      view.cancelSwipe?.();
+      view.invalidate?.();
+    }
   }
   function openFile(path: string) {
     opts.windowHost.focus();
@@ -1880,10 +1893,19 @@ export function createDesktopRuntime(
         opts.windowHost.settingsSlot?.(sender, rect);
       }
     },
-    navigateHistory: (sender, direction) => {
+    navigateHistory: (sender, direction, source) => {
       const activeId = tabManager.getTabBarSnapshot().activeTabId;
-      if (viewsByTabId.get(activeId)?.workspaceContents === sender)
-        navigateHistory(direction);
+      if (viewsByTabId.get(activeId)?.workspaceContents === sender) {
+        if (source === "iframe-key") {
+          if (!opts.windowHost.canAcceptIframeKey?.(direction)) {
+            return;
+          }
+        }
+        const navigated = navigateHistory(direction);
+        if (navigated && (source === "wheel" || source === "iframe-wheel")) {
+          opts.windowHost.onWheelHistoryCommit?.(direction);
+        }
+      }
     },
     generation: () => signInGeneration,
     async openPresenter(sender, url) {
@@ -2749,6 +2771,9 @@ export function createDesktopRuntime(
       ),
     tabManager: wrappedTabManager,
     navigateHistory,
+    cancelSwipe() {
+      for (const view of viewsByTabId.values()) view.cancelSwipe?.();
+    },
     handleWorkspaceLink,
     openFile,
     command,

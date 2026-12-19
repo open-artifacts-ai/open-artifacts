@@ -82,6 +82,7 @@ const request = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("history"),
     direction: z.enum(["back", "forward"]),
+    source: z.enum(["wheel", "key", "iframe-wheel", "iframe-key"]).optional(),
   }),
   z.strictObject({ action: z.literal("authorize") }),
   z.strictObject({ action: z.literal("state") }),
@@ -124,7 +125,11 @@ export function registerWorkspaceIpc(opts: {
     rect: import("@oa/desktop-core").SettingsSlot | null,
   ): void;
   openPresenter?(sender: unknown, url: string): Promise<void>;
-  navigateHistory?(sender: unknown, direction: "back" | "forward"): void;
+  navigateHistory?(
+    sender: unknown,
+    direction: "back" | "forward",
+    source?: "wheel" | "key" | "iframe-wheel" | "iframe-key",
+  ): void;
   notification?(sender: unknown, test: boolean): string;
   origin(): string | null;
   generation(): number;
@@ -171,7 +176,11 @@ export function registerWorkspaceIpc(opts: {
         if (!opts.openPresenter) throw new Error("Presenter unavailable");
         return opts.openPresenter(event.sender, data.url);
       case "history":
-        return opts.navigateHistory?.(event.sender, data.direction);
+        return opts.navigateHistory?.(
+          event.sender,
+          data.direction,
+          data.source,
+        );
       case "authorize":
         return origin;
       case "state":

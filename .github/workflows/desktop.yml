@@ -72,8 +72,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build desktop & workspace dependencies
-        run: pnpm --filter @oa/desktop... run build
+      - name: Build desktop, runtime & workspace dependencies
+        run: pnpm --filter @oa/desktop... --filter @oa/runtime run build
 
       - name: Stage bundled oa-bus runtime
         run: pnpm --filter @oa/desktop run stage:bus
@@ -135,8 +135,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build desktop & workspace dependencies
-        run: pnpm --filter @oa/desktop... run build
+      - name: Build desktop, runtime & workspace dependencies
+        run: pnpm --filter @oa/desktop... --filter @oa/runtime run build
 
       - name: Stage bundled oa-bus runtime
         run: pnpm --filter @oa/desktop run stage:bus
@@ -188,8 +188,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build desktop & workspace dependencies
-        run: pnpm --filter @oa/desktop... run build
+      - name: Build desktop, runtime & workspace dependencies
+        run: pnpm --filter @oa/desktop... --filter @oa/runtime run build
 
       - name: Stage bundled oa-bus runtime
         run: pnpm --filter @oa/desktop run stage:bus

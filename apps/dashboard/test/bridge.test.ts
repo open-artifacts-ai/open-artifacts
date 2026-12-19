@@ -2142,4 +2142,144 @@ describe("host-mediated agent actions (#5034)", () => {
     bridge.setAgentRun(run);
     expect(post).not.toHaveBeenCalled();
   });
+
+  it("sets up private MessageChannel swipe port on hello and rejects window swipe.wheel (#5227)", async () => {
+    const portMessages: Array<{
+      data: unknown;
+      origin: string;
+      transfer?: unknown[];
+    }> = [];
+    const origPost = contentWindow.postMessage;
+    contentWindow.postMessage = vi.fn(
+      (data: unknown, origin: string, transfer?: unknown[]) => {
+        portMessages.push({ data, origin, transfer });
+      },
+    );
+    const bridge = createBridge({
+      iframe,
+      url: URL_,
+      artifact: ART,
+      version: 1,
+      viewer: VIEWER,
+      theme: "light",
+      onPdfText: vi.fn(),
+      onThumb: vi.fn(),
+    });
+    live.push(bridge);
+    const wheelEvents: Array<Record<string, unknown>> = [];
+    const keyEvents: Array<Record<string, unknown>> = [];
+    const onWheel = (e: Event) =>
+      wheelEvents.push((e as CustomEvent).detail as Record<string, unknown>);
+    const onKey = (e: Event) =>
+      keyEvents.push((e as CustomEvent).detail as Record<string, unknown>);
+    window.addEventListener("oa-desktop-frame-wheel", onWheel);
+    window.addEventListener("oa-desktop-frame-key", onKey);
+    const prevDesktop = window.oaDesktop;
+    try {
+      // Non-Desktop browser does not create a swipe port or forward swipe.key.
+      delete (window as { oaDesktop?: unknown }).oaDesktop;
+      send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
+      send({ oa: 1, type: "swipe.key", protocol: 1, direction: "back" });
+      expect(
+        portMessages.some(
+          (m) => (m.data as { t?: string } | null)?.t === "swipe.port",
+        ),
+      ).toBe(false);
+      expect(keyEvents).toHaveLength(0);
+
+      // Desktop creates a private MessageChannel on hello and transfers port2.
+      (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
+      send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
+      const portMsgs = portMessages.filter(
+        (m) => (m.data as { t?: string } | null)?.t === "swipe.port",
+      );
+      expect(portMsgs).toHaveLength(1);
+      const portMsg = portMsgs[0];
+      expect(portMsg?.transfer).toHaveLength(1);
+      const port2 = portMsg?.transfer?.[0] as MessagePort;
+      expect(port2).toBeInstanceOf(MessagePort);
+
+      // A duplicate hello from an untrusted artifact script MUST NOT mint or
+      // transfer a second swipe.port.
+      send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
+      expect(
+        portMessages.filter(
+          (m) => (m.data as { t?: string } | null)?.t === "swipe.port",
+        ),
+      ).toHaveLength(1);
+
+      // Window-level swipe.wheel is ALWAYS ignored (must arrive on private port1).
+      send({
+        oa: 1,
+        type: "swipe.wheel",
+        protocol: 1,
+        deltaX: -120,
+        deltaY: 0,
+        cancelable: true,
+      });
+      expect(wheelEvents).toHaveLength(0);
+
+      // Valid swipe.key forwards in Desktop; bad origin/direction rejected.
+      send({ oa: 1, type: "swipe.key", protocol: 1, direction: "forward" });
+      send(
+        { oa: 1, type: "swipe.key", protocol: 1, direction: "back" },
+        { origin: "https://evil.test" },
+      );
+      send({ oa: 1, type: "swipe.key", protocol: 1, direction: "up" });
+      expect(keyEvents).toEqual([{ direction: "forward" }]);
+
+      // Deliver a valid wheel sample over the private MessageChannel port2 -> port1.
+      await new Promise<void>((resolve, reject) => {
+        const done = () => {
+          try {
+            expect(wheelEvents).toHaveLength(1);
+            expect(wheelEvents[0]).toMatchObject({
+              deltaX: -2000,
+              deltaY: 12,
+              cancelable: true,
+            });
+            expect(typeof wheelEvents[0]?.timeStamp).toBe("number");
+            resolve();
+          } catch (err) {
+            reject(err);
+          } finally {
+            const closeSpy = vi.spyOn(MessagePort.prototype, "close");
+            bridge.dispose();
+            expect(closeSpy).toHaveBeenCalledTimes(1);
+            closeSpy.mockRestore();
+            port2.close();
+          }
+        };
+        window.addEventListener("oa-desktop-frame-wheel", done, { once: true });
+        // Invalid payloads on port are ignored.
+        port2.postMessage({
+          oa: 1,
+          type: "swipe.wheel",
+          deltaX: Number.NaN,
+          deltaY: 0,
+          cancelable: true,
+        });
+        port2.postMessage({
+          oa: 1,
+          type: "swipe.wheel",
+          deltaX: -100,
+          deltaY: 0,
+          cancelable: true,
+          extra: 1,
+        });
+        port2.postMessage({
+          oa: 1,
+          type: "swipe.wheel",
+          deltaX: -5000,
+          deltaY: 12,
+          cancelable: true,
+        });
+      });
+    } finally {
+      contentWindow.postMessage = origPost;
+      window.removeEventListener("oa-desktop-frame-wheel", onWheel);
+      window.removeEventListener("oa-desktop-frame-key", onKey);
+      (window as { oaDesktop?: unknown }).oaDesktop = prevDesktop;
+    }
+  });
 });

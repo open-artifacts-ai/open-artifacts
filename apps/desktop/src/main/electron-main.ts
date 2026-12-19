@@ -20,6 +20,7 @@ import {
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
+import { SWIPE_HARDWARE_GATE_MS } from "../preload/swipe-nav.ts";
 import { SignInError } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { applicationMenu } from "./app-menu.ts";
@@ -957,6 +958,12 @@ export async function bootElectronDesktop(
   ];
 
   let runtimeRef: DesktopRuntime | null = null;
+  let lastWheelCommit: { direction: "back" | "forward"; at: number } | null =
+    null;
+  let lastHardwareCmdArrow: {
+    direction: "back" | "forward";
+    at: number;
+  } | null = null;
 
   // A frameless window can deliver keys directly to its focused child view
   // without dispatching an application menu accelerator.
@@ -1426,6 +1433,21 @@ export async function bootElectronDesktop(
         slot = { owner: sender, rect };
         placeSettings();
       },
+      onWheelHistoryCommit: (direction) => {
+        lastWheelCommit = { direction, at: Date.now() };
+      },
+      canAcceptIframeKey: (direction) => {
+        const now = Date.now();
+        if (
+          lastHardwareCmdArrow &&
+          lastHardwareCmdArrow.direction === direction &&
+          now - lastHardwareCmdArrow.at <= SWIPE_HARDWARE_GATE_MS
+        ) {
+          lastHardwareCmdArrow = null;
+          return true;
+        }
+        return false;
+      },
       updateHistory: (back, forward) => {
         const menu = Menu?.getApplicationMenu?.();
         const previous = menu?.getMenuItemById("oa-back");
@@ -1478,15 +1500,63 @@ export async function bootElectronDesktop(
       const wc = view.webContents;
       const valid = () => !!runtimeRef?.isWorkspace(wc);
       find.watch(wc);
+      let historyState = { canGoBack: false, canGoForward: false };
       const document = workspaceDocument(
         wc,
         source,
         platform === "darwin",
         valid,
+        () => historyState,
       );
+      const setHistoryState = (canGoBack: boolean, canGoForward: boolean) => {
+        historyState = {
+          canGoBack: canGoBack === true,
+          canGoForward: canGoForward === true,
+        };
+        document.setHistory(historyState);
+      };
+      const cancelSwipe = () => {
+        document.cancelSwipe();
+      };
+      const cancelUncommittedSwipe = () => {
+        document.cancelUncommittedSwipe();
+      };
+      // Record real OS macOS Cmd+Arrow keyDown timestamps so untrusted
+      // artifact iframes cannot trigger navigation via forged swipe.key posts.
+      wc.on("before-input-event", (_event, raw) => {
+        if (platform !== "darwin") return;
+        const input = raw as {
+          type?: string;
+          key?: string;
+          meta?: boolean;
+          shift?: boolean;
+          alt?: boolean;
+          control?: boolean;
+          isComposing?: boolean;
+        };
+        if (
+          input?.type !== "keyDown" ||
+          input.isComposing ||
+          !input.meta ||
+          input.shift ||
+          input.alt ||
+          input.control
+        )
+          return;
+        const direction =
+          input.key === "ArrowLeft"
+            ? "back"
+            : input.key === "ArrowRight"
+              ? "forward"
+              : null;
+        if (!direction) return;
+        lastHardwareCmdArrow = { direction, at: Date.now() };
+      });
+      wc.on("blur", cancelSwipe);
       let presenter: InstanceType<typeof BrowserWindow> | undefined;
       let presenterTarget = "";
       const invalidate = () => {
+        cancelSwipe();
         find.reset(wc);
         clearSlot(wc);
         document.reset();
@@ -1495,7 +1565,12 @@ export async function bootElectronDesktop(
       };
       wc.on("did-navigate", invalidate);
       wc.on("did-navigate-in-page", (_, next, main) => {
-        if (main) find.reset(wc);
+        if (main) {
+          // Keep committed exit animations & momentum-tail preventDefault() alive
+          // across SPA back/forward navigations; only cancel uncommitted pulls.
+          cancelUncommittedSwipe();
+          find.reset(wc);
+        }
         if (main && presenter && !presenterUrl(String(next), presenterTarget))
           presenter.destroy?.();
       });
@@ -1626,6 +1701,8 @@ export async function bootElectronDesktop(
       return {
         invalidate,
         openPresenter,
+        setHistoryState,
+        cancelSwipe,
         notifyWorkspace: document.notify,
         command: async (action, query) => {
           if (action === "find") return find.open(wc);
@@ -1748,7 +1825,10 @@ export async function bootElectronDesktop(
         },
         setBounds: (bounds) => view.setBounds(bounds),
         setVisible: (visible) => {
-          if (!visible) find.reset(wc);
+          if (!visible) {
+            cancelSwipe();
+            find.reset(wc);
+          }
           view.setVisible(visible);
           if (visible) visibleContents = wc;
           else if (visibleContents === wc) visibleContents = undefined;
@@ -2074,10 +2154,26 @@ export async function bootElectronDesktop(
     if (command === "browser-backward") runtime.navigateHistory("back");
     if (command === "browser-forward") runtime.navigateHistory("forward");
   });
+  mainWindow.on("blur", () => {
+    runtime.cancelSwipe?.();
+  });
   if (mac)
     mainWindow.on("swipe", (_, direction) => {
-      if (direction === "left") runtime.navigateHistory("back");
-      if (direction === "right") runtime.navigateHistory("forward");
+      const target =
+        direction === "left"
+          ? "back"
+          : direction === "right"
+            ? "forward"
+            : null;
+      if (!target) return;
+      if (
+        lastWheelCommit &&
+        lastWheelCommit.direction === target &&
+        Date.now() - lastWheelCommit.at < 350
+      )
+        return;
+      runtime.cancelSwipe?.();
+      runtime.navigateHistory(target);
     });
 
   mainWindow.on("resize", () => {

@@ -30,7 +30,7 @@ export function isNavigationKey(key: unknown): key is string {
   return Object.values(NAV_SHORTCUT).some((chord) => chord[1] === key);
 }
 
-const EDITABLE =
+export const EDITABLE =
   'input, textarea, select, [contenteditable], [role="textbox"], .ProseMirror, .tiptap, .cm-editor, .CodeMirror';
 const OVERLAY = [
   "dialog[open]",
