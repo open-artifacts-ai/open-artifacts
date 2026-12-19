@@ -39,6 +39,7 @@ describe("hermes in the daemon", () => {
     };
     const a = await h.adapter("A", same);
     const b = await h.adapter("B", same);
+    await h.next("agent_up", 2);
     expect(h.of("agent_up").map((f) => f.agent_ref)).toEqual(["A", "B"]);
     const got: Record<string, Deliver[]> = { A: [], B: [] };
     for (const [ref, c] of [

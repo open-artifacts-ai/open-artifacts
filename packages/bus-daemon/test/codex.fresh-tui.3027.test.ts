@@ -3,7 +3,9 @@
 // yet). They must still join the bus at startup, work alongside other fresh or
 // resumed TUIs on the same shared PID, and upgrade seamlessly once the rollout
 // materializes for tool calls.
+import { EventEmitter } from "node:events";
 import {
+  type FSWatcher,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -25,6 +27,7 @@ import {
   parseLsofLockedHolders,
 } from "../src/codex-attest.ts";
 import { MAX_CONTROL_READS } from "../src/codex-control.ts";
+import { DEFAULT_WATCH_POLL_MS } from "../src/fs-watch.ts";
 import {
   daemonHarness,
   deliverFrame,
@@ -534,6 +537,97 @@ describe("bus-daemon fresh untouched Codex 0.172.0 TUI registration (#3027)", ()
     expect(c.welcome.type).toBe("welcome");
     c.close();
   });
+
+  it.each(["delivered", "lost"])(
+    "discovers two fresh untouched TUIs on the same shared PID when lock watch events are %s",
+    async (event) => {
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      });
+      const w = makeWorld();
+      const busDir = tmp("ob-bus3027-watch-det-");
+      writeCodexConfig(w.codexDir, busDir);
+      const locksDir = join(w.codexDir, "thread-writer-locks");
+      let notifyLock: ((name: string) => void) | undefined;
+
+      const h = await daemonHarness({
+        attest: undefined,
+        claude: { syncMs: 60_000 },
+        fsWatch: (path, _opts, listener) => {
+          if (path === locksDir) {
+            notifyLock = (name) => listener("rename", name);
+          }
+          return Object.assign(new EventEmitter(), {
+            close: () => {},
+            ref: () => {},
+            unref: () => {},
+          }) as unknown as FSWatcher;
+        },
+        codex: {
+          home: w.codexDir,
+          busHome: busDir,
+          discover: true,
+          procs: w.procs,
+          holding: w.holding,
+          holdersOf: w.holdersOf,
+          controlThreads: w.controlThreads,
+          watchLocks: true,
+          discoverDebounceMs: 10,
+          relockEvery: 1,
+          retryMs: 0,
+        },
+      });
+      expect(notifyLock).toBeDefined();
+
+      const up1 = waitForAgentUp(h, THREAD_FRESH);
+      const up2 = waitForAgentUp(h, THREAD_FRESH_2);
+
+      w.state.locks.set(THREAD_FRESH, [APP_PID]);
+      w.state.control.set(THREAD_FRESH, {
+        id: THREAD_FRESH,
+        cwd: CWD,
+        source: "vscode",
+        threadSource: "user",
+        parentThreadId: null,
+        attachedToThreadId: null,
+        ephemeral: false,
+        status: "idle",
+      });
+      writeLock(w.codexDir, THREAD_FRESH);
+
+      w.state.locks.set(THREAD_FRESH_2, [APP_PID]);
+      w.state.control.set(THREAD_FRESH_2, {
+        id: THREAD_FRESH_2,
+        cwd: CWD,
+        source: "vscode",
+        threadSource: "user",
+        parentThreadId: null,
+        attachedToThreadId: null,
+        ephemeral: false,
+        status: "idle",
+      });
+      writeLock(w.codexDir, THREAD_FRESH_2);
+
+      if (event === "delivered") {
+        notifyLock?.(`${THREAD_FRESH}.lock`);
+        notifyLock?.(`${THREAD_FRESH_2}.lock`);
+      }
+      await vi.advanceTimersByTimeAsync(
+        event === "delivered" ? 10 : DEFAULT_WATCH_POLL_MS + 10,
+      );
+
+      await Promise.all([up1, up2]);
+      await h.barrier();
+      expect(h.daemon.agents.byRef(THREAD_FRESH)?.live).toBe(true);
+      expect(h.daemon.agents.byRef(THREAD_FRESH_2)?.live).toBe(true);
+      expect(
+        h
+          .of("agent_up")
+          .map((f) => f.agent_ref)
+          .sort(),
+      ).toEqual([THREAD_FRESH, THREAD_FRESH_2].sort());
+    },
+  );
 
   it("delivers bus mail to a fresh untouched TUI before any prompt and late-acks once Codex materializes the rollout", async () => {
     const w = makeWorld();
