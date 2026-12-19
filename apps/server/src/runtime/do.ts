@@ -30,6 +30,7 @@ import {
   HELD_LAPSE_MS,
   isImmediateAsk,
   LIMITS,
+  type LivePresentationAction,
   OWN_WORDS_MAX,
   type Page,
   type PassAskBody,
@@ -166,6 +167,14 @@ import {
   withdrawTargets,
   withExtras,
 } from "./comments-store.js";
+import {
+  EVENTS_LIVE_PRESENT_HEADER,
+  EVENTS_LIVE_PRESENT_TAG,
+  LIVE_PRESENT_STATE_KEY,
+  type LivePresentationActionResult,
+  LivePresentationRoom,
+  type LivePresenter,
+} from "./live-presentation.js";
 import {
   INDEX_REPORT_MS,
   presenceStub,
@@ -659,6 +668,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       this.indexedAt = Number.NEGATIVE_INFINITY;
       for (const waiter of this.indexWaiters) waiter.done();
       this.inlineEditRoomState = null;
+      this.livePresentationRoomState = null;
       this.delivery = Promise.resolve();
       this.wordPreparing = 0;
       const due = [
@@ -668,6 +678,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         this.wordRetry()?.due,
         this.ctx.storage.kv.get<{ flushDueAt: number | null }>("ie:room")
           ?.flushDueAt,
+        this.livePresent().nextAlarmAt(),
       ];
       await this.ctx.storage.deleteAlarm();
       const runsDue = this.agentRuns.due();
@@ -1826,6 +1837,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     let tags: string[];
     let hello: string | null = null;
     let named: boolean | undefined;
+    let livePresent = false;
     let viewer: ReturnType<typeof parseViewer> = null;
     if (url.pathname === "/events") {
       const v = Number(req.headers.get(EVENTS_VERSION_HEADER));
@@ -1848,6 +1860,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
       tags = [EVENTS_TAG, pool, named ? EVENTS_NAMED_TAG : EVENTS_ANON_TAG];
       if (req.headers.get(EVENTS_COMMENTS_HEADER) === "1")
         tags.push(EVENTS_COMMENTS_TAG);
+      if (req.headers.get(EVENTS_LIVE_PRESENT_HEADER) === "1") {
+        livePresent = true;
+        tags.push(EVENTS_LIVE_PRESENT_TAG);
+      }
       if (userId && req.headers.get(EVENTS_AGENT_HEADER) === "1")
         tags.push(agentTag(userId));
       const tag = `ea:${actor}`;
@@ -1945,6 +1961,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (pair[1].readyState !== WebSocket.OPEN)
       return new Response(null, { status: 101, webSocket: pair[0] });
     if (hello) pair[1].send(hello);
+    if (livePresent) this.livePresent().onConnect(pair[1], true);
     if (viewer)
       await this.viewers.join(
         pair[1],
@@ -2484,6 +2501,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const ieNext = await this.inlineEditRoom().onAlarm(now);
       next = Math.min(next, ieNext);
     }
+    // #5256: auto-expire idle live presentation sessions without clobbering other alarms.
+    if (
+      this.livePresentationRoomState !== null ||
+      this.ctx.storage.kv.get(LIVE_PRESENT_STATE_KEY) !== undefined
+    ) {
+      const lpNext = this.livePresent().onAlarm(now);
+      next = Math.min(next, lpNext);
+    }
     const pendingHeld = this.pendingHeldRetry();
     if (pendingHeld) next = Math.min(next, pendingHeld.due);
     const pending = this.pendingIndex();
@@ -2646,6 +2671,28 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return this.inlineEditRoomState;
   }
 
+  private livePresentationRoomState: LivePresentationRoom | null = null;
+
+  private livePresent(): LivePresentationRoom {
+    if (!this.livePresentationRoomState) {
+      this.livePresentationRoomState = new LivePresentationRoom({
+        ctx: this.ctx,
+        eventsTag: EVENTS_TAG,
+        now: () => this.now(),
+        armAt: (t) => this.armAt(t),
+      });
+    }
+    return this.livePresentationRoomState;
+  }
+
+  /** #5256: Apply a Live Presentation control action (`start` | `sync` | `heartbeat` | `end`). */
+  async livePresentationAction(
+    action: LivePresentationAction,
+    presenter: LivePresenter,
+  ): Promise<LivePresentationActionResult> {
+    return this.livePresent().handleAction(action, presenter);
+  }
+
   /** Inline-edit room sockets accept typed JSON messages; subscribe-only feeds close with 1008. */
   override async webSocketMessage(
     ws: WebSocket,
@@ -2664,12 +2711,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    if (this.ctx.getTags(ws).includes(INLINE_EDIT_TAG)) {
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes(INLINE_EDIT_TAG)) {
       if (!ws.deserializeAttachment()) return;
       await this.inlineEditRoom().handleClose(ws, code);
       return;
     }
-    if (this.ctx.getTags(ws).includes(VIEWER_TAG)) await this.viewers.leave(ws);
+    if (tags.includes(VIEWER_TAG)) await this.viewers.leave(ws);
+    if (tags.includes(EVENTS_TAG)) this.livePresent().onSocketsClosed(ws);
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, "closed");
     } catch {
@@ -2678,11 +2727,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    if (this.ctx.getTags(ws).includes(INLINE_EDIT_TAG)) {
+    const tags = this.ctx.getTags(ws);
+    if (tags.includes(INLINE_EDIT_TAG)) {
       if (!ws.deserializeAttachment()) return;
       await this.inlineEditRoom().handleClose(ws, 1006);
-    } else if (this.ctx.getTags(ws).includes(VIEWER_TAG))
-      await this.viewers.leave(ws);
+    } else {
+      if (tags.includes(VIEWER_TAG)) await this.viewers.leave(ws);
+      if (tags.includes(EVENTS_TAG)) this.livePresent().onSocketsClosed(ws);
+    }
   }
 
   /**
@@ -2759,6 +2811,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
       this.ctx.storage.kv.get("ie:room") !== undefined
     ) {
       this.inlineEditRoom().onSocketsClosed(socks);
+    }
+    if (
+      this.livePresentationRoomState !== null ||
+      this.ctx.storage.kv.get(LIVE_PRESENT_STATE_KEY) !== undefined
+    ) {
+      this.livePresent().onSocketsClosed(socks);
     }
     await cleanup;
     return socks.size;
@@ -4923,6 +4981,7 @@ type RpcMethods =
   | "dedupLegacyMirrors"
   | "commentsImport"
   | "broadcastAiStatus"
+  | "livePresentationAction"
   | "destroy";
 
 /**

@@ -1781,6 +1781,14 @@
       ],
       "signedIn": true
     },
+    "POST /api/v1/artifacts/:id/presentation": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "slides.live_present"
+      ],
+      "signedIn": true
+    },
     "POST /api/v1/artifacts/:id/signatures": {
       "action": "publish",
       "auth": "artifact",

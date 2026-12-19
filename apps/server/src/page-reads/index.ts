@@ -455,7 +455,8 @@ export { docImageExists, getDocImage, uploadDocImage } from "./doc-images.js";
 export { ownsRealPage } from "./owner-pages.js";
 export { enqueueXShare, serveXShare, xShareSummary } from "./xshare.js";
 
-export { readDocState, matchesLiveQuote } from "./doc-state.js";
+export { matchesLiveQuote, readDocState } from "./doc-state.js";
+export { applyLivePresentationAction } from "./live-presentation.js";
 export {
   broadcastAiStatus,
   type HostedAiStatusFrame,

@@ -26,7 +26,7 @@ import {
 } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
-import { PresenterNotesSchema } from "./slides.js";
+import { LivePresentationStateSchema, PresenterNotesSchema } from "./slides.js";
 import { isValidSlug, SLUG_MAX_LENGTH } from "./slug.js";
 import { STREAM_MAX_CAPABILITY_NAMES, StreamNameSchema } from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
@@ -2508,6 +2508,11 @@ export const ArtifactEventSchema = z.discriminatedUnion("type", [
     label: z.string(),
     model: z.string().optional(),
     active: z.boolean(),
+  }),
+  /** #5256: live presentation state snapshot / update (behind slides.live_present). */
+  z.strictObject({
+    type: z.literal("live_presentation"),
+    presentation: LivePresentationStateSchema,
   }),
   z.object({
     type: z.literal("gone"),

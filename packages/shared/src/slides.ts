@@ -186,3 +186,83 @@ export const SlidesEditResultSchema = z.object({
   url: z.string(),
 });
 export type SlidesEditResult = z.infer<typeof SlidesEditResultSchema>;
+
+/** Idle auto-expiry window for an active Live Presentation session (5 minutes, #5256). */
+export const LIVE_PRESENTATION_IDLE_MS = 5 * 60 * 1000;
+
+/** Bounds for Live Presentation control requests and state (#5256). */
+export const LIVE_PRESENTATION_LIMITS = {
+  /** Max 0-based slide index (native Slides decks allow up to 250 slides). */
+  maxIndex: SLIDES_LIMITS.slides - 1,
+  /** Max 0-based progressive build step. */
+  maxStep: 500,
+  /** Max presenter display name length emitted to viewers. */
+  maxPresenterNameChars: 120,
+} as const;
+
+/**
+ * Live Presentation state broadcast on `/events` and returned by
+ * `POST /api/v1/artifacts/:id/presentation` (#5256). Never contains speaker notes.
+ */
+export const LivePresentationStateSchema = z.strictObject({
+  active: z.boolean(),
+  sessionId: z.string().min(1).max(64),
+  presenterUserId: z.string().max(128),
+  presenterName: z.string().max(LIVE_PRESENTATION_LIMITS.maxPresenterNameChars),
+  version: z.number().int().min(0),
+  index: z.number().int().min(0).max(LIVE_PRESENTATION_LIMITS.maxIndex),
+  step: z.number().int().min(0).max(LIVE_PRESENTATION_LIMITS.maxStep),
+  blank: z.boolean(),
+  startedAt: z.number().int().min(0),
+  updatedAt: z.number().int().min(0),
+  viewerCount: z.number().int().min(0),
+});
+export type LivePresentationState = z.infer<typeof LivePresentationStateSchema>;
+
+/** Strict request body for `POST /api/v1/artifacts/:id/presentation` (#5256). */
+export const LivePresentationActionSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("start"),
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .max(LIVE_PRESENTATION_LIMITS.maxIndex)
+      .default(0),
+    step: z
+      .number()
+      .int()
+      .min(0)
+      .max(LIVE_PRESENTATION_LIMITS.maxStep)
+      .default(0),
+    blank: z.boolean().default(false),
+  }),
+  z.strictObject({
+    action: z.literal("sync"),
+    index: z.number().int().min(0).max(LIVE_PRESENTATION_LIMITS.maxIndex),
+    step: z
+      .number()
+      .int()
+      .min(0)
+      .max(LIVE_PRESENTATION_LIMITS.maxStep)
+      .default(0),
+    blank: z.boolean().default(false),
+  }),
+  z.strictObject({
+    action: z.literal("heartbeat"),
+  }),
+  z.strictObject({
+    action: z.literal("end"),
+  }),
+]);
+export type LivePresentationAction = z.infer<
+  typeof LivePresentationActionSchema
+>;
+
+/** Response body for `POST /api/v1/artifacts/:id/presentation` (#5256). */
+export const LivePresentationResponseSchema = z.strictObject({
+  presentation: LivePresentationStateSchema.nullable(),
+});
+export type LivePresentationResponse = z.infer<
+  typeof LivePresentationResponseSchema
+>;

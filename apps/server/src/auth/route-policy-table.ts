@@ -15,6 +15,7 @@ import {
   REFERRAL_INVITES_FLAG,
   RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
+  SLIDES_LIVE_PRESENT_FLAG,
   SLIDES_MANUAL_EDIT_FLAG,
   SYSTEM_ASKS_FLAG,
   VIEWER_PRESENCE_FLAG,
@@ -705,6 +706,14 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`POST ${ARTS}/slides/edit`]: art("view", {
     ...signedIn,
     runtimeFlag: ["slides.enabled", SLIDES_MANUAL_EDIT_FLAG],
+  }),
+  // #5256: real-time Live Presentation control (gated behind slides.live_present).
+  // Flag checked before signedIn (401) and authz so disabled installs return 404.
+  // Floor is view+signedIn so strangers get 404 (no oracle) while signed-in
+  // viewers/commenters/guests get 403 forbidden in the handler.
+  [`POST ${ARTS}/presentation`]: art("view", {
+    ...signedIn,
+    runtimeFlag: SLIDES_LIVE_PRESENT_FLAG,
   }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),

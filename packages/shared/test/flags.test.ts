@@ -23,6 +23,7 @@ describe("runtime flag registry (#3947)", () => {
       "design.html_artboards",
       "slides.enabled",
       "slides.manual_edit",
+      "slides.live_present",
       "folders.enabled",
       "comments.ask_cards_v2",
       "comments.permalinks",
