@@ -987,6 +987,7 @@ export function TopNavV2({
         </div>
 
         <div ref={bar2Right} className="flex shrink-0 items-center gap-[5px]">
+          {embedded && !phone && live}
           {!phone && actions}
           {embedded?.openFull}
         </div>

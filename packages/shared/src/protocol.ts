@@ -297,9 +297,11 @@ export const ArtifactToShellSchema = z.union([
     height: z.number().finite().min(0).max(100_000),
   }),
   /**
-   * Sent once, on the viewer's first interaction with the artifact. Artifact
-   * content can forge or suppress it: it is only a hint for whether the viewer
-   * auto-swaps versions, and nothing security-relevant may depend on it.
+   * Sent once, on the viewer's first unsaved form/input mutation (`input` or
+   * `change` on a form field or non-inline-edit contenteditable) inside the
+   * artifact frame. Artifact content can forge or suppress it: it is only a
+   * hint for whether the viewer auto-swaps versions, and nothing
+   * security-relevant may depend on it.
    */
   z.strictObject({ oa: z.literal(1), nonce, type: z.literal("interacted") }),
   /**

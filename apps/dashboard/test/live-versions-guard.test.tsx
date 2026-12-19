@@ -69,7 +69,7 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
     let chrome = false;
@@ -122,9 +122,9 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
       "Version 4 is available. New version is in the title bar.",
     );
 
-    // Clicking "New version" (view) explicitly swaps straight to v4 even while chrome/touched.
+    // Clicking "New version" (view) explicitly swaps straight to v4 even while chrome/dirty.
     // A duplicate same-tick view() right after ready(4) must not re-queue v4 or block v5.
-    frameState.touched = true;
+    frameState.dirty = true;
     act(() => {
       result.current.view();
     });
@@ -144,13 +144,13 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     expect(result.current.held?.version).toBe(5);
   });
 
-  it("touched() during preload promotes newer deferred version so one click loads the latest", async () => {
+  it("markDirty() during preload promotes newer deferred version so one click loads the latest", async () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -183,9 +183,9 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     await settle(DEBOUNCE_MS + 50);
     expect(result.current.preload?.version).toBe(3);
 
-    frameState.touched = true;
+    frameState.dirty = true;
     act(() => {
-      result.current.touched();
+      result.current.markDirty();
     });
 
     expect(result.current.preload).toBeNull();
@@ -200,13 +200,13 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     expect(result.current.preload).toMatchObject({ version: 4, mode: "view" });
   });
 
-  it("same-tick touched() + ready(3) keeps promoted deferred v4 instead of reverting to v3", async () => {
+  it("same-tick markDirty() + ready(3) keeps promoted deferred v4 instead of reverting to v3", async () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -239,10 +239,10 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     await settle(DEBOUNCE_MS + 50);
     expect(result.current.preload?.version).toBe(3);
 
-    // Both callbacks fire before React commits the state update from touched().
-    frameState.touched = true;
+    // Both callbacks fire before React commits the state update from markDirty().
+    frameState.dirty = true;
     act(() => {
-      result.current.touched();
+      result.current.markDirty();
       result.current.ready(3);
     });
 
@@ -269,7 +269,7 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     const frameState: FrameState = {
       nativeDesign: true,
       hello: true,
-      touched: true,
+      dirty: true,
       engaged: false,
     };
 
@@ -296,6 +296,77 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
 
     expect(result.current.shown).toBe(3);
     expect(result.current.swapped).toMatchObject({ version: 3, prev: 2 });
+  });
+
+  it("rapid v2 -> v3 deferred promotion waits for v3 hello() before deciding so v4 auto-swaps cleanly (#5214)", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const framesByVersion = new Map<number, FrameState>([
+      [2, { hello: true, dirty: false, engaged: false }],
+      [3, { hello: false, dirty: false, engaged: false }],
+      [4, { hello: false, dirty: false, engaged: false }],
+    ]);
+
+    const { result } = renderHook(
+      () =>
+        useLiveVersions({
+          id: LANDING.id,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          actionLabel: "New version",
+          frame: (ver) =>
+            framesByVersion.get(ver ?? -1) ?? {
+              hello: false,
+              dirty: true,
+              engaged: false,
+            },
+          chromeOpen: () => false,
+        }),
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
+
+    // v3 starts preloading; v4 arrives while v3 is loading (deferred).
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(3);
+
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 4 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(3);
+
+    // v3 iframe loads (ready(3)), before v3's runtime has posted hello.
+    act(() => {
+      result.current.ready(3);
+    });
+    expect(result.current.shown).toBe(3);
+    // Must wait for v3's hello rather than prematurely holding v4 at 0ms.
+    await settle(50);
+    expect(result.current.held).toBeNull();
+    expect(result.current.preload).toBeNull();
+
+    // v3's runtime posts hello -> deferred v4 immediately promotes into an auto-swap preload!
+    const f3 = framesByVersion.get(3);
+    if (f3) f3.hello = true;
+    act(() => {
+      result.current.hello(3);
+    });
+    expect(result.current.held).toBeNull();
+    expect(result.current.preload).toMatchObject({ version: 4, mode: "swap" });
+
+    act(() => {
+      result.current.ready(4);
+    });
+    expect(result.current.shown).toBe(4);
+    expect(result.current.swapped).toMatchObject({ version: 4, prev: 3 });
   });
 });
 

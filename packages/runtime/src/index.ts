@@ -209,24 +209,53 @@ const ignore = (e: unknown) => {
     console.error("openArtifacts:", e);
 };
 
-/** Cumulative scroll (px) that counts as an interaction. */
-const INTERACT_EVENTS = ["pointerdown", "keydown", "input", "change"];
+/** Form mutation events that mark the frame dirty (unsaved in-frame input). */
+const DIRTY_EVENTS = ["input", "change"] as const;
+const NON_EDITABLE_INPUT_TYPES = new Set([
+  "button",
+  "submit",
+  "reset",
+  "image",
+]);
+
+/** True when `target` is a user-editable form control outside OA's inline-edit leaves. */
+function isDirtyTarget(target: EventTarget | null): boolean {
+  if (
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  )
+    return true;
+  if (target instanceof HTMLInputElement)
+    return !NON_EDITABLE_INPUT_TYPES.has(target.type);
+  if (target instanceof HTMLElement) {
+    if (target.closest("[data-oa-inline-leaf]") !== null) return false;
+    return (
+      target.isContentEditable ||
+      target.closest('[contenteditable]:not([contenteditable="false"])') !==
+        null
+    );
+  }
+  return false;
+}
 
 /**
- * Calls `fire` once, on the first pointerdown, keydown, input or change; then
- * removes every listener. Scrolling doesn't count: reading a long page must
- * not stop live versions from swapping in. Returns the remover.
+ * Calls `fire` once, on the first real form/input mutation (`input` or `change`
+ * on a form field or non-inline-edit contenteditable); then removes every
+ * listener. Generic clicks, keydown navigation, Ask picks, links, and scrolling
+ * never count: reading and collaborating on a page must not permanently stop
+ * live versions from swapping in. Returns the remover.
  */
-function onFirstInteraction(fire: () => void): () => void {
+function onFirstDirtyInput(fire: () => void): () => void {
   const opts = { capture: true, passive: true };
   const done = () => {
-    for (const t of INTERACT_EVENTS) removeEventListener(t, hit, opts);
+    for (const t of DIRTY_EVENTS) removeEventListener(t, hit, opts);
   };
-  function hit() {
+  function hit(e: Event) {
+    if (!isDirtyTarget(e.target)) return;
     done();
     fire();
   }
-  for (const t of INTERACT_EVENTS) addEventListener(t, hit, opts);
+  for (const t of DIRTY_EVENTS) addEventListener(t, hit, opts);
   return done;
 }
 
@@ -683,10 +712,11 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   if (!bridge.raw) document.addEventListener("click", onClick, true);
   // Every format loads the runtime, so this covers renderer pages too.
   // Artifact content can forge or suppress oa:interacted: it is only a hint for
-  // whether the viewer auto-swaps versions; nothing security-relevant may depend on it.
+  // whether the frame has unsaved form/input mutations; nothing security-relevant
+  // may depend on it.
   const stopInteract = bridge.raw
     ? () => {}
-    : onFirstInteraction(() => bridge.send({ oa: 1, type: "interacted" }));
+    : onFirstDirtyInput(() => bridge.send({ oa: 1, type: "interacted" }));
   // Mid-task (a selection, a focused field): the shell holds a live swap.
   let wasEngaged = false;
   const onEngage = () => {

@@ -88,7 +88,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -164,7 +164,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -229,7 +229,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -277,7 +277,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -336,7 +336,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -370,10 +370,10 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     await settle(DEBOUNCE_MS + 50);
     expect(result.current.preload?.version).toBe(3);
 
-    // User touches the frame -> preload(3) clears and immediately promotes deferred(4) into held(4).
-    frameState.touched = true;
+    // User edits a form field -> preload(3) clears and immediately promotes deferred(4) into held(4).
+    frameState.dirty = true;
     act(() => {
-      result.current.touched();
+      result.current.markDirty();
     });
     expect(result.current.preload).toBeNull();
     expect(result.current.held?.version).toBe(4);
@@ -395,7 +395,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -430,7 +430,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
 
     // Cancelling preload(3) queues deferred promotion of v4 on a 0ms timer;
     // recordInlineVersion(5) arrives BEFORE that timer fires -> v4 MUST be dropped!
-    frameState.touched = true;
+    frameState.dirty = true;
     act(() => {
       result.current.recordInlineVersion(3);
     });
@@ -457,7 +457,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -502,7 +502,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -561,7 +561,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
 
     act(() => {
       result.current.recordInlineVersion(5);
-      result.current.touched();
+      result.current.markDirty();
       result.current.ready(5);
     });
     expect(result.current.preload).toBeNull();
@@ -844,7 +844,7 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -979,7 +979,7 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -1147,7 +1147,7 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 
@@ -1303,7 +1303,7 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
     });
     const frameState: FrameState = {
       hello: true,
-      touched: false,
+      dirty: false,
       engaged: false,
     };
 

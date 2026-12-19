@@ -35,27 +35,28 @@ export type Gone = "deleted" | "unavailable";
 export type FrameState = {
   nativeDesign?: boolean;
   hello: boolean;
-  touched: boolean;
+  /** Unsaved user form/input mutations (or in-frame renavigation) since this frame loaded. */
+  dirty: boolean;
   /** Text selected or a field focused in the frame, right now. */
   engaged: boolean;
 };
 
 /**
- * Design's safe-swap rule (option B, revised by C): swap only when the viewer
- * follows Current, the frame's runtime said hello, the viewer hasn't touched
- * the frame since it loaded (a click, key or input; scrolling doesn't count),
- * nothing is selected or focused for typing in it right now, and no menu or
- * dialog is open (the side panel doesn't count). Anything
- * unknown is unsafe, which shows the chip instead. A swap keeps the scroll
- * position.
+ * Safe-swap rule: swap only when the viewer follows Current, the frame's
+ * runtime said hello, the frame has no unsaved form/input mutations (`!dirty`),
+ * nothing is selected or focused for typing in it right now (`!engaged`), and
+ * no menu, dialog, or active composer/edit is open (`!chromeOpen`; the side
+ * panel doesn't count). Generic clicks, Ask picks, links, and completed
+ * comments never block auto-swap. Anything unknown is unsafe, which shows the
+ * chip instead. A swap keeps the scroll position.
  */
 export const isSafeSwap = (s: {
   following: boolean;
   hello: boolean;
-  touched: boolean;
+  dirty: boolean;
   engaged: boolean;
   chromeOpen: boolean;
-}) => s.following && s.hello && !s.touched && !s.engaged && !s.chromeOpen;
+}) => s.following && s.hello && !s.dirty && !s.engaged && !s.chromeOpen;
 
 /**
  * The swapped note for `version` expired. A newer swap may have replaced it
@@ -193,8 +194,8 @@ export function useLiveVersions(o: {
    * `recordInlineVersion(v)` records the self-version or the save settles.
    */
   inlineSaveInFlight?: boolean | { readonly current: boolean };
-  /** The shown frame's state, read when a decision is made. */
-  frame: () => FrameState;
+  /** The frame's state for `version` (defaults to the currently shown frame). */
+  frame: (version?: number) => FrameState;
   /** A menu or dialog is open (not the side panel). */
   chromeOpen: () => boolean;
   /** Accessible name of the held-update action button (defaults to "View"). */
@@ -339,7 +340,7 @@ export function useLiveVersions(o: {
       const n = now.current;
       if (n.gone || !n.following || n.shown === undefined) return;
       if (u.version <= n.shown) return;
-      const frame = n.o.frame();
+      const frame = n.o.frame(n.shown);
       if (n.o.doc) {
         // Already current: no chip, and no layer to preload (#2751).
         now.current.shown = u.version;
@@ -396,12 +397,15 @@ export function useLiveVersions(o: {
     [isStaleVersion],
   );
   const deferredPromoteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const deferredPromoteUpdate = useRef<LiveUpdate | null>(null);
+  const deferredPromoteUpdate = useRef<{
+    update: LiveUpdate;
+    waitForHello?: number;
+  } | null>(null);
   const cancelDeferredPromotion = useCallback((maxVersion?: number) => {
     if (
       maxVersion !== undefined &&
       deferredPromoteUpdate.current &&
-      deferredPromoteUpdate.current.version > maxVersion
+      deferredPromoteUpdate.current.update.version > maxVersion
     ) {
       return;
     }
@@ -410,27 +414,31 @@ export function useLiveVersions(o: {
     deferredPromoteUpdate.current = null;
   }, []);
   const scheduleDeferredPromotion = useCallback(
-    (d: LiveUpdate) => {
+    (d: LiveUpdate, waitForHello?: number) => {
       if (unmounted.current || isStaleVersion(d.version)) return;
       const queued = deferredPromoteUpdate.current;
-      if (queued && queued.version > d.version) return;
+      if (queued && queued.update.version > d.version) return;
       if (
         queued &&
-        queued.version === d.version &&
-        queued.restoredFrom !== undefined &&
+        queued.update.version === d.version &&
+        queued.update.restoredFrom !== undefined &&
         d.restoredFrom === undefined
       ) {
         return;
       }
       clearTimeout(deferredPromoteTimer.current);
-      deferredPromoteUpdate.current = d;
-      deferredPromoteTimer.current = setTimeout(() => {
-        deferredPromoteTimer.current = undefined;
-        const next = deferredPromoteUpdate.current;
-        deferredPromoteUpdate.current = null;
-        if (!next || unmounted.current || isStaleVersion(next.version)) return;
-        decide(next);
-      }, 0);
+      deferredPromoteUpdate.current = { update: d, waitForHello };
+      deferredPromoteTimer.current = setTimeout(
+        () => {
+          deferredPromoteTimer.current = undefined;
+          const next = deferredPromoteUpdate.current;
+          deferredPromoteUpdate.current = null;
+          if (!next || unmounted.current || isStaleVersion(next.update.version))
+            return;
+          decide(next.update);
+        },
+        waitForHello !== undefined ? DEBOUNCE_MS : 0,
+      );
     },
     [decide, isStaleVersion],
   );
@@ -763,13 +771,17 @@ export function useLiveVersions(o: {
     });
     sock.current = s;
     const onFocus = () => {
-      if (!down.current) return;
-      void check();
+      if (down.current) void check();
       s.retry();
     };
+    const onOnline = () => {
+      if (!now.current.gone && !down.current) void check();
+    };
     const offWake = onWake(onFocus);
+    window.addEventListener("online", onOnline);
     return () => {
       offWake();
+      window.removeEventListener("online", onOnline);
       s.close();
       sock.current = null;
       clearTimeout(debounce.current);
@@ -792,7 +804,12 @@ export function useLiveVersions(o: {
       const p = now.current.preload;
       if (!p || p.version !== version) {
         const n = now.current;
-        if (!p && n.held && n.shown === version && n.o.frame().nativeDesign)
+        if (
+          !p &&
+          n.held &&
+          n.shown === version &&
+          n.o.frame(version).nativeDesign
+        )
           decide(n.held);
         return;
       }
@@ -825,7 +842,7 @@ export function useLiveVersions(o: {
         }
         const safe = isSafeSwap({
           following: n.following,
-          ...n.o.frame(),
+          ...n.o.frame(n.shown),
           chromeOpen: n.o.chromeOpen(),
         });
         if (!safe) {
@@ -853,8 +870,11 @@ export function useLiveVersions(o: {
       const d = deferred.current;
       deferred.current = null;
       // A newer version landed while this one loaded: decide again, on the
-      // new frame (untouched, but it must say hello first).
-      if (d && d.version > version) scheduleDeferredPromotion(d);
+      // new frame (clean, waiting briefly for its runtime hello if needed).
+      if (d && d.version > version) {
+        const hasHello = now.current.o.frame(version).hello;
+        scheduleDeferredPromotion(d, hasHello ? undefined : version);
+      }
     },
     [
       announce,
@@ -869,8 +889,22 @@ export function useLiveVersions(o: {
     ],
   );
 
-  /** The shown frame was touched: a swap still loading becomes the chip. */
-  const touched = useCallback(() => {
+  /** Frame `version` said hello: immediately promote a deferred update waiting on it. */
+  const hello = useCallback(
+    (version: number) => {
+      const queued = deferredPromoteUpdate.current;
+      if (!queued || queued.waitForHello !== version) return;
+      clearTimeout(deferredPromoteTimer.current);
+      deferredPromoteTimer.current = undefined;
+      deferredPromoteUpdate.current = null;
+      if (unmounted.current || isStaleVersion(queued.update.version)) return;
+      decide(queued.update);
+    },
+    [decide, isStaleVersion],
+  );
+
+  /** The shown frame became dirty (unsaved form/input edit): a swap still loading becomes the chip. */
+  const markDirty = useCallback(() => {
     const p = now.current.preload;
     if (!p) return;
     if (isStaleVersion(p.version)) {
@@ -967,7 +1001,8 @@ export function useLiveVersions(o: {
     announcement,
     view,
     ready,
-    touched,
+    hello,
+    markDirty,
     check,
     undelete,
     beginInlineSave,
