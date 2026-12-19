@@ -74,6 +74,7 @@ function sendStaticHtml(
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
+    Connection: "close",
   });
   res.end(body);
 }
@@ -171,12 +172,14 @@ export async function startLoopbackOAuthSession(
     );
   });
 
-  const closeServer = (forceClose: boolean): Promise<void> =>
-    new Promise((resolve) => {
-      if (!server.listening) {
-        resolve();
-        return;
-      }
+  let closePromise: Promise<void> | null = null;
+  const closeServer = (forceClose: boolean): Promise<void> => {
+    if (forceClose && typeof server.closeAllConnections === "function") {
+      server.closeAllConnections();
+    }
+    if (closePromise) return closePromise;
+    if (!server.listening) return Promise.resolve();
+    closePromise = new Promise((resolve) => {
       server.close(() => resolve());
       if (forceClose) {
         if (typeof server.closeAllConnections === "function") {
@@ -186,6 +189,8 @@ export async function startLoopbackOAuthSession(
         server.closeIdleConnections();
       }
     });
+    return closePromise;
+  };
 
   const onAbort = (): void => {
     finish({ ok: false, reason: "cancelled" }, true);

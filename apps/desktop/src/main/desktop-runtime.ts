@@ -923,15 +923,19 @@ export function createDesktopRuntime(
   let busStopped: void | Promise<void>;
   const stopOnce = (): void => {
     if (stopped) return;
-    persistTabs();
-    stopped = true;
-    clearWorkspace();
-    stopRoster();
-    void discardPendingHome();
-    clearFlagPollTimer();
-    stopLiveSync();
-    busStopped = opts.busSupervisor?.stop();
-    syncStore.close();
+    try {
+      persistTabs();
+      stopped = true;
+      clearWorkspace();
+      stopRoster();
+      void discardPendingHome();
+      clearFlagPollTimer();
+      stopLiveSync();
+      busStopped = opts.busSupervisor?.stop();
+    } finally {
+      stopped = true;
+      syncStore.close();
+    }
   };
 
   const shutdownAndQuit = async () => {

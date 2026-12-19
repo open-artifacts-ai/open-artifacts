@@ -1075,6 +1075,7 @@
     "GET /api/v1/bus/agent-profile": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "agents.consolidated_view"
       ]

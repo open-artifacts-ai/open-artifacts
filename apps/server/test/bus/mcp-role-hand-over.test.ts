@@ -232,6 +232,7 @@ describe("role handover over /mcp always requires browser confirmation (#3393)",
       const f = await s.d.next();
       if (f.type !== "deliver") continue;
       if (f.body?.startsWith("A proposal would move your role ")) continue;
+      if (f.body?.startsWith("You now hold ")) continue;
       if (f.body?.startsWith("Your role ")) {
         expect(f.to_ref).toBe(old!.ref);
         moved = f.body;

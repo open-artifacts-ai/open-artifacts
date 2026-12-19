@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.538.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.537.1...v0.538.0) (2026-12-19)
+
+
+### Features
+
+* **bus:** instruct outgoing role holder to brief incoming agent on transfer ([#5177](https://github.com/open-artifacts-ai/open-artifacts/issues/5177)) ([#5180](https://github.com/open-artifacts-ai/open-artifacts/issues/5180)) ([e3d2356](https://github.com/open-artifacts-ai/open-artifacts/commit/e3d2356313f904d56a4a515b22866387cc3bc72e))
+
+
+### Bug Fixes
+
+* **auth:** mark GET /api/v1/bus/agent-profile interactive in route policy and hosted contract ([#5181](https://github.com/open-artifacts-ai/open-artifacts/issues/5181)) ([798cf45](https://github.com/open-artifacts-ai/open-artifacts/commit/798cf45c5158dff0a21165d29cc292d4ccd79a7f))
+* **desktop,test:** eliminate Windows EBUSY/EPERM cleanup and timeout flakes ([#5174](https://github.com/open-artifacts-ai/open-artifacts/issues/5174)) ([3096b52](https://github.com/open-artifacts-ai/open-artifacts/commit/3096b52bb63d03b45ded5d230a266a2249451283))
+
+## [0.537.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.537.0...v0.537.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** fix landing preview cleanup startup_failure on PR close ([#5170](https://github.com/open-artifacts-ai/open-artifacts/issues/5170)) ([#5171](https://github.com/open-artifacts-ai/open-artifacts/issues/5171)) ([4880155](https://github.com/open-artifacts-ai/open-artifacts/commit/4880155c442bb91c8c0a1d5efd09ea8002e453b6))
+
+## [0.537.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.536.0...v0.537.0) (2026-12-19)
+
+
+### Features
+
+* **bus-cli:** prime SessionStart for Memory recall and check Memory MCP in doctor ([#5165](https://github.com/open-artifacts-ai/open-artifacts/issues/5165)) ([#5168](https://github.com/open-artifacts-ai/open-artifacts/issues/5168)) ([ac056fd](https://github.com/open-artifacts-ai/open-artifacts/commit/ac056fd18c06facb77d3d4658bde8df6f1779bed))
+* **devex:** add scripts/check.sh, verify skill, and cloud Stop hook ([#5151](https://github.com/open-artifacts-ai/open-artifacts/issues/5151)) ([#5159](https://github.com/open-artifacts-ai/open-artifacts/issues/5159)) ([f9618b6](https://github.com/open-artifacts-ai/open-artifacts/commit/f9618b613dc20c138bbf9d55b7ac8561de5fb9db))
+* **docs:** harden inline anchors, Free creation and commenting parity ([#5141](https://github.com/open-artifacts-ai/open-artifacts/issues/5141)) ([05ca4ba](https://github.com/open-artifacts-ai/open-artifacts/commit/05ca4ba9cdf278ce0fdfc881a5a9e008b5e9a418))
+
+
+### Bug Fixes
+
+* **bus-cli:** report Claude hook coverage and ignore automatic denials ([#5157](https://github.com/open-artifacts-ai/open-artifacts/issues/5157)) ([41f2330](https://github.com/open-artifacts-ai/open-artifacts/commit/41f233087fd0677add5fcc8d8372c4c837c6ef9a))
+* **ci:** isolate landing previews and verify release sources before credentials ([#5156](https://github.com/open-artifacts-ai/open-artifacts/issues/5156)) ([2f46408](https://github.com/open-artifacts-ai/open-artifacts/commit/2f46408d551c8737778bdbbb3a8260af13f07ee3))
+* **inbox:** count sidebar, Command Palette, and bell Inbox badge as needsYou + unreadUpdates ([#5161](https://github.com/open-artifacts-ai/open-artifacts/issues/5161)) ([#5163](https://github.com/open-artifacts-ai/open-artifacts/issues/5163)) ([e772834](https://github.com/open-artifacts-ai/open-artifacts/commit/e77283438d7722dd1b513b5033d51414a1950b1d))
+
 ## [0.536.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.535.3...v0.536.0) (2026-12-18)
 
 

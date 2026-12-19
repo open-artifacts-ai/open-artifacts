@@ -24,7 +24,9 @@ import {
 } from "../src/main/electron-main.ts";
 import { startLoopbackOAuthSession } from "../src/main/oauth-loopback.ts";
 
-describe("Electron main-process bootstrap security, single-instance lock & deep links", () => {
+describe("Electron main-process bootstrap security, single-instance lock & deep links", {
+  timeout: process.platform === "win32" ? 20_000 : 10_000,
+}, () => {
   it("only permits the named blank settings view from the trusted chrome entry", () => {
     const setWindowOpenHandler = vi.fn();
     const mainFrame = { url: "app://desktop/", executeJavaScript: vi.fn() };
@@ -49,6 +51,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(open(request)).toEqual({ action: "deny" });
   });
   const tempDirs: string[] = [];
+  const activeCleanups: Array<() => void> = [];
 
   const flushMicrotasks = async () => {
     for (let i = 0; i < 6; i += 1) {
@@ -57,9 +60,27 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
   };
 
   afterEach(() => {
+    // Always run registered will-quit listeners first so SQLite sync stores
+    // (local-sync.sqlite) and loopback servers close before temp dir removal,
+    // even if a test fails or times out before its own finally block runs.
+    while (activeCleanups.length > 0) {
+      const cleanup = activeCleanups.pop();
+      try {
+        cleanup?.();
+      } catch {
+        // Best-effort teardown; individual test assertions already ran.
+      }
+    }
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
-      if (dir) rmSync(dir, { recursive: true, force: true });
+      if (dir) {
+        rmSync(dir, {
+          recursive: true,
+          force: true,
+          maxRetries: 10,
+          retryDelay: 100,
+        });
+      }
     }
   });
 
@@ -69,6 +90,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     tempDirs.push(userData, home);
 
     const appListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    activeCleanups.push(() => {
+      for (const fn of appListeners.get("will-quit") ?? []) fn();
+    });
     const winListeners = new Map<string, Array<(...args: unknown[]) => void>>();
     const webContentsListeners = new Map<
       string,
@@ -323,7 +347,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       const callback = new URL(params.get("redirect_uri") ?? "");
       callback.searchParams.set("code", "test_code");
       callback.searchParams.set("state", params.get("state") ?? "");
-      await fetch(callback);
+      const res = await fetch(callback);
+      await res.body?.cancel();
     };
     const resourcesDir = join(
       mock.electron.app.getPath("userData"),
@@ -527,7 +552,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         const callback = new URL(params.get("redirect_uri") ?? "");
         callback.searchParams.set("state", params.get("state") ?? "");
         callback.searchParams.set("error", outcome);
-        await fetch(callback);
+        const res = await fetch(callback);
+        await res.body?.cancel();
       };
       const exchangeAuthCode = vi.fn();
       const booted = await bootElectronDesktop(mock.electron, {
@@ -873,7 +899,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           expect(sent).toHaveLength(0);
           return;
         }
-        await vi.waitFor(() => expect(sent).toHaveLength(5));
+        await vi.waitFor(() => expect(sent).toHaveLength(5), {
+          timeout: 5_000,
+        });
         for (const init of sent)
           expect(init).toMatchObject({
             method: "POST",

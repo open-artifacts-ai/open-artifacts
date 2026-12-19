@@ -342,6 +342,7 @@ export async function withQueryVector<T>(
   tool: "memory_search" | "list_user_decisions",
   text: string,
   lookup: (vector: number[]) => Promise<T>,
+  onEmbedDispatched?: () => void,
 ): Promise<T> {
   const start = Date.now();
   let embedding: number | undefined;
@@ -360,6 +361,7 @@ export async function withQueryVector<T>(
       // A late reservation must not start another remote call.
       if (outcome === "timeout") throw timeout;
       embedding = Date.now();
+      onEmbedDispatched?.();
     });
     if (outcome === "timeout") throw timeout;
     querying = Date.now();

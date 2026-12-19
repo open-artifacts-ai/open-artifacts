@@ -339,6 +339,12 @@ describe("trusted publication and recovery", () => {
     expect(r.log.at(-1)).toContain(registry);
   });
 
+  it("allows the historical 0.0.0-stage bootstrap stub in .versions alongside lower stable releases (#5158)", () => {
+    const r = runCheck({ known: ["0.0.0-stage", "1.1.12"] });
+    expect(r.code, r.err).toBe(0);
+    expect(r.output).toBe(`tarball=${r.tgz}\npublish=true\n`);
+  });
+
   it("never overwrites a 200, even before its proof is checked", () => {
     const r = runCheck({ status: "200" });
     expect(r.code).toBe(0);
@@ -382,6 +388,10 @@ describe("trusted publication and recovery", () => {
     { latest: "1.10.0" },
     { latest: "1.2.3" },
     { latest: "not-a-version" },
+    { latest: "0.0.0-stage", known: ["0.0.0-stage", "1.1.12"] },
+    { known: ["0.0.0-stage"] },
+    { known: ["0.0.0-stage", "1.1.12", "0.0.0-other"] },
+    { known: ["0.0.0-stage", "1.1.12", "1.3.0"] },
     { known: ["1.1.12", "1.2.3"] },
     { known: ["1.1.12", "1.3.0"] },
     { known: [] },

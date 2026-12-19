@@ -30,7 +30,11 @@ import {
   saveMemory,
 } from "../services/memory.js";
 import { VERSION } from "../version.gen.js";
-import { instrumentMcpServer, type McpTrackingState } from "./analytics.js";
+import {
+  emitMemoryRecallTelemetry,
+  instrumentMcpServer,
+  type McpTrackingState,
+} from "./analytics.js";
 import {
   type MemoryCredential,
   memoryCredentialGuardSql,
@@ -263,6 +267,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   // #4447: the caller's verified bus session namespace (auto-default for project key).
   const busNamespace = ctx.agent?.identity?.namespace;
+  const resolvedFlags = ctx.flags ?? offlineFlags(ctx.env);
 
   server.registerTool(
     "load_memory",
@@ -280,20 +285,61 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
         openWorldHint: false,
       },
     },
-    (input) =>
+    (input, extra) =>
       runTool("load_memory", async () => {
-        const res = await loadMemory(ctx.env, ctx.user, input, ctx.exec, {
-          credential: ctx.credential,
-          busNamespace,
-        });
-        const projCount = res.project?.items.length ?? 0;
-        const summary = res.project
-          ? `Loaded ${res.global.alwaysOn.length} always-on, ${res.global.index.length} global index, and ${projCount} project memory item(s) for ${res.project.key}.`
-          : `Loaded ${res.global.alwaysOn.length} always-on and ${res.global.index.length} global index memory item(s).${res.note ? ` ${res.note}` : ""}`;
-        return memoryResult(
-          `${summary} Ask memory_search a natural-language question for older notes (/memory/mcp) or pages and past decisions (/mcp).`,
-          res as unknown as Record<string, unknown>,
-        );
+        const started = Date.now();
+        try {
+          const res = await loadMemory(ctx.env, ctx.user, input, ctx.exec, {
+            credential: ctx.credential,
+            busNamespace,
+          });
+          const projCount = res.project?.items.length ?? 0;
+          emitMemoryRecallTelemetry(server, extra, {
+            env: ctx.env,
+            flags: resolvedFlags,
+            endpoint: MEMORY_MCP_PATH,
+            user: ctx.user,
+            agent: ctx.agent,
+            credential: ctx.credential,
+            linkKind: ctx.linkKind,
+            clientVersion: ctx.clientVersion,
+            exec: ctx.exec,
+            tool: "load_memory",
+            recall: "none",
+            scopes: res.project ? ["global", "project"] : ["global"],
+            hitCount:
+              res.global.alwaysOn.length + res.global.index.length + projCount,
+            latencyMs: Date.now() - started,
+          });
+          const summary = res.project
+            ? `Loaded ${res.global.alwaysOn.length} always-on, ${res.global.index.length} global index, and ${projCount} project memory item(s) for ${res.project.key}.`
+            : `Loaded ${res.global.alwaysOn.length} always-on and ${res.global.index.length} global index memory item(s).${res.note ? ` ${res.note}` : ""}`;
+          return memoryResult(
+            `${summary} Ask memory_search a natural-language question for older notes (/memory/mcp) or pages and past decisions (/mcp).`,
+            res as unknown as Record<string, unknown>,
+          );
+        } catch (e) {
+          emitMemoryRecallTelemetry(server, extra, {
+            env: ctx.env,
+            flags: resolvedFlags,
+            endpoint: MEMORY_MCP_PATH,
+            user: ctx.user,
+            agent: ctx.agent,
+            credential: ctx.credential,
+            linkKind: ctx.linkKind,
+            clientVersion: ctx.clientVersion,
+            exec: ctx.exec,
+            tool: "load_memory",
+            recall: "none",
+            scopes:
+              input.project || busNamespace
+                ? ["global", "project"]
+                : ["global"],
+            hitCount: 0,
+            latencyMs: Date.now() - started,
+          });
+          throw e;
+        }
       }),
   );
 
@@ -312,7 +358,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
         openWorldHint: true,
       },
     },
-    (input) =>
+    (input, extra) =>
       runTool("save_memory", async () => {
         // #3895: verify the caller's grant/token and canConnect are still live
         // BEFORE any side effect, AND pass an atomic SQL writeGuard into the D1 batch.
@@ -332,23 +378,66 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           liveUser.id,
           ctx.credential,
         );
-        const res = await saveMemory(
-          ctx.env,
-          liveUser,
-          input,
-          agent,
-          ctx.exec,
-          {
-            caller: ctx.caller,
+        const started = Date.now();
+        try {
+          const res = await saveMemory(
+            ctx.env,
+            liveUser,
+            input,
+            agent,
+            ctx.exec,
+            {
+              caller: ctx.caller,
+              credential: ctx.credential,
+              writeGuard,
+              busNamespace,
+            },
+          );
+          emitMemoryRecallTelemetry(server, extra, {
+            env: ctx.env,
+            flags: resolvedFlags,
+            endpoint: MEMORY_MCP_PATH,
+            user: ctx.user,
+            agent: ctx.agent,
             credential: ctx.credential,
-            writeGuard,
-            busNamespace,
-          },
-        );
-        const summary = res.alwaysOnProposal
-          ? `Saved memory ${res.id} v${res.version} (${res.scope}). Always-on stays off until confirmed on the Ask card: ${res.alwaysOnProposal.url}`
-          : `Saved memory ${res.id} v${res.version} (${res.scope}).`;
-        return memoryResult(summary, res as unknown as Record<string, unknown>);
+            linkKind: ctx.linkKind,
+            clientVersion: ctx.clientVersion,
+            exec: ctx.exec,
+            tool: "save_memory",
+            recall: "none",
+            scopes: res.scope === "global" ? ["global"] : ["project"],
+            hitCount: 1,
+            latencyMs: Date.now() - started,
+          });
+          const summary = res.alwaysOnProposal
+            ? `Saved memory ${res.id} v${res.version} (${res.scope}). Always-on stays off until confirmed on the Ask card: ${res.alwaysOnProposal.url}`
+            : `Saved memory ${res.id} v${res.version} (${res.scope}).`;
+          return memoryResult(
+            summary,
+            res as unknown as Record<string, unknown>,
+          );
+        } catch (e) {
+          emitMemoryRecallTelemetry(server, extra, {
+            env: ctx.env,
+            flags: resolvedFlags,
+            endpoint: MEMORY_MCP_PATH,
+            user: ctx.user,
+            agent: ctx.agent,
+            credential: ctx.credential,
+            linkKind: ctx.linkKind,
+            clientVersion: ctx.clientVersion,
+            exec: ctx.exec,
+            tool: "save_memory",
+            recall: "none",
+            scopes:
+              input.project || (!input.alwaysOn && busNamespace)
+                ? ["project"]
+                : ["global"],
+            hitCount: 0,
+            latencyMs: Date.now() - started,
+          });
+          throw e;
+        }
       }),
   );
 
@@ -411,16 +500,54 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
         openWorldHint: false,
       },
     },
-    (input) =>
+    (input, extra) =>
       runTool("memory_search", async () => {
-        const res = await memorySearch(ctx.env, ctx.caller, input, {
-          credential: ctx.credential,
-          allowWorkspace: false,
-        });
-        return memoryResult(
-          `Found ${res.hits.length} result(s) for "${res.query}".`,
-          res as unknown as Record<string, unknown>,
-        );
+        const started = Date.now();
+        const requestedScopes = input.scopes ?? ["memory"];
+        try {
+          const res = await memorySearch(ctx.env, ctx.caller, input, {
+            credential: ctx.credential,
+            allowWorkspace: false,
+          });
+          emitMemoryRecallTelemetry(server, extra, {
+            env: ctx.env,
+            flags: resolvedFlags,
+            endpoint: MEMORY_MCP_PATH,
+            user: ctx.user,
+            agent: ctx.agent,
+            credential: ctx.credential,
+            linkKind: ctx.linkKind,
+            clientVersion: ctx.clientVersion,
+            exec: ctx.exec,
+            tool: "memory_search",
+            recall: res.recall,
+            scopes: requestedScopes,
+            hitCount: res.hits.length,
+            latencyMs: Date.now() - started,
+          });
+          return memoryResult(
+            `Found ${res.hits.length} result(s) for "${res.query}".`,
+            res as unknown as Record<string, unknown>,
+          );
+        } catch (e) {
+          emitMemoryRecallTelemetry(server, extra, {
+            env: ctx.env,
+            flags: resolvedFlags,
+            endpoint: MEMORY_MCP_PATH,
+            user: ctx.user,
+            agent: ctx.agent,
+            credential: ctx.credential,
+            linkKind: ctx.linkKind,
+            clientVersion: ctx.clientVersion,
+            exec: ctx.exec,
+            tool: "memory_search",
+            recall: "none",
+            scopes: requestedScopes,
+            hitCount: 0,
+            latencyMs: Date.now() - started,
+          });
+          throw e;
+        }
       }),
   );
 
@@ -471,7 +598,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   instrumentMcpServer(server, {
     env: ctx.env,
-    flags: ctx.flags ?? offlineFlags(ctx.env),
+    flags: resolvedFlags,
     endpoint: MEMORY_MCP_PATH,
     user: ctx.user,
     agent: ctx.agent,

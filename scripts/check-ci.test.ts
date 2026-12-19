@@ -1293,7 +1293,10 @@ describe("landing-preview.yml", () => {
   const w = wf("landing-preview.yml");
   const trusted = wf("landing-publish.yml");
   const raw = read(".github/workflows/landing-publish.yml");
-  const { publish, cleanup, comment } = trusted.jobs;
+  const close = wf("landing-preview-close.yml");
+  const removal = wf("landing-preview-cleanup.yml");
+  const { cleanup } = removal.jobs;
+  const { publish, comment } = trusted.jobs;
   // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
   const steps = publish.steps as any[];
   it("never exposes deployment secrets to PR workflows", () => {
@@ -1325,7 +1328,6 @@ describe("landing-preview.yml", () => {
       workflows: ["Landing preview"],
       types: ["completed"],
     });
-    expect(trusted.on.pull_request_target.types).toEqual(["closed"]);
     expect(trusted.permissions).toEqual({});
     expect(publish.if).toContain("workflow_run.conclusion == 'success'");
     expect(publish.if).toContain(
@@ -1345,7 +1347,12 @@ describe("landing-preview.yml", () => {
     expect(steps.at(-1).id).toBe("preview");
     for (const job of [publish, cleanup]) {
       expect(job.environment).toBe("landing-preview");
-      expect(job.steps[0].with.ref).toMatch(/^\$\{\{ github\.sha \}\}$/);
+      const checkouts = (job.steps as typeof steps).filter((step) =>
+        step.uses?.startsWith("actions/checkout@"),
+      );
+      expect(checkouts.map((step) => step.with)).toEqual([
+        { ref: "${{ github.sha }}", "persist-credentials": false },
+      ]);
       expect(JSON.stringify(job.steps.slice(0, -1))).not.toContain("secrets.");
       expect(job.steps.at(-1).env.CLOUDFLARE_API_TOKEN).toContain(
         "secrets.LANDING_PREVIEW_API_TOKEN",
@@ -1401,16 +1408,65 @@ describe("landing-preview.yml", () => {
     expect(gh.with.script).toContain("createComment");
     expect(gh.with.script).not.toContain("${{");
   });
-  it("deletes the preview when the PR closes", () => {
-    const c = cleanup;
-    expect(c.if).toContain("head.repo.full_name == github.repository");
-    expect(c.if).toContain("github.event.action == 'closed'");
-    expect(raw).toContain("wrangler preview delete --name");
-    expect(raw).toContain("--skip-confirmation");
-    expect(c.steps.at(-1).env.PR_NUMBER).toBe(
-      "${{ github.event.pull_request.number }}",
+  it("isolates the secretless close signal from default-branch workflows", () => {
+    expect(close.on).toEqual({
+      pull_request: {
+        types: ["closed"],
+        branches: ["main"],
+        paths: ["apps/landing/**"],
+      },
+    });
+    expect(close.permissions).toEqual({});
+    expect(close["run-name"]).toBe("${{ github.event.pull_request.number }}");
+    expect(JSON.stringify(close)).not.toMatch(
+      /workflow_run|uses|write|environment/i,
     );
-    expect(c.steps.at(-1).run).toContain('"pr-$PR_NUMBER"');
+    expect(removal.on.workflow_run).toEqual({
+      workflows: [close.name],
+      types: ["completed"],
+    });
+    for (const flow of [trusted, removal]) {
+      expect(triggers(flow)).toEqual(["workflow_run"]);
+      expect(JSON.stringify(flow)).not.toMatch(/github\.event\.pull_request\b/);
+    }
+    expect(trusted.concurrency).toEqual({
+      group:
+        "landing-preview-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}",
+      "cancel-in-progress": false,
+      queue: "max",
+    });
+    expect(removal.concurrency).toEqual({
+      group: "landing-preview-${{ github.event.workflow_run.display_title }}",
+      "cancel-in-progress": false,
+    });
+  });
+  it("deletes only a verified closed same-repo preview", () => {
+    expect(removal.permissions).toEqual({});
+    expect(cleanup.permissions).toEqual({
+      contents: "read",
+      "pull-requests": "read",
+    });
+    for (const guard of [
+      "event == 'pull_request'",
+      "path == '.github/workflows/landing-preview-close.yml'",
+      "conclusion == 'success'",
+      "head_repository.full_name == github.repository",
+    ])
+      expect(cleanup.if).toContain(`github.event.workflow_run.${guard}`);
+    expect(cleanup.env.PR_NUMBER).toBe(
+      "${{ github.event.workflow_run.display_title }}",
+    );
+    const verify = cleanup.steps[0];
+    expect(verify.id).toBe("verify");
+    expect(verify.run).toContain('[[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || exit 1');
+    expect(verify.run).toContain(
+      '.head.sha == $sha and .head.repo.full_name == $repo and .base.ref == "main"',
+    );
+    const deletion = cleanup.steps.at(-1);
+    expect(deletion.if).toBe("steps.verify.outputs.state == 'closed'");
+    expect(deletion.run).toBe(
+      'wrangler preview delete --name "pr-$PR_NUMBER" --skip-confirmation',
+    );
   });
 });
 
@@ -1559,6 +1615,82 @@ describe("release-please", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
     expect(rp.with.token).toBe("${{ steps.app.outputs.token }}");
     expect(steps.indexOf(app)).toBeLessThan(steps.indexOf(rp));
+  });
+  it("publish-npm and recover-npm keep npm-publish isolation and allow only the 0.0.0-stage bootstrap stub in .versions (#5158)", () => {
+    const w = wf("release-please.yml");
+    for (const name of ["publish-npm", "recover-npm"]) {
+      const job = w.jobs[name];
+      expect(job.environment, name).toBe("npm-publish");
+      expect(job.permissions, name).toEqual({
+        contents: "read",
+        "id-token": "write",
+      });
+    }
+    const check = (
+      w.jobs["publish-npm"].steps as { id?: string; run?: string }[]
+    ).find((s) => s.id === "check");
+    const run = check?.run ?? "";
+    const match = run.match(
+      /jq -se --arg v "\$VERSION" '\n([\s\S]+?)' "\$body"/,
+    );
+    expect(match?.[1]).toBeDefined();
+    const jqExpr = match?.[1] ?? "";
+    const evalPackument = (doc: unknown, version = "0.536.0") =>
+      spawnSync("jq", ["-se", "--arg", "v", version, jqExpr], {
+        input: JSON.stringify(doc),
+        encoding: "utf8",
+      }).status;
+
+    expect(
+      evalPackument({
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.532.0" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-stage" },
+          "0.532.0": { version: "0.532.0" },
+        },
+      }),
+    ).toBe(0);
+    // Still fails closed for 0.0.0-stage as latest, tampered stub version,
+    // other prereleases, or any version >= VERSION.
+    for (const bad of [
+      {
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.0.0-stage" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-stage" },
+          "0.532.0": { version: "0.532.0" },
+        },
+      },
+      {
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.532.0" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-tampered" },
+          "0.532.0": { version: "0.532.0" },
+        },
+      },
+      {
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.532.0" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-stage" },
+          "0.532.0": { version: "0.532.0" },
+          "0.536.0-rc.1": { version: "0.536.0-rc.1" },
+        },
+      },
+      {
+        name: "@open-artifacts/bus",
+        "dist-tags": { latest: "0.532.0" },
+        versions: {
+          "0.0.0-stage": { version: "0.0.0-stage" },
+          "0.532.0": { version: "0.532.0" },
+          "0.536.0": { version: "0.536.0" },
+        },
+      },
+    ]) {
+      expect(evalPackument(bad), JSON.stringify(bad)).not.toBe(0);
+    }
   });
   describe("only the release commit's own run creates GitHub releases", () => {
     // 2026-11-03: a non-release push queued behind the concurrency group ran
@@ -2419,6 +2551,7 @@ describe("release cadence", () => {
       ],
       "ios.yml": ["apps/ios/**", ".github/workflows/ios.yml"],
       "landing-preview.yml": ["apps/landing/**"],
+      "landing-preview-close.yml": ["apps/landing/**"],
     });
   });
 

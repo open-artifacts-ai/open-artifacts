@@ -13,7 +13,7 @@ import {
   type MemorySource,
   type ProjectKey,
 } from "@oa/shared";
-import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import {
   type Access,
@@ -63,6 +63,7 @@ import { inheritedCommentAccessSql } from "./caps.js";
 import { pageDb } from "./db.js";
 import { commenterPathSql, mergedShareRoleSql } from "./grants.js";
 import {
+  callerFromFresh,
   callerNow,
   callerShareOn,
   readableSql,
@@ -444,20 +445,40 @@ type ScoredHit = {
   hit: MemorySearchHit;
 };
 
+const DECISION_KINDS = [
+  "decision",
+  "own_words_answer",
+  "signoff_vote",
+] as const;
+const THREAD_KINDS = ["typed_comment"] as const;
+const ALL_WORD_KINDS = [...DECISION_KINDS, ...THREAD_KINDS] as const;
+const DECISION_KIND_SET: ReadonlySet<string> = new Set(DECISION_KINDS);
+
+/**
+ * Resolves an optional `project` filter once per `memory_search`:
+ * - `undefined` -> no project filter (search all memory folders)
+ * - `null` -> project folder does not exist (caller short-circuits to `[]`)
+ * - `string` -> filter to that specific sealed project folder id
+ */
+async function resolveMemoryFolderFilter(
+  env: Env,
+  userId: string,
+  project: ProjectKey | undefined,
+): Promise<string | null | undefined> {
+  if (project === undefined) return undefined;
+  const pf = await projectFolder(env, userId, project);
+  return pf ? pf.folderId : null;
+}
+
 async function searchMemoryPages(
   env: Env,
   userId: string,
   ftsExpr: string,
-  project: ProjectKey | undefined,
+  folderFilter: string | null | undefined,
   limit: number,
   now: number,
 ): Promise<ScoredHit[]> {
-  let folderFilter: string | null = null;
-  if (project !== undefined) {
-    const pf = await projectFolder(env, userId, project);
-    if (!pf) return [];
-    folderFilter = pf.folderId;
-  }
+  if (folderFilter === null) return [];
 
   // page-read-ok: own-rows caller's own personal sealed memory pages only (a.space_id = userId)
   const { results } = await env.DB.prepare(
@@ -483,7 +504,7 @@ async function searchMemoryPages(
       order by rank, a.updated_at desc, a.id
       limit ?5`,
   )
-    .bind(ftsExpr, userId, now, folderFilter, limit)
+    .bind(ftsExpr, userId, now, folderFilter ?? null, limit)
     .all<{
       id: string;
       version: number;
@@ -530,17 +551,11 @@ async function searchMemoryPagesByIds(
   env: Env,
   userId: string,
   ids: string[],
-  project: ProjectKey | undefined,
+  folderFilter: string | null | undefined,
   limit: number,
   now: number,
 ): Promise<ScoredHit[]> {
-  if (!ids.length) return [];
-  let folderFilter: string | null = null;
-  if (project !== undefined) {
-    const pf = await projectFolder(env, userId, project);
-    if (!pf) return [];
-    folderFilter = pf.folderId;
-  }
+  if (!ids.length || folderFilter === null) return [];
   // page-read-ok: own-rows caller's own personal sealed memory pages only (a.space_id = userId)
   const { results } = await env.DB.prepare(
     `select a.id as id, a.current_version as version, a.title as title,
@@ -560,7 +575,7 @@ async function searchMemoryPagesByIds(
         and (mm.expires_at is null or mm.expires_at > ?3)
         and (?4 is null or a.folder_id = ?4)`,
   )
-    .bind(JSON.stringify(ids), userId, now, folderFilter)
+    .bind(JSON.stringify(ids), userId, now, folderFilter ?? null)
     .all<{
       id: string;
       version: number;
@@ -626,47 +641,44 @@ function fuseScope(
     .map((e, i) => ({ ...e.item, score: base - i * step }));
 }
 
-async function searchWordsScope(
-  env: Env,
-  caller: Extract<Caller, { kind: "user" }>,
-  q: string,
-  kinds: readonly string[],
-  outKind: "decision" | "thread",
-  limit: number,
-  /** Vector ids from the meaning index: search these entries instead of by keyword. */
-  vectorIds?: string[],
-): Promise<ScoredHit[]> {
-  const terms = keywords(q).slice(0, 16);
-  if (vectorIds ? !vectorIds.length : !terms.length) return [];
-  const guest = isGuestRole(caller.user.role);
-  const email = normalizeEmail(caller.user.email);
-  const scoreExpr = sql.join(
-    terms.map((term, index) => {
-      const match =
-        index === terms.length - 1
-          ? sql`k.term >= ${term} and k.term < ${`${term}\u{10ffff}`}`
-          : sql`k.term = ${term}`;
-      return sql`(exists (select 1 from user_words_search k where k.entry_id = w.id and k.guest = ${guest ? sql`1` : sql`0`} and ${match}))`;
-    }),
-    sql` + `,
-  );
+type WordRow = {
+  kind: string;
+  artifactId: string;
+  artifactTitle: string;
+  threadId: string;
+  commentId: string;
+  question: string | null;
+  text: string | null;
+  optionLabel: string | null;
+  at: string;
+  vectorId: string;
+  matchedTerms: number;
+};
 
-  // Strict per-user ACL + #4201 Viewer comment-read denial: caller must have
-  // comment-read access (not a pure Viewer on a private page) on a live,
-  // non-sealed, comment-enabled artifact. Never exposes another user's private pages.
-  const rows = await pageDb(env).all<{
-    kind: string;
-    artifactId: string;
-    artifactTitle: string;
-    threadId: string;
-    commentId: string;
-    question: string | null;
-    text: string | null;
-    optionLabel: string | null;
-    at: string;
-    vectorId: string;
-    matchedTerms: number;
-  }>(sql`select w.kind, w.artifact_id as artifactId, artifacts.title as artifactTitle,
+const cmpDesc = (a: string, b: string) => (a === b ? 0 : a < b ? 1 : -1);
+
+function buildWordScoreExpr(terms: readonly string[], guest: boolean): SQL {
+  const guestFlag = guest ? sql`1` : sql`0`;
+  const prefixTerm = terms[terms.length - 1] as string;
+  const prefixUpper = `${prefixTerm}\u{10ffff}`;
+  const prefixMatch = sql`(exists (select 1 from user_words_search k where k.entry_id = w.id and k.guest = ${guestFlag} and k.term >= ${prefixTerm} and k.term < ${prefixUpper}))`;
+  if (terms.length === 1) return prefixMatch;
+  const exactJson = JSON.stringify(terms.slice(0, -1));
+  return sql`((select count(*) from json_each(${exactJson}) j where exists (select 1 from user_words_search k where k.entry_id = w.id and k.guest = ${guestFlag} and k.term = j.value)) + ${prefixMatch})`;
+}
+
+function buildWordBaseSelect(
+  caller: Extract<Caller, { kind: "user" }>,
+  kinds: readonly string[],
+  opts: {
+    guest: boolean;
+    email: string | null;
+    scoreExpr?: SQL;
+    vectorIds?: string[];
+  },
+): SQL {
+  const { guest, email, scoreExpr, vectorIds } = opts;
+  return sql`select w.kind, w.artifact_id as artifactId, artifacts.title as artifactTitle,
       w.thread_id as threadId, w.comment_id as commentId,
       ${guest ? sql`w.guest_question` : sql`w.question`} as question,
       nullif(${guest ? sql`w.guest_text` : sql`w.text`}, '') as text,
@@ -708,18 +720,52 @@ async function searchWordsScope(
            and aa.comment_id = w.comment_id
            and aa.addressee = ${caller.user.id}
            and aa.held = 1
-      )
-      ${vectorIds ? sql`` : sql`and (${scoreExpr}) > 0`}
-    order by ${vectorIds ? sql`w.at desc,` : sql`matchedTerms desc, w.at desc,`} w.artifact_id desc, w.comment_id desc
-    limit ${vectorIds ? RECALL_TOP_K : limit}`);
-  const byVector = new Map((vectorIds ?? []).map((id, i) => [id, i]));
-  if (vectorIds)
-    rows.sort(
-      (a, b) =>
-        (byVector.get(a.vectorId) ?? 0) - (byVector.get(b.vectorId) ?? 0),
-    );
+      )`;
+}
 
-  return rows.slice(0, limit).map((r, idx) => {
+function buildWordScopeSelect(
+  caller: Extract<Caller, { kind: "user" }>,
+  kinds: readonly string[],
+  limit: number,
+  opts: {
+    guest: boolean;
+    email: string | null;
+    scoreExpr?: SQL;
+    vectorIds?: string[];
+  },
+): SQL {
+  const base = buildWordBaseSelect(caller, kinds, opts);
+  if (opts.vectorIds) {
+    return sql`${base}
+      order by w.at desc, w.artifact_id desc, w.comment_id desc
+      limit ${RECALL_TOP_K}`;
+  }
+  return sql`select * from (${base})
+    where matchedTerms > 0
+    order by matchedTerms desc, at desc, artifactId desc, commentId desc
+    limit ${limit}`;
+}
+
+function mapWordRowsToHits(
+  rows: WordRow[],
+  outKind: "decision" | "thread",
+  termCount: number,
+  limit: number,
+  byVector?: Map<string, number>,
+): ScoredHit[] {
+  const ordered = byVector
+    ? [...rows].sort(
+        (a, b) =>
+          (byVector.get(a.vectorId) ?? 0) - (byVector.get(b.vectorId) ?? 0),
+      )
+    : [...rows].sort(
+        (a, b) =>
+          b.matchedTerms - a.matchedTerms ||
+          cmpDesc(a.at, b.at) ||
+          cmpDesc(a.artifactId, b.artifactId) ||
+          cmpDesc(a.commentId, b.commentId),
+      );
+  return ordered.slice(0, limit).map((r, idx) => {
     const parts: string[] = [];
     if (r.question) parts.push(`Q: ${r.question}`);
     if (r.optionLabel) parts.push(`Picked: ${r.optionLabel}`);
@@ -741,7 +787,7 @@ async function searchWordsScope(
             commentId: r.commentId,
           } as const);
     return {
-      score: 60 + (r.matchedTerms / Math.max(1, terms.length)) * 30 - idx * 0.5,
+      score: 60 + (r.matchedTerms / Math.max(1, termCount)) * 30 - idx * 0.5,
       updatedMs,
       hit: {
         kind: outKind,
@@ -755,6 +801,101 @@ async function searchWordsScope(
   });
 }
 
+/**
+ * Searches `decisions` and/or `threads` in a single D1 round-trip when both
+ * scopes are requested (one `UNION ALL` for keywords, one shared join for
+ * meaning vector IDs), strictly enforcing per-user ACL + #4201 Viewer
+ * comment-read denial and held-request masking.
+ */
+async function searchWordsScopes(
+  env: Env,
+  caller: Extract<Caller, { kind: "user" }>,
+  q: string,
+  want: { decisions: boolean; threads: boolean },
+  limit: number,
+  /** Vector ids from the meaning index: search these entries instead of by keyword. */
+  vectorIds?: string[],
+): Promise<{ decisions: ScoredHit[]; threads: ScoredHit[] }> {
+  if (!want.decisions && !want.threads) return { decisions: [], threads: [] };
+  const terms = keywords(q).slice(0, 16);
+  if (vectorIds ? !vectorIds.length : !terms.length)
+    return { decisions: [], threads: [] };
+  const guest = isGuestRole(caller.user.role);
+  const email = normalizeEmail(caller.user.email);
+  // Constant O(1) bound params via json_each so 16-term queries stay well under
+  // Cloudflare D1's 100-bound-parameter limit.
+  const scoreExpr = vectorIds ? undefined : buildWordScoreExpr(terms, guest);
+
+  const queryOpts = { guest, email, scoreExpr, vectorIds };
+  let rows: WordRow[];
+  if (want.decisions && want.threads) {
+    if (vectorIds) {
+      // One D1 join over the shared RECALL_TOP_K vector ids, partitioned in JS.
+      rows = await pageDb(env).all<WordRow>(
+        buildWordScopeSelect(caller, ALL_WORD_KINDS, limit, queryOpts),
+      );
+    } else {
+      // One CTE + UNION ALL: evaluates ACL + scoreExpr ONCE (O(1) bound params,
+      // well under D1's 100-variable ceiling) while preserving independent
+      // per-scope LIMITs so neither scope starves the other.
+      const base = buildWordBaseSelect(caller, ALL_WORD_KINDS, queryOpts);
+      const decisionKindsSql = sql.join(
+        DECISION_KINDS.map((k) => sql`${k}`),
+        sql`, `,
+      );
+      const threadKindsSql = sql.join(
+        THREAD_KINDS.map((k) => sql`${k}`),
+        sql`, `,
+      );
+      rows = await pageDb(env).all<WordRow>(
+        sql`with matched as (select * from (${base}) where matchedTerms > 0)
+          select * from (
+            select * from matched
+             where kind in (${decisionKindsSql})
+             order by matchedTerms desc, at desc, artifactId desc, commentId desc
+             limit ${limit}
+          )
+          union all
+          select * from (
+            select * from matched
+             where kind in (${threadKindsSql})
+             order by matchedTerms desc, at desc, artifactId desc, commentId desc
+             limit ${limit}
+          )`,
+      );
+    }
+  } else {
+    const kinds = want.decisions ? DECISION_KINDS : THREAD_KINDS;
+    rows = await pageDb(env).all<WordRow>(
+      buildWordScopeSelect(caller, kinds, limit, queryOpts),
+    );
+  }
+
+  const byVector = vectorIds
+    ? new Map(vectorIds.map((id, i) => [id, i]))
+    : undefined;
+  const decisionRows: WordRow[] = [];
+  const threadRows: WordRow[] = [];
+  for (const r of rows) {
+    if (DECISION_KIND_SET.has(r.kind)) decisionRows.push(r);
+    else threadRows.push(r);
+  }
+  return {
+    decisions: want.decisions
+      ? mapWordRowsToHits(
+          decisionRows,
+          "decision",
+          terms.length,
+          limit,
+          byVector,
+        )
+      : [],
+    threads: want.threads
+      ? mapWordRowsToHits(threadRows, "thread", terms.length, limit, byVector)
+      : [],
+  };
+}
+
 async function searchArtifactVersions(
   env: Env,
   caller: Extract<Caller, { kind: "user" }>,
@@ -763,50 +904,79 @@ async function searchArtifactVersions(
   limit: number,
 ): Promise<ScoredHit[]> {
   const email = normalizeEmail(caller.user.email);
-  // 1) FTS5 search over caller's readable, non-sealed artifacts + current version metadata.
-  const ftsRows = await pageDb(env)
-    .select({
-      id: artifacts.id,
-      version: artifacts.currentVersion,
-      title: artifacts.title,
-      description: artifacts.description,
-      updatedAt: artifacts.updatedAt,
-      message: versions.message,
-      rank: sql<number>`bm25(${artifactSearch}, 0, 10, 5, 1)`,
-      sb: sql<string>`snippet(${artifactSearch}, 3, char(2), char(3), '…', 14)`,
-      sd: sql<string>`snippet(${artifactSearch}, 2, char(2), char(3), '…', 14)`,
-      st: sql<string>`snippet(${artifactSearch}, 1, char(2), char(3), '…', 14)`,
-    })
-    .from(artifacts)
-    .innerJoin(
-      artifactSearch,
-      sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
-    )
-    .innerJoin(
-      versions,
-      and(
-        eq(versions.artifactId, artifacts.id),
-        eq(versions.version, artifacts.currentVersion),
-      ),
-    )
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(
-      shares,
-      and(
-        eq(shares.artifactId, artifacts.id),
-        email ? eq(shares.email, email) : sql`0`,
-      ),
-    )
-    .where(
-      and(
-        sql`${artifactSearch} match ${ftsExpr}`,
-        eq(artifacts.archived, 0),
-        listFilterSql(caller, "all"),
-        notSealedPageSql(),
-      ),
-    )
-    .orderBy(sql`bm25(${artifactSearch}, 0, 10, 5, 1)`, artifacts.id)
-    .limit(limit);
+  const needle = rawQuery.trim().toLowerCase().slice(0, 120);
+  // 1) Run FTS5 search and the bounded recent-artifacts scan in parallel
+  //    (they are independent) instead of sequentially.
+  const [ftsRows, recentArtifacts] = await Promise.all([
+    pageDb(env)
+      .select({
+        id: artifacts.id,
+        version: artifacts.currentVersion,
+        title: artifacts.title,
+        description: artifacts.description,
+        updatedAt: artifacts.updatedAt,
+        message: versions.message,
+        rank: sql<number>`bm25(${artifactSearch}, 0, 10, 5, 1)`,
+        sb: sql<string>`snippet(${artifactSearch}, 3, char(2), char(3), '…', 14)`,
+        sd: sql<string>`snippet(${artifactSearch}, 2, char(2), char(3), '…', 14)`,
+        st: sql<string>`snippet(${artifactSearch}, 1, char(2), char(3), '…', 14)`,
+      })
+      .from(artifacts)
+      .innerJoin(
+        artifactSearch,
+        sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
+      )
+      .innerJoin(
+        versions,
+        and(
+          eq(versions.artifactId, artifacts.id),
+          eq(versions.version, artifacts.currentVersion),
+        ),
+      )
+      .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+      .leftJoin(
+        shares,
+        and(
+          eq(shares.artifactId, artifacts.id),
+          email ? eq(shares.email, email) : sql`0`,
+        ),
+      )
+      .where(
+        and(
+          sql`${artifactSearch} match ${ftsExpr}`,
+          eq(artifacts.archived, 0),
+          listFilterSql(caller, "all"),
+          notSealedPageSql(),
+        ),
+      )
+      .orderBy(sql`bm25(${artifactSearch}, 0, 10, 5, 1)`, artifacts.id)
+      .limit(limit),
+    needle.length >= 2
+      ? pageDb(env)
+          .select({
+            id: artifacts.id,
+            currentVersion: artifacts.currentVersion,
+          })
+          .from(artifacts)
+          .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+          .leftJoin(
+            shares,
+            and(
+              eq(shares.artifactId, artifacts.id),
+              email ? eq(shares.email, email) : sql`0`,
+            ),
+          )
+          .where(
+            and(
+              eq(artifacts.archived, 0),
+              listFilterSql(caller, "all"),
+              notSealedPageSql(),
+            ),
+          )
+          .orderBy(sql`${artifacts.updatedAt} desc`, artifacts.id)
+          .limit(MAX_VERSION_MSG_ARTIFACTS)
+      : Promise.resolve([]),
+  ]);
 
   const out: ScoredHit[] = ftsRows.map((r, idx) => ({
     score: 55 - idx + Math.min(20, Math.abs(r.rank ?? 0)),
@@ -831,32 +1001,7 @@ async function searchArtifactVersions(
   //    artifacts: strictly capped at MAX_VERSION_MSG_ARTIFACTS (64) recent readable
   //    artifacts x MAX_VERSIONS_PER_ARTIFACT (20) recent versions each via the
   //    versions(artifact_id, version) primary key B-tree index (never a full scan).
-  const needle = rawQuery.trim().toLowerCase().slice(0, 120);
   if (needle.length >= 2) {
-    const recentArtifacts = await pageDb(env)
-      .select({
-        id: artifacts.id,
-        currentVersion: artifacts.currentVersion,
-      })
-      .from(artifacts)
-      .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-      .leftJoin(
-        shares,
-        and(
-          eq(shares.artifactId, artifacts.id),
-          email ? eq(shares.email, email) : sql`0`,
-        ),
-      )
-      .where(
-        and(
-          eq(artifacts.archived, 0),
-          listFilterSql(caller, "all"),
-          notSealedPageSql(),
-        ),
-      )
-      .orderBy(sql`${artifacts.updatedAt} desc`, artifacts.id)
-      .limit(MAX_VERSION_MSG_ARTIFACTS);
-
     const candMap = new Map<string, number>();
     for (const r of ftsRows) candMap.set(r.id, r.version);
     for (const r of recentArtifacts) {
@@ -940,11 +1085,19 @@ async function meaningLists(
   userId: string,
   q: string,
   want: { pages: boolean; words: boolean },
+  onReserveDone?: () => void,
 ): Promise<{ pages: string[] | null; words: string[] | null } | null> {
-  if (!want.pages && !want.words) return null;
-  const recall = await recallAccess(env);
-  if (recall.mode === "keyword") return null;
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      onReserveDone?.();
+    }
+  };
   try {
+    if (!want.pages && !want.words) return null;
+    const recall = await recallAccess(env);
+    if (recall.mode === "keyword") return null;
     return await withQueryVector(
       recall,
       "memory_search",
@@ -956,6 +1109,7 @@ async function meaningLists(
         ]);
         return { pages, words };
       },
+      release,
     );
   } catch (e) {
     if (e instanceof RecallPaused) return null;
@@ -964,6 +1118,8 @@ async function meaningLists(
       reason: fallbackReason(e),
     });
     return null;
+  } finally {
+    release();
   }
 }
 
@@ -1012,61 +1168,89 @@ export async function memorySearch(
   const wantPages = scopes.has("memory");
   const wantDecisions = allowWorkspace && scopes.has("decisions");
   const wantThreads = allowWorkspace && scopes.has("threads");
-  // Starts now and settles on its own (it never rejects), while the keyword
-  // searches below run beside it.
-  const meaningP = meaningLists(env, who.user.id, input.q, {
-    pages: wantPages,
-    words: wantDecisions || wantThreads,
+
+  // #5166: Let recall admission + the 1-row D1 counter reservation finish on an
+  // uncontended D1 and dispatch the Workers AI embedding RPC BEFORE firing the
+  // heavy all-scope keyword D1 queries. While AI + Vectorize run over the
+  // network, all keyword scans run in parallel against D1.
+  let releaseKeywords!: () => void;
+  const keywordsReady = new Promise<void>((resolve) => {
+    releaseKeywords = resolve;
   });
-  const hybrid = <T extends ScoredHit[]>(
-    keyword: Promise<T>,
-    byMeaning: ((ids: string[]) => Promise<T>) | null,
-    pick: (m: Awaited<typeof meaningP>) => string[] | null | undefined,
-    base: number,
-    step: number,
-  ): Promise<ScoredHit[]> =>
-    Promise.all([keyword, meaningP]).then(async ([k, meaning]) => {
-      const ids = pick(meaning);
-      return ids && byMeaning
-        ? fuseScope(k, await byMeaning(ids), base, step)
-        : k;
-    });
+  const meaningP = meaningLists(
+    env,
+    who.user.id,
+    input.q,
+    {
+      pages: wantPages,
+      words: wantDecisions || wantThreads,
+    },
+    releaseKeywords,
+  );
+  await keywordsReady;
+
+  const folderFilterP = wantPages
+    ? resolveMemoryFolderFilter(env, who.user.id, input.project)
+    : Promise.resolve(undefined);
 
   const tasks: Promise<ScoredHit[]>[] = [];
   if (wantPages) {
+    const keywordPagesP = folderFilterP.then((folderFilter) =>
+      searchMemoryPages(env, who.user.id, ftsExpr, folderFilter, limit, now),
+    );
     tasks.push(
-      hybrid(
-        searchMemoryPages(env, who.user.id, ftsExpr, input.project, limit, now),
-        (ids) =>
-          searchMemoryPagesByIds(
+      Promise.all([keywordPagesP, meaningP, folderFilterP]).then(
+        async ([k, meaning, folderFilter]) => {
+          const ids = meaning?.pages;
+          if (!ids || folderFilter === null) return k;
+          const m = await searchMemoryPagesByIds(
             env,
             who.user.id,
             ids,
-            input.project,
+            folderFilter,
             limit,
             now,
-          ),
-        (m) => m?.pages,
-        100,
-        1,
+          );
+          return fuseScope(k, m, 100, 1);
+        },
       ),
     );
   }
-  const wordKinds = (kinds: string[], out: "decision" | "thread") =>
-    hybrid(
-      searchWordsScope(env, who, input.q, kinds, out, limit),
-      (ids) => searchWordsScope(env, who, input.q, kinds, out, limit, ids),
-      (m) => m?.words,
-      out === "decision" ? 90 : 80,
-      0.5,
+  if (wantDecisions || wantThreads) {
+    const keywordWordsP = searchWordsScopes(
+      env,
+      who,
+      input.q,
+      { decisions: wantDecisions, threads: wantThreads },
+      limit,
     );
-  if (wantDecisions) {
     tasks.push(
-      wordKinds(["decision", "own_words_answer", "signoff_vote"], "decision"),
+      Promise.all([keywordWordsP, meaningP]).then(async ([k, meaning]) => {
+        const ids = meaning?.words;
+        const m = ids
+          ? await searchWordsScopes(
+              env,
+              who,
+              input.q,
+              { decisions: wantDecisions, threads: wantThreads },
+              limit,
+              ids,
+            )
+          : null;
+        const fused: ScoredHit[] = [];
+        if (wantDecisions) {
+          fused.push(
+            ...(m ? fuseScope(k.decisions, m.decisions, 90, 0.5) : k.decisions),
+          );
+        }
+        if (wantThreads) {
+          fused.push(
+            ...(m ? fuseScope(k.threads, m.threads, 80, 0.5) : k.threads),
+          );
+        }
+        return fused;
+      }),
     );
-  }
-  if (wantThreads) {
-    tasks.push(wordKinds(["typed_comment"], "thread"));
   }
   if (allowWorkspace && scopes.has("versions")) {
     tasks.push(searchArtifactVersions(env, who, ftsExpr, input.q, limit));
@@ -1106,10 +1290,19 @@ async function filterLiveSearchHits(
   allowWorkspace = false,
 ): Promise<ScoredHit[]> {
   const credOpts = { allowWorkspace };
-  if (credential) {
-    await verifyMemoryReadCredential(env, was.user.id, credential, credOpts);
-  }
-  const liveWho = await callerNow(env, was);
+  // Reuse the fresh Member loaded by verifyMemoryReadCredential instead of
+  // firing a redundant USER_BY_ID D1 query via callerNow.
+  const liveWho = credential
+    ? callerFromFresh(
+        was,
+        await verifyMemoryReadCredential(
+          env,
+          was.user.id,
+          credential,
+          credOpts,
+        ),
+      )
+    : await callerNow(env, was);
   if (liveWho?.kind !== "user" || !canConnect(liveWho.user)) {
     throw new ApiError(
       "unauthorized",
@@ -1120,18 +1313,20 @@ async function filterLiveSearchHits(
     ? memoryReadCredentialGuardSql(env, liveWho.user.id, credential, credOpts)
     : undefined;
   const memberGuard = liveMemoryMemberGuard(env, liveWho.user.id, credGuard);
-  const okMember = await env.DB.prepare(
-    `select 1 as ok where (${memberGuard.sql})`,
-  )
-    .bind(...memberGuard.params)
-    .first<{ ok: number }>();
-  if (!okMember) {
-    throw new ApiError(
-      "unauthorized",
-      "Your memory credential or membership is no longer valid.",
-    );
+  if (candidates.length === 0) {
+    const okMember = await env.DB.prepare(
+      `select 1 as ok where (${memberGuard.sql})`,
+    )
+      .bind(...memberGuard.params)
+      .first<{ ok: number }>();
+    if (!okMember) {
+      throw new ApiError(
+        "unauthorized",
+        "Your memory credential or membership is no longer valid.",
+      );
+    }
+    return [];
   }
-  if (candidates.length === 0) return [];
 
   const memoryIds = new Set<string>();
   const artifactIds = new Set<string>();
@@ -1160,8 +1355,11 @@ async function filterLiveSearchHits(
   }
 
   const recheckNow = Date.now();
-  const [allowedMemoryIds, allowedArtifactIds, allowedCommentKeys] =
+  const [okMember, allowedMemoryIds, allowedArtifactIds, allowedCommentKeys] =
     await Promise.all([
+      env.DB.prepare(`select 1 as ok where (${memberGuard.sql})`)
+        .bind(...memberGuard.params)
+        .first<{ ok: number }>(),
       memoryIds.size === 0
         ? Promise.resolve(new Set<string>())
         : env.DB.prepare(
@@ -1193,7 +1391,7 @@ async function filterLiveSearchHits(
             .leftJoin(shares, callerShareOn(liveWho))
             .where(
               and(
-                inArray(artifacts.id, [...artifactIds]),
+                sql`${artifacts.id} in (select value from json_each(${JSON.stringify([...artifactIds])}))`,
                 eq(artifacts.archived, 0),
                 listFilterSql(liveWho, "all"),
                 notSealedPageSql(),
@@ -1249,6 +1447,12 @@ async function filterLiveSearchHits(
                 ),
             ),
     ]);
+  if (!okMember) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory credential or membership is no longer valid.",
+    );
+  }
 
   const filtered = candidates.filter((item) => {
     const p = item.hit.pointer;

@@ -110,10 +110,12 @@ const listed = async (s: S, ref: string) =>
     (f) => f.artifact_id,
   );
 
-/** The hub's own role texts (#3132): a move, a takeover ask. */
+/** The hub's own role texts (#3132, #5177): a move, incoming orientation, or takeover ask. */
 const isRoleText = (f: ServerFrame) =>
   f.type === "deliver" &&
-  /^(Your role "|A proposal would move your role ")/.test(f.body ?? "");
+  /^(Your role "|You now hold "|A proposal would move your role ")/.test(
+    f.body ?? "",
+  );
 /** The next deliver frame that is a page notice, past the hub's role texts. */
 async function pageNotice(s: S): Promise<Reply<"deliver">> {
   for (;;) {
@@ -678,16 +680,21 @@ describe("a moved role takes the old session's notices along (#3132)", () => {
     expect((await pageNotice(s)).to_ref).toBe(a.ref);
   });
 
-  it("the old session, still open, is told its role moved", async () => {
+  it("the old session, still open, is told its role moved and prompted to brief the incoming holder", async () => {
     const s = await setup();
     const old = await s.reg(uniq("plat-l"));
     const next = await s.reg(uniq("plat-w"));
     const role = uniq("platform");
     await s.setRole(role, old.id);
     await s.setRole(role, next.id);
-    expect(await roleText(s, old.ref)).toBe(
+    const outgoing = await roleText(s, old.ref);
+    expect(outgoing).toContain(
       `Your role "${role}" moved to ${next.name}. What you began while you held it (open asks, followed pages) and new mentions of you go there now.`,
     );
+    expect(outgoing).toContain(`oa_bus:send_message to "${role}"`);
+    const incoming = await roleText(s, next.ref);
+    expect(incoming).toContain(`You now hold "${role}"`);
+    expect(incoming).toContain("previous holder was notified");
   });
 
   it("an unlinked proposal names the intended holder without attributing the request to it", async () => {

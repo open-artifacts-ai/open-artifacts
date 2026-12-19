@@ -41,12 +41,15 @@ const proofOf = () =>
 let seq = 0;
 const uniq = (t: string) => `${t}${++seq}x${Date.now() % 1e8}`;
 
+const isRoleNotice = (body?: string) =>
+  body?.startsWith("Your role ") || body?.startsWith("You now hold ");
+
 /** Next comment notice delivery frame on `d`, skipping role-moved notices. */
 async function nextCommentDeliver(d: Daemon) {
   for (;;) {
     const f = await d.next();
     if (f.type !== "deliver") continue;
-    if (f.body?.startsWith("Your role ")) continue;
+    if (isRoleNotice(f.body)) continue;
     return f;
   }
 }
@@ -257,7 +260,7 @@ describe("a role is one thread participant (#3335)", () => {
     expect(f1.to_ref).toBe("refL");
     expect(f1.body).toContain(created.id);
     const extraL = (await barrier(s.dL, "refL")).filter(
-      (f) => f.type === "deliver" && !f.body?.startsWith("Your role "),
+      (f) => f.type === "deliver" && !isRoleNotice(f.body),
     );
     expect(extraL).toHaveLength(0);
 
@@ -286,7 +289,7 @@ describe("a role is one thread participant (#3335)", () => {
     expect(fW.to_ref).toBe("refW");
     expect(fW.body).toContain(created.id);
     const staleL = (await barrier(s.dL, "refL")).filter(
-      (f) => f.type === "deliver" && !f.body?.startsWith("Your role "),
+      (f) => f.type === "deliver" && !isRoleNotice(f.body),
     );
     expect(staleL).toHaveLength(0);
 
@@ -329,7 +332,7 @@ describe("a role is one thread participant (#3335)", () => {
       ).status,
     ).toBe(201);
     const quietW = (await barrier(s.dW, "refW")).filter(
-      (f) => f.type === "deliver" && !f.body?.startsWith("Your role "),
+      (f) => f.type === "deliver" && !isRoleNotice(f.body),
     );
     expect(quietW).toHaveLength(0);
   });
@@ -558,7 +561,7 @@ describe("a role is one thread participant (#3335)", () => {
     ).toBe(201);
     await nextCommentDeliver(s.dL);
     const extras = (await barrier(s.dL, "refL")).filter(
-      (f) => f.type === "deliver" && !f.body?.startsWith("Your role "),
+      (f) => f.type === "deliver" && !isRoleNotice(f.body),
     );
     expect(extras).toHaveLength(0);
 
@@ -584,7 +587,7 @@ describe("a role is one thread participant (#3335)", () => {
     expect(explicitBody.notified ?? []).toHaveLength(0);
     await nextCommentDeliver(s.dL);
     const explicitExtras = (await barrier(s.dL, "refL")).filter(
-      (f) => f.type === "deliver" && !f.body?.startsWith("Your role "),
+      (f) => f.type === "deliver" && !isRoleNotice(f.body),
     );
     expect(explicitExtras).toHaveLength(0);
 
@@ -608,7 +611,7 @@ describe("a role is one thread participant (#3335)", () => {
       ).status,
     ).toBe(201);
     const afterRm = (await barrier(s.dL, "refL")).filter(
-      (f) => f.type === "deliver" && !f.body?.startsWith("Your role "),
+      (f) => f.type === "deliver" && !isRoleNotice(f.body),
     );
     expect(afterRm).toHaveLength(0);
   });

@@ -11,6 +11,7 @@ import {
   CLIENT_INFO_META_KEY,
   type McpServer,
   PROTOCOL_VERSION_META_KEY,
+  type ServerContext,
 } from "@modelcontextprotocol/server";
 import {
   ANALYTICS_ONBOARDING_FLAG,
@@ -28,6 +29,8 @@ import {
   type McpAnalyticsErrorCode,
   type McpAuthKind,
   type McpClientProduct,
+  type MemoryRecallMode,
+  type MemoryRecallTool,
   mcpTrackingOn,
   normalizeAgentClientKind,
   normalizeMcpClientProduct,
@@ -36,6 +39,7 @@ import {
   trackMcpResourceRead,
   trackMcpSessionInitialized,
   trackMcpToolCalled,
+  trackMemoryRecallTelemetry,
 } from "../services/analytics.js";
 import type { MemoryCredential } from "./memory-auth.js";
 
@@ -476,6 +480,63 @@ export function instrumentMcpServer(
       }
     });
   }
+}
+
+export type MemoryRecallEmitOptions = {
+  env: Env;
+  flags?: RuntimeFlags;
+  endpoint: McpAnalyticsEndpoint;
+  user: Pick<Member, "id" | "role">;
+  agent: AgentAttr | null;
+  credential?: MemoryCredential;
+  linkKind?: string;
+  clientVersion?: boolean;
+  exec?: Pick<ExecutionContext, "waitUntil">;
+  tool: MemoryRecallTool;
+  recall: MemoryRecallMode;
+  scopes: readonly string[];
+  hitCount: number;
+  latencyMs: number;
+};
+
+/**
+ * Emits privacy-safe recall adoption telemetry (#5166) from an MCP tool
+ * handler (`load_memory`, `memory_search`, `save_memory`). Resolves the
+ * allowlisted `clientProduct` from request metadata/clientInfo/agent/UA
+ * without ever reading or forwarding tool query text or memory content.
+ */
+export function emitMemoryRecallTelemetry(
+  server: McpServer,
+  extraCtx: ServerContext | RpcExtraCtx | undefined,
+  opts: MemoryRecallEmitOptions,
+): void {
+  const ctx = extraCtx as RpcExtraCtx | undefined;
+  const clientProduct = detectMcpClientProduct({
+    clientInfoName:
+      envelopeClientNameOf(ctx) ?? server.server.getClientVersion()?.name,
+    meta: ctx?.mcpReq?._meta,
+    agent: opts.agent,
+    linkKind: opts.linkKind,
+    clientVersion: opts.clientVersion,
+    userAgent: headerOf(ctx, "user-agent"),
+  });
+  trackMemoryRecallTelemetry(
+    opts.env,
+    opts.flags,
+    {
+      userId: opts.user.id,
+      userRole: opts.user.role,
+      tool: opts.tool,
+      endpoint: opts.endpoint,
+      recall: opts.recall,
+      scopes: opts.scopes,
+      hitCount: opts.hitCount,
+      latencyMs: opts.latencyMs,
+      clientProduct,
+      authKind: authKindOf(opts.credential, opts.agent),
+    },
+    opts.exec,
+  );
 }
 
 /**

@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "route-policy.test.ts and hosted-contract.test.ts verify GET /api/v1/bus/agent-profile is listed in INTERACTIVE_ROUTES, exported with interactive: true in contracts/hosted.v1.json, and refuses non-interactive tokens while allowing interactive sessions.",
+  "changes": ["change routes GET /api/v1/bus/agent-profile"]
+}

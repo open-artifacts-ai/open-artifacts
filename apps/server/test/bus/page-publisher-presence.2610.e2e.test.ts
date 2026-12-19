@@ -42,7 +42,8 @@ async function nextCommentDeliver(d: Daemon) {
   for (;;) {
     const f = await d.next();
     if (f.type !== "deliver") continue;
-    if (f.body?.startsWith("Your role ")) continue;
+    if (f.body?.startsWith("Your role ") || f.body?.startsWith("You now hold "))
+      continue;
     return f;
   }
 }
