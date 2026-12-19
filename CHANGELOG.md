@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.543.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.542.1...v0.543.0) (2026-12-19)
+
+
+### Features
+
+* **agents,ai:** add hosted built-in agent runtime on Workers AI ([#5211](https://github.com/open-artifacts-ai/open-artifacts/issues/5211)) ([#5220](https://github.com/open-artifacts-ai/open-artifacts/issues/5220)) ([22d3615](https://github.com/open-artifacts-ai/open-artifacts/commit/22d36151fb8f7ebcfb380abeada2068921cdb62f))
+
+
+### Bug Fixes
+
+* **viewer:** auto-reload new versions after clicks and comments ([#5214](https://github.com/open-artifacts-ai/open-artifacts/issues/5214)) ([#5218](https://github.com/open-artifacts-ai/open-artifacts/issues/5218)) ([77f599f](https://github.com/open-artifacts-ai/open-artifacts/commit/77f599f4c6c4311f002516f9b7e0ace881d1e124))
+
 ## [0.542.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.542.0...v0.542.1) (2026-12-19)
 
 
