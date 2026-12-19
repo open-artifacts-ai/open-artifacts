@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.541.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.2...v0.541.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **landing,docs:** enable v10 production deploy, authenticate/memoize desktopRelease, and update README ([#5199](https://github.com/open-artifacts-ai/open-artifacts/issues/5199)) ([6e4afaa](https://github.com/open-artifacts-ai/open-artifacts/commit/6e4afaaa1455bf6aec83bf75d41fa79b57e13e4f))
+
 ## [0.541.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.1...v0.541.2) (2026-12-19)
 
 
