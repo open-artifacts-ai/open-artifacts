@@ -1076,11 +1076,6 @@ function Sidebar({
                           ? "/settings/members"
                           : "/settings/profile"
                       }
-                      open={
-                        sync || hasDeparted
-                          ? undefined
-                          : desktop?.openDesktopSettings
-                      }
                       active={path.startsWith("/settings")}
                       icon={I.gear}
                       label="Settings"

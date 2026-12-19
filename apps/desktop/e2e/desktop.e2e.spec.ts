@@ -1242,6 +1242,16 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         "Helper started.",
       );
       await menu("oa-settings");
+      await expect
+        .poll(() => visibleWorkspaceUrls(app))
+        .toContain(`${mock.origin}/settings/profile`);
+      await chrome.keyboard.press(
+        process.platform === "darwin" ? "Meta+k" : "Control+k",
+      );
+      await chrome
+        .getByRole("option", { name: "Desktop Settings" })
+        .first()
+        .click();
       await chrome.getByRole("button", { name: "Advanced" }).click();
       await chrome.getByRole("button", { name: "Show logs" }).click();
       await expect.poll(opened).toEqual([logs, logs]);
@@ -1297,7 +1307,13 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(
         chrome.getByRole("heading", { name: "Notes" }),
       ).toBeVisible();
-      await menu("oa-settings");
+      await chrome.keyboard.press(
+        process.platform === "darwin" ? "Meta+k" : "Control+k",
+      );
+      await chrome
+        .getByRole("option", { name: "Desktop Settings" })
+        .first()
+        .click();
       await expect(chrome.locator(".settings-pane")).toBeVisible();
       await menu("oa-pick-folder");
       await expect.poll(calls).toHaveLength(3);
@@ -4179,9 +4195,17 @@ test("A4 Settings keeps the current session on Back, signs out and clears every 
         modifiers: [process.platform === "darwin" ? "meta" : "control"],
       }),
     );
+    await expect
+      .poll(() => visibleWorkspaceUrls(app))
+      .toContain(`${mock.origin}/settings/profile`);
+    await win.keyboard.press(
+      process.platform === "darwin" ? "Meta+k" : "Control+k",
+    );
+    await win.getByRole("option", { name: "Desktop Settings" }).first().click();
     await expect(
       win.getByRole("heading", { name: "Settings", exact: true }),
     ).toBeVisible();
+    await win.getByRole("button", { name: "Advanced" }).click();
     await win.getByText("Sign out", { exact: true }).click();
     await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
     await expect.poll(() => mock.revoked.length).toBe(1);
@@ -4386,9 +4410,7 @@ test("A4 live tray stays alive on close, opens decisions and Docs, routes a nati
     await (await open()).getByText("Agents", { exact: true }).click();
     await expect(win.locator(".settings-pane")).toBeVisible();
     await (await open()).getByText("Settings...").click();
-    await expect(
-      win.getByRole("heading", { name: "Settings", exact: true }),
-    ).toBeVisible();
+    await expect.poll(path).toBe(`${mock.origin}/settings/profile`);
     await (await open()).getByText("Open Workspace").click();
     await expect(win.locator(".oa-tab-home")).toHaveAttribute(
       "aria-current",

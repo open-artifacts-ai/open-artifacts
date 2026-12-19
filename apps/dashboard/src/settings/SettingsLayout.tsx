@@ -217,7 +217,7 @@ export function SettingsLayout({
       </div>
       <nav
         aria-label="Settings groups"
-        className="mt-[var(--oa-space-3)] mb-[var(--oa-space-5)] flex gap-x-[var(--oa-space-1)] overflow-x-auto shadow-[inset_0_-1px_0_var(--color-border)]"
+        className={`mt-[var(--oa-space-3)] ${desktop ? "mb-[10px]" : "mb-[var(--oa-space-5)]"} flex gap-x-[var(--oa-space-1)] overflow-x-auto shadow-[inset_0_-1px_0_var(--color-border)]`}
       >
         <AppLink
           href="/settings/profile"

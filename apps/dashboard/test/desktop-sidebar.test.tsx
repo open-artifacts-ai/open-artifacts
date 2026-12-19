@@ -120,6 +120,24 @@ it("keeps the workspace controls live and reserves only blank space for native s
     width: expect.any(Number),
     height: expect.any(Number),
   });
+  // Clicking sidebar Settings while on Desktop returns to Account and closes the slot.
+  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+  await screen.findByRole("navigation", { name: "Settings sections" });
+  expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(report).toHaveBeenLastCalledWith(null);
+  fireEvent.click(screen.getByRole("button", { name: "Desktop" }));
+  expect(bridge.openDesktopSettings).toHaveBeenCalledOnce();
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("oa-settings", { cancelable: true, detail: "desktop" }),
+    );
+  });
+  expect(
+    await screen.findByRole("button", { name: "Desktop" }),
+  ).toHaveAttribute("aria-current", "page");
   fireEvent.click(screen.getByRole("link", { name: "Account" }));
   await screen.findByRole("navigation", { name: "Settings sections" });
   expect(report).toHaveBeenLastCalledWith(null);
@@ -140,6 +158,27 @@ it("leaves the standalone frame to older desktops without a native slot", async 
   expect(
     screen.queryByRole("navigation", { name: "Settings groups" }),
   ).toBeNull();
+});
+
+it("opens Account directly when clicking Settings in Desktop in hosted mode", async () => {
+  const { bridge } = makeBridge();
+  window.oaDesktop = bridge;
+  mountHosted("/", undefined, (me) => ({
+    ...me,
+    flags: { ...me.flags, "desktop.app": true },
+  }));
+  fireEvent.click(await screen.findByRole("link", { name: "Settings" }));
+  expect(bridge.openDesktopSettings).not.toHaveBeenCalled();
+  expect(await screen.findByRole("link", { name: "Account" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Desktop" }));
+  expect(bridge.openDesktopSettings).toHaveBeenCalledOnce();
 });
 
 it("opens Members directly when Settings needs attention in Desktop", async () => {
@@ -224,17 +263,18 @@ it("handles delayed sign-in, every folder state, panel actions and live updates"
   fireEvent.click(connect);
   expect(bridge.openAgentsPanel).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("link", { name: "Settings" }));
-  expect(bridge.openDesktopSettings).toHaveBeenCalledOnce();
-  act(() => {
-    window.dispatchEvent(new CustomEvent("oa-settings", { detail: "profile" }));
-  });
+  expect(bridge.openDesktopSettings).not.toHaveBeenCalled();
   const desktop = await screen.findByRole("button", { name: "Desktop" });
   expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute(
     "aria-current",
     "page",
   );
+  expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
   fireEvent.click(desktop);
-  expect(bridge.openDesktopSettings).toHaveBeenCalledTimes(2);
+  expect(bridge.openDesktopSettings).toHaveBeenCalledOnce();
 });
 
 const statuses = [

@@ -65,6 +65,15 @@ export function useSettingsPortal(
   return enabled && settings && location.protocol === "app:" ? target : null;
 }
 
+function revealSection(tab: HTMLButtonElement | null) {
+  const bar = tab?.parentElement;
+  if (!tab || !bar) return;
+  const left =
+    tab.getBoundingClientRect().left - bar.getBoundingClientRect().left;
+  if (left < 0 || left + tab.offsetWidth > bar.clientWidth)
+    bar.scrollLeft += left;
+}
+
 const sections = {
   apps: "AI apps",
   folders: "Synced folders",
@@ -295,6 +304,7 @@ export function SettingsView({
                 <button
                   type="button"
                   key={id}
+                  ref={id === active ? revealSection : undefined}
                   aria-pressed={id === active}
                   onClick={() => {
                     select(id as Section);

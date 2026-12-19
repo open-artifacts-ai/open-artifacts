@@ -1356,6 +1356,11 @@ test("Variation A in onboarding and unified Settings at 1280 and 390, light and 
     await desktop.app.evaluate(({ Menu }) =>
       Menu.getApplicationMenu()?.getMenuItemById("oa-settings")?.click(),
     );
+    await expect(view).toHaveURL(/\/settings\/profile/);
+    await expect(
+      view.getByRole("link", { name: "Account", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
+    await view.getByRole("button", { name: "Desktop", exact: true }).click();
     await expect(
       view.getByRole("button", { name: "Desktop", exact: true }),
     ).toHaveAttribute("aria-current", "page");

@@ -2527,4 +2527,165 @@ describe("Electron main-process DesktopRuntime orchestrator", {
       committing.runtime.stop();
     }
   });
+
+  it("opens Account (/settings/profile) for general Settings action and keeps Desktop settings accessible via workspace IPC (#5234)", async () => {
+    const ipcHandlers = new Map<
+      string,
+      (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
+    >();
+    const sentEvents: Array<{ channel: string; payload: unknown }> = [];
+    const commands: Array<{ action: string; query?: string }> = [];
+    const loadedUrls: string[] = [];
+    const encryptedStore = new Map<string, Buffer>();
+    let persistedOrigin: string | null = null;
+    let rejectSettingsScope = false;
+
+    const frame = {
+      url: "https://open-artifacts.app/",
+      origin: "https://open-artifacts.app",
+      send: () => {},
+    };
+    const workspaceContents = {
+      mainFrame: frame,
+      isDestroyed: () => false,
+    };
+
+    const runtime = createDesktopRuntime({
+      homeUrl: "https://open-artifacts.app/",
+      allowedInstanceOrigins: ["https://open-artifacts.app"],
+      syncDbPath: ":memory:",
+      localSyncEnabled: false,
+      ipcMain: {
+        handle(channel, handler) {
+          ipcHandlers.set(channel, handler);
+        },
+      },
+      windowHost: {
+        minimize: vi.fn(),
+        maximize: vi.fn(),
+        close: vi.fn(),
+        focus: vi.fn(),
+        getContentBounds: () => ({ width: 1280, height: 840 }),
+        sendToChrome: (channel, payload) => {
+          sentEvents.push({ channel, payload });
+        },
+      },
+      createView: (): HostWebContentsViewAdapter => ({
+        workspaceContents,
+        loadURL: (url) => {
+          loadedUrls.push(url);
+          frame.url = url;
+        },
+        command: async (action, query) => {
+          commands.push({ action, query });
+          if (rejectSettingsScope && action === "settings-scope")
+            throw new Error("no listener");
+        },
+        onWillNavigate: () => {},
+        onWillRedirect: () => {},
+        onWillFrameNavigate: () => {},
+        setWindowOpenHandler: () => {},
+        setBounds: () => {},
+        setVisible: () => {},
+        destroy: () => {},
+      }),
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      },
+      shell: {
+        showItemInFolder: vi.fn(),
+        openExternal: vi.fn(),
+      },
+      appHost: {
+        quitNow: vi.fn(),
+        restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (v) => Buffer.from(v, "utf8"),
+        decryptString: (b) => b.toString("utf8"),
+      },
+      tokenStore: {
+        get: (k) => encryptedStore.get(k) ?? null,
+        set: (k, v) => encryptedStore.set(k, v),
+        delete: (k) => encryptedStore.delete(k),
+      },
+      instanceConfigStore: {
+        getInstanceOrigin: () => persistedOrigin,
+        setInstanceOrigin: (origin) => {
+          persistedOrigin = origin;
+        },
+      },
+      onInstallSessionCookie: async () => {},
+      onClearSessionCookies: async () => {},
+      signInRunner: async () => ({
+        sessionToken: "tok_settings",
+        instanceOrigin: "https://open-artifacts.app",
+      }),
+      detectConnectorsFn: async () => [],
+      connectConnectorFn: async (id) => ({
+        ok: true,
+        id,
+        status: "connected",
+        configPath: null,
+        changed: true,
+      }),
+      fetchFn: async () =>
+        new Response(JSON.stringify({ flags: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+
+    try {
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://open-artifacts.app",
+      });
+      sentEvents.length = 0;
+
+      // General Settings (Cmd+,, app menu Settings..., tray Settings...) routes to Account.
+      await runtime.handleTrayAction("settings");
+      expect(commands).toContainEqual({
+        action: "settings-scope",
+        query: "profile",
+      });
+      expect(sentEvents).toContainEqual({
+        channel: "app:state-changed",
+        payload: { screen: "workspace", folderId: undefined },
+      });
+      expect(
+        sentEvents.some(
+          (e) =>
+            e.channel === "app:state-changed" &&
+            (e.payload as { screen?: string }).screen === "settings",
+        ),
+      ).toBe(false);
+
+      // Older dashboard without oa-settings listener falls back to /settings/profile tab.
+      sentEvents.length = 0;
+      loadedUrls.length = 0;
+      rejectSettingsScope = true;
+      await runtime.handleTrayAction("settings");
+      expect(loadedUrls).toContain(
+        "https://open-artifacts.app/settings/profile",
+      );
+      expect(sentEvents).toContainEqual({
+        channel: "app:state-changed",
+        payload: { screen: "workspace", folderId: undefined },
+      });
+
+      // Explicit workspace bridge action (Desktop top tab) still opens Desktop Settings.
+      sentEvents.length = 0;
+      await ipcHandlers.get("workspace:request")?.(
+        { sender: workspaceContents, senderFrame: frame },
+        { action: "settings" },
+      );
+      expect(sentEvents).toContainEqual({
+        channel: "app:state-changed",
+        payload: { screen: "settings", folderId: undefined },
+      });
+    } finally {
+      runtime.stop();
+    }
+  });
 });
