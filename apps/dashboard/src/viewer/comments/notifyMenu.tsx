@@ -55,14 +55,14 @@ export function WhoIsNotified({
   const ticked = recipients.filter((r) => r.canTick && !excluded.has(r.key));
   const triggerFace = (r: NotifyRecipient) =>
     r.kind === "agent" ? (
-      <PartyFace p={r.a} robot />
+      <PartyFace p={{ ...r.a, key: r.key }} robot />
     ) : (
       <AuthorFace a={r.a} small />
     );
   const menuFace = (r: NotifyRecipient) =>
     r.kind === "agent" ? (
       <span className="relative inline-flex shrink-0">
-        <PartyFace p={r.a} medium robot />
+        <PartyFace p={{ ...r.a, key: r.key }} medium robot />
         {r.away !== undefined && <PresenceDot on={!r.away} />}
       </span>
     ) : (

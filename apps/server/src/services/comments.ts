@@ -988,10 +988,15 @@ async function legacyRoleCtx(
  * #5253: canonicalizes `@Assistant` participant rows to `HOSTED_AI_AGENT_KEY`
  * and deduplicates legacy hashed-key rows alongside `"hosted:assistant"`.
  */
-function dedupeHostedAiParticipants<T extends StoredParticipant>(
-  ps: readonly T[],
-): T[] {
+function dedupeHostedAiParticipants<
+  T extends StoredParticipant & { removed?: boolean },
+>(ps: readonly T[]): T[] {
   const canonical = ps.find((p) => isHostedAiAgentKey(p.key));
+  const anyHostedActive = ps.some(
+    (p) =>
+      (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) &&
+      !p.removed,
+  );
   let emittedHosted = false;
   const out: T[] = [];
   for (const p of ps) {
@@ -1004,8 +1009,11 @@ function dedupeHostedAiParticipants<T extends StoredParticipant>(
     if (canonical && p !== canonical) continue;
     if (emittedHosted) continue;
     emittedHosted = true;
+    const next = isHostedAiAgentKey(p.key)
+      ? p
+      : { ...p, key: HOSTED_AI_AGENT_KEY };
     out.push(
-      isHostedAiAgentKey(p.key) ? p : { ...p, key: HOSTED_AI_AGENT_KEY },
+      anyHostedActive && next.removed ? { ...next, removed: false } : next,
     );
   }
   return out;
@@ -4053,10 +4061,12 @@ async function threadReply(
     const typed = isTyped(c.author);
     let senderGate: MentionGate | undefined;
     let outside: boolean | undefined;
-    let seenHostedAi = false;
+    let seenHostedAi = r.agents.some((x) => isHostedAiAgentKey(x.agent.key));
+    const hasCanonicalHosted = due.some((p) => isHostedAiAgentKey(p.key));
     for (const p of due) {
       if (shadowedByRole(p, roleScope, lctx)) continue;
       if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
+        if (hasCanonicalHosted && !isHostedAiAgentKey(p.key)) continue;
         if (seenHostedAi) continue;
         seenHostedAi = true;
       }
@@ -5022,7 +5032,14 @@ export async function ownThreadAgentIdentity(
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
     ),
   );
-  const p = (rows.get(threadId) ?? []).find((x) => x.key === key);
+  const threadRows = rows.get(threadId) ?? [];
+  const p =
+    threadRows.find((x) => x.key === key) ??
+    (isHostedAiAgentKey(key)
+      ? threadRows.find(
+          (x) => x.owner === userId && isHostedAiIdentity(x.identity),
+        )
+      : undefined);
   if (!p || p.owner !== userId || !p.identity) return null;
   return { identityId: p.identity.identityId, name: p.name };
 }
