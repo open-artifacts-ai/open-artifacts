@@ -117,6 +117,10 @@ export interface DesktopWindowHost {
   ): void;
   updateHistory?(back: boolean, forward: boolean): void;
   onWheelHistoryCommit?(direction: "back" | "forward"): void;
+  canAcceptIframeHistory?(
+    direction: "back" | "forward",
+    source: "iframe-wheel" | "iframe-key",
+  ): boolean;
   minimize(): void;
   maximize(): void;
   close(): void;
@@ -1895,8 +1899,13 @@ export function createDesktopRuntime(
     navigateHistory: (sender, direction, source) => {
       const activeId = tabManager.getTabBarSnapshot().activeTabId;
       if (viewsByTabId.get(activeId)?.workspaceContents === sender) {
+        if (source === "iframe-wheel" || source === "iframe-key") {
+          if (!opts.windowHost.canAcceptIframeHistory?.(direction, source)) {
+            return;
+          }
+        }
         const navigated = navigateHistory(direction);
-        if (navigated && source === "wheel") {
+        if (navigated && (source === "wheel" || source === "iframe-wheel")) {
           opts.windowHost.onWheelHistoryCommit?.(direction);
         }
       }

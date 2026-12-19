@@ -625,72 +625,121 @@ describe("Puck geometry & Shadow DOM overlay", () => {
     });
   });
 
-  it("mounts overlay only while active, gates on history state, and disables Cmd+Arrow on Windows", () => {
-    const navigate = vi.fn();
-    const ctrl = installHistoryNavigation({
-      mac: false,
-      initialHistory: { canGoBack: false, canGoForward: false },
-      navigate,
-    });
-
-    expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
-
-    // Trying to display a pulling overlay while canGoBack is false does nothing.
-    ctrl.applyOverlayState({
-      phase: "pulling",
-      direction: "back",
-      distance: 48,
-      progress: 0.5,
-      ready: false,
-    });
-    expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
-
-    // Enable history and relay a pulling state (iframe path).
-    ctrl.setHistoryState({ canGoBack: true, canGoForward: false });
-    ctrl.applyOverlayState({
-      phase: "pulling",
-      direction: "back",
-      distance: 48,
-      progress: 0.5,
-      ready: false,
-    });
-    const host = document.querySelector("[data-oa-swipe-nav]") as HTMLElement;
-    expect(host).not.toBeNull();
-    expect(host.style.pointerEvents).toBe("none");
-
-    // Returning to idle removes the overlay completely.
-    ctrl.applyOverlayState({
-      phase: "idle",
-      direction: null,
-      distance: 0,
-      progress: 0,
-      ready: false,
-    });
-    expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
-
-    // Windows (mac: false) does not handle Cmd+ArrowLeft.
-    const keyEvent = new KeyboardEvent("keydown", {
-      metaKey: true,
-      key: "ArrowLeft",
-      cancelable: true,
-    });
-    window.dispatchEvent(keyEvent);
-    expect(navigate).not.toHaveBeenCalled();
-
-    ctrl.dispose();
-  });
-
-  it("preserves commit and cancel exit animations when history flips immediately at boundary", () => {
+  it("gates iframe-relayed wheel and Cmd+Arrow events on recent OS hardware input and disables Cmd+Arrow on Windows", () => {
     vi.useFakeTimers();
     try {
       const navigate = vi.fn();
       const ctrl = installHistoryNavigation({
-        mac: true,
-        initialHistory: { canGoBack: true, canGoForward: false },
+        mac: false,
+        initialHistory: { canGoBack: false, canGoForward: false },
         navigate,
       });
 
-      // Trigger commit state via wheel listener capture (jsdom marks synthetic events isTrusted=false).
+      expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
+
+      // Spoofed iframe wheel without recent OS hardware wheel is ignored.
+      ctrl.setHistoryState({ canGoBack: true, canGoForward: false });
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-wheel", {
+          detail: { deltaX: -120, deltaY: 0, timeStamp: 500, cancelable: true },
+        }),
+      );
+      expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
+
+      // Genuine hardware wheel opens the 250ms gate and commits with "iframe-wheel".
+      ctrl.noteHardwareWheel();
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-wheel", {
+          detail: { deltaX: -120, deltaY: 0, timeStamp: 900, cancelable: true },
+        }),
+      );
+      const host = document.querySelector("[data-oa-swipe-nav]") as HTMLElement;
+      expect(host).not.toBeNull();
+      expect(host.style.pointerEvents).toBe("none");
+
+      vi.advanceTimersByTime(SWIPE_IDLE_MS);
+      expect(navigate).toHaveBeenCalledExactlyOnceWith("back", "iframe-wheel");
+      vi.advanceTimersByTime(SWIPE_COMMIT_MS);
+      expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
+
+      // History false suppresses iframe wheel even with fresh hardware input.
+      navigate.mockClear();
+      ctrl.setHistoryState({ canGoBack: false, canGoForward: false });
+      ctrl.noteHardwareWheel();
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-wheel", {
+          detail: {
+            deltaX: -120,
+            deltaY: 0,
+            timeStamp: 1400,
+            cancelable: true,
+          },
+        }),
+      );
+      expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
+
+      // Windows (mac: false) ignores both Cmd+ArrowLeft and iframe Cmd+Arrow.
+      ctrl.setHistoryState({ canGoBack: true, canGoForward: false });
+      ctrl.noteHardwareCmdArrow("back");
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          metaKey: true,
+          key: "ArrowLeft",
+          cancelable: true,
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-key", {
+          detail: { direction: "back" },
+        }),
+      );
+      expect(navigate).not.toHaveBeenCalled();
+
+      ctrl.dispose();
+
+      // macOS accepts iframe Cmd+Arrow only once with a fresh matching hardware keypress.
+      const macNav = vi.fn();
+      const macCtrl = installHistoryNavigation({
+        mac: true,
+        initialHistory: { canGoBack: true, canGoForward: true },
+        navigate: macNav,
+      });
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-key", {
+          detail: { direction: "back" },
+        }),
+      );
+      expect(macNav).not.toHaveBeenCalled();
+      macCtrl.noteHardwareCmdArrow("forward");
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-key", {
+          detail: { direction: "back" },
+        }),
+      );
+      expect(macNav).not.toHaveBeenCalled();
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-key", {
+          detail: { direction: "forward" },
+        }),
+      );
+      expect(macNav).toHaveBeenCalledExactlyOnceWith("forward", "iframe-key");
+      // Single-use token is consumed so replay is blocked.
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-key", {
+          detail: { direction: "forward" },
+        }),
+      );
+      expect(macNav).toHaveBeenCalledTimes(1);
+      macCtrl.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves commit exit animation and momentum-tail preventDefault across cancelUncommittedGesture and boundary flip", () => {
+    vi.useFakeTimers();
+    try {
+      const navigate = vi.fn();
       let onWheel: ((e: unknown) => void) | undefined;
       let onKey: ((e: unknown) => void) | undefined;
       const origAdd = window.addEventListener.bind(window);
@@ -706,7 +755,6 @@ describe("Puck geometry & Shadow DOM overlay", () => {
         return origAdd(type, fn, opts);
       }) as typeof window.addEventListener);
 
-      ctrl.dispose();
       const macCtrl = installHistoryNavigation({
         mac: true,
         initialHistory: { canGoBack: true, canGoForward: false },
@@ -735,8 +783,9 @@ describe("Puck geometry & Shadow DOM overlay", () => {
       expect(keyPrevent).toHaveBeenCalledOnce();
       expect(navigate).toHaveBeenLastCalledWith("back", "key");
 
-      // Wheel gesture crosses threshold -> commit -> history flips canGoBack=false ->
-      // overlay MUST remain mounted throughout the 160ms commit animation!
+      // Wheel gesture crosses threshold -> commit -> SPA did-navigate-in-page calls
+      // cancelUncommittedGesture() AND history flips canGoBack=false ->
+      // 160ms commit exit animation AND momentum-tail preventDefault() MUST survive!
       onWheel?.({
         isTrusted: true,
         deltaX: -120,
@@ -757,16 +806,36 @@ describe("Puck geometry & Shadow DOM overlay", () => {
       expect(navigate).toHaveBeenLastCalledWith("back", "wheel");
       expect(document.querySelector("[data-oa-swipe-nav]")).not.toBeNull();
 
-      // Simulate navigating from page 2 -> page 1 immediately after commit.
+      macCtrl.cancelUncommittedGesture();
       macCtrl.setHistoryState({ canGoBack: false, canGoForward: true });
       vi.advanceTimersByTime(SWIPE_COMMIT_MS - 20);
       expect(document.querySelector("[data-oa-swipe-nav]")).not.toBeNull();
+
+      // Residual momentum arriving inside the gesture gap is still prevented.
+      const momentumPrevent = vi.fn();
+      onWheel?.({
+        isTrusted: true,
+        deltaX: -45,
+        deltaY: 0,
+        deltaMode: 0,
+        timeStamp: 560,
+        cancelable: true,
+        defaultPrevented: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+        target: document.body,
+        composedPath: () => [document.body],
+        preventDefault: momentumPrevent,
+      });
+      expect(momentumPrevent).toHaveBeenCalledOnce();
 
       // After the remaining 20ms, commit exit completes and unmounts cleanly.
       vi.advanceTimersByTime(20);
       expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
 
-      // Blur resets an in-flight pulling gesture immediately and prevents commit.
+      // cancelUncommittedGesture DOES cancel an uncommitted pulling gesture immediately.
       navigate.mockClear();
       macCtrl.setHistoryState({ canGoBack: true, canGoForward: false });
       onWheel?.({
@@ -775,6 +844,29 @@ describe("Puck geometry & Shadow DOM overlay", () => {
         deltaY: 0,
         deltaMode: 0,
         timeStamp: 1200,
+        cancelable: true,
+        defaultPrevented: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+        target: document.body,
+        composedPath: () => [document.body],
+        preventDefault: vi.fn(),
+      });
+      expect(document.querySelector("[data-oa-swipe-nav]")).not.toBeNull();
+      macCtrl.cancelUncommittedGesture();
+      expect(document.querySelector("[data-oa-swipe-nav]")).toBeNull();
+      vi.advanceTimersByTime(SWIPE_IDLE_MS + SWIPE_COMMIT_MS);
+      expect(navigate).not.toHaveBeenCalled();
+
+      // Blur resets an in-flight pulling gesture immediately and prevents commit.
+      onWheel?.({
+        isTrusted: true,
+        deltaX: -110,
+        deltaY: 0,
+        deltaMode: 0,
+        timeStamp: 2000,
         cancelable: true,
         defaultPrevented: false,
         ctrlKey: false,
@@ -797,7 +889,8 @@ describe("Puck geometry & Shadow DOM overlay", () => {
     }
   });
 
-  it("animates independent CSS scale (not transform) when entering threshold-ready state", async () => {
+  it("uses independent CSS translate and animates CSS scale when entering threshold-ready state", () => {
+    vi.useFakeTimers();
     const animateCalls: Array<Keyframe[]> = [];
     const origAnimate = HTMLElement.prototype.animate;
     HTMLElement.prototype.animate = (
@@ -821,31 +914,30 @@ describe("Puck geometry & Shadow DOM overlay", () => {
         initialHistory: { canGoBack: true, canGoForward: true },
         navigate: vi.fn(),
       });
-      ctrl.applyOverlayState({
-        phase: "pulling",
-        direction: "back",
-        distance: 60,
-        progress: 60 / 96,
-        ready: false,
-      });
-      ctrl.applyOverlayState({
-        phase: "ready",
-        direction: "back",
-        distance: 130,
-        progress: 1,
-        ready: true,
-      });
+      ctrl.noteHardwareWheel();
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-wheel", {
+          detail: { deltaX: -60, deltaY: 0, timeStamp: 500, cancelable: true },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-wheel", {
+          detail: { deltaX: -70, deltaY: 0, timeStamp: 520, cancelable: true },
+        }),
+      );
       expect(animateCalls).toEqual([[{ scale: "1" }, { scale: "1.06" }]]);
       const shadow = capturedShadow as ShadowRoot | null;
       const puck = shadow?.querySelector(
         ".oa-swipe-puck",
       ) as HTMLElement | null;
-      expect(puck?.style.transform).toMatch(/^translate\(.+px, -50%\)$/);
+      expect(puck?.style.transform).toBe("");
+      expect(puck?.style.translate).toMatch(/px -50%$/);
       expect(puck?.style.scale).toBe("1.06");
       ctrl.dispose();
     } finally {
       HTMLElement.prototype.animate = origAnimate;
       Element.prototype.attachShadow = origAttachShadow;
+      vi.useRealTimers();
     }
   });
 });

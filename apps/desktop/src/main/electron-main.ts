@@ -20,6 +20,7 @@ import {
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
+import { SWIPE_HARDWARE_GATE_MS } from "../preload/swipe-nav.ts";
 import { SignInError } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { applicationMenu } from "./app-menu.ts";
@@ -959,6 +960,11 @@ export async function bootElectronDesktop(
   let runtimeRef: DesktopRuntime | null = null;
   let lastWheelCommit: { direction: "back" | "forward"; at: number } | null =
     null;
+  let lastHardwareWheelAt = -Infinity;
+  let lastHardwareCmdArrow: {
+    direction: "back" | "forward";
+    at: number;
+  } | null = null;
 
   // A frameless window can deliver keys directly to its focused child view
   // without dispatching an application menu accelerator.
@@ -1431,6 +1437,21 @@ export async function bootElectronDesktop(
       onWheelHistoryCommit: (direction) => {
         lastWheelCommit = { direction, at: Date.now() };
       },
+      canAcceptIframeHistory: (direction, source) => {
+        const now = Date.now();
+        if (source === "iframe-wheel") {
+          return now - lastHardwareWheelAt <= SWIPE_HARDWARE_GATE_MS;
+        }
+        if (
+          lastHardwareCmdArrow &&
+          lastHardwareCmdArrow.direction === direction &&
+          now - lastHardwareCmdArrow.at <= SWIPE_HARDWARE_GATE_MS
+        ) {
+          lastHardwareCmdArrow = null;
+          return true;
+        }
+        return false;
+      },
       updateHistory: (back, forward) => {
         const menu = Menu?.getApplicationMenu?.();
         const previous = menu?.getMenuItemById("oa-back");
@@ -1501,6 +1522,67 @@ export async function bootElectronDesktop(
       const cancelSwipe = () => {
         document.cancelSwipe();
       };
+      const cancelUncommittedSwipe = () => {
+        document.cancelUncommittedSwipe();
+      };
+      let lastHardwareWheelPushAt = -Infinity;
+      // Record real OS hardware input timestamps so untrusted artifact iframes
+      // cannot trigger navigation or spoof the overlay via synthetic messages.
+      wc.on("input-event", (_event, raw) => {
+        const ev = raw as { type?: string; modifiers?: string[] };
+        if (ev?.type !== "mouseWheel") return;
+        const mods = Array.isArray(ev.modifiers) ? ev.modifiers : [];
+        if (
+          mods.some((m) =>
+            [
+              "shift",
+              "control",
+              "ctrl",
+              "alt",
+              "meta",
+              "command",
+              "cmd",
+            ].includes(m),
+          )
+        )
+          return;
+        const now = Date.now();
+        lastHardwareWheelAt = now;
+        if (now - lastHardwareWheelPushAt >= 100) {
+          lastHardwareWheelPushAt = now;
+          document.noteHardwareWheel();
+        }
+      });
+      wc.on("before-input-event", (_event, raw) => {
+        if (platform !== "darwin") return;
+        const input = raw as {
+          type?: string;
+          key?: string;
+          meta?: boolean;
+          shift?: boolean;
+          alt?: boolean;
+          control?: boolean;
+          isComposing?: boolean;
+        };
+        if (
+          input?.type !== "keyDown" ||
+          input.isComposing ||
+          !input.meta ||
+          input.shift ||
+          input.alt ||
+          input.control
+        )
+          return;
+        const direction =
+          input.key === "ArrowLeft"
+            ? "back"
+            : input.key === "ArrowRight"
+              ? "forward"
+              : null;
+        if (!direction) return;
+        lastHardwareCmdArrow = { direction, at: Date.now() };
+        document.noteHardwareCmdArrow(direction);
+      });
       wc.on("blur", cancelSwipe);
       let presenter: InstanceType<typeof BrowserWindow> | undefined;
       let presenterTarget = "";
@@ -1515,7 +1597,9 @@ export async function bootElectronDesktop(
       wc.on("did-navigate", invalidate);
       wc.on("did-navigate-in-page", (_, next, main) => {
         if (main) {
-          cancelSwipe();
+          // Keep committed exit animations & momentum-tail preventDefault() alive
+          // across SPA back/forward navigations; only cancel uncommitted pulls.
+          cancelUncommittedSwipe();
           find.reset(wc);
         }
         if (main && presenter && !presenterUrl(String(next), presenterTarget))

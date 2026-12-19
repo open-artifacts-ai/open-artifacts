@@ -19,6 +19,7 @@ import {
 import { installDesignFrame } from "./design-frame.js";
 import { installPaletteRelay } from "./palette-frame.js";
 import { installSlideFrame } from "./slide-frame.js";
+import { installSwipeRelay } from "./swipe-frame.js";
 
 /** A db.query page; `restarted` is set when it is the first page again after cursor_stale. */
 export type QueryPage = Page<DataDoc> & { restarted?: true };
@@ -337,6 +338,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
     installDesignFrame(bridge.nonce, opts.signal);
   if (bridge.nonce && !bridge.raw)
     installPaletteRelay(bridge.nonce, opts.signal);
+  if (bridge.nonce && !bridge.raw) installSwipeRelay(bridge.nonce, opts.signal);
   const themeCbs = new Set<(t: Theme) => void>();
   const subs = new Map<string, Set<(e: ChangeEvent) => void>>();
   /** One subscription ack per collection; every subscriber chains on it. */

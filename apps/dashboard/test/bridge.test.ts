@@ -2142,4 +2142,102 @@ describe("host-mediated agent actions (#5034)", () => {
     bridge.setAgentRun(run);
     expect(post).not.toHaveBeenCalled();
   });
+
+  it("forwards valid swipe.wheel and swipe.key iframe messages only in Desktop (#5227)", () => {
+    const bridge = createBridge({
+      iframe,
+      url: URL_,
+      artifact: ART,
+      version: 1,
+      viewer: VIEWER,
+      theme: "light",
+      onPdfText: vi.fn(),
+      onThumb: vi.fn(),
+    });
+    live.push(bridge);
+    const wheelEvents: Array<Record<string, unknown>> = [];
+    const keyEvents: Array<Record<string, unknown>> = [];
+    const onWheel = (e: Event) =>
+      wheelEvents.push((e as CustomEvent).detail as Record<string, unknown>);
+    const onKey = (e: Event) =>
+      keyEvents.push((e as CustomEvent).detail as Record<string, unknown>);
+    window.addEventListener("oa-desktop-frame-wheel", onWheel);
+    window.addEventListener("oa-desktop-frame-key", onKey);
+    const prevDesktop = window.oaDesktop;
+    try {
+      // Non-Desktop browser ignores swipe relays.
+      delete (window as { oaDesktop?: unknown }).oaDesktop;
+      send({
+        oa: 1,
+        type: "swipe.wheel",
+        protocol: 1,
+        deltaX: -120,
+        deltaY: 0,
+        cancelable: true,
+      });
+      send({ oa: 1, type: "swipe.key", protocol: 1, direction: "back" });
+      expect(wheelEvents).toHaveLength(0);
+      expect(keyEvents).toHaveLength(0);
+
+      // Desktop forwards valid messages and clamps extreme deltas.
+      (window as { oaDesktop?: unknown }).oaDesktop = { isDesktop: true };
+      send({
+        oa: 1,
+        type: "swipe.wheel",
+        protocol: 1,
+        deltaX: -5000,
+        deltaY: 12,
+        cancelable: true,
+      });
+      send({ oa: 1, type: "swipe.key", protocol: 1, direction: "forward" });
+      // Reject wrong nonce, extra keys, non-finite deltas, non-null origin, invalid direction.
+      send(
+        {
+          oa: 1,
+          type: "swipe.wheel",
+          protocol: 1,
+          nonce: "wrong",
+          deltaX: -100,
+          deltaY: 0,
+          cancelable: true,
+        },
+        { raw: true },
+      );
+      send({
+        oa: 1,
+        type: "swipe.wheel",
+        protocol: 1,
+        deltaX: Number.NaN,
+        deltaY: 0,
+        cancelable: true,
+      });
+      send({
+        oa: 1,
+        type: "swipe.wheel",
+        protocol: 1,
+        deltaX: -100,
+        deltaY: 0,
+        cancelable: true,
+        extra: 1,
+      });
+      send(
+        { oa: 1, type: "swipe.key", protocol: 1, direction: "back" },
+        { origin: "https://evil.test" },
+      );
+      send({ oa: 1, type: "swipe.key", protocol: 1, direction: "up" });
+
+      expect(wheelEvents).toHaveLength(1);
+      expect(wheelEvents[0]).toMatchObject({
+        deltaX: -2000,
+        deltaY: 12,
+        cancelable: true,
+      });
+      expect(typeof wheelEvents[0]?.timeStamp).toBe("number");
+      expect(keyEvents).toEqual([{ direction: "forward" }]);
+    } finally {
+      window.removeEventListener("oa-desktop-frame-wheel", onWheel);
+      window.removeEventListener("oa-desktop-frame-key", onKey);
+      (window as { oaDesktop?: unknown }).oaDesktop = prevDesktop;
+    }
+  });
 });

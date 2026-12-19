@@ -94,32 +94,29 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       expect(scripts).toHaveLength(1);
       expect(scripts[0]).toContain("?.setHistory(true,true)");
 
-      // swipeState and cancelSwipe forward cleanly while authorized.
-      doc.swipeState({
-        phase: "pulling",
-        direction: "back",
-        distance: 48,
-        progress: 0.5,
-        ready: false,
-      });
-      expect(scripts.at(-1)).toContain("?.swipeState(");
-
+      // cancelSwipe, cancelUncommittedSwipe, noteHardwareWheel, and noteHardwareCmdArrow
+      // forward cleanly while authorized.
       doc.cancelSwipe();
       expect(scripts.at(-1)).toContain("?.cancelSwipe()");
+
+      doc.cancelUncommittedSwipe();
+      expect(scripts.at(-1)).toContain("?.cancelUncommittedSwipe()");
+
+      doc.noteHardwareWheel();
+      expect(scripts.at(-1)).toContain("?.noteHardwareWheel()");
+
+      doc.noteHardwareCmdArrow("forward");
+      expect(scripts.at(-1)).toContain('?.noteHardwareCmdArrow("forward")');
 
       // After reset or unauthorized, calls are no-ops.
       doc.reset();
       authorized = false;
       scripts.length = 0;
       doc.setHistory({ canGoBack: false, canGoForward: false });
-      doc.swipeState({
-        phase: "pulling",
-        direction: "back",
-        distance: 48,
-        progress: 0.5,
-        ready: false,
-      });
       doc.cancelSwipe();
+      doc.cancelUncommittedSwipe();
+      doc.noteHardwareWheel();
+      doc.noteHardwareCmdArrow("back");
       expect(scripts).toHaveLength(0);
 
       resolveNext?.(undefined);
@@ -395,10 +392,16 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       expect(onWheelHistoryCommit).toHaveBeenCalledTimes(1);
       expect(onWheelHistoryCommit).toHaveBeenLastCalledWith("forward");
 
-      // cancelSwipe cancels active gesture across views.
+      // Real clearWorkspace() via auth:sign-out cancels active gesture across views.
       home.cancelSwipe.mockClear();
       second.cancelSwipe.mockClear();
-      runtime.cancelSwipe?.();
+      await ipcHandlers.get("auth:sign-out")?.(
+        {
+          sender: chromeSender,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        {},
+      );
       expect(home.cancelSwipe).toHaveBeenCalledTimes(1);
       expect(second.cancelSwipe).toHaveBeenCalledTimes(1);
     } finally {
@@ -606,6 +609,90 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       vi.advanceTimersByTime(300);
       emitSwipe("left");
       expect(goBack).toHaveBeenCalledTimes(2);
+
+      // Hardware-input anti-spoof gate for iframe-wheel and iframe-key:
+      // 1. Spoofed iframe-wheel without recent OS mouseWheel input-event is rejected.
+      await ws?.(
+        { sender: homeWc, senderFrame: homeWc.mainFrame },
+        { action: "history", direction: "forward", source: "iframe-wheel" },
+      );
+      expect(goForward).toHaveBeenCalledTimes(1);
+
+      // 2. Modified wheel input-event (e.g. ctrl+wheel pinch zoom) does not open gate.
+      homeWc.emit(
+        "input-event",
+        {},
+        { type: "mouseWheel", modifiers: ["control"] },
+      );
+      await ws?.(
+        { sender: homeWc, senderFrame: homeWc.mainFrame },
+        { action: "history", direction: "forward", source: "iframe-wheel" },
+      );
+      expect(goForward).toHaveBeenCalledTimes(1);
+
+      // 3. Genuine OS mouseWheel input-event opens gate and allows iframe-wheel commit.
+      homeWc.emit("input-event", {}, { type: "mouseWheel", modifiers: [] });
+      await ws?.(
+        { sender: homeWc, senderFrame: homeWc.mainFrame },
+        { action: "history", direction: "forward", source: "iframe-wheel" },
+      );
+      expect(goForward).toHaveBeenCalledTimes(2);
+
+      // 4. Spoofed iframe-key without recent before-input-event Cmd+Arrow is rejected.
+      await ws?.(
+        { sender: homeWc, senderFrame: homeWc.mainFrame },
+        { action: "history", direction: "back", source: "iframe-key" },
+      );
+      expect(goBack).toHaveBeenCalledTimes(2);
+
+      // 5. Genuine before-input-event Cmd+ArrowLeft allows one matching iframe-key commit.
+      homeWc.emit(
+        "before-input-event",
+        {},
+        {
+          type: "keyDown",
+          key: "ArrowLeft",
+          meta: true,
+          shift: false,
+          alt: false,
+          control: false,
+          isComposing: false,
+        },
+      );
+      await ws?.(
+        { sender: homeWc, senderFrame: homeWc.mainFrame },
+        { action: "history", direction: "forward", source: "iframe-key" },
+      );
+      expect(goForward).toHaveBeenCalledTimes(2);
+      await ws?.(
+        { sender: homeWc, senderFrame: homeWc.mainFrame },
+        { action: "history", direction: "back", source: "iframe-key" },
+      );
+      expect(goBack).toHaveBeenCalledTimes(3);
+      // Consumed token cannot be replayed.
+      await ws?.(
+        { sender: homeWc, senderFrame: homeWc.mainFrame },
+        { action: "history", direction: "back", source: "iframe-key" },
+      );
+      expect(goBack).toHaveBeenCalledTimes(3);
+
+      // 6. did-navigate-in-page uses cancelUncommittedSwipe (not hard cancelSwipe).
+      const scripts: string[] = [];
+      (
+        homeWc.mainFrame as unknown as {
+          executeJavaScript?: (code: string) => Promise<unknown>;
+        }
+      ).executeJavaScript = vi.fn(async (code: string) => {
+        scripts.push(code);
+        return undefined;
+      });
+      homeWc.emit(
+        "did-navigate-in-page",
+        {},
+        "https://hq.open-artifacts.app/inbox",
+        true,
+      );
+      expect(scripts.some((s) => s.includes("?.cancelSwipe()"))).toBe(false);
     } finally {
       booted?.runtime?.stop();
     }

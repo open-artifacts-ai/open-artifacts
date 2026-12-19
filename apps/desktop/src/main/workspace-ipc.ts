@@ -82,7 +82,7 @@ const request = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("history"),
     direction: z.enum(["back", "forward"]),
-    source: z.enum(["wheel", "key"]).optional(),
+    source: z.enum(["wheel", "key", "iframe-wheel", "iframe-key"]).optional(),
   }),
   z.strictObject({ action: z.literal("authorize") }),
   z.strictObject({ action: z.literal("state") }),
@@ -128,7 +128,7 @@ export function registerWorkspaceIpc(opts: {
   navigateHistory?(
     sender: unknown,
     direction: "back" | "forward",
-    source?: "wheel" | "key",
+    source?: "wheel" | "key" | "iframe-wheel" | "iframe-key",
   ): void;
   notification?(sender: unknown, test: boolean): string;
   origin(): string | null;

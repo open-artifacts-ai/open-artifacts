@@ -2,12 +2,17 @@ import {
   createSwipeGesture,
   IDLE_SWIPE_STATE,
   mountSwipeNavOverlay,
+  SWIPE_HARDWARE_GATE_MS,
   type SwipeDirection,
   type SwipeHistoryState,
   type SwipeOverlayState,
 } from "./swipe-nav.ts";
 
-export type SwipeNavigateSource = "wheel" | "key";
+export type SwipeNavigateSource =
+  | "wheel"
+  | "key"
+  | "iframe-wheel"
+  | "iframe-key";
 type Navigate = (
   direction: SwipeDirection,
   source?: SwipeNavigateSource,
@@ -140,8 +145,10 @@ export function edgeSwipe(navigate: Navigate, opts: EdgeSwipeOptions = {}) {
 
 export interface HistoryNavigationController {
   setHistoryState(state: SwipeHistoryState): void;
-  applyOverlayState(state: SwipeOverlayState): void;
   cancelGesture(): void;
+  cancelUncommittedGesture(): void;
+  noteHardwareWheel(at?: number): void;
+  noteHardwareCmdArrow(direction: SwipeDirection, at?: number): void;
   dispose(): void;
 }
 
@@ -149,6 +156,10 @@ export interface HistoryNavigationController {
  * Installs Chrome-style 2-finger horizontal swipe navigation (with the live
  * floating edge arrow indicator) on all platforms supporting pixel wheel
  * gestures, plus editable-safe macOS Cmd+ArrowLeft / Cmd+ArrowRight shortcuts.
+ *
+ * Also accepts nonce-validated artifact-iframe events forwarded by the
+ * dashboard bridge, strictly gated on recent OS hardware input reported by
+ * Electron's main process.
  */
 export function installHistoryNavigation(opts: {
   mac: boolean;
@@ -164,22 +175,38 @@ export function installHistoryNavigation(opts: {
     canGoForward: false,
   };
   let disposed = false;
+  let activeSource: "wheel" | "iframe-wheel" = "wheel";
+  let lastHardwareWheelAt = -Infinity;
+  let lastHardwareCmdArrow: { direction: SwipeDirection; at: number } | null =
+    null;
 
   const overlay = mountSwipeNavOverlay(doc, win);
   const canNavigate = (direction: SwipeDirection) =>
     direction === "back" ? history.canGoBack : history.canGoForward;
 
-  const wheel = edgeSwipe(opts.navigate, {
+  const wheel = createSwipeGesture({
     canNavigate,
     onState: (state) => {
       if (!disposed) overlay.update(state);
     },
+    onCommit: (direction) => opts.navigate(direction, activeSource),
   });
 
   const cancelGesture = () => {
     if (disposed) return;
-    wheel.controller.reset();
+    wheel.reset();
     overlay.update(IDLE_SWIPE_STATE);
+  };
+
+  const cancelUncommittedGesture = () => {
+    if (disposed) return;
+    const current = wheel.getState();
+    // Preserve an already-committed exit animation and its momentum-tail
+    // preventDefault() guard across SPA did-navigate-in-page transitions.
+    if (current.phase === "pulling" || current.phase === "ready") {
+      wheel.reset();
+      overlay.update(IDLE_SWIPE_STATE);
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -192,7 +219,81 @@ export function installHistoryNavigation(opts: {
   };
 
   const onWheel = (event: WheelEvent) => {
-    if (event.isTrusted) wheel(event);
+    if (!event.isTrusted) return;
+    const path = event.composedPath();
+    const nodes = path.length ? path : event.target ? [event.target] : [];
+    const canConsumePan = nodes.some((node) => consumesPan(node, event.deltaX));
+    const prevSource = activeSource;
+    activeSource = "wheel";
+    const claimed = wheel.handleWheel({
+      deltaX: event.deltaX,
+      deltaY: event.deltaY,
+      deltaMode: event.deltaMode,
+      timeStamp: event.timeStamp,
+      cancelable: event.cancelable,
+      defaultPrevented: event.defaultPrevented,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+      canConsumePan,
+      preventDefault: () => event.preventDefault(),
+    });
+    if (!claimed) activeSource = prevSource;
+  };
+
+  const onFrameWheel = (event: Event) => {
+    if (disposed) return;
+    if (Date.now() - lastHardwareWheelAt > SWIPE_HARDWARE_GATE_MS) return;
+    const detail = (event as CustomEvent<unknown>).detail;
+    if (!detail || typeof detail !== "object") return;
+    const { deltaX, deltaY, timeStamp, cancelable } = detail as Record<
+      string,
+      unknown
+    >;
+    if (
+      typeof deltaX !== "number" ||
+      !Number.isFinite(deltaX) ||
+      typeof deltaY !== "number" ||
+      !Number.isFinite(deltaY) ||
+      typeof timeStamp !== "number" ||
+      !Number.isFinite(timeStamp) ||
+      typeof cancelable !== "boolean"
+    )
+      return;
+    const prevSource = activeSource;
+    activeSource = "iframe-wheel";
+    const claimed = wheel.handleWheel({
+      deltaX,
+      deltaY,
+      deltaMode: 0,
+      timeStamp,
+      cancelable,
+      defaultPrevented: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      metaKey: false,
+      canConsumePan: false,
+    });
+    if (!claimed) activeSource = prevSource;
+  };
+
+  const onFrameKey = (event: Event) => {
+    if (disposed || !opts.mac) return;
+    const detail = (event as CustomEvent<unknown>).detail;
+    if (!detail || typeof detail !== "object") return;
+    const direction = (detail as Record<string, unknown>).direction;
+    if (direction !== "back" && direction !== "forward") return;
+    if (
+      !lastHardwareCmdArrow ||
+      lastHardwareCmdArrow.direction !== direction ||
+      Date.now() - lastHardwareCmdArrow.at > SWIPE_HARDWARE_GATE_MS
+    )
+      return;
+    if (!canNavigate(direction)) return;
+    lastHardwareCmdArrow = null;
+    opts.navigate(direction, "iframe-key");
   };
 
   const onVisibilityChange = () => {
@@ -201,8 +302,10 @@ export function installHistoryNavigation(opts: {
 
   if (opts.mac) {
     win.addEventListener("keydown", onKeyDown);
+    win.addEventListener("oa-desktop-frame-key", onFrameKey);
   }
   win.addEventListener("wheel", onWheel, { passive: false });
+  win.addEventListener("oa-desktop-frame-wheel", onFrameWheel);
   win.addEventListener("blur", cancelGesture);
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -212,8 +315,8 @@ export function installHistoryNavigation(opts: {
         canGoBack: next.canGoBack === true,
         canGoForward: next.canGoForward === true,
       };
-      wheel.controller.onHistoryChanged(history);
-      const current = wheel.controller.getState();
+      wheel.onHistoryChanged(history);
+      const current = wheel.getState();
       // Preserve in-flight commit/cancel exit animations when history flips at
       // a boundary (e.g., navigating from page 2 -> page 1 sets canGoBack=false).
       if (
@@ -224,30 +327,26 @@ export function installHistoryNavigation(opts: {
         overlay.update(IDLE_SWIPE_STATE);
       }
     },
-    applyOverlayState(state) {
-      if (disposed) return;
-      if (state.phase === "idle" || !state.direction) {
-        overlay.update(IDLE_SWIPE_STATE);
-        return;
-      }
-      if (
-        (state.phase === "pulling" || state.phase === "ready") &&
-        !canNavigate(state.direction)
-      ) {
-        overlay.update(IDLE_SWIPE_STATE);
-        return;
-      }
-      overlay.update(state);
-    },
     cancelGesture,
+    cancelUncommittedGesture,
+    noteHardwareWheel(at = Date.now()) {
+      lastHardwareWheelAt = at;
+    },
+    noteHardwareCmdArrow(direction, at = Date.now()) {
+      lastHardwareCmdArrow = { direction, at };
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
-      if (opts.mac) win.removeEventListener("keydown", onKeyDown);
+      if (opts.mac) {
+        win.removeEventListener("keydown", onKeyDown);
+        win.removeEventListener("oa-desktop-frame-key", onFrameKey);
+      }
       win.removeEventListener("wheel", onWheel);
+      win.removeEventListener("oa-desktop-frame-wheel", onFrameWheel);
       win.removeEventListener("blur", cancelGesture);
       doc.removeEventListener("visibilitychange", onVisibilityChange);
-      wheel.controller.dispose();
+      wheel.dispose();
       overlay.destroy();
     },
   };

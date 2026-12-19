@@ -951,6 +951,49 @@ export function createBridge(opts: BridgeOptions) {
       opts.onNavigationChord?.(e.data.key);
       return;
     }
+    if (
+      window.oaDesktop?.isDesktop &&
+      e.data?.oa === 1 &&
+      e.data.type === "swipe.wheel" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 7 &&
+      typeof e.data.deltaX === "number" &&
+      Number.isFinite(e.data.deltaX) &&
+      typeof e.data.deltaY === "number" &&
+      Number.isFinite(e.data.deltaY) &&
+      typeof e.data.cancelable === "boolean"
+    ) {
+      const clampDelta = (v: number) => Math.max(-2000, Math.min(2000, v));
+      // Use the parent MessageEvent clock so iframe and shell wheel events share one timeline.
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-wheel", {
+          detail: {
+            deltaX: clampDelta(e.data.deltaX),
+            deltaY: clampDelta(e.data.deltaY),
+            timeStamp: e.timeStamp,
+            cancelable: e.data.cancelable,
+          },
+        }),
+      );
+      return;
+    }
+    if (
+      window.oaDesktop?.isDesktop &&
+      e.data?.oa === 1 &&
+      e.data.type === "swipe.key" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 5 &&
+      (e.data.direction === "back" || e.data.direction === "forward")
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("oa-desktop-frame-key", {
+          detail: { direction: e.data.direction },
+        }),
+      );
+      return;
+    }
     const slideState = parseSlideState(e.data, current.nonce);
     if (slideState) {
       if (isSlides()) {

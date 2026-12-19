@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
+  SwipeDirection,
   SwipeHistoryState,
-  SwipeOverlayState,
 } from "../preload/swipe-nav.ts";
 import type { WorkspaceContents } from "./workspace-ipc.ts";
 
@@ -43,20 +43,38 @@ export function workspaceDocument(
       )
       ?.catch(() => {});
   }
-  function swipeState(state: SwipeOverlayState) {
-    if (!current || !authorized()) return;
-    const frame: Frame = contents.mainFrame;
-    void frame
-      .executeJavaScript?.(
-        `window[${JSON.stringify(current)}]?.swipeState(${JSON.stringify(state)})`,
-      )
-      ?.catch(() => {});
-  }
   function cancelSwipe() {
     if (!current || !authorized()) return;
     const frame: Frame = contents.mainFrame;
     void frame
       .executeJavaScript?.(`window[${JSON.stringify(current)}]?.cancelSwipe()`)
+      ?.catch(() => {});
+  }
+  function cancelUncommittedSwipe() {
+    if (!current || !authorized()) return;
+    const frame: Frame = contents.mainFrame;
+    void frame
+      .executeJavaScript?.(
+        `window[${JSON.stringify(current)}]?.cancelUncommittedSwipe()`,
+      )
+      ?.catch(() => {});
+  }
+  function noteHardwareWheel() {
+    if (!current || !authorized()) return;
+    const frame: Frame = contents.mainFrame;
+    void frame
+      .executeJavaScript?.(
+        `window[${JSON.stringify(current)}]?.noteHardwareWheel()`,
+      )
+      ?.catch(() => {});
+  }
+  function noteHardwareCmdArrow(direction: SwipeDirection) {
+    if (!current || !authorized()) return;
+    const frame: Frame = contents.mainFrame;
+    void frame
+      .executeJavaScript?.(
+        `window[${JSON.stringify(current)}]?.noteHardwareCmdArrow(${JSON.stringify(direction)})`,
+      )
       ?.catch(() => {});
   }
   async function notify(
@@ -106,5 +124,13 @@ export function workspaceDocument(
       if (current === key) reset();
     }
   }
-  return { notify, reset, setHistory, swipeState, cancelSwipe };
+  return {
+    notify,
+    reset,
+    setHistory,
+    cancelSwipe,
+    cancelUncommittedSwipe,
+    noteHardwareWheel,
+    noteHardwareCmdArrow,
+  };
 }

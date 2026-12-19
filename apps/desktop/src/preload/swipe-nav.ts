@@ -49,6 +49,7 @@ export const SWIPE_IDLE_MS = 140;
 export const SWIPE_COMMIT_MS = 160;
 export const SWIPE_CANCEL_MS = 200;
 export const SWIPE_GESTURE_GAP_MS = 180;
+export const SWIPE_HARDWARE_GATE_MS = 250;
 export const SWIPE_HORIZONTAL_RATIO = 1.2;
 export const SWIPE_RING_RADIUS = 20.5;
 export const SWIPE_RING_CIRCUMFERENCE = 2 * Math.PI * SWIPE_RING_RADIUS;
@@ -448,7 +449,7 @@ export const SWIPE_PUCK_CSS = `
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   z-index: 40;
-  will-change: transform, opacity;
+  will-change: translate, scale, opacity;
   transition:
     background-color 140ms ease,
     border-color 140ms ease,
@@ -465,7 +466,7 @@ export const SWIPE_PUCK_CSS = `
 }
 .oa-swipe-puck[data-phase="commit"] {
   transition:
-    transform 160ms ease-out,
+    translate 160ms ease-out,
     scale 160ms ease-out,
     opacity 160ms ease-out,
     background-color 140ms ease,
@@ -475,7 +476,7 @@ export const SWIPE_PUCK_CSS = `
 }
 .oa-swipe-puck[data-phase="cancel"] {
   transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    translate 200ms cubic-bezier(0.22, 1, 0.36, 1),
     scale 200ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 140ms ease,
@@ -685,7 +686,10 @@ export function mountSwipeNavOverlay(
     activePuck.dataset.phase = state.phase;
     activePuck.classList.toggle("ready", geom.ready);
     activePuck.style.opacity = String(geom.opacity);
-    activePuck.style.transform = `translate(${geom.x}px, -50%)`;
+    // Use independent CSS `translate` so `scale` composes M_translate * M_scale
+    // in exact DoR order (no vertical drift from scaling -50%, exact +6px nudge).
+    activePuck.style.transform = "";
+    activePuck.style.translate = `${geom.x}px -50%`;
     activePuck.style.scale = String(geom.scale);
     activeFill.setAttribute("stroke-dashoffset", String(geom.dashOffset));
 
