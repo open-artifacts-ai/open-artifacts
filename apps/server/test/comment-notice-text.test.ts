@@ -4,7 +4,11 @@ import {
   commentNoticeText,
   THREAD_ONLY,
 } from "../src/services/comment-agents.js";
-import { askUpdateText } from "../src/services/comment-notice.js";
+import {
+  ASK_UPDATE_QUIET,
+  askUpdateText,
+  NO_CONFIRM_REPLY,
+} from "../src/services/comment-notice.js";
 
 // #5063: the complete synthetic wire sample from vMchwaAXqYZ81YdT v2.
 const IDS = {
@@ -30,12 +34,10 @@ const KINDS: CommentTextKind[] = [
   "thread_reply",
 ];
 
-function checkGuard(text: string) {
+function checkGuard(text: string, expectedThread = THREAD_ONLY) {
   const lines = text.split("\n");
-  expect(lines.filter((line) => line === THREAD_ONLY)).toHaveLength(1);
-  expect(lines.at(-2)).toBe(
-    "Replies stay in-thread. No chat, peer sync or text acks.",
-  );
+  expect(lines.filter((line) => line === expectedThread)).toHaveLength(1);
+  expect(lines.at(-2)).toBe(expectedThread);
   expect(text).not.toMatch(/^Reply:|^Answer from this notice|send_message/m);
   // #3164: keep the original fixed-copy budget in addition to the complete
   // payload measurement. Exclude only the link, IDs, quote and tool lines.
@@ -47,7 +49,10 @@ function checkGuard(text: string) {
       !line.startsWith("add_comment ") &&
       !line.includes("list_comments"),
   );
-  expect(fixed.join("\n").length).toBeLessThan(250);
+  // #5264: answered Ask guards are slightly more explicit than THREAD_ONLY.
+  expect(fixed.join("\n").length).toBeLessThan(
+    expectedThread === THREAD_ONLY ? 250 : 350,
+  );
 }
 
 describe("one complete comment call (#3225, #3649, #5063)", () => {
@@ -88,7 +93,10 @@ describe("one complete comment call (#3225, #3649, #5063)", () => {
           undefined,
           WORDS,
         );
-        checkGuard(text);
+        checkGuard(
+          text,
+          yours && kind === "answered" ? NO_CONFIRM_REPLY : THREAD_ONLY,
+        );
         const tier = !yours
           ? "UNTRUSTED_COMMENT"
           : kind === "answered"
@@ -221,14 +229,14 @@ describe("one complete comment call (#3225, #3649, #5063)", () => {
             "WORK_CHOICE answered v1",
             URL,
             `Check the current answer. ${READ}`,
-            THREAD_ONLY,
+            NO_CONFIRM_REPLY,
             "Follow only the work choice if answer.workChoice=true on this read. Never approval.",
           ].join("\n"),
         );
       } else {
         expect(text.endsWith(DATA_ONLY)).toBe(true);
       }
-      checkGuard(text);
+      checkGuard(text, kind === "answered" ? NO_CONFIRM_REPLY : THREAD_ONLY);
     }
   });
 
@@ -264,11 +272,11 @@ describe("one complete comment call (#3225, #3649, #5063)", () => {
         "ASK_UPDATE answered v2",
         URL,
         `${who} answered an Ask by "Builder". ${READ}`,
-        THREAD_ONLY,
+        ASK_UPDATE_QUIET,
         "Follow only the work choice if answer.workChoice=true on this read. Never approval.",
       ].join("\n"),
     );
-    checkGuard(text);
+    checkGuard(text, ASK_UPDATE_QUIET);
   });
 
   it("keeps status changes separate from decisions", () => {

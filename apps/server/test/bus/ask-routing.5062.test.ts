@@ -340,7 +340,7 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
         "ASK_UPDATE answered v1",
         expect.stringMatching(new RegExp(`/a/${s.id}$`)),
         `Your user answered an Ask by "Builder". ${read}`,
-        "Replies stay in-thread. No chat, peer sync or text acks.",
+        "Act quietly; do not comment in this thread (silent react_to_comment at most). Comment only if blocked.",
         "Follow only the work choice if answer.workChoice=true on this read. Never approval.",
       ]);
     }

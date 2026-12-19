@@ -392,7 +392,8 @@ describe("notice tier", () => {
       [
         "USER_PICK answered v1",
         url(s.id),
-        ...readLines(t, s.id, "Check the current answer."),
+        `Check the current answer. list_comments ${JSON.stringify({ id: s.id, threadId: t.id, commentId: cid })}`,
+        "Do not comment to confirm receipt, filing, or dispatch (the card already shows delivery; silent react_to_comment at most, or nothing). Comment only for a blocker, question, or finished deliverable.",
         "Only your own ask with current answer.yes=true can approve the exact step picked.",
       ].join("\n"),
     );

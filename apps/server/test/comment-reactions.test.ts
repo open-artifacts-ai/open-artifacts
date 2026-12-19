@@ -524,4 +524,75 @@ describe("comment reactions (#3999 Slice 2A)", () => {
       memoryTargets("tool", "react_to_comment", { input: { id: artId } }),
     ).toEqual([]);
   });
+
+  it("creates zero Inbox unread items when reacting to an answered Ask (#5264)", async () => {
+    const id = await pub({ visibility: "private" });
+    const pat = await createPat(env, owner.userId, "AskReactionAgent");
+    const c = await connect(pat.token);
+    try {
+      const asked = await tool(c, "add_comment", {
+        id,
+        body: "Pick an option",
+        ask: {
+          question: "Ship now?",
+          options: [
+            { id: "yes", label: "Ship" },
+            { id: "no", label: "Hold" },
+          ],
+          to: [{ key: "me" }],
+        },
+      });
+      expect(asked.isError).toBeFalsy();
+      const ids = asked.structuredContent as {
+        threadId: string;
+        commentId: string;
+      };
+      // Answer the Ask as the owner, then resolve the thread.
+      const picked = await api(
+        app,
+        R.commentAnswer(id, ids.threadId, ids.commentId),
+        owner.cookie,
+        {
+          method: "POST",
+          body: { optionId: "yes" },
+        },
+      );
+      expect(picked.status).toBe(200);
+      const resolved = await tool(c, "resolve_comment", {
+        id,
+        threadId: ids.threadId,
+        resolved: true,
+      });
+      expect(resolved.isError).toBeFalsy();
+
+      const unreadBefore = await env.DB.prepare(
+        "select count(*) as n from inbox_items where user_id = ? and read_at is null",
+      )
+        .bind(owner.userId)
+        .first<{ n: number }>();
+
+      const reacted = await tool(c, "react_to_comment", {
+        id,
+        threadId: ids.threadId,
+        commentId: ids.commentId,
+        emoji: "👍",
+      });
+      expect(reacted.isError).toBeFalsy();
+
+      const unreadAfter = await env.DB.prepare(
+        "select count(*) as n from inbox_items where user_id = ? and read_at is null",
+      )
+        .bind(owner.userId)
+        .first<{ n: number }>();
+      expect(unreadAfter?.n ?? 0).toBe(unreadBefore?.n ?? 0);
+      const totalAfter = await env.DB.prepare(
+        "select count(*) as n from inbox_items where user_id = ? and artifact_id = ?",
+      )
+        .bind(owner.userId, id)
+        .first<{ n: number }>();
+      expect(totalAfter?.n ?? 0).toBe(0);
+    } finally {
+      await close(c);
+    }
+  });
 });
