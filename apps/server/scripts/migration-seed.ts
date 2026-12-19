@@ -118,6 +118,10 @@ export const SHAPE = {
   comment_pictures: 20_000, // #2508: one comment in a few carries a picture
   email_optouts: 2_000, // #2590: an address that chose "Don't email me again"
   audit_events: 1_000_000,
+  ai_credit_accounts: 1, // #5212: workspace prepaid AI credit account
+  ai_credit_allowances: 12, // #5212: monthly non-rollover allowance grants
+  ai_credit_reservations: 200, // #5212: recent in-flight/settled AI turn reservations
+  ai_credit_ledger: 5_000, // #5212: immutable AI usage & top-up ledger rows
   github_repos: 100,
   github_repo_access: 500,
   github_follows: 5_000,
@@ -2122,6 +2126,85 @@ export const RULES: Record<string, Rule> = {
         issuer: `https://home${i % 20}.example`,
         nonce: c.id("nonce"),
         expires_s: Math.floor(c.time() / 1000) + 300,
+      };
+    },
+  },
+  ai_credit_accounts: {
+    rows: (c) => c.count("ai_credit_accounts"),
+    row(i, c) {
+      return {
+        scope_id: i === 0 ? "workspace" : `scope_${i}`,
+        prepaid_balance_micro_usd: 5_000_000,
+        auto_reload_enabled: 0,
+        auto_reload_threshold_micro_usd: 1_000_000,
+        auto_reload_pack_usd: 5,
+        auto_reload_monthly_cap_micro_usd: 20_000_000,
+        auto_reload_month: "2026-12",
+        auto_reload_month_spent_micro_usd: 0,
+        updated_at: c.time(),
+      };
+    },
+  },
+  ai_credit_allowances: {
+    rows: (c) => c.count("ai_credit_allowances"),
+    row(i, c) {
+      const month = String((i % 12) + 1).padStart(2, "0");
+      const year = 2026 + Math.floor(i / 12);
+      const t = c.time();
+      return {
+        scope_id: "workspace",
+        period_key: `${year}-${month}`,
+        plan_tier: "team",
+        seat_count: 2,
+        granted_micro_usd: 4_000_000,
+        used_micro_usd: 50_000,
+        created_at: t,
+        updated_at: t,
+      };
+    },
+  },
+  ai_credit_reservations: {
+    rows: (c) => c.count("ai_credit_reservations"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      const t = c.time();
+      return {
+        id: c.id("res"),
+        scope_id: "workspace",
+        user_id: u ? u.id : "u_seed",
+        period_key: "2026-12",
+        model: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+        reserved_micro_usd: 5_000,
+        state: i % 5 === 0 ? "released" : "settled",
+        created_at: t,
+        expires_at: t + 120_000,
+        settled_at: t + 1_000,
+      };
+    },
+  },
+  ai_credit_ledger: {
+    rows: (c) => c.count("ai_credit_ledger"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      const t = c.time();
+      return {
+        id: c.id("led"),
+        scope_id: "workspace",
+        user_id: u ? u.id : null,
+        kind: i % 20 === 0 ? "prepaid_topup" : "turn_usage",
+        period_key: "2026-12",
+        model: i % 20 === 0 ? null : "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+        tariff_version: i % 20 === 0 ? null : "2026-12-19-v1",
+        input_tokens: i % 20 === 0 ? null : 10_000,
+        cached_input_tokens: i % 20 === 0 ? null : 2_000,
+        output_tokens: i % 20 === 0 ? null : 1_500,
+        amount_micro_usd: i % 20 === 0 ? 5_000_000 : -4_812,
+        included_delta_micro_usd: i % 20 === 0 ? 0 : -4_812,
+        prepaid_delta_micro_usd: i % 20 === 0 ? 5_000_000 : 0,
+        reservation_id: null,
+        idempotency_key: `seed:led:${i}`,
+        metadata_json: "{}",
+        created_at: t,
       };
     },
   },

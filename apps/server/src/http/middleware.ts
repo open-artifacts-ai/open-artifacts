@@ -752,11 +752,14 @@ const PLAN_CAP_FOLDERS: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore|merge)$/],
 ];
 
-/** The billing routes a plan-capped owner or admin may still POST. */
-const BILLING_POSTS: ReadonlySet<string> = new Set([
-  R.billingCheckout,
-  R.billingPortal,
-  R.billingUsage,
+/** The billing routes a plan-capped owner or admin may still mutate. */
+const BILLING_MUTATIONS: ReadonlySet<string> = new Set([
+  `POST ${R.billingCheckout}`,
+  `POST ${R.billingPortal}`,
+  `POST ${R.billingUsage}`,
+  `POST ${R.billingAiCreditsCheckout}`,
+  `POST ${R.billingAiCreditsSync}`,
+  `PATCH ${R.billingAiCreditsAutoReload}`,
 ]);
 
 /**
@@ -807,8 +810,7 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
     // cannot.
     if (
       cap === "plan" &&
-      m === "POST" &&
-      BILLING_POSTS.has(path) &&
+      BILLING_MUTATIONS.has(`${m} ${path}`) &&
       c.var.user &&
       orgCan(c.var.user, "billing.manage", { cap })
     )

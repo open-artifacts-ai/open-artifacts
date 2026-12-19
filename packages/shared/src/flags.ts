@@ -185,6 +185,9 @@ export const SETTINGS_DIRECTORY_FLAG = "settings.directory" as const;
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 
+/** Runtime flag key for Hosted Built-in Agents via Workers AI and credit metering (#5211, #5212). */
+export const HOSTED_AI_FLAG = "agents.hosted_ai" as const;
+
 export const RUNTIME_FLAGS = [
   "docs.enabled",
   "design.enabled",
@@ -241,6 +244,7 @@ export const RUNTIME_FLAGS = [
   "asks.decision_subscriptions",
   THEME_PICKER_FLAG,
   SETTINGS_DIRECTORY_FLAG,
+  HOSTED_AI_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -326,6 +330,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "asks.decision_subscriptions": false,
   [THEME_PICKER_FLAG]: false,
   [SETTINGS_DIRECTORY_FLAG]: false,
+  [HOSTED_AI_FLAG]: false,
 };
 
 /**
@@ -390,6 +395,7 @@ export const RuntimeFlagsSchema = z.object({
   "asks.decision_subscriptions": z.boolean().default(false),
   [THEME_PICKER_FLAG]: z.boolean().default(false),
   [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
+  [HOSTED_AI_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -590,6 +596,7 @@ export const RUNTIME_FLAG_CATALOG: {
   "asks.decision_subscriptions": { tier: "internal" },
   [THEME_PICKER_FLAG]: { tier: "internal" },
   [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
+  [HOSTED_AI_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
