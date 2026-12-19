@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+# landing-preview smoke test (#5149)
