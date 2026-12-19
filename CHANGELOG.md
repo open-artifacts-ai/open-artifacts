@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.541.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.1...v0.541.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci,security:** isolate desktop signing, lockfile-pin landing wrangler, and wait for npm CDN propagation ([#5202](https://github.com/open-artifacts-ai/open-artifacts/issues/5202)) ([3b4a0d8](https://github.com/open-artifacts-ai/open-artifacts/commit/3b4a0d8aea5da5fe7cb5bfa91cc98e674f31e2b9))
+
 ## [0.541.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.541.0...v0.541.1) (2026-12-19)
 
 
