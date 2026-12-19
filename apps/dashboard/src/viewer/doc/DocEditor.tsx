@@ -1,4 +1,9 @@
-import { type ArtifactAgent, DOCS_IMAGES_FLAG } from "@oa/shared";
+import {
+  type ArtifactAgent,
+  type CommentThread,
+  DOCS_IMAGES_FLAG,
+  type SelectionAnchor,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { QueryClientContext } from "@tanstack/react-query";
 import { EditorContent, useEditor } from "@tiptap/react";
@@ -7,6 +12,7 @@ import {
   LoaderCircleIcon,
   type LucideIcon,
   TriangleAlertIcon,
+  XIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -20,6 +26,13 @@ import type * as Y from "yjs";
 import { useArtifactAgents } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import { dismissToast } from "../../layout/toast";
+import { AskBlock } from "../comments/asks";
+import {
+  buildDocAnchor,
+  COMMENT_ANCHORS_KEY,
+  type CommentAnchorsConfig,
+  isOpenAsk,
+} from "./commentAnchors";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
 import { DOC_IMAGE_ERROR_EVENT, DocImagePasteDrop } from "./DocImageNode";
@@ -157,6 +170,8 @@ export function DocState({
 }
 
 export interface DocEditorProps {
+  /** New anchored comments and transient highlights; legacy editing stays on. */
+  enhancements?: boolean;
   artifactId: string;
   title: string;
   /** artifact.can.edit: read-only viewers get no toolbar and no edits. */
@@ -202,10 +217,25 @@ export interface DocEditorProps {
   /** Made by New doc a moment ago: TitleBar owns initial title focus. */
   fresh?: boolean;
   /**
-   * "Comment" on a selection (#1100): the selection, quoted, for the
-   * whole-page composer. Absent where the viewer can't comment.
+   * "Comment" on a selection (#2535): live text anchor (Yjs RelativePosition
+   * + quote fallback) for the anchored comment composer. Absent where the
+   * viewer can't comment.
    */
-  onCommentSelection?: (quote: string) => void;
+  onDocPositions?: CommentAnchorsConfig["onPositions"];
+  onTouchSelection?: (anchor: SelectionAnchor | null) => void;
+  onCommentSelection?: (anchor: SelectionAnchor) => void;
+  /** Existing image comments quote their Markdown line in the page composer. */
+  onCommentImage?: (quote: string) => void;
+  /** Active comment threads on this doc for inline anchor highlights (#2535). */
+  commentThreads?: readonly CommentThread[];
+  /** Currently selected thread id (highlighted stronger inline). */
+  selectedThreadId?: string | null;
+  /** Draft selection anchor while the user is composing a new anchored comment. */
+  draftAnchor?: SelectionAnchor | null;
+  /** Called when the user clicks an inline comment/Ask highlight. */
+  onSelectThread?: (threadId: string) => void;
+  /** The same Ask is already drawn in the comments surface. */
+  commentsVisible?: boolean;
   /** A test seam: whether the viewer is still signed in. */
   checkAuth?: () => Promise<boolean>;
   /** A test seam: the provider for a room. */
@@ -309,7 +339,7 @@ export function DocEditor(props: DocEditorProps) {
     ended === "signed_out" ||
     ended === "save_failed"
       ? null
-      : !canWrite
+      : !canWrite || snap.error === DOC_TOO_LARGE_CODE
         ? "view"
         : snap.reconnecting
           ? "reconnecting"
@@ -374,6 +404,8 @@ export function DocEditor(props: DocEditorProps) {
 }
 
 function Loaded({
+  enhancements = false,
+  commentsVisible = false,
   room,
   snap,
   pendingFocusBodyRef,
@@ -397,6 +429,13 @@ function Loaded({
   fullActions,
   fresh = false,
   onCommentSelection,
+  onTouchSelection,
+  onDocPositions,
+  onCommentImage,
+  commentThreads,
+  selectedThreadId = null,
+  draftAnchor = null,
+  onSelectThread,
   onOpenArtifact,
 }: DocEditorProps & {
   room: NonNullable<ReturnType<typeof useDocRoom>["room"]>;
@@ -416,7 +455,6 @@ function Loaded({
     () => page.current?.querySelector<HTMLElement>(".ProseMirror") ?? null,
     [],
   );
-  // At the size limit the server refuses edits: read-only until it is under.
   const tooLarge = error === DOC_TOO_LARGE_CODE;
   const effectiveMode: DocMode = !suggestingEnabled
     ? "editing"
@@ -442,6 +480,48 @@ function Loaded({
     snap.ended === null &&
     // "You can read, and editing comes back when it reconnects."
     !snap.reconnecting;
+  const [answerError, setAnswerError] = useState<string | null>(null);
+  const [inlineAsk, setInlineAsk] = useState<{
+    threadId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const enhancementsRef = useRef(enhancements);
+  enhancementsRef.current = enhancements;
+  const anchorCfgRef = useRef<CommentAnchorsConfig>({
+    ydoc: room.ydoc,
+    threads: enhancements ? (commentThreads ?? []) : [],
+    selectedThreadId,
+    draftAnchor: enhancements ? draftAnchor : null,
+  });
+  anchorCfgRef.current = {
+    ydoc: room.ydoc,
+    threads: enhancements ? (commentThreads ?? []) : [],
+    selectedThreadId,
+    draftAnchor: enhancements ? draftAnchor : null,
+    onPositions: onDocPositions,
+    onSelectThread: (threadId, el) => {
+      setAnswerError(null);
+      const thread = (commentThreads ?? []).find((t) => t.id === threadId);
+      const hasAsk =
+        thread?.status === "open" && thread.comments.some(isOpenAsk);
+      if (!commentsVisible && hasAsk && page.current) {
+        const r = el.getBoundingClientRect();
+        const h = page.current.getBoundingClientRect();
+        setInlineAsk({
+          threadId,
+          top: Math.max(8, r.bottom - h.top + 8),
+          left: Math.max(
+            8,
+            Math.min(r.left - h.left, Math.max(8, h.width - 340)),
+          ),
+        });
+      } else {
+        onSelectThread?.(threadId);
+        setInlineAsk(null);
+      }
+    },
+  };
   const directEditing =
     editable &&
     (!suggestingEnabled || (canEdit && effectiveMode === "editing"));
@@ -494,7 +574,7 @@ function Loaded({
   const imageDirectEditingRef = useRef(true);
   imageDirectEditingRef.current = !suggestingEnabled || directEditing;
   const imageOnCommentRef = useRef<((quote: string) => void) | null>(null);
-  imageOnCommentRef.current = onCommentSelection ?? null;
+  imageOnCommentRef.current = onCommentImage ?? null;
 
   const extensions = useMemo(
     () => [
@@ -513,6 +593,9 @@ function Loaded({
         user,
         outsider,
         root: () => page.current,
+        commentAnchors: () => anchorCfgRef.current,
+        onAgentEdit: (cb) => room.onAgentEdit(cb),
+        highlightsEnabled: () => enhancementsRef.current,
         ...(suggestingEnabled
           ? {
               suggesting: getSuggestingState,
@@ -556,6 +639,17 @@ function Loaded({
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
+  // Refresh inline comment & Ask anchor decorations when threads or selection change.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dispatch(
+      editor.state.tr.setMeta(COMMENT_ANCHORS_KEY, {
+        threads: enhancements ? commentThreads : [],
+        selectedThreadId,
+        draftAnchor: enhancements ? draftAnchor : null,
+      }),
+    );
+  }, [editor, commentThreads, selectedThreadId, draftAnchor, enhancements]);
   // Sync live suggestions extracted from the Yjs/ProseMirror doc to the sidebar (#4142).
   const lastSugKey = useRef("");
   const onSuggestionsChangeRef = useRef(onSuggestionsChange);
@@ -873,24 +967,68 @@ function Loaded({
             <SelectionComment
               page={page}
               root={docRoot}
+              enhancements={enhancements}
+              onTouchSelection={onTouchSelection}
               onComment={onCommentSelection}
-              textOf={(s) => {
+              anchorOf={(s) => {
                 if (!editor || !s.anchorNode || !s.focusNode) return null;
                 try {
                   const { view } = editor;
                   const a = view.posAtDOM(s.anchorNode, s.anchorOffset);
                   const b = view.posAtDOM(s.focusNode, s.focusOffset);
-                  return view.state.doc.textBetween(
-                    Math.min(a, b),
-                    Math.max(a, b),
-                    "\n",
-                  );
+                  return buildDocAnchor(view.state.doc, room.ydoc, a, b);
                 } catch {
                   return null;
                 }
               }}
             />
           )}
+          {enhancements &&
+            !commentsVisible &&
+            inlineAsk &&
+            (() => {
+              const thread = (commentThreads ?? []).find(
+                (t) => t.id === inlineAsk.threadId,
+              );
+              const askComment = thread?.comments.find(isOpenAsk);
+              if (!thread || thread.status !== "open" || !askComment)
+                return null;
+              return (
+                <div
+                  className="oa-doc-ask-popover"
+                  role="dialog"
+                  aria-label="Inline ask"
+                  style={{ top: inlineAsk.top, left: inlineAsk.left }}
+                >
+                  <div className="oa-doc-ask-popover-head">
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label="Close ask"
+                      onClick={() => setInlineAsk(null)}
+                    >
+                      <XIcon aria-hidden="true" />
+                    </Button>
+                  </div>
+                  {answerError && <div role="alert">{answerError}</div>}
+                  <AskBlock
+                    artifactId={artifactId}
+                    thread={thread}
+                    c={askComment}
+                    guest={guest}
+                    outsider={outsider}
+                    body={
+                      <div className="whitespace-pre-wrap break-words">
+                        {askComment.body}
+                      </div>
+                    }
+                    openCard={() => onSelectThread?.(thread.id)}
+                    onAnswerError={setAnswerError}
+                  />
+                </div>
+              );
+            })()}
           <SmartChipContext.Provider value={smartChipCtx}>
             <div
               style={loading ? { display: "none" } : undefined}

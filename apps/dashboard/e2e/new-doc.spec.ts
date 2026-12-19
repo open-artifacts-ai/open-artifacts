@@ -82,10 +82,12 @@ for (const [scheme, width] of [["light", 1280]] as const) {
       await expect(page.locator(".ProseMirror")).toBeFocused();
     });
 
-    test("on a free self-host the note says why", async ({ page }) => {
+    test("an older server capability shows the update note", async ({
+      page,
+    }) => {
       await page.goto("/?mock=newdoc-gate");
       const note = page.getByRole("region", {
-        name: "Docs need Cloudflare's Workers Paid plan",
+        name: "Update this instance to enable Docs",
       });
       await expect(note).toBeVisible();
       // The header's "New ▾" menu (library.header_v2 is GA). The Doc item is

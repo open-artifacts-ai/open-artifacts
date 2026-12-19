@@ -23,7 +23,10 @@ import {
 } from "../flags/index.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
-import { docsAvailable } from "../services/docs-available.js";
+import {
+  docsAvailable,
+  docsCreationOpenFor,
+} from "../services/docs-available.js";
 import { githubReadsConfigured } from "../services/github-app.js";
 import { BoundedMemo } from "../util/bounded-memo.js";
 import { VERSION } from "../version.gen.js";
@@ -109,9 +112,10 @@ export function formatFeaturesOf(
   env: Parameters<typeof docsAvailable>[0],
   flags: Partial<RuntimeFlags>,
 ): FormatFeatures {
-  const docs = docsAvailable(env);
+  const docs = docsAvailable(env, flags);
   return {
     docs,
+    docCreation: docsCreationOpenFor(env, flags),
     docSuggest: docs && flags[DOCS_SUGGESTING_FLAG] === true,
     slides: flags["slides.enabled"] === true,
     folders: flags["folders.enabled"] === true,
@@ -122,14 +126,20 @@ export function formatFeaturesOf(
 
 /** Internal isolate memo key for runtime flags (never exposed in HTTP headers). */
 const flagMemoKey = (f: FormatFeatures): string =>
-  `${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
+  `${f.docCreation ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
 
 const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
-  Boolean(f.docSuggest || f.slides || f.folders);
+  Boolean(
+    f.docCreation === false ||
+      f.docCreation ||
+      f.docSuggest ||
+      f.slides ||
+      f.folders,
+  );
 
 /** Parts whose rendered output and ETag depend on runtime feature flags. */
 const isFlagAwarePart = (part: SkillPart): boolean =>
-  part === "files" || part === "tools" || part === "import";
+  part === "setup" || part === "files" || part === "tools" || part === "import";
 
 /**
  * The doc-gated tool section (edit_doc) and the tool count, per install: kept
@@ -151,7 +161,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github|bus|memory)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|slides|folders|docSuggest|reactRuntime|github|bus|memory)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -162,7 +172,12 @@ export const applyFeatureGates = (
   md: string,
   features: FormatFeatures & { github?: boolean; bus?: boolean },
 ): string => {
-  const out = applyDocTools(md, Boolean(features.docs));
+  const docs = Boolean(features.docs);
+  const out =
+    applyDocTools(md, docs) +
+    (docs && features.docCreation === false
+      ? "\nNew Docs creation is off.\n"
+      : "");
   return out.replace(
     FLAG_IF_RE,
     (
@@ -170,6 +185,7 @@ export const applyFeatureGates = (
       neg: string,
       flag:
         | "docs"
+        | "docCreation"
         | "slides"
         | "folders"
         | "docSuggest"
@@ -179,7 +195,10 @@ export const applyFeatureGates = (
         | "bus",
       inner: string,
     ) => {
-      const on = Boolean(features[flag]);
+      const on =
+        flag === "docCreation"
+          ? docs && features.docCreation !== false
+          : Boolean(features[flag]);
       return (neg === "!" ? !on : on) ? inner : "";
     },
   );
@@ -279,8 +298,8 @@ export async function renderSkill(
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
-  const docs = docsAvailable(env);
   const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
+  const docs = docsAvailable(env, resolvedFlags);
   const features = formatFeaturesOf(env, resolvedFlags);
   const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}|${harness ?? ""}`;
   const hit = memo.get(key);
@@ -333,6 +352,7 @@ const fillSkillTokens = (
       docFormat: docFormatLine(
         Boolean(features.docs),
         Boolean(features.docSuggest),
+        features.docCreation !== false,
       ),
       slidesFormat: slidesFormatLine(Boolean(features.slides)),
       foldersLine: foldersPublishingLine(Boolean(features.folders)),
@@ -374,12 +394,15 @@ export async function renderSkillPart(
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
-  const docs = docsAvailable(env);
   const flagAware = isFlagAwarePart(part);
   const resolvedFlags = flagAware
     ? (flags ?? (await skillRuntimeFlags(env)))
     : {};
+  const docs = docsAvailable(env, resolvedFlags);
   const features = formatFeaturesOf(env, resolvedFlags);
+  // Neutral parts do not evaluate rollout flags or vary their cache.
+  // Keep creation guidance only in the flag-aware files/tools/import parts.
+  if (!flagAware) delete features.docCreation;
   const key = `part|${part}${githubVariant(part, env)}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
@@ -419,7 +442,9 @@ export const skillEtag = (
   const baseHash = spaces ? SKILL_HASH : SKILL_HASH_NO_SPACES;
   const on = busOn(env);
   const note = harnessNote(harness, on);
-  const docs = docsAvailable(env) ? "-docs" : "";
+  const docs = docsAvailable(env, flags ?? offlineFlags(env as Env))
+    ? "-docs"
+    : "";
   const bus = on ? "-bus" : "";
   const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
   const hash =
@@ -445,7 +470,12 @@ export const skillPartEtag = (
   const baseHash = spaces
     ? SKILL_PART_HASHES[part]
     : SKILL_PART_HASHES_NO_SPACES[part];
-  const docs = docsAvailable(env) ? "-docs" : "";
+  const docs = docsAvailable(
+    env,
+    isFlagAwarePart(part) ? (flags ?? offlineFlags(env as Env)) : {},
+  )
+    ? "-docs"
+    : "";
   const bus = busOn(env) ? "-bus" : "";
   const flagAware = isFlagAwarePart(part);
   const features = flagAware
@@ -453,13 +483,16 @@ export const skillPartEtag = (
     : {};
   const hash =
     part === "import"
-      ? features.reactRuntime
-        ? fnv(`${baseHash}\0react-runtime`)
+      ? features.reactRuntime ||
+        (features.docs && features.docCreation === false)
+        ? fnv(
+            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}`,
+          )
         : baseHash
       : flagAware && hasRuntimeFormatFlag(features)
         ? fnv(
             part === "files"
-              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest))}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
+              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest), features.docCreation !== false)}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
               : `${baseHash}\0tools\0${flagMemoKey(features)}`,
           )
         : baseHash;

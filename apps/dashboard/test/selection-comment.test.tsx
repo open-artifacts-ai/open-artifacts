@@ -1,6 +1,7 @@
 // "Comment" over a selection in a doc (#1100). Was e2e/doc-comments.spec.ts:
 // the quote of several lines, a reader's chip, and the chip below the
 // selection on a touch screen (#2711).
+import type { SelectionAnchor } from "@oa/shared";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +20,9 @@ const rect = (top: number, bottom: number) =>
     toJSON: () => ({}),
   }) as DOMRect;
 
-function setup(textOf: (s: Selection) => string | null = () => null) {
+function setup(
+  anchorOf: (s: Selection) => SelectionAnchor | null = () => null,
+) {
   const onComment = vi.fn();
   const page = createRef<HTMLDivElement>();
   const editor = createRef<HTMLDivElement>();
@@ -33,7 +36,7 @@ function setup(textOf: (s: Selection) => string | null = () => null) {
         page={page}
         root={() => editor.current}
         onComment={onComment}
-        textOf={textOf}
+        anchorOf={anchorOf}
       />
     </div>,
   );
@@ -74,25 +77,35 @@ describe("SelectionComment", () => {
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
   });
 
-  it("several lines become one quoted paragraph each; the chip hands them over once", () => {
-    const { onComment, select } = setup(() => "Checklist\n\nFinal copy\n");
+  it("passes the live text anchor from anchorOf once and hides the chip", () => {
+    const sample: SelectionAnchor = {
+      kind: "text",
+      exact: "Checklist\n\nFinal copy",
+      prefix: "",
+      suffix: "",
+      yjs: { from: "AQID", to: "BAUG" },
+    };
+    const { onComment, select } = setup(() => sample);
     select(0, 1);
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-    expect(onComment).toHaveBeenCalledExactlyOnceWith(
-      "> Checklist\n>\n> Final copy\n\n",
-    );
+    expect(onComment).toHaveBeenCalledExactlyOnceWith(sample);
     // The chip goes once it has been used.
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
   });
 
-  it("falls back to the DOM's text when the doc gives none", () => {
+  it("falls back to a DOM text anchor when anchorOf returns null", () => {
     const { onComment, select } = setup();
     select(0, 0);
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-    expect(onComment).toHaveBeenCalledWith("> We sh\n\n");
+    expect(onComment).toHaveBeenCalledWith({
+      kind: "text",
+      exact: "We sh",
+      prefix: "",
+      suffix: "",
+    });
   });
 
-  it("sits above the selection with a mouse, below it on a touch screen", () => {
+  it("sits above the selection with a mouse, defers to the shell on touch", () => {
     const { select } = setup();
     select();
     expect(
@@ -100,7 +113,7 @@ describe("SelectionComment", () => {
         screen.getByRole("button", { name: "Comment" })
           .parentElement as HTMLElement
       ).style.top,
-    ).toBe("60px");
+    ).toBe("56px");
     document.getSelection()?.removeAllRanges();
     act(() => {
       document.dispatchEvent(new Event("selectionchange"));
@@ -113,15 +126,8 @@ describe("SelectionComment", () => {
         removeEventListener() {},
       }) as unknown as MediaQueryList) as typeof window.matchMedia;
     select();
-    // Below: the selection's bottom (120) plus 8.
-    expect(
-      (
-        screen.getByRole("button", { name: "Comment" })
-          .parentElement as HTMLElement
-      ).style.top,
-    ).toBe("128px");
+    expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
   });
-
   it("ignores a selection outside the doc", () => {
     setup();
     const out = document.createElement("p");
@@ -141,11 +147,6 @@ describe("SelectionComment", () => {
     const { select } = setup();
     select(0, 0);
     const button = screen.getByRole("button", { name: "Comment" });
-    expect(button.className).toContain("bg-[var(--oa-surface)]");
-    expect(button.className).toContain("dark:bg-[var(--oa-surface)]");
-    expect(button.className).toContain("hover:bg-[var(--oa-surface-2)]");
-    expect(button.className).toContain("dark:hover:bg-[var(--oa-surface-2)]");
-    expect(button.className).not.toContain("dark:bg-input/30");
-    expect(button.className).not.toContain("dark:hover:bg-input/50");
+    expect(button).toHaveClass("oa-doc-pill");
   });
 });

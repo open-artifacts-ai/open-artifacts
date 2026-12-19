@@ -111,6 +111,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     );
     expect(calls).toBe(0);
     expect(out).toEqual({
+      "docs.enabled": false,
       "design.enabled": false,
       "design.html_artboards": false,
       "slides.enabled": false,
@@ -691,6 +692,7 @@ describe("GET /api/v1/me flags payload", () => {
     const raw = (await r.json()) as unknown;
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
+      "docs.enabled": false,
       "design.enabled": false,
       "design.html_artboards": false,
       "slides.enabled": false,

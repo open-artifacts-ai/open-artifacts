@@ -26,7 +26,7 @@ import {
   useCreateDoc,
   useCreateSlides,
 } from "../library/CreateArtifactMenu";
-import { canMeCreate } from "../library/NewDoc";
+import { canMeCreate, useDocsCreationAllowed } from "../library/NewDoc";
 import { Snippet } from "../library/Snippet";
 import { relativeTime } from "../library/time";
 import { useLibraryQuery } from "../library/useLibraryQuery";
@@ -90,6 +90,7 @@ type PaletteCreate = {
 
 function PaletteRoot({ me }: { me: Me }) {
   const { open } = usePaletteState();
+  const docsEnabled = useDocsCreationAllowed();
   // Where + New would create: the Library shell's context, else the caller's default.
   const host = useCreateHost();
   const canCreate = canMeCreate(me);
@@ -104,7 +105,7 @@ function PaletteRoot({ me }: { me: Me }) {
   const slides = useCreateSlides(where);
   const design = useCreateDesign(where);
   const create: PaletteCreate = {
-    docs: where.docs,
+    docs: docsEnabled ? where.docs : undefined,
     canCreateArtifacts: where.canCreateArtifacts !== false,
     canCreateFolder: where.canCreateFolder !== false && host !== null,
     newDoc: (title) => void doc.createDoc(title),

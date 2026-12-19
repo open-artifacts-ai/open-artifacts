@@ -11,7 +11,6 @@
 import {
   type ArtifactPatch,
   DOC_ENTRY,
-  DOCS_NEED_PAID_MESSAGE,
   DOCS_UNAVAILABLE_MESSAGE,
   type Format,
   type PublishInput,
@@ -110,11 +109,4 @@ export const docsUnavailable = () =>
   new ApiError("docs_unavailable", DOCS_UNAVAILABLE_MESSAGE, {
     path: "format",
     reason: "docs_unavailable",
-  });
-
-/** Docs on a self-host without Workers Paid: 400 docs_need_paid. */
-export const docsNeedPaid = () =>
-  new ApiError("docs_need_paid", DOCS_NEED_PAID_MESSAGE, {
-    path: "format",
-    reason: "docs_need_paid",
   });

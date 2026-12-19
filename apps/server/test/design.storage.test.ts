@@ -180,7 +180,11 @@ it.each(["0", "1"])(
   "keeps Design and HTML filters distinct with DOCS_PREVIEW=%s",
   async (preview) => {
     const owner = await login(`design-storage-${crypto.randomUUID()}@x.com`);
-    const instance = E({ PLAN: "paid", DOCS_PREVIEW: preview });
+    const instance = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: preview,
+      FLAG_OVERRIDES: "design.enabled=true,docs.enabled=true",
+    });
     const instanceApp = {
       fetch: (r: Request, _e: unknown, c: never) => app.fetch(r, instance, c),
     };

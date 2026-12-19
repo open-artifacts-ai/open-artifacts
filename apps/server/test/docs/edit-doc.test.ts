@@ -24,7 +24,7 @@ import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
 import { api, errOf, login } from "../helpers.js";
-import { E, connect as mcpConnect, textOf, tool } from "../mcp-helpers.js";
+import { connect as mcpConnect, textOf, tool } from "../mcp-helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -93,17 +93,29 @@ interface Client {
 
 async function connect(
   room: Room,
-  o: { actor?: string; role?: "edit" | "read"; name?: string } = {},
+  o: {
+    actor?: string;
+    role?: "edit" | "read";
+    name?: string;
+    acks?: boolean;
+    named?: boolean;
+    viewerId?: string;
+  } = {},
 ): Promise<Client> {
-  const res = await room.stub.fetch("https://room/ws", {
-    headers: {
-      Upgrade: "websocket",
-      [ACTOR_HEADER]: o.actor ?? `u:${owner.userId}`,
-      [DOC_ROLE_HEADER]: o.role ?? "edit",
-      [AUTHZ_AT_HEADER]: String(Date.now()),
-      ...(o.name ? { "X-OA-Doc-Name": o.name } : {}),
+  const res = await room.stub.fetch(
+    `https://room/ws${o.acks ? "?acks=1" : ""}`,
+    {
+      headers: {
+        Upgrade: "websocket",
+        [ACTOR_HEADER]: o.actor ?? `u:${owner.userId}`,
+        "X-OA-Doc-Named": o.named === false ? "0" : "1",
+        "X-OA-Doc-Viewer": o.viewerId ?? owner.userId,
+        [DOC_ROLE_HEADER]: o.role ?? "edit",
+        [AUTHZ_AT_HEADER]: String(Date.now()),
+        ...(o.name ? { "X-OA-Doc-Name": o.name } : {}),
+      },
     },
-  });
+  );
   const ws = res.webSocket as WebSocket;
   ws.accept();
   const doc = new Y.Doc();
@@ -410,12 +422,14 @@ describe("availability", () => {
     } finally {
       await on.close();
     }
-    const off = await mcpConnect(ownerPat, { env: E({ PLAN: "free" }) });
+    DOC_SWITCH.creation = false;
+    const off = await mcpConnect(ownerPat);
     try {
       const names = (await off.listTools()).tools.map((t) => t.name);
       expect(names).not.toContain("edit_doc");
     } finally {
       await off.close();
+      DOC_SWITCH.creation = true;
     }
   });
 });
@@ -657,6 +671,466 @@ describe("edit rate", () => {
   });
 });
 
+it("agent highlight hides names and its caret clock survives TTL removal", async () => {
+  const room = await fresh();
+  const client = await connect(room);
+  expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+  await client.until(() => client.frames.some((f) => f.type === "agent_edit"));
+  const frame = client.frames.find((f) => f.type === "agent_edit")!;
+  expect(frame.agent).not.toHaveProperty("name");
+  const readClock = () =>
+    inRoom(
+      room,
+      (r) =>
+        [
+          ...(
+            r as unknown as { agentCursors: Map<number, { clock: number }> }
+          ).agentCursors.values(),
+        ][0]?.clock,
+    );
+  const before = await readClock();
+  room.clock.t += 4000;
+  await runDurableObjectAlarm(room.stub);
+  expect(
+    (
+      await post(room.id, {
+        ops: [{ op: "replace", quote: "Monday", with: "Tuesday" }],
+      })
+    ).status,
+  ).toBe(200);
+  expect(await readClock()).toBeGreaterThan(before!);
+});
+
+it("pending agent input refuses without saving or compacting, then works after missing state arrives", async () => {
+  const room = await fresh();
+  const client = await connect(room);
+  const remote = new Y.Doc();
+  remote.getText("aux").insert(0, "a");
+  const vector = Y.encodeStateVector(remote);
+  remote.getText("aux").insert(1, "b");
+  const send = (update: Uint8Array) => {
+    const out = encoding.createEncoder();
+    encoding.writeVarUint(out, 0);
+    syncProtocol.writeUpdate(out, update);
+    client.ws.send(encoding.toUint8Array(out));
+  };
+  send(Y.encodeStateAsUpdate(remote, vector));
+  await client.ping();
+  // A missing server id must not be allocated merely to refuse an edit.
+  await runInDurableObject(room.stub, (_r, state) => {
+    state.storage.sql.exec("DELETE FROM meta WHERE k = 'server_client'");
+  });
+  const observe = () =>
+    runInDurableObject(room.stub, (r: DocRoom, state) => {
+      const doc = (r as unknown as { loadDoc: () => Y.Doc }).loadDoc();
+      try {
+        return {
+          bytes: r.size(),
+          encoded: Array.from(Y.encodeStateAsUpdate(doc)),
+          pending: !!doc.store.pendingStructs,
+          metadata: state.storage.sql
+            .exec<{ k: string; v: string }>(
+              "SELECT k, hex(v) AS v FROM meta ORDER BY k",
+            )
+            .toArray(),
+          owners: state.storage.sql
+            .exec<{ client: number; actor: string }>(
+              "SELECT client, actor FROM clients ORDER BY client",
+            )
+            .toArray(),
+          rows: state.storage.sql
+            .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+            .one().n,
+          snapshots: state.storage.sql
+            .exec<{ n: number }>("SELECT count(*) AS n FROM snapshot")
+            .one().n,
+        };
+      } finally {
+        doc.destroy();
+      }
+    });
+  await inRoom(room, (r) => {
+    const tracked = r as DocRoom & { compactCalls: number };
+    tracked.compactCalls = 0;
+    const compact = r.compact.bind(r);
+    r.compact = () => {
+      tracked.compactCalls++;
+      return compact();
+    };
+  });
+  const before = await observe();
+  expect(before.pending).toBe(true);
+  const versionsBefore = await versions(room.id);
+  for (let i = 0; i < 2; i++) {
+    const result = await post(room.id, { ops: REPLACE });
+    expect(result.status).toBe(400);
+    expect((await errOf(result)).details).toMatchObject({
+      reason: "doc_not_ready",
+    });
+    expect(await observe()).toEqual(before);
+  }
+  expect(await versions(room.id)).toEqual(versionsBefore);
+  expect(
+    await inRoom(
+      room,
+      (r) => (r as DocRoom & { compactCalls: number }).compactCalls,
+    ),
+  ).toBe(0);
+  send(Y.encodeStateAsUpdate(remote));
+  await client.ping();
+  expect((await observe()).pending).toBe(false);
+  expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+  expect(await inRoom(room, (r) => r.markdown())).toContain("Monday");
+  remote.destroy();
+  client.ws.close();
+  await client.closed;
+});
+
+/** Observe ordinary agent awareness frames without advancing real time. */
+function agentCaretFrames(client: Client) {
+  const frames: {
+    id: number;
+    clock: number;
+    state: Record<string, unknown> | null;
+  }[] = [];
+  const ids = new Set<number>();
+  client.ws.addEventListener("message", (event) => {
+    if (typeof event.data === "string") return;
+    const outer = decoding.createDecoder(
+      new Uint8Array(event.data as ArrayBuffer),
+    );
+    if (decoding.readVarUint(outer) !== 1) return;
+    const inner = decoding.createDecoder(decoding.readVarUint8Array(outer));
+    for (let n = decoding.readVarUint(inner); n > 0; n--) {
+      const id = decoding.readVarUint(inner);
+      const clock = decoding.readVarUint(inner);
+      const state = JSON.parse(decoding.readVarString(inner)) as {
+        user?: { kind?: string };
+      } | null;
+      if (state?.user?.kind === "agent") ids.add(id);
+      if (ids.has(id)) frames.push({ id, clock, state });
+    }
+  });
+  return frames;
+}
+
+/** Complete both sides of the fixture's WebSocket close handshake. */
+async function closeOrdinaryClients(room: Room, clients: Client[]) {
+  await runInDurableObject(room.stub, (_r, state) => {
+    for (const ws of state.getWebSockets()) ws.close(1000, "fixture complete");
+  });
+  for (const client of clients) client.ws.close();
+  await Promise.all(clients.map((client) => client.closed));
+}
+
+describe("ordinary agent relay and committed caret clocks", () => {
+  it("relays successive edits in order and keeps different agent ranges separate", async () => {
+    const room = await fresh();
+    const peer = await connect(room);
+    const carets = agentCaretFrames(peer);
+    const secondPat = (await createPat(env, owner.userId, "Second Bot")).token;
+    try {
+      expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+      await peer.ping();
+      expect(mdOf(peer)).toContain("Monday");
+      expect(
+        (
+          await post(room.id, {
+            ops: [{ op: "replace", quote: "Monday", with: "Tuesday" }],
+          })
+        ).status,
+      ).toBe(200);
+      await peer.ping();
+      expect(mdOf(peer)).toContain("Tuesday");
+      expect(mdOf(peer)).not.toContain("Monday");
+      expect(carets).toHaveLength(2);
+      expect(carets[1].id).toBe(carets[0].id);
+      expect(carets[1].clock).toBeGreaterThan(carets[0].clock);
+      expect(
+        (
+          await post(
+            room.id,
+            { ops: [{ op: "replace", quote: "Tuesday", with: "Thursday" }] },
+            { bearer: secondPat },
+          )
+        ).status,
+      ).toBe(200);
+      await peer.ping();
+      expect(mdOf(peer)).toContain("Thursday");
+      expect(carets).toHaveLength(3);
+      expect(carets[2].id).not.toBe(carets[1].id);
+      const highlights = peer.frames.filter(
+        (frame) => frame.type === "agent_edit",
+      );
+      expect(highlights).toHaveLength(3);
+      expect(highlights[2].agent).toMatchObject({
+        cid: carets[2].id,
+        kind: "agent",
+      });
+      expect(highlights[2].agent).not.toHaveProperty("name");
+      expect(highlights[2].from).not.toBe(highlights[2].to);
+    } finally {
+      await closeOrdinaryClients(room, [peer]);
+    }
+  });
+
+  it.each([false, true])(
+    "identical replacement adds no row/contribution/before-agent save (historical deletion: %s)",
+    async (historicalDeletion) => {
+      const room = await fresh();
+      const peer = await connect(room);
+      const carets = agentCaretFrames(peer);
+      try {
+        if (historicalDeletion) {
+          expect(
+            (await post(room.id, { ops: [{ op: "delete", quote: "it on " }] }))
+              .status,
+          ).toBe(200);
+          await peer.ping();
+          // Leave a real person's edit dirty: a no-op must not save it on the
+          // person's behalf or manufacture a contribution from this agent.
+          write(peer, "# Plan\n\nShip Friday.\n\nPerson wrote this.\n");
+          await peer.ping();
+        }
+        await inRoom(room, (r) => r.flush());
+        const observe = () =>
+          runInDurableObject(room.stub, (r, state) => ({
+            memoryVs: JSON.stringify(
+              (r as unknown as { vs: unknown }).vs,
+              (_key, value) =>
+                value instanceof Map ? [...value.entries()] : value,
+            ),
+            rows: state.storage.sql
+              .exec<{ n: number }>("SELECT count(*) AS n FROM updates")
+              .one().n,
+            sequence:
+              state.storage.sql
+                .exec<{ seq: string }>(
+                  "SELECT CAST(seq AS TEXT) AS seq FROM sqlite_sequence WHERE name = 'updates'",
+                )
+                .toArray()[0]?.seq ?? null,
+            vs:
+              state.storage.sql
+                .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'vs'")
+                .toArray()[0]?.v ?? null,
+          }));
+        const noOpPat = (await createPat(env, owner.userId, "No-op Bot")).token;
+        const before = await observe();
+        const saved = await versions(room.id);
+        const caretCount = carets.length;
+        const highlightCount = peer.frames.filter(
+          (frame) => frame.type === "agent_edit",
+        ).length;
+        const response = await post(
+          room.id,
+          {
+            ops: [{ op: "replace", quote: "Friday", with: "Friday" }],
+          },
+          { bearer: noOpPat },
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).not.toHaveProperty("savedVersion");
+        await peer.ping();
+        expect(await observe()).toEqual(before);
+        expect(await versions(room.id)).toEqual(saved);
+        expect(carets).toHaveLength(caretCount);
+        expect(
+          peer.frames.filter((frame) => frame.type === "agent_edit"),
+        ).toHaveLength(highlightCount);
+        expect(mdOf(peer)).toContain("Friday");
+      } finally {
+        await closeOrdinaryClients(room, [peer]);
+      }
+    },
+  );
+
+  it("expires a caret once, leaves empty flush quiet, then increases the next clock", async () => {
+    const room = await fresh();
+    const peer = await connect(room);
+    const carets = agentCaretFrames(peer);
+    try {
+      expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+      await peer.ping();
+      expect(carets).toHaveLength(1);
+      room.clock.t += 4000;
+      await runDurableObjectAlarm(room.stub);
+      await peer.ping();
+      expect(carets).toHaveLength(2);
+      expect(carets[1].state).toBeNull();
+      expect(carets[1].clock).toBeGreaterThan(carets[0].clock);
+      expect(
+        await inRoom(
+          room,
+          (r) =>
+            (r as unknown as { agentCursors: Map<number, unknown> })
+              .agentCursors.size,
+        ),
+      ).toBe(0);
+      await inRoom(room, (r) => r.flush());
+      await peer.ping();
+      expect(carets).toHaveLength(2);
+      expect(
+        (
+          await post(room.id, {
+            ops: [{ op: "replace", quote: "Monday", with: "Tuesday" }],
+          })
+        ).status,
+      ).toBe(200);
+      await peer.ping();
+      expect(carets).toHaveLength(3);
+      expect(carets[2].id).toBe(carets[0].id);
+      expect(carets[2].clock).toBeGreaterThan(carets[1].clock);
+    } finally {
+      await closeOrdinaryClients(room, [peer]);
+    }
+  });
+
+  it("keeps normal agent plus socket edits and scoped socket ACK through save and fresh join", async () => {
+    const room = await fresh();
+    const writer = await connect(room, { acks: true });
+    const peer = await connect(room);
+    let joined: Client | undefined;
+    expect(writer.frames.find((frame) => frame.type === "hello")).toMatchObject(
+      { updateAcks: true },
+    );
+    try {
+      expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+      await writer.ping();
+      await peer.ping();
+      expect(mdOf(peer)).toContain("Monday");
+      const beforeAcks = writer.frames.filter(
+        (frame) => frame.type === "update_ack",
+      ).length;
+      write(writer, "# Plan\n\nShip it on Monday.\n\nPerson added this.\n");
+      await writer.ping();
+      expect(writer.frames.some((frame) => frame.type === "error")).toBe(false);
+      await writer.until(
+        () =>
+          writer.frames.filter((frame) => frame.type === "update_ack").length >
+          beforeAcks,
+      );
+      await peer.ping();
+      expect(
+        peer.frames.filter((frame) => frame.type === "update_ack"),
+      ).toHaveLength(0);
+      expect(mdOf(peer)).toContain("Monday");
+      expect(mdOf(peer)).toContain("Person added this.");
+      await inRoom(room, (r) =>
+        r.saveVersion({
+          name: "Ordinary collaboration",
+          by: { kind: "person", key: owner.userId, userId: owner.userId },
+        }),
+      );
+
+      joined = await connect(room);
+      expect(mdOf(joined)).toBe(mdOf(peer));
+      expect(mdOf(joined)).toContain("Person added this.");
+    } finally {
+      await closeOrdinaryClients(room, [
+        writer,
+        peer,
+        ...(joined ? [joined] : []),
+      ]);
+    }
+  });
+});
+
+it("keeps PAT labels owner-only on awareness and version frames and suppresses outsider agents", async () => {
+  const room = await fresh();
+  const mine = await connect(room);
+  const member = await connect(room, {
+    viewerId: viewer.userId,
+    actor: `u:${viewer.userId}`,
+  });
+  const outsider = await connect(room, {
+    named: false,
+    role: "read",
+    actor: "ip:outsider",
+  });
+  const ownCarets = agentCaretFrames(mine);
+  const memberCarets = agentCaretFrames(member);
+  const outsiderCarets = agentCaretFrames(outsider);
+  try {
+    expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+    await mine.ping();
+    await member.ping();
+    await outsider.ping();
+    expect(ownCarets).toHaveLength(1);
+    expect(JSON.stringify(ownCarets)).toContain("Edit Bot");
+    expect(memberCarets).toHaveLength(1);
+    expect(JSON.stringify(memberCarets)).not.toContain("Edit Bot");
+    expect(memberCarets[0].state).toHaveProperty(
+      "user.name",
+      "A member's agent",
+    );
+    expect(outsiderCarets).toHaveLength(0);
+    expect(outsider.frames.some((f) => f.type === "agent_edit")).toBe(false);
+    await room.stub.saveVersion({
+      name: "Named",
+      by: {
+        kind: "agent",
+        key: "agent:private",
+        userId: owner.userId,
+        agentName: "Edit Bot",
+        agentVia: "t:private",
+      },
+    });
+    await mine.ping();
+    await member.ping();
+    await outsider.ping();
+    const lastSaved = (c: Client) =>
+      c.frames.filter((f) => f.type === "saved").at(-1);
+    expect(lastSaved(mine)).toHaveProperty("by.name", "Edit Bot");
+    expect(lastSaved(member)).toHaveProperty("by.name", "Agent");
+    expect(lastSaved(outsider)).toHaveProperty("by.kind", "person");
+    expect(JSON.stringify(outsider.frames)).not.toContain("Edit Bot");
+  } finally {
+    await closeOrdinaryClients(room, [mine, member, outsider]);
+  }
+});
+
+it("append at a block boundary emits a range and persists its caret removal deadline", async () => {
+  const room = await fresh();
+  const peer = await connect(room);
+  try {
+    expect(
+      (
+        await post(room.id, {
+          ops: [{ op: "insert", at: "end", markdown: "A new paragraph." }],
+        })
+      ).status,
+    ).toBe(200);
+    await peer.ping();
+    const highlight = peer.frames.find((f) => f.type === "agent_edit");
+    expect(highlight).toBeDefined();
+    expect(highlight!.from).not.toBe(highlight!.to);
+    const stored = await runInDurableObject(
+      room.stub,
+      (_r, state) =>
+        state.storage.sql
+          .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'agent_cursors'")
+          .one().v,
+    );
+    const deadline = JSON.parse(String(stored)) as [
+      number,
+      { clock: number; clearAt: number },
+    ][];
+    expect(deadline).toHaveLength(1);
+    expect(deadline[0][1].clearAt).toBe(room.clock.t + 3000);
+    room.clock.t += 4000;
+    await runDurableObjectAlarm(room.stub);
+    expect(
+      await runInDurableObject(room.stub, (_r, state) =>
+        state.storage.sql
+          .exec("SELECT v FROM meta WHERE k = 'agent_cursors'")
+          .toArray(),
+      ),
+    ).toEqual([]);
+  } finally {
+    await closeOrdinaryClients(room, [peer]);
+  }
+});
+
 it("flushes buffered Yjs edits for migration and accepts further edits in the restored room", async () => {
   const room = await fresh();
   const client = await connect(room);
@@ -707,4 +1181,189 @@ it("flushes buffered Yjs edits for migration and accepts further edits in the re
   expect(await target.stub.markdown()).toContain("Next edit");
   next.ws.close();
   client.ws.close();
+});
+
+it("restores migrated agent cursor deadlines and clears them when importing a room without cursors", async () => {
+  const source = await fresh();
+  const peer = await connect(source);
+  const target = await fresh();
+  try {
+    expect((await post(source.id, { ops: REPLACE })).status).toBe(200);
+    await peer.ping();
+    const data = await source.stub.exportMigrationSnapshot();
+    await target.stub.importMigrationSnapshot(JSON.parse(JSON.stringify(data)));
+    const observe = () =>
+      runInDurableObject(target.stub, async (room, state) => ({
+        cursors: [
+          ...(
+            room as unknown as {
+              agentCursors: Map<number, { clock: number; clearAt: number }>;
+            }
+          ).agentCursors,
+        ],
+        alarm: await state.storage.getAlarm(),
+      }));
+    const restored = await observe();
+    expect(restored.cursors).toHaveLength(1);
+    expect(restored.cursors[0][1].clearAt).toBe(source.clock.t + 3000);
+    expect(restored.alarm).toBe(source.clock.t + 3000);
+    const clean = await fresh();
+    await target.stub.importMigrationSnapshot(
+      JSON.parse(JSON.stringify(await clean.stub.exportMigrationSnapshot())),
+    );
+    expect((await observe()).cursors).toEqual([]);
+  } finally {
+    await closeOrdinaryClients(source, [peer]);
+  }
+});
+
+it.each([false, true])(
+  "rechecks socket clocks and the 2 MB cap after before_agent (full=%s)",
+  async (full) => {
+    const room = await fresh();
+    const peer = await connect(room);
+    try {
+      write(peer, "Ship on Friday. A dirty paragraph.");
+      await peer.ping();
+      const sv = Y.encodeStateVector(peer.doc);
+      peer.doc.transact(
+        () => write(peer, "Ship on Friday. New socket text."),
+        "remote",
+      );
+      const out = encoding.createEncoder();
+      encoding.writeVarUint(out, 0);
+      syncProtocol.writeUpdate(out, Y.encodeStateAsUpdate(peer.doc, sv));
+      const frame = encoding.toUint8Array(out).slice().buffer;
+      await runInDurableObject(room.stub, (r, state) => {
+        const target = r as unknown as {
+          doSave: (arg: unknown) => Promise<unknown>;
+          snapBytes: number;
+          storedBytes: () => number;
+        };
+        const save = target.doSave.bind(r);
+        target.doSave = async (arg) => {
+          target.doSave = save;
+          const result = await save(arg);
+          // Deliver the next writer frame while the before_agent save is still in flight.
+          await r.webSocketMessage(state.getWebSockets()[0]!, frame);
+          if (full) target.snapBytes += DOC_MAX_BYTES - target.storedBytes();
+          return result;
+        };
+      });
+      const response = await post(room.id, { ops: REPLACE });
+      expect(response.status).toBe(full ? 413 : 200);
+      const clock = await runInDurableObject(room.stub, (_, state) => {
+        const row = state.storage.sql
+          .exec<{ v: ArrayBuffer }>("SELECT v FROM meta WHERE k='sv'")
+          .one();
+        return Y.decodeStateVector(new Uint8Array(row.v)).get(
+          peer.doc.clientID,
+        );
+      });
+      expect(clock).toBe(
+        Y.decodeStateVector(Y.encodeStateVector(peer.doc)).get(
+          peer.doc.clientID,
+        ),
+      );
+      expect(mdOf(peer)).toContain("New socket text.");
+    } finally {
+      await closeOrdinaryClients(room, [peer]);
+    }
+  },
+);
+
+it("paid flag off edits without agent presence, cursor rows or edit frames", async () => {
+  const room = await fresh();
+  const peer = await connect(room);
+  const carets = agentCaretFrames(peer);
+  const old = env.FLAG_OVERRIDES;
+  try {
+    env.FLAG_OVERRIDES = "docs.enabled=false";
+    expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+    await peer.ping();
+    expect(carets).toHaveLength(0);
+    expect(peer.frames.some((f) => f.type === "agent_edit")).toBe(false);
+    expect(
+      await runInDurableObject(room.stub, (_, state) =>
+        state.storage.sql
+          .exec("SELECT v FROM meta WHERE k='agent_cursors'")
+          .toArray(),
+      ),
+    ).toEqual([]);
+  } finally {
+    env.FLAG_OVERRIDES = old;
+    await closeOrdinaryClients(room, [peer]);
+  }
+});
+
+it("binds live comments to the exact selected text and the viewer flag", async () => {
+  const room = await fresh("Hello world.");
+  const peer = await connect(room);
+  const old = env.FLAG_OVERRIDES;
+  try {
+    const text = (docFragment(peer.doc).get(0) as Y.XmlElement).get(
+      0,
+    ) as Y.XmlText;
+    const pos = (i: number) =>
+      btoa(
+        String.fromCharCode(
+          ...Y.encodeRelativePosition(
+            Y.createRelativePositionFromTypeIndex(text, i),
+          ),
+        ),
+      );
+    const comment = (exact: string, end = 5) =>
+      api(app, R.comments(room.id), owner.cookie, {
+        method: "POST",
+        body: {
+          body: "Review this",
+          anchor: {
+            kind: "text",
+            exact,
+            prefix: "",
+            suffix: "",
+            yjs: { from: pos(0), to: pos(end) },
+          },
+        },
+      });
+    env.FLAG_OVERRIDES = "docs.enabled=false";
+    expect((await comment("Hello")).status).toBe(400);
+    env.FLAG_OVERRIDES = "docs.enabled=true";
+    expect((await comment("world")).status).toBe(400);
+    expect((await comment("Hello", 11)).status).toBe(400);
+    expect((await comment("Hello")).status).toBe(201);
+  } finally {
+    env.FLAG_OVERRIDES = old;
+    await closeOrdinaryClients(room, [peer]);
+  }
+});
+
+it("Free edit_doc spends the direct room budget and refuses exhausted credits", async () => {
+  const prior = env.PLAN;
+  try {
+    (env as { PLAN?: string }).PLAN = "free";
+    const room = await fresh();
+    expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+    await runInDurableObject(room.stub, (r, state) => {
+      const reserved = state.storage.sql
+        .exec<{ v: string }>("SELECT v FROM meta WHERE k='free_edit'")
+        .one().v;
+      const day = Math.floor(room.clock.t / 86400000);
+      expect(reserved).toBe(`${day}:16`);
+      state.storage.sql.exec(
+        "UPDATE meta SET v=? WHERE k='free_edit'",
+        `${day}:1600`,
+      );
+      (r as unknown as { credits: Map<string, unknown> }).credits.clear();
+    });
+    expect(
+      (
+        await post(room.id, {
+          ops: [{ op: "replace", quote: "Monday", with: "Tuesday" }],
+        })
+      ).status,
+    ).toBe(429);
+  } finally {
+    (env as { PLAN?: string }).PLAN = prior;
+  }
 });

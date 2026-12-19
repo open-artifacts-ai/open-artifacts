@@ -17,10 +17,7 @@ export interface CaretUser {
   kind?: "user" | "agent";
   /** The sender's client id, when it sends one: tells two tabs of one name apart. */
   cid?: number;
-  /**
-   * PROVISIONAL (#1100, until OA Backend's agent editing sets awareness): a
-   * linked agent's face, as versions and comments carry it (#2118).
-   */
+  /** A linked agent's face, as versions and comments carry it (#2118). */
   linked?: boolean;
   animal?: { id: string; color: number };
 }

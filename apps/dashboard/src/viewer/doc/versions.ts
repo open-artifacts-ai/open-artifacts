@@ -33,7 +33,7 @@ const agentOf = (x: VersionInfo): string | null => {
 
 /**
  * The row's title: the name, the automatic labels, or for a restore its
- * message ("Restored v3"; PENDING: the lead may give a restore row label).
+ * message ("Restored v3").
  */
 export function docVersionLabel(x: VersionInfo): string {
   const kind = docSaveKind(x);

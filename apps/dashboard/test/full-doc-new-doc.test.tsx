@@ -24,6 +24,7 @@ const show = (patch: (m: Me) => Me) => {
   const me = patch({
     ...fixtures.me,
     instance: { ...fixtures.me.instance, docs: "on" },
+    flags: { ...fixtures.me.flags, "docs.enabled": true },
   });
   server.use(http.get("*/api/v1/me", () => HttpResponse.json(me)));
   const router = createRouter({
@@ -47,6 +48,15 @@ const settled = (client: ReturnType<typeof makeQueryClient>) =>
   waitFor(() => expect(client.getQueryData(qk.me)).toBeDefined());
 
 describe("FullDocNewDoc", () => {
+  it("rollout off hides New doc even with the legacy capability on", async () => {
+    const c = show((m) => ({
+      ...m,
+      flags: { ...m.flags, "docs.enabled": false },
+    }));
+    await settled(c);
+    expect(button()).toBeNull();
+  });
+
   it("a member sees New doc beside the full message", async () => {
     show((m) => m);
     expect(
@@ -69,7 +79,7 @@ describe("FullDocNewDoc", () => {
     expect(button()).toBeNull();
   });
 
-  it("an instance whose docs need Workers Paid does not", async () => {
+  it("an older server's legacy needs_paid capability does not create", async () => {
     const c = show((m) => ({
       ...m,
       instance: { ...m.instance, docs: "needs_paid" },

@@ -14,12 +14,29 @@ const useDocs = (docs?: "on" | "needs_paid") =>
     ...createHandlers({
       events,
       docs,
-      flags: { "library.header_v2": false },
+      flags: { "library.header_v2": false, "docs.enabled": docs === "on" },
     }),
     ...events.handlers,
   );
 
 describe("New doc (#1100)", () => {
+  it("rollout off hides creation without suggesting an instance update", async () => {
+    server.use(
+      ...createHandlers({
+        events,
+        docs: "on",
+        flags: { "docs.enabled": false },
+      }),
+      ...events.handlers,
+    );
+    mount("/");
+    await screen.findByRole("link", { name: "Landing page" });
+    expect(screen.queryByRole("button", { name: "New doc" })).toBeNull();
+    expect(
+      screen.queryByText("Update this instance to enable Docs"),
+    ).toBeNull();
+  });
+
   it("is absent while docs are off", async () => {
     mount("/");
     await screen.findByRole("link", { name: "Landing page" });
@@ -70,14 +87,23 @@ describe("New doc (#1100)", () => {
     });
   });
 
-  it.each(["needs_paid", undefined] as const)(
-    "hosted never pitches Workers Paid when /me reports docs=%s",
-    async (docs) => {
+  it.each([
+    ["needs_paid", true],
+    ["needs_paid", false],
+    [undefined, true],
+    [undefined, false],
+  ] as const)(
+    "hosted keeps GA Docs creation (#4843) and never pitches Workers Paid when /me reports docs=%s and docs.enabled=%s",
+    async (docs, creation) => {
       server.use(
         http.get("*/api/v1/me", () =>
           HttpResponse.json({
             ...fixtures.me,
-            flags: { ...fixtures.me.flags, "library.header_v2": false },
+            flags: {
+              ...fixtures.me.flags,
+              "library.header_v2": false,
+              "docs.enabled": creation,
+            },
             instance: {
               ...fixtures.me.instance,
               hosted: true,
@@ -101,18 +127,41 @@ describe("New doc (#1100)", () => {
     },
   );
 
-  it("on a free self-host shows the note, and the button points to it", async () => {
+  it("Workers Paid self-host keeps New doc open even when docs.enabled is off (#4843)", async () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...fixtures.me.flags,
+            "library.header_v2": false,
+            "docs.enabled": false,
+          },
+          instance: {
+            ...fixtures.me.instance,
+            hosted: false,
+            plan: "paid",
+            docs: "on",
+          },
+        }),
+      ),
+    );
+    mount("/");
+    await screen.findByRole("link", { name: "Landing page" });
+    const button = screen.getByRole("button", { name: "New doc" });
+    expect(button).toBeVisible();
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("an older server capability shows the update note and the button points to it", async () => {
     useDocs("needs_paid");
     const router = mount("/");
     const note = await screen.findByRole("region", {
-      name: "Docs need Cloudflare's Workers Paid plan",
+      name: "Update this instance to enable Docs",
     });
     expect(
-      screen.getByRole("link", { name: "How to turn on Workers Paid" }),
-    ).toHaveAttribute(
-      "href",
-      "https://open-artifacts.com/docs/self-hosting-costs",
-    );
+      screen.getByRole("link", { name: "How to update this instance" }),
+    ).toHaveAttribute("href", "https://open-artifacts.com/llms.txt");
     expect(
       screen.getByRole("link", { name: "See hosted plans" }),
     ).toHaveAttribute("href", "https://open-artifacts.com");

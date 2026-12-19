@@ -16,6 +16,7 @@ import { z } from "zod";
  * authz stay authoritative and are never overridden by a runtime flag. These
  * keys are rollout & visibility switches only.
  *
+ * `docs.enabled`: Workers Free self-hosted Docs creation plus inline comment/Ask anchors (#2535) and direct agent edit highlights (#2118); hosted and Workers Paid Docs creation remains GA (#4843) and existing docs remain usable.
  * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
@@ -185,6 +186,7 @@ export const SETTINGS_DIRECTORY_FLAG = "settings.directory" as const;
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 
 export const RUNTIME_FLAGS = [
+  "docs.enabled",
   "design.enabled",
   DESIGN_HTML_ARTBOARDS_FLAG,
   "slides.enabled",
@@ -269,6 +271,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
  * Quonfig can still set a GA flag to `false` as a kill-switch.
  */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
+  "docs.enabled": false,
   "design.enabled": false,
   [DESIGN_HTML_ARTBOARDS_FLAG]: false,
   "slides.enabled": false,
@@ -332,6 +335,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
  * flags too: a server that omits a key predates the feature, so it reads off.
  */
 export const RuntimeFlagsSchema = z.object({
+  "docs.enabled": z.boolean().default(false),
   "design.enabled": z.boolean().default(false),
   [DESIGN_HTML_ARTBOARDS_FLAG]: z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
@@ -459,6 +463,7 @@ export type BetaFlagCatalogEntry = Extract<
 export const RUNTIME_FLAG_CATALOG: {
   readonly [K in RuntimeFlagKey]: RuntimeFlagCatalogEntry;
 } = {
+  "docs.enabled": { tier: "internal" },
   "design.enabled": {
     tier: "beta",
     title: "Design canvas",

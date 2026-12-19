@@ -33,6 +33,7 @@ import {
   type ThreadAgent,
   type WorkerPlanEnv,
 } from "@oa/shared";
+import * as Y from "yjs";
 import { canConnect } from "../auth/agents.js";
 import {
   type ArtifactRow,
@@ -50,6 +51,7 @@ import {
   storeCall as call,
   decisionSubscriptionsEnabled,
   designBoardInVersion,
+  matchesLiveQuote,
   type PageProof,
   pageOf,
   pagePublisher,
@@ -382,17 +384,43 @@ export type CheckedAnchor = { anchor: Anchor; version: number };
  */
 export async function checkAnchor(
   env: Pick<Env, "DB" | "FILES"> & WorkerPlanEnv,
-  a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
+  a: Pick<ArtifactRow, "id" | "format" | "currentVersion"> & { doc?: number },
   raw: unknown,
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */
   beforeVerify?: () => Promise<void>,
   /** #4540: whether this caller has `design.html_artboards`; artboard pins fail closed without it. */
   artboardPins?: () => Promise<boolean>,
+  request?: RequestCaller,
 ): Promise<CheckedAnchor> {
   const p = anchorInputSchema.safeParse(raw);
   if (!p.success)
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
   const input = p.data;
+  const positions: Uint8Array[] = [];
+  if (input.kind === "text" && input.yjs) {
+    if (a.doc !== 1)
+      throw new ApiError(
+        "invalid_anchor",
+        "Yjs anchors are available on docs only",
+      );
+
+    for (const value of [input.yjs.from, input.yjs.to]) {
+      try {
+        const bytes = Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+        const position = Y.decodeRelativePosition(bytes);
+        if (position.tname !== null) throw new Error("Named root");
+        positions.push(bytes);
+        const encoded = Y.encodeRelativePosition(position);
+        if (
+          encoded.length !== bytes.length ||
+          encoded.some((v, i) => v !== bytes[i])
+        )
+          throw new Error("Non-canonical relative position");
+      } catch {
+        throw new ApiError("invalid_anchor", "Invalid Yjs relative position");
+      }
+    }
+  }
   const current = Math.max(1, a.currentVersion);
   if (input.kind === "note") {
     // #4232: a tracked slide edit names its suggestion, slide and element, on a slides page only.
@@ -471,6 +499,19 @@ export async function checkAnchor(
     };
   }
   await beforeVerify?.();
+  if (
+    input.yjs &&
+    (!request ||
+      !(await matchesLiveQuote(
+        env as Env,
+        request,
+        a.id,
+        positions[0]!,
+        positions[1]!,
+        input.exact,
+      )))
+  )
+    throw new ApiError("invalid_anchor", "Live quote unavailable or changed");
   const found = await verifyQuote(env, a.id, version, input);
   // An html page's own code receives the anchor in the frame: its free-text
   // block hint is never stored.
@@ -3541,7 +3582,7 @@ function claimCommentPictures(
 /** A new thread: `raw` is the anchor as posted, `body` the first comment. 201 Thread. */
 async function addThreadInner(
   env: Env,
-  a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
+  a: Pick<ArtifactRow, "id" | "format" | "currentVersion"> & { doc?: number },
   who: CommentWho,
   viewer: CommentViewer,
   raw: {
@@ -3578,6 +3619,7 @@ async function addThreadInner(
     take,
     async () =>
       viewer.caller ? isDesignHtmlArtboardsEnabled(env, viewer.caller) : false,
+    viewer.caller,
   );
   if (!taken) await take();
   const page0 =

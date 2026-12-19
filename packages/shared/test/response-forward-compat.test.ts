@@ -393,6 +393,11 @@ describe("API response schemas are forward-compatible with additive fields", () 
             prefix: "",
             suffix: "",
             block: { line: 3, futureBlockField: "x" },
+            yjs: {
+              from: "AQdkZWZhdWx0AA==",
+              to: "AQdkZWZhdWx0AA==",
+              futurePositionField: true,
+            },
             futureAnchorField: "v2",
           },
           version: 1,
@@ -442,6 +447,10 @@ describe("API response schemas are forward-compatible with additive fields", () 
     expect("futureThreadField" in (thread ?? {})).toBe(false);
     expect("futureAnchorField" in (thread?.anchor ?? {})).toBe(false);
     if (thread?.anchor.kind === "text") {
+      expect(thread.anchor.yjs).toEqual({
+        from: "AQdkZWZhdWx0AA==",
+        to: "AQdkZWZhdWx0AA==",
+      });
       expect("futureBlockField" in (thread.anchor.block ?? {})).toBe(false);
     }
     const opt0 = thread?.comments[0]?.ask?.options[0];

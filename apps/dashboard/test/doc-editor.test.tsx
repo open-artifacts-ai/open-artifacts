@@ -1,12 +1,15 @@
 import {
   docSchema,
   docToMarkdown,
+  docToYXmlFragment,
   markdownToDoc,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
+import type { CommentThread } from "@oa/shared";
 import { TooltipProvider } from "@oa/ui/shadcn";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -19,6 +22,7 @@ import * as Y from "yjs";
 import { Toaster, toast } from "../src/layout/toast";
 import { CaretActivity, FLAG_MS, renderCaret } from "../src/viewer/doc/cursors";
 import { DocEditor, DocState, STATUS_TEXT } from "../src/viewer/doc/DocEditor";
+import { DocImagePasteDrop } from "../src/viewer/doc/DocImageNode";
 import { isDocArtifact, setMockDoc } from "../src/viewer/doc/docMock";
 import {
   contentExtensions,
@@ -32,6 +36,11 @@ import {
   shortcutText,
   Toolbar,
 } from "../src/viewer/doc/Toolbar";
+import {
+  CONNECTION_DELAYED,
+  STALLED_MS,
+  UPDATE_BATCH_MS,
+} from "../src/viewer/doc/useDocRoom";
 import { installClock, settle } from "./clock";
 import { type FakeProvider, fakeProviders } from "./doc-fake-provider";
 
@@ -51,7 +60,15 @@ Range.prototype.getBoundingClientRect ??= (() =>
   new DOMRect(0, 0, 0, 0)) as never;
 
 // A clock, not the wall: the editor's carets, notices and debounces run on it.
-installClock();
+installClock(async () => {
+  cleanup();
+  // y-prosemirror batches awareness metadata in a module-level queue with a
+  // zero-delay timer. Flush it before restoring the clock so the next test
+  // cannot inherit a queue whose dispatch timer was discarded.
+  await act(async () => {
+    await vi.runOnlyPendingTimersAsync();
+  });
+});
 
 const editors: Editor[] = [];
 afterEach(() => {
@@ -602,11 +619,120 @@ describe("links never reach the Y.Doc unless allowed", () => {
 
 describe("DocEditor", () => {
   const base = {
+    enhancements: true,
     artifactId: "A1",
     title: "Plan",
     viewer: { name: "Leo" },
     outsider: false,
   };
+
+  it("routes an image quote to the page composer independently of live text anchors", async () => {
+    const providers = fakeProviders();
+    const image = vi.fn();
+    const selection = vi.fn();
+    let imageComment: { current: ((quote: string) => void) | null } | undefined;
+    const configure = DocImagePasteDrop.configure.bind(DocImagePasteDrop);
+    const spy = vi
+      .spyOn(DocImagePasteDrop, "configure")
+      .mockImplementation((options) => {
+        imageComment = options?.onCommentRef;
+        return configure(options);
+      });
+    try {
+      const view = render(
+        <DocEditor
+          {...base}
+          canEdit
+          canComment
+          makeProvider={providers.make}
+          onCommentImage={image}
+          onCommentSelection={selection}
+        />,
+      );
+      act(() => providers.made.last?.connect(false));
+      await screen.findByRole("toolbar");
+      const prose = document.querySelector(".ProseMirror");
+      const quote = "> ![R2 flow](oa-doc-image://img_ready)\n\n";
+      act(() => imageComment?.current?.(quote));
+      expect(image).toHaveBeenCalledWith(quote);
+      expect(selection).not.toHaveBeenCalled();
+      view.rerender(
+        <DocEditor
+          {...base}
+          canEdit
+          canComment
+          makeProvider={providers.make}
+          onCommentSelection={selection}
+        />,
+      );
+      expect(imageComment?.current).toBeNull();
+      expect(document.querySelector(".ProseMirror")).toBe(prose);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("renders all 500 legal thread highlights while idle and removes changed threads", async () => {
+    const providers = fakeProviders();
+    const quotes = Array.from(
+      { length: 500 },
+      (_, i) => `target-${String(i).padStart(3, "0")}`,
+    );
+    const threads = quotes.map((exact, i) => ({
+      id: String(i),
+      status: "open",
+      anchor: { kind: "text", exact, prefix: "", suffix: "" },
+      comments: [],
+    })) as unknown as CommentThread[];
+    const { rerender, unmount } = render(
+      <DocEditor
+        {...base}
+        canEdit
+        makeProvider={providers.make}
+        commentThreads={threads}
+      />,
+    );
+    act(() => providers.made.last?.connect(false));
+    await screen.findByRole("toolbar");
+    const provider = providers.made.last!;
+    act(() =>
+      provider.doc.transact(() => {
+        const fragment = provider.doc.getXmlFragment("default");
+        fragment.delete(0, fragment.length);
+        docToYXmlFragment(markdownToDoc(quotes.join("\n\n")).doc, fragment);
+      }, provider),
+    );
+    await settle(182);
+    expect(document.querySelectorAll(".oa-doc-anchor")).toHaveLength(500);
+    rerender(
+      <DocEditor
+        {...base}
+        canEdit
+        makeProvider={providers.make}
+        commentThreads={threads.slice(0, 10)}
+      />,
+    );
+    await settle(0);
+    expect(document.querySelectorAll(".oa-doc-anchor")).toHaveLength(10);
+    const prose = document.querySelector(".ProseMirror");
+    rerender(
+      <DocEditor
+        {...base}
+        enhancements={false}
+        canEdit
+        makeProvider={providers.make}
+        commentThreads={threads}
+      />,
+    );
+    await settle(0);
+    expect(document.querySelector(".oa-doc-anchor")).toBeNull();
+    expect(document.querySelector(".ProseMirror")).toBe(prose);
+    expect(prose).toHaveAttribute("contenteditable", "true");
+    expect(prose).toHaveTextContent("target-000");
+    unmount();
+    await settle(182);
+    expect(document.querySelector(".oa-doc-anchor")).toBeNull();
+  });
 
   it("is editable with a toolbar when the viewer can edit", async () => {
     const p = fakeProviders();
@@ -635,14 +761,18 @@ describe("DocEditor", () => {
 
   it("a hello at the cap is the doc-full state: read-only, the full message", async () => {
     const p = fakeProviders();
-    render(<DocEditor {...base} canEdit makeProvider={p.make} />);
+    const onStatus = vi.fn();
+    render(
+      <DocEditor {...base} canEdit makeProvider={p.make} onStatus={onStatus} />,
+    );
     const f = p.made.last as NonNullable<typeof p.made.last>;
     f.autoHello = { bytes: 2097152, cap: 2097152 };
     act(() => f.connect());
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This doc is full (2 MB).",
+      "This doc is full (2 MB) and is read-only.",
     );
     expect(screen.queryByRole("toolbar")).toBeNull();
+    await waitFor(() => expect(onStatus).toHaveBeenLastCalledWith("view"));
   });
 
   it("reports the hello's version to onCurrentVersion", async () => {
@@ -686,7 +816,7 @@ describe("DocEditor", () => {
       );
     });
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This doc is full (2 MB).",
+      "This doc is full (2 MB) and is read-only.",
     );
   });
 
@@ -719,7 +849,7 @@ describe("DocEditor", () => {
       ),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /^This doc is full \(2 MB\)\.$/,
+      /^This doc is full \(2 MB\) and is read-only\. Start a new doc to keep writing\.$/,
     );
     expect(screen.getByRole("alert").textContent).not.toMatch(/plan|upgrade/i);
     expect(screen.getByRole("button", { name: "New doc" })).toBeVisible();
@@ -755,7 +885,7 @@ describe("DocEditor", () => {
     await waitFor(() => expect(first.sentUpdates).toHaveLength(1));
     act(() => first.frame(frame));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This doc is full (2 MB).",
+      "This doc is full (2 MB) and is read-only.",
     );
     // A new provider on a new Y.Doc; the old room is gone.
     await waitFor(() => expect(p.made.last).not.toBe(first));
@@ -769,7 +899,7 @@ describe("DocEditor", () => {
         "rejected text",
       ),
     );
-    // Still read-only with the message.
+    // Recovery lives in a separate change; the base editor is read-only at cap.
     expect(screen.getByRole("alert")).toBeVisible();
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(
@@ -908,6 +1038,17 @@ describe("DocEditor", () => {
   });
 
   it("a fresh doc clears the fresh flag without stealing focus and exposes focusBodyRef", async () => {
+    // Tiptap schedules imperative focus on an animation frame. Control that
+    // frame with this test's clock instead of racing real RAF against waitFor.
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "Date",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+      ],
+    });
     const p = fakeProviders();
     markFresh("A1");
     const focusBodyRef = { current: null as (() => void) | null };
@@ -933,7 +1074,10 @@ describe("DocEditor", () => {
     await waitFor(() => expect(isFresh("A1")).toBe(false));
     expect(title).toHaveFocus();
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
-    act(() => focusBodyRef.current?.());
+    act(() => {
+      focusBodyRef.current?.();
+      vi.advanceTimersToNextFrame();
+    });
     await waitFor(() =>
       expect(document.querySelector(".ProseMirror")).toHaveFocus(),
     );
@@ -1025,6 +1169,60 @@ describe("DocEditor", () => {
       fireEvent.keyDown(body, { key: "a" });
       await gone();
     });
+  });
+
+  it("clears delayed status on hello and loading timeout on sync, and unmount cancels both", async () => {
+    const p = fakeProviders();
+    const view = render(<DocEditor {...base} canEdit makeProvider={p.make} />);
+    const f = p.made.last;
+    if (!f) throw new Error("provider missing");
+    f.refuse = true;
+    act(() => {
+      f.connect();
+      f.close(1006);
+    });
+    act(() => vi.advanceTimersByTime(STALLED_MS - 1));
+    expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("status")).toHaveTextContent(CONNECTION_DELAYED);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Taking longer than usual",
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This document hasn't finished syncing yet.",
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    f.refuse = false;
+    act(() => f.connect(false));
+    await screen.findByRole("toolbar");
+    expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Taking longer than usual",
+    );
+    act(() => f.completeSync());
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    view.unmount();
+    act(() => vi.advanceTimersByTime(STALLED_MS * 2));
+    expect(f.destroyed).toBe(true);
+    expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("unmount cancels the pending delayed-connection notice", () => {
+    const p = fakeProviders();
+    const view = render(<DocEditor {...base} canEdit makeProvider={p.make} />);
+    const f = p.made.last;
+    if (!f) throw new Error("provider missing");
+    f.refuse = true;
+    act(() => {
+      f.connect();
+      f.close(1006);
+    });
+    view.unmount();
+    act(() => vi.advanceTimersByTime(STALLED_MS * 2));
+    expect(f.destroyed).toBe(true);
+    expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
   });
 
   describe("the wire spec", () => {
@@ -1287,6 +1485,50 @@ describe("DocEditor", () => {
       } finally {
         add.mockRestore();
         remove.mockRestore();
+      }
+    });
+
+    it("keeps a desktop close blocked after socket drain until storage ACK", async () => {
+      const p = fakeProviders();
+      const unblocked = vi.fn();
+      const priorDesktop = Object.getOwnPropertyDescriptor(window, "oaDesktop");
+      Object.defineProperty(window, "oaDesktop", {
+        configurable: true,
+        value: { isDesktop: true },
+      });
+      window.addEventListener("oa-doc-unblocked", unblocked);
+      const leave = () => {
+        const e = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      try {
+        const view = render(
+          <DocEditor {...base} canEdit makeProvider={p.make} />,
+        );
+        const f = p.made.last as NonNullable<typeof p.made.last>;
+        f.autoHello = { updateAcks: true };
+        act(() => f.connect());
+        await screen.findByRole("toolbar");
+        expect(leave()).toBe(false);
+        act(() => f.doc.getText("t").insert(0, "pending storage"));
+        expect(leave()).toBe(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + 100);
+        });
+        expect(f.sentUpdates).not.toHaveLength(0);
+        expect(f.ws?.bufferedAmount).toBe(0);
+        expect(leave()).toBe(true);
+        expect(unblocked).not.toHaveBeenCalled();
+        act(() => f.frame('{"type":"update_ack"}'));
+        expect(leave()).toBe(false);
+        expect(unblocked).toHaveBeenCalledOnce();
+        view.unmount();
+      } finally {
+        window.removeEventListener("oa-doc-unblocked", unblocked);
+        if (priorDesktop)
+          Object.defineProperty(window, "oaDesktop", priorDesktop);
+        else Reflect.deleteProperty(window, "oaDesktop");
       }
     });
 
@@ -1658,33 +1900,28 @@ describe("cursor name flags", () => {
   });
 
   it("opens a flag on a move and closes it after 2 s", () => {
-    vi.useFakeTimers();
-    try {
-      const root = document.createElement("div");
-      const a = renderCaret({ name: "Maya" }, false);
-      const b = renderCaret({ name: "Sam" }, false);
-      root.append(a, b);
-      const activity = new CaretActivity(() => root);
-      activity.touch("Maya");
-      expect(a.hasAttribute("data-active")).toBe(true);
-      expect(b.hasAttribute("data-active")).toBe(false);
-      vi.advanceTimersByTime(FLAG_MS - 1);
-      expect(a.hasAttribute("data-active")).toBe(true);
-      // A move resets the 2 s.
-      activity.touch("Maya");
-      vi.advanceTimersByTime(FLAG_MS - 1);
-      expect(a.hasAttribute("data-active")).toBe(true);
-      vi.advanceTimersByTime(1);
-      expect(a.hasAttribute("data-active")).toBe(false);
-      // A caret built while a flag is open starts open.
-      activity.touch("Sam");
-      expect(renderCaret({ name: "Sam" }, false, activity).dataset.active).toBe(
-        "",
-      );
-      expect(FLAG_MS).toBe(2000);
-    } finally {
-      vi.useRealTimers();
-    }
+    const root = document.createElement("div");
+    const a = renderCaret({ name: "Maya" }, false);
+    const b = renderCaret({ name: "Sam" }, false);
+    root.append(a, b);
+    const activity = new CaretActivity(() => root);
+    activity.touch("Maya");
+    expect(a.hasAttribute("data-active")).toBe(true);
+    expect(b.hasAttribute("data-active")).toBe(false);
+    vi.advanceTimersByTime(FLAG_MS - 1);
+    expect(a.hasAttribute("data-active")).toBe(true);
+    // A move resets the 2 s.
+    activity.touch("Maya");
+    vi.advanceTimersByTime(FLAG_MS - 1);
+    expect(a.hasAttribute("data-active")).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(a.hasAttribute("data-active")).toBe(false);
+    // A caret built while a flag is open starts open.
+    activity.touch("Sam");
+    expect(renderCaret({ name: "Sam" }, false, activity).dataset.active).toBe(
+      "",
+    );
+    expect(FLAG_MS).toBe(2000);
   });
 
   it("a remote cursor that moves opens its flag in the editor; one that does not, does not", async () => {

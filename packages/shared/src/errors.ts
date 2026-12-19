@@ -115,7 +115,7 @@ export const ERROR_CODES = [
   "revoke_not_closed",
   // Collaborative docs (#1100): a whole-content publish to a doc.
   "use_edit_doc",
-  // Collaborative docs (#1100): a self-host needs Workers Paid for docs.
+  // Legacy Docs plan refusal, retained for older-client compatibility only.
   "docs_need_paid",
   // Collaborative docs (#1100): docs are not available on this instance yet.
   "docs_unavailable",

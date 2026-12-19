@@ -31,6 +31,7 @@ function flag(
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           [APP_COMMAND_PALETTE_FLAG]: on,
+          "docs.enabled": docs === "on",
           ...extra,
         },
       }),
@@ -307,6 +308,32 @@ describe("flag on", () => {
     expect(
       within(empty).getByRole("option", { name: /Create new Doc/ }),
     ).toBeInTheDocument();
+  });
+
+  it("hides Doc quick creation and fallback when rollout is off despite a stored capability", async () => {
+    flag(true, { "docs.enabled": false });
+    server.use(
+      http.get("*/api/v1/search", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    const posts = calls("POST");
+    mount("/");
+    await searchBox();
+    await screen.findByRole("button", { name: "Open command palette" });
+    cmdK();
+    await screen.findAllByRole("option");
+    expect(screen.queryByRole("option", { name: /^New Doc/ })).toBeNull();
+    fireEvent.change(input(), { target: { value: "quarterly-tax-2029" } });
+    await wait(PALETTE_DEBOUNCE_MS);
+    const empty = await screen.findByTestId("palette-no-matches");
+    expect(
+      within(empty).getByRole("option", { name: /Search full content/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(empty).queryByRole("option", { name: /Create new Doc/ }),
+    ).toBeNull();
+    expect(posts.filter((c) => c.path === R.artifacts)).toHaveLength(0);
   });
 
   it("opens the full-content search from a No Matches fallback", async () => {

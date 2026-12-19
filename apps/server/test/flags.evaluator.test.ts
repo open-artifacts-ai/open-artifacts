@@ -59,6 +59,7 @@ describe("evaluateSnapshot (#3947)", () => {
   it("keeps the compiled default when a key is absent (GA flags on, the rest off)", () => {
     const out = evaluateSnapshot({ configs: [] }, undefined, ctx());
     expect(out).toEqual({
+      "docs.enabled": false,
       "design.enabled": false,
       "design.html_artboards": false,
       "slides.enabled": false,

@@ -67,7 +67,7 @@ describe("GET /api/v1/me", () => {
       mcpUrl: "http://app.localhost/mcp",
       emailEnabled: false,
       plan: "free",
-      docs: "needs_paid",
+      docs: "on",
       update: null,
       hosted: false,
       tier: null,
