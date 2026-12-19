@@ -3456,6 +3456,24 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/billing/usage": {
     real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
+  "POST /api/v1/billing/ai-credits/checkout": {
+    real: {
+      req: () => ({ path: "", body: { packUsd: 5 } }),
+      allow: hostedOnlyAllow,
+    },
+  },
+  "POST /api/v1/billing/ai-credits/sync": {
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: hostedOnlyAllow,
+    },
+  },
+  "PATCH /api/v1/billing/ai-credits/auto-reload": {
+    real: {
+      req: () => ({ path: "", body: { enabled: false } }),
+      allow: hostedOnlyAllow,
+    },
+  },
   // cloud#862 referral invites: hosted, owner only, behind
   // billing.referral_invites (on in the fixture). Same refusal shape as
   // billing: an allowed owner gets 503 (no platform gate in the matrix); the owner-only rule and the flag are proven in
@@ -4189,6 +4207,34 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ],
   [
     "POST /api/v1/billing/usage",
+    org("billing.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "GET /api/v1/billing/ai-credits",
+    org("billing.manage"),
+    [200],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "POST /api/v1/billing/ai-credits/checkout",
+    org("billing.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "POST /api/v1/billing/ai-credits/sync",
+    org("billing.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "PATCH /api/v1/billing/ai-credits/auto-reload",
     org("billing.manage"),
     [],
     undefined,

@@ -27,6 +27,10 @@ export const SEATS_PATH = "/seats";
 /** Platform adds these billing routes against packages/billing-core (pending). */
 export const CHECKOUT_PATH = "/checkout";
 export const PORTAL_PATH = "/portal";
+/** Hosted AI prepaid credit top-up & auto-reload routes through BillingGate (#5212). */
+export const AI_TOPUP_CHECKOUT_PATH = "/ai/topup-checkout";
+export const AI_TOPUPS_PATH = "/ai/topups";
+export const AI_AUTO_RELOAD_PATH = "/ai/auto-reload";
 
 /**
  * The billing refusal codes a caller may act on from a 400: the month itself

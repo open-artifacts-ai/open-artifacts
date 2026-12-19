@@ -1,0 +1,11 @@
+{
+  "compatibility": "additive",
+  "tests": "apps/server/test/billing.ai-credits.5212.test.ts, billing-gate-seats.2580.test.ts, and the authz matrix verify 0123_hosted_ai_credits.sql additive schema, agents.hosted_ai flag-off 404, micro-USD tariffs, included-before-prepaid consumption, monthly resets preserving prepaid credits, concurrent reservation safety, burst limits, BillingGate top-up checkout and idempotent grant sync, auto-reload cap enforcement, and self-hosted bypass.",
+  "changes": [
+    "add migrations 0123_hosted_ai_credits.sql",
+    "add routes GET /api/v1/billing/ai-credits",
+    "add routes PATCH /api/v1/billing/ai-credits/auto-reload",
+    "add routes POST /api/v1/billing/ai-credits/checkout",
+    "add routes POST /api/v1/billing/ai-credits/sync"
+  ]
+}

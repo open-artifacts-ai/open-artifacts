@@ -44,13 +44,26 @@ export const BILLING_ORIGIN = "https://billing.oa.internal";
 export const BILLING_GATE_ROUTES: Readonly<
   Record<"GET" | "POST", readonly string[]>
 > = {
-  GET: ["/tier", "/health"],
+  GET: ["/tier", "/health", "/ai/topups"],
   // /seats: the per-member count (#2580); without it every report stopped here.
-  POST: ["/trial/start", "/usage", "/seats", "/checkout", "/portal"],
+  // /ai/topup-checkout and /ai/auto-reload: hosted AI prepaid credit packs (#5212).
+  POST: [
+    "/trial/start",
+    "/usage",
+    "/seats",
+    "/checkout",
+    "/portal",
+    "/ai/topup-checkout",
+    "/ai/auto-reload",
+  ],
 };
 
 /** The routes that carry the gate's app host (Stripe redirect URLs). */
-const APP_HOST_ROUTES: readonly string[] = ["/checkout", "/portal"];
+const APP_HOST_ROUTES: readonly string[] = [
+  "/checkout",
+  "/portal",
+  "/ai/topup-checkout",
+];
 
 const FORWARD = ["content-type", "x-oa-kid", "x-oa-sig"] as const;
 

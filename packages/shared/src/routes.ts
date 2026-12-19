@@ -453,6 +453,14 @@ export const R = {
   billingPortal: "/api/v1/billing/portal",
   /** POST {} -> BillingUsage: this month's creator count, sent to billing now. Same rules as billingCheckout. */
   billingUsage: "/api/v1/billing/usage",
+  /** Hosted Built-in Agents AI credits (#5212). GET -> AiCreditsView. Gated behind `agents.hosted_ai` (404 when off or off hosted). */
+  billingAiCredits: "/api/v1/billing/ai-credits",
+  /** POST AiCreditsCheckoutInput -> AiCreditsCheckoutResponse (prepaid $5 / $20 credit pack via BillingGate). Gated behind `agents.hosted_ai`. */
+  billingAiCreditsCheckout: "/api/v1/billing/ai-credits/checkout",
+  /** POST {} -> AiCreditsSyncResponse (idempotently ingests confirmed top-up grants from BillingGate GET /ai/topups). Gated behind `agents.hosted_ai`. */
+  billingAiCreditsSync: "/api/v1/billing/ai-credits/sync",
+  /** PATCH AiCreditsAutoReloadPatch -> AiCreditsAutoReloadView (auto-reload toggle, threshold, pack, mandatory monthly cap synced via BillingGate). Gated behind `agents.hosted_ai`. */
+  billingAiCreditsAutoReload: "/api/v1/billing/ai-credits/auto-reload",
   /** cloud#862: GET -> ReferralsView. Hosted, the instance owner in an interactive cookie session, `billing.referral_invites` on; else 404. 503 referrals_unavailable when the platform can't answer. */
   referrals: "/api/v1/referrals",
   /** POST ReferralCreateInput -> ReferralsView (201): a new invite (emailed when `email` is set). 409 invites_used, 400 self_invite / bad_request, 409 already_invited. Same rules as referrals. */
