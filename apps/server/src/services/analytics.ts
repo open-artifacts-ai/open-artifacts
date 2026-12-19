@@ -26,6 +26,8 @@ import {
   MCP_PATH,
   MEMORY_MCP_PATH,
   type Member,
+  type MemorySearchScope,
+  MemorySearchScopeSchema,
   type ParsedOnboardingEvent,
   type RuntimeFlags,
   STATUS_FOR,
@@ -1216,15 +1218,12 @@ export type MemoryRecallTool = (typeof MEMORY_RECALL_TOOLS)[number];
 export const MEMORY_RECALL_MODES = ["hybrid", "keyword", "none"] as const;
 export type MemoryRecallMode = (typeof MEMORY_RECALL_MODES)[number];
 
-export const MEMORY_RECALL_SCOPES = [
-  "decisions",
+export type MemoryRecallScope = MemorySearchScope | "global" | "project";
+export const MEMORY_RECALL_SCOPES: readonly MemoryRecallScope[] = [
+  ...MemorySearchScopeSchema.options,
   "global",
-  "memory",
   "project",
-  "threads",
-  "versions",
-] as const;
-export type MemoryRecallScope = (typeof MEMORY_RECALL_SCOPES)[number];
+].sort() as MemoryRecallScope[];
 
 const MEMORY_RECALL_TOOL_SET: ReadonlySet<string> = new Set(
   MEMORY_RECALL_TOOLS,

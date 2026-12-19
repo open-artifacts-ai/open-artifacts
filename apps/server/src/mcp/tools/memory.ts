@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { MCP_PATH } from "@oa/shared";
+import { MCP_PATH, MemorySearchScopeSchema } from "@oa/shared";
 import { offlineFlags } from "../../flags/index.js";
 import { ApiError } from "../../http/errors.js";
 import { memoryRead, memorySearch } from "../../services/memory.js";
@@ -9,12 +9,7 @@ import { isMemoryEnabled } from "../oauth-api.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
 
-const DEFAULT_WORKSPACE_SCOPES = [
-  "decisions",
-  "memory",
-  "threads",
-  "versions",
-] as const;
+const DEFAULT_WORKSPACE_SCOPES = MemorySearchScopeSchema.options;
 
 /**
  * #1218: Workspace L2 memory tools (`memory_search`, `memory_read`) on main `/mcp`.
