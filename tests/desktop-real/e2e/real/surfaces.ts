@@ -279,12 +279,17 @@ export const SURFACES: readonly Surface[] = [
       if (variant.viewport === "390")
         await view.getByRole("button", { name: /^Toggle navigation/ }).click();
       await view.getByRole("link", { name: /^Settings/ }).click();
-      const native = await nativeSettings();
-      const bounds = await shell();
-      await groups.getByRole("link", { name: "Account" }).click();
       await expect(view).toHaveURL(/\/settings\/profile/);
-      await expect.poll(() => native.isClosed()).toBe(true);
-      await expect.poll(shell).toEqual(bounds);
+      await expect(
+        groups.getByRole("link", { name: "Account" }),
+      ).toHaveAttribute("aria-current", "page");
+      expect(
+        desktop.app
+          .context()
+          .pages()
+          .some((p) => p.url() === "about:blank"),
+      ).toBe(false);
+      const bounds = await shell();
       await groups.getByRole("link", { name: "Workspace" }).click();
       await expect(
         groups.getByRole("link", { name: "Workspace" }),
@@ -297,8 +302,16 @@ export const SURFACES: readonly Surface[] = [
       await expect(
         reopened.getByRole("heading", { name: "Synced folders" }),
       ).toBeVisible();
-      await back.click();
+      await groups.getByRole("link", { name: "Account" }).click();
+      await expect(view).toHaveURL(/\/settings\/profile/);
       await expect.poll(() => reopened.isClosed()).toBe(true);
+      await expect.poll(shell).toEqual(bounds);
+      await groups.getByRole("link", { name: "Workspace" }).click();
+      await expect(
+        groups.getByRole("link", { name: "Workspace" }),
+      ).toHaveAttribute("aria-current", "page");
+      await expect.poll(shell).toEqual(bounds);
+      await back.click();
       await expect(view).toHaveURL(/\/agents/);
       await expect(
         desktop.chrome.locator("[data-oa-webview-slot]"),
