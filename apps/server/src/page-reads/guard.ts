@@ -1,5 +1,5 @@
 import { normalizeEmail } from "@oa/auth-core";
-import type { CapReason } from "@oa/shared";
+import type { CapReason, Member } from "@oa/shared";
 import { and, eq, type SQL, sql } from "drizzle-orm";
 import { type Caller, callerOf } from "../auth/authz.js";
 import { capsReads } from "../auth/policy.js";
@@ -59,6 +59,21 @@ const tighter = (
 ): CapReason | null => (capsReads(now) ? now : capsReads(was) ? was : now);
 
 /**
+ * Recomputes a Caller from a freshly loaded Member row, preserving any
+ * narrower read cap already on `was` (e.g. a code session's guest cap).
+ */
+export function callerFromFresh(
+  was: Caller,
+  fresh: Member | null,
+): Caller | null {
+  if (was.kind !== "user") return was;
+  if (!fresh) return null;
+  const now = callerOf(fresh);
+  if (now.kind !== "user") return null;
+  return { ...now, cap: tighter(was.cap ?? null, now.cap ?? null) };
+}
+
+/**
  * The caller as they are NOW (rule 13): role, status and restriction from the
  * users row. The request's cap is kept only when it narrows reads more than
  * the row's (a code session's guest cap); a cap that does not narrow reads
@@ -67,11 +82,7 @@ const tighter = (
  */
 export async function callerNow(env: Env, was: Caller): Promise<Caller | null> {
   if (was.kind !== "user") return was;
-  const fresh = await getUser(env, was.user.id);
-  if (!fresh) return null;
-  const now = callerOf(fresh);
-  if (now.kind !== "user") return null;
-  return { ...now, cap: tighter(was.cap ?? null, now.cap ?? null) };
+  return callerFromFresh(was, await getUser(env, was.user.id));
 }
 
 const notFound = () => new ApiError("not_found", "Not found");
