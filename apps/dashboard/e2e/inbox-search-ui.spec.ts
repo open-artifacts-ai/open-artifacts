@@ -479,6 +479,7 @@ async function mockInboxEnv(
   page: Page,
   opts: {
     searchV2: boolean;
+    hosted?: boolean;
     foldersEnabled?: boolean;
     paginate?: boolean;
     updates?: InboxSearchItem[];
@@ -499,6 +500,9 @@ async function mockInboxEnv(
     const url = new URL(route.request().url());
     if (url.pathname === R.me) {
       const me = structuredClone(fixtures.me);
+      if (opts.hosted !== undefined) {
+        me.instance.hosted = opts.hosted;
+      }
       me.flags[INBOX_SEARCH_V2_FLAG] = opts.searchV2;
       if (opts.palette) {
         me.flags["app.command_palette"] = true;
@@ -807,6 +811,118 @@ for (const vp of [
       );
       await checkNoOverflow(page, vp.width);
     });
+
+    for (const hosted of [false, true]) {
+      test(`#5229 Updates reply rows omit Reply pill and stray left gap at ${vp.label} ${theme} hosted=${hosted}`, async ({
+        page,
+      }) => {
+        await page.clock.setFixedTime(FIXED_NOW);
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.emulateMedia({
+          colorScheme: theme,
+          reducedMotion: "reduce",
+        });
+        const project = {
+          label: "open-artifacts",
+          namespace: "github.com/open-artifacts-ai/open-artifacts",
+        };
+        const updates: InboxSearchItem[] = [
+          {
+            ...UPDATE_1,
+            id: "u_reply",
+            kind: "reply",
+            actor: {
+              kind: "user",
+              id: "u_sam",
+              name: "Sam Rivera",
+              me: false,
+            },
+            artifact: { id: "a_docs", title: "Release Checklist v0.42" },
+            text: "Looks good to ship once CI is green.",
+            folder: { id: "fld_launch", name: "Launch" },
+            project,
+          },
+          {
+            ...UPDATE_1,
+            id: "u_mention",
+            kind: "mention",
+            actor: {
+              kind: "user",
+              id: "u_sam",
+              name: "Sam Rivera",
+              me: false,
+            },
+            artifact: { id: "a_edit", title: "Edit Any Artifact" },
+            text: "@leo Ready for final review?",
+            project,
+          },
+          {
+            ...UPDATE_1,
+            id: "u_share",
+            kind: "share",
+            actor: {
+              kind: "user",
+              id: "u_sam",
+              name: "Sam Rivera",
+              me: false,
+            },
+            artifact: { id: "a_plan", title: "Q4 Launch Plan" },
+            text: "Sam Rivera shared Q4 Launch Plan",
+            folder: null,
+            project: null,
+          },
+          {
+            ...UPDATE_1,
+            id: "u_machine",
+            kind: "machine_update",
+            artifact: null,
+            actor: null,
+            machineLabel: "MacBook Pro",
+            text: "Update failed its self-check",
+            href: "/agents",
+            folder: null,
+            project: null,
+          },
+        ];
+        await mockInboxEnv(page, { searchV2: true, hosted, updates });
+        await page.goto("/inbox?mock=off&scope=updates");
+        await page.evaluate(() => document.fonts.ready);
+
+        const replyRow = page.locator('[data-inbox-search-row="u_reply"]');
+        await expect(replyRow).toBeVisible();
+        await expect(replyRow.locator(".oa-ib-statuses")).toHaveCount(0);
+        await expect(replyRow.locator(".oa-ib-badge")).toHaveCount(0);
+        await expect(replyRow.locator(".oa-ib-row-meta")).not.toContainText(
+          "Reply",
+        );
+
+        const titleBox = await replyRow
+          .locator(".oa-ib-row-title")
+          .boundingBox();
+        const factsBox = await replyRow.locator(".oa-ib-facts").boundingBox();
+        const firstFactBox = await replyRow
+          .locator(".oa-ib-facts .oa-ib-datum")
+          .first()
+          .boundingBox();
+        if (!titleBox || !factsBox || !firstFactBox) {
+          throw new Error("Missing bounding boxes for reply row");
+        }
+        expect(Math.abs(factsBox.x - titleBox.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(firstFactBox.x - titleBox.x)).toBeLessThanOrEqual(1);
+
+        await expect(
+          page.locator('[data-inbox-search-row="u_mention"] .oa-ib-badge'),
+        ).toHaveText(["Mention"]);
+        await expect(
+          page.locator('[data-inbox-search-row="u_share"] .oa-ib-badge'),
+        ).toHaveText(["Share"]);
+        await expect(
+          page.locator('[data-inbox-search-row="u_machine"] .oa-ib-badge'),
+        ).toHaveText(["Machine"]);
+
+        await capture(page, `reply-pill-5229-${hosted ? "hosted" : "self"}-`);
+      });
+    }
 
     test(`#4666 two tabs, decision history and shortcuts at ${vp.label} ${theme}`, async ({
       page,

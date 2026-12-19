@@ -692,8 +692,106 @@ describe("Inbox row details (#4986)", () => {
       bare.createdAt,
     );
     expect(meta?.textContent).toBe(meta?.querySelector("time")?.textContent);
-    expect(meta?.querySelector(".oa-ib-byline, .oa-ib-context")).toBeNull();
+    expect(
+      meta?.querySelector(".oa-ib-byline, .oa-ib-statuses, .oa-ib-context"),
+    ).toBeNull();
   });
+
+  it.each([false, true])(
+    "omits the redundant Reply pill and empty statuses wrapper on Updates while keeping distinct update badges (#5229, hosted=%s)",
+    async (hosted) => {
+      const replyItem: InboxSearchItem = {
+        ...MENTION_ITEM,
+        id: "r_1",
+        kind: "reply",
+        text: "Sam Rivera replied: Looks ready to ship.",
+        href: "/a/a_edit?thread=t_edit&comment=c_reply",
+        project,
+      };
+      const awayReplyItem: InboxSearchItem = {
+        ...MENTION_ITEM,
+        id: "r_away",
+        kind: "reply",
+        actor: LIVE_ASK_1.actor,
+        agentState: "away",
+        text: "Manager replied while away.",
+        href: "/a/a_edit?thread=t_edit&comment=c_reply_away",
+      };
+      const shareItem: InboxSearchItem = {
+        ...MENTION_ITEM,
+        id: "s_1",
+        kind: "share",
+        text: "Sam Rivera shared Edit Any Artifact",
+        href: "/a/a_edit",
+      };
+      const machineItem: InboxSearchItem = {
+        ...MENTION_ITEM,
+        id: "mu_1",
+        kind: "machine_update",
+        artifact: null,
+        actor: null,
+        machineLabel: "MacBook Pro",
+        text: "Update failed its self-check",
+        href: "/agents",
+      };
+      const commentItem: InboxSearchItem = {
+        ...MENTION_ITEM,
+        id: "c_1",
+        kind: "comment",
+        text: "Sam Rivera commented on Edit Any Artifact",
+        href: "/a/a_edit?thread=t_edit&comment=c_1",
+      };
+      setupMock({
+        hosted,
+        foldersEnabled: true,
+        onSearch: (url) =>
+          HttpResponse.json(
+            makeSearchResponse(url, [
+              replyItem,
+              awayReplyItem,
+              MENTION_ITEM,
+              shareItem,
+              machineItem,
+              commentItem,
+            ]),
+          ),
+      });
+      mount("/inbox?scope=updates");
+      await screen.findByText("Sam Rivera replied: Looks ready to ship.");
+
+      const badgesIn = (id: string) => {
+        const row = document.querySelector<HTMLElement>(
+          `[data-inbox-search-row="${id}"]`,
+        );
+        expect(row).not.toBeNull();
+        return {
+          statuses: row?.querySelector(".oa-ib-statuses"),
+          badges: Array.from(
+            row?.querySelectorAll(".oa-ib-badge") ?? [],
+            (el) => el.textContent,
+          ),
+          meta: row?.querySelector(".oa-ib-row-meta"),
+        };
+      };
+
+      const reply = badgesIn(replyItem.id);
+      expect(reply.statuses).toBeNull();
+      expect(reply.badges).toEqual([]);
+      expect(reply.meta?.textContent).not.toContain("Reply");
+      expect(reply.meta?.querySelector("button.oa-ib-datum")).toHaveTextContent(
+        project.label,
+      );
+
+      const awayReply = badgesIn(awayReplyItem.id);
+      expect(awayReply.statuses).not.toBeNull();
+      expect(awayReply.badges).toEqual(["Away"]);
+
+      expect(badgesIn(MENTION_ITEM.id).badges).toEqual(["Mention"]);
+      expect(badgesIn(shareItem.id).badges).toEqual(["Share"]);
+      expect(badgesIn(machineItem.id).badges).toEqual(["Machine"]);
+      expect(badgesIn(commentItem.id).badges).toEqual(["Comment"]);
+    },
+  );
 });
 
 describe("Inbox presence and the >7d drawer (#4904)", () => {

@@ -530,6 +530,13 @@ function RowMetadata({
     ? `Project · ${project.namespace}${sameLocation ? `\nFolder · ${folder}` : ""}`
     : undefined;
   const age = <time dateTime={item.createdAt}>{agoText(item.createdAt)}</time>;
+  const showUpdateKind = item.scope === "updates" && item.kind !== "reply";
+  const hasStatuses =
+    showUpdateKind ||
+    ms !== undefined ||
+    item.urgency === "approval" ||
+    item.snoozed ||
+    away;
 
   return (
     <div className="oa-ib-row-meta">
@@ -559,35 +566,37 @@ function RowMetadata({
         </div>
       )}
       <div className="oa-ib-facts">
-        <div className="oa-ib-statuses">
-          {item.scope === "updates" && (
-            <span className="oa-ib-badge">
-              {item.kind === "machine_update"
-                ? "Machine"
-                : item.kind[0]?.toUpperCase() + item.kind.slice(1)}
-            </span>
-          )}
-          {ms !== undefined && (
-            <span className="oa-ib-badge wait">{waitText(ms)}</span>
-          )}
-          {item.urgency === "approval" && (
-            <span
-              className="oa-ib-badge approval"
-              title="This ask requires your explicit approval before the agent can proceed"
-            >
-              Approval
-            </span>
-          )}
-          {item.snoozed && (
-            <span className="oa-ib-badge">
-              <RowIcon name="clock" />
-              {until
-                ? `Until ${until.toLocaleDateString(undefined, { weekday: "short" })} ${until.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
-                : "Snoozed"}
-            </span>
-          )}
-          {away && <span className="oa-ib-badge">Away</span>}
-        </div>
+        {hasStatuses && (
+          <div className="oa-ib-statuses">
+            {showUpdateKind && (
+              <span className="oa-ib-badge">
+                {item.kind === "machine_update"
+                  ? "Machine"
+                  : item.kind[0]?.toUpperCase() + item.kind.slice(1)}
+              </span>
+            )}
+            {ms !== undefined && (
+              <span className="oa-ib-badge wait">{waitText(ms)}</span>
+            )}
+            {item.urgency === "approval" && (
+              <span
+                className="oa-ib-badge approval"
+                title="This ask requires your explicit approval before the agent can proceed"
+              >
+                Approval
+              </span>
+            )}
+            {item.snoozed && (
+              <span className="oa-ib-badge">
+                <RowIcon name="clock" />
+                {until
+                  ? `Until ${until.toLocaleDateString(undefined, { weekday: "short" })} ${until.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
+                  : "Snoozed"}
+              </span>
+            )}
+            {away && <span className="oa-ib-badge">Away</span>}
+          </div>
+        )}
         {folder || project ? (
           <div className="oa-ib-context">
             {project && folderDatum}
