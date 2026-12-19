@@ -1,10 +1,12 @@
 // #3393: fresh Codex sessions are discovered and registered on the bus before
 // their first OA write, without requiring a prior oa_bus tool call or /hooks
 // trust (and also immediately on SessionStart when /hooks is trusted).
+import { EventEmitter } from "node:events";
 import {
   appendFileSync,
   closeSync,
   existsSync,
+  type FSWatcher,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -1692,6 +1694,13 @@ describe("daemon Codex first-write registration (#3393)", () => {
     expect(lsofCalls).toBe(1);
   });
 
+  const stubWatcher = (): FSWatcher =>
+    Object.assign(new EventEmitter(), {
+      close: () => {},
+      ref: () => {},
+      unref: () => {},
+    }) as unknown as FSWatcher;
+
   async function freshProfile(controlParent = false) {
     const w = makeWorld({ fresh: true });
     const myBusHome = tmp("ob-bh3393-");
@@ -1702,9 +1711,21 @@ describe("daemon Codex first-write registration (#3393)", () => {
       // The periodic sync must not be what discovers the first lock.
       claude: { syncMs: 60_000 },
       fsWatch: (path, opts, listener) => {
-        if (controlParent && path === w.codexDir) {
-          notifyParent = () => listener("rename", "thread-writer-locks");
-          return watch(path, opts, () => {});
+        if (controlParent) {
+          if (!existsSync(path)) {
+            const err = new Error(
+              `ENOENT: no such file or directory, watch '${path}'`,
+            ) as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          if (path === w.codexDir) {
+            notifyParent = () => listener("rename", "thread-writer-locks");
+            return stubWatcher();
+          }
+          if (path === join(w.codexDir, "thread-writer-locks"))
+            watchingLocks = true;
+          return stubWatcher();
         }
         const handle = watch(path, opts, listener);
         if (path === join(w.codexDir, "thread-writer-locks"))
@@ -1756,6 +1777,122 @@ describe("daemon Codex first-write registration (#3393)", () => {
       );
       await h.barrier();
       expect(watchingLocks()).toBe(true);
+      expect(h.of("agent_up").map((f) => f.agent_ref)).toEqual([THREAD]);
+      expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+    },
+  );
+
+  it.each(["delivered", "lost"])(
+    "discovers a newly created lock file when the lock watch event is %s (#5079)",
+    async (event) => {
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      });
+      const w = makeWorld();
+      const myBusHome = tmp("ob-bh5079-");
+      const locksDir = join(w.codexDir, "thread-writer-locks");
+      let notifyLock: ((name: string) => void) | undefined;
+      const h = await daemonHarness({
+        attest: undefined,
+        claude: { syncMs: 60_000 },
+        fsWatch: (path, _opts, listener) => {
+          if (path === locksDir) {
+            notifyLock = (name) => listener("rename", name);
+          }
+          return stubWatcher();
+        },
+        codex: {
+          home: w.codexDir,
+          busHome: myBusHome,
+          discover: true,
+          configHome: () => myBusHome,
+          watchLocks: true,
+          discoverDebounceMs: 0,
+          procs: w.procs,
+          holding: w.holding,
+          holdersOf: w.holdersOf,
+          retryMs: 0,
+          relockEvery: 15,
+        },
+      });
+      expect(notifyLock).toBeDefined();
+
+      writeThread(w.codexDir, THREAD, { skipLock: true });
+      w.state.locks.set(THREAD, [P]);
+      writeThread(w.codexDir, THREAD, { skipRollout: true });
+
+      if (event === "delivered") notifyLock?.(`${THREAD}.lock`);
+      await vi.advanceTimersByTimeAsync(
+        event === "delivered" ? 0 : DEFAULT_WATCH_POLL_MS + 1,
+      );
+      await h.barrier();
+      expect(h.of("agent_up").map((f) => f.agent_ref)).toEqual([THREAD]);
+      expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+
+      // A late duplicate watch notification must not re-announce the live agent.
+      notifyLock?.(`${THREAD}.lock`);
+      await vi.advanceTimersByTimeAsync(DEFAULT_WATCH_POLL_MS + 1);
+      await h.barrier();
+      expect(h.of("agent_up").map((f) => f.agent_ref)).toEqual([THREAD]);
+    },
+  );
+
+  it.each(["delivered", "lost"])(
+    "retries after a %s lock watch event when rollout flushes after the first probe without burning lsof early (#5018)",
+    async (event) => {
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      });
+      const w = makeWorld();
+      const myBusHome = tmp("ob-bh5018-");
+      const locksDir = join(w.codexDir, "thread-writer-locks");
+      let notifyLock: ((name: string) => void) | undefined;
+      let lsofCalls = 0;
+      const h = await daemonHarness({
+        attest: undefined,
+        claude: { syncMs: 60_000 },
+        fsWatch: (path, _opts, listener) => {
+          if (path === locksDir) {
+            notifyLock = (name) => listener("rename", name);
+          }
+          return stubWatcher();
+        },
+        codex: {
+          home: w.codexDir,
+          busHome: myBusHome,
+          discover: true,
+          configHome: () => myBusHome,
+          watchLocks: true,
+          discoverDebounceMs: 10,
+          procs: w.procs,
+          holding: w.holding,
+          holdersOf: (files) => {
+            lsofCalls++;
+            return w.holdersOf(files);
+          },
+          retryMs: 0,
+          relockEvery: 15,
+        },
+      });
+      expect(notifyLock).toBeDefined();
+
+      // Lock exists first without a rollout file.
+      w.state.locks.set(THREAD, [P]);
+      writeThread(w.codexDir, THREAD, { skipRollout: true });
+
+      if (event === "delivered") notifyLock?.(`${THREAD}.lock`);
+      await vi.advanceTimersByTimeAsync(
+        event === "delivered" ? 10 : DEFAULT_WATCH_POLL_MS + 10,
+      );
+      // First probe sees the lock without rollout and burns zero lsof calls.
+      expect(lsofCalls).toBe(0);
+      expect(h.daemon.agents.byRef(THREAD)).toBeUndefined();
+
+      // Rollout flushes after the first probe; backoff retry discovers it with 1 lsof call.
+      writeThread(w.codexDir, THREAD, { skipLock: true });
+      await vi.advanceTimersByTimeAsync(20);
+      await h.barrier();
+      expect(lsofCalls).toBe(1);
       expect(h.of("agent_up").map((f) => f.agent_ref)).toEqual([THREAD]);
       expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
     },

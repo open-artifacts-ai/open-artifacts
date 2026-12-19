@@ -6665,6 +6665,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   let codexDiscoverStarted = false;
   let codexLockWatcher: WatchHandle | undefined;
+  let codexLockPoll: ReturnType<typeof setInterval> | undefined;
   let codexHomeWatcher: WatchHandle | undefined;
   let codexHomePoll: ReturnType<typeof setInterval> | undefined;
   let codexDiscoverTimer: ReturnType<typeof setTimeout> | undefined;
@@ -7226,6 +7227,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
 
   const closeCodexLockWatch = (): void => {
     closeCodexHomeWatch();
+    clearInterval(codexLockPoll);
+    codexLockPoll = undefined;
     if (!codexLockWatcher) return;
     try {
       codexLockWatcher.close();
@@ -7241,37 +7244,63 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
     const locksDir = join(cxHome, "thread-writer-locks");
     try {
-      const w = watchWithFallback(
-        locksDir,
-        (_event, filename) => {
-          if (typeof filename === "string" && filename.endsWith(".lock")) {
-            const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
-            if (parsed.success) {
-              const isNew = !isCodexLockSeen(filename);
-              rememberCodexEventLock(filename);
-              if (isNew && !agents.byRef(parsed.data)?.live) {
-                codexControlRetries.delete(parsed.data);
-                codexControlNewLocks.add(parsed.data);
-              }
-              scheduleCodexDiscover(parsed.data);
-              return;
+      const onLockWatch = (
+        _event: "rename" | "change",
+        filename: string | null,
+      ) => {
+        if (typeof filename === "string" && filename.endsWith(".lock")) {
+          const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
+          if (parsed.success) {
+            const isNew = !isCodexLockSeen(filename);
+            rememberCodexEventLock(filename);
+            if (isNew && !agents.byRef(parsed.data)?.live) {
+              codexControlRetries.delete(parsed.data);
+              codexControlNewLocks.add(parsed.data);
             }
+            scheduleCodexDiscover(parsed.data);
+            return;
           }
-          scheduleCodexDiscover();
-        },
-        {
-          ...daemonWatchOpts,
-          onError: () => {
+        }
+        scheduleCodexDiscover();
+      };
+      const w = watchWithFallback(locksDir, onLockWatch, {
+        ...daemonWatchOpts,
+        onError: () => {
+          if (codexLockWatcher === w) closeCodexLockWatch();
+          else {
             try {
               w.close();
             } catch {}
-            if (codexLockWatcher === w) codexLockWatcher = undefined;
-          },
+          }
         },
-      );
+      });
       w.unref();
       codexLockWatcher = w;
       closeCodexHomeWatch();
+      // macOS FSEvents can drop or coalesce lock creation notifications while
+      // fs.watch is starting up (#5018, #5079). Back up native notifications
+      // with a lightweight directory check that only wakes discovery for
+      // unseen lock files (zero lsof/ps/control calls when idle).
+      if (!w.isPolling()) {
+        codexLockPoll = setInterval(() => {
+          if (codexStopped) return;
+          if (w.isPolling()) {
+            clearInterval(codexLockPoll);
+            codexLockPoll = undefined;
+            return;
+          }
+          if (!codexDiscoverStarted) return;
+          const names = readCodexLockNames();
+          if (!names) return;
+          for (const name of names) {
+            if (!name.endsWith(".lock") || isCodexLockSeen(name)) continue;
+            if (!CodexThreadIdSchema.safeParse(name.slice(0, -5)).success)
+              continue;
+            onLockWatch("rename", name);
+          }
+        }, deps.watchPollMs ?? DEFAULT_WATCH_POLL_MS);
+        codexLockPoll.unref();
+      }
       return;
     } catch {}
     // Brand-new Codex profile: thread-writer-locks does not exist yet. Watch
