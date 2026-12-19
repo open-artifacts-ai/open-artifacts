@@ -120,20 +120,14 @@ jobs:
           fi
           echo "win_mode=$mode" >> "$GITHUB_OUTPUT"
 
-  build-mac:
+  build-mac-arm64:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-latest
-          - arch: x64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     timeout-minutes: 45
+    outputs:
+      tar_sha256: ${{ steps.build.outputs.tar_sha256 }}
     env:
-      ARCH: ${{ matrix.arch }}
+      ARCH: arm64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -143,7 +137,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - name: Build and stage unsigned macOS app
+      - name: Build and stage unsigned macOS arm64 app
+        id: build
         run: |
           set -euo pipefail
           test "$(node -p process.arch)" = "$ARCH"
@@ -152,15 +147,55 @@ jobs:
           pnpm --filter @oa/desktop run stage:bus
           pnpm --filter @oa/desktop run ensure:electron
           pnpm --filter @oa/desktop run package:mac --arch "$ARCH" --stage
-          tar -cf "$RUNNER_TEMP/unsigned-mac-$ARCH.tar" -C "apps/desktop/release/mac-$ARCH" "Open Artifacts.app"
+          archive="$RUNNER_TEMP/unsigned-mac-$ARCH.tar"
+          COPYFILE_DISABLE=1 tar -cf "$archive" -C "apps/desktop/release/mac-$ARCH" "Open Artifacts.app"
+          sha256="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          echo "tar_sha256=$sha256" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: unsigned-mac-${{ matrix.arch }}
-          path: ${{ runner.temp }}/unsigned-mac-${{ matrix.arch }}.tar
+          name: unsigned-mac-arm64
+          path: ${{ runner.temp }}/unsigned-mac-arm64.tar
+          if-no-files-found: error
+
+  build-mac-x64:
+    needs: prepare
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    outputs:
+      tar_sha256: ${{ steps.build.outputs.tar_sha256 }}
+    env:
+      ARCH: x64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Build and stage unsigned macOS x64 app
+        id: build
+        run: |
+          set -euo pipefail
+          test "$(node -p process.arch)" = "$ARCH"
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm --filter @oa/desktop... run build
+          pnpm --filter @oa/desktop run stage:bus
+          pnpm --filter @oa/desktop run ensure:electron
+          pnpm --filter @oa/desktop run package:mac --arch "$ARCH" --stage
+          archive="$RUNNER_TEMP/unsigned-mac-$ARCH.tar"
+          COPYFILE_DISABLE=1 tar -cf "$archive" -C "apps/desktop/release/mac-$ARCH" "Open Artifacts.app"
+          sha256="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          echo "tar_sha256=$sha256" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-mac-x64
+          path: ${{ runner.temp }}/unsigned-mac-x64.tar
           if-no-files-found: error
 
   sign-mac:
-    needs: [prepare, build-mac]
+    needs: [prepare, build-mac-arm64, build-mac-x64]
     environment: production
     strategy:
       fail-fast: false
@@ -186,12 +221,45 @@ jobs:
         with:
           name: unsigned-mac-${{ matrix.arch }}
           path: ${{ runner.temp }}
-      - name: Unpack unsigned macOS app
+      - name: Verify digest, validate archive entries, and unpack unsigned macOS app
+        env:
+          EXPECTED_TAR_SHA256: ${{ matrix.arch == 'arm64' && needs.build-mac-arm64.outputs.tar_sha256 || needs.build-mac-x64.outputs.tar_sha256 }}
         run: |
           set -euo pipefail
           test "$(node -p process.arch)" = "$ARCH"
+          archive="$RUNNER_TEMP/unsigned-mac-$ARCH.tar"
+          if [[ ! "$EXPECTED_TAR_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected tar SHA-256"
+            exit 1
+          fi
+          actual_sha256="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          if [[ "$actual_sha256" != "$EXPECTED_TAR_SHA256" ]]; then
+            echo "::error::SHA-256 mismatch for $archive: expected $EXPECTED_TAR_SHA256, got $actual_sha256"
+            exit 1
+          fi
+          entry_count=0
+          while IFS= read -r entry; do
+            case "$entry" in
+              "Open Artifacts.app"|"Open Artifacts.app/"*) ;;
+              *)
+                echo "::error::Unexpected tar entry outside Open Artifacts.app/: $entry"
+                exit 1
+                ;;
+            esac
+            case "/$entry/" in
+              */../*)
+                echo "::error::Rejected tar entry with path traversal: $entry"
+                exit 1
+                ;;
+            esac
+            entry_count=$((entry_count + 1))
+          done < <(tar -tf "$archive")
+          if (( entry_count == 0 )); then
+            echo "::error::Unsigned macOS archive is empty"
+            exit 1
+          fi
           mkdir -p "apps/desktop/release/mac-$ARCH"
-          tar -xf "$RUNNER_TEMP/unsigned-mac-$ARCH.tar" -C "apps/desktop/release/mac-$ARCH"
+          tar -xf "$archive" -C "apps/desktop/release/mac-$ARCH"
       - name: Import Developer ID and notarization credentials
         if: needs.prepare.outputs.mac == 'true'
         env:
@@ -223,6 +291,7 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           SIGNING: ${{ needs.prepare.outputs.mac }}
         run: |
+          set -euo pipefail
           if [[ "$SIGNING" == true ]]; then
             export APPLE_NOTARY_KEYCHAIN_PROFILE=oa-notary
             export APPLE_NOTARY_KEYCHAIN_PATH="$RUNNER_TEMP/oa-sign/signing.keychain-db"
@@ -238,7 +307,8 @@ jobs:
       - name: Verify Developer ID, Gatekeeper and notarization
         if: needs.prepare.outputs.mac == 'true'
         run: |
-          cd "apps/desktop/release/mac-$ARCH"
+          set -euo pipefail
+          cd "apps/desktop/release/mac-$ARCH" || exit 1
           codesign --verify --deep --strict --verbose=2 "Open Artifacts.app"
           codesign --verify --strict --verbose=2 ./*.dmg
           spctl --assess --type execute --verbose=4 "Open Artifacts.app"
@@ -304,6 +374,10 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      exe_sha256: ${{ steps.digests.outputs.exe_sha256 }}
+      node_sha256: ${{ steps.digests.outputs.node_sha256 }}
+      uninstaller_sha256: ${{ steps.digests.outputs.uninstaller_sha256 }}
     defaults:
       run:
         shell: pwsh
@@ -322,6 +396,16 @@ jobs:
       - run: pnpm --filter @oa/desktop run ensure:electron
       - name: Stage unsigned Windows app and extract NSIS uninstaller
         run: pnpm --filter @oa/desktop run package:win --stage --extract-uninstaller
+      - name: Record SHA-256 digests of unsigned Windows binaries
+        id: digests
+        run: |
+          $app = 'apps/desktop/release/win-x64/Open Artifacts'
+          $exe = (Get-FileHash -Algorithm SHA256 -LiteralPath "$app/Open Artifacts.exe").Hash.ToLowerInvariant()
+          $node = (Get-FileHash -Algorithm SHA256 -LiteralPath "$app/resources/runtime/node.exe").Hash.ToLowerInvariant()
+          $uninstaller = (Get-FileHash -Algorithm SHA256 -LiteralPath 'apps/desktop/release/win-x64/uninstaller.exe').Hash.ToLowerInvariant()
+          "exe_sha256=$exe" >> $env:GITHUB_OUTPUT
+          "node_sha256=$node" >> $env:GITHUB_OUTPUT
+          "uninstaller_sha256=$uninstaller" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-win-x64
@@ -353,6 +437,27 @@ jobs:
         with:
           name: unsigned-win-x64
           path: apps/desktop/release/win-x64
+      - name: Verify SHA-256 digests of downloaded unsigned Windows binaries
+        env:
+          EXPECTED_EXE_SHA256: ${{ needs.build-windows.outputs.exe_sha256 }}
+          EXPECTED_NODE_SHA256: ${{ needs.build-windows.outputs.node_sha256 }}
+          EXPECTED_UNINSTALLER_SHA256: ${{ needs.build-windows.outputs.uninstaller_sha256 }}
+        run: |
+          $app = 'apps/desktop/release/win-x64/Open Artifacts'
+          $checks = @(
+            @{ Path = "$app/Open Artifacts.exe"; Expected = $env:EXPECTED_EXE_SHA256 }
+            @{ Path = "$app/resources/runtime/node.exe"; Expected = $env:EXPECTED_NODE_SHA256 }
+            @{ Path = 'apps/desktop/release/win-x64/uninstaller.exe'; Expected = $env:EXPECTED_UNINSTALLER_SHA256 }
+          )
+          foreach ($item in $checks) {
+            if ($item.Expected -notmatch '^[a-f0-9]{64}$') {
+              throw "Missing or invalid expected SHA-256 for $($item.Path)"
+            }
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $item.Path).Hash.ToLowerInvariant()
+            if ($actual -ne $item.Expected) {
+              throw "SHA-256 mismatch for $($item.Path): expected $($item.Expected), got $actual"
+            }
+          }
       - name: Locate Windows SDK SignTool
         run: |
           $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
@@ -446,6 +551,9 @@ jobs:
         (needs.prepare.outputs.win_mode == 'none' && needs.sign-windows-app.result == 'skipped'))
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      setup_name: ${{ steps.digests.outputs.setup_name }}
+      setup_sha256: ${{ steps.digests.outputs.setup_sha256 }}
     env:
       WIN_SIGN_MODE: ${{ needs.prepare.outputs.win_mode }}
     defaults:
@@ -477,6 +585,18 @@ jobs:
       - name: Wrap the unsigned app into the per-user NSIS installer
         if: env.WIN_SIGN_MODE == 'none'
         run: pnpm --filter @oa/desktop run package:win --installer --pre-staged
+      - name: Record filename and SHA-256 digest of unsigned Windows installer
+        id: digests
+        run: |
+          $setup = @(Get-Item 'apps/desktop/release/win-x64/*-setup.exe')
+          if ($setup.Count -ne 1) { throw "Expected exactly one Windows installer, found $($setup.Count)" }
+          $name = $setup[0].Name
+          if ($name -notmatch '^Open-Artifacts-[0-9]+\.[0-9]+\.[0-9]+-win-x64-setup\.exe$') {
+            throw "Unexpected Windows installer filename: $name"
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup[0].FullName).Hash.ToLowerInvariant()
+          "setup_name=$name" >> $env:GITHUB_OUTPUT
+          "setup_sha256=$hash" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-win-installer
@@ -510,6 +630,26 @@ jobs:
         with:
           name: unsigned-win-installer
           path: apps/desktop/release/win-x64
+      - name: Verify filename and SHA-256 digest of downloaded unsigned Windows installer
+        env:
+          EXPECTED_SETUP_NAME: ${{ needs.package-windows.outputs.setup_name }}
+          EXPECTED_SETUP_SHA256: ${{ needs.package-windows.outputs.setup_sha256 }}
+        run: |
+          if ($env:EXPECTED_SETUP_NAME -notmatch '^Open-Artifacts-[0-9]+\.[0-9]+\.[0-9]+-win-x64-setup\.exe$') {
+            throw "Missing or invalid expected Windows installer filename: $($env:EXPECTED_SETUP_NAME)"
+          }
+          if ($env:EXPECTED_SETUP_SHA256 -notmatch '^[a-f0-9]{64}$') {
+            throw "Missing or invalid expected Windows installer SHA-256"
+          }
+          $setup = @(Get-Item 'apps/desktop/release/win-x64/*-setup.exe')
+          if ($setup.Count -ne 1) { throw "Expected exactly one Windows installer, found $($setup.Count)" }
+          if ($setup[0].Name -ne $env:EXPECTED_SETUP_NAME) {
+            throw "Unexpected Windows installer filename: expected $($env:EXPECTED_SETUP_NAME), got $($setup[0].Name)"
+          }
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup[0].FullName).Hash.ToLowerInvariant()
+          if ($actual -ne $env:EXPECTED_SETUP_SHA256) {
+            throw "SHA-256 mismatch for $($setup[0].Name): expected $($env:EXPECTED_SETUP_SHA256), got $actual"
+          }
       - name: Locate Windows SDK SignTool
         if: env.WIN_SIGN_MODE != 'none'
         run: |

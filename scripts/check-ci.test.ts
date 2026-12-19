@@ -1369,8 +1369,10 @@ describe("landing-preview.yml", () => {
     const pkg = JSON.parse(read("scripts/ci/wrangler-cli/package.json"));
     const lock = JSON.parse(read("scripts/ci/wrangler-cli/package-lock.json"));
     expect(pkg.private).toBe(true);
+    expect(pkg.engines?.node).toBe(">=22");
     expect(pkg.dependencies.wrangler).toMatch(/^\d+\.\d+\.\d+$/);
     expect(lock.lockfileVersion).toBe(3);
+    expect(lock.packages[""]?.engines?.node).toBe(">=22");
     expect(lock.packages["node_modules/wrangler"]?.version).toBe(
       pkg.dependencies.wrangler,
     );

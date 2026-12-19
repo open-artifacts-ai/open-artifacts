@@ -40,7 +40,8 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
   const { jobs, permissions } = parse(yaml);
   const {
     prepare,
-    "build-mac": buildMac,
+    "build-mac-arm64": buildMacArm64,
+    "build-mac-x64": buildMacX64,
     "sign-mac": signMac,
     "verify-mac": verifyMac,
     "build-windows": buildWindows,
@@ -77,7 +78,8 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
       expect(job.environment).toBe("production");
     }
     for (const job of [
-      buildMac,
+      buildMacArm64,
+      buildMacX64,
       verifyMac,
       buildWindows,
       packageWindows,
@@ -99,7 +101,8 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
       expect(job.steps[0].with.ref).toContain("needs.prepare.outputs.sha");
     }
     for (const job of [
-      buildMac,
+      buildMacArm64,
+      buildMacX64,
       verifyMac,
       buildWindows,
       packageWindows,
@@ -115,6 +118,108 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
         expect(step.run).toContain("--ignore-scripts");
       }
     }
+  });
+
+  it("verifies SHA-256 integrity on every unsigned-to-signing handoff before importing credentials", () => {
+    type Step = {
+      id?: string;
+      name?: string;
+      run?: string;
+      uses?: string;
+      env?: Record<string, string>;
+    };
+    // 1. macOS: build-mac-{arm64,x64} -> sign-mac
+    for (const [arch, job] of [
+      ["arm64", buildMacArm64],
+      ["x64", buildMacX64],
+    ] as const) {
+      expect(job.outputs?.tar_sha256).toContain(
+        "steps.build.outputs.tar_sha256",
+      );
+      const buildStep = (job.steps as Step[]).find((s) => s.id === "build");
+      expect(buildStep?.run, arch).toContain("COPYFILE_DISABLE=1 tar -cf");
+      expect(buildStep?.run, arch).toContain("shasum -a 256");
+    }
+    const signMacSteps: Step[] = signMac.steps;
+    const verifyMacIdx = signMacSteps.findIndex((s) =>
+      s.run?.includes("EXPECTED_TAR_SHA256"),
+    );
+    const importAppleIdx = signMacSteps.findIndex((s) =>
+      s.run?.includes("APPLE_CERT_P12_BASE64"),
+    );
+    expect(verifyMacIdx).toBeGreaterThan(-1);
+    expect(verifyMacIdx).toBeLessThan(importAppleIdx);
+    expect(signMacSteps[verifyMacIdx].env?.EXPECTED_TAR_SHA256).toContain(
+      "needs.build-mac-arm64.outputs.tar_sha256",
+    );
+    expect(signMacSteps[verifyMacIdx].env?.EXPECTED_TAR_SHA256).toContain(
+      "needs.build-mac-x64.outputs.tar_sha256",
+    );
+    expect(signMacSteps[verifyMacIdx].run).toContain('tar -tf "$archive"');
+    expect(signMacSteps[verifyMacIdx].run).toContain('"Open Artifacts.app/"*');
+    expect(signMacSteps[verifyMacIdx].run).toContain("*/../*");
+
+    // 2. Windows app: build-windows -> sign-windows-app
+    expect(buildWindows.outputs).toEqual({
+      exe_sha256: "${{ steps.digests.outputs.exe_sha256 }}",
+      node_sha256: "${{ steps.digests.outputs.node_sha256 }}",
+      uninstaller_sha256: "${{ steps.digests.outputs.uninstaller_sha256 }}",
+    });
+    const signAppSteps: Step[] = signWindowsApp.steps;
+    const verifyAppIdx = signAppSteps.findIndex((s) =>
+      s.run?.includes("EXPECTED_EXE_SHA256"),
+    );
+    const appPfxIdx = signAppSteps.findIndex((s) =>
+      s.run?.includes("Import-PfxCertificate"),
+    );
+    const appAzureIdx = signAppSteps.findIndex((s) =>
+      s.uses?.startsWith("azure/login@"),
+    );
+    expect(verifyAppIdx).toBeGreaterThan(-1);
+    expect(verifyAppIdx).toBeLessThan(appPfxIdx);
+    expect(verifyAppIdx).toBeLessThan(appAzureIdx);
+    expect(signAppSteps[verifyAppIdx].env).toEqual({
+      EXPECTED_EXE_SHA256: "${{ needs.build-windows.outputs.exe_sha256 }}",
+      EXPECTED_NODE_SHA256: "${{ needs.build-windows.outputs.node_sha256 }}",
+      EXPECTED_UNINSTALLER_SHA256:
+        "${{ needs.build-windows.outputs.uninstaller_sha256 }}",
+    });
+    expect(signAppSteps[verifyAppIdx].run).toContain(
+      "Get-FileHash -Algorithm SHA256",
+    );
+
+    // 3. Windows installer: package-windows -> sign-windows
+    expect(packageWindows.outputs).toEqual({
+      setup_name: "${{ steps.digests.outputs.setup_name }}",
+      setup_sha256: "${{ steps.digests.outputs.setup_sha256 }}",
+    });
+    const signSetupSteps: Step[] = signWindows.steps;
+    const verifySetupIdx = signSetupSteps.findIndex((s) =>
+      s.run?.includes("EXPECTED_SETUP_SHA256"),
+    );
+    const setupPfxIdx = signSetupSteps.findIndex((s) =>
+      s.run?.includes("Import-PfxCertificate"),
+    );
+    const setupAzureIdx = signSetupSteps.findIndex((s) =>
+      s.uses?.startsWith("azure/login@"),
+    );
+    const setupSignActionIdx = signSetupSteps.findIndex((s) =>
+      s.uses?.startsWith("azure/artifact-signing-action@"),
+    );
+    expect(verifySetupIdx).toBeGreaterThan(-1);
+    expect(verifySetupIdx).toBeLessThan(setupPfxIdx);
+    expect(verifySetupIdx).toBeLessThan(setupAzureIdx);
+    expect(verifySetupIdx).toBeLessThan(setupSignActionIdx);
+    expect(signSetupSteps[verifySetupIdx].env).toEqual({
+      EXPECTED_SETUP_NAME: "${{ needs.package-windows.outputs.setup_name }}",
+      EXPECTED_SETUP_SHA256:
+        "${{ needs.package-windows.outputs.setup_sha256 }}",
+    });
+    expect(signSetupSteps[verifySetupIdx].run).toContain("$setup.Count -ne 1");
+    expect(signSetupSteps[verifySetupIdx].run).toContain("EXPECTED_SETUP_NAME");
+    expect(signSetupSteps[verifySetupIdx].run).toContain(
+      "Get-FileHash -Algorithm SHA256",
+    );
   });
 
   it("uses only the six named Azure secrets and scopes OIDC to the isolated Windows signing jobs", () => {

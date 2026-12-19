@@ -2,6 +2,9 @@
   "name": "oa-ci-wrangler-cli",
   "version": "0.0.0",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
     "wrangler": "4.151.1"
   }
