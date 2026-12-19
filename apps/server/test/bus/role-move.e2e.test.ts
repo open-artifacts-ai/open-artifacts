@@ -141,8 +141,12 @@ describe("a moved role on the real paths (#3132)", () => {
     for (;;) {
       const f = await d.next();
       if (f.type !== "deliver") continue;
-      // The old session heard of the move while still open (#3132).
-      if (f.body?.startsWith("Your role ")) continue;
+      // The old and new sessions heard of the move (#3132, #5177).
+      if (
+        f.body?.startsWith("Your role ") ||
+        f.body?.startsWith("You now hold ")
+      )
+        continue;
       expect(f.to_ref).toBe("ref1");
       expect(f.body).toContain(asked.commentId);
       break;
