@@ -57,6 +57,12 @@ import {
 import { pageCommand, presenterUrl } from "./page-commands.ts";
 import { sessionRevocations } from "./session-revocation.ts";
 import { startSignupHandoff } from "./signup-handoff.ts";
+import {
+  attachChildFrameSwipeRelay,
+  buildChildFrameHistoryUpdateScript,
+  type IsolatedWorldFrame,
+  SWIPE_RELAY_WORLD_ID,
+} from "./swipe-frame-relay.ts";
 import type { FrameNavigation } from "./tab-manager.ts";
 import { tabSession } from "./tab-session.ts";
 import { createTrayWindow, type Rect } from "./tray-window.ts";
@@ -183,6 +189,12 @@ export interface ElectronModuleLike {
     };
   };
 
+  webFrameMain?: {
+    fromId(
+      processId: number,
+      routingId: number,
+    ): IsolatedWorldFrame | null | undefined;
+  };
   clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
@@ -957,6 +969,7 @@ export async function bootElectronDesktop(
   ];
 
   let runtimeRef: DesktopRuntime | null = null;
+  let lastWheelCommitAt = -Infinity;
 
   // A frameless window can deliver keys directly to its focused child view
   // without dispatching an application menu accelerator.
@@ -1478,15 +1491,80 @@ export async function bootElectronDesktop(
       const wc = view.webContents;
       const valid = () => !!runtimeRef?.isWorkspace(wc);
       find.watch(wc);
+      let historyState = { canGoBack: false, canGoForward: false };
+      const relayFrames = new Set<IsolatedWorldFrame>();
       const document = workspaceDocument(
         wc,
         source,
         platform === "darwin",
         valid,
+        () => historyState,
+      );
+      const setHistoryState = (canGoBack: boolean, canGoForward: boolean) => {
+        historyState = {
+          canGoBack: canGoBack === true,
+          canGoForward: canGoForward === true,
+        };
+        document.setHistory(historyState);
+        const script = buildChildFrameHistoryUpdateScript(historyState);
+        for (const frame of Array.from(relayFrames)) {
+          if (frame.isDestroyed?.()) {
+            relayFrames.delete(frame);
+            continue;
+          }
+          void frame
+            .executeJavaScriptInIsolatedWorld?.(SWIPE_RELAY_WORLD_ID, [
+              { code: script },
+            ])
+            ?.catch(() => {
+              relayFrames.delete(frame);
+            });
+        }
+      };
+      wc.on(
+        "did-frame-finish-load",
+        (_event, isMainFrame, frameProcessId, frameRoutingId) => {
+          if (isMainFrame || !valid()) return;
+          if (
+            typeof frameProcessId !== "number" ||
+            typeof frameRoutingId !== "number"
+          )
+            return;
+          const frame = electron.webFrameMain?.fromId(
+            frameProcessId,
+            frameRoutingId,
+          );
+          if (
+            !frame ||
+            frame === (wc.mainFrame as unknown as IsolatedWorldFrame) ||
+            relayFrames.has(frame)
+          )
+            return;
+          relayFrames.add(frame);
+          void attachChildFrameSwipeRelay({
+            frame,
+            mac: platform === "darwin",
+            isActive: () =>
+              valid() && !wc.isDestroyed() && relayFrames.has(frame),
+            getHistory: () => historyState,
+            onEvent: (ev) => {
+              if (!valid() || visibleContents !== wc) return;
+              if (ev.kind === "state") {
+                document.swipeState(ev.state);
+              } else {
+                if (ev.kind === "commit") lastWheelCommitAt = Date.now();
+                runtimeRef?.navigateHistory(ev.direction);
+              }
+            },
+          }).finally(() => {
+            relayFrames.delete(frame);
+          });
+        },
       );
       let presenter: InstanceType<typeof BrowserWindow> | undefined;
       let presenterTarget = "";
       const invalidate = () => {
+        relayFrames.clear();
         find.reset(wc);
         clearSlot(wc);
         document.reset();
@@ -1626,6 +1704,7 @@ export async function bootElectronDesktop(
       return {
         invalidate,
         openPresenter,
+        setHistoryState,
         notifyWorkspace: document.notify,
         command: async (action, query) => {
           if (action === "find") return find.open(wc);
@@ -2076,6 +2155,7 @@ export async function bootElectronDesktop(
   });
   if (mac)
     mainWindow.on("swipe", (_, direction) => {
+      if (Date.now() - lastWheelCommitAt < 350) return;
       if (direction === "left") runtime.navigateHistory("back");
       if (direction === "right") runtime.navigateHistory("forward");
     });

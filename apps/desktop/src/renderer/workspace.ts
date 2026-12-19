@@ -1,5 +1,12 @@
 import type { DesktopSidebarState, WorkspaceBridge } from "@oa/desktop-core";
-import { installMacHistory } from "../preload/mac-history.ts";
+import {
+  type HistoryNavigationController,
+  installHistoryNavigation,
+} from "../preload/mac-history.ts";
+import type {
+  SwipeHistoryState,
+  SwipeOverlayState,
+} from "../preload/swipe-nav.ts";
 
 // Each injection evaluates a fresh bundle, but the public API and its
 // subscriptions belong to the lifetime of the surviving document.
@@ -7,12 +14,17 @@ const binding = Symbol.for("oa.workspace.binding");
 type Connection = {
   request<T>(action: string, args?: object): Promise<T>;
   listeners: Set<(state: DesktopSidebarState) => void>;
+  historyNav?: HistoryNavigationController;
   disconnect(): void;
 };
 
 // Browser-only adapter installed in an authenticated top-level document.
 // Main waits for one request at a time. No Electron objects enter the page.
-export function install(key: string, mac: boolean) {
+export function install(
+  key: string,
+  mac: boolean,
+  initialHistory?: SwipeHistoryState,
+) {
   const host = window as Window & { [binding]?: Connection };
   const previous = host[binding];
   previous?.disconnect();
@@ -40,9 +52,22 @@ export function install(key: string, mac: boolean) {
     });
   const listeners =
     previous?.listeners ?? new Set<(state: DesktopSidebarState) => void>();
+  const request = <T = void>(action: string, args?: object) =>
+    host[binding]?.request<T>(action, args) ??
+    Promise.reject(new Error("Workspace disconnected"));
+  const historyNav =
+    previous?.historyNav ??
+    installHistoryNavigation({
+      mac,
+      initialHistory,
+      navigate: (direction) =>
+        void request("history", { direction }).catch(() => {}),
+    });
+  if (previous && initialHistory) historyNav.setHistoryState(initialHistory);
   const connection: Connection = {
     request: enqueue,
     listeners,
+    historyNav,
     disconnect() {
       wake?.(undefined);
       for (const pending of queue.splice(0)) pending.reject();
@@ -50,9 +75,6 @@ export function install(key: string, mac: boolean) {
     },
   };
   host[binding] = connection;
-  const request = <T = void>(action: string, args?: object) =>
-    host[binding]?.request<T>(action, args) ??
-    Promise.reject(new Error("Workspace disconnected"));
   const read = () => request<DesktopSidebarState>("state");
   const api: WorkspaceBridge = {
     isDesktop: true,
@@ -93,15 +115,21 @@ export function install(key: string, mac: boolean) {
           })
           .catch(() => {});
     },
+    setHistory: (canGoBack: boolean, canGoForward: boolean) => {
+      if (host[binding] === connection) {
+        historyNav.setHistoryState({ canGoBack, canGoForward });
+      }
+    },
+    swipeState: (state: SwipeOverlayState) => {
+      if (host[binding] === connection) {
+        historyNav.applyOverlayState(state);
+      }
+    },
   };
   Object.defineProperty(window, key, { value: transport, configurable: true });
   if (previous) transport.changed();
   else {
     Object.defineProperty(window, "oaDesktop", { value: Object.freeze(api) });
-    if (mac)
-      installMacHistory(
-        (direction) => void request("history", { direction }).catch(() => {}),
-      );
   }
   window.dispatchEvent(new Event("oa-desktop-ready"));
 }

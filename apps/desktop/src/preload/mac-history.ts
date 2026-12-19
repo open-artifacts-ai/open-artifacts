@@ -1,93 +1,225 @@
-type Direction = "back" | "forward";
-type Navigate = (direction: Direction) => void;
+import {
+  createSwipeGesture,
+  IDLE_SWIPE_STATE,
+  mountSwipeNavOverlay,
+  type SwipeDirection,
+  type SwipeHistoryState,
+  type SwipeOverlayState,
+} from "./swipe-nav.ts";
 
-function editing(node: EventTarget) {
-  return (
-    node instanceof HTMLElement &&
-    (node.isContentEditable ||
-      node.matches("input,textarea,select,[role=textbox]"))
-  );
+type Navigate = (direction: SwipeDirection) => void;
+
+const EDITABLE_SELECTOR = [
+  "input",
+  "textarea",
+  "select",
+  '[role="textbox"]',
+  '[role="combobox"]',
+  '[role="searchbox"]',
+  '[contenteditable=""]',
+  '[contenteditable="true"]',
+  '[contenteditable="plaintext-only"]',
+  ".ProseMirror",
+  ".cm-content",
+  ".cm-editor",
+].join(",");
+
+/**
+ * Returns true when `node` is an editable input or rich-text editor surface
+ * (including ProseMirror/CodeMirror/Live Docs and contenteditable hosts).
+ */
+export function isEditableElement(node: EventTarget): boolean {
+  if (!(node instanceof HTMLElement)) return false;
+  return node.isContentEditable || node.matches(EDITABLE_SELECTOR);
 }
 
-export function commandArrow(event: KeyboardEvent): Direction | undefined {
+export function commandArrow(event: KeyboardEvent): SwipeDirection | undefined {
   if (
     event.defaultPrevented ||
     event.isComposing ||
     !event.metaKey ||
     event.shiftKey ||
     event.altKey ||
-    event.ctrlKey ||
-    event.composedPath().some(editing)
+    event.ctrlKey
   )
     return;
+  const path = event.composedPath();
+  const nodes = path.length ? path : event.target ? [event.target] : [];
+  if (nodes.some(isEditableElement)) return;
   if (event.key === "ArrowLeft") return "back";
   if (event.key === "ArrowRight") return "forward";
 }
 
-function consumesPan(node: EventTarget, delta: number) {
+/**
+ * Returns true when an ancestor/target element consumes horizontal panning so
+ * swipe navigation never hijacks wide tables, code blocks, carousels,
+ * editors, or Design canvas panning.
+ */
+export function consumesPan(node: EventTarget, deltaX: number): boolean {
   if (!(node instanceof HTMLElement)) return false;
-  if (editing(node) || node.matches("canvas,[role=application]")) return true;
+  if (isEditableElement(node) || node.matches("canvas,[role=application]"))
+    return true;
   const style = getComputedStyle(node);
   if (["contain", "none"].includes(style.overscrollBehaviorX)) return true;
   const extent = node.scrollWidth - node.clientWidth;
   if (extent <= 0 || ["hidden", "clip"].includes(style.overflowX)) return false;
   const left =
     style.direction === "rtl" ? extent + node.scrollLeft : node.scrollLeft;
-  return delta < 0 ? left > 0 : left < extent;
+  // 1px tolerance avoids Retina subpixel scrollLeft rounding blocking edge swipes.
+  return deltaX < 0 ? left > 1 : left < extent - 1;
 }
 
-// Some embedded WebContentsViews receive wheel events without a browser
-// swipe delegate. Claim only a gesture that *starts* at the scroll edge.
-// Cancel its native default so momentum cannot traverse a second entry.
-export function edgeSwipe(navigate: Navigate) {
-  let last = -Infinity;
-  let distance = 0;
-  let claimed = false;
-  let traversed = false;
-  return (event: WheelEvent) => {
-    const start = event.timeStamp - last > 180;
-    last = event.timeStamp;
-    if (start) {
-      distance = 0;
-      traversed = false;
-      claimed =
-        event.deltaMode === 0 &&
-        Math.abs(event.deltaX) > Math.abs(event.deltaY) * 1.5 &&
-        !event.composedPath().some((node) => consumesPan(node, event.deltaX));
-    }
-    if (
-      !event.cancelable ||
-      event.defaultPrevented ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey ||
-      event.metaKey
-    )
-      claimed = false;
-    if (!claimed) return;
-    event.preventDefault();
-    distance += event.deltaX;
-    if (!traversed && Math.abs(distance) >= 80) {
-      traversed = true;
-      navigate(distance < 0 ? "back" : "forward");
-    }
+export interface EdgeSwipeOptions {
+  canNavigate?: (direction: SwipeDirection) => boolean;
+  onState?: (state: SwipeOverlayState) => void;
+  thresholdPx?: number;
+  idleMs?: number;
+  commitMs?: number;
+  cancelMs?: number;
+}
+
+/**
+ * Creates a DOM wheel event listener backed by `createSwipeGesture`.
+ * Claims only pixel-mode horizontal overscroll gestures that start at the
+ * scroll edge while navigation in that direction is available.
+ */
+export function edgeSwipe(navigate: Navigate, opts: EdgeSwipeOptions = {}) {
+  const controller = createSwipeGesture({
+    canNavigate: opts.canNavigate ?? (() => true),
+    onState: opts.onState ?? (() => {}),
+    onCommit: navigate,
+    thresholdPx: opts.thresholdPx,
+    idleMs: opts.idleMs,
+    commitMs: opts.commitMs,
+    cancelMs: opts.cancelMs,
+  });
+
+  const handler = (event: WheelEvent) => {
+    const path = event.composedPath();
+    const nodes = path.length ? path : event.target ? [event.target] : [];
+    const canConsumePan = nodes.some((node) => consumesPan(node, event.deltaX));
+    controller.handleWheel({
+      deltaX: event.deltaX,
+      deltaY: event.deltaY,
+      deltaMode: event.deltaMode,
+      timeStamp: event.timeStamp,
+      cancelable: event.cancelable,
+      defaultPrevented: event.defaultPrevented,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+      canConsumePan,
+      preventDefault: () => event.preventDefault(),
+    });
   };
+
+  return Object.assign(handler, { controller });
 }
 
-export function installMacHistory(navigate: Navigate) {
-  window.addEventListener("keydown", (event) => {
+export interface HistoryNavigationController {
+  setHistoryState(state: SwipeHistoryState): void;
+  applyOverlayState(state: SwipeOverlayState): void;
+  dispose(): void;
+}
+
+/**
+ * Installs Chrome-style 2-finger horizontal swipe navigation (with the live
+ * floating edge arrow indicator) on all platforms supporting pixel wheel
+ * gestures, plus editable-safe macOS Cmd+ArrowLeft / Cmd+ArrowRight shortcuts.
+ */
+export function installHistoryNavigation(opts: {
+  mac: boolean;
+  initialHistory?: SwipeHistoryState;
+  navigate: Navigate;
+  doc?: Document;
+  win?: Window;
+}): HistoryNavigationController {
+  const doc = opts.doc ?? document;
+  const win = opts.win ?? window;
+  let history: SwipeHistoryState = opts.initialHistory ?? {
+    canGoBack: false,
+    canGoForward: false,
+  };
+  let disposed = false;
+
+  const overlay = mountSwipeNavOverlay(doc, win);
+  const canNavigate = (direction: SwipeDirection) =>
+    direction === "back" ? history.canGoBack : history.canGoForward;
+
+  const wheel = edgeSwipe(opts.navigate, {
+    canNavigate,
+    onState: (state) => {
+      if (!disposed) overlay.update(state);
+    },
+  });
+
+  const onKeyDown = (event: KeyboardEvent) => {
     if (!event.isTrusted) return;
     const direction = commandArrow(event);
     if (!direction) return;
+    if (!canNavigate(direction)) return;
     event.preventDefault();
-    navigate(direction);
-  });
-  const wheel = edgeSwipe(navigate);
-  window.addEventListener(
-    "wheel",
-    (event) => {
-      if (event.isTrusted) wheel(event);
+    opts.navigate(direction);
+  };
+
+  const onWheel = (event: WheelEvent) => {
+    if (event.isTrusted) wheel(event);
+  };
+
+  if (opts.mac) {
+    win.addEventListener("keydown", onKeyDown);
+  }
+  win.addEventListener("wheel", onWheel, { passive: false });
+
+  return {
+    setHistoryState(next) {
+      history = {
+        canGoBack: next.canGoBack === true,
+        canGoForward: next.canGoForward === true,
+      };
+      wheel.controller.onHistoryChanged(history);
+      const current = wheel.controller.getState();
+      if (
+        current.direction &&
+        !canNavigate(current.direction) &&
+        current.phase !== "idle"
+      ) {
+        overlay.update(IDLE_SWIPE_STATE);
+      }
     },
-    { passive: false },
-  );
+    applyOverlayState(state) {
+      if (disposed) return;
+      if (state.phase === "idle" || !state.direction) {
+        overlay.update(IDLE_SWIPE_STATE);
+        return;
+      }
+      if (state.phase !== "commit" && state.phase !== "cancel") {
+        if (!canNavigate(state.direction)) {
+          overlay.update(IDLE_SWIPE_STATE);
+          return;
+        }
+      }
+      overlay.update(state);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (opts.mac) win.removeEventListener("keydown", onKeyDown);
+      win.removeEventListener("wheel", onWheel);
+      wheel.controller.dispose();
+      overlay.destroy();
+    },
+  };
+}
+
+export function installMacHistory(
+  navigate: Navigate,
+  initialHistory?: SwipeHistoryState,
+) {
+  return installHistoryNavigation({
+    mac: true,
+    navigate,
+    initialHistory,
+  });
 }

@@ -95,6 +95,7 @@ export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
   workspaceContents?: WorkspaceContents;
   openPresenter?(url: string): Promise<void>;
   command?(action: string, query?: string): Promise<void>;
+  setHistoryState?(back: boolean, forward: boolean): void;
   notifyWorkspace?(
     dispatch: (
       payload: unknown,
@@ -1133,10 +1134,15 @@ export function createDesktopRuntime(
 
   function updateHistory(tab: DesktopTabSummary | undefined) {
     const active = historyAvailable(tab) ? tab : undefined;
-    opts.windowHost.updateHistory?.(
-      !!active?.canGoBack,
-      !!active?.canGoForward,
-    );
+    const back = !!active?.canGoBack;
+    const forward = !!active?.canGoForward;
+    opts.windowHost.updateHistory?.(back, forward);
+    for (const [id, view] of viewsByTabId.entries()) {
+      view.setHistoryState?.(
+        active?.id === id && back,
+        active?.id === id && forward,
+      );
+    }
   }
 
   function navigateHistory(direction: "back" | "forward") {
