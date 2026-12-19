@@ -127,6 +127,9 @@ export const AGY_WATCHER_RUNNING =
 export const AGY_NO_SESSION =
   "no conversation of this agy process is on the bus yet";
 
+/** Only these Codex tools can share an exec. Fetch consumes mail. */
+export const CodexReadTool = z.enum(["self", "list_agents", "following"]);
+
 export const Hello = z.object({
   ...base,
   ...clientVersion,
@@ -189,6 +192,8 @@ export const Hello = z.object({
        * then a fresh `exec-<uuid>` that it never has. Older daemons strip it.
        */
       item_id: z.string().min(1).max(256).optional(),
+      /** Restricts this connection to the matching IPC request. */
+      read_tool: CodexReadTool.optional(),
       /** The turn metadata's `turn_id`: a code-mode call must be in it. */
       turn_id: z.string().min(1).max(256).optional(),
     })

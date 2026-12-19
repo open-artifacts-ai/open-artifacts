@@ -3,6 +3,8 @@ import {
   ADAPTER_CAPS,
   BRIEF_RULES,
   CLIENT_VERSION,
+  CODEX_REFUSALS,
+  CodexReadTool,
   type DaemonClient,
   Hello,
   habitsOff,
@@ -164,12 +166,14 @@ export function codexServer(deps: CodexDeps): Server {
     { name: "oa_bus", version: "0.1.0" },
     {
       capabilities: { tools: {} },
-      ...(rules === null ? {} : { instructions: rules }),
+      ...(rules === null
+        ? {}
+        : { instructions: `${rules}\n${CODEX_REFUSALS.oneExec}` }),
     },
   );
   registerBusTools(
     server,
-    async (meta) => {
+    async (meta, name) => {
       const env = (deps.env ?? (() => process.env))();
       const t3 = detectT3CodeThread(env);
       const call = codexCall(meta);
@@ -195,6 +199,10 @@ export function codexServer(deps: CodexDeps): Server {
         hello = codexHello(call, pid, ppid);
       }
       if (!hello) return NO_IDENTITY;
+      if (hello.codex && call.itemId && call.callId.startsWith("exec-")) {
+        const read = CodexReadTool.safeParse(name);
+        if (read.success) hello.codex.read_tool = read.data;
+      }
       // Pinned only by a call whose hello is valid: a bad first call claims nothing.
       thread ??= call.threadId;
       if (call.threadId !== thread)
