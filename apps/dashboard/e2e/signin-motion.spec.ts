@@ -158,7 +158,7 @@ test("provider loading does not move the animation", async ({ page }) => {
   await page.waitForFunction(() => "releaseProviders" in window);
   await page.evaluate(() => document.fonts.ready);
   const loading = await page.locator(".oa-formation").boundingBox();
-  await expect(page.getByText("Self-hosted on Cloudflare")).toHaveCount(0);
+  await expect(page.getByText("Self-hosted workspace")).toHaveCount(0);
   await page.evaluate(() => {
     const release = (window as Window & { releaseProviders?: () => void })
       .releaseProviders;
