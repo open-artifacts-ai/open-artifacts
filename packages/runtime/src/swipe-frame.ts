@@ -18,11 +18,27 @@ const getter = (o: object, k: string) => {
 };
 const ep = Event.prototype;
 const mp = MessageEvent.prototype;
+const wp = WheelEvent.prototype;
+const mpProto = MP?.prototype;
+const htmlProto = HTMLElement.prototype;
+const isProto = uc(Object.prototype.isPrototypeOf) as (
+  proto: object,
+  value: unknown,
+) => boolean;
+const isHtml = (n: unknown): n is HTMLElement => isProto(htmlProto, n);
+const WHEEL_OPTS: AddEventListenerOptions = Object.assign(Object.create(null), {
+  passive: false,
+});
 const getTrusted =
   getter(new Event(""), "isTrusted") ?? getter(ep, "isTrusted");
 const getSource = getter(mp, "source");
 const getData = getter(mp, "data");
 const getPorts = getter(mp, "ports");
+const getDX = getter(wp, "deltaX");
+const getDY = getter(wp, "deltaY");
+const getDM = getter(wp, "deltaMode");
+const getCanc = getter(ep, "cancelable");
+const getDefPrev = getter(ep, "defaultPrevented");
 const stopImm = uc(ep.stopImmediatePropagation);
 const preventDef = uc(ep.preventDefault);
 const portPost = MP && uc(MP.prototype.postMessage);
@@ -30,16 +46,16 @@ const portClose = MP && uc(MP.prototype.close);
 const addEvt = win.addEventListener.bind(win);
 const remEvt = win.removeEventListener.bind(win);
 const portAt = (ports: readonly unknown[], i: number) =>
-  MP && hasOwn(ports, i) && ports[i] instanceof MP
+  mpProto && hasOwn(ports, i) && isProto(mpProto, ports[i])
     ? (ports[i] as MessagePort)
     : null;
 const badMod = (e: WheelEvent | KeyboardEvent) =>
-  e.defaultPrevented || e.ctrlKey || e.shiftKey || e.altKey;
+  Boolean(getDefPrev?.(e)) || e.ctrlKey || e.shiftKey || e.altKey;
 
 const PAN =
   "canvas,[role=application],[data-canvas-pan-surface],[data-artboard-content],[data-html-active],.oa-design-canvas";
 const isEdit = (n: EventTarget | null) =>
-  n instanceof HTMLElement &&
+  isHtml(n) &&
   (n.isContentEditable ||
     (n.getAttribute("contenteditable") !== "false" &&
       n.matches(`${EDITABLE},[role=combobox],[role=searchbox],.cm-content`)));
@@ -48,7 +64,7 @@ const pathOf = (e: Event) => {
   return p.length ? p : [e.target];
 };
 const consumesPan = (n: EventTarget | null, dx: number) => {
-  if (!(n instanceof HTMLElement)) return false;
+  if (!isHtml(n)) return false;
   if (isEdit(n) || n.matches(PAN)) return true;
   const s = getComputedStyle(n);
   if (/contain|none/.test(s.overscrollBehaviorX)) return true;
@@ -83,45 +99,54 @@ export function installSwipeRelay(nonce: string, signal?: AbortSignal) {
     if (!getTrusted?.(e) || !port || !portPost) return;
     const start = e.timeStamp - last > 180;
     last = e.timeStamp;
-    if (badMod(e) || e.metaKey || e.deltaMode) {
+    if (badMod(e) || e.metaKey || getDM?.(e)) {
       active = false;
       return;
     }
+    const dx = Number(getDX?.(e));
+    const dy = Number(getDY?.(e));
     if (start)
       active =
-        Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.2 &&
-        !pathOf(e).some((n) => consumesPan(n, e.deltaX));
+        Math.abs(dx) > Math.abs(dy) * 1.2 &&
+        !pathOf(e).some((n) => consumesPan(n, dx));
     if (active) {
-      if (e.cancelable) preventDef(e);
+      const cancelable = Boolean(getCanc?.(e));
+      if (cancelable) preventDef(e);
       portPost(port, {
         oa: 1,
         type: "swipe.wheel",
-        deltaX: e.deltaX,
-        deltaY: e.deltaY,
-        cancelable: e.cancelable,
+        deltaX: dx,
+        deltaY: dy,
+        cancelable,
       });
     }
   };
   const onPort = (e: Event) => {
     if (!getTrusted?.(e) || getSource?.(e) !== PARENT) return;
-    const d = getData?.(e) as {
-      oa?: unknown;
-      t?: unknown;
-      nonce?: unknown;
-    } | null;
-    if (d?.oa !== 1 || d.t !== "swipe.port" || d.nonce !== nonce) return;
+    const d = getData?.(e) as Record<string, unknown> | null;
+    if (
+      typeof d !== "object" ||
+      d === null ||
+      !hasOwn(d, "oa") ||
+      !hasOwn(d, "t") ||
+      !hasOwn(d, "nonce") ||
+      d.oa !== 1 ||
+      d.t !== "swipe.port" ||
+      d.nonce !== nonce
+    )
+      return;
     // Unconditionally swallow matching trusted transfers so duplicate ports
     // can never reach late artifact listeners.
     stopImm(e);
     const ports = getPorts?.(e) as readonly unknown[] | null;
-    if (!MP || !portPost || !portClose || !ports) return;
+    if (!mpProto || !portPost || !portClose || !ports) return;
     let i = 0;
     if (!port) {
       const p = portAt(ports, 0);
       if (!p) return;
       port = p;
       i = 1;
-      addEvt("wheel", onWheel, { passive: false });
+      addEvt("wheel", onWheel, WHEEL_OPTS);
     }
     for (; i < ports.length; i++) {
       const p = portAt(ports, i);

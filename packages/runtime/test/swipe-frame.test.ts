@@ -407,4 +407,130 @@ describe("installSwipeRelay (#5227)", () => {
       realClose.call(dup.port1);
     }
   });
+
+  it("defends against Symbol.hasInstance traps, Object.prototype pollution, and WheelEvent.prototype.deltaX tampering", async () => {
+    const wheelOptsSeen: unknown[] = [];
+    const origAdd = window.addEventListener.bind(window);
+    const listeners = new Map<string, (e: Event) => void>();
+    vi.spyOn(window, "addEventListener").mockImplementation(((
+      type: string,
+      fn: EventListenerOrEventListenerObject,
+      opts?: boolean | AddEventListenerOptions,
+    ) => {
+      if (type === "wheel") wheelOptsSeen.push(opts);
+      if (typeof fn === "function" && !listeners.has(type))
+        listeners.set(type, fn as (e: Event) => void);
+      return origAdd(type, fn, opts);
+    }) as typeof window.addEventListener);
+
+    const { installSwipeRelay } = await loadSwipeFrame(true);
+    const abort = new AbortController();
+    installSwipeRelay("nonce-poll", abort.signal);
+
+    const mpHasOrig = REAL_GET_OWN(MessagePort, Symbol.hasInstance);
+    const etHasOrig = REAL_GET_OWN(EventTarget, Symbol.hasInstance);
+    const dxOrig = REAL_GET_OWN(WheelEvent.prototype, "deltaX");
+    const objProto = Object.prototype as Record<string, unknown>;
+    const trapped: string[] = [];
+
+    const ch = new MessageChannel();
+    const received: unknown[] = [];
+    ch.port1.onmessage = (e) => received.push(e.data);
+
+    try {
+      Object.defineProperty(MessagePort, Symbol.hasInstance, {
+        configurable: true,
+        value: () => {
+          trapped.push("MessagePort");
+          return false;
+        },
+      });
+      Object.defineProperty(EventTarget, Symbol.hasInstance, {
+        configurable: true,
+        value: () => {
+          trapped.push("EventTarget");
+          return false;
+        },
+      });
+      objProto.oa = 1;
+      objProto.t = "swipe.port";
+      objProto.nonce = "nonce-poll";
+      objProto.passive = true;
+
+      // Polluted empty object must NOT satisfy own-property handshake check.
+      const leaked: Event[] = [];
+      origAdd("message", (e) => leaked.push(e));
+      window.dispatchEvent(
+        markTrusted(
+          new MessageEvent("message", {
+            source: window,
+            data: {},
+            ports: [ch.port2],
+          }),
+        ),
+      );
+      expect(leaked).toHaveLength(1);
+      expect(wheelOptsSeen).toHaveLength(0);
+
+      // Real handshake still binds via native isPrototypeOf (zero hasInstance traps)
+      // and passes a null-prototype options object immune to Object.prototype.passive.
+      leaked.length = 0;
+      window.dispatchEvent(
+        markTrusted(
+          new MessageEvent("message", {
+            source: window,
+            data: { oa: 1, t: "swipe.port", nonce: "nonce-poll" },
+            ports: [ch.port2],
+          }),
+        ),
+      );
+      expect(leaked).toHaveLength(0);
+      expect(trapped).toEqual([]);
+      expect(wheelOptsSeen).toHaveLength(1);
+      const opts = wheelOptsSeen[0] as Record<string, unknown>;
+      expect(Object.getPrototypeOf(opts)).toBeNull();
+      expect(opts.passive).toBe(false);
+
+      // Tampering with WheelEvent.prototype.deltaX cannot turn vertical scroll into swipe.
+      Object.defineProperty(WheelEvent.prototype, "deltaX", {
+        configurable: true,
+        get: () => 120,
+      });
+      const vert = new WheelEvent("wheel", {
+        deltaX: 0,
+        deltaY: 120,
+        cancelable: true,
+      });
+      Object.defineProperty(vert, "target", { value: document.body });
+      Object.defineProperty(vert, "composedPath", {
+        value: () => [document.body],
+      });
+      Object.defineProperty(vert, "timeStamp", { value: 5000 });
+      markTrusted(vert, true);
+      listeners.get("wheel")?.(vert);
+      expect(vert.defaultPrevented).toBe(false);
+      expect(received).toHaveLength(0);
+    } finally {
+      delete objProto.oa;
+      delete objProto.t;
+      delete objProto.nonce;
+      delete objProto.passive;
+      if (mpHasOrig)
+        Object.defineProperty(MessagePort, Symbol.hasInstance, mpHasOrig);
+      else
+        delete (MessagePort as unknown as Record<symbol, unknown>)[
+          Symbol.hasInstance
+        ];
+      if (etHasOrig)
+        Object.defineProperty(EventTarget, Symbol.hasInstance, etHasOrig);
+      else
+        delete (EventTarget as unknown as Record<symbol, unknown>)[
+          Symbol.hasInstance
+        ];
+      if (dxOrig) Object.defineProperty(WheelEvent.prototype, "deltaX", dxOrig);
+      abort.abort();
+      ch.port1.close();
+      ch.port2.close();
+    }
+  });
 });

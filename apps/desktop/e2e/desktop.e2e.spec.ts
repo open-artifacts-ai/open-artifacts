@@ -2485,6 +2485,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     const origDataGet = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;
     window.__portLeaked = false;
     window.__untrustedSeen = false;
+    window.__hasInstanceTrapped = [];
     window.__synced = false;
     window.__adversarialRan = false;
     window.__frameWheels = [];
@@ -2530,6 +2531,22 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     MessagePort.prototype.close = () => {
       throw new Error("hijacked close");
     };
+    Object.defineProperty(MessagePort, Symbol.hasInstance, {
+      configurable: true,
+      value: () => {
+        window.__hasInstanceTrapped.push("MessagePort");
+        return false;
+      },
+    });
+    Object.defineProperty(EventTarget, Symbol.hasInstance, {
+      configurable: true,
+      value: (v) => {
+        if (v && typeof v === "object" && Object.getPrototypeOf(v) === MessagePort.prototype) {
+          window.__hasInstanceTrapped.push("EventTarget");
+        }
+        return false;
+      },
+    });
     window.__adversarialRan = true;
     // Duplicate hello (parent must only transfer swipe.port ONCE).
     origParent.postMessage({ oa: 1, type: "hello", protocol: 1, kind: "html", nonce }, "*");
@@ -2697,6 +2714,9 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         wheels: (window as unknown as { __frameWheels?: unknown[] })
           .__frameWheels,
         leaked: (window as unknown as { __portLeaked?: boolean }).__portLeaked,
+        hasInstanceTrapped: (
+          window as unknown as { __hasInstanceTrapped?: string[] }
+        ).__hasInstanceTrapped,
       }));
       expect({ ...samples, frameInfo }).toEqual({
         portsSent: 1,
@@ -2712,6 +2732,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             { t: true, c: true, dx: -40 },
           ],
           leaked: false,
+          hasInstanceTrapped: [],
         },
       });
     } finally {
