@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.539.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.538.0...v0.539.0) (2026-12-19)
+
+
+### Features
+
+* **memory,analytics:** add privacy-safe recall telemetry and tighten cold-start recall ([#5166](https://github.com/open-artifacts-ai/open-artifacts/issues/5166)) ([#5178](https://github.com/open-artifacts-ai/open-artifacts/issues/5178)) ([921f7cd](https://github.com/open-artifacts-ai/open-artifacts/commit/921f7cd99da5a6917c150b2ac7e0f0f6e4a5fa61))
+
+
+### Bug Fixes
+
+* **ci:** resolve recurring release-please npm job failures ([#5158](https://github.com/open-artifacts-ai/open-artifacts/issues/5158)) ([#5172](https://github.com/open-artifacts-ai/open-artifacts/issues/5172)) ([3bdb9b7](https://github.com/open-artifacts-ai/open-artifacts/commit/3bdb9b7f8b4dd1d5d414fe6c2c848369cdcbbd02))
+
 ## [0.538.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.537.1...v0.538.0) (2026-12-19)
 
 
