@@ -43,20 +43,24 @@ export function parseDesktopRelease(data: unknown) {
   )
     return null;
 
-  // Match exactly the two mac packager filenames and the per-user NSIS
-  // installer. Ignore zip archives, canaries and incomplete promotions.
+  // Match the verified mac packager filenames and the per-user NSIS installer.
+  // Ignore zip archives and checksums, reject ambiguous or pre-release
+  // installers, and keep partial-platform promotions (e.g. macOS-only).
   const downloads = new Map<InstallerId, { url: string; sha256: string }>();
   let version: string | undefined;
   for (const asset of data.assets) {
     if (typeof asset?.name !== "string") continue;
+    const target = installers.find(({ suffix }) =>
+      asset.name.endsWith(`-${suffix}`),
+    );
+    if (!target) continue;
     const match =
       /^Open-Artifacts-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(.+)$/.exec(
         asset.name,
       );
-    if (!match) continue;
-    const target = installers.find(({ suffix }) => suffix === match[2]);
-    if (!target) continue;
     if (
+      !match ||
+      match[2] !== target.suffix ||
       downloads.has(target.id) ||
       (version && version !== match[1]) ||
       asset.state !== "uploaded" ||
@@ -73,17 +77,31 @@ export function parseDesktopRelease(data: unknown) {
       sha256: asset.digest.slice(7),
     });
   }
-  return version && downloads.size === installers.length
+  return version && downloads.size > 0
     ? { version, downloads, notes: `${releases}/tag/${tag}` }
     : null;
 }
 
-export async function desktopRelease(request = fetch) {
+export type DesktopReleaseOptions = {
+  token?: string;
+};
+
+export async function desktopRelease(
+  request: typeof fetch = fetch,
+  options?: DesktopReleaseOptions,
+) {
+  const token = options?.token?.trim() || undefined;
+  const init = (authToken?: string): RequestInit => ({
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+    ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+  });
   try {
-    const response = await request(api, {
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
-    });
+    let response = await request(api, init(token));
+    if (response.status === 401 && token) {
+      await response.body?.cancel();
+      response = await request(api, init());
+    }
     if (response.ok) return parseDesktopRelease(await response.json());
   } catch {
     // An offline build must still produce a usable page without dead links.

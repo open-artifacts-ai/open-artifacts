@@ -1,11 +1,15 @@
 import { REPO_URL } from "@oa/shared";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktopPlatform } from "../src/lib/desktop-platform";
 import {
   desktopRelease,
   parseDesktopRelease,
 } from "../src/lib/desktop-release";
-import { signedDesktopRelease } from "../src/lib/landing";
+import {
+  landingRelease,
+  resetLandingReleaseCache,
+  signedDesktopRelease,
+} from "../src/lib/landing";
 
 const releases = `${REPO_URL}/releases`;
 const asset = (suffix: string, version = "1.2.3") => {
@@ -70,12 +74,24 @@ describe("Desktop stable channel", () => {
     { tag_name: "v1.2.3" },
     { assets: null },
     { assets: [] },
-    { assets: [arm, intel, asset("win-x64.zip")] },
+    { assets: [asset("win-x64.zip")] },
     { assets: [arm, windows, intel, intel] },
     { assets: [arm, intel, asset("win-x64-setup.exe", "1.2.4")] },
     { assets: [arm, intel, asset("win-x64-setup.exe", "1.2.3-rc.1")] },
-  ])("rejects unpublished, ambiguous or incomplete releases %#", (change) => {
+  ])("rejects unpublished, ambiguous or empty releases %#", (change) => {
     expect(parseDesktopRelease({ ...release, ...change })).toBeNull();
+  });
+
+  it("returns available verified installers when a platform is absent", () => {
+    const macOnly = parseDesktopRelease({
+      ...release,
+      assets: [arm, intel, asset("win-x64.zip")],
+    });
+    expect(macOnly?.version).toBe("1.2.3");
+    expect([...(macOnly?.downloads.keys() ?? [])]).toEqual([
+      "mac-arm64",
+      "mac-x64",
+    ]);
   });
 
   it.each([
@@ -179,6 +195,7 @@ describe("Desktop installer detection", () => {
 
 it("only promotes a Windows installer matching the signed build digest", () => {
   const stable = parseDesktopRelease(release);
+  const winOnly = parseDesktopRelease({ ...release, assets: [windows] });
   const macs = new Map([
     [
       "mac-arm64",
@@ -199,5 +216,86 @@ it("only promotes a Windows installer matching the signed build digest", () => {
   ).toEqual({
     url: windows.browser_download_url,
     sha256: windows.digest.slice(7),
+  });
+  // When only win-x64 is present and unsigned/mismatched, return null instead of an empty downloads map.
+  expect(signedDesktopRelease(winOnly)).toBeNull();
+  expect(signedDesktopRelease(winOnly, "0".repeat(64))).toBeNull();
+  expect(
+    signedDesktopRelease(winOnly, windows.digest.slice(7))?.downloads.get(
+      "win-x64",
+    ),
+  ).toEqual({
+    url: windows.browser_download_url,
+    sha256: windows.digest.slice(7),
+  });
+});
+
+describe("Landing build-time release memoization and token", () => {
+  let savedGithubToken: string | undefined;
+  let savedGhToken: string | undefined;
+
+  beforeEach(() => {
+    savedGithubToken = process.env.GITHUB_TOKEN;
+    savedGhToken = process.env.GH_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.GH_TOKEN;
+    resetLandingReleaseCache();
+  });
+
+  afterEach(() => {
+    if (savedGithubToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = savedGithubToken;
+    if (savedGhToken === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = savedGhToken;
+    resetLandingReleaseCache();
+  });
+
+  it("memoizes non-null fetches across pages and sends GITHUB_TOKEN/GH_TOKEN from landing build env", async () => {
+    process.env.GITHUB_TOKEN = "ghs_landing_build";
+    const request = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => Response.json(release));
+
+    const [a, b, c] = await Promise.all([
+      landingRelease(request),
+      landingRelease(request),
+      landingRelease(request),
+    ]);
+    const d = await landingRelease(request);
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[1]?.headers).toEqual({
+      Authorization: "Bearer ghs_landing_build",
+    });
+    expect(a?.version).toBe("1.2.3");
+    expect(b?.version).toBe("1.2.3");
+    expect(c?.version).toBe("1.2.3");
+    expect(d?.version).toBe("1.2.3");
+
+    // Falls back to GH_TOKEN when GITHUB_TOKEN is unset.
+    delete process.env.GITHUB_TOKEN;
+    process.env.GH_TOKEN = "ghs_gh_fallback";
+    resetLandingReleaseCache();
+    await landingRelease(request);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]?.[1]?.headers).toEqual({
+      Authorization: "Bearer ghs_gh_fallback",
+    });
+  });
+
+  it("evicts null results so transient failures can retry", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("transient 503", { status: 503 }))
+      .mockResolvedValueOnce(Response.json(release));
+
+    expect(await landingRelease(request)).toBeNull();
+    const recovered = await landingRelease(request);
+    expect(recovered?.version).toBe("1.2.3");
+    expect(request).toHaveBeenCalledTimes(2);
+
+    // Subsequent call after recovery stays memoized.
+    expect((await landingRelease(request))?.version).toBe("1.2.3");
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });

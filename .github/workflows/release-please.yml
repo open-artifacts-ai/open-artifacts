@@ -195,6 +195,8 @@ jobs:
       - name: Build landing
         if: steps.gate.outputs.present == 'true'
         env:
+          LANDING_V10: "true"
+          GITHUB_TOKEN: ${{ github.token }}
           HOSTED_SIGNUP_URL: https://signup.open-artifacts.app/
           # Match Open Artifacts Hosted (EU Cloud, project 338859).
           # Enable cookieless tracking there before setting the public token.

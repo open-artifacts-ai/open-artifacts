@@ -1,4 +1,5 @@
 export {
+  type DesktopReleaseOptions,
   desktopRelease,
   type InstallerId,
   installers,

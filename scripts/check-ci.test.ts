@@ -1871,6 +1871,9 @@ describe("release-please", () => {
       (step: { name: string }) => step.name === "Build landing",
     );
     expect(build.env).toMatchObject({
+      LANDING_V10: "true",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      GITHUB_TOKEN: "${{ github.token }}",
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       PUBLIC_POSTHOG_KEY: "${{ vars.PUBLIC_POSTHOG_KEY }}",
       PUBLIC_POSTHOG_HOST: "https://eu.i.posthog.com",
