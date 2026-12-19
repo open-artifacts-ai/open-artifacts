@@ -16,18 +16,18 @@ function esc(s: string): string {
 }
 
 const cloudBreakdown = `
-  <div class="usage"><span>Workers · <span id="requests"></span></span><strong id="workers"></strong></div>
-  <div class="usage"><span>D1 · <span id="rows"></span></span><strong id="d1"></strong></div>
-  <div class="usage"><span>R2 · <span id="objects"></span></span><strong id="r2"></strong></div>`;
+  <div class="usage"><span>Compute · <span id="requests"></span></span><strong id="workers"></strong></div>
+  <div class="usage"><span>Database · <span id="rows"></span></span><strong id="d1"></strong></div>
+  <div class="usage"><span>Object storage · <span id="objects"></span></span><strong id="r2"></strong></div>`;
 
 const cloudAssumptions = `
   <details class="muted">
     <summary>How this estimate works</summary>
     <p>Illustrative monthly costs in USD at December 2026 rates. Assumes steady traffic, a 30-day month, and all included usage available. Other operations and taxes are excluded.</p>
     <ul>
-      <li>Workers Paid · 7 ms of CPU per request. $5 includes 10M requests and 30M CPU ms. Additional millions cost $0.30 and $0.02 respectively.</li>
-      <li>D1 · One 100-byte row written per request across databases. $1 per million writes above 50M and $0.75 per GB above 5 GB.</li>
-      <li>R2 Standard · One 100 kB upload per ten requests. $4.50 per million uploads above 1M and $0.015 per GB above 10 GB, rounded up to whole billing units.</li>
+      <li>Compute · 7 ms of CPU per request. $5 includes 10M requests and 30M CPU ms. Additional millions cost $0.30 and $0.02 respectively.</li>
+      <li>Database · One 100-byte row written per request across databases. $1 per million writes above 50M and $0.75 per GB above 5 GB.</li>
+      <li>Object storage · One 100 kB upload per ten requests. $4.50 per million uploads above 1M and $0.015 per GB above 10 GB, rounded up to whole billing units.</li>
     </ul>
   </details>`;
 

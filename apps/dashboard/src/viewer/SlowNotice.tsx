@@ -63,15 +63,15 @@ export function SlowNotice({
         <div className="min-w-0 flex-1 max-[560px]:basis-[calc(100%-60px)]">
           <span className="oa-vnotice-text [&_a]:font-medium [&_a]:whitespace-nowrap [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-2">
             {cpu && paid ? (
-              "This request hit Cloudflare's 30-second CPU limit. Try again."
+              "This request took too long and timed out. Try again."
             ) : cpu ? (
               <>
-                This artifact may have hit your instance's CPU limit. Reloading
-                usually works.
-                {upsell && " Workers Paid raises the limit."}{" "}
+                This artifact may have hit your instance's compute limit.
+                Reloading usually works.
+                {upsell && " Upgrading to a paid plan raises the limit."}{" "}
                 <a href={CPU_DOC} target="_blank" rel="noopener noreferrer">
                   Learn more
-                  <span className="sr-only"> about the CPU limit</span>
+                  <span className="sr-only"> about the compute limit</span>
                 </a>
               </>
             ) : (

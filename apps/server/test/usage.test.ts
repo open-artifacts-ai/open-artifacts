@@ -392,7 +392,7 @@ describe("usage_off", () => {
 });
 
 describe("MCP CPU-limit nudge", () => {
-  const NUDGE = /hit Cloudflare's free-plan CPU limit (\d+) times today/;
+  const NUDGE = /hit its free-plan compute limit (\d+) times today/;
   let pat: string;
   beforeAll(async () => {
     pat = (
@@ -443,7 +443,7 @@ describe("MCP CPU-limit nudge", () => {
   it("3 hits today -> one extra text item with N and structuredContent.notices includes N (#3473)", async () => {
     const r = await listWith(3, "acct-nudge-3");
     const expectedNudge =
-      "Your instance hit Cloudflare's free-plan CPU limit 3 times today. See Settings → Usage for the fix (Workers Paid).";
+      "Your instance hit its free-plan compute limit 3 times today. See Settings → Usage for upgrade options.";
     expect(r.content).toHaveLength(2);
     expect(r.content[1]).toEqual({
       type: "text",

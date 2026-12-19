@@ -221,7 +221,7 @@ export function cpuNudge(now = new Date()): string | null {
     return null;
   const n = last.metrics.find((m) => m.key === "cpu_limit_hits")?.used ?? 0;
   return n >= NUDGE_HITS
-    ? `Your instance hit Cloudflare's free-plan CPU limit ${n} times today. See Settings → Usage for the fix (Workers Paid).`
+    ? `Your instance hit its free-plan compute limit ${n} times today. See Settings → Usage for upgrade options.`
     : null;
 }
 

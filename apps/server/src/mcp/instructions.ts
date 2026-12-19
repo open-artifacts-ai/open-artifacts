@@ -200,11 +200,11 @@ export const planText = (
   dataDocNote:
     plan === "paid"
       ? ""
-      : `; Workers Paid allows ${sizeText(LIMITS.dataDocBytesPaid)}`,
+      : `; paid plans allow ${sizeText(LIMITS.dataDocBytesPaid)}`,
   // KB, as mcpTooLargeMessage states it.
   mcpBody: formatKb(mcpBodyLimit(plan, docBytes)),
   quota:
-    plan === "paid" ? "a daily Cloudflare limit" : "its daily free-plan limit",
+    plan === "paid" ? "a daily platform limit" : "its daily free-plan limit",
 });
 
 const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
@@ -254,7 +254,7 @@ ${p.slidesFormat ?? ""}- The entry's content must fit its format: code, markdown
     title: "Uploads",
     body: () => `- Inline content (content, text files and base64 together) is limited to ${INLINE} per call; over it, publish_artifact fails with too_large. Uploads take any file up to ${FILE_MB}; publish several in one publish_artifact, one create_upload each, reusing the returned artifactId. Small files can stay inline next to uploaded ones.
 - The upload url is valid 1 hour and needs no other credential: send only the file's bytes to it, and never print or share it.
-- size is optional: if you pass it, it is the exact byte count (measure it, for example wc -c), never an estimate. sha256 is optional: the hex SHA-256 of the exact bytes (shasum -a 256 file); R2 verifies it and keeps a content hash.
+- size is optional: if you pass it, it is the exact byte count (measure it, for example wc -c), never an estimate. sha256 is optional: the hex SHA-256 of the exact bytes (shasum -a 256 file); storage verifies it and keeps a content hash.
 - An upload id works once. If the PUT or the publish fails, create a new upload instead of reusing that id.`,
   },
   reading: {
@@ -323,7 +323,7 @@ Example: a live poll (publish with capabilities: { db: true, viewer: true })
 - too_large: inline content over ${INLINE} (use create_upload), a data document over ${p.dataDoc}, or a request body over ${p.mcpBody}.
 - capability_denied: the artifact does not declare the capability; publish a new version with it in capabilities.
 - quota_exceeded means the instance hit ${p.quota}; retry after 00:00 UTC.
-- A result may carry an extra note that the instance hit its CPU limit; pass it on to the user once, since the fix (Workers Paid) is theirs.`,
+- A result may carry an extra note that the instance hit its compute limit; pass it on to the user once, since upgrading the plan is up to them.`,
   },
 } satisfies Record<string, Section>;
 

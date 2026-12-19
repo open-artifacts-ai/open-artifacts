@@ -20,19 +20,25 @@ type Tone = "normal" | "warning" | "danger";
 type Metric = UsageData["metrics"][number];
 
 const LABELS: Record<Metric["key"], { name: string; what: string }> = {
-  requests: { name: "Worker requests", what: "Views, uploads, agent calls" },
-  d1_reads: { name: "D1 rows read", what: "Library, search, listings" },
-  d1_writes: { name: "D1 rows written", what: "Publishes, shares, settings" },
+  requests: { name: "Requests", what: "Views, uploads, agent calls" },
+  d1_reads: { name: "Database rows read", what: "Library, search, listings" },
+  d1_writes: {
+    name: "Database rows written",
+    what: "Publishes, shares, settings",
+  },
   do_requests: {
-    name: "Durable Object requests",
+    name: "Live-sync requests",
     what: "Live-page data and sync",
   },
   cpu_limit_hits: {
     name: "CPU limit hits",
-    what: "Requests stopped by the CPU limit",
+    what: "Requests stopped by the compute limit",
   },
   cpu_p99_ms: { name: "CPU time p99 (ms)", what: "Slowest 1% of requests" },
-  kv_writes: { name: "KV writes", what: "Agent logins and token refreshes" },
+  kv_writes: {
+    name: "Key-value writes",
+    what: "Agent logins and token refreshes",
+  },
 };
 /** The old @oa/ui Badge tones, on shadcn's Badge. */
 const BADGE: Record<Tone, string> = {
@@ -165,7 +171,7 @@ function HitsRow({ hits }: { hits: number }) {
       </div>
       <p className={muted}>
         {hits > 0
-          ? "These requests were stopped with Cloudflare error 1102. Retrying usually works."
+          ? "These requests were stopped by the compute limit. Retrying usually works."
           : "No request was stopped for using too much CPU."}
       </p>
     </div>
@@ -218,12 +224,13 @@ function PlanLine({ plan }: { plan: "free" | "paid" | undefined }) {
   const me = useMe();
   const role = me.status === "authed" ? me.me.user.role : null;
   if (role !== "owner" && role !== "admin") return null;
+  if (me.status === "authed" && me.me.instance.hosted) return null;
   if (plan === "paid")
     return (
       <p className="text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
-        This instance is on Workers Paid. There are no daily limits, and each
+        This instance is on a paid plan. There are no daily limits, and each
         request gets up to 30 seconds of CPU. Usage beyond what the plan
-        includes is billed by Cloudflare.{" "}
+        includes is billed by your hosting provider.{" "}
         <a
           className={LINK}
           href={PRICING_URL}
@@ -237,9 +244,8 @@ function PlanLine({ plan }: { plan: "free" | "paid" | undefined }) {
     );
   return (
     <p className="text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
-      Workers Free is sized for one person. Workers Paid ($5 a month) is sized
-      for a team: it sends invite emails and gives each request up to 30 seconds
-      of CPU.{" "}
+      The free plan is sized for one person. A paid plan is sized for a team: it
+      sends invite emails and gives each request up to 30 seconds of CPU.{" "}
       <a
         className={LINK}
         href={COSTS_DOC}
@@ -325,15 +331,12 @@ function Meter({ metric }: { metric: Metric }) {
 
 function Setup() {
   return (
-    <SettingsCard
-      id="oa-setup-h"
-      title="Connect Cloudflare analytics to see usage"
-    >
+    <SettingsCard id="oa-setup-h" title="Connect analytics to see usage">
       <p>
-        Open Artifacts reads today's numbers from Cloudflare's GraphQL Analytics
-        API. It needs a read-only token with the Account Analytics permission,
-        stored as the <code>ANALYTICS_TOKEN</code> Worker secret. Everything
-        else works without it.
+        Open Artifacts reads today's numbers from your hosting provider's
+        analytics API. It needs a read-only token with the Account Analytics
+        permission, stored as the <code>ANALYTICS_TOKEN</code> server secret.
+        Everything else works without it.
       </p>
       <p>
         Run setup and paste the token when prompted (it asks for{" "}
@@ -343,7 +346,7 @@ function Setup() {
       <p>Or store it directly:</p>
       <Code
         code="wrangler secret put ANALYTICS_TOKEN"
-        label="Copy wrangler command"
+        label="Copy secret command"
       />
       <p>Then reload this page. The token is never shown in the dashboard.</p>
     </SettingsCard>
@@ -355,7 +358,7 @@ function alerts(metrics: Metric[]) {
   if (metrics.every((m) => !(m.used > 0)))
     return (
       <Notice tone="info" title="No usage recorded yet today.">
-        Cloudflare's analytics can lag a few minutes behind real traffic.
+        Usage analytics can lag a few minutes behind real traffic.
       </Notice>
     );
   return metrics
@@ -381,6 +384,8 @@ function alerts(metrics: Metric[]) {
 
 export function Usage() {
   useDocumentTitle("Usage");
+  const me = useMe();
+  const hosted = me.status === "authed" && Boolean(me.me.instance.hosted);
   const q = useUsage();
   return (
     <div className={STACK}>
@@ -423,13 +428,20 @@ export function Usage() {
           ))}
         </div>
       ) : !q.data.available ? (
-        <Setup />
+        hosted ? (
+          <Notice
+            tone="info"
+            title="Usage metrics aren't available on this workspace."
+          />
+        ) : (
+          <Setup />
+        )
       ) : (
         <>
           {alerts(q.data.metrics.filter((m) => !CPU_KEYS.has(m.key)))}
           <p className={muted}>
-            Today, {q.data.date}. Resets at 00:00 UTC. Cloudflare's numbers are
-            cached for 5 minutes.
+            Today, {q.data.date}. Resets at 00:00 UTC. Usage numbers are cached
+            for 5 minutes.
           </p>
           <div className={GRID}>
             {q.data.metrics

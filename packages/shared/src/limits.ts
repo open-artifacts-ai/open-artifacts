@@ -121,7 +121,7 @@ export const dataResetDocLimit = (plan: Plan): number =>
 
 /** The 413 too_large message for a data reset body over dataResetLimit(plan). */
 export const dataResetTooLargeMessage = (plan: Plan): string =>
-  `A data reset snapshot is limited to ${dataResetLimit(plan) / 1024 / 1024} MB on this instance; Workers Paid allows ${LIMITS.dataResetBytesPaid / 1024 / 1024} MB.`;
+  `A data reset snapshot is limited to ${dataResetLimit(plan) / 1024 / 1024} MB on this instance; paid plans allow ${LIMITS.dataResetBytesPaid / 1024 / 1024} MB.`;
 
 /**
  * Max /mcp request body bytes on `plan`, checked before any parse. On Paid it
@@ -139,10 +139,10 @@ export const mcpBodyLimit = (
 export const formatKb = (b: number): string =>
   Number.isInteger(b / KB) ? `${b / KB} KB` : `${b} bytes`;
 
-/** The "Workers Paid allows 1 MB" hint, except on a Paid instance with an overridden limit. */
+/** The "paid plans allow 1 MB" hint, except on a Paid instance with an overridden limit. */
 const paidHint = (plan: Plan, docBytes: number): string | null =>
   plan === "free" || docBytes === LIMITS.dataDocBytesPaid
-    ? `Workers Paid allows ${LIMITS.dataDocBytesPaid / 1024 / 1024} MB.`
+    ? `paid plans allow ${LIMITS.dataDocBytesPaid / 1024 / 1024} MB.`
     : null;
 
 /** The 413 too_large message for a data doc (or storage value) over the instance's limit. */
@@ -164,7 +164,7 @@ export const mcpTooLargeMessage = (
   docBytes: number = dataDocLimit(plan),
 ): string => {
   const hint = paidHint(plan, docBytes);
-  return `Request body exceeds ${formatKb(mcpBodyLimit(plan, docBytes))} on this instance. Large files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, files: { "<path>": { uploadId } } }). Data docs on this instance are limited to ${formatKb(docBytes)}; clients that escape non-ASCII as \\u inflate the request, so send UTF-8 or use the REST data API.${hint ? ` ${hint}` : ""}`;
+  return `Request body exceeds ${formatKb(mcpBodyLimit(plan, docBytes))} on this instance. Large files: create_upload({ path, size, contentType }), PUT the bytes to the returned url, then publish_artifact({ id: artifactId, title, files: { "<path>": { uploadId } } }). Data docs on this instance are limited to ${formatKb(docBytes)}; clients that escape non-ASCII as \\u inflate the request, so send UTF-8 or use the REST data API.${hint ? ` ${hint[0]?.toUpperCase()}${hint.slice(1)}` : ""}`;
 };
 
 /**

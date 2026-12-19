@@ -340,7 +340,7 @@ describe("skill.md drift", () => {
       "hit its daily free-plan limit",
     );
     expect(await skillPart("files", E({ PLAN: "paid" }))).toContain(
-      "hit a daily Cloudflare limit",
+      "hit a daily platform limit",
     );
     const toolsMd = await skillPart("tools");
     expect(toolsMd).toContain("`includeDeleted?` boolean");
@@ -1122,7 +1122,7 @@ describe("skill.md drift", () => {
       const inline = `${LIMITS.inlineBytes / 1024} KB`;
       expect(liveMd).toContain(
         `${doc} per document on this instance (${plan} plan${
-          plan === "paid" ? ")" : "; Workers Paid allows 1 MB)"
+          plan === "paid" ? ")" : "; paid plans allow 1 MB)"
         }`,
       );
       expect(liveMd).not.toMatch(/\b1024 KB\b/);
@@ -1474,7 +1474,7 @@ it("teaches client checksums and exact-byte uploads in the files skill part", ()
     "hex SHA-256 of the exact bytes",
   );
   expect(SKILL_PART_TEMPLATES.files).toContain(
-    "R2 verifies it and keeps a content hash",
+    "storage verifies it and keeps a content hash",
   );
 });
 

@@ -34,7 +34,7 @@ const internal = (message: string, status: number) =>
 
 const CPU_LIMIT_MARKER = "Worker exceeded resource limits";
 const CPU_LIMIT_MESSAGE =
-  "This request hit Cloudflare's free CPU limit. Retrying generally works.";
+  "This request hit a temporary compute limit. Retrying generally works.";
 
 let cpuLimitAt: number | null = null;
 const cpuListeners = new Set<() => void>();

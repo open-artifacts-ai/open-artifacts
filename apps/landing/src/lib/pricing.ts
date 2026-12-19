@@ -57,7 +57,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     key: "self_host",
     name: "Self-host",
     blurb: "In your own account",
-    detail: "Run Open Artifacts on your own Cloudflare account.",
+    detail: "Run Open Artifacts on your own infrastructure.",
     monthly: null,
     yearly: null,
     perCreator: false,

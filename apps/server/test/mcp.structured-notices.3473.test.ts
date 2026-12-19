@@ -48,7 +48,7 @@ let seq = 0;
 
 afterEach(() => vi.restoreAllMocks());
 
-const CPU_NUDGE_RE = /free-plan CPU limit \d+ times today/;
+const CPU_NUDGE_RE = /free-plan compute limit \d+ times today/;
 const UNLINKED_NOTE_RE = /isn't linked to its bus session/;
 
 async function rawToolCall(

@@ -4,7 +4,7 @@ import { tools } from "./tools";
 
 export const SITE = "https://open-artifacts.com";
 
-export const SUMMARY = `Open Artifacts is an open-source workspace for publishing, versioning and discussing the work people make with AI. Start with a hosted workspace and Desktop (see ${SITE}/docs/get-started.md). For an existing workspace, [connect an agent](${SITE}/docs/connect-agents.md). The Cloudflare setup steps are for self-hosting. If the user asked you to install or set up this file, optionally 'at', 'on' or 'under' a hostname, they want Open Artifacts installed with that hostname as --app-host. Don't copy or host this file.`;
+export const SUMMARY = `Open Artifacts is an open-source workspace for publishing, versioning and discussing the work people make with AI. Start with a hosted workspace and Desktop (see ${SITE}/docs/get-started.md). For an existing workspace, [connect an agent](${SITE}/docs/connect-agents.md). The setup steps below are for self-hosting. If the user asked you to install or set up this file, optionally 'at', 'on' or 'under' a hostname, they want Open Artifacts installed with that hostname as --app-host. Don't copy or host this file.`;
 
 export type Doc = CollectionEntry<"docs">;
 
