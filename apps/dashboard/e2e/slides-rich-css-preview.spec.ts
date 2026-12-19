@@ -175,7 +175,7 @@ async function wireRichDeckMock(
 
   await page.addInitScript(
     ({ id, manifest, html, theme, hosted }) => {
-      localStorage.setItem("oa.theme", theme);
+      localStorage.setItem("oa:theme", theme);
       const currentVersion = 2;
       const realFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
@@ -406,9 +406,7 @@ test("rich CSS deck keeps real iframe visible at 390px mobile width", async ({
   await expect(page.locator("[data-slides-notes-toggle]")).toBeVisible();
 });
 
-test("rich CSS deck supports real-iframe in-place editing, keyboard safety, filmstrip sync, reload persistence, and disables on Present (#5250 Phase 1)", async ({
-  page,
-}) => {
+async function wireRichDeckInlineEditMock(page: Page) {
   await page.setViewportSize({ width: 1280, height: 800 });
   const appOrigin = `http://localhost:${Number(process.env.OA_E2E_PORT) || 5199}`;
   const manifest = getRuntimeManifest();
@@ -455,11 +453,13 @@ test("rich CSS deck supports real-iframe in-place editing, keyboard safety, film
   await page.addInitScript(
     ({ id, initialHtml, initialManifest }) => {
       if (window.top !== window) return;
-      localStorage.setItem("oa.theme", "light");
+      localStorage.setItem("oa:theme", "light");
       const w = window as unknown as {
         __iePayloads?: Array<Record<string, unknown>>;
+        __slidesEditPayloads?: Array<Record<string, unknown>>;
         __ieHtml?: string;
         __ieManifest?: typeof initialManifest;
+        __ieNotes?: Record<string, string>;
         __ieVer?: number;
         __oaPersistRichSlide?: (
           html: string,
@@ -467,14 +467,18 @@ test("rich CSS deck supports real-iframe in-place editing, keyboard safety, film
         ) => Promise<void>;
       };
       w.__iePayloads = [];
-      // Persist across page.reload() via sessionStorage while keeping iframe synced.
+      w.__slidesEditPayloads = [];
       const savedHtml = sessionStorage.getItem("oa.test.richHtml");
       const savedManifest = sessionStorage.getItem("oa.test.richManifest");
       const savedVer = sessionStorage.getItem("oa.test.richVer");
+      const savedNotes = sessionStorage.getItem("oa.test.richNotes");
       w.__ieHtml = savedHtml ?? initialHtml;
       w.__ieManifest = savedManifest
         ? (JSON.parse(savedManifest) as typeof initialManifest)
         : initialManifest;
+      w.__ieNotes = savedNotes
+        ? (JSON.parse(savedNotes) as Record<string, string>)
+        : { title: "Opening pitch talking point." };
       w.__ieVer = savedVer ? Number(savedVer) : 2;
       if (savedHtml && w.__ieManifest) {
         void w.__oaPersistRichSlide?.(savedHtml, w.__ieManifest);
@@ -542,7 +546,11 @@ test("rich CSS deck supports real-iframe in-place editing, keyboard safety, film
                 language: null,
                 message: null,
                 createdAt: "2026-12-19T00:00:00.000Z",
-                createdBy: { id: "u1", email: "leo@example.com", name: "Leo" },
+                createdBy: {
+                  id: "u1",
+                  email: "leo@example.com",
+                  name: "Leo",
+                },
                 agent: null,
                 contentHash: `hash-rich-v${cur}`,
                 textIndexed: true,
@@ -648,11 +656,86 @@ test("rich CSS deck supports real-iframe in-place editing, keyboard safety, film
             `^/api/v1/artifacts/${id}/versions/\\d+/presenter-notes$`,
           ).test(p)
         ) {
+          return new Response(JSON.stringify({ notes: w.__ieNotes ?? {} }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+
+        if (
+          req.method === "POST" &&
+          p === `/api/v1/artifacts/${id}/slides/edit`
+        ) {
+          const text =
+            typeof init?.body === "string" ? init.body : await req.text();
+          const body = JSON.parse(text) as {
+            editSessionId: string;
+            expectedVersion: number;
+            files?: Array<{ path: string; content: string }>;
+            presenterNotes?: Record<string, string>;
+          };
+          w.__slidesEditPayloads?.push(
+            body as unknown as Record<string, unknown>,
+          );
+          const cur = w.__ieVer ?? 2;
+          if (body.expectedVersion !== cur) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: "version_conflict",
+                  message: `Version ${cur} is current.`,
+                  details: {
+                    currentVersion: cur,
+                    expectedVersion: body.expectedVersion,
+                  },
+                },
+              }),
+              { status: 409, headers: { "content-type": "application/json" } },
+            );
+          }
+          const nextVer = cur + 1;
+          const updatedFiles: string[] = [];
+          const fileDigests: Record<string, string> = {};
+          let nextHtml = w.__ieHtml ?? initialHtml;
+          let nextManifest = w.__ieManifest ?? initialManifest;
+          for (const f of body.files ?? []) {
+            updatedFiles.push(f.path);
+            fileDigests[f.path] = `hash-rich-v${nextVer}`;
+            if (f.path === "index.html") nextHtml = f.content;
+            if (f.path === "slides.json") {
+              nextManifest = JSON.parse(f.content) as typeof initialManifest;
+            }
+          }
+          const nextNotes = body.presenterNotes ?? w.__ieNotes ?? {};
+          w.__ieHtml = nextHtml;
+          w.__ieManifest = nextManifest;
+          w.__ieNotes = nextNotes;
+          w.__ieVer = nextVer;
+          sessionStorage.setItem("oa.test.richHtml", nextHtml);
+          sessionStorage.setItem(
+            "oa.test.richManifest",
+            JSON.stringify(nextManifest),
+          );
+          sessionStorage.setItem(
+            "oa.test.richNotes",
+            JSON.stringify(nextNotes),
+          );
+          sessionStorage.setItem("oa.test.richVer", String(nextVer));
+          await w.__oaPersistRichSlide?.(nextHtml, nextManifest);
           return new Response(
             JSON.stringify({
-              notes: { title: "Opening pitch talking point." },
+              id,
+              version: nextVer,
+              previousVersion: cur,
+              coalesced: false,
+              editSessionId: body.editSessionId,
+              contentHash: `hash-rich-v${nextVer}`,
+              updatedFiles,
+              fileDigests,
+              presenterNotes: nextNotes,
+              url: `${location.origin}/a/${id}`,
             }),
-            { status: 200, headers: { "content-type": "application/json" } },
+            { status: 201, headers: { "content-type": "application/json" } },
           );
         }
 
@@ -672,6 +755,22 @@ test("rich CSS deck supports real-iframe in-place editing, keyboard safety, film
             }>;
           };
           w.__iePayloads?.push(body as unknown as Record<string, unknown>);
+          const prev = w.__ieVer ?? 2;
+          if (body.expectedVersion !== prev) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: "version_conflict",
+                  message: `Version ${prev} is current.`,
+                  details: {
+                    currentVersion: prev,
+                    expectedVersion: body.expectedVersion,
+                  },
+                },
+              }),
+              { status: 409, headers: { "content-type": "application/json" } },
+            );
+          }
           let nextHtml = w.__ieHtml ?? initialHtml;
           let nextManifest = w.__ieManifest ?? initialManifest;
           for (const patch of body.patches) {
@@ -685,8 +784,7 @@ test("rich CSS deck supports real-iframe in-place editing, keyboard safety, film
               };
             }
           }
-          const prev = w.__ieVer ?? 2;
-          const nextVer = Math.max(prev + 1, body.expectedVersion + 1);
+          const nextVer = prev + 1;
           w.__ieHtml = nextHtml;
           w.__ieManifest = nextManifest;
           w.__ieVer = nextVer;
@@ -721,6 +819,14 @@ test("rich CSS deck supports real-iframe in-place editing, keyboard safety, film
   await page.route(`**/api/v1/artifacts/${DECK_ID}/inline-edit/ws`, (r) =>
     r.abort(),
   );
+
+  return { savedUpdates };
+}
+
+test("rich CSS deck supports real-iframe in-place editing, keyboard safety, filmstrip sync, reload persistence, and disables on Present (#5250 Phase 1)", async ({
+  page,
+}) => {
+  const { savedUpdates } = await wireRichDeckInlineEditMock(page);
 
   await page.goto(`/a/${DECK_ID}`);
   const iframeEl = page.locator("iframe.oa-vframe");
@@ -787,4 +893,220 @@ test("rich CSS deck supports real-iframe in-place editing, keyboard safety, film
     "data-oa-inline-leaf",
     "",
   );
+});
+
+test("flushes dirty inline edit before Present and Viewing transitions (#5250 review #1)", async ({
+  page,
+}) => {
+  await wireRichDeckInlineEditMock(page);
+  await page.goto(`/a/${DECK_ID}`);
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const activeH1 = frame.locator(".os-page[data-idx='0'] h1");
+  await expect(activeH1).toHaveAttribute("data-oa-inline-leaf", "");
+
+  // Edit heading WITHOUT blurring, then IMMEDIATELY click Present before debounce fires.
+  await activeH1.evaluate((el) => {
+    el.focus();
+    el.textContent = "Saved on Present.";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Exit presentation" }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __ieManifest?: { slides: Array<{ title: string }> };
+            }
+          ).__ieManifest?.slides[0]?.title,
+      ),
+    )
+    .toBe("Saved on Present.");
+
+  // Exit presentation, edit again WITHOUT blurring, immediately switch to Viewing mode.
+  await page.getByRole("button", { name: "Exit presentation" }).click();
+  await expect(activeH1).toHaveAttribute("data-oa-inline-leaf", "");
+  await activeH1.evaluate((el) => {
+    el.focus();
+    el.textContent = "Saved on Viewing.";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.getByRole("button", { name: "Slide mode: Editing" }).click();
+  await page.getByRole("menuitem", { name: /Viewing/i }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __ieManifest?: { slides: Array<{ title: string }> };
+            }
+          ).__ieManifest?.slides[0]?.title,
+      ),
+    )
+    .toBe("Saved on Viewing.");
+  await expect(page.locator("[data-slides-error-banner]")).toHaveCount(0);
+});
+
+test("edit text -> edit Speaker Notes -> edit text again produces zero false conflict banner (#5250 review #3)", async ({
+  page,
+}) => {
+  await wireRichDeckInlineEditMock(page);
+  await page.goto(`/a/${DECK_ID}`);
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const activeH1 = frame.locator(".os-page[data-idx='0'] h1");
+  await expect(activeH1).toHaveAttribute("data-oa-inline-leaf", "");
+
+  // 1. Edit slide text (v2 -> v3).
+  await activeH1.evaluate((el) => {
+    el.textContent = "First edit.";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.blur();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __iePayloads?: unknown[] }).__iePayloads
+            ?.length ?? 0,
+      ),
+    )
+    .toBe(1);
+
+  // 2. Open Speaker Notes and edit note (v3 -> v4 via POST /slides/edit).
+  await page.locator("[data-slides-notes-toggle]").click();
+  const noteInput = page.locator("[data-slides-notes-drawer] textarea");
+  await expect(noteInput).toBeVisible();
+  await noteInput.fill("Updated speaker note talking point.");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __slidesEditPayloads?: unknown[] })
+            .__slidesEditPayloads?.length ?? 0,
+      ),
+    )
+    .toBe(1);
+  await expect(page.locator("[data-slides-error-banner]")).toHaveCount(0);
+
+  // 3. Edit slide text again (v4 -> v5) with ZERO false 409 conflict banner.
+  await activeH1.evaluate((el) => {
+    el.textContent = "Second edit after notes.";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.blur();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __iePayloads?: unknown[] }).__iePayloads
+            ?.length ?? 0,
+      ),
+    )
+    .toBe(2);
+  await expect(page.locator("[data-slides-error-banner]")).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __ieManifest?: { slides: Array<{ title: string }> };
+            }
+          ).__ieManifest?.slides[0]?.title,
+      ),
+    )
+    .toBe("Second edit after notes.");
+});
+
+test("editing Slide 1 and clicking Slide 2 in filmstrip saves Slide 1 and binds Slide 2 editable (#5250 review #4c)", async ({
+  page,
+}) => {
+  await wireRichDeckInlineEditMock(page);
+  await page.goto(`/a/${DECK_ID}`);
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const slide1H1 = frame.locator(".os-page[data-idx='0'] h1");
+  const slide2H2 = frame.locator(".os-page[data-idx='1'] h2").first();
+  await expect(slide1H1).toHaveAttribute("data-oa-inline-leaf", "");
+  await expect(slide2H2).not.toHaveAttribute("data-oa-inline-leaf", "");
+
+  await slide1H1.evaluate((el) => {
+    el.focus();
+    el.textContent = "Slide 1 flushed on switch.";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.getByRole("button", { name: /Select slide 2/i }).click();
+
+  await expect(frame.locator(".os-page[data-idx='1']")).toBeVisible();
+  await expect(slide2H2).toHaveAttribute("data-oa-inline-leaf", "");
+  await expect(slide1H1).not.toHaveAttribute("data-oa-inline-leaf", "");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __ieManifest?: { slides: Array<{ title: string }> };
+            }
+          ).__ieManifest?.slides[0]?.title,
+      ),
+    )
+    .toBe("Slide 1 flushed on switch.");
+  await expect(page.locator("[data-slides-error-banner]")).toHaveCount(0);
+});
+
+test("pause-autosave keeps iframe focus, caret, and slide 1 intact so resumed typing with leading Space appends cleanly (#5250 design review)", async ({
+  page,
+}) => {
+  await wireRichDeckInlineEditMock(page);
+  let frameNavigations = 0;
+  page.on("framenavigated", (f) => {
+    if (f !== page.mainFrame()) frameNavigations += 1;
+  });
+  await page.goto(`/a/${DECK_ID}`);
+  const iframeEl = page.locator("iframe.oa-vframe");
+  await expect(iframeEl).toBeVisible();
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const activeH1 = frame.locator(".os-page[data-idx='0'] h1");
+  await expect(activeH1).toHaveAttribute("data-oa-inline-leaf", "");
+
+  const navsBeforeEdit = frameNavigations;
+
+  // Click heading, select all, and type "An edited title." WITHOUT blurring.
+  await activeH1.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("An edited title.");
+
+  // Wait for silent autosave to complete and update the filmstrip WITHOUT blurring!
+  await expect(
+    page.getByRole("button", { name: /Select slide 1.*An edited title\./i }),
+  ).toBeVisible();
+  expect(frameNavigations).toBe(navsBeforeEdit);
+
+  // Resume typing " More" (with leading Space) WITHOUT clicking again.
+  await page.keyboard.type(" More");
+  await expect(frame.locator("#os-cur")).toHaveText("1");
+  await expect(activeH1).toHaveText("An edited title. More");
+  await expect(
+    page.getByRole("button", {
+      name: /Select slide 1.*An edited title\. More/i,
+    }),
+  ).toBeVisible();
+  expect(frameNavigations).toBe(navsBeforeEdit);
+
+  // Full reload confirms the entire combined title persisted.
+  await page.reload();
+  await expect(iframeEl).toBeVisible();
+  await expect(frame.locator(".os-page[data-idx='0'] h1")).toHaveText(
+    "An edited title. More",
+  );
+  await expect(
+    page.getByRole("button", {
+      name: /Select slide 1.*An edited title\. More/i,
+    }),
+  ).toBeVisible();
 });

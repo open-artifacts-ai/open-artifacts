@@ -536,6 +536,8 @@ export interface UseInlineEditOptions {
   onSaveStart?: () => () => void;
   /** Invoked when the user chooses "Reload latest" from a version conflict banner. */
   onReloadLatest?: (targetVersion?: number) => void;
+  /** Invoked when the live room closes with 4403 (access revoked) so callers do not auto-re-enter. */
+  onRevoked?: () => void;
   /** Override debounce interval in unit tests. */
   debounceMs?: number;
   /** Override frame flush ack timeout in unit tests. */
@@ -566,6 +568,10 @@ export interface InlineEditController {
   exitForSource: () => Promise<boolean>;
   /** Flushes the iframe's active editable leaf immediately without exiting inline-edit mode (used on slide switch). */
   flushFrameOnly: () => void;
+  /** Flushes iframe + pending WS/HTTP saves without exiting inline-edit mode. */
+  flushAndSave: () => Promise<boolean>;
+  /** Re-anchors expectedVersion after a same-tab companion save (e.g. Slides speaker notes) to avoid false 409 conflict banners. */
+  syncAfterSameTabSave: (nextVersion: number) => void;
   toggle: () => void;
   retry: () => Promise<void>;
   keepMine: () => Promise<void>;
@@ -601,6 +607,7 @@ export function useInlineEdit({
   onSaved,
   onSaveStart,
   onReloadLatest,
+  onRevoked,
   debounceMs = INLINE_EDIT_DEBOUNCE_MS,
   flushAckTimeoutMs = FLUSH_ACK_TIMEOUT_MS,
   createWebSocket,
@@ -642,6 +649,8 @@ export function useInlineEdit({
   onSaveStartRef.current = onSaveStart;
   const onReloadLatestRef = useRef(onReloadLatest);
   onReloadLatestRef.current = onReloadLatest;
+  const onRevokedRef = useRef(onRevoked);
+  onRevokedRef.current = onRevoked;
   const activeSaveCountRef = useRef(0);
   const activeSaveDisposersRef = useRef(new Set<() => void>());
   const getBridgeRef = useRef(getBridge);
@@ -1704,6 +1713,10 @@ export function useInlineEdit({
         }
 
         if (msg.type === "conflict") {
+          // Ignore stale WS conflict notifications superseded by a same-tab save re-anchor.
+          if (msg.currentVersion <= expectedVersionRef.current) {
+            return;
+          }
           releaseWsAutosaveGuard();
           clearTimeout(debounceTimerRef.current);
           debounceTimerRef.current = undefined;
@@ -1778,6 +1791,7 @@ export function useInlineEdit({
           activeRef.current = false;
           setActive(false);
           getBridgeRef.current()?.setInlineEditMode(false);
+          onRevokedRef.current?.();
           return;
         }
 
@@ -2248,6 +2262,74 @@ export function useInlineEdit({
     }
   }, [getBridge]);
 
+  const flushAndSave = useCallback(async (): Promise<boolean> => {
+    if (!activeRef.current) return true;
+    const flushRes = await requestFrameFlush();
+    if (unmountedRef.current || !flushRes.acked) {
+      return false;
+    }
+    frameDirtyRef.current = false;
+    if (flushRes.hasError) {
+      return false;
+    }
+    if (wsReadyRef.current && errorRef.current?.kind !== "conflict") {
+      const wsOk = await requestWsFlush();
+      const errAfterFlush = errorRef.current as InlineEditError | null;
+      if (
+        !unmountedRef.current &&
+        pendingRef.current.size > 0 &&
+        errAfterFlush?.kind !== "conflict"
+      ) {
+        return flushNow();
+      }
+      return wsOk;
+    }
+    return flushNow();
+  }, [flushNow, requestFrameFlush, requestWsFlush]);
+
+  const syncAfterSameTabSave = useCallback(
+    (nextVersion: number) => {
+      if (nextVersion > expectedVersionRef.current) {
+        expectedVersionRef.current = nextVersion;
+      }
+      const nextSessionVer =
+        sessionVersionRef.current === null
+          ? nextVersion
+          : Math.max(sessionVersionRef.current, nextVersion);
+      sessionVersionRef.current = nextSessionVer;
+      if (!unmountedRef.current) {
+        setSessionVersion(nextSessionVer);
+      }
+      const hasLocalEdits =
+        frameDirtyRef.current ||
+        pendingRef.current.size > 0 ||
+        inFlightRef.current !== null ||
+        frameLeafErrorsRef.current.size > 0;
+      if (!hasLocalEdits) {
+        editedInCurrentSessionRef.current = false;
+        if (
+          errorRef.current?.kind === "conflict" &&
+          (errorRef.current.currentVersion === undefined ||
+            errorRef.current.currentVersion <= nextVersion)
+        ) {
+          setErrorSync(null);
+        }
+        // Reconnect an active live WS room cleanly so its baseVersion advances
+        // to match the same-tab save instead of broadcasting a false conflict.
+        if (
+          activeRef.current &&
+          (wsReadyRef.current || wsEverConnectedRef.current)
+        ) {
+          teardownWs();
+          if (!unmountedRef.current) {
+            setWsGeneration((g) => g + 1);
+          }
+        }
+      }
+    },
+    [setErrorSync, teardownWs],
+  );
+
   const toggle = useCallback(() => {
     if (activeRef.current) {
       void done();
@@ -2354,6 +2436,8 @@ export function useInlineEdit({
     done,
     exitForSource,
     flushFrameOnly,
+    flushAndSave,
+    syncAfterSameTabSave,
     toggle,
     retry,
     keepMine,

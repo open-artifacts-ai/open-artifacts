@@ -1,6 +1,9 @@
-import type { SlidesManifest } from "@oa/shared";
+import { SLIDES_LIMITS, type SlidesManifest } from "@oa/shared";
 import { describe, expect, it } from "vitest";
-import { syncSlidesManifestFromHtml } from "../../src/services/slides-manifest-sync.js";
+import {
+  serializeSlidesManifestWithinLimit,
+  syncSlidesManifestFromHtml,
+} from "../../src/services/slides-manifest-sync.js";
 
 const BASE_MANIFEST: SlidesManifest = {
   schemaVersion: 1,
@@ -112,5 +115,127 @@ describe("syncSlidesManifestFromHtml (#5250 Phase 1)", () => {
       },
     ]);
     expect(synced).toBeNull();
+  });
+
+  it("preserves inline phrasing tags inside headings and paragraphs and updates title on descendant edit (#5250 review)", () => {
+    const html = `<!doctype html>
+<html><body>
+  <div id="os-frame" class="os-frame" data-osd-canvas>
+    <div class="os-page" data-idx="0">
+      <section data-slide-id="hero" class="slide">
+        <h1>Ideas<br><em>into action.</em></h1>
+        <p>Ship <strong>faster</strong> with <span class="accent">clarity</span>.</p>
+      </section>
+    </div>
+    <div class="os-page" data-idx="1" hidden>
+      <section data-slide-id="build" class="slide">
+        <h1>Build <span class="accent">better</span></h1>
+        <p>Untouched second slide.</p>
+      </section>
+    </div>
+  </div>
+</body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "hero",
+          title: "Ideas into motion.",
+          text: "Ship faster with clarity.",
+          alt: [],
+        },
+        {
+          id: "build",
+          title: "Build faster",
+          text: "Untouched second slide.",
+          alt: [],
+        },
+      ],
+    };
+
+    const synced = syncSlidesManifestFromHtml(manifest, html, [
+      {
+        locator: {
+          kind: "element_path",
+          path: "body > div:nth-of-type(1) > div:nth-of-type(1) > section:nth-of-type(1) > h1:nth-of-type(1) > em:nth-of-type(1)",
+        },
+        beforeText: "into motion.",
+        afterText: "into action.",
+      },
+      {
+        locator: {
+          kind: "element_path",
+          path: "body > div:nth-of-type(1) > div:nth-of-type(2) > section:nth-of-type(1) > h1:nth-of-type(1) > span:nth-of-type(1)",
+        },
+        beforeText: "faster",
+        afterText: "better",
+      },
+    ]);
+    expect(synced?.slides[0]).toEqual({
+      id: "hero",
+      title: "Ideas into action.",
+      text: "Ship faster with clarity.",
+      alt: [],
+    });
+    expect(synced?.slides[1]).toEqual({
+      id: "build",
+      title: "Build better",
+      text: "Untouched second slide.",
+      alt: [],
+    });
+  });
+
+  it("falls back to compact JSON and trims only edited text to stay within 64 KiB manifestBytes (#5250 review)", () => {
+    // Build a manifest whose pretty-printed JSON exceeds 64 KiB while compact fits.
+    const filler = "a".repeat(200);
+    const slides = Array.from({ length: 240 }, (_, i) => ({
+      id: `s-${i}`,
+      title: `Slide ${i}`,
+      text: filler,
+      alt: [] as string[],
+    }));
+    const manifest: SlidesManifest = { schemaVersion: 1, assets: [], slides };
+    const prettyLen = new TextEncoder().encode(
+      `${JSON.stringify(manifest, null, 2)}\n`,
+    ).byteLength;
+    const compactLen = new TextEncoder().encode(
+      JSON.stringify(manifest),
+    ).byteLength;
+    expect(prettyLen).toBeGreaterThan(SLIDES_LIMITS.manifestBytes);
+    expect(compactLen).toBeLessThanOrEqual(SLIDES_LIMITS.manifestBytes);
+
+    const resCompact = serializeSlidesManifestWithinLimit(manifest, manifest);
+    expect(resCompact).not.toBeNull();
+    expect(resCompact?.bytes.byteLength).toBeLessThanOrEqual(
+      SLIDES_LIMITS.manifestBytes,
+    );
+    expect(resCompact?.json).not.toContain("\n  ");
+
+    // Heavily multibyte text pushing even compact JSON past 64 KiB: trims only edited slide text.
+    const multiSlides = Array.from({ length: 24 }, (_, i) => ({
+      id: `m-${i}`,
+      title: `Slide ${i}`,
+      text: i === 0 ? "é".repeat(1600) : "é".repeat(1300),
+      alt: [] as string[],
+    }));
+    const prevMulti: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: multiSlides.map((s, i) =>
+        i === 0 ? { ...s, text: "é".repeat(10) } : s,
+      ),
+    };
+    const nextMulti: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: multiSlides,
+    };
+    const resTrim = serializeSlidesManifestWithinLimit(nextMulti, prevMulti);
+    expect(resTrim).not.toBeNull();
+    expect(resTrim?.bytes.byteLength).toBeLessThanOrEqual(
+      SLIDES_LIMITS.manifestBytes,
+    );
+    expect(resTrim?.manifest.slides[1]?.text).toBe(multiSlides[1]?.text);
   });
 });

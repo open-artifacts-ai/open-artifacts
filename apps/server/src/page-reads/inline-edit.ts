@@ -58,7 +58,10 @@ import {
   isSlidesManualEditEnabled,
   parseSlidesManifest,
 } from "../services/slides.js";
-import { syncSlidesManifestFromHtml } from "../services/slides-manifest-sync.js";
+import {
+  serializeSlidesManifestWithinLimit,
+  syncSlidesManifestFromHtml,
+} from "../services/slides-manifest-sync.js";
 import { getUser } from "../services/users.js";
 import { sha256Sink } from "../util/digest.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
@@ -893,18 +896,22 @@ export async function applyInlineEdit(
           input.patches,
         );
         if (synced && synced !== currentManifest) {
-          const nextJson = `${JSON.stringify(synced, null, 2)}\n`;
-          const nextBytes = utf8Encoder.encode(nextJson);
-          checkSlidesManifestSize(nextBytes.byteLength);
-          parseSlidesManifest(nextBytes);
-          const digest = await sha256Hex(nextBytes);
-          nextSlidesManifestUpdate = {
-            entry: manifestEntry,
-            json: nextJson,
-            bytes: nextBytes,
-            digest,
-            newKey: `files/${id}/${newId()}`,
-          };
+          const serialized = serializeSlidesManifestWithinLimit(
+            synced,
+            currentManifest,
+          );
+          if (serialized) {
+            checkSlidesManifestSize(serialized.bytes.byteLength);
+            parseSlidesManifest(serialized.bytes);
+            const digest = await sha256Hex(serialized.bytes);
+            nextSlidesManifestUpdate = {
+              entry: manifestEntry,
+              json: serialized.json,
+              bytes: serialized.bytes,
+              digest,
+              newKey: `files/${id}/${newId()}`,
+            };
+          }
         }
       }
     }

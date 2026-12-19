@@ -72,6 +72,8 @@ export interface UseSlidesEditorOptions {
   ) => void;
   onNotesChanged?: (notes: PresenterNotes) => void;
   onReloadLatest?: (targetVersion?: number) => void;
+  /** Optional hook awaited before sending POST /slides/edit so companion inline iframe edits commit first. */
+  onBeforeCommit?: () => Promise<boolean>;
 }
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
@@ -162,6 +164,7 @@ export function useSlidesEditor({
   onSaved,
   onNotesChanged,
   onReloadLatest,
+  onBeforeCommit,
 }: UseSlidesEditorOptions) {
   const files = useMemo(
     () => sortSlideBundleFiles(rawFiles, entry),
@@ -209,6 +212,7 @@ export function useSlidesEditor({
   const skipHashCheckRef = useRef(false);
   const lastInlineSyncedVerRef = useRef<number | null>(null);
   const inlineSyncAbortRef = useRef<AbortController | null>(null);
+  const inlineSyncPromiseRef = useRef<Promise<void> | null>(null);
 
   // Pending dirty state queued for silent auto-save.
   const dirtyFilesRef = useRef<Map<string, string>>(new Map());
@@ -228,6 +232,8 @@ export function useSlidesEditor({
   onNotesChangedRef.current = onNotesChanged;
   const onReloadLatestRef = useRef(onReloadLatest);
   onReloadLatestRef.current = onReloadLatest;
+  const onBeforeCommitRef = useRef(onBeforeCommit);
+  onBeforeCommitRef.current = onBeforeCommit;
 
   // Keep expectedVersion fresh when no edits are pending or in flight.
   useEffect(() => {
@@ -273,6 +279,7 @@ export function useSlidesEditor({
     lastInlineSyncedVerRef.current = null;
     inlineSyncAbortRef.current?.abort();
     inlineSyncAbortRef.current = null;
+    inlineSyncPromiseRef.current = null;
     notesLoadedRef.current = false;
     baseNotesHashRef.current = null;
     setDeck(null);
@@ -457,6 +464,12 @@ export function useSlidesEditor({
     if (!hasDirtyFiles && !hasDirtyNotes) return true;
 
     const gen = sessionGenRef.current;
+    // Wait for companion real-iframe inline edits to commit first so notes/slides
+    // saves always build on the latest persisted version instead of hitting 409.
+    if (onBeforeCommitRef.current) {
+      const ok = await onBeforeCommitRef.current();
+      if (!ok || sessionGenRef.current !== gen) return false;
+    }
     const revAtSend = localRevRef.current;
     const manifestRevAtSend = manifestRevRef.current;
     const htmlRevAtSend = htmlRevRef.current;
@@ -1230,31 +1243,32 @@ export function useSlidesEditor({
   }, [loadedMap]);
 
   const syncAfterExternalSave = useCallback(
-    (nextVersion: number, nextEntryHash?: string | null) => {
-      if (
-        dirtyFilesRef.current.size > 0 ||
-        dirtyNotesRef.current ||
-        inFlightRef.current !== null
-      ) {
-        return;
+    (nextVersion: number, nextEntryHash?: string | null): Promise<void> => {
+      // Always advance version/hash cursors for companion saves (e.g. a pending
+      // speaker-note flush waiting on onBeforeCommit) even when notes are dirty.
+      if (nextVersion >= expectedVersionRef.current) {
+        expectedVersionRef.current = nextVersion;
+        lastInlineSyncedVerRef.current = Math.max(
+          lastInlineSyncedVerRef.current ?? 0,
+          nextVersion,
+        );
+        if (nextEntryHash) {
+          expectedContentHashRef.current = nextEntryHash;
+        }
       }
-      expectedVersionRef.current = Math.max(
-        expectedVersionRef.current,
-        nextVersion,
-      );
-      lastInlineSyncedVerRef.current = Math.max(
-        lastInlineSyncedVerRef.current ?? 0,
-        nextVersion,
-      );
-      if (nextEntryHash) {
-        expectedContentHashRef.current = nextEntryHash;
+      if (dirtyFilesRef.current.size > 0 || inFlightRef.current !== null) {
+        return inlineSyncPromiseRef.current ?? Promise.resolve();
       }
       inlineSyncAbortRef.current?.abort();
       const abort = new AbortController();
       inlineSyncAbortRef.current = abort;
       const fetchManifestRev = manifestRevRef.current;
       const fetchHtmlRev = htmlRevRef.current;
-      void fetchSlides(artifactId, nextVersion, abort.signal).then(
+      const manifestPromise = fetchSlides(
+        artifactId,
+        nextVersion,
+        abort.signal,
+      ).then(
         (manifest) => {
           if (
             abort.signal.aborted ||
@@ -1279,41 +1293,56 @@ export function useSlidesEditor({
           // Non-fatal: filmstrip keeps last loaded metadata until next fetch.
         },
       );
-      if (entryPath) {
-        void apiFetch(
-          R.versionFile(artifactId, nextVersion, entryPath),
-          requestInit({
-            method: "GET",
-            signal: abort.signal,
-            cache: "no-store",
-          }),
-        )
-          .then(async (res) => {
-            if (!res.ok) return;
-            const text = await res.text();
-            if (
-              abort.signal.aborted ||
-              htmlRevRef.current !== fetchHtmlRev ||
-              dirtyFilesRef.current.has(entryPath) ||
-              inFlightRef.current !== null
-            ) {
-              return;
-            }
-            deckHtmlRef.current = text;
-            setDeckHtml(text);
-            updateLoaded((next) => {
-              next.set(entryPath, {
-                status: "ready",
-                text,
-                baseText: text,
+      const htmlPromise = entryPath
+        ? apiFetch(
+            R.versionFile(artifactId, nextVersion, entryPath),
+            requestInit({
+              method: "GET",
+              signal: abort.signal,
+              cache: "no-store",
+            }),
+          )
+            .then(async (res) => {
+              if (!res.ok) return;
+              const text = await res.text();
+              if (
+                abort.signal.aborted ||
+                htmlRevRef.current !== fetchHtmlRev ||
+                dirtyFilesRef.current.has(entryPath) ||
+                inFlightRef.current !== null
+              ) {
+                return;
+              }
+              deckHtmlRef.current = text;
+              setDeckHtml(text);
+              updateLoaded((next) => {
+                next.set(entryPath, {
+                  status: "ready",
+                  text,
+                  baseText: text,
+                });
               });
-            });
-          })
-          .catch(() => {});
-      }
+            })
+            .catch(() => {})
+        : Promise.resolve();
+      const combined = Promise.all([manifestPromise, htmlPromise]).then(
+        () => {},
+      );
+      inlineSyncPromiseRef.current = combined;
+      void combined.finally(() => {
+        if (inlineSyncPromiseRef.current === combined) {
+          inlineSyncPromiseRef.current = null;
+        }
+      });
+      return combined;
     },
     [artifactId, entryPath, updateLoaded],
   );
+
+  const waitForExternalSync = useCallback(async (): Promise<void> => {
+    const pending = inlineSyncPromiseRef.current;
+    if (pending) await pending;
+  }, []);
 
   const canEditCanvas = useMemo(
     () =>
@@ -1352,6 +1381,7 @@ export function useSlidesEditor({
     deleteElement,
     setSlideNote,
     syncAfterExternalSave,
+    waitForExternalSync,
     flush,
     retry,
     keepMine,

@@ -48,6 +48,43 @@ const CHROME_CONTAINER_TAGS: ReadonlySet<string> = new Set([
   "nav",
   "footer",
 ]);
+const PHRASING_TAGS: ReadonlySet<string> = new Set([
+  "br",
+  "em",
+  "strong",
+  "span",
+  "b",
+  "i",
+  "u",
+  "s",
+  "small",
+  "mark",
+  "code",
+  "sub",
+  "sup",
+  "a",
+  "abbr",
+  "cite",
+  "q",
+  "time",
+  "kbd",
+  "samp",
+  "var",
+  "wbr",
+  "del",
+  "ins",
+]);
+const CONTAINER_BLOCK_TAGS: ReadonlySet<string> = new Set([
+  "p",
+  "li",
+  "td",
+  "th",
+  "dt",
+  "dd",
+  "blockquote",
+  "figcaption",
+]);
+const utf8Encoder = new TextEncoder();
 const SEGMENT_RE = /^([a-z][a-z0-9-]*)(?::nth-of-type\(([1-9][0-9]{0,5})\))?$/;
 const ID_SEGMENT_RE = /^#([A-Za-z_][A-Za-z0-9_-]*)$/;
 
@@ -289,6 +326,57 @@ function extractTextFromElement(node: ElementNode): string {
   return parts.join("");
 }
 
+function hasOnlyPhrasingDescendants(node: ElementNode): boolean {
+  for (const child of node.childNodes) {
+    if (!isElement(child)) continue;
+    const tag = child.tagName.toLowerCase();
+    if (
+      FORBIDDEN_TAGS.has(tag) ||
+      isSlideChrome(child) ||
+      hasAttr(child, "hidden") ||
+      attrOf(child, "aria-hidden")?.toLowerCase() === "true"
+    ) {
+      continue;
+    }
+    if (!PHRASING_TAGS.has(tag)) return false;
+    if (!hasOnlyPhrasingDescendants(child)) return false;
+  }
+  return true;
+}
+
+function isElementAncestorOrSelf(
+  ancestor: ElementNode,
+  target: ElementNode,
+): boolean {
+  if (ancestor === target) return true;
+  const stack: ChildNode[] = [...ancestor.childNodes];
+  while (stack.length > 0) {
+    const cur = stack.pop() as ChildNode;
+    if (!isElement(cur)) continue;
+    if (cur === target) return true;
+    for (const child of cur.childNodes) stack.push(child);
+  }
+  return false;
+}
+
+function sliceCodePoints(input: string, max: number): string {
+  if (max <= 0) return "";
+  let count = 0;
+  let end = 0;
+  for (const ch of input) {
+    if (count >= max) break;
+    count++;
+    end += ch.length;
+  }
+  return input.slice(0, end);
+}
+
+function codePointLength(input: string): number {
+  let count = 0;
+  for (const _ of input) count++;
+  return count;
+}
+
 function collectSlideBlocks(root: ElementNode): ExtractedBlock[] {
   const blocks: ExtractedBlock[] = [];
   const walk = (node: ElementNode, inChrome: boolean) => {
@@ -304,15 +392,22 @@ function collectSlideBlocks(root: ElementNode): ExtractedBlock[] {
         continue;
       }
       const nextChrome = inChrome || CHROME_CONTAINER_TAGS.has(tag);
+      const isHeading = HEADING_TAGS.has(tag);
+      const isPhrasingBlock =
+        isHeading ||
+        (CONTAINER_BLOCK_TAGS.has(tag) && hasOnlyPhrasingDescendants(child));
       const hasElementChildren = child.childNodes.some((c) => {
         if (!isElement(c)) return false;
         const cTag = c.tagName.toLowerCase();
         return cTag !== "br" && !FORBIDDEN_TAGS.has(cTag);
       });
-      if (BLOCK_TEXT_TAGS.has(tag) && !hasElementChildren) {
+      if (
+        isPhrasingBlock ||
+        (BLOCK_TEXT_TAGS.has(tag) && !hasElementChildren)
+      ) {
         const text = normalizeText(extractTextFromElement(child));
         if (text.length > 0) {
-          const headingLevel = HEADING_TAGS.has(tag) ? Number(tag[1]) : 99;
+          const headingLevel = isHeading ? Number(tag[1]) : 99;
           blocks.push({
             el: child,
             tag,
@@ -449,7 +544,9 @@ export function syncSlidesManifestFromHtml(
           (p) => normalizeText(p.beforeText) === existingTitleNorm,
         );
         if (editedTitlePatch) {
-          const matchedBlock = blocks.find((b) => b.el === editedTitlePatch.el);
+          const matchedBlock = blocks.find((b) =>
+            isElementAncestorOrSelf(b.el, editedTitlePatch.el),
+          );
           if (matchedBlock) {
             titleBlock = matchedBlock;
             nextTitle = matchedBlock.text;
@@ -475,24 +572,27 @@ export function syncSlidesManifestFromHtml(
       .filter(Boolean);
     const rawBody = bodyParts.join("\n");
 
-    // Enforce global SLIDES_LIMITS.textChars across all slides so slides.json stays schema-valid.
+    // Enforce global SLIDES_LIMITS.textChars (code points) across all slides.
     let otherChars = 0;
     for (let i = 0; i < nextSlides.length; i++) {
       if (i === slideIdx) continue;
       const other = nextSlides[i];
       if (!other) continue;
-      otherChars += other.title.length + other.text.length;
-      for (const alt of other.alt) otherChars += alt.length;
+      otherChars += codePointLength(other.title) + codePointLength(other.text);
+      for (const alt of other.alt) otherChars += codePointLength(alt);
     }
-    const altChars = existing.alt.reduce((sum, a) => sum + a.length, 0);
+    const altChars = existing.alt.reduce(
+      (sum, a) => sum + codePointLength(a),
+      0,
+    );
     const remainingBudget = Math.max(
       0,
       SLIDES_LIMITS.textChars - otherChars - altChars,
     );
-    const safeTitle = nextTitle.slice(0, remainingBudget);
-    const safeText = rawBody.slice(
-      0,
-      Math.max(0, remainingBudget - safeTitle.length),
+    const safeTitle = sliceCodePoints(nextTitle, remainingBudget);
+    const safeText = sliceCodePoints(
+      rawBody,
+      Math.max(0, remainingBudget - codePointLength(safeTitle)),
     );
 
     if (safeTitle !== existing.title || safeText !== existing.text) {
@@ -506,4 +606,71 @@ export function syncSlidesManifestFromHtml(
   }
 
   return changed ? { ...manifest, slides: nextSlides } : manifest;
+}
+
+/**
+ * Serializes a synced `SlidesManifest` within `SLIDES_LIMITS.manifestBytes`
+ * (64 KiB UTF-8): prefers pretty-printed JSON, falls back to compact JSON, and
+ * if compact JSON still exceeds 64 KiB on a heavily multibyte manifest, trims
+ * only the edited slide(s)' derived `text` (then returns `null` if even that
+ * cannot fit so callers fail safe instead of returning `413 too_large`).
+ */
+export function serializeSlidesManifestWithinLimit(
+  synced: SlidesManifest,
+  previous?: SlidesManifest,
+): { manifest: SlidesManifest; json: string; bytes: Uint8Array } | null {
+  const pretty = `${JSON.stringify(synced, null, 2)}\n`;
+  const prettyBytes = utf8Encoder.encode(pretty);
+  if (prettyBytes.byteLength <= SLIDES_LIMITS.manifestBytes) {
+    return { manifest: synced, json: pretty, bytes: prettyBytes };
+  }
+
+  const compact = JSON.stringify(synced);
+  const compactBytes = utf8Encoder.encode(compact);
+  if (compactBytes.byteLength <= SLIDES_LIMITS.manifestBytes) {
+    return { manifest: synced, json: compact, bytes: compactBytes };
+  }
+
+  // Trim only text fields that changed relative to `previous` (from the tail).
+  const candidate: SlidesManifest = {
+    ...synced,
+    slides: synced.slides.map((s) => ({ ...s })),
+  };
+  const changedIndices = previous
+    ? candidate.slides
+        .map((s, idx) =>
+          s.text !== previous.slides[idx]?.text ||
+          s.title !== previous.slides[idx]?.title
+            ? idx
+            : -1,
+        )
+        .filter((i) => i >= 0)
+    : candidate.slides.map((_, i) => i);
+
+  for (const idx of changedIndices) {
+    const slide = candidate.slides[idx];
+    if (!slide?.text) continue;
+    const orig = slide.text;
+    let lo = 0;
+    let hi = codePointLength(orig);
+    let best = "";
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      slide.text = sliceCodePoints(orig, mid);
+      const bytes = utf8Encoder.encode(JSON.stringify(candidate));
+      if (bytes.byteLength <= SLIDES_LIMITS.manifestBytes) {
+        best = slide.text;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    slide.text = best;
+    const json = JSON.stringify(candidate);
+    const bytes = utf8Encoder.encode(json);
+    if (bytes.byteLength <= SLIDES_LIMITS.manifestBytes) {
+      return { manifest: candidate, json, bytes };
+    }
+  }
+  return null;
 }

@@ -11,6 +11,7 @@ import {
   buildInlineEditLocator,
   collectEditableLeaves,
   computeElementPath,
+  createInlineEdit,
   isSafeLeafTextElement,
 } from "../src/inline-edit.js";
 import * as schemas from "../src/schemas.js";
@@ -1480,5 +1481,107 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
     expect(s1Title.hasAttribute("contenteditable")).toBe(false);
     expect(s2Title.hasAttribute("data-oa-inline-leaf")).toBe(true);
     expect(s2Title.getAttribute("contenteditable")).not.toBeNull();
+  });
+
+  it("returns inactive no-op when AbortSignal is already aborted (#5250 review)", async () => {
+    document.body.innerHTML = `<main><h1>Hello</h1></main>`;
+    const ac = new AbortController();
+    ac.abort();
+    const sent: unknown[] = [];
+    const ie = createInlineEdit(
+      {
+        appOrigin: APP_ORIGIN,
+        on: () => () => {},
+        send: (m) => sent.push(m),
+      },
+      "html",
+      ac.signal,
+    );
+    ie.setActive(true);
+    expect(ie.isActive()).toBe(false);
+    expect(sent).toEqual([]);
+    expect(document.querySelector("h1")?.hasAttribute("contenteditable")).toBe(
+      false,
+    );
+  });
+
+  it("scopes non-#os-frame custom .slide decks with hidden and isolates navigation keys (#5250 review)", async () => {
+    document.body.innerHTML = `
+      <div class="deck">
+        <section class="slide"><h1>Custom One</h1><p>First body</p></section>
+        <section class="slide" hidden><h1>Custom Two</h1><p>Second body</p></section>
+      </div>
+    `;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const s1 = document.querySelector(".slide:nth-of-type(1)") as HTMLElement;
+    const s2 = document.querySelector(".slide:nth-of-type(2)") as HTMLElement;
+    const h1 = s1.querySelector("h1") as HTMLElement;
+    const h2 = s2.querySelector("h1") as HTMLElement;
+
+    expect(h1.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    expect(h2.hasAttribute("data-oa-inline-leaf")).toBe(false);
+
+    const seenBubble: string[] = [];
+    const onBubble = (e: Event) => seenBubble.push((e as KeyboardEvent).key);
+    window.addEventListener("keydown", onBubble, false);
+    try {
+      h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      h1.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowRight",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(seenBubble).toEqual([]);
+    } finally {
+      window.removeEventListener("keydown", onBubble, false);
+    }
+
+    // Switching hidden attribute moves bindings to custom slide 2.
+    s1.setAttribute("hidden", "");
+    s2.removeAttribute("hidden");
+    await flushMicrotasks();
+    expect(h1.hasAttribute("data-oa-inline-leaf")).toBe(false);
+    expect(h2.hasAttribute("data-oa-inline-leaf")).toBe(true);
+  });
+
+  it("clears oversized text_too_long error and dirty state on slide switch (#5250 review)", async () => {
+    document.body.innerHTML = `
+      <div id="os-frame" class="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><p>Short</p></div>
+        <div class="os-page" data-idx="1" hidden><p>Next slide</p></div>
+      </div>
+    `;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p0 = document.querySelector('.os-page[data-idx="0"]') as HTMLElement;
+    const p1 = document.querySelector('.os-page[data-idx="1"]') as HTMLElement;
+    const textEl = p0.querySelector("p") as HTMLElement;
+
+    textEl.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    textEl.textContent = "x".repeat(40_000);
+    textEl.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({ type: "inlineEdit.flush", requestId: "fl-over-1" });
+
+    const errs = inlineMsgs().filter((m) => m.type === "inlineEdit.error");
+    expect(errs.length).toBeGreaterThanOrEqual(1);
+
+    p0.setAttribute("hidden", "");
+    p1.removeAttribute("hidden");
+    await flushMicrotasks();
+
+    const cleared = inlineMsgs().filter(
+      (m) => m.type === "inlineEdit.errorCleared",
+    );
+    expect(cleared.length).toBeGreaterThanOrEqual(1);
+    const dirtyMsgs = inlineMsgs().filter(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.dirty" }> =>
+        m.type === "inlineEdit.dirty",
+    );
+    expect(dirtyMsgs.at(-1)?.dirty).toBe(false);
   });
 });

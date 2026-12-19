@@ -112,22 +112,51 @@ function isSlideChrome(el: Element): boolean {
   return SLIDE_CHROME_IDS.has(el.id) || el.classList.contains("os-counter");
 }
 
-function findSlideStage(): { stage: HTMLElement; pages: HTMLElement[] } | null {
+function findSlideStage(): {
+  stage: HTMLElement;
+  selector: string;
+  isOsFrame: boolean;
+} | null {
   if (typeof document === "undefined" || !document.body) return null;
   const candidate = document.querySelector<HTMLElement>(
     "#os-frame.os-frame[data-osd-canvas], #os-frame",
   );
-  if (!candidate) return null;
-  const pages = Array.from(
-    candidate.querySelectorAll<HTMLElement>(":scope > .os-page"),
-  );
-  if (pages.length === 0) return null;
-  return { stage: candidate, pages };
+  if (candidate) {
+    const pages = candidate.querySelectorAll<HTMLElement>(":scope > .os-page");
+    if (pages.length > 0) {
+      return {
+        stage: candidate,
+        selector: ":scope > .os-page",
+        isOsFrame: true,
+      };
+    }
+  }
+  for (const selector of [
+    "[data-slide-id]",
+    "[data-slide]",
+    ".slide",
+  ] as const) {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(selector));
+    if (nodes.length === 0) continue;
+    const parent = nodes[0]?.parentElement;
+    if (!parent || !nodes.every((el) => el.parentElement === parent)) continue;
+    if (nodes.some((el) => el.hidden)) {
+      return {
+        stage: parent,
+        selector: `:scope > ${selector}`,
+        isOsFrame: false,
+      };
+    }
+  }
+  return null;
 }
 
-function getActiveSlidePage(stage: HTMLElement): HTMLElement | null {
+function getActiveSlidePage(info: {
+  stage: HTMLElement;
+  selector: string;
+}): HTMLElement | null {
   const pages = Array.from(
-    stage.querySelectorAll<HTMLElement>(":scope > .os-page"),
+    info.stage.querySelectorAll<HTMLElement>(info.selector),
   );
   const visible = pages.filter((page) => !page.hidden);
   return visible.length === 1 ? (visible[0] as HTMLElement) : null;
@@ -609,6 +638,14 @@ export function createInlineEdit(
   signal?: AbortSignal,
   theme?: ThemeSource,
 ): InlineEditRuntime {
+  if (signal?.aborted) {
+    return {
+      isActive: () => false,
+      setActive: () => {},
+      flush: () => {},
+      dispose: () => {},
+    };
+  }
   let active = false;
   let disposed = false;
   let plaintextSupported: boolean | null = null;
@@ -630,7 +667,11 @@ export function createInlineEdit(
   let activeEditable: HTMLElement | null = null;
   let internalDomWrite = false;
   let mobileMediaQuery: MediaQueryList | null = null;
-  let slideStage: HTMLElement | null = null;
+  let slideStage: {
+    stage: HTMLElement;
+    selector: string;
+    isOsFrame: boolean;
+  } | null = null;
   let activeSlidePage: HTMLElement | null = null;
   let slideObserver: MutationObserver | null = null;
   const scriptMutated = new WeakSet<Element>();
@@ -1468,8 +1509,22 @@ export function createInlineEdit(
       });
     }
     emitDirty();
+    clearTimeout(localTimer);
+    localTimer = undefined;
+    const clearedOversizedIds: string[] = [];
+    for (const el of oversizedLeaves) {
+      const st = leaves.get(el);
+      if (st) clearedOversizedIds.push(st.leafId);
+    }
     dirty.clear();
     oversizedLeaves.clear();
+    for (const leafId of clearedOversizedIds) {
+      bridge.send({ oa: 1, type: "inlineEdit.errorCleared", leafId });
+    }
+    if (dirtySignaled) {
+      dirtySignaled = false;
+      bridge.send({ oa: 1, type: "inlineEdit.dirty", dirty: false });
+    }
     hideHint();
     internalDomWrite = true;
     try {
@@ -1549,7 +1604,7 @@ export function createInlineEdit(
     oversizedLeaves.clear();
     dirtySignaled = false;
     const detectedStage = format === "html" ? findSlideStage() : null;
-    slideStage = detectedStage?.stage ?? null;
+    slideStage = detectedStage;
     activeSlidePage = slideStage ? getActiveSlidePage(slideStage) : null;
     const initialRoot = slideStage ? activeSlidePage : document.body;
     internalDomWrite = true;
@@ -1566,7 +1621,7 @@ export function createInlineEdit(
             if (internalDomWrite) return;
             syncActiveSlidePage();
           });
-          slideObserver.observe(slideStage, {
+          slideObserver.observe(slideStage.stage, {
             childList: true,
             subtree: true,
             attributes: true,
