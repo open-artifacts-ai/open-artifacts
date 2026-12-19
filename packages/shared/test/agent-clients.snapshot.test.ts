@@ -49,6 +49,19 @@ describe("agentClients snapshots", () => {
         /invalid MCP server name/,
       );
   });
+
+  it("never mentions non-existent `claude mcp login` and uses in-session `/mcp` for Claude Code OAuth", () => {
+    for (const list of [
+      agentClients(URL_),
+      agentClients(URL_, { tokenFile: FILE }),
+    ]) {
+      expect(JSON.stringify(list)).not.toContain("claude mcp login");
+      const claudeOauth = list.find(
+        (s) => s.agent === "Claude Code" && s.variant === "oauth",
+      );
+      expect(claudeOauth?.verify).toContain("`/mcp`");
+    }
+  });
 });
 
 describe("agentClients: pi, omp, Hermes, OpenClaw (#2103)", () => {
