@@ -34,6 +34,7 @@ import { clearSessionCookie } from "../auth/session.js";
 import { instanceFeatures, instanceSignIn } from "../auth/sign-in.js";
 import { creatorCount, monthOf } from "../billing/creators.js";
 import { refreshPlan } from "../billing/store.js";
+import { connectAvailable } from "../directory/connect.js";
 import {
   instanceDirectory,
   readHealth,
@@ -176,6 +177,7 @@ async function toMe(
         Date.now(),
         bound,
         thaw,
+        connectAvailable(c.env),
       );
     } else
       me.instance.directory = instanceDirectory(

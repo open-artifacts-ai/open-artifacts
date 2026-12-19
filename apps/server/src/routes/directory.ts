@@ -85,13 +85,28 @@ export function mountDirectory(app: AppType): void {
     return c.json(await directoryStatus(c.env, { showProblem: manages(c) }));
   });
 
-  // 404 without a transport (HOSTED=1 with direct config, or none) or with
-  // directory sync off.
+  // 404 without a transport (HOSTED=1 with direct config, missing broker
+  // capability, or none) or with directory sync off. Top-level browser
+  // navigations by an authorized owner when directory sync is on ("google")
+  // but transport is unavailable redirect gracefully to /settings/directory
+  // instead of dumping raw JSON 404 (#4838).
   app.get(R.directoryConnect, async (c) => {
     if (!manages(c)) throw notFound();
     planned(c);
+    if (directoryMode(c.env) !== "google") throw notFound();
     const client = connectClient(c.env);
-    if (!client) throw notFound();
+    if (!client) {
+      if (c.req.header("sec-fetch-mode") === "navigate")
+        return redirect(
+          await refuseConnect(
+            c.env,
+            requireUser(c),
+            "failed",
+            "transport_unavailable",
+          ),
+        );
+      throw notFound();
+    }
     const { location, cookie } = await startConnect(
       c.env,
       client,
