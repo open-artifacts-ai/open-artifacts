@@ -116,7 +116,7 @@ export interface DesktopWindowHost {
     rect: import("@oa/desktop-core").SettingsSlot | null,
   ): void;
   updateHistory?(back: boolean, forward: boolean): void;
-  onWheelHistoryCommit?(): void;
+  onWheelHistoryCommit?(direction: "back" | "forward"): void;
   minimize(): void;
   maximize(): void;
   close(): void;
@@ -1897,7 +1897,7 @@ export function createDesktopRuntime(
       if (viewsByTabId.get(activeId)?.workspaceContents === sender) {
         const navigated = navigateHistory(direction);
         if (navigated && source === "wheel") {
-          opts.windowHost.onWheelHistoryCommit?.();
+          opts.windowHost.onWheelHistoryCommit?.(direction);
         }
       }
     },

@@ -383,6 +383,7 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
         { action: "history", direction: "forward", source: "wheel" },
       );
       expect(onWheelHistoryCommit).toHaveBeenCalledTimes(1);
+      expect(onWheelHistoryCommit).toHaveBeenLastCalledWith("forward");
 
       await ws?.(
         {
@@ -392,6 +393,7 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
         { action: "history", direction: "back", source: "key" },
       );
       expect(onWheelHistoryCommit).toHaveBeenCalledTimes(1);
+      expect(onWheelHistoryCommit).toHaveBeenLastCalledWith("forward");
 
       // cancelSwipe cancels active gesture across views.
       home.cancelSwipe.mockClear();
@@ -591,15 +593,19 @@ describe("swipe navigation integration (hosted & self-hosted)", () => {
       );
       expect(goBack).toHaveBeenCalledTimes(1);
 
-      // A 3-finger swipe inside 350ms is deduplicated (no double navigation).
+      // Same-direction 3-finger swipe inside 350ms is deduplicated (no double navigation).
       vi.advanceTimersByTime(100);
-      emitSwipe("right");
-      expect(goForward).toHaveBeenCalledTimes(0);
+      emitSwipe("left");
+      expect(goBack).toHaveBeenCalledTimes(1);
 
-      // After 350ms, the 3-finger swipe proceeds normally.
-      vi.advanceTimersByTime(300);
+      // Opposite-direction 3-finger swipe proceeds immediately.
       emitSwipe("right");
       expect(goForward).toHaveBeenCalledTimes(1);
+
+      // Same-direction swipe after 350ms also proceeds normally.
+      vi.advanceTimersByTime(300);
+      emitSwipe("left");
+      expect(goBack).toHaveBeenCalledTimes(2);
     } finally {
       booted?.runtime?.stop();
     }

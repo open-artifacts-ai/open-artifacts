@@ -957,7 +957,8 @@ export async function bootElectronDesktop(
   ];
 
   let runtimeRef: DesktopRuntime | null = null;
-  let lastWheelCommitAt = -Infinity;
+  let lastWheelCommit: { direction: "back" | "forward"; at: number } | null =
+    null;
 
   // A frameless window can deliver keys directly to its focused child view
   // without dispatching an application menu accelerator.
@@ -1427,8 +1428,8 @@ export async function bootElectronDesktop(
         slot = { owner: sender, rect };
         placeSettings();
       },
-      onWheelHistoryCommit: () => {
-        lastWheelCommitAt = Date.now();
+      onWheelHistoryCommit: (direction) => {
+        lastWheelCommit = { direction, at: Date.now() };
       },
       updateHistory: (back, forward) => {
         const menu = Menu?.getApplicationMenu?.();
@@ -2105,10 +2106,21 @@ export async function bootElectronDesktop(
   });
   if (mac)
     mainWindow.on("swipe", (_, direction) => {
-      if (Date.now() - lastWheelCommitAt < 350) return;
+      const target =
+        direction === "left"
+          ? "back"
+          : direction === "right"
+            ? "forward"
+            : null;
+      if (!target) return;
+      if (
+        lastWheelCommit &&
+        lastWheelCommit.direction === target &&
+        Date.now() - lastWheelCommit.at < 350
+      )
+        return;
       runtime.cancelSwipe?.();
-      if (direction === "left") runtime.navigateHistory("back");
-      if (direction === "right") runtime.navigateHistory("forward");
+      runtime.navigateHistory(target);
     });
 
   mainWindow.on("resize", () => {
