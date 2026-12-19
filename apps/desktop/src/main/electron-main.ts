@@ -24,6 +24,7 @@ import { SignInError } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { applicationMenu } from "./app-menu.ts";
 import { createAppProtocolHandler } from "./app-protocol.ts";
+import { buildInPageArtifactJumpScript } from "./artifact-tab-match.ts";
 import { desktopProxyEntry } from "./bus-launcher.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
 import { createConnectorEngine } from "./connector-engine.ts";
@@ -1631,6 +1632,21 @@ export async function bootElectronDesktop(
         },
         // A non-destructive probe keeps other tabs alive if one Doc vetoes
         // close. Dispatch in the top document only, never in artifact frames.
+        navigateInPage: wc.executeJavaScript
+          ? async (targetUrl) => {
+              if (!valid() || wc.isDestroyed()) return false;
+              const script = buildInPageArtifactJumpScript(
+                wc.mainFrame.url,
+                targetUrl,
+              );
+              if (!script) return false;
+              try {
+                return (await wc.executeJavaScript?.(script)) === true;
+              } catch {
+                return false;
+              }
+            }
+          : undefined,
         blocksClose: wc.executeJavaScript
           ? async (waitForSave) => {
               if (wc.isDestroyed()) return false;

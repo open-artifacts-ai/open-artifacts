@@ -30,6 +30,7 @@ export interface WebContentsViewAdapter {
     clear(): void;
   };
   loadURL(url: string): void | Promise<void>;
+  navigateInPage?(url: string): Promise<boolean>;
   blocksClose?(waitForSave: boolean): Promise<boolean>;
   onBlocked?(handler: () => void): void;
   onTitle?(handler: (title: string) => void): void;
@@ -106,6 +107,11 @@ export interface TabManager {
     commit(): void;
   };
   navigateHome(url: string): Promise<DesktopTabSummary>;
+  navigateTab(
+    tabId: string,
+    url: string,
+    opts?: { inPage?: boolean },
+  ): DesktopTabSummary | null;
   openExternally(tabId: string): boolean;
   retryTab(tabId: string): Promise<boolean>;
   navigateHistory(direction: "back" | "forward"): boolean;
@@ -508,6 +514,24 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         opts.onTabsChanged?.();
       }
       return toSummary(homeTab);
+    },
+
+    navigateTab(
+      tabId: string,
+      rawUrl: string,
+      navOpts?: { inPage?: boolean },
+    ): DesktopTabSummary | null {
+      const target = findTab(tabId);
+      if (target?.zone !== "server") return null;
+      const url = assertAllowedServerUrl(rawUrl);
+      target.url = url;
+      activeTabId = target.id;
+      if (navOpts?.inPage) {
+        setFailure(target);
+      } else {
+        void loadTab(target);
+      }
+      return toSummary(target);
     },
 
     openExternally(tabId: string) {

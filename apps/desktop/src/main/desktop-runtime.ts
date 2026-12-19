@@ -35,6 +35,7 @@ import {
 } from "@oa/shared";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 import { SignInError } from "../sign-in.ts";
+import { matchArtifactTabs } from "./artifact-tab-match.ts";
 import type {
   ConnectConnectorResult,
   DetectedConnector,
@@ -434,11 +435,161 @@ export function createDesktopRuntime(
     opts.windowHost.focus();
     opts.windowHost.sendToChrome("app:state-changed", { screen, folderId });
   }
+  let artifactOpenGeneration = 0;
   function showArtifact(url: string, title: string) {
-    if (!signedInOrigin() || new URL(url).origin !== currentInstanceOrigin)
+    const origin = signedInOrigin();
+    const parsed = URL.parse(url);
+    if (
+      !origin ||
+      !parsed ||
+      parsed.origin !== origin ||
+      parsed.username ||
+      parsed.password
+    )
       return;
-    openWorkspaceTab(url, title);
-    show("workspace");
+    const openGen = ++artifactOpenGeneration;
+    const targetUrl = parsed.href;
+    const activeTabId = tabManager.getTabBarSnapshot().activeTabId;
+    const match = matchArtifactTabs(
+      wrappedTabManager.listTabs(),
+      targetUrl,
+      activeTabId,
+    );
+    if (match.exact) {
+      wrappedTabManager.activateTab(match.exact.id);
+      sendTabs();
+      show("workspace");
+      return;
+    }
+    if (match.sameArtifact.length === 0) {
+      openWorkspaceTab(targetUrl, title);
+      show("workspace");
+      return;
+    }
+    const needsAsync = match.sameArtifact.some(({ tab, sameVersion }) => {
+      const view = viewsByTabId.get(tab.id);
+      return (
+        (!tab.dirty && !!view?.blocksClose) ||
+        (sameVersion && !tab.loadFailed && !!view?.navigateInPage)
+      );
+    });
+    if (!needsAsync) {
+      const clean = match.sameArtifact.find(({ tab }) => !tab.dirty);
+      if (clean && wrappedTabManager.navigateTab(clean.tab.id, targetUrl)) {
+        sendTabs();
+        show("workspace");
+        return;
+      }
+      openWorkspaceTab(targetUrl, title);
+      show("workspace");
+      return;
+    }
+    const generation = signInGeneration;
+    const stillCurrent = () =>
+      !stopped &&
+      generation === signInGeneration &&
+      openGen === artifactOpenGeneration &&
+      signedInOrigin() === origin;
+    void (async () => {
+      const dirtyCandidates: Array<(typeof match.sameArtifact)[number]> = [];
+      for (const candidate of match.sameArtifact) {
+        if (!stillCurrent()) return;
+        const live = wrappedTabManager
+          .listTabs()
+          .find((t) => t.id === candidate.tab.id);
+        if (!live) continue;
+        let dirty = live.dirty;
+        if (!dirty) {
+          const view = viewsByTabId.get(live.id);
+          if (view?.blocksClose) {
+            try {
+              dirty = (await view.blocksClose(false)) !== false;
+            } catch {
+              dirty = true;
+            }
+          }
+        }
+        if (!stillCurrent()) return;
+        if (dirty) {
+          dirtyCandidates.push({ ...candidate, tab: live });
+          continue;
+        }
+        const refreshed = wrappedTabManager
+          .listTabs()
+          .find((t) => t.id === live.id);
+        if (!refreshed || refreshed.dirty) {
+          if (refreshed) dirtyCandidates.push({ ...candidate, tab: refreshed });
+          continue;
+        }
+        const view = viewsByTabId.get(refreshed.id);
+        if (
+          candidate.sameVersion &&
+          !refreshed.loadFailed &&
+          view?.navigateInPage
+        ) {
+          let jumped = false;
+          try {
+            jumped = (await view.navigateInPage(targetUrl)) === true;
+          } catch {
+            jumped = false;
+          }
+          if (!stillCurrent()) return;
+          if (jumped) {
+            if (
+              wrappedTabManager.navigateTab(refreshed.id, targetUrl, {
+                inPage: true,
+              })
+            ) {
+              sendTabs();
+              show("workspace");
+              return;
+            }
+            continue;
+          }
+        }
+        const beforeLoad = wrappedTabManager
+          .listTabs()
+          .find((t) => t.id === refreshed.id);
+        if (!beforeLoad || beforeLoad.dirty) {
+          if (beforeLoad)
+            dirtyCandidates.push({ ...candidate, tab: beforeLoad });
+          continue;
+        }
+        if (wrappedTabManager.navigateTab(beforeLoad.id, targetUrl)) {
+          sendTabs();
+          show("workspace");
+          return;
+        }
+      }
+      for (const candidate of dirtyCandidates) {
+        if (!stillCurrent()) return;
+        if (!candidate.sameVersion || candidate.tab.loadFailed) continue;
+        const live = wrappedTabManager
+          .listTabs()
+          .find((t) => t.id === candidate.tab.id);
+        if (!live || live.loadFailed) continue;
+        const view = viewsByTabId.get(live.id);
+        if (!view?.navigateInPage) continue;
+        let jumped = false;
+        try {
+          jumped = (await view.navigateInPage(targetUrl)) === true;
+        } catch {
+          jumped = false;
+        }
+        if (!stillCurrent()) return;
+        if (
+          jumped &&
+          wrappedTabManager.navigateTab(live.id, targetUrl, { inPage: true })
+        ) {
+          sendTabs();
+          show("workspace");
+          return;
+        }
+      }
+      if (!stillCurrent()) return;
+      openWorkspaceTab(targetUrl, title);
+      show("workspace");
+    })();
   }
   let pendingView: HostWebContentsViewAdapter | null = null;
   let stopped = false;
@@ -1128,6 +1279,7 @@ export function createDesktopRuntime(
   const origOpenTab = tabManager.openTab.bind(tabManager);
   const origOpenLocalPreview = tabManager.openLocalPreview.bind(tabManager);
   const origNavigateHome = tabManager.navigateHome.bind(tabManager);
+  const origNavigateTab = tabManager.navigateTab.bind(tabManager);
   const origActivateTab = tabManager.activateTab.bind(tabManager);
   const origCloseTab = tabManager.closeTab.bind(tabManager);
 
@@ -1156,6 +1308,18 @@ export function createDesktopRuntime(
       registerHomeView();
       syncBoundsAndVisibility();
       return navigation;
+    },
+    navigateTab(tabId: string, url: string, navOpts?: { inPage?: boolean }) {
+      const summary = origNavigateTab(tabId, url, navOpts);
+      if (summary) {
+        if (pendingView) {
+          viewsByTabId.set(summary.id, pendingView);
+          pendingView = null;
+        }
+        syncBoundsAndVisibility();
+        persistTabs();
+      }
+      return summary;
     },
     activateTab(tabId: string) {
       const ok = origActivateTab(tabId);
@@ -1583,6 +1747,7 @@ export function createDesktopRuntime(
   });
   function clearWorkspace() {
     cancelConnectorSession();
+    artifactOpenGeneration++;
     decisionGeneration++;
     closingTab = undefined;
     pendingFile = undefined;
