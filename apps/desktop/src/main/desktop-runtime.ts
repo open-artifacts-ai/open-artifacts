@@ -35,7 +35,10 @@ import {
 } from "@oa/shared";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 import { SignInError } from "../sign-in.ts";
-import { matchArtifactTabs } from "./artifact-tab-match.ts";
+import {
+  compareArtifactUrls,
+  matchArtifactTabs,
+} from "./artifact-tab-match.ts";
 import type {
   ConnectConnectorResult,
   DetectedConnector,
@@ -510,49 +513,55 @@ export function createDesktopRuntime(
           }
         }
         if (!stillCurrent()) return;
-        if (dirty) {
-          dirtyCandidates.push({ ...candidate, tab: live });
-          continue;
-        }
         const refreshed = wrappedTabManager
           .listTabs()
           .find((t) => t.id === live.id);
-        if (!refreshed || refreshed.dirty) {
-          if (refreshed) dirtyCandidates.push({ ...candidate, tab: refreshed });
+        if (!refreshed) continue;
+        const cmp = compareArtifactUrls(refreshed.url, targetUrl);
+        if (cmp.kind === "none") continue;
+        if (cmp.kind === "exact" && !refreshed.loadFailed) {
+          wrappedTabManager.activateTab(refreshed.id);
+          sendTabs();
+          show("workspace");
+          return;
+        }
+        const sameVersion = cmp.kind === "exact" ? true : cmp.sameVersion;
+        if (dirty || refreshed.dirty) {
+          dirtyCandidates.push({ tab: refreshed, sameVersion });
           continue;
         }
         const view = viewsByTabId.get(refreshed.id);
-        if (
-          candidate.sameVersion &&
-          !refreshed.loadFailed &&
-          view?.navigateInPage
-        ) {
-          let jumped = false;
-          try {
-            jumped = (await view.navigateInPage(targetUrl)) === true;
-          } catch {
-            jumped = false;
-          }
+        if (sameVersion && !refreshed.loadFailed && view?.navigateInPage) {
+          const jumped = await wrappedTabManager.navigateTabInPage(
+            refreshed.id,
+            targetUrl,
+            stillCurrent,
+          );
           if (!stillCurrent()) return;
           if (jumped) {
-            if (
-              wrappedTabManager.navigateTab(refreshed.id, targetUrl, {
-                inPage: true,
-              })
-            ) {
-              sendTabs();
-              show("workspace");
-              return;
-            }
-            continue;
+            sendTabs();
+            show("workspace");
+            return;
           }
         }
         const beforeLoad = wrappedTabManager
           .listTabs()
           .find((t) => t.id === refreshed.id);
-        if (!beforeLoad || beforeLoad.dirty) {
-          if (beforeLoad)
-            dirtyCandidates.push({ ...candidate, tab: beforeLoad });
+        if (!beforeLoad) continue;
+        const cmpAfter = compareArtifactUrls(beforeLoad.url, targetUrl);
+        if (cmpAfter.kind === "none") continue;
+        if (cmpAfter.kind === "exact" && !beforeLoad.loadFailed) {
+          wrappedTabManager.activateTab(beforeLoad.id);
+          sendTabs();
+          show("workspace");
+          return;
+        }
+        if (beforeLoad.dirty) {
+          dirtyCandidates.push({
+            tab: beforeLoad,
+            sameVersion:
+              cmpAfter.kind === "exact" ? true : cmpAfter.sameVersion,
+          });
           continue;
         }
         if (wrappedTabManager.navigateTab(beforeLoad.id, targetUrl)) {
@@ -563,24 +572,27 @@ export function createDesktopRuntime(
       }
       for (const candidate of dirtyCandidates) {
         if (!stillCurrent()) return;
-        if (!candidate.sameVersion || candidate.tab.loadFailed) continue;
         const live = wrappedTabManager
           .listTabs()
           .find((t) => t.id === candidate.tab.id);
         if (!live || live.loadFailed) continue;
-        const view = viewsByTabId.get(live.id);
-        if (!view?.navigateInPage) continue;
-        let jumped = false;
-        try {
-          jumped = (await view.navigateInPage(targetUrl)) === true;
-        } catch {
-          jumped = false;
+        const cmp = compareArtifactUrls(live.url, targetUrl);
+        if (cmp.kind === "none") continue;
+        if (cmp.kind === "exact") {
+          wrappedTabManager.activateTab(live.id);
+          sendTabs();
+          show("workspace");
+          return;
         }
+        if (!cmp.sameVersion) continue;
+        if (!viewsByTabId.get(live.id)?.navigateInPage) continue;
+        const jumped = await wrappedTabManager.navigateTabInPage(
+          live.id,
+          targetUrl,
+          stillCurrent,
+        );
         if (!stillCurrent()) return;
-        if (
-          jumped &&
-          wrappedTabManager.navigateTab(live.id, targetUrl, { inPage: true })
-        ) {
+        if (jumped) {
           sendTabs();
           show("workspace");
           return;
@@ -1280,6 +1292,7 @@ export function createDesktopRuntime(
   const origOpenLocalPreview = tabManager.openLocalPreview.bind(tabManager);
   const origNavigateHome = tabManager.navigateHome.bind(tabManager);
   const origNavigateTab = tabManager.navigateTab.bind(tabManager);
+  const origNavigateTabInPage = tabManager.navigateTabInPage.bind(tabManager);
   const origActivateTab = tabManager.activateTab.bind(tabManager);
   const origCloseTab = tabManager.closeTab.bind(tabManager);
 
@@ -1320,6 +1333,18 @@ export function createDesktopRuntime(
         persistTabs();
       }
       return summary;
+    },
+    async navigateTabInPage(
+      tabId: string,
+      url: string,
+      shouldCommit?: () => boolean,
+    ) {
+      const ok = await origNavigateTabInPage(tabId, url, shouldCommit);
+      if (ok) {
+        syncBoundsAndVisibility();
+        persistTabs();
+      }
+      return ok;
     },
     activateTab(tabId: string) {
       const ok = origActivateTab(tabId);

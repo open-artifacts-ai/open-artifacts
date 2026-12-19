@@ -12,6 +12,7 @@ import {
 import type { FeedAlert } from "../src/main/desktop-feed.ts";
 import {
   createDesktopRuntime,
+  type DesktopRuntime,
   type HostWebContentsViewAdapter,
 } from "../src/main/desktop-runtime.ts";
 import type { IpcInvokeEvent } from "../src/main/ipc-router.ts";
@@ -389,8 +390,12 @@ describe.each([
   "DesktopRuntime notification & tray tab reuse in $mode mode (#5173)",
   ({ hosted, origin, otherOrigin }) => {
     const tempDirs: string[] = [];
+    const runtimes: DesktopRuntime[] = [];
 
     afterEach(() => {
+      while (runtimes.length > 0) {
+        runtimes.pop()?.stop();
+      }
       while (tempDirs.length > 0) {
         const dir = tempDirs.pop();
         if (dir) rmSync(dir, { recursive: true, force: true });
@@ -592,6 +597,7 @@ describe.each([
         }) as typeof fetch,
       });
 
+      runtimes.push(runtime);
       runtime.start();
       const signIn = ipcHandlers.get("auth:start-sign-in");
       await signIn?.(VALID_EVENT, { instanceOrigin: origin });
@@ -1135,6 +1141,188 @@ describe.each([
         expect(
           h.runtime.tabManager.listTabs().find((t) => t.id === tabB.id)?.url,
         ).toBe(`${origin}/a/plan_b?thread=t_ask2`);
+      } finally {
+        h.runtime.stop();
+      }
+    });
+
+    it("guards against TOCTOU navigation during async probes and preserves Shell-stripped URLs after in-page jump", async () => {
+      const h = await setupHarness({
+        viewHooks: () => ({ blocksClose: true, navigateInPage: true }),
+        feedResponses: [
+          { cursor: "c0", asks: 0, items: [] },
+          {
+            cursor: "c1",
+            asks: 0,
+            items: [
+              {
+                id: "n_away_probe",
+                kind: "mention",
+                artifactId: "doc_away_probe",
+                title: "Away Probe",
+                href: "/a/doc_away_probe?thread=t2",
+              },
+              {
+                id: "n_exact_probe",
+                kind: "mention",
+                artifactId: "doc_exact_probe",
+                title: "Exact Probe",
+                href: "/a/doc_exact_probe?thread=t2",
+              },
+              {
+                id: "n_away_inpage",
+                kind: "mention",
+                artifactId: "doc_away_inpage",
+                title: "Away InPage",
+                href: "/a/doc_away_inpage?thread=t2",
+              },
+              {
+                id: "n_shell_strip",
+                kind: "reply",
+                artifactId: "doc_strip",
+                title: "Shell Strip",
+                href: "/a/doc_strip?thread=t2",
+              },
+            ],
+          },
+        ],
+      });
+      try {
+        // 1. Tab navigates to a different artifact while blocksClose(false) is awaiting.
+        const awayProbeTab = h.runtime.tabManager.openTab(
+          `${origin}/a/doc_away_probe?thread=t1`,
+          "Away Probe",
+        );
+        const awayProbeView = h.views[1];
+        awayProbeView?.navigation?.(`${origin}/a/doc_away_probe?thread=t1`, "");
+        if (awayProbeView) {
+          awayProbeView.blocksCloseImpl = async () => {
+            awayProbeView.navigation?.(`${origin}/a/other_doc`, null);
+            return false;
+          };
+        }
+
+        // 2. Tab becomes an exact match while blocksClose(false) is awaiting.
+        const exactProbeTab = h.runtime.tabManager.openTab(
+          `${origin}/a/doc_exact_probe?thread=t1`,
+          "Exact Probe",
+        );
+        const exactProbeView = h.views[2];
+        exactProbeView?.navigation?.(
+          `${origin}/a/doc_exact_probe?thread=t1`,
+          "",
+        );
+        if (exactProbeView) {
+          exactProbeView.blocksCloseImpl = async () => {
+            exactProbeView.navigation?.(
+              `${origin}/a/doc_exact_probe?thread=t2`,
+              null,
+            );
+            return false;
+          };
+        }
+
+        // 3. Tab navigates to another page while navigateInPage is awaiting and returns false.
+        const awayInPageTab = h.runtime.tabManager.openTab(
+          `${origin}/a/doc_away_inpage?thread=t1`,
+          "Away InPage",
+        );
+        const awayInPageView = h.views[3];
+        awayInPageView?.navigation?.(
+          `${origin}/a/doc_away_inpage?thread=t1`,
+          "",
+        );
+        if (awayInPageView) {
+          awayInPageView.navigateInPageImpl = async () => {
+            awayInPageView.navigation?.(`${origin}/inbox`, null);
+            return false;
+          };
+        }
+
+        // 4. Shell strips ?thread= on did-navigate-in-page before navigateInPage resolves true.
+        const stripTab = h.runtime.tabManager.openTab(
+          `${origin}/a/doc_strip?panel=open&tab=comments`,
+          "Shell Strip",
+        );
+        const stripView = h.views[4];
+        stripView?.navigation?.(
+          `${origin}/a/doc_strip?panel=open&tab=comments`,
+          "",
+        );
+        if (stripView) {
+          stripView.navigateInPageImpl = async (nextUrl) => {
+            stripView.navigation?.(nextUrl, null);
+            stripView.navigation?.(
+              `${origin}/a/doc_strip?panel=open&tab=comments`,
+              null,
+            );
+            return true;
+          };
+        }
+
+        h.runtime.tabManager.activateTab("tab_home");
+        await h.pollNext();
+        expect(h.alerts).toHaveLength(4);
+
+        // 1. Must NOT overwrite awayProbeTab; opens a new tab instead.
+        const count1 = h.runtime.tabManager.listTabs().length;
+        h.alerts[0]?.open();
+        await vi.waitFor(() => {
+          expect(h.runtime.tabManager.listTabs()).toHaveLength(count1 + 1);
+        });
+        expect(
+          h.runtime.tabManager.listTabs().find((t) => t.id === awayProbeTab.id)
+            ?.url,
+        ).toBe(`${origin}/a/other_doc`);
+        expect(awayProbeView?.loadedUrls).toEqual([
+          `${origin}/a/doc_away_probe?thread=t1`,
+        ]);
+        expect(awayProbeView?.inPageUrls).toEqual([]);
+
+        // 2. Activates exactProbeTab without calling loadURL or navigateInPage.
+        const count2 = h.runtime.tabManager.listTabs().length;
+        h.alerts[1]?.open();
+        await vi.waitFor(() => {
+          expect(h.runtime.tabManager.getTabBarSnapshot().activeTabId).toBe(
+            exactProbeTab.id,
+          );
+        });
+        expect(h.runtime.tabManager.listTabs()).toHaveLength(count2);
+        expect(exactProbeView?.loadedUrls).toEqual([
+          `${origin}/a/doc_exact_probe?thread=t1`,
+        ]);
+        expect(exactProbeView?.inPageUrls).toEqual([]);
+
+        // 3. Must NOT overwrite awayInPageTab via loadURL; opens a new tab instead.
+        const count3 = h.runtime.tabManager.listTabs().length;
+        h.alerts[2]?.open();
+        await vi.waitFor(() => {
+          expect(h.runtime.tabManager.listTabs()).toHaveLength(count3 + 1);
+        });
+        expect(
+          h.runtime.tabManager.listTabs().find((t) => t.id === awayInPageTab.id)
+            ?.url,
+        ).toBe(`${origin}/inbox`);
+        expect(awayInPageView?.loadedUrls).toEqual([
+          `${origin}/a/doc_away_inpage?thread=t1`,
+        ]);
+
+        // 4. Activates stripTab and preserves Shell-stripped URL instead of stamping stale ?thread=t2.
+        const count4 = h.runtime.tabManager.listTabs().length;
+        h.alerts[3]?.open();
+        await vi.waitFor(() => {
+          expect(h.runtime.tabManager.getTabBarSnapshot().activeTabId).toBe(
+            stripTab.id,
+          );
+        });
+        expect(h.runtime.tabManager.listTabs()).toHaveLength(count4);
+        expect(
+          h.runtime.tabManager.listTabs().find((t) => t.id === stripTab.id)
+            ?.url,
+        ).toBe(`${origin}/a/doc_strip?panel=open&tab=comments`);
+        expect(stripView?.loadedUrls).toEqual([
+          `${origin}/a/doc_strip?panel=open&tab=comments`,
+        ]);
       } finally {
         h.runtime.stop();
       }

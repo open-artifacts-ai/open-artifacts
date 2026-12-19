@@ -1630,8 +1630,6 @@ export async function bootElectronDesktop(
           if (action === "in" || action === "out" || action === "reset")
             find.resize();
         },
-        // A non-destructive probe keeps other tabs alive if one Doc vetoes
-        // close. Dispatch in the top document only, never in artifact frames.
         navigateInPage: wc.executeJavaScript
           ? async (targetUrl) => {
               if (!valid() || wc.isDestroyed()) return false;
@@ -1647,6 +1645,8 @@ export async function bootElectronDesktop(
               }
             }
           : undefined,
+        // A non-destructive probe keeps other tabs alive if one Doc vetoes
+        // close. Dispatch in the top document only, never in artifact frames.
         blocksClose: wc.executeJavaScript
           ? async (waitForSave) => {
               if (wc.isDestroyed()) return false;
