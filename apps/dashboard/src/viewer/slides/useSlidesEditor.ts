@@ -207,6 +207,8 @@ export function useSlidesEditor({
   const expectedVersionRef = useRef<number>(version);
   const expectedContentHashRef = useRef<string | null>(contentHash ?? null);
   const skipHashCheckRef = useRef(false);
+  const lastInlineSyncedVerRef = useRef<number | null>(null);
+  const inlineSyncAbortRef = useRef<AbortController | null>(null);
 
   // Pending dirty state queued for silent auto-save.
   const dirtyFilesRef = useRef<Map<string, string>>(new Map());
@@ -237,7 +239,13 @@ export function useSlidesEditor({
       expectedVersionRef.current = enabled
         ? Math.max(version, currentVersion)
         : version;
-      if (contentHash) expectedContentHashRef.current = contentHash;
+      if (
+        contentHash &&
+        (lastInlineSyncedVerRef.current === null ||
+          version > lastInlineSyncedVerRef.current)
+      ) {
+        expectedContentHashRef.current = contentHash;
+      }
     }
   }, [enabled, version, currentVersion, contentHash]);
 
@@ -262,6 +270,9 @@ export function useSlidesEditor({
       ? Math.max(version, currentVersion)
       : version;
     expectedContentHashRef.current = contentHash ?? null;
+    lastInlineSyncedVerRef.current = null;
+    inlineSyncAbortRef.current?.abort();
+    inlineSyncAbortRef.current = null;
     notesLoadedRef.current = false;
     baseNotesHashRef.current = null;
     setDeck(null);
@@ -1218,6 +1229,92 @@ export function useSlidesEditor({
     return map;
   }, [loadedMap]);
 
+  const syncAfterExternalSave = useCallback(
+    (nextVersion: number, nextEntryHash?: string | null) => {
+      if (
+        dirtyFilesRef.current.size > 0 ||
+        dirtyNotesRef.current ||
+        inFlightRef.current !== null
+      ) {
+        return;
+      }
+      expectedVersionRef.current = Math.max(
+        expectedVersionRef.current,
+        nextVersion,
+      );
+      lastInlineSyncedVerRef.current = Math.max(
+        lastInlineSyncedVerRef.current ?? 0,
+        nextVersion,
+      );
+      if (nextEntryHash) {
+        expectedContentHashRef.current = nextEntryHash;
+      }
+      inlineSyncAbortRef.current?.abort();
+      const abort = new AbortController();
+      inlineSyncAbortRef.current = abort;
+      const fetchManifestRev = manifestRevRef.current;
+      const fetchHtmlRev = htmlRevRef.current;
+      void fetchSlides(artifactId, nextVersion, abort.signal).then(
+        (manifest) => {
+          if (
+            abort.signal.aborted ||
+            manifestRevRef.current !== fetchManifestRev ||
+            dirtyFilesRef.current.has(SLIDES_MANIFEST_PATH) ||
+            inFlightRef.current !== null
+          ) {
+            return;
+          }
+          deckRef.current = manifest;
+          setDeck(manifest);
+          const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+          updateLoaded((next) => {
+            next.set(SLIDES_MANIFEST_PATH, {
+              status: "ready",
+              text: manifestText,
+              baseText: manifestText,
+            });
+          });
+        },
+        () => {
+          // Non-fatal: filmstrip keeps last loaded metadata until next fetch.
+        },
+      );
+      if (entryPath) {
+        void apiFetch(
+          R.versionFile(artifactId, nextVersion, entryPath),
+          requestInit({
+            method: "GET",
+            signal: abort.signal,
+            cache: "no-store",
+          }),
+        )
+          .then(async (res) => {
+            if (!res.ok) return;
+            const text = await res.text();
+            if (
+              abort.signal.aborted ||
+              htmlRevRef.current !== fetchHtmlRev ||
+              dirtyFilesRef.current.has(entryPath) ||
+              inFlightRef.current !== null
+            ) {
+              return;
+            }
+            deckHtmlRef.current = text;
+            setDeckHtml(text);
+            updateLoaded((next) => {
+              next.set(entryPath, {
+                status: "ready",
+                text,
+                baseText: text,
+              });
+            });
+          })
+          .catch(() => {});
+      }
+    },
+    [artifactId, entryPath, updateLoaded],
+  );
+
   const canEditCanvas = useMemo(
     () =>
       Boolean(
@@ -1254,6 +1351,7 @@ export function useSlidesEditor({
     addShapeElement,
     deleteElement,
     setSlideNote,
+    syncAfterExternalSave,
     flush,
     retry,
     keepMine,

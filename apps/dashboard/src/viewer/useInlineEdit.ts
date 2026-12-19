@@ -564,6 +564,8 @@ export interface InlineEditController {
   done: () => Promise<boolean>;
   /** Flushes dirty inline edits if any exist, then exits direct inline mode so Edit Source can open immediately (even if the iframe runtime failed to boot). */
   exitForSource: () => Promise<boolean>;
+  /** Flushes the iframe's active editable leaf immediately without exiting inline-edit mode (used on slide switch). */
+  flushFrameOnly: () => void;
   toggle: () => void;
   retry: () => Promise<void>;
   keepMine: () => Promise<void>;
@@ -2235,6 +2237,17 @@ export function useInlineEdit({
     return true;
   }, [done, getBridge, teardownWs]);
 
+  const flushFrameOnly = useCallback(() => {
+    if (!activeRef.current) return;
+    const b = getBridge();
+    if (!b) return;
+    try {
+      b.flushInlineEdit(`fl-${newNonce()}`);
+    } catch {
+      // ignore if iframe is already unmounted or navigating
+    }
+  }, [getBridge]);
+
   const toggle = useCallback(() => {
     if (activeRef.current) {
       void done();
@@ -2340,6 +2353,7 @@ export function useInlineEdit({
     enter,
     done,
     exitForSource,
+    flushFrameOnly,
     toggle,
     retry,
     keepMine,

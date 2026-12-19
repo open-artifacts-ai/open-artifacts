@@ -1357,4 +1357,128 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
       });
     }
   });
+
+  it("scopes editable leaves strictly to the active .os-page, blocks slide HUD/widgets, and isolates navigation keys while editing (#5250 Phase 1)", async () => {
+    document.body.innerHTML = `
+      <div id="os-frame" class="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0">
+          <section data-slide-id="s1">
+            <h1>Slide One Title</h1>
+            <p>Slide one body copy.</p>
+            <svg viewBox="0 0 10 10"><text>Icon</text></svg>
+            <button type="button">Slide Action</button>
+            <div id="os-hud"><span>HUD Label</span></div>
+          </section>
+        </div>
+        <div class="os-page" data-idx="1" hidden>
+          <section data-slide-id="s2">
+            <h1>Slide Two Title</h1>
+            <p>Slide two body copy.</p>
+          </section>
+        </div>
+      </div>
+      <div class="os-counter"><span id="os-cur">1</span> / <span id="os-total">2</span></div>
+    `;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const s1Title = document.querySelector(
+      '.os-page[data-idx="0"] h1',
+    ) as HTMLElement;
+    const s1Body = document.querySelector(
+      '.os-page[data-idx="0"] p',
+    ) as HTMLElement;
+    const s2Title = document.querySelector(
+      '.os-page[data-idx="1"] h1',
+    ) as HTMLElement;
+    const button = document.querySelector("button") as HTMLElement;
+    const hudSpan = document.querySelector("#os-hud span") as HTMLElement;
+    const curCounter = document.querySelector("#os-cur") as HTMLElement;
+
+    expect(s1Title.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    expect(s1Body.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    expect(s2Title.hasAttribute("data-oa-inline-leaf")).toBe(false);
+    expect(s2Title.hasAttribute("contenteditable")).toBe(false);
+    expect(button.hasAttribute("data-oa-inline-leaf")).toBe(false);
+    expect(hudSpan.hasAttribute("data-oa-inline-leaf")).toBe(false);
+    expect(curCounter.hasAttribute("data-oa-inline-leaf")).toBe(false);
+
+    // Capture-phase and bubble-phase slide player listeners on window must NOT fire
+    // for navigation keys pressed inside an active editable slide leaf.
+    const seenCapture: string[] = [];
+    const seenBubble: string[] = [];
+    const onCapture = (e: Event) => seenCapture.push((e as KeyboardEvent).key);
+    const onBubble = (e: Event) => seenBubble.push((e as KeyboardEvent).key);
+    window.addEventListener("keydown", onCapture, true);
+    window.addEventListener("keydown", onBubble, false);
+    try {
+      s1Title.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      for (const key of [
+        "ArrowLeft",
+        "ArrowRight",
+        " ",
+        "Home",
+        "End",
+        "Backspace",
+      ]) {
+        s1Title.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+      expect(seenBubble).toEqual([]);
+      // Synthetic deck navigation dispatched directly on window (installSlideFrame) still works.
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true }),
+      );
+      expect(seenCapture).toContain("ArrowRight");
+      expect(seenBubble).toContain("ArrowRight");
+
+      // Escape blurs the leaf cleanly without triggering slide player Escape handler.
+      seenBubble.length = 0;
+      const blurSpy = vi.spyOn(s1Title, "blur");
+      s1Title.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(blurSpy).toHaveBeenCalledTimes(1);
+      expect(seenBubble).toEqual([]);
+    } finally {
+      window.removeEventListener("keydown", onCapture, true);
+      window.removeEventListener("keydown", onBubble, false);
+    }
+
+    // Editing slide 1 and switching active .os-page flushes slide 1 BEFORE rebinding to slide 2.
+    s1Title.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    s1Title.textContent = "Slide One Edited";
+    s1Title.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const p0 = document.querySelector('.os-page[data-idx="0"]') as HTMLElement;
+    const p1 = document.querySelector('.os-page[data-idx="1"]') as HTMLElement;
+    p0.setAttribute("hidden", "");
+    p1.removeAttribute("hidden");
+    await flushMicrotasks();
+
+    const patches = inlineMsgs().filter(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+        m.type === "inlineEdit.patch",
+    );
+    expect(patches.length).toBeGreaterThanOrEqual(1);
+    expect(patches.at(-1)?.patches[0]).toMatchObject({
+      beforeText: "Slide One Title",
+      afterText: "Slide One Edited",
+    });
+
+    // Bindings moved strictly to slide 2.
+    expect(s1Title.hasAttribute("data-oa-inline-leaf")).toBe(false);
+    expect(s1Title.hasAttribute("contenteditable")).toBe(false);
+    expect(s2Title.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    expect(s2Title.getAttribute("contenteditable")).not.toBeNull();
+  });
 });

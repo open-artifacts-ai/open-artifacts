@@ -1,7 +1,21 @@
 // #5250: Rich CSS/Grid/Gradient/SVG slide decks keep the real slide iframe visible
-// instead of being flattened behind the lossy SlidesVisualCanvas.
+// instead of being flattened behind the lossy SlidesVisualCanvas (Phase 0), and
+// support #4143 in-place text editing directly on the active .os-page (Phase 1).
 // Deterministic Playwright mock E2E spec — ZERO sleeps (`pnpm check-no-sleeps`).
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+
+const RUNTIME_DIST = path.join(process.cwd(), "../../packages/runtime/dist");
+let cachedRuntimeManifest: Record<string, { file: string }> | null = null;
+function getRuntimeManifest(): Record<string, { file: string }> {
+  if (!cachedRuntimeManifest) {
+    cachedRuntimeManifest = JSON.parse(
+      readFileSync(path.join(RUNTIME_DIST, "runtime.manifest.json"), "utf8"),
+    ) as Record<string, { file: string }>;
+  }
+  return cachedRuntimeManifest;
+}
 
 const DECK_ID = "Cd5fGhJkLm6nPqRs";
 
@@ -224,7 +238,7 @@ async function wireRichDeckMock(
                 language: null,
                 message: null,
                 createdAt: "2026-12-19T00:00:00.000Z",
-                createdBy: { id: "u1", name: "Leo" },
+                createdBy: { id: "u1", email: "leo@example.com", name: "Leo" },
                 agent: null,
                 contentHash: "hash-rich-v2",
                 textIndexed: true,
@@ -390,4 +404,387 @@ test("rich CSS deck keeps real iframe visible at 390px mobile width", async ({
   await expect(page.locator("[data-slides-visual-canvas]")).toHaveCount(0);
   await expect(page.locator("[data-slides-canvas-tools]")).toHaveCount(0);
   await expect(page.locator("[data-slides-notes-toggle]")).toBeVisible();
+});
+
+test("rich CSS deck supports real-iframe in-place editing, keyboard safety, filmstrip sync, reload persistence, and disables on Present (#5250 Phase 1)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const appOrigin = `http://localhost:${Number(process.env.OA_E2E_PORT) || 5199}`;
+  const manifest = getRuntimeManifest();
+  const entryFile = manifest["src/index.ts"]?.file ?? "";
+
+  let storedHtml = RICH_DECK_HTML.replace(
+    "</head>",
+    `<script src="/_oa/runtime.js" data-oa-app-origin="${appOrigin}"></script>\n</head>`,
+  );
+  const savedUpdates: Array<{ html: string; manifest: typeof RICH_MANIFEST }> =
+    [];
+
+  await page.context().route("https://content.example.com/**", async (r) => {
+    const reqUrl = new URL(r.request().url());
+    if (reqUrl.pathname === "/_oa/runtime.js") {
+      await r.fulfill({
+        contentType: "application/javascript; charset=utf-8",
+        body: readFileSync(path.join(RUNTIME_DIST, entryFile), "utf8"),
+      });
+      return;
+    }
+    if (reqUrl.pathname.startsWith("/_oa/")) {
+      const file = reqUrl.pathname.slice("/_oa/".length);
+      await r.fulfill({
+        contentType: "application/javascript; charset=utf-8",
+        body: readFileSync(path.join(RUNTIME_DIST, file), "utf8"),
+      });
+      return;
+    }
+    await r.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: storedHtml,
+    });
+  });
+
+  await page.exposeFunction(
+    "__oaPersistRichSlide",
+    (nextHtml: string, nextManifest: typeof RICH_MANIFEST) => {
+      storedHtml = nextHtml;
+      savedUpdates.push({ html: nextHtml, manifest: nextManifest });
+    },
+  );
+
+  await page.addInitScript(
+    ({ id, initialHtml, initialManifest }) => {
+      if (window.top !== window) return;
+      localStorage.setItem("oa.theme", "light");
+      const w = window as unknown as {
+        __iePayloads?: Array<Record<string, unknown>>;
+        __ieHtml?: string;
+        __ieManifest?: typeof initialManifest;
+        __ieVer?: number;
+        __oaPersistRichSlide?: (
+          html: string,
+          manifest: typeof initialManifest,
+        ) => Promise<void>;
+      };
+      w.__iePayloads = [];
+      // Persist across page.reload() via sessionStorage while keeping iframe synced.
+      const savedHtml = sessionStorage.getItem("oa.test.richHtml");
+      const savedManifest = sessionStorage.getItem("oa.test.richManifest");
+      const savedVer = sessionStorage.getItem("oa.test.richVer");
+      w.__ieHtml = savedHtml ?? initialHtml;
+      w.__ieManifest = savedManifest
+        ? (JSON.parse(savedManifest) as typeof initialManifest)
+        : initialManifest;
+      w.__ieVer = savedVer ? Number(savedVer) : 2;
+      if (savedHtml && w.__ieManifest) {
+        void w.__oaPersistRichSlide?.(savedHtml, w.__ieManifest);
+      }
+
+      const realFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const req = new Request(input, init);
+        const url = new URL(req.url, location.origin);
+        const p = url.pathname;
+
+        if (req.method === "GET" && p === "/api/v1/me") {
+          const orig = await realFetch(input, init);
+          const data = (await orig.json()) as Record<string, unknown>;
+          const flags = ((data.flags as Record<string, boolean>) ??
+            {}) as Record<string, boolean>;
+          return new Response(
+            JSON.stringify({
+              ...data,
+              flags: {
+                ...flags,
+                "slides.enabled": true,
+                "slides.manual_edit": true,
+                "artifacts.inline_edit": true,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        if (req.method === "GET" && p === `/api/v1/artifacts/${id}`) {
+          const orig = await realFetch(input, init);
+          const data = (await orig.json()) as Record<string, unknown>;
+          return new Response(
+            JSON.stringify({
+              ...data,
+              id,
+              title: "Pitch Deck Repro",
+              format: "slides",
+              currentVersion: w.__ieVer ?? 2,
+              comments: true,
+              can: {
+                edit: true,
+                delete: true,
+                share: true,
+                setVisibility: true,
+                transfer: true,
+                move: true,
+                comment: true,
+                dataWrite: true,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        if (req.method === "GET" && p === `/api/v1/artifacts/${id}/versions`) {
+          const cur = w.__ieVer ?? 2;
+          return new Response(
+            JSON.stringify([
+              {
+                version: cur,
+                entry: "index.html",
+                format: "slides",
+                language: null,
+                message: null,
+                createdAt: "2026-12-19T00:00:00.000Z",
+                createdBy: { id: "u1", email: "leo@example.com", name: "Leo" },
+                agent: null,
+                contentHash: `hash-rich-v${cur}`,
+                textIndexed: true,
+                files: [
+                  {
+                    path: "index.html",
+                    size: (w.__ieHtml ?? "").length,
+                    contentType: "text/html; charset=utf-8",
+                  },
+                  {
+                    path: "slides.json",
+                    size: JSON.stringify(w.__ieManifest ?? initialManifest)
+                      .length,
+                    contentType: "application/json; charset=utf-8",
+                  },
+                ],
+              },
+            ]),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        if (
+          req.method === "GET" &&
+          new RegExp(`^/api/v1/artifacts/${id}/versions/\\d+$`).test(p)
+        ) {
+          const cur = w.__ieVer ?? 2;
+          return new Response(
+            JSON.stringify({
+              version: cur,
+              entry: "index.html",
+              format: "slides",
+              language: null,
+              message: null,
+              createdAt: "2026-12-19T00:00:00.000Z",
+              createdBy: { id: "u1", email: "leo@example.com", name: "Leo" },
+              agent: null,
+              contentHash: `hash-rich-v${cur}`,
+              textIndexed: true,
+              files: [
+                {
+                  path: "index.html",
+                  size: (w.__ieHtml ?? "").length,
+                  contentType: "text/html; charset=utf-8",
+                },
+                {
+                  path: "slides.json",
+                  size: JSON.stringify(w.__ieManifest ?? initialManifest)
+                    .length,
+                  contentType: "application/json; charset=utf-8",
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        if (
+          req.method === "GET" &&
+          p === `/api/v1/artifacts/${id}/content-url`
+        ) {
+          const cur = w.__ieVer ?? 2;
+          return new Response(
+            JSON.stringify({
+              url: `https://content.example.com/p/${id}/v${cur}/__view`,
+              expiresAt: null,
+              version: cur,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        if (
+          req.method === "GET" &&
+          new RegExp(
+            `^/api/v1/artifacts/${id}/versions/\\d+/files/slides\\.json$`,
+          ).test(p)
+        ) {
+          return new Response(
+            JSON.stringify(w.__ieManifest ?? initialManifest),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
+
+        if (
+          req.method === "GET" &&
+          new RegExp(
+            `^/api/v1/artifacts/${id}/versions/\\d+/files/index\\.html$`,
+          ).test(p)
+        ) {
+          return new Response(w.__ieHtml ?? initialHtml, {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+
+        if (
+          req.method === "GET" &&
+          new RegExp(
+            `^/api/v1/artifacts/${id}/versions/\\d+/presenter-notes$`,
+          ).test(p)
+        ) {
+          return new Response(
+            JSON.stringify({
+              notes: { title: "Opening pitch talking point." },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        if (
+          req.method === "POST" &&
+          p === `/api/v1/artifacts/${id}/inline-edit`
+        ) {
+          const text =
+            typeof init?.body === "string" ? init.body : await req.text();
+          const body = JSON.parse(text) as {
+            editSessionId: string;
+            expectedVersion: number;
+            patches: Array<{
+              locator: { kind: string; path?: string; oaId?: string };
+              beforeText: string;
+              afterText: string;
+            }>;
+          };
+          w.__iePayloads?.push(body as unknown as Record<string, unknown>);
+          let nextHtml = w.__ieHtml ?? initialHtml;
+          let nextManifest = w.__ieManifest ?? initialManifest;
+          for (const patch of body.patches) {
+            nextHtml = nextHtml.replace(patch.beforeText, patch.afterText);
+            if (patch.beforeText === nextManifest.slides[0]?.title) {
+              nextManifest = {
+                ...nextManifest,
+                slides: nextManifest.slides.map((s, idx) =>
+                  idx === 0 ? { ...s, title: patch.afterText } : s,
+                ),
+              };
+            }
+          }
+          const prev = w.__ieVer ?? 2;
+          const nextVer = Math.max(prev + 1, body.expectedVersion + 1);
+          w.__ieHtml = nextHtml;
+          w.__ieManifest = nextManifest;
+          w.__ieVer = nextVer;
+          sessionStorage.setItem("oa.test.richHtml", nextHtml);
+          sessionStorage.setItem(
+            "oa.test.richManifest",
+            JSON.stringify(nextManifest),
+          );
+          sessionStorage.setItem("oa.test.richVer", String(nextVer));
+          await w.__oaPersistRichSlide?.(nextHtml, nextManifest);
+          return new Response(
+            JSON.stringify({
+              id,
+              version: nextVer,
+              previousVersion: prev,
+              coalesced: false,
+              editSessionId: body.editSessionId,
+              contentHash: `hash-rich-v${nextVer}`,
+              appliedPatches: body.patches.length,
+              url: `${location.origin}/a/${id}`,
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        return realFetch(input, init);
+      };
+    },
+    { id: DECK_ID, initialHtml: storedHtml, initialManifest: RICH_MANIFEST },
+  );
+
+  await page.route(`**/api/v1/artifacts/${DECK_ID}/inline-edit/ws`, (r) =>
+    r.abort(),
+  );
+
+  await page.goto(`/a/${DECK_ID}`);
+  const iframeEl = page.locator("iframe.oa-vframe");
+  await expect(iframeEl).toBeVisible();
+  await expect(iframeEl).toBeVisible();
+  await expect(page.locator("[data-slides-visual-canvas]")).toHaveCount(0);
+
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const activeH1 = frame.locator(".os-page[data-idx='0'] h1");
+  const hiddenH2 = frame.locator(".os-page[data-idx='1'] h2").first();
+  await expect(activeH1).toHaveAttribute("data-oa-inline-leaf", "");
+  await expect(hiddenH2).not.toHaveAttribute("data-oa-inline-leaf", "");
+
+  // Edit active slide heading in place & verify Arrow/Space keys do NOT change slide.
+  await activeH1.click();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press(" ");
+  await expect(frame.locator("#os-cur")).toHaveText("1");
+
+  await activeH1.evaluate((el) => {
+    el.textContent = "The live layer.";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.blur();
+  });
+
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __iePayloads?: unknown[] }).__iePayloads
+            ?.length ?? 0,
+      ),
+    )
+    .toBeGreaterThanOrEqual(1);
+  expect(savedUpdates.length).toBeGreaterThanOrEqual(1);
+  // Filmstrip updates cleanly without reloading iframe.
+  await expect(
+    page.getByRole("button", { name: /Select slide 1.*The live layer\./i }),
+  ).toBeVisible();
+
+  // Reload page: updated text persists in rendered slide AND filmstrip, CSS grid/SVG intact.
+  await page.reload();
+  await expect(iframeEl).toBeVisible();
+  await expect(frame.locator(".os-page[data-idx='0'] h1")).toHaveText(
+    "The live layer.",
+  );
+  await expect(
+    page.getByRole("button", { name: /Select slide 1.*The live layer\./i }),
+  ).toBeVisible();
+  const gridCols = await frame
+    .locator(".os-page:not([hidden]) .hero-grid")
+    .evaluate(
+      (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
+    );
+  expect(gridCols).toBe(2);
+
+  // Present mode disables inline editing inside the real iframe.
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Exit presentation" }),
+  ).toBeVisible();
+  await expect(frame.locator(".os-page[data-idx='0'] h1")).not.toHaveAttribute(
+    "data-oa-inline-leaf",
+    "",
+  );
 });

@@ -775,19 +775,27 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
       )
       .catch(() => {});
   // #2426 B: `[data-oa-ask]` slots for the shell's ask cards (html pages; inert without a shell that knows protocol 8).
-  if (!bridge.raw && (kind === "html" || kind === "markdown"))
+  if (!bridge.raw && (kind === "html" || kind === "markdown")) {
+    let ieMode: boolean | undefined;
+    const stopIe = bridge.on((m, o) => {
+      if (m.type === "inlineEdit.mode" && o === bridge.appOrigin)
+        ieMode = m.active;
+    });
     void loadSchemas()
       .then((s) => {
+        stopIe();
         s.createAskSlots?.(bridge, opts.signal);
-        s.createInlineEdit?.(bridge, kind, opts.signal, {
+        const ie = s.createInlineEdit?.(bridge, kind, opts.signal, {
           get: () => api.theme,
           on: (cb) => {
             themeCbs.add(cb);
             return () => themeCbs.delete(cb);
           },
         });
+        if (ieMode) ie?.setActive(true);
       })
-      .catch(() => {});
+      .catch(stopIe);
+  }
   if (bridge.raw) welcomed();
   // Renderer pages (markdown/code/pdf) send their own hello.
   else if (kind === "html" || kind === "design") bridge.hello(kind);
