@@ -292,6 +292,30 @@ export function readAgyConversation(
   );
 }
 
+/**
+ * #5235: removes one conversation's own record (`<pid>.conv.<id>.json` or
+ * `convx`) when its recorded start time matches `procStart`, never touching a
+ * reused pid's record, another conversation's record, or `<pid>.json`.
+ */
+export function removeAgyConversation(
+  busHome: string,
+  pid: number,
+  conversationId: string,
+  procStart: string,
+): boolean {
+  const ref = refOf(conversationId);
+  if (ref === undefined) return false;
+  const file = convFile(busHome, pid, ref);
+  const existing = readAgyFile(file, pid, ref);
+  if (!existing || existing.procStart !== procStart) return false;
+  try {
+    rmSync(file, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The ref a join would accept, else undefined. */
 const refOf = (id: string): string | undefined => {
   const r = AgentRefSchema.safeParse(id);

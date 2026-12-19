@@ -9,10 +9,12 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   AGY_DEFAULT_NAME,
+  AGY_SUBAGENT_REFUSAL,
   claudeSessionsDir,
   isAgy,
   parseT3CodeAgentRef,
   readSessionFile,
+  removeAgyConversation,
 } from "@oa/bus-adapter-claude-code";
 import {
   MIN_PROMPT_ID_VERSION,
@@ -79,6 +81,13 @@ import {
   LINK_HASHES_MAX,
   withLinkHash,
 } from "./agents.ts";
+import {
+  AGY_ENDED_REFUSAL,
+  agyConversationRejection,
+  agyPresenceLockHeld,
+  readAgyConversationMeta,
+  readOneAgyConversationMeta,
+} from "./agy-conversations.ts";
 import { agyCliHome, agyRenamedName, agyRenamedNames } from "./agy-names.ts";
 import {
   type AgyPluginRoute,
@@ -344,6 +353,7 @@ import {
 } from "./update/updater.ts";
 
 export * from "./agents.ts";
+export * from "./agy-conversations.ts";
 export * from "./agy-names.ts";
 export { type AgyPluginRoute, parseAgyPluginHome } from "./agy-procs.ts";
 export * from "./attest.ts";
@@ -730,6 +740,14 @@ export type DaemonDeps = {
     cwdOf?: (pid: number) => string | null;
     /** agy S2b: the bus home a pid was started for (procBusHome). */
     homeOf?: (pid: number) => string | null | undefined;
+    /** #5235: check whether presence locks are held by the agy pids (test/platform seam). */
+    presenceHeld?: (
+      pairs: readonly { ref: string; pid: number }[],
+    ) => Map<string, boolean> | undefined;
+    /** #5235: how often (in sync ticks) to check presence locks; default 1 on Linux, 15 elsewhere. */
+    presenceEvery?: number;
+    /** #5235: consecutive missing-lock checks before reaping a live conversation; default 2. */
+    presenceMisses?: number;
   };
   codex?: CodexAttestDeps & {
     paneStarts?: typeof codexPaneStarts;
@@ -814,11 +832,15 @@ export type Daemon = {
   syncNow: () => void;
 };
 
-/** A refusal's key: CODEX_REFUSALS or T3 Code refusal key, else "other". */
+/** A refusal's key: CODEX_REFUSALS, T3 Code, or Antigravity refusal key, else "other". */
 export const refusalKey = (reason: string): string =>
   Object.entries(CODEX_REFUSALS).find(([, text]) => text === reason)?.[0] ??
   t3codeRefusalKey(reason) ??
-  "other";
+  (reason === AGY_SUBAGENT_REFUSAL
+    ? "subagent"
+    : reason === AGY_ENDED_REFUSAL
+      ? "conversation_killed"
+      : "other");
 
 /** The ids an agent event carries: names, refs and namespaces, never content. */
 const agentFields = (a: AgentRecord, reason?: string): EventFields => ({
@@ -5234,6 +5256,43 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         }
         // agy S3: a watcher speaks for its agy process, never for a conversation.
         if (isAgyWatcher(hello)) return admitAgyWatcher(hello, check.pid);
+        // #5235: reject Antigravity subagents and killed conversations from
+        // registering as standalone live bus agents (consistent with Codex #3662).
+        if (hello.kind === "antigravity") {
+          const agyReason = agyConversationRejection(
+            readOneAgyConversationMeta(agyCliDir, hello.agent_ref),
+          );
+          if (agyReason !== undefined) {
+            const livePrev = agents.byRef(hello.agent_ref);
+            if (livePrev?.live && livePrev.kind === "antigravity") {
+              livePrev.live = false;
+              livePrev.closedBy = "liveness";
+              agyT.closed(livePrev.ref);
+              agyMissedLock.delete(livePrev.ref);
+              if (livePrev.procStart !== undefined)
+                removeAgyConversation(
+                  agHome,
+                  livePrev.pid,
+                  livePrev.ref,
+                  livePrev.procStart,
+                );
+              ev("agent_leave", agentFields(livePrev, agyReason));
+              announceSessions();
+              persistAgy();
+            }
+            ev("agent_refused", {
+              kind: hello.kind,
+              ref: hello.agent_ref,
+              reason: agyReason,
+            });
+            return {
+              error:
+                agyReason === "subagent"
+                  ? AGY_SUBAGENT_REFUSAL
+                  : AGY_ENDED_REFUSAL,
+            };
+          }
+        }
         // Claude's MCP server is a new process per tool call; the session is the identity.
         const pid = check.pid ?? hello.pid;
         if (check.linkOnly) linkOnly.add(hello);
@@ -6099,6 +6158,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * announces every live record).
    */
   const restoreAgy = (rows: AntigravityAgent[], late: boolean) => {
+    // #5235: read metadata once per restore batch to drop leaked subagents and
+    // killed conversations immediately on startup/reconciliation.
+    const metas = readAgyConversationMeta(
+      agyCliDir,
+      rows.map((r) => r.ref),
+    );
     for (const r of rows) {
       if (agents.byRef(r.ref)?.live) {
         agyPending.delete(r.ref);
@@ -6125,6 +6190,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       }
       if (!isAgy(agComm(r.pid) ?? "")) {
         drop("not_agy");
+        continue;
+      }
+      const agyReason = agyConversationRejection(metas?.get(r.ref));
+      if (agyReason !== undefined) {
+        removeAgyConversation(agHome, r.pid, r.ref, r.procStart);
+        drop(agyReason);
         continue;
       }
       const instance = homeInstance(r.cwd);
@@ -7798,22 +7869,107 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * agy S2: an Antigravity record closes when its agy process ends, or its
    * pid now runs something started at another time. A start time that cannot
    * be read right now (a loaded machine) is unknown, not gone.
+   *
+   * #5235: joined conversations are also reaped while the parent agy PID stays
+   * alive when `conversation_summaries.db` identifies them as subagents or
+   * killed, or when an existing `<cliHome>/presence/<ref>.lock` is confirmed
+   * unheld across consecutive checks for an idle DB-tracked conversation.
+   * Unknown/missing DB or lock state never evicts (`#3593`).
    */
+  const agyPresenceEvery = Math.max(
+    1,
+    ag.presenceEvery ?? (process.platform === "linux" ? 1 : 15),
+  );
+  const agyPresenceMisses = Math.max(1, ag.presenceMisses ?? 2);
+  let agyPresenceTick = 0;
+  const agyMissedLock = new Map<string, number>();
   const syncAntigravity = () => {
     let closed = false;
+    const liveJoined: AgentRecord[] = [];
     for (const a of agents.all()) {
       if (a.kind !== "antigravity" || !a.live) continue;
       const gone = !agRunning(a.pid);
       const start = gone ? null : agStart(a.pid);
       const moved =
         start !== null && a.procStart !== undefined && start !== a.procStart;
-      if (!gone && !moved) continue;
+      if (!gone && !moved) {
+        if (!a.starting) liveJoined.push(a);
+        continue;
+      }
       a.live = false;
       a.closedBy = "liveness";
       if (a.starting) a.gone = true;
       closed = true;
       agyT.closed(a.ref);
+      agyMissedLock.delete(a.ref);
       ev("agent_leave", agentFields(a, "process_gone"));
+    }
+    if (liveJoined.length > 0) {
+      const metas = readAgyConversationMeta(
+        agyCliDir,
+        liveJoined.map((a) => a.ref),
+      );
+      const checkPresence = agyPresenceTick === 0;
+      agyPresenceTick = (agyPresenceTick + 1) % agyPresenceEvery;
+      const presenceCandidates: AgentRecord[] = [];
+      for (const a of liveJoined) {
+        const meta = metas?.get(a.ref);
+        const agyReason = agyConversationRejection(meta);
+        if (agyReason !== undefined) {
+          a.live = false;
+          a.closedBy = "liveness";
+          closed = true;
+          agyT.closed(a.ref);
+          agyMissedLock.delete(a.ref);
+          if (a.procStart !== undefined)
+            removeAgyConversation(agHome, a.pid, a.ref, a.procStart);
+          ev("agent_leave", agentFields(a, agyReason));
+          continue;
+        }
+        if (
+          !meta ||
+          meta.notFullyIdle ||
+          (meta.status !== "" && meta.status !== "CASCADE_RUN_STATUS_IDLE")
+        ) {
+          agyMissedLock.delete(a.ref);
+          continue;
+        }
+        if (checkPresence) presenceCandidates.push(a);
+      }
+      if (presenceCandidates.length > 0) {
+        const heldMap = (
+          ag.presenceHeld ?? ((pairs) => agyPresenceLockHeld(agyCliDir, pairs))
+        )(presenceCandidates.map((a) => ({ ref: a.ref, pid: a.pid })));
+        if (heldMap !== undefined) {
+          for (const a of presenceCandidates) {
+            const held = heldMap.get(a.ref);
+            if (held === undefined || held) {
+              agyMissedLock.delete(a.ref);
+              continue;
+            }
+            const misses = (agyMissedLock.get(a.ref) ?? 0) + 1;
+            if (misses < agyPresenceMisses) {
+              agyMissedLock.set(a.ref, misses);
+              continue;
+            }
+            a.live = false;
+            a.closedBy = "liveness";
+            closed = true;
+            agyT.closed(a.ref);
+            agyMissedLock.delete(a.ref);
+            if (a.procStart !== undefined)
+              removeAgyConversation(agHome, a.pid, a.ref, a.procStart);
+            ev("agent_leave", agentFields(a, "conversation_ended"));
+          }
+        }
+      }
+      const liveRefs = new Set(
+        liveJoined.filter((a) => a.live).map((a) => a.ref),
+      );
+      for (const ref of [...agyMissedLock.keys()])
+        if (!liveRefs.has(ref)) agyMissedLock.delete(ref);
+    } else {
+      agyMissedLock.clear();
     }
     if (closed) announceSessions();
     if (agyPending.size > 0)

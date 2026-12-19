@@ -276,8 +276,9 @@ export async function daemonHarness(
       ),
       ...over.codex,
     },
-    // agy S2: never the real ~/.oa-bus/antigravity-agents.json or ~/.gemini/antigravity-cli.
+    // agy S2: never the real ~/.oa-bus/antigravity(-agents.json) or ~/.gemini/antigravity-cli.
     antigravity: {
+      home: mkdtempSync(join(tmpdir(), "ob-agh-")),
       cliHome: mkdtempSync(join(tmpdir(), "ob-agcli-")),
       agentsFile: join(
         mkdtempSync(join(tmpdir(), "ob-ag-")),
