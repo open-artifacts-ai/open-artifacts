@@ -3,6 +3,7 @@
 // can use a recovery decision, and it repeats the safety checks before writing.
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ReleaseError } from "../../packages/bus-daemon/src/update/errors.ts";
 import {
@@ -23,8 +24,9 @@ import {
 } from "./provider-read.ts";
 
 // npm registry CDN propagation lag can return 404 for ~20-35s after a
-// successful publish (observed on v0.539.1 and v0.540.0). Bounded retries
-// wait up to 80s across 8 sleeps (9 attempts) for MissingVersion (404) only.
+// successful publish (observed on v0.539.1 and v0.540.0). Delay the first read 20s,
+// then allow up to 80s of backoff for missing versions inside the 120s cap.
+export const INITIAL_DELAY_MS = 20_000;
 export const PROPAGATION_RETRY_MS = [
   1000, 2000, 4000, 8000, 10000, 15000, 20000, 20000,
 ] as const;
@@ -131,12 +133,13 @@ export async function verifyBusPublication(p: Publication, o: Options) {
       url === exact
         ? {
             retryMs: PROPAGATION_RETRY_MS,
-            totalWaitCapMs: PROPAGATION_WAIT_CAP_MS,
+            totalWaitCapMs: PROPAGATION_WAIT_CAP_MS - INITIAL_DELAY_MS,
             match: (e) => e instanceof MissingVersion,
           }
         : undefined,
     );
 
+  await (o.sleep ?? delay)(INITIAL_DELAY_MS);
   let record: RecordOnNpm;
   try {
     record = (await read(exact)) as RecordOnNpm;

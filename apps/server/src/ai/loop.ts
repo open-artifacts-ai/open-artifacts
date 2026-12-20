@@ -277,7 +277,7 @@ export async function runHostedAiTurn(
     !peer && canConnect(user)
       ? await runtimeFlags(env, user, exec, { allowStale: false })
       : null;
-  const enabled = flags?.[AI_CONNECTORS_FLAG];
+  const enabled = Boolean(env.ASSISTANT_AGENT && flags?.[AI_CONNECTORS_FLAG]);
   const agent = enabled ? assistant(env, user.id) : null;
   if (
     (agent && !isModel(model)) ||
