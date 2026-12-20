@@ -14,7 +14,23 @@ import { Agent } from "agents";
 import { type Env, objectName } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import {
+  BUS_ACK,
+  BUS_ROUTE_TTL,
+  BUS_TEXT_LIMIT,
+  type BusAdmission,
+  type BusPeerMessage,
+  type BusReceipt,
+  type BusRoster,
+  BusSend,
+  busCaller,
+  MAX_BUS_HOPS,
+  MAX_BUS_ROUTES,
+  MAX_PEER_TURNS,
+  MAX_TOTAL_PEER_TURNS,
+} from "./bus.js";
 import { catalog, untrusted } from "./connector-tools.js";
+import { runBusPeerTurn, trackHostedAiTask } from "./dispatch.js";
 import type { HostedAiStatusUpdate } from "./loop.js";
 import { generateStep } from "./provider.js";
 import {
@@ -44,6 +60,11 @@ type Stored = Remote &
     oauthState?: string;
   };
 type Thread = { artifactId: string; threadId: string };
+type BusOrigin = Thread & { chainId: string; peer: string; at: number };
+type BusStart = { sender: string; at: number };
+const BUS_ORIGINS = "bus:origins";
+const BUS_STARTS = "bus:starts";
+
 type Pending = Thread & { call: Invocation; revision: string; expires: number };
 export type Decision = Thread & {
   connectorId: string;
@@ -235,6 +256,135 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       .get(hub.idFromName(`bus:${name.slice("assistant:".length)}`))
       .assistantStatus(update);
   }
+
+  #isMember(userId: string) {
+    return (
+      !!userId &&
+      objectName(this.ctx, this.env) === `assistant:${userId}` &&
+      !this.#kv.get("connectors:erased")
+    );
+  }
+
+  #memberBus(userId: string) {
+    const ns = this.env.BUS_HUB;
+    if (!ns || !this.#isMember(userId)) return null;
+    return ns.get(ns.idFromName(`bus:${userId}`));
+  }
+
+  async listBusAgents(
+    userId: string,
+    artifactId?: string,
+  ): Promise<BusRoster | null> {
+    return (
+      this.#memberBus(userId)?.assistantListAgents(userId, artifactId) ?? null
+    );
+  }
+
+  #origins(at: number) {
+    return (this.#kv.get<BusOrigin[]>(BUS_ORIGINS) ?? []).filter(
+      (o) => at - o.at < BUS_ROUTE_TTL,
+    );
+  }
+
+  async sendBusMessage(
+    userId: string,
+    input: BusSend,
+    thread?: Thread,
+  ): Promise<BusReceipt | null> {
+    const hub = this.#memberBus(userId);
+    if (!hub || !BusSend.safeParse(input).success) return null;
+    // Install correlation before delivery. A fast peer can answer before
+    // this RPC returns. Only the hub can supply the matching receipt ID.
+    const chainId = newId();
+    if (thread) {
+      const at = Date.now();
+      this.#kv.put(BUS_ORIGINS, [
+        ...this.#origins(at).slice(1 - MAX_BUS_ROUTES),
+        { ...thread, chainId, peer: input.to, at },
+      ]);
+    }
+    const result = await hub.assistantSendMessage(
+      userId,
+      input,
+      chainId,
+      thread?.artifactId,
+    );
+    if (thread && !result.ok)
+      this.#kv.put(
+        BUS_ORIGINS,
+        this.#origins(Date.now()).filter((o) => o.chainId !== chainId),
+      );
+    return { ...result };
+  }
+
+  async receiveBusMessage(
+    userId: string,
+    message: BusPeerMessage,
+  ): Promise<BusAdmission> {
+    if (
+      !this.#isMember(userId) ||
+      !message.text.trim() ||
+      message.text.length > BUS_TEXT_LIMIT
+    )
+      return "unavailable";
+    if (
+      !Number.isInteger(message.hop) ||
+      message.hop < 1 ||
+      message.hop > MAX_BUS_HOPS
+    )
+      return "hop_limit";
+    const auth = await busCaller(this.env, userId);
+    if (!auth || !this.#isMember(userId)) return "unavailable";
+
+    if (BUS_ACK.test(message.text.trim())) return "accepted";
+
+    // Synchronous read / charge / consume after auth, before any more I/O.
+    const now = Date.now();
+    const starts = (this.#kv.get<BusStart[]>(BUS_STARTS) ?? []).filter(
+      (s) => now - s.at < 60_000,
+    );
+    if (
+      starts.length >= MAX_TOTAL_PEER_TURNS ||
+      starts.filter((s) => s.sender === message.senderId).length >=
+        MAX_PEER_TURNS
+    )
+      return "rate_limited";
+    this.#kv.put(BUS_STARTS, [
+      ...starts,
+      { sender: message.senderId, at: now },
+    ]);
+    const origins = this.#origins(now);
+    const origin =
+      message.hop === MAX_BUS_HOPS
+        ? origins.find((o) => o.chainId === message.chainId)
+        : undefined;
+    this.#kv.put(
+      BUS_ORIGINS,
+      origins.filter((o) => o !== origin),
+    );
+
+    // Return once credit reservation succeeds, without waiting for inference.
+    return new Promise<BusAdmission>((resolve) => {
+      trackHostedAiTask(
+        runBusPeerTurn(this.env, auth, message, origin, () =>
+          resolve("accepted"),
+        ).catch((err) => {
+          const reason =
+            err instanceof ApiError &&
+            (err.code === "insufficient_credits" ||
+              err.code === "hosted_ai_credits_exhausted")
+              ? "insufficient_credits"
+              : err instanceof ApiError && err.code === "rate_limited"
+                ? "rate_limited"
+                : "unavailable";
+          logWarn("assistant_peer_turn_failed", reason);
+          resolve(reason);
+        }),
+        this.ctx,
+      );
+    });
+  }
+
   async servers() {
     return this.#all()
       .filter((c) => attached(c) && c.status === "connected")
@@ -251,7 +401,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
   async eraseConnectors() {
     if (this.#busy.size) return false;
     this.ctx.storage.transactionSync(() => {
-      for (const prefix of ["connector:", "pending:", "/Open Artifacts/"]) {
+      for (const prefix of [
+        "connector:",
+        "pending:",
+        "bus:",
+        "/Open Artifacts/",
+      ]) {
         for (const [k] of this.#kv.list({ prefix })) this.#kv.delete(k);
       }
       this.#kv.put("connectors:erased", true);

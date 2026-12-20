@@ -72,10 +72,22 @@ import {
   type BusNotice,
   type BusRole,
   type BusRoleProposal,
+  HOSTED_AI_AGENT_NAME,
+  HOSTED_AI_IDENTITY_KIND,
+  HOSTED_AI_IDENTITY_NAMESPACE,
   NOTICE_SENDER,
   roleCardPath,
   viewerPath,
 } from "@oa/shared";
+import {
+  BUS_ACK,
+  BUS_ROUTE_TTL,
+  BUS_TEXT_LIMIT,
+  type BusAdmission,
+  BusSend,
+  busCaller,
+  MAX_BUS_ROUTES,
+} from "../ai/bus.js";
 import type { HostedAiStatusUpdate } from "../ai/loop.js";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -102,11 +114,13 @@ import {
   migrateExclusively,
 } from "../multitenant/do-snapshot.js";
 import {
+  authorizePage,
   canReplayAgentAction,
   currentDecisionAudience,
   decisionFollowers,
   decisionSubscriptionsEnabled,
   pruneDecisionFollows,
+  readProjectsForPages,
   settleQueuedAgentAction,
 } from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -3788,7 +3802,7 @@ function resolveTarget(
       const one1 = first[0];
       // A live agent resolves alone. A vacant or away role (#1816) is one
       // candidate among the away agents of the other linked namespaces.
-      if (one1 && one1.ok && one1.agent.live === 1) return one1;
+      if (one1?.ok && one1.agent.live === 1) return one1;
       const found = new Map<string, Resolution>(lives);
       for (const ns of linked) {
         if (liveNs.has(ns)) continue;
@@ -5259,6 +5273,186 @@ export class BusHub extends DurableObject<Env> {
     hub.#heldBytes = 0;
   }
 
+  // The hosted agent has no daemon or machine. It is global *within this
+  // member's hub*, just like the owner's global sessions. Never synthesize
+  // a machine row or expose it through the dashboard machine snapshot.
+  async #assistantIdentity(
+    userId: string | null,
+    artifactId?: string,
+  ): Promise<AgentRow | null> {
+    if (!userId || userId !== this.#userId()) return null;
+    const auth = await busCaller(this.env, userId);
+    if (auth?.caller.kind !== "user") return null;
+    // A project page narrows outbound reach to that project, direct links
+    // and globals. Neither the model nor the peer chooses the source scope.
+    let project: string | undefined;
+    if (artifactId) {
+      await authorizePage(this.env, auth.caller, artifactId, "view");
+      const projects = await readProjectsForPages(this.env, auth.caller, [
+        artifactId,
+      ]);
+      project = projects.get(artifactId)?.namespace;
+    }
+    const { kv, sql } = this.ctx.storage;
+    let identity = kv.get<{ id: string; name: string }>("assistant:identity");
+    const now = this.#now();
+    if (!identity) {
+      // The wire needs a base58 ID, unlike the hosted comment identity.
+      // Reserve through the same ledger as local names and roles. Never
+      // take over a pre-existing agent, former name, mint, or vacant role.
+      const id = newId();
+      const assigned = assignName(
+        sql,
+        HOSTED_AI_IDENTITY_NAMESPACE,
+        HOSTED_AI_AGENT_NAME,
+        true,
+        id,
+        now,
+      );
+      const name = assigned.name;
+      commitName(
+        sql,
+        id,
+        {
+          name,
+          mint: {
+            name,
+            lname: name.toLowerCase(),
+            lbase: HOSTED_AI_AGENT_NAME.toLowerCase(),
+          },
+        },
+        { namespace: HOSTED_AI_IDENTITY_NAMESPACE, global: true },
+        now,
+      );
+      identity = { id, name };
+      kv.put("assistant:identity", identity);
+    }
+    return {
+      ...identity,
+      namespace: project ?? HOSTED_AI_IDENTITY_NAMESPACE,
+      kind: HOSTED_AI_IDENTITY_KIND,
+      live: 1,
+      global: project ? 0 : 1,
+      machineId: "",
+      nativeRef: identity.id,
+      lastName: null,
+      updatedAt: now,
+      sessionStartRowid: 0,
+    };
+  }
+
+  async assistantListAgents(userId: string, artifactId?: string) {
+    const sender = await this.#assistantIdentity(userId, artifactId);
+    if (!sender) return null;
+    const frame = roster(
+      this.ctx,
+      sender,
+      frameId(),
+      false,
+      this.#now(),
+      false,
+      true,
+    );
+    const scope = new Set([
+      sender.namespace,
+      ...scopeNamespaces(this.ctx.storage.sql, sender, true, false),
+    ]);
+    if (frame.type !== "roster") return null;
+    return {
+      ok: true as const,
+      roles: listRoles(this.ctx.storage.sql, OWNER_ORG_ID, this.#maxRoles)
+        .filter(
+          (role) =>
+            !role.vacant &&
+            !role.awayHolder &&
+            !role.autoName &&
+            (sender.global === 1 || scope.has(role.namespace)),
+        )
+        .map(({ name, namespace }) => ({ name, namespace })),
+      agents: frame.agents.map(({ bus_name, namespace, state }) => ({
+        name: bus_name,
+        namespace,
+        state,
+      })),
+    };
+  }
+
+  async assistantSendMessage(
+    userId: string,
+    input: BusSend,
+    chainId: string,
+    artifactId?: string,
+  ) {
+    const sender = await this.#assistantIdentity(userId, artifactId);
+    if (!sender || !isId(chainId) || !BusSend.safeParse(input).success)
+      return { ok: false as const, error: "bus_unavailable" };
+    if (input.to.toLowerCase() === sender.name.toLowerCase())
+      return { ok: false as const, error: "self_send" };
+    const now = this.#now();
+    const res = resolveTarget(
+      this.ctx.storage.sql,
+      sender,
+      input.to,
+      input.to_namespace,
+      now,
+      true,
+    );
+    if (!res.ok) return { ok: false as const, error: res.reason };
+    if (!res.agent.live) return { ok: false as const, error: "closed" };
+    const frame: SendFrame = {
+      v: 1,
+      type: "send",
+      id: chainId,
+      from_ref: sender.id,
+      to_name: input.to,
+      to_namespace: input.to_namespace,
+      body: input.text,
+    };
+    const result = this.#queueMail(
+      null,
+      frame,
+      // Always reply to the stable hosted address, even for a scoped send.
+      { ...sender, namespace: HOSTED_AI_IDENTITY_NAMESPACE },
+      res,
+      payloadHash(frame, sender),
+      now,
+      chainId,
+    );
+    if (result.ok) {
+      const target = res.agent;
+      const routes = this.#assistantRoutes(now);
+      routes.push({
+        agentId: target.id,
+        namespace: target.namespace,
+        name: target.name,
+        chainId,
+        at: now,
+        hop: 1,
+      });
+      this.ctx.storage.kv.put(
+        "assistant:routes",
+        routes.slice(-MAX_BUS_ROUTES),
+      );
+    }
+    await this.#commitArm();
+    return result;
+  }
+
+  #assistantRoutes(now: number) {
+    return (
+      this.ctx.storage.kv.get<
+        {
+          agentId: string;
+          namespace: string;
+          name: string;
+          chainId: string;
+          at: number;
+          hop: number;
+        }[]
+      >("assistant:routes") ?? []
+    ).filter((r) => now - r.at < BUS_ROUTE_TTL);
+  }
+
   /** Only the member's AssistantAgent reports here. No prompts or page content. */
   async assistantStatus(update: HostedAiStatusUpdate) {
     this.ctx.storage.kv.put("assistant:status", { ...update, at: this.#now() });
@@ -5340,7 +5534,17 @@ export class BusHub extends DurableObject<Env> {
       name.toLowerCase(),
       this.#now(),
     );
-    return rows.map(({ until, ...row }) => ({ ...row, expiresAt: iso(until) }));
+    const assistant = this.ctx.storage.kv.get<{ name: string }>(
+      "assistant:identity",
+    );
+    return rows.map(({ until, ...row }) => ({
+      ...row,
+      holder:
+        row.kind === "minted" && row.name === assistant?.name
+          ? assistant.name
+          : row.holder,
+      expiresAt: iso(until),
+    }));
   }
 
   /**
@@ -9192,34 +9396,61 @@ export class BusHub extends DurableObject<Env> {
       }
       case "list":
         if (sender) {
-          const sendRoster = () => {
-            if (ws.readyState !== OPEN) return;
-            sendFrame(
-              ws,
-              roster(
-                this.ctx,
-                sender,
-                f.id,
-                renameGated(ws),
-                this.#now(),
-                mailboxGated(ws),
-                linksGated(ws),
-                reachGated(ws),
-                waitingGated(ws),
-                waitingPermissionGated(ws),
-                hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
-                hasCap(attachmentOf(ws), BUS_CAPS.selfRole),
-              ),
+          const sendRoster = async () => {
+            const peer = await this.#assistantIdentity(this.#userId()).catch(
+              () => null,
             );
+            if (ws.readyState !== OPEN || isReplaced(ws) || isRevokedSocket(ws))
+              return;
+            const current = registeredAgent(sql, machineId, sender.nativeRef);
+            if (!current || current.id !== sender.id) return;
+            const frame = roster(
+              this.ctx,
+              current,
+              f.id,
+              renameGated(ws),
+              this.#now(),
+              mailboxGated(ws),
+              linksGated(ws),
+              reachGated(ws),
+              waitingGated(ws),
+              waitingPermissionGated(ws),
+              hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
+              hasCap(attachmentOf(ws), BUS_CAPS.selfRole),
+            );
+            if (
+              peer &&
+              frame.type === "roster" &&
+              frame.agents.length < LIMITS.maxRosterAgents
+            )
+              frame.agents.push({
+                bus_name: peer.name,
+                namespace: peer.namespace,
+                global: true,
+                kind: peer.kind,
+                state: "live",
+              });
+            sendFrame(ws, frame);
           };
           const flushing = this.#noticeFlush.get(ws);
           if (flushing) return flushing.then(sendRoster);
-          sendRoster();
+          return sendRoster();
         }
         return;
       case "send":
-        if (sender) this.#send(ws, f, sender);
-        return;
+        if (!sender) return;
+        if (
+          this.env.ASSISTANT_AGENT &&
+          this.env.AI &&
+          f.to_name.toLowerCase() ===
+            (
+              this.ctx.storage.kv.get<{ name: string }>("assistant:identity")
+                ?.name ?? HOSTED_AI_AGENT_NAME
+            ).toLowerCase()
+        ) {
+          return this.#checkAssistantSend(ws, f, sender);
+        }
+        return this.#send(ws, f, sender);
       case "deliver_queued":
         this.#deliverQueued(f, machineId);
         return;
@@ -10680,13 +10911,40 @@ export class BusHub extends DurableObject<Env> {
 
   // -------------------------------------------------------------------- mail
 
+  async #checkAssistantSend(ws: WebSocket, f: SendFrame, sender: AgentRow) {
+    // Direct sends can precede the first list. Recheck registration after
+    // membership I/O, then claim the send key in the same turn as routing.
+    const peer = await this.#assistantIdentity(this.#userId()).catch(
+      () => null,
+    );
+    const current = registeredAgent(
+      this.ctx.storage.sql,
+      sender.machineId,
+      sender.nativeRef,
+    );
+    if (
+      !current ||
+      current.id !== sender.id ||
+      isRevokedSocket(ws) ||
+      isReplaced(ws)
+    )
+      return;
+    const pending = this.#send(ws, f, current, peer);
+    await this.#commitArm();
+    await pending;
+  }
+
   /**
    * The receipt row is written before any delivery attempt, so a receipt never
-   * claims more than happened. A refusal stores nothing, not even a send key
-   * (B14): it delivered nothing, so a resend with the same id is evaluated
-   * again.
+   * claims more than happened. A routing refusal stores nothing (B14).
+   * A refusal from an addressed recipient after dispatch is a final receipt.
    */
-  #send(ws: WebSocket, f: SendFrame, sender: AgentRow): void {
+  #send(
+    ws: WebSocket,
+    f: SendFrame,
+    sender: AgentRow,
+    checked?: AgentRow | null,
+  ): Promise<void> | undefined {
     const sql = this.ctx.storage.sql;
     const now = this.#now();
     // B14: dedupe on (sender agent id, frame id) before anything else.
@@ -10700,6 +10958,34 @@ export class BusHub extends DurableObject<Env> {
       return;
     }
     if (key.dropped && this.#sendKeys !== null) this.#sendKeys--;
+    const userId = checked && this.#userId();
+    if (
+      checked &&
+      userId &&
+      checked.name.toLowerCase() === f.to_name.toLowerCase()
+    ) {
+      if (f.to_id && f.to_id !== checked.id) {
+        refuseSend(ws, f.id, "agent_gone");
+        return;
+      }
+      if (
+        f.to_namespace &&
+        f.to_namespace !== checked.namespace &&
+        f.to_namespace !== sender.namespace
+      ) {
+        refuseSend(ws, f.id, "other_namespace");
+        return;
+      }
+      return this.#sendToAssistant(
+        ws,
+        f,
+        sender,
+        checked,
+        userId,
+        key.hash,
+        now,
+      );
+    }
     const res = resolveTarget(
       sql,
       sender,
@@ -10724,6 +11010,24 @@ export class BusHub extends DurableObject<Env> {
       refuseSend(ws, f.id, res.reason);
       return;
     }
+    const result = this.#queueMail(ws, f, sender, res, key.hash, now, newId());
+    if (!result.ok) {
+      if (result.error === "rate_limited")
+        sendError(ws, f.id, "rate_limited", SEND_KEYS_MESSAGE);
+      else refuseSend(ws, f.id, result.error);
+    }
+  }
+
+  #queueMail(
+    ws: WebSocket | null,
+    f: SendFrame,
+    sender: AgentRow,
+    res: Extract<Resolution, { ok: true }>,
+    hash: string,
+    now: number,
+    msgId: string,
+  ) {
+    const sql = this.ctx.storage.sql;
     const target = res.agent;
     const size = utf8Bytes(f.body);
     // #3539: if replace_key is set, find earlier pending mail from this sender
@@ -10750,12 +11054,10 @@ export class BusHub extends DurableObject<Env> {
       inboxFull(sql, target, size, freedCount, freedBytes) ||
       this.#hubFull(size - freedBytes, now)
     ) {
-      refuseSend(ws, f.id, "mailbox_full");
-      return;
+      return { ok: false, error: "mailbox_full" } as const;
     }
     if (!this.#roomForKey(sender.id)) {
-      sendError(ws, f.id, "rate_limited", SEND_KEYS_MESSAGE);
-      return;
+      return { ok: false, error: "rate_limited" } as const;
     }
     for (const old of superseded) {
       sql.exec(
@@ -10771,7 +11073,6 @@ export class BusHub extends DurableObject<Env> {
         this.#hubBytes.n = Math.max(0, this.#hubBytes.n - old.size);
     }
 
-    const msgId = newId();
     if (this.#hubBytes) this.#hubBytes.n += size;
     // #1295: mail lives MAILBOX_RETAIN_MS, but never past an away agent's
     // reservation (#4280: away_since + AWAY_RETAIN_MS).
@@ -10813,7 +11114,7 @@ export class BusHub extends DurableObject<Env> {
       f.replace_key ?? null,
     );
     const viaRole = res.viaRole === true;
-    insertSendKey(sql, sender.id, f.id, key.hash, msgId, now, viaRole);
+    insertSendKey(sql, sender.id, f.id, hash, msgId, now, viaRole);
     if (this.#sendKeys !== null) this.#sendKeys++;
     this.#arm(now + SEND_KEY_RETAIN_MS + 1);
     // Write-on-miss: an offline machine (agent queued), an oversized body, a
@@ -10823,18 +11124,26 @@ export class BusHub extends DurableObject<Env> {
     else storeBody(sql, msgId, target.id, f.body, now, expiresAt);
     this.#arm(expiresAt);
     if (held) this.#arm(now + LIMITS.ackTimeoutMs);
-    sendFrame(ws, {
-      v: 1,
-      id: f.id,
-      type: "receipt",
+    if (ws)
+      sendFrame(ws, {
+        v: 1,
+        id: f.id,
+        type: "receipt",
+        msg_id: msgId,
+        state: "pending",
+        ...(toNameShown(ws, f.to_name, target.name, viaRole)
+          ? { to_name: target.name }
+          : {}),
+        ...queuedWire(ws, this.ctx, target.id, now),
+      });
+    const result = {
+      ok: true as const,
       msg_id: msgId,
-      state: "pending",
-      ...(toNameShown(ws, f.to_name, target.name, viaRole)
-        ? { to_name: target.name }
-        : {}),
-      ...queuedWire(ws, this.ctx, target.id, now),
-    });
-    if (!socket) return;
+      to: target.name,
+      namespace: target.namespace,
+      state: socket ? "pending" : "queued",
+    };
+    if (!socket) return result;
 
     const head = {
       v: 1,
@@ -10854,6 +11163,112 @@ export class BusHub extends DurableObject<Env> {
     } as const;
     if (inline) sendFrame(socket, { ...head, body: f.body });
     else sendFrame(socket, { ...head, notice: { size, msg_id: msgId } });
+    return result;
+  }
+
+  async #sendToAssistant(
+    ws: WebSocket,
+    f: SendFrame,
+    sender: AgentRow,
+    target: AgentRow,
+    userId: string,
+    hash: string,
+    now: number,
+  ) {
+    const ns = this.env.ASSISTANT_AGENT;
+    if (!ns) return refuseSend(ws, f.id, "unknown_agent");
+    if (f.body.length > BUS_TEXT_LIMIT)
+      return refuseSend(ws, f.id, "too_large");
+    if (!this.#roomForKey(sender.id))
+      return sendError(ws, f.id, "rate_limited", SEND_KEYS_MESSAGE);
+    const sql = this.ctx.storage.sql;
+    const msgId = newId();
+    // Reserve the receipt and dedupe key synchronously before RPC. No peer
+    // body is persisted and an interrupted delivery expires without replay.
+    sql.exec(
+      `insert into receipts (id,org_id,namespace,to_agent,to_name,from_agent,from_name,state,size,created_at,expires_at)
+      values (?,?,?,?,?,?,?,'pending',?,?,?)`,
+      msgId,
+      OWNER_ORG_ID,
+      sender.namespace,
+      target.id,
+      target.name,
+      sender.id,
+      sender.name,
+      utf8Bytes(f.body),
+      now,
+      now + 60000,
+    );
+    insertSendKey(sql, sender.id, f.id, hash, msgId, now, false);
+    if (this.#sendKeys !== null) this.#sendKeys++;
+    this.#arm(now + 60000);
+    this.#arm(now + SEND_KEY_RETAIN_MS + 1);
+    // The wire has no trusted reply-to message field. Consume only an exact
+    // session + namespace match, never guess between overlapping requests.
+    const routes = this.#assistantRoutes(now);
+    const matches = routes.filter(
+      (r) => r.agentId === sender.id && r.namespace === sender.namespace,
+    );
+    const route =
+      matches.length === 1 && matches[0].name === sender.name
+        ? matches[0]
+        : undefined;
+    if (matches.length && !BUS_ACK.test(f.body.trim()))
+      this.ctx.storage.kv.put(
+        "assistant:routes",
+        routes.filter((r) => !matches.includes(r)),
+      );
+    let admission: BusAdmission;
+    try {
+      admission = await ns
+        .get(ns.idFromName(`assistant:${userId}`))
+        .receiveBusMessage(userId, {
+          from: sender.name,
+          senderId: sender.id,
+          namespace: sender.namespace,
+          text: f.body,
+          chainId: route?.chainId ?? msgId,
+          hop: (route?.hop ?? 0) + 1,
+        });
+    } catch {
+      admission = "unavailable";
+    }
+    const at = this.#now();
+    const delivered = admission === "accepted";
+    const state = delivered ? "delivered" : "refused";
+    const reason = delivered
+      ? null
+      : admission === "rate_limited"
+        ? "inbox_full"
+        : "closed";
+    if (
+      !sql
+        .exec(
+          "update receipts set state=?, reason=?, final_at=?, acked_at=? where id=? and state='pending' returning id",
+          state,
+          reason,
+          at,
+          delivered ? at : null,
+          msgId,
+        )
+        .toArray().length
+    )
+      return;
+    finalizeKey(sql, msgId, at);
+    if (delivered)
+      sendFrame(ws, {
+        v: 1,
+        type: "receipt",
+        id: f.id,
+        msg_id: msgId,
+        state: "pending",
+      });
+    else if (admission === "rate_limited")
+      sendError(ws, f.id, "rate_limited", "Assistant message limit reached.");
+    else if (admission === "insufficient_credits")
+      sendError(ws, f.id, "internal", "Insufficient AI credits.");
+    else refuseSend(ws, f.id, "closed");
+    this.#tell(msgId, sender.id, state, reason);
   }
 
   /** #1295: whether `size` more bytes would pass HUB_MAILBOX_BYTES_CAP. */

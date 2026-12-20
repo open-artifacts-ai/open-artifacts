@@ -1,4 +1,4 @@
-import { evictDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { assistant } from "../../src/ai/assistant-agent.js";
@@ -58,4 +58,42 @@ it("keeps the same member's personal connectors and status separate across hoste
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("routes the same member's Assistant to the correct installation's bus", async () => {
+  async function setup(install: string, name: string) {
+    const workspace = withTenantEnv(
+      env as unknown as SharedEnv,
+      tenant(install),
+    );
+    await workspace.DB.prepare(
+      "insert into users(id,email,name,role,created_at) values('same',?,'Owner','owner',1)",
+    )
+      .bind(workspace.OWNER_EMAIL)
+      .run();
+    const hub = workspace.BUS_HUB?.getByName("bus:same");
+    if (!hub) throw new Error("Missing bus");
+    await runInDurableObject(hub, (instance, state) => {
+      Object.assign((instance as unknown as { env: object }).env, {
+        AI: { run: vi.fn() },
+        FLAG_OVERRIDES: "agents.hosted_ai=true",
+      });
+      state.storage.sql.exec(
+        "insert into agents(id,org_id,namespace,name,kind,machine_id,native_ref,live,updated_at) values('same','owner','work',?,'codex','m','peer',1,1)",
+        name,
+      );
+    });
+    return assistant(workspace, "same");
+  }
+  const a = await setup("ia5362aaaaaa", "Product");
+  const b = await setup("ib5362bbbbbb", "Design");
+  expect(
+    (await a.listBusAgents("same"))?.agents.map((agent) => agent.name),
+  ).toEqual(["Product"]);
+  expect(
+    (await b.listBusAgents("same"))?.agents.map((agent) => agent.name),
+  ).toEqual(["Design"]);
+  expect(
+    await a.sendBusMessage("same", { to: "Design", text: "Review" }),
+  ).toMatchObject({ ok: false, error: "unknown_agent" });
 });
