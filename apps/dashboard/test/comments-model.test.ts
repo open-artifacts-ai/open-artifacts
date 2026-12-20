@@ -7,6 +7,7 @@ import {
   numbering,
 } from "../src/viewer/comments/model";
 import {
+  noteSubmitSeq,
   recordNoteSubmitSeq,
   resetNoteSubmitSeqs,
   transferNoteSubmitSeq,
@@ -260,6 +261,32 @@ describe("arrange", () => {
       "tmp-first",
       "older",
     ]);
+
+    // First completes AFTER Second and receives a LATER server timestamp:
+    // final order still stays [srv-second, srv-first, older].
+    transferNoteSubmitSeq("tmp-first", "srv-first");
+    const rSettled = arrange(
+      [
+        note("srv-first", "2026-12-20T01:55:25.000Z"),
+        note("srv-second", "2026-12-20T01:55:20.000Z"),
+        note("older", "2026-12-20T01:55:10.000Z"),
+      ],
+      new Map(),
+    );
+    expect(rSettled.ordered.map((x) => x.id)).toEqual([
+      "srv-second",
+      "srv-first",
+      "older",
+    ]);
+  });
+
+  it("prunes old note submission sequences so the map stays bounded (#5281)", () => {
+    for (let i = 1; i <= 120; i++) {
+      recordNoteSubmitSeq(`tmp-${i}`);
+    }
+    expect(noteSubmitSeq("tmp-1")).toBeUndefined();
+    expect(noteSubmitSeq("tmp-20")).toBeUndefined();
+    expect(noteSubmitSeq("tmp-120")).toBe(120);
   });
 });
 

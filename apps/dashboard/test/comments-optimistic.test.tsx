@@ -397,6 +397,33 @@ describe("overlayPending", () => {
     ]);
     expect(out.open).toBe(3);
   });
+
+  it("does not let an unrelated inline thread with identical body consume a pending page note (#5281)", () => {
+    const inlineSameBody: CommentThread = {
+      id: "t-inline-same",
+      anchor: {
+        kind: "text",
+        version: 1,
+        exact: "hero headline",
+        prefix: "",
+        suffix: "",
+      },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-12-20T01:55:00.000Z",
+      comments: [mine("c-inline-same", "Identical words")],
+    };
+    const out = overlayPending(list([inlineSameBody]), [
+      pend(null, "Identical words", []),
+    ]);
+    expect(out.threads.map((t) => t.id)).toEqual([
+      "tmp-t-Identical words",
+      "t-inline-same",
+    ]);
+    expect(out.open).toBe(2);
+  });
 });
 
 describe("picking an option on an ask shows at once", () => {

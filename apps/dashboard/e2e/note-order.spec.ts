@@ -81,30 +81,43 @@ for (const layout of ["top_nav_v2", "legacy"] as const) {
         const threads = page.locator("[data-thread]");
         await expect.poll(() => threads.count()).toBeGreaterThan(2);
 
-        // Scroll the comments scroller down to a nonzero offset before submit
-        // to verify scroll recovery brings the new note fully into view.
-        await composer.evaluate((el) => {
+        const body = `New page note ${layout} ${w} ${scheme}`;
+        await box.fill(body);
+
+        // Scroll the comments scroller down to a nonzero offset right before
+        // submitting, assert scrollTop > 0, and submit via keyboard so
+        // Playwright does not auto-scroll the container back before onSubmit.
+        const scrolledTo = await composer.evaluate((el) => {
           for (let n = el.parentElement; n; n = n.parentElement) {
             const o = getComputedStyle(n).overflowY;
             if (o === "auto" || o === "scroll") {
               n.scrollTop = 80;
-              break;
+              return n.scrollTop;
             }
           }
+          return 0;
         });
+        expect(scrolledTo).toBeGreaterThan(0);
 
-        const body = `New page note ${layout} ${w} ${scheme}`;
-        await box.fill(body);
-        await composer
-          .getByRole("button", { name: "Comment", exact: true })
-          .click();
+        await box.press("Control+Enter");
 
-        // Immediately on submit (while POST is in flight), the optimistic note
-        // is first, fully visible, and positioned right below the composer.
+        // Immediately on submit (while POST is in flight), scroll recovers to 0
+        // and the optimistic note is first, fully visible, right below composer.
         await expect(threads.first()).toContainText(body);
         await expect(
           threads.first().locator("[data-comment][data-sending]"),
         ).toBeVisible();
+        await expect
+          .poll(() =>
+            composer.evaluate((el) => {
+              for (let n = el.parentElement; n; n = n.parentElement) {
+                const o = getComputedStyle(n).overflowY;
+                if (o === "auto" || o === "scroll") return n.scrollTop;
+              }
+              return -1;
+            }),
+          )
+          .toBe(0);
         await expectCardRightBelowComposer(composer, threads.first());
 
         // Release POST and verify it stays first and fully visible after reconciliation.

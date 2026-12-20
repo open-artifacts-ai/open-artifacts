@@ -175,6 +175,26 @@ const usePending = (id: string) =>
 
 export { isSending };
 
+/** True when two thread anchors target the same kind and location. */
+function sameAnchor(
+  a: CommentThread["anchor"],
+  b: CommentThread["anchor"],
+): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "note" && b.kind === "note") {
+    return a.suggestionId === b.suggestionId;
+  }
+  if (a.kind === "text" && b.kind === "text") {
+    return (
+      a.exact === b.exact && a.prefix === b.prefix && a.suffix === b.suffix
+    );
+  }
+  if (a.kind === "pin" && b.kind === "pin") {
+    return a.x === b.x && a.y === b.y && a.artboardId === b.artboardId;
+  }
+  return true;
+}
+
 /** The list with each pending post laid over it, minus the ones the list already carries. */
 export function overlayPending(
   data: CommentList,
@@ -195,14 +215,15 @@ export function overlayPending(
       const hit = threads.find((t) => {
         const first = t.comments[0];
         return (
-          !isSending(t.id) && !p.known.has(t.id) && first && landed(first, p)
+          !isSending(t.id) &&
+          !p.known.has(t.id) &&
+          (!p.tmpThread || sameAnchor(t.anchor, p.tmpThread.anchor)) &&
+          first &&
+          landed(first, p)
         );
       });
       if (hit?.comments[0]) {
         claimed.add(hit.comments[0].id);
-        if (p.tmpThread?.anchor.kind === "note") {
-          transferNoteSubmitSeq(p.tmpThread.id, hit.id);
-        }
         continue;
       }
       if (p.tmpThread) {
@@ -427,13 +448,13 @@ function landed(
 ) {
   const first = "comments" in server ? server.comments[0] : server;
   if (first?.notice) recordNotice(first.id, first.notice);
+  if (p.thread === null && p.tmpThread?.anchor.kind === "note") {
+    transferNoteSubmitSeq(p.tmpThread.id, (server as CommentThread).id);
+  }
   qc.setQueryData<CommentList>(commentsKey(id), (list) => {
     if (!list) return list;
     if (p.thread === null) {
       const t = server as CommentThread;
-      if (p.tmpThread?.anchor.kind === "note") {
-        transferNoteSubmitSeq(p.tmpThread.id, t.id);
-      }
       if (list.threads.some((x) => x.id === t.id)) return list;
       return {
         ...list,
@@ -451,7 +472,19 @@ function landed(
         : { ...t, comments: [...t.comments, c] },
     );
   });
-  setPending(id, (cur) => cur.filter((x) => x.tmp !== p.tmp));
+  const settledIds =
+    p.thread === null
+      ? [(server as CommentThread).id, ...(first ? [first.id] : [])]
+      : [(server as Comment).id];
+  setPending(id, (cur) =>
+    cur
+      .filter((x) => x.tmp !== p.tmp)
+      .map((x) => {
+        const known = new Set(x.known);
+        for (const sid of settledIds) known.add(sid);
+        return { ...x, known };
+      }),
+  );
 }
 
 const knownIds = (list: CommentList | undefined) => {

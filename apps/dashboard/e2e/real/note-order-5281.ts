@@ -43,7 +43,7 @@ for (const [w, h, scheme] of [
       content: "# Status\n\nChecking whole-page comment ordering.",
       comments: true,
     });
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= 8; i++) {
       const res = await page.request.post(R.comments(id), {
         headers,
         data: {
@@ -68,18 +68,7 @@ for (const [w, h, scheme] of [
     });
     await expect(box).toBeVisible();
     const threads = page.locator("[data-thread]");
-    await expect(threads).toHaveCount(4);
-
-    // Scroll down slightly before submitting to confirm scroll recovery.
-    await composer.evaluate((el) => {
-      for (let n = el.parentElement; n; n = n.parentElement) {
-        const o = getComputedStyle(n).overflowY;
-        if (o === "auto" || o === "scroll") {
-          n.scrollTop = 80;
-          break;
-        }
-      }
-    });
+    await expect(threads).toHaveCount(8);
 
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -97,15 +86,39 @@ for (const [w, h, scheme] of [
 
     const body = `Fresh top note ${w} ${scheme}`;
     await box.fill(body);
-    await composer
-      .getByRole("button", { name: "Comment", exact: true })
-      .click();
+
+    // Scroll down right before submitting, assert scrollTop > 0, and submit
+    // via Control+Enter so Playwright does not auto-scroll before onSubmit.
+    const scrolledTo = await composer.evaluate((el) => {
+      for (let n = el.parentElement; n; n = n.parentElement) {
+        const o = getComputedStyle(n).overflowY;
+        if (o === "auto" || o === "scroll") {
+          n.scrollTop = 80;
+          return n.scrollTop;
+        }
+      }
+      return 0;
+    });
+    expect(scrolledTo).toBeGreaterThan(0);
+
+    await box.press("Control+Enter");
 
     try {
       await expect(threads.first()).toContainText(body);
       await expect(
         threads.first().locator("[data-comment][data-sending]"),
       ).toBeVisible();
+      await expect
+        .poll(() =>
+          composer.evaluate((el) => {
+            for (let n = el.parentElement; n; n = n.parentElement) {
+              const o = getComputedStyle(n).overflowY;
+              if (o === "auto" || o === "scroll") return n.scrollTop;
+            }
+            return -1;
+          }),
+        )
+        .toBe(0);
       await expectCardRightBelowComposer(composer, threads.first());
     } finally {
       release();
@@ -129,7 +142,7 @@ for (const [w, h, scheme] of [
       await reloadBtn.click();
     }
     const reopened = page.locator("[data-thread]");
-    await expect(reopened).toHaveCount(5);
+    await expect(reopened).toHaveCount(9);
     await expect(reopened.first()).toContainText(body);
   });
 }

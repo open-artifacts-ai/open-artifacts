@@ -44,7 +44,6 @@ import {
 import { ApiClientError } from "../../api/client";
 import {
   commentError,
-  isSending,
   TooManyMentions,
   useArtifactAgents,
   useCommentErrorCtx,
@@ -159,6 +158,7 @@ import {
   SuggestionRailTabs,
 } from "./SuggestionCards";
 import { signInHref } from "./signInHref";
+import { claimNoteReveal, isLatestNoteReveal, isSending } from "./tempId";
 import { useAgentRemoval } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
 import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
@@ -2926,7 +2926,7 @@ export function PinBeside({ frame }: { frame: HTMLElement | null }) {
 }
 
 type NoteSubmitHandle = {
-  isLatest: () => boolean;
+  onSuccess: () => boolean;
   rollback: () => void;
 };
 
@@ -3037,10 +3037,11 @@ function NewThread({
                     .then(
                       (t) => {
                         api.cancelDraft(true);
-                        // #3032 / #5281: reveal only if no newer note was submitted.
+                        // #3032 / #5281: reveal only if no newer note was submitted
+                        // and the user did not manually switch filters while pending.
                         if (
                           "comments" in t &&
-                          (submit ? submit.isLatest() : true)
+                          (submit ? submit.onSuccess() : true)
                         ) {
                           api.reveal(t.id);
                         }
@@ -3144,7 +3145,7 @@ function NoteComposer({
             .then(
               (t) => {
                 if (flat) reset();
-                if ("comments" in t && submit.isLatest()) api.reveal(t.id);
+                if ("comments" in t && submit.onSuccess()) api.reveal(t.id);
                 return t;
               },
               (err) => {
@@ -3316,31 +3317,85 @@ export function CommentsBody({
     }
     return [notes, anchored] as const;
   }, [ordered]);
-  const latestNoteSubmit = useRef(0);
+  const userFilterGen = useRef(0);
+  const autoFilter = useRef<{
+    gen: number;
+    prevAsks: boolean;
+    prevResolved: boolean;
+    prevRail: RailFilter;
+    inFlight: number;
+    anySucceeded: boolean;
+  } | null>(null);
+  const onUserRailFilter = useCallback((next: RailFilter) => {
+    userFilterGen.current += 1;
+    autoFilter.current = null;
+    setRailFilter(next);
+  }, []);
   const beforeNoteSubmit = useCallback(
     (anchorEl: HTMLElement | null): NoteSubmitHandle => {
-      const seq = ++latestNoteSubmit.current;
+      const artifactId = api.artifactId;
+      const seq = claimNoteReveal(artifactId);
+      const startGen = userFilterGen.current;
       // #5281 (OA Design): switch any filter hiding ordinary whole-page notes
-      // to All immediately on submit, restoring it if the POST fails.
+      // to All immediately on submit, restoring it only if every submission in
+      // this automatic batch fails and the user did not manually change filters.
       const prevAsks = flat && asksOnly;
       const prevResolved = flat && api.showResolved;
       const prevRail = railFilter;
-      if (prevAsks) setAsksOnly?.(false);
-      if (prevResolved) api.setShowResolved(false);
-      if (prevRail === "suggestions") setRailFilter("all");
+      const hides = prevAsks || prevResolved || prevRail === "suggestions";
+      let myAuto: typeof autoFilter.current = null;
+      if (hides) {
+        if (prevAsks) setAsksOnly?.(false);
+        if (prevResolved) api.setShowResolved(false);
+        if (prevRail === "suggestions") setRailFilter("all");
+        myAuto = {
+          gen: startGen,
+          prevAsks,
+          prevResolved,
+          prevRail,
+          inFlight: 1,
+          anySucceeded: false,
+        };
+        autoFilter.current = myAuto;
+      } else if (autoFilter.current && autoFilter.current.gen === startGen) {
+        myAuto = autoFilter.current;
+        myAuto.inFlight += 1;
+      }
       const box = scrollerOf(anchorEl);
       if (box && box.scrollTop > 0) box.scrollTop = 0;
       return {
-        isLatest: () => latestNoteSubmit.current === seq,
+        onSuccess: () => {
+          if (myAuto && autoFilter.current === myAuto) {
+            myAuto.inFlight = Math.max(0, myAuto.inFlight - 1);
+            myAuto.anySucceeded = true;
+            if (myAuto.inFlight === 0) autoFilter.current = null;
+          }
+          return (
+            isLatestNoteReveal(artifactId, seq) &&
+            userFilterGen.current === startGen
+          );
+        },
         rollback: () => {
-          if (latestNoteSubmit.current !== seq) return;
-          if (prevAsks) setAsksOnly?.(true);
-          if (prevResolved) api.setShowResolved(true);
-          if (prevRail === "suggestions") setRailFilter(prevRail);
+          if (
+            !myAuto ||
+            autoFilter.current !== myAuto ||
+            userFilterGen.current !== myAuto.gen
+          ) {
+            return;
+          }
+          myAuto.inFlight = Math.max(0, myAuto.inFlight - 1);
+          if (myAuto.inFlight === 0 && !myAuto.anySucceeded) {
+            autoFilter.current = null;
+            if (myAuto.prevAsks) setAsksOnly?.(true);
+            if (myAuto.prevResolved) api.setShowResolved(true);
+            if (myAuto.prevRail === "suggestions")
+              setRailFilter(myAuto.prevRail);
+          }
         },
       };
     },
     [
+      api.artifactId,
       flat,
       asksOnly,
       api.showResolved,
@@ -3519,7 +3574,7 @@ export function CommentsBody({
       {!flat && !decisions && docSuggestions !== null && (
         <SuggestionRailTabs
           filter={railFilter}
-          onFilter={setRailFilter}
+          onFilter={onUserRailFilter}
           suggestionsCount={suggestions.length}
           commentsCount={openStandaloneCount}
         />
@@ -3619,54 +3674,44 @@ export function CommentsBody({
           )
         ) : (
           <>
-            {showSuggestions && suggestionCards.length > 0 ? (
-              <>
-                {showComments && orderedNotes.length > 0 && (
-                  <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                    {orderedNotes.map(renderThread)}
-                  </ul>
+            {showComments && orderedNotes.length > 0 && (
+              <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                {orderedNotes.map(renderThread)}
+              </ul>
+            )}
+            {showSuggestions && suggestionCards.length > 0 && (
+              <ul
+                aria-label="Suggestions"
+                className="m-0 flex list-none flex-col gap-2.5 p-0"
+              >
+                {suggestionCards.map(
+                  ({ suggestion: s, resolvedOutcome, resolvedThreadIds }) => {
+                    const cardKey = suggestionKey(s.suggestionId, s.authorId);
+                    const paired = pairedThreadsByCardKey.get(cardKey) ?? [];
+                    return (
+                      <SuggestionCard
+                        key={cardKey}
+                        suggestion={s}
+                        pairedThreads={paired}
+                        resolvedOutcome={resolvedOutcome}
+                        resolvedThreadIds={resolvedThreadIds}
+                        api={api}
+                        docSuggestions={docSuggestions}
+                      />
+                    );
+                  },
                 )}
-                <ul
-                  aria-label="Suggestions"
-                  className="m-0 flex list-none flex-col gap-2.5 p-0"
-                >
-                  {suggestionCards.map(
-                    ({ suggestion: s, resolvedOutcome, resolvedThreadIds }) => {
-                      const cardKey = suggestionKey(s.suggestionId, s.authorId);
-                      const paired = pairedThreadsByCardKey.get(cardKey) ?? [];
-                      return (
-                        <SuggestionCard
-                          key={cardKey}
-                          suggestion={s}
-                          pairedThreads={paired}
-                          resolvedOutcome={resolvedOutcome}
-                          resolvedThreadIds={resolvedThreadIds}
-                          api={api}
-                          docSuggestions={docSuggestions}
-                        />
-                      );
-                    },
-                  )}
-                </ul>
-                {showComments && orderedAnchored.length > 0 && (
-                  <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                    {orderedAnchored.map(renderThread)}
-                  </ul>
-                )}
-              </>
-            ) : (
-              <>
-                {showSuggestions &&
-                  !showComments &&
-                  suggestionCards.length === 0 && (
-                    <p className={`${TXT} ${MUTED}`}>No open suggestions.</p>
-                  )}
-                {showComments && ordered.length > 0 && (
-                  <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                    {ordered.map(renderThread)}
-                  </ul>
-                )}
-              </>
+              </ul>
+            )}
+            {showSuggestions &&
+              !showComments &&
+              suggestionCards.length === 0 && (
+                <p className={`${TXT} ${MUTED}`}>No open suggestions.</p>
+              )}
+            {showComments && orderedAnchored.length > 0 && (
+              <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                {orderedAnchored.map(renderThread)}
+              </ul>
             )}
             {showComments &&
               !showSuggestions &&
@@ -3716,6 +3761,8 @@ export function CommentsBody({
             className="fpill"
             aria-pressed={filter === key}
             onClick={() => {
+              userFilterGen.current += 1;
+              autoFilter.current = null;
               setAsksOnly?.(key === "asks");
               api.setShowResolved(key === "resolved");
             }}

@@ -128,15 +128,30 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
   // submission wave (pending notes plus any newer confirmed note submitted
   // after the oldest pending note) ahead of older threads and ordered by
   // monotonic submission sequence so out-of-order responses never reverse them.
+  // Once settled, single-comment notes created in this session share the
+  // wave's newest finite activity instant so an older submission that reached
+  // the server later never overtakes a newer submission; once a note receives
+  // a reply (comments.length > 1), its real latest activity timestamp governs.
   let minPendingSeq: number | undefined;
+  let sessionWaveMs: number | undefined;
   for (const t of notes) {
-    if (!isSending(t.id)) continue;
     const seq = noteSubmitSeq(t.id);
-    if (
-      seq !== undefined &&
-      (minPendingSeq === undefined || seq < minPendingSeq)
-    ) {
-      minPendingSeq = seq;
+    if (isSending(t.id)) {
+      if (
+        seq !== undefined &&
+        (minPendingSeq === undefined || seq < minPendingSeq)
+      ) {
+        minPendingSeq = seq;
+      }
+    }
+    if (seq !== undefined && t.comments.length <= 1) {
+      const ms = Date.parse(activity(t));
+      if (
+        Number.isFinite(ms) &&
+        (sessionWaveMs === undefined || ms > sessionWaveMs)
+      ) {
+        sessionWaveMs = ms;
+      }
     }
   }
   const inActiveWave = (t: CommentThread) => {
@@ -145,6 +160,17 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
     return (
       minPendingSeq !== undefined && seq !== undefined && seq >= minPendingSeq
     );
+  };
+  const effectiveMs = (t: CommentThread) => {
+    const seq = noteSubmitSeq(t.id);
+    if (
+      seq !== undefined &&
+      t.comments.length <= 1 &&
+      sessionWaveMs !== undefined
+    ) {
+      return sessionWaveMs;
+    }
+    return Date.parse(activity(t));
   };
   const byActivityNewest = (a: CommentThread, b: CommentThread) => {
     const aWave = inActiveWave(a);
@@ -155,16 +181,22 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
     if (aWave && bWave && aSeq !== bSeq) {
       return (bSeq ?? 0) - (aSeq ?? 0);
     }
-    const aAt = activity(a);
-    const bAt = activity(b);
-    const aMs = Date.parse(aAt);
-    const bMs = Date.parse(bAt);
+    const aMs = effectiveMs(a);
+    const bMs = effectiveMs(b);
     if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
       if (aMs !== bMs) return bMs - aMs;
-      if (aSeq !== bSeq) return (bSeq ?? 0) - (aSeq ?? 0);
+      if (
+        aSeq !== undefined &&
+        bSeq !== undefined &&
+        a.comments.length <= 1 &&
+        b.comments.length <= 1 &&
+        aSeq !== bSeq
+      ) {
+        return bSeq - aSeq;
+      }
       return 0;
     }
-    return bAt.localeCompare(aAt);
+    return activity(b).localeCompare(activity(a));
   };
   const top = (t: CommentThread) => pos.get(t.id)?.top ?? 0;
   placed.sort((a, b) => top(a) - top(b) || byAge(a, b));
