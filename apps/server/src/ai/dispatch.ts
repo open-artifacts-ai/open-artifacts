@@ -9,8 +9,16 @@ import {
   type HostedAiDraftResult,
   type Member,
 } from "@oa/shared";
-import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
+import {
+  callerOf,
+  canCtx,
+  capOfCaller,
+  meetsLevel,
+  planOfMember,
+  publishTarget,
+} from "../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
@@ -18,6 +26,7 @@ import {
   authorizePage,
   broadcastAiStatus,
   enqueueHostedAiCommentReply,
+  folderTarget,
   mintHostedAiJobCaller,
   type PageProof,
   type RequestCaller,
@@ -30,7 +39,9 @@ import {
   type CommentWho,
   listThread,
 } from "../services/comments.js";
+import { isFoldersEnabled } from "../services/folders.js";
 import { isOutsideUser } from "../services/mention-guards.js";
+import { requireSpaces } from "../services/spaces.js";
 import { BUS_ACK, type BusPeerMessage, busCaller } from "./bus.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import { type HostedAiStatusUpdate, runHostedAiTurn } from "./loop.js";
@@ -346,10 +357,31 @@ export async function runHostedAiDraft(args: {
       "Only team members can draft with @Assistant.",
     );
   }
+  // Check explicit destinations before spending credits. Publish still
+  // checks the live rights and destination at the actual write.
+  let spaceId = input.spaceId;
+  if (input.folderId) {
+    if (!(await isFoldersEnabled(env, callerOf(user), exec)))
+      throw new ApiError("not_found", "Not found");
+    spaceId = (await folderTarget(env, user, input.folderId, spaceId)).spaceId;
+  }
+  if (spaceId && spaceId !== user.id) {
+    requireSpaces(env);
+    requireTeamPlan(planOfMember(user));
+    await publishTarget(env, callerOf(user), spaceId, "create");
+  }
   const requestedFormat = input.format ?? "markdown";
   const requestedVisibility = input.visibility ?? "private";
   const titleHint = input.title ?? deriveDraftTitle(input.prompt);
 
+  const draftTarget = {
+    title: titleHint,
+    format: requestedFormat,
+    visibility: requestedVisibility,
+    ...(spaceId ? { spaceId } : {}),
+    ...(input.folderId ? { folderId: input.folderId } : {}),
+    message: "Drafted with @Assistant",
+  };
   const turn = await runHostedAiTurn({
     env,
     user,
@@ -357,6 +389,7 @@ export async function runHostedAiDraft(args: {
     prompt: input.prompt,
     model: input.model,
     entryPoint: "draft",
+    draftTarget,
     exec,
     meter,
     now,
@@ -367,13 +400,15 @@ export async function runHostedAiDraft(args: {
       `- Visibility: ${requestedVisibility} (never public)`,
       ...(input.spaceId ? [`- Target spaceId: ${input.spaceId}`] : []),
       ...(input.folderId ? [`- Target folderId: ${input.folderId}`] : []),
-      "- Call publish_artifact to create the requested page or return only the raw page content. Omit chat, preambles and code fences.",
+      "- Call publish_artifact with the page content. Without tool calls you may instead return only the raw page content. Omit chat, preambles and code fences.",
     ],
   });
 
   let created = turn.effects.published[0];
   if (!created) {
-    if (turn.stoppedReason !== "completed") {
+    // Once tools participate, the closing reply can be an error, a refusal
+    // or a summary. Only a successful explicit create can finish that draft.
+    if (turn.stoppedReason !== "completed" || turn.toolCalls.length) {
       throw new ApiError(
         "ai_unavailable",
         "The draft was incomplete. Please try again.",
@@ -383,15 +418,7 @@ export async function runHostedAiDraft(args: {
     const pub = await publish(
       env,
       user,
-      {
-        title: titleHint,
-        format: requestedFormat,
-        content: turn.reply,
-        visibility: requestedVisibility,
-        ...(input.spaceId ? { spaceId: input.spaceId } : {}),
-        ...(input.folderId ? { folderId: input.folderId } : {}),
-        message: "Drafted with @Assistant",
-      },
+      { ...draftTarget, content: turn.reply },
       agentAttr,
       exec,
       "any",
