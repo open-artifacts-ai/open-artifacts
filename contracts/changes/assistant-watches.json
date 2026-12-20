@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "apps/server/test/assistant-watches.5368.test.ts covers owner isolation, retries, expiry, concurrent reservations, cancellation, delivery deduplication and total credit caps.",
+  "changes": ["add migrations 0124_assistant_watches.sql"]
+}

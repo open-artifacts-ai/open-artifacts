@@ -687,6 +687,13 @@ const REVOKE_PATS = `update tokens set revoked_at = ?2
   and exists (select 1 from users where id = ?1 and status = ?3
     and (role <> 'admin' or ?4 = 1))`;
 const STATUS_OF = "select status from users where id = ?1";
+// Append to each membership batch after its guarded update and audit.
+// Recheck the resulting row, including when a protected owner stayed active.
+export const REVOKE_WATCHES = `update assistant_watches set state='access'
+  where state='watching' and owner in (select value from json_each(?1))
+    and exists (select 1 from users u where u.id = assistant_watches.owner
+      and (u.status != 'active' or u.role = 'guest'))`;
+
 // #1291: the same rule for bus machines, in the same batch (their tokens stop
 // at the next connect; the open sockets close through revokeUserLive).
 const REVOKE_MACHINES = `update bus_machines set revoked_at = ?2
@@ -775,6 +782,7 @@ export async function setUserStatus(
     stmt(env.DB, REVOKE_PATS).bind(userId, Date.now(), status, admins),
     stmt(env.DB, STATUS_OF).bind(userId),
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
+    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([userId])),
     ...(recycled ? blockRecycledOwnerEmail(env, userId, recycled) : []),
   ]);
   const out = batch.slice(roleAudit.length);
@@ -909,6 +917,7 @@ export async function patchMember(
     // a demoted admin in a restricted group is capped now, a promoted
     // member no longer is (P3 T9).
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
+    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
   ]);
   const out = results[pin.length + 2]?.results[0] as
     | Parameters<typeof toMember>[0]
@@ -1254,6 +1263,8 @@ const ERASE_WIPES = [
   `delete from follows where user_id = ?1`,
   `delete from github_follows where user_id = ?1`,
   ERASE_ASK_FOLLOWS_SQL,
+  `delete from assistant_watch_events where watch in (select id from assistant_watches where owner = ?1)`,
+  `delete from assistant_watches where owner = ?1`,
   `delete from github_repo_access where user_id = ?1`,
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.
