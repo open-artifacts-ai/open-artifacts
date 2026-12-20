@@ -387,7 +387,7 @@ export function HostedAiCreditsExhaustedCard({
             )}
           </>
         ) : (
-          <span className="text-[12px] text-[var(--oa-text-2)]">
+          <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-2)]">
             Ask a workspace admin to add credits or upgrade.
           </span>
         )}

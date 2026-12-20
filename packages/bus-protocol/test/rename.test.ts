@@ -125,6 +125,7 @@ describe("hello caps", () => {
       deliveryMeta: "delivery_meta",
       sessionName: "session_name",
       rosterNameChosen: "roster_name_chosen",
+      selfRole: "self_role",
     });
     expect(hasCap({ caps: ["x", "rename"] }, BUS_CAPS.rename)).toBe(true);
     expect(hasCap({ caps: ["x"] }, BUS_CAPS.rename)).toBe(false);

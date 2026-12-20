@@ -17,6 +17,7 @@ import { busHome } from "@oa/bus-adapter-claude-code";
 import {
   CODEX_REFUSALS,
   CODEX_TOOL_NAMESPACE,
+  CodexReadTool,
   type Hello,
   SPAWNED_SOURCES,
   systemTool,
@@ -343,7 +344,7 @@ type Seen = {
    * Code mode: open `exec` calls that name an Open Artifacts bus tool, by item id
    * (`_meta.itemId`), closed the same ways.
    */
-  execs: Map<string, OpenExec>;
+  execs: Map<string, OpenExec & { reads: string[] }>;
   /** #2029: open `exec` calls that name no bus tool literally (a dynamic lookup), kept to tell the agent why. */
   lookups: Map<string, OpenExec>;
   /**
@@ -423,7 +424,7 @@ const plainFile = (path: string): boolean => {
  * Code mode (C27, docs/probes/codex.md §2): the call id is a fresh
  * `exec-<uuid>` the rollout never has, so the hello's item id must instead be
  * an open `exec` custom_tool_call that names an Open Artifacts bus tool, in the thread's
- * latest turn, which is the request's; one hello per exec.
+ * latest turn, which is the request's; one exclusive hello or only frame-bound reads per exec.
  *
  * The bar assumes nothing but Codex writes to CODEX_HOME (docs/probes/codex.md
  * §2): a same-user writer there can forge the rollout and the lock.
@@ -475,16 +476,13 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
    */
   const used = new Map<string, Set<string>>();
   /** Code-mode exec item ids already admitted, kept the same way. */
-  const usedItems = new Map<string, Set<string>>();
-  const spendIn =
-    (m: Map<string, Set<string>>) => (thread: string, id: string) => {
-      const set = m.get(thread) ?? new Set<string>();
-      set.add(id);
-      if (set.size > USED_CAP) set.delete(set.values().next().value as string);
-      m.set(thread, set);
-    };
-  const spend = spendIn(used);
-  const spendItem = spendIn(usedItems);
+  const usedItems = new Map<string, Map<string, "reads" | "exclusive">>();
+  const spend = (thread: string, id: string) => {
+    const set = used.get(thread) ?? new Set<string>();
+    set.add(id);
+    if (set.size > USED_CAP) set.delete(set.values().next().value as string);
+    used.set(thread, set);
+  };
   /** Each thread's session_meta, read once per rollout. */
   const metas = new Map<
     string,
@@ -692,6 +690,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       const e = sc.execs.get(item);
       return (
         e !== undefined &&
+        (!cx.read_tool || e.reads.includes(cx.read_tool)) &&
         e.at >= since &&
         e.turn === cx.turn_id &&
         sc.latest === e.turn &&
@@ -715,14 +714,24 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
           ? CODEX_REFUSALS.dynamicLookup
           : CODEX_REFUSALS.callNotFound,
       );
-    const itemUsed = () =>
-      item !== undefined && (usedItems.get(thread)?.has(item) ?? false);
     const ok: CodexAttest = { ok: true, cwd: proof.cwd, pid: p };
     const okFor = (sc: Scan): CodexAttest =>
       sc.open.get(cx.call_id)?.proxied ? { ...ok, linkOnly: true } : ok;
-    const admitExec = (): CodexAttest => {
+    // Check and claim synchronously, including after a flush retry. The first
+    // admission fixes the mode. Older adapters always take the exclusive path.
+    const admitExec = (sc: Scan): CodexAttest | undefined => {
+      if (!item) return;
+      const mode = usedItems.get(thread)?.get(item);
+      if (mode === "exclusive" || (mode === "reads" && !cx.read_tool))
+        return no(CODEX_REFUSALS.oneExec);
+      if (!execOpen(sc)) return;
       spend(thread, cx.call_id);
-      spendItem(thread, item as string);
+      const items =
+        usedItems.get(thread) ?? new Map<string, "reads" | "exclusive">();
+      items.set(item, cx.read_tool ? "reads" : "exclusive");
+      if (items.size > USED_CAP)
+        items.delete(items.keys().next().value as string);
+      usedItems.set(thread, items);
       return ok;
     };
     const ns = [CODEX_TOOL_NAMESPACE, ...(deps.namespaces?.() ?? [])];
@@ -731,9 +740,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       spend(thread, cx.call_id);
       return okFor(scan);
     }
-    // One hello per exec: a second Open Artifacts bus call in it is told to use its own.
-    if (itemUsed()) return no(CODEX_REFUSALS.oneExec);
-    if (execOpen(scan)) return admitExec();
+    const result = admitExec(scan);
+    if (result) return result;
     if (!retry || retryMs <= 0) return missing(scan);
     // The live capture saw the call flushed before the MCP request; one short
     // wait covers a slower disk. Spent now: each call id gets one wait.
@@ -744,8 +752,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         return no(CODEX_REFUSALS.callNotFound);
       advance(sc, ns);
       if (isOpen(sc)) return okFor(sc);
-      if (itemUsed()) return no(CODEX_REFUSALS.oneExec);
-      return execOpen(sc) ? admitExec() : missing(sc);
+      return admitExec(sc) ?? missing(sc);
     });
   };
 
@@ -1491,7 +1498,12 @@ function visitLine(
         turn: typeof turn === "string" ? turn : undefined,
       };
       if ((p.input as string).includes(`${CODEX_TOOL_NAMESPACE}__`))
-        execs.set(p.id, entry);
+        execs.set(p.id, {
+          ...entry,
+          reads: CodexReadTool.options.filter((name) =>
+            namesTool(p.input as string, `${CODEX_TOOL_NAMESPACE}__${name}`),
+          ),
+        });
       else lookups.set(p.id, entry);
       if (st.remote && (p.input as string).length <= REMOTE_TEXT_CAP)
         keep(st.scripts, p.id, { ...entry, input: p.input as string });

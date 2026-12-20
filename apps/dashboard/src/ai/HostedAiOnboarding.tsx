@@ -146,8 +146,9 @@ export function HostedAiEmptyLibraryCard({
             />
             <Button
               type="submit"
+              size="sm"
               disabled={!prompt.trim() || draft.isPending}
-              className="h-9 px-3.5"
+              className="h-[30px] px-3"
             >
               Ask {atHandle}
             </Button>
@@ -178,7 +179,10 @@ export function HostedAiEmptyLibraryCard({
       )}
 
       {errorText && (
-        <p role="alert" className="m-0 text-[12.5px] text-[var(--oa-danger)]">
+        <p
+          role="alert"
+          className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-danger)]"
+        >
           {errorText}
         </p>
       )}
@@ -341,7 +345,7 @@ export function BlankDocAssistantPrompt({
       {errorText && (
         <p
           role="alert"
-          className="mt-1.5 mb-0 text-[12px] text-[var(--oa-danger)]"
+          className="mt-1.5 mb-0 text-[length:var(--oa-text-xs)] text-[var(--oa-danger)]"
         >
           {errorText}
         </p>

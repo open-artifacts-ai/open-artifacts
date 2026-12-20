@@ -144,6 +144,7 @@ export interface DesktopShellHost {
 export interface DesktopAppHost {
   quitNow(): void;
   restartToUpdate(): Promise<unknown>;
+  updateState?: () => { status: string };
   checkUpdates?: () => Promise<unknown>;
 }
 
@@ -1126,14 +1127,23 @@ export function createDesktopRuntime(
   };
 
   const shutdownAndQuit = async () => {
-    if (quitting) return;
+    if (quitting) return false;
+    if (pendingUpdate && opts.appHost.updateState?.().status !== "ready") {
+      pendingUpdate = false;
+      viewVisible = true;
+      syncBoundsAndVisibility();
+      return false;
+    }
     quitting = true;
+    const installUpdate = pendingUpdate;
     stopOnce();
     if (busStopped) await busStopped;
     // The guard has already cleared every page or the user chose to discard.
     for (const view of viewsByTabId.values()) view.destroy();
     viewsByTabId.clear();
-    opts.appHost.quitNow();
+    if (installUpdate) await opts.appHost.restartToUpdate();
+    else opts.appHost.quitNow();
+    return true;
   };
 
   function activeTab(snapshot = tabManager.getTabBarSnapshot()) {
@@ -1643,10 +1653,12 @@ export function createDesktopRuntime(
 
   let decisionGeneration = 0;
   let closingTab: string | undefined;
+  let pendingUpdate = false;
   let checking = false;
   async function closeTab(id: string, force = false) {
     if (
       checking ||
+      pendingUpdate ||
       (closingTab !== undefined && closingTab !== id) ||
       quitting ||
       !tabManager.listTabs().some((t) => t.id === id && !t.pinned)
@@ -1676,7 +1688,7 @@ export function createDesktopRuntime(
   }
   const handleCloseAttempt = async (): Promise<QuitGuardDecision> => {
     if (quitting) return { action: "proceed" };
-    if (checking || closingTab)
+    if (checking || closingTab || pendingUpdate)
       return {
         action: "prompt",
         dirtyTabs: tabManager.listTabs().filter((t) => t.dirty),
@@ -1808,6 +1820,7 @@ export function createDesktopRuntime(
     cancelConnectorSession();
     artifactOpenGeneration++;
     decisionGeneration++;
+    pendingUpdate = false;
     closingTab = undefined;
     pendingFile = undefined;
     files.reset();
@@ -2595,6 +2608,7 @@ export function createDesktopRuntime(
           signedIn &&
           liveSyncEngine !== null &&
           liveSyncActiveOrigin === currentInstanceOrigin,
+        update: opts.appHost.updateState?.(),
         busStatus: opts.busSupervisor?.getStatus() ?? null,
       }),
       checkUpdates: async () =>
@@ -2602,30 +2616,44 @@ export function createDesktopRuntime(
           ? opts.appHost.checkUpdates()
           : { status: "idle" },
       restartToUpdate: async () => {
-        const decision = await wrappedTabManager.requestQuit({
-          flushDirty: opts.flushDirtyTabs,
-        });
-        if (decision.action === "prompt") {
-          viewVisible = false;
-          syncBoundsAndVisibility();
-          opts.windowHost.sendToChrome("app:quit-guard", {
-            dirtyTabs: decision.dirtyTabs,
-            reason: "update",
+        if (
+          quitting ||
+          checking ||
+          closingTab ||
+          pendingUpdate ||
+          opts.appHost.updateState?.().status !== "ready"
+        )
+          return { ok: false };
+        checking = true;
+        const generation = ++decisionGeneration;
+        try {
+          const decision = await wrappedTabManager.requestQuit({
+            flushDirty: opts.flushDirtyTabs,
           });
-          return {
-            ok: false,
-            blockedByDirtyTabs: true,
-            dirtyTabs: decision.dirtyTabs,
-          };
+          if (generation !== decisionGeneration) return { ok: false };
+          pendingUpdate = true;
+          if (decision.action === "prompt") {
+            viewVisible = false;
+            syncBoundsAndVisibility();
+            opts.windowHost.sendToChrome("app:quit-guard", {
+              dirtyTabs: decision.dirtyTabs,
+              reason: "update",
+            });
+            return {
+              ok: false,
+              blockedByDirtyTabs: true,
+              dirtyTabs: decision.dirtyTabs,
+            };
+          }
+          return { ok: await shutdownAndQuit() };
+        } finally {
+          checking = false;
         }
-        quitting = true;
-        stopOnce();
-        if (busStopped) await busStopped;
-        return opts.appHost.restartToUpdate();
       },
       submitQuitDecision: async (decision: QuitDecisionAction) => {
         const generation = ++decisionGeneration;
         if (decision === "cancel") {
+          pendingUpdate = false;
           closingTab = undefined;
           viewVisible = true;
           syncBoundsAndVisibility();
@@ -2644,8 +2672,9 @@ export function createDesktopRuntime(
           if (retry.action === "prompt") return retry;
         }
         if (tabId) return { ok: await closeTab(tabId, true) };
-        await shutdownAndQuit();
-        return { ok: true };
+        return (await shutdownAndQuit())
+          ? { ok: true }
+          : { ok: false, updateUnavailable: true };
       },
       setViewVisible: async (visible, tabBackdrop) => {
         // The native child sits above HTML popovers. Keep a still of just

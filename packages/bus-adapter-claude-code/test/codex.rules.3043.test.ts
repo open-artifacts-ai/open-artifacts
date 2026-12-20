@@ -46,7 +46,10 @@ describe("Codex MCP server initialize instructions (#3043)", () => {
   it("sends BRIEF_RULES when rules are enabled", async () => {
     const home = makeHome();
     const client = await initializeCodex(home);
-    expect(client.getInstructions()).toBe(BRIEF_RULES);
+    expect(client.getInstructions()).toContain(BRIEF_RULES);
+    expect(client.getInstructions()).toContain(
+      "Only self, list_agents and following can share a Codex exec",
+    );
   });
 
   it("omits instructions when install.json opts out", async () => {

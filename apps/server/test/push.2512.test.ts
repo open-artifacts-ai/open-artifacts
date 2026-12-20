@@ -3,6 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type Inbox, type NotificationPrefs, newId, R } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
@@ -27,6 +28,7 @@ import {
   deliverMemberPush,
   HELD_PUSH_PREFIX,
   MAX_SUBSCRIPTIONS,
+  pushPayload,
   queueAskPush,
   queueLaterReturns,
   queuePush as rawQueuePush,
@@ -759,6 +761,131 @@ describe("the routes", () => {
 
 // ---------------------------------------------------------------- sending
 
+const productAgent = {
+  name: "Leo-Workstation",
+  via: "t:workstation",
+  identity: {
+    identityId: "id-product",
+    kind: "codex",
+    name: "Session",
+    roleName: "Product",
+  },
+};
+
+describe("push attribution (#5269)", () => {
+  it.each(["", "  ", " Someone ", "An agent", "Agent"])(
+    "hides the question for placeholder %j",
+    (asker_name) => {
+      const payload = pushPayload(
+        [
+          {
+            key: "ask:c",
+            kind: "ask",
+            artifact_id: PUB,
+            thread_id: "t",
+            asker_name,
+            excerpt: "private",
+          },
+        ],
+        false,
+        "OA",
+      );
+      expect(payload.body).toBe(DEFAULT_BODY);
+    },
+  );
+
+  it.each([
+    {
+      scenario: "private PAT",
+      agent: { name: "  Leo-Workstation  ", via: "t:workstation" },
+      ownerBody: "Leo-Workstation is waiting for your answer",
+      teammateBody: "A member's agent is waiting for your answer",
+    },
+    {
+      scenario: "blank linked name",
+      agent: {
+        ...productAgent,
+        identity: { identityId: "id-blank", kind: "codex", name: "  " },
+      },
+      ownerBody: DEFAULT_BODY,
+      teammateBody: DEFAULT_BODY,
+    },
+    {
+      scenario: "hosted assistant",
+      agent: hostedAiAgentAttr(),
+      ownerBody: "Assistant is waiting for your answer",
+      teammateBody: "Assistant is waiting for your answer",
+    },
+  ])(
+    "keeps the question private for both recipients of a $scenario Ask",
+    async ({ agent, ownerBody, teammateBody }) => {
+      const { E } = await world();
+      if ("hosted" in agent) E.HOSTED = "1";
+      const owner = await enroll(E, { lockScreenDetail: false });
+      const teammate = await enroll(E, { lockScreenDetail: false });
+      const people = [owner.u.userId, teammate.u.userId];
+      const { sent } = fakePush();
+      const id = newId();
+      const ask = item(`ask:${id}`);
+      await seed(people, ask);
+      await queueAskPush(E, people, new Set(), PUB, ask.threadId, id, {
+        question: ask.excerpt,
+        asker: JSON.stringify({ kind: "user", ref: owner.u.userId, agent }),
+      });
+      for (const [recipient, expected] of [
+        [owner, ownerBody],
+        [teammate, teammateBody],
+      ] as const) {
+        const deliveries = sentTo(sent, recipient.b);
+        expect(deliveries).toHaveLength(1);
+        const clear = await decrypt((deliveries[0] as Sent).body, recipient.b);
+        expect(JSON.parse(clear).body).toBe(expected);
+        expect(clear).not.toContain(ask.excerpt);
+        if (recipient !== owner || "identity" in agent)
+          expect(clear).not.toContain("Leo-Workstation");
+      }
+    },
+  );
+
+  it.each([
+    [productAgent, "Product"],
+    [
+      {
+        ...productAgent,
+        identity: { ...productAgent.identity, roleName: undefined },
+      },
+      "Session",
+    ],
+    [{ name: "Private", via: null, hosted: true as const }, "Assistant"],
+    [{ name: "Builder", via: "t:private" }, "Builder"],
+  ] as const)("names %s in replies", async (agent, name) => {
+    const { E } = await world();
+    if ("hosted" in agent) E.HOSTED = "1";
+    const { u, b } = await enroll(E, {
+      interrupt: "everything",
+      lockScreenDetail: false,
+    });
+    const { sent } = fakePush();
+    await writeInboxItems(E, [
+      {
+        userId: u.userId,
+        kind: "reply",
+        key: "reply:resolved",
+        artifactId: PUB,
+        threadId: "th1",
+        commentId: "resolved",
+        actor: { kind: "user", ref: u.userId, agent },
+        excerpt: "private",
+        at: Date.now(),
+      },
+    ]);
+    const push = JSON.parse(
+      await decrypt((sentTo(sent, b)[0] as Sent).body, b),
+    );
+    expect(push.body).toBe(`${name} replied in your thread`);
+  });
+});
+
 describe("sending", () => {
   it("delivers a new ask on creation and arms one alarm for the next ask", async () => {
     const { E } = await world();
@@ -767,7 +894,7 @@ describe("sending", () => {
     const asker = JSON.stringify({
       kind: "user",
       ref: u.userId,
-      agent: { name: "Scout" },
+      agent: productAgent,
     });
     const create = async (id: string) => {
       await seed([u.userId], item(`ask:${id}`));
@@ -778,6 +905,9 @@ describe("sending", () => {
     };
     await create("event-first");
     expect(sentTo(sent, b)).toHaveLength(1);
+    expect(
+      JSON.parse(await decrypt((sentTo(sent, b)[0] as Sent).body, b)).body,
+    ).toBe("Product is waiting for your answer");
     await create("event-second");
     expect(sentTo(sent, b)).toHaveLength(1);
     const device = await E.DB.prepare(
@@ -908,12 +1038,11 @@ describe("sending", () => {
     expect(p).toEqual({
       v: 1,
       title: "Open Artifacts",
-      body: DEFAULT_BODY,
+      body: "Scout is waiting for your answer",
       href: `/a/${PUB}?thread=th1`,
       tag: "needs-you",
     });
     expect(JSON.stringify(p)).not.toContain("Ship the draft");
-    expect(JSON.stringify(p)).not.toContain("Scout");
     expect(await pendingCount(u.userId)).toBe(0);
     // lastSentAt shows on the list.
     const l = (await (
@@ -1452,7 +1581,7 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
     const p = JSON.parse(await decrypt((sent[0] as Sent).body, b));
     expect(p.count).toBeUndefined();
     expect(p.tag).toBe("needs-you");
-    expect(p.body).toBe(DEFAULT_BODY);
+    expect(p.body).toBe("Scout is waiting for your answer");
     expect(await pendingCount(u.userId)).toBe(0);
   });
 
@@ -1467,7 +1596,9 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
     expect(sent).toHaveLength(2);
     for (const x of [b, second]) {
       const s = sent.find((y) => y.url === x.body.endpoint) as Sent;
-      expect(JSON.parse(await decrypt(s.body, x)).body).toBe(DEFAULT_BODY);
+      expect(JSON.parse(await decrypt(s.body, x)).body).toBe(
+        "Scout is waiting for your answer",
+      );
     }
     expect(await subsOf(E, u.cookie)).toHaveLength(2);
   });
@@ -2441,9 +2572,13 @@ describe("a person's @mention back from Later (#3024)", () => {
     const { sent } = fakePush();
     await env.DB.prepare(
       `insert or replace into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at, confirm)
-       values (?, 'thl', 'lm-ask', ?, 1, 0, 'Still there?', '{"kind":"user","ref":"x","name":"Scout"}', '2026-11-18T10:00:00Z', 0)`,
+       values (?, 'thl', 'lm-ask', ?, 1, 0, 'Still there?', ?, '2026-11-18T10:00:00Z', 0)`,
     )
-      .bind(PUB, u.userId)
+      .bind(
+        PUB,
+        u.userId,
+        JSON.stringify({ kind: "user", ref: u.userId, agent: productAgent }),
+      )
       .run();
     await env.DB.prepare(
       "insert into inbox_later (user_id, item_id, until, used, created_at) values (?, 'ask:lm-ask', ?, 1, ?)",
@@ -2456,6 +2591,9 @@ describe("a person's @mention back from Later (#3024)", () => {
     ]);
     await drainPush(E, T0);
     expect(sentTo(sent, b)).toHaveLength(1);
+    expect(
+      JSON.parse(await decrypt((sentTo(sent, b)[0] as Sent).body, b)).body,
+    ).toBe("Product is waiting for your answer");
   });
 });
 
@@ -2757,6 +2895,7 @@ describe("a personal @-mention of the member (#2781)", () => {
             via: `g:${id}`,
             identity: {
               identityId: `identity-${id}`,
+              roleName: "Product",
               name: "Scout",
               kind: "codex",
             },
@@ -2886,7 +3025,7 @@ describe("a personal @-mention of the member (#2781)", () => {
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(mineOf(sent, b)).toHaveLength(1);
     expect(await bodyOf(sent, b)).toMatchObject({
-      body: "Scout mentioned you: Please take a look",
+      body: "Product mentioned you: Please take a look",
       href: `/a/${PUB}?thread=eligible`,
     });
     expect(await pendingCount(u.userId)).toBe(0);

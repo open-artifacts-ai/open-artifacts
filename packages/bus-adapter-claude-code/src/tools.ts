@@ -102,13 +102,13 @@ export const TOOLS = [
   },
   {
     name: "self",
-    description: `Your own Open Artifacts bus agent entry and bus name. To become global, ask the user to approve running \`${BUS_CMD} global add <your start dir>\`, then restart.`,
+    description: `Your own Open Artifacts bus agent entry, bus name and role (null if unassigned, omitted if unknown). To become global, ask the user to approve running \`${BUS_CMD} global add <your start dir>\`, then restart.`,
     inputSchema: none,
   },
   {
     name: "set_status",
     description:
-      "Report progress without waking peers (working, idle, blocked or waiting_on_owner for user input) with an optional short label. The user sees it labelled as your own report.",
+      "Report progress without waking peers (working, idle, blocked or waiting_on_owner for user input) with an optional short label. The user sees it labelled as your own report. set_status only changes display text. It never claims or transfers a role. To assume or transfer one, call bus_role_propose on the Open Artifacts MCP server.",
     inputSchema: {
       type: "object",
       properties: {
@@ -237,6 +237,7 @@ export function registerBusTools(
   server: Server,
   connect: (
     meta: Record<string, unknown> | undefined,
+    name: string,
   ) => Promise<DaemonClient | string>,
   home?: () => string | undefined,
 ): void {
@@ -245,7 +246,7 @@ export function registerBusTools(
   }));
   server.setRequestHandler(CallToolRequestSchema, (req, extra) =>
     callWithDaemon(
-      () => connect(req.params._meta),
+      () => connect(req.params._meta, req.params.name),
       req.params.name,
       req.params.arguments ?? {},
       extra.signal,

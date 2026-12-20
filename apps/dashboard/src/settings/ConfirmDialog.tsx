@@ -64,8 +64,14 @@ export function ConfirmDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel
+            size="sm"
+            className="text-[length:var(--oa-text-sm)]"
+          >
+            Cancel
+          </AlertDialogCancel>
           <Button
+            size="sm"
             variant={danger ? "destructive" : "default"}
             disabled={busy || disabled}
             aria-busy={busy || undefined}

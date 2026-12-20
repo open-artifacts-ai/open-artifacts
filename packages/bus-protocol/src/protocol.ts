@@ -751,7 +751,12 @@ const RosterAgent = z.strictObject({
    */
   former_names: FormerNamesSchema.optional(),
 });
+export const SelfRoleSchema = z
+  .object({ name: BusNameSchema, namespace: WireNamespaceSchema })
+  .nullable()
+  .optional();
 const Roster = z.strictObject({
+  self_role: SelfRoleSchema,
   ...base,
   type: z.literal("roster"),
   agents: z.array(RosterAgent).max(LIMITS.maxRosterAgents),

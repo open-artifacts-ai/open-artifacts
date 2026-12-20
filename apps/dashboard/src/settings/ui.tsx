@@ -17,7 +17,7 @@ import { toast } from "../layout/toast";
 export const MEASURE = "mx-auto max-w-[880px]";
 /** The card: its vertical padding and the header-to-body gap. */
 export const CARD =
-  "gap-[var(--oa-space-3)] py-[var(--oa-space-5)] shadow-none max-[600px]:py-[var(--oa-space-4)]";
+  "gap-[var(--oa-space-3)] rounded-[var(--oa-radius-lg)] py-[var(--oa-space-5)] shadow-none max-[600px]:py-[var(--oa-space-4)]";
 /** The card's horizontal padding, on its header, content and footer. */
 export const INSET =
   "px-[var(--oa-space-5)] max-[600px]:px-[var(--oa-space-4)]";
