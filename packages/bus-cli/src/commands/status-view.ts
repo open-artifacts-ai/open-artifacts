@@ -79,10 +79,59 @@ export const cleanText = (s: string): string =>
 export function terminalWidth(ctx: Pick<Ctx, "stdout" | "env">): number {
   const col = ctx.stdout.columns;
   if (typeof col === "number" && Number.isFinite(col) && col > 0)
-    return Math.max(40, Math.floor(col));
+    return Math.max(20, Math.floor(col));
   const envCol = Number.parseInt(ctx.env.COLUMNS ?? "", 10);
-  if (Number.isFinite(envCol) && envCol > 0) return Math.max(40, envCol);
+  if (Number.isFinite(envCol) && envCol > 0) return Math.max(20, envCol);
   return 80;
+}
+
+/**
+ * Fits a `  <dir><suffix>` line within `width` columns while reserving space for
+ * `suffix` first so the binding label is never dropped. If `dir` + `suffix`
+ * cannot share one line, puts the shortened `dir` on line 1 and `suffix` on
+ * line 2. When an optional `fix` command is provided and cannot fit on the same
+ * line, wraps `fix` onto its own indented line without truncating the binding.
+ */
+function formatFolderBinding(
+  style: Style,
+  folder: string,
+  suffix: string,
+  width: number,
+  fix?: string,
+): string {
+  const more = glyph(style, "more");
+  const dir = cleanText(folder);
+  const combined = fix ? `${suffix} ${fix}` : suffix;
+  const combinedRoom = width - cols(combined) - 2;
+  if (combinedRoom >= 4) {
+    const short = cutMiddle(dir, combinedRoom, more);
+    const name =
+      cols(short) <= combinedRoom
+        ? short
+        : cutCols(basename(dir), combinedRoom, more);
+    return `  ${name}${combined}`;
+  }
+  const suffixRoom = width - cols(suffix) - 2;
+  const lines: string[] = [];
+  if (suffixRoom >= 4) {
+    const short = cutMiddle(dir, suffixRoom, more);
+    const name =
+      cols(short) <= suffixRoom
+        ? short
+        : cutCols(basename(dir), suffixRoom, more);
+    lines.push(`  ${name}${suffix}`);
+  } else {
+    const maxLine = Math.max(4, width - 2);
+    const shortDir = cutMiddle(dir, maxLine, more);
+    lines.push(
+      `  ${cols(shortDir) <= maxLine ? shortDir : cutCols(basename(dir), maxLine, more)}`,
+    );
+    lines.push(`  ${cutCols(suffix.trimStart(), maxLine, more)}`);
+  }
+  if (fix) {
+    lines.push(...wrapWithPrefix("  ", 2, "  ", 2, fix, width, more));
+  }
+  return lines.join("\n");
 }
 
 /** Leave the command intact. Prefer the folder name when the full path won't fit. */
@@ -92,37 +141,19 @@ export function unmappedFolderHint(
   busCmd: string,
   width: number,
 ): string {
-  const fix = ` has no instance. Run ${cleanText(busCmd)} use.`;
-  const room = Math.max(4, width - cols(fix) - 2);
-  const dir = cleanText(folder);
-  const more = glyph(style, "more");
-  const short = cutMiddle(dir, room, more);
-  const name = cols(short) <= room ? short : cutCols(basename(dir), room, more);
-  return `  ${name}${fix}`;
-}
-
-function formatFolderLine(
-  style: Style,
-  folder: string,
-  suffix: string,
-  width: number,
-): string {
-  const more = glyph(style, "more");
-  const dir = cleanText(folder);
-  const room = width - cols(suffix) - 2;
-  if (room >= 4) {
-    const short = cutMiddle(dir, room, more);
-    const name =
-      cols(short) <= room ? short : cutCols(basename(dir), room, more);
-    return `  ${name}${suffix}`;
-  }
-  return `  ${cutCols(`${basename(dir)}${suffix}`, Math.max(4, width - 2), more)}`;
+  return formatFolderBinding(
+    style,
+    folder,
+    " has no instance.",
+    width,
+    `Run ${cleanText(busCmd)} use.`,
+  );
 }
 
 /**
  * Multi-instance folder binding line (#5288). Returns undefined for single-instance
  * homes so their output stays unchanged. Always sanitizes via `cleanText` and fits
- * within `width` columns.
+ * within `width` columns while preserving the binding label and recovery command.
  */
 export function folderBindingHint(
   style: Style,
@@ -137,11 +168,16 @@ export function folderBindingHint(
       binding.source === "default"
         ? ` uses ${cleanText(binding.instance)} (default).`
         : ` uses ${cleanText(binding.instance)}.`;
-    return formatFolderLine(style, folder, suffix, width);
+    return formatFolderBinding(style, folder, suffix, width);
   }
   if (binding.reason === "none") {
-    const suffix = ` is opted out (--none). Run ${cleanText(busCmd)} use.`;
-    return formatFolderLine(style, folder, suffix, width);
+    return formatFolderBinding(
+      style,
+      folder,
+      " is opted out (--none).",
+      width,
+      `Run ${cleanText(busCmd)} use.`,
+    );
   }
   return unmappedFolderHint(style, folder, busCmd, width);
 }
@@ -379,7 +415,7 @@ export function renderStatusScreen(
     }
   }
 
-  if (screen.folderHint) lines.push(screen.folderHint);
+  if (screen.folderHint) lines.push(...screen.folderHint.split("\n"));
   if (screen.memoryHint)
     lines.push(
       ...wrapWithPrefix("  ", 2, "  ", 2, screen.memoryHint, width, more),
@@ -722,10 +758,12 @@ export function renderInstancesDetail(
   instances: InstanceDetailRow[],
   folders: [string, string][],
   folderHint?: string,
+  width?: number,
 ): string[] {
   const p = (tone: Parameters<typeof paint>[1], s: string) =>
     paint(style, tone, s);
   const g = (n: Parameters<typeof glyph>[1]) => glyph(style, n);
+  const more = g("more");
   const lines: string[] = [bold(style, "Instances")];
   for (const i of instances) {
     const badge = i.revoked
@@ -742,11 +780,29 @@ export function renderInstancesDetail(
       lines.push(`    ${p("muted", `guest session: ${cleanText(guest)}`)}`);
     }
   }
-  if (folderHint) lines.push(folderHint);
+  if (folderHint) lines.push(...folderHint.split("\n"));
   if (folders.length > 0) {
     lines.push("", bold(style, "Folders"));
     for (const [dir, inst] of folders) {
-      lines.push(`  ${cleanText(dir)} ${g("step")} ${cleanText(inst)}`);
+      const cleanDir = cleanText(dir);
+      const suffix = ` ${g("step")} ${cleanText(inst)}`;
+      if (width === undefined) {
+        lines.push(`  ${cleanDir}${suffix}`);
+      } else {
+        const room = width - cols(suffix) - 2;
+        if (room >= 4) {
+          const short = cutMiddle(cleanDir, room, more);
+          const name =
+            cols(short) <= room
+              ? short
+              : cutCols(basename(cleanDir), room, more);
+          lines.push(`  ${name}${suffix}`);
+        } else {
+          const maxLine = Math.max(4, width - 2);
+          lines.push(`  ${cutMiddle(cleanDir, maxLine, more)}`);
+          lines.push(`  ${cutCols(suffix.trimStart(), maxLine, more)}`);
+        }
+      }
     }
   }
   return lines;

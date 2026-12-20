@@ -7,6 +7,7 @@ import {
   inspectFolders,
   instanceAt,
   listInstances,
+  MAIN_INSTANCE,
   NO_INSTANCE,
   readSuggestion,
   writeFolders,
@@ -21,8 +22,9 @@ const clean = showAddress;
 
 /**
  * `oa-bus use [name]` and `oa-bus use --none`: tie this folder (its git repo
- * root, else the folder) to one added instance, or turn down what the repo
- * suggests. Terminal only: a person reads the addresses and answers. The
+ * root, else the folder) to one added instance, or opt the folder out of the
+ * bus (`:none`, overriding the `main` default and turning down any repo
+ * suggestion). Terminal only: a person reads the addresses and answers. The
  * repo's `instance` hint is a hint, never a default: it changes nothing until
  * the person picks it, and it makes no request.
  */
@@ -38,13 +40,7 @@ export async function use(
     return 1;
   }
   const list = listInstances(ctx.home);
-  if (list.length === 1 && list[0]?.main) {
-    say(
-      ctx,
-      `Only the main instance is set up on this computer, so every folder uses it. Add another with ${ctx.busCmd} add <address>.`,
-    );
-    return 0;
-  }
+  const singleMain = list.length === 1 && Boolean(list[0]?.main);
   const key = folderKey(ctx.cwd);
   const { folders: f, unusable } = inspectFolders(ctx.home);
   if (unusable) {
@@ -55,6 +51,21 @@ export async function use(
     return 1;
   }
   const covering = coveringEntry(f, key);
+  if (
+    singleMain &&
+    !opts.none &&
+    !(
+      opts.name === MAIN_INSTANCE &&
+      covering !== undefined &&
+      covering.name !== MAIN_INSTANCE
+    )
+  ) {
+    say(
+      ctx,
+      `Only the main instance is set up on this computer, so every folder uses it. Add another with ${ctx.busCmd} add <address>.`,
+    );
+    return 0;
+  }
   const found = readSuggestion(
     ctx.cwd,
     covering ? { below: covering.dir } : {},

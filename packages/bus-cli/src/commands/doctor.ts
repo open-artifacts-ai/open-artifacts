@@ -10,8 +10,10 @@ import {
   formatEvent,
   globalFile,
   isGlobalDir,
+  listInstances,
   nearestConfig,
   probeFsWatch,
+  readFolders,
   readGlobalDirs,
   readSuggestion,
   remotesFile,
@@ -907,17 +909,24 @@ export async function doctor(ctx: Ctx): Promise<number> {
     say(ctx, menubarLine(ctx));
 
   const folderBinding = resolveFolderHome(ctx.cwd, ctx.home);
-  const folderLine = folderBindingHint(
-    ctx.style,
-    tilde(ctx, ctx.cwd),
-    folderBinding,
-    ctx.busCmd,
-    terminalWidth(ctx),
-  );
+  const showFolderLine =
+    listInstances(ctx.home).some((i) => !i.main) ||
+    Object.keys(readFolders(ctx.home).map).length > 0 ||
+    ("unmapped" in folderBinding && folderBinding.reason !== "no_main");
+  const folderLine = showFolderLine
+    ? folderBindingHint(
+        ctx.style,
+        tilde(ctx, ctx.cwd),
+        folderBinding,
+        ctx.busCmd,
+        terminalWidth(ctx),
+      )
+    : undefined;
   if (folderLine) {
+    const lines = folderLine.split("\n").map((l) => l.trimStart());
     if ("unmapped" in folderBinding && folderBinding.reason !== "none")
-      warn([folderLine.trimStart()]);
-    else say(ctx, folderLine.trimStart());
+      warn(lines);
+    else say(ctx, lines);
   }
 
   const allow = globalFile(ctx.home);

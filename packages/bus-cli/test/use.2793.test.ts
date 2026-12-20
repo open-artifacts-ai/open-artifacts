@@ -113,7 +113,7 @@ describe("oa-bus use (#2793 S2)", () => {
     expect(await use({ name: "work", none: false }, ctx)).toBe(0);
   });
 
-  it("a single-instance home says so and writes nothing", async () => {
+  it("a single-instance home says so and writes nothing, but honors --none and restores with use main (#5288 H2)", async () => {
     const { ctx } = setup();
     const solo = fakeCtx({ stdinIsTTY: true }, true);
     mkdirSync(solo.home, { recursive: true });
@@ -122,8 +122,24 @@ describe("oa-bus use (#2793 S2)", () => {
       JSON.stringify({ hub: "https://main.example.com", machine_token: OTHER }),
       { mode: 0o600 },
     );
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-solo-")));
+    (solo as { cwd: string }).cwd = dir;
     expect(await use({ name: "main", none: false }, solo)).toBe(0);
     expect(existsSync(foldersFile(solo.home))).toBe(false);
+    // Explicit --none persists on single-instance setups.
+    expect(await use({ none: true }, solo)).toBe(0);
+    expect(readFolders(solo.home).map).toEqual({ [dir]: NO_INSTANCE });
+    expect(resolveFolderHome(dir, solo.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    // `use main` replaces the opt-out cleanly.
+    expect(await use({ name: "main", none: false }, solo)).toBe(0);
+    expect(readFolders(solo.home).map).toEqual({ [dir]: "main" });
+    expect(resolveFolderHome(dir, solo.home)).toEqual({
+      instance: "main",
+      source: "single",
+    });
     expect(ctx).toBeTruthy();
   });
 

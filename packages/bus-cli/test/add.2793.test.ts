@@ -244,6 +244,18 @@ describe("oa-bus add (#2793 S1)", () => {
     );
     expect(out).toContain(`${ctx.busCmd} use work`);
     expect(out).toContain(`${ctx.busCmd} use --none`);
+
+    // Without main enrolled, qualifies the message instead of promising default main.
+    const noMain = term(approvalServer("https://b.example.com"));
+    await add(
+      { address: "https://b.example.com/", name: "only", noOpen: true },
+      noMain,
+    );
+    const noMainOut = noMain.all().join("\n");
+    expect(noMainOut).toContain(
+      "Because no main instance is enrolled, folders stay unmapped",
+    );
+    expect(noMainOut).toContain(`${noMain.busCmd} use only`);
   });
 
   it("credentialsFor never returns another file's address or key", async () => {

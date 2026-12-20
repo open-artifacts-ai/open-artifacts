@@ -6,14 +6,16 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callTool, TOOLS } from "@oa/bus-adapter-claude-code";
-import { ADAPTER_CAPS } from "@oa/bus-ipc";
+import { ADAPTER_CAPS, daemonLinkProof, daemonStatus } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_INSTANCE, writeFolders } from "../src/folders.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
 afterEach(stopAll);
 
+const TOKEN_A = "oa_machine_SECRETSECRETSECRET11111111111111";
 const TOKEN_B = `oa_machine_${"b".repeat(28)}7f3a`;
+const HASH_A = "a".repeat(64);
 const scratch = (p: string) => realpathSync(mkdtempSync(join(tmpdir(), p)));
 
 function twoInstanceHome() {
@@ -24,7 +26,7 @@ function twoInstanceHome() {
       hub: "https://a.example.test",
       machine_id: "m",
       label: "l",
-      machine_token: "oa_machine_SECRETSECRETSECRET",
+      machine_token: TOKEN_A,
     }),
     { mode: 0o600 },
   );
@@ -203,7 +205,7 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
         hub: "https://a.example.test",
         machine_id: "m",
         label: "l",
-        machine_token: "oa_machine_SECRETSECRETSECRET",
+        machine_token: TOKEN_A,
       }),
       { mode: 0o600 },
     );
@@ -239,6 +241,72 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
       code: "hub_unavailable",
     });
     await vi.waitFor(() => expect(h.daemon.hub.open).toBe(true));
+  });
+
+  it("an opted-out Claude session after adding a secondary before daemon restart does not link on main (#5288)", async () => {
+    const home = scratch("ob-s6-prerestart-");
+    writeFileSync(
+      join(home, "machine.json"),
+      JSON.stringify({
+        hub: "https://a.example.test",
+        machine_id: "m",
+        label: "l",
+        machine_token: TOKEN_A,
+      }),
+      { mode: 0o600 },
+    );
+    const sessions = scratch("ob-s6-claude-");
+    const dir = scratch("ob-s6-optout-");
+    const h = await daemonHarness({
+      instancesHome: home,
+      claude: {
+        sessionsDir: sessions,
+        socketsDir: join(sessions, "r"),
+        syncMs: 20,
+        procStart: () => "t0",
+        isRunning: () => true,
+      },
+    });
+    // Add secondary + opt out folder while daemon is still single-lane (before restart).
+    mkdirSync(join(home, "instances"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(home, "instances", "b.json"),
+      JSON.stringify({
+        name: "b",
+        hub: "https://b.example.test",
+        machine_id: "",
+        label: "l",
+        machine_token: TOKEN_B,
+      }),
+      { mode: 0o600 },
+    );
+    writeFolders({ map: { [dir]: NO_INSTANCE }, no: {}, seen: {} }, home);
+    writeFileSync(
+      join(sessions, "4545.json"),
+      JSON.stringify({
+        pid: 4545,
+        sessionId: "so",
+        procStart: "t0",
+        name: "name-so",
+        messagingSocketPath: "",
+        cwd: dir,
+      }),
+      { mode: 0o600 },
+    );
+    await vi.waitFor(() => expect(h.daemon.agents.byRef("so")).toBeDefined());
+    expect(h.daemon.agents.byRef("so")?.instance).toBeUndefined();
+    expect(
+      await daemonLinkProof({ path: h.socketPath, pid: 4545, hash: HASH_A }),
+    ).toBe(true);
+    await h.barrier();
+    expect(h.of("link_bind")).toEqual([]);
+    const st = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    expect(st.claude_sessions?.find((s) => s.cwd === dir)?.state).not.toBe(
+      "linked",
+    );
+    expect(st.unbound_proofs).toContainEqual(
+      expect.objectContaining({ pid: 4545, cause: "unmapped_folder" }),
+    );
   });
 
   it("namespace approval is read from the home instance's own file", async () => {

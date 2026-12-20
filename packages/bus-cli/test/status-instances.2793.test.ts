@@ -202,17 +202,17 @@ describe("status from a Codex folder (#3714)", () => {
     expect(existsSync(foldersFile(ctx.home))).toBe(false);
   });
 
-  it.each(["40", "80", "120"])(
-    "keeps folder binding lines within %s columns with wide characters and strips terminal controls",
+  it.each(["25", "40", "80", "120"])(
+    "keeps folder binding lines within %s columns, preserves binding and recovery command, and strips controls (#5288 M2)",
     async (width) => {
       const maxCols = Number(width);
-      // default main
+      // default main with very long basename
       const ctxDefault = ctxWith(connected, true);
       const longDefault = join(
         ctxDefault.userHome,
         "a-very-long-workspace-folder-name\u001b[31m\u202e\n",
         "nested-subproject-directory",
-        "作業",
+        "very-long-project-basename-作業",
       );
       ctxDefault.env.COLUMNS = width;
       ctxDefault.cwd = longDefault;
@@ -225,13 +225,13 @@ describe("status from a Codex folder (#3714)", () => {
       for (const ch of ["\u001b", "\u202e", "\n"])
         expect(defLine).not.toContain(ch);
 
-      // explicit opt-out (--none)
+      // explicit opt-out (--none) preserves both binding and recovery command intact
       const ctxNone = ctxWith(connected, true);
       const longNone = join(
         ctxNone.userHome,
         "a-very-long-workspace-folder-name\u001b[31m\u202e\n",
         "nested-subproject-directory",
-        "作業",
+        "very-long-project-basename-作業",
       );
       ctxNone.env.COLUMNS = width;
       ctxNone.cwd = longNone;
@@ -240,15 +240,67 @@ describe("status from a Codex folder (#3714)", () => {
         ctxNone.home,
       );
       expect(await statusCmd(ctxNone)).toBe(0);
-      const noneLine = ctxNone
-        .out()
-        .find((l) => l.includes("is opted out (--none)"));
+      const noneOut = ctxNone.out();
+      const noneLine = noneOut.find((l) => l.includes("is opted out (--none)"));
+      const fixLine = noneOut.find((l) => l.includes("Run oa-bus use."));
       expect(noneLine).toBeDefined();
+      expect(fixLine).toBeDefined();
       expect(cols(noneLine ?? "")).toBeLessThanOrEqual(maxCols);
-      for (const ch of ["\u001b", "\u202e", "\n"])
+      expect(cols(fixLine ?? "")).toBeLessThanOrEqual(maxCols);
+      for (const ch of ["\u001b", "\u202e", "\n"]) {
         expect(noneLine).not.toContain(ch);
+        expect(fixLine).not.toContain(ch);
+      }
     },
   );
+
+  it("clamps long folder paths in status --instances to terminal width (#5288 M2)", async () => {
+    const ctx = ctxWith(connected, true);
+    ctx.env.COLUMNS = "80";
+    const huge = join(
+      ctx.userHome,
+      "very-long-segment-one",
+      "very-long-segment-two",
+      "very-long-segment-three",
+      "very-long-segment-four",
+      "very-long-project-name",
+    );
+    writeFolders({ map: { [huge]: NO_INSTANCE }, no: {}, seen: {} }, ctx.home);
+    expect(await statusCmd(ctx, { instances: true })).toBe(0);
+    const foldersIdx = ctx.out().indexOf("Folders");
+    expect(foldersIdx).toBeGreaterThan(-1);
+    for (const line of ctx.out().slice(foldersIdx + 1)) {
+      expect(cols(line)).toBeLessThanOrEqual(80);
+    }
+    expect(ctx.out().join("\n")).toContain("none (--none)");
+  });
+
+  it("renders configured secondary instances and folder bindings even when main is unregistered (#5288 M3)", async () => {
+    const ctx = fakeCtx({
+      style: { color: "none", dark: true, utf8: true },
+    });
+    mkdirSync(ctx.home, { recursive: true });
+    saveInstance(
+      {
+        name: "work",
+        hub: "https://work.example.com",
+        machine_id: "",
+        label: "l",
+        machine_token: OTHER,
+      },
+      ctx.home,
+    );
+    const proj = join(ctx.userHome, "client");
+    mkdirSync(proj, { recursive: true });
+    writeFolders({ map: { [proj]: "work" }, no: {}, seen: {} }, ctx.home);
+    ctx.cwd = proj;
+    expect(await statusCmd(ctx, { instances: true })).toBe(1);
+    const out = ctx.out().join("\n");
+    expect(out).toContain("work");
+    expect(out).toContain("uses work.");
+    expect(out).toContain("Folders");
+    expect(out).toContain("→ work");
+  });
 
   it("uses the nearest mapping, including a stale override, and strips terminal controls", async () => {
     const ctx = ctxWith(connected, true);

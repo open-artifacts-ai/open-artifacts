@@ -2569,7 +2569,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * A record on no hub yet counts as main only while main is the one link.
    */
   const homedOf = (rec: AgentRecord): string | undefined =>
-    rec.instance ?? (lanes.multi ? undefined : MAIN_INSTANCE);
+    rec.instance ??
+    (lanes.multi || "unmapped" in lookup(rec.cwd) ? undefined : MAIN_INSTANCE);
   /**
    * A proof for a session that is homed nowhere yet (its folder is unmapped) is
    * held, keyed by pid, start time and instance, and sent on that instance's

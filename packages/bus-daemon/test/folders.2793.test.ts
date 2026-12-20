@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -7,11 +8,13 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { writeRevokedMarker } from "../src/config.ts";
 import {
   coveringEntry,
   folderHomeLookup,
@@ -85,11 +88,112 @@ describe("folderHomeLookup (#2793 S2)", () => {
   it("two instances with no main enrolled: unmapped (#5288)", () => {
     const h = scratch();
     addInst(h, "work", "https://w.example.com");
+    addInst(h, "staging", "https://s.example.com");
     const dir = scratch();
     expect(folderHomeLookup(h)(dir)).toEqual({ unmapped: true });
     expect(resolveFolderHome(dir, h)).toEqual({
       unmapped: true,
       reason: "no_main",
+    });
+  });
+
+  it("validates real main enrollment before defaulting or returning single (#5288 H1)", () => {
+    const dir = scratch();
+    // Completely empty home (placeholder main only) -> unmapped, never single.
+    const empty = scratch();
+    expect(resolveFolderHome(dir, empty)).toEqual({
+      unmapped: true,
+      reason: "no_main",
+    });
+    // Main with hub but missing token + secondary -> unmapped.
+    const noToken = scratch();
+    writeFileSync(
+      join(noToken, "machine.json"),
+      JSON.stringify({ hub: "https://m.example.com" }),
+      { mode: 0o600 },
+    );
+    addInst(noToken, "work", "https://w.example.com");
+    expect(resolveFolderHome(dir, noToken)).toEqual({
+      unmapped: true,
+      reason: "no_main",
+    });
+    // Revoked main + secondary -> unmapped.
+    const revoked = multi();
+    writeRevokedMarker(join(revoked, "revoked"), TOKEN);
+    expect(resolveFolderHome(dir, revoked)).toEqual({
+      unmapped: true,
+      reason: "no_main",
+    });
+  });
+
+  it("honors existing :none opt-outs and stale mappings even after removing the last secondary (#5288 H2)", () => {
+    const h = scratch();
+    withMain(h);
+    const opted = scratch();
+    const stale = scratch();
+    const normal = scratch();
+    writeFolders(
+      { map: { [opted]: NO_INSTANCE, [stale]: "work" }, no: {}, seen: {} },
+      h,
+    );
+    expect(resolveFolderHome(opted, h)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(resolveFolderHome(stale, h)).toEqual({
+      unmapped: true,
+      reason: "stale",
+      staleName: "work",
+    });
+    expect(resolveFolderHome(normal, h)).toEqual({
+      instance: "main",
+      source: "single",
+    });
+  });
+
+  it("canonicalizes nearest existing ancestor so missing children under symlinks cannot bypass opt-outs (#5288 H3)", () => {
+    const h = multi();
+    const realDir = scratch();
+    const linkParent = scratch();
+    const sym = join(linkParent, "alias");
+    symlinkSync(realDir, sym);
+    writeFolders({ map: { [realDir]: NO_INSTANCE }, no: {}, seen: {} }, h);
+    expect(resolveFolderHome(join(sym, "missing", "child"), h)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+  });
+
+  it("ranks prefixes by normalized segment depth and fails closed on ambiguous conflicting keys (#5288 M1)", () => {
+    const h = multi();
+    const base = scratch();
+    const sub = join(base, "x");
+    mkdirSync(sub);
+    // Trailing slashes must not outrank a deeper normalized path.
+    writeFolders(
+      {
+        map: { [`${base}/////`]: "work", [sub]: NO_INSTANCE },
+        no: {},
+        seen: {},
+      },
+      h,
+    );
+    expect(resolveFolderHome(sub, h)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    // Conflicting targets for equivalent normalized keys fail closed.
+    writeFolders(
+      {
+        map: { [sub]: "work", [`${sub}/`]: NO_INSTANCE },
+        no: {},
+        seen: {},
+      },
+      h,
+    );
+    expect(resolveFolderHome(sub, h)).toEqual({
+      unmapped: true,
+      reason: "unusable",
     });
   });
 
@@ -185,6 +289,51 @@ describe("folderHomeLookup (#2793 S2)", () => {
     expect(look(nested)).toEqual({ instance: "work" });
     writeFolders({ map: { ...map, [checkout]: "main" }, no: {}, seen: {} }, h);
     expect(look(nested)).toEqual({ instance: "main" });
+
+    // B1: untrusted (group-writable 0664) .git pointer or backlink must fail
+    // closed instead of silently defaulting to main.
+    if (process.platform !== "win32") {
+      const pointer = join(checkout, ".git");
+      const admin = realpathSync(
+        resolve(checkout, readFileSync(pointer, "utf8").slice(8).trimEnd()),
+      );
+      const backlink = join(admin, "gitdir");
+
+      // Group-writable .git pointer with primary mapped to work or :none
+      writeFolders({ map: { [primary]: NO_INSTANCE }, no: {}, seen: {} }, h);
+      chmodSync(pointer, 0o664);
+      expect(resolveFolderHome(nested, h)).toEqual({
+        unmapped: true,
+        reason: "unusable",
+      });
+      writeFolders({ map: { [primary]: "work" }, no: {}, seen: {} }, h);
+      expect(resolveFolderHome(nested, h)).toEqual({
+        unmapped: true,
+        reason: "unusable",
+      });
+      chmodSync(pointer, 0o600);
+      expect(resolveFolderHome(nested, h)).toEqual({
+        instance: "work",
+        source: "explicit",
+      });
+
+      // Trusted .git pointer + group-writable registry backlink
+      chmodSync(backlink, 0o664);
+      expect(resolveFolderHome(nested, h)).toEqual({
+        unmapped: true,
+        reason: "unusable",
+      });
+      writeFolders({ map: { [primary]: NO_INSTANCE }, no: {}, seen: {} }, h);
+      expect(resolveFolderHome(nested, h)).toEqual({
+        unmapped: true,
+        reason: "unusable",
+      });
+      chmodSync(backlink, 0o600);
+      expect(resolveFolderHome(nested, h)).toEqual({
+        unmapped: true,
+        reason: "none",
+      });
+    }
   });
 
   it("an entry naming an instance that is gone counts as unmapped", () => {

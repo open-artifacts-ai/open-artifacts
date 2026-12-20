@@ -1,6 +1,7 @@
 import {
   addProblem,
   canonicalAddress,
+  isMainEnrolled,
   nameProblem,
   saveInstance,
   suggestName,
@@ -132,7 +133,9 @@ export async function add(
     ctx,
     `The running bus connects to ${name} the next time it restarts (after an update, or when you restart the service). Until then, folders you map to it stay off every hub.`,
     "",
-    `Folders without a mapping continue to use your main instance by default. Run ${ctx.busCmd} use ${name} in any folder that should use ${name} instead, or ${ctx.busCmd} use --none to leave a folder unmapped.`,
+    isMainEnrolled(ctx.home)
+      ? `Folders without a mapping continue to use your main instance by default. Run ${ctx.busCmd} use ${name} in any folder that should use ${name} instead, or ${ctx.busCmd} use --none to leave a folder unmapped.`
+      : `Because no main instance is enrolled, folders stay unmapped until you run ${ctx.busCmd} use ${name} in a folder.`,
   );
   const deps = {
     home: ctx.userHome,

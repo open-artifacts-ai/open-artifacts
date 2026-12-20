@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import {
   basename,
   dirname,
   isAbsolute,
   join,
+  parse,
   relative,
   resolve,
   sep,
@@ -15,7 +16,7 @@ import {
   type UnmappedFolder,
 } from "@oa/bus-ipc";
 import { BusConfigSchema, CONFIG_FILE } from "@oa/bus-protocol";
-import { home } from "./config.ts";
+import { home, readConfig } from "./config.ts";
 import {
   canonicalAddress,
   type HomeLookup,
@@ -117,17 +118,43 @@ const git = (cwd: string): string | null => {
   }
 };
 
+/**
+ * Canonicalizes `target` via `realpathSync`. If `target` does not exist yet,
+ * canonicalizes the nearest existing ancestor and re-appends the missing
+ * trailing segments. Returns `undefined` when path identity cannot safely be
+ * established (e.g. EACCES, ELOOP, or no readable existing ancestor).
+ */
+function canonicalizePath(target: string): string | undefined {
+  const abs = resolve(target);
+  try {
+    return realpathSync(abs);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+  }
+  const missing: string[] = [];
+  let cur = abs;
+  while (true) {
+    const parent = dirname(cur);
+    if (parent === cur) return undefined;
+    missing.unshift(basename(cur));
+    cur = parent;
+    try {
+      const realParent = realpathSync(cur);
+      return join(realParent, ...missing);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+    }
+  }
+}
+
 /** The key of a folder: its real path, at the git repo root inside a repo. */
 export function folderKey(
   cwd: string,
   gitRoot: (dir: string) => string | null = git,
 ): string {
-  let real: string;
-  try {
-    real = realpathSync(cwd);
-  } catch {
-    real = resolve(cwd);
-  }
+  const real = canonicalizePath(cwd) ?? resolve(cwd);
   const root = gitRoot(real);
   if (root) {
     try {
@@ -147,57 +174,127 @@ function inside(dir: string, path: string): boolean {
   );
 }
 
-/** The map entry that covers `real` (longest prefix wins), or undefined. */
+/** Normalizes a map key for prefix comparison and segment-depth ranking. */
+function normalizeDirKey(dir: string): string {
+  const norm = resolve(dir);
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+/** Number of path segments in a normalized path (root has depth 0). */
+function segmentDepth(norm: string): number {
+  const rel = relative(parse(norm).root, norm);
+  return rel === "" ? 0 : rel.split(sep).filter(Boolean).length;
+}
+
+type CoveringResult =
+  | { state: "hit"; entry: { dir: string; name: string } }
+  | { state: "none" }
+  | { state: "ambiguous" };
+
+function coveringEntryResult(f: Folders, real: string): CoveringResult {
+  const normReal = normalizeDirKey(real);
+  let best:
+    | { dir: string; name: string; norm: string; depth: number }
+    | undefined;
+  let ambiguous = false;
+  for (const [dir, name] of Object.entries(f.map)) {
+    const norm = normalizeDirKey(dir);
+    if (!inside(norm, normReal)) continue;
+    const depth = segmentDepth(norm);
+    if (!best || depth > best.depth) {
+      best = { dir, name, norm, depth };
+      ambiguous = false;
+    } else if (depth === best.depth && norm === best.norm) {
+      if (name !== best.name) ambiguous = true;
+    }
+  }
+  if (ambiguous) return { state: "ambiguous" };
+  return best
+    ? { state: "hit", entry: { dir: best.dir, name: best.name } }
+    : { state: "none" };
+}
+
+/** The map entry that covers `real` (deepest normalized prefix wins), or undefined. */
 export function coveringEntry(
   f: Folders,
   real: string,
 ): { dir: string; name: string } | undefined {
-  let best: { dir: string; name: string } | undefined;
-  for (const [dir, name] of Object.entries(f.map))
-    if (inside(dir, real) && (!best || dir.length > best.dir.length))
-      best = { dir, name };
-  return best;
+  const r = coveringEntryResult(f, real);
+  return r.state === "hit" ? r.entry : undefined;
 }
 
-/** Check the backlink in Git's worktree registry before inheriting a mapping. */
-function worktreeEntry(folders: Folders, checkout: string) {
+type WorktreeLookup =
+  | { state: "hit"; entry: { dir: string; name: string } }
+  | { state: "none" }
+  | { state: "untrusted" };
+
+/**
+ * Check the backlink in Git's worktree registry before inheriting a mapping.
+ * Distinguishes absent inheritance (`none`) from untrusted/unverifiable
+ * worktree metadata (`untrusted`, e.g. group-writable `.git` pointer or
+ * registry backlink) so callers fail closed instead of defaulting to `main`.
+ */
+function worktreeEntry(folders: Folders, checkout: string): WorktreeLookup {
   const pointer = join(checkout, ".git");
+  try {
+    const st = lstatSync(pointer);
+    if (st.isDirectory()) return { state: "none" };
+    if (st.isSymbolicLink() || !st.isFile()) return { state: "untrusted" };
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { state: "none" };
+    return { state: "untrusted" };
+  }
   const file = readOwnFile(pointer, undefined, { maxBytes: 8192 });
-  if (file.state !== "ok" || !file.text.startsWith("gitdir: "))
-    return undefined;
+  if (file.state === "none") return { state: "none" };
+  if (file.state === "unsafe") return { state: "untrusted" };
+  if (!file.text.startsWith("gitdir: ")) return { state: "none" };
   try {
     const admin = realpathSync(resolve(checkout, file.text.slice(8).trimEnd()));
     const registry = dirname(admin);
     const common = dirname(registry);
-    if (basename(registry) !== "worktrees") return undefined;
+    if (basename(registry) !== "worktrees") return { state: "none" };
     const primary = basename(common) === ".git" ? dirname(common) : common;
-    const mapped = coveringEntry(folders, primary);
-    if (!mapped) return undefined;
+    const mapped = coveringEntryResult(folders, primary);
+    if (mapped.state === "ambiguous") return { state: "untrusted" };
+    if (mapped.state === "none") return { state: "none" };
     const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
       maxBytes: 8192,
     });
+    if (backlink.state === "unsafe") return { state: "untrusted" };
     if (
       backlink.state === "ok" &&
-      realpathSync(resolve(admin, backlink.text.trimEnd())) === pointer
+      realpathSync(resolve(admin, backlink.text.trimEnd())) ===
+        realpathSync(pointer)
     )
-      return mapped;
+      return { state: "hit", entry: mapped.entry };
   } catch {}
-  return undefined;
+  return { state: "none" };
+}
+
+/** Whether the main instance in `h` has valid, non-revoked credentials. */
+export function isMainEnrolled(h: string = home()): boolean {
+  try {
+    readConfig(h);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Resolves where a folder's agents connect and why (#2793, #5288):
- * - Single-instance (only `main`): every folder uses `main` without reading `folders.json`.
- * - Multi-instance:
- *   - An unusable `folders.json` fails closed (`unmapped`, `reason: "unusable"`).
- *   - Explicit mapping (longest prefix, including registered git worktree primary):
- *     - `NO_INSTANCE` (`:none`) -> explicit opt-out (`unmapped`, `reason: "none"`).
- *     - Existing instance -> `{ instance, source: "explicit" }`.
- *     - Deleted/gone instance -> fails closed (`unmapped`, `reason: "stale"`).
- *   - No explicit mapping:
- *     - When `main` is enrolled (`list.some((i) => i.main && i.hub)`), defaults to
- *       `{ instance: MAIN_INSTANCE, source: "default" }`.
- *     - Otherwise (`main` is not enrolled), returns `{ unmapped: true, reason: "no_main" }`.
+ * - Always validates real `main` enrollment via `readConfig()` (not just a hub
+ *   URL or empty placeholder).
+ * - Honors recorded `folders.json` opt-outs (`:none`) and stale mappings even
+ *   when only `main` remains; an unusable `folders.json`, ambiguous conflicting
+ *   keys, uncanonicalizable path, or untrusted worktree metadata fails closed.
+ * - Single-instance (`main` enrolled, no secondaries, no matching `folders.json`
+ *   entry): `{ instance: "main", source: "single" }`.
+ * - Multi-instance with enrolled `main` and no matching entry:
+ *   `{ instance: "main", source: "default" }`.
+ * - Without an enrolled `main` and no matching entry:
+ *   `{ unmapped: true, reason: "no_main" }`.
  */
 export function resolveFolderHome(
   cwd: string,
@@ -205,26 +302,43 @@ export function resolveFolderHome(
   keyOf = folderKey,
 ): FolderBinding {
   const list = listInstances(h);
-  if (list.length === 1 && list[0]?.main)
-    return { instance: MAIN_INSTANCE, source: "single" };
+  const mainEnrolled = isMainEnrolled(h);
+  const singleMain =
+    list.length === 1 && Boolean(list[0]?.main) && mainEnrolled;
   const { folders, unusable } = inspectFolders(h);
   if (unusable) return { unmapped: true, reason: "unusable" };
-  let real: string;
-  try {
-    real = realpathSync(cwd);
-  } catch {
-    real = resolve(cwd);
+
+  if (Object.keys(folders.map).length > 0) {
+    const real = canonicalizePath(cwd);
+    if (real === undefined) return { unmapped: true, reason: "unusable" };
+    const cov = coveringEntryResult(folders, real);
+    if (cov.state === "ambiguous")
+      return { unmapped: true, reason: "unusable" };
+    let hit = cov.state === "hit" ? cov.entry : undefined;
+    if (!hit) {
+      const wt = worktreeEntry(folders, keyOf(cwd));
+      if (wt.state === "untrusted")
+        return { unmapped: true, reason: "unusable" };
+      if (wt.state === "hit") hit = wt.entry;
+    }
+    if (hit) {
+      if (hit.name === NO_INSTANCE) return { unmapped: true, reason: "none" };
+      const valid =
+        hit.name === MAIN_INSTANCE
+          ? mainEnrolled
+          : list.some((i) => i.name === hit.name);
+      if (valid)
+        return {
+          instance: hit.name,
+          source:
+            singleMain && hit.name === MAIN_INSTANCE ? "single" : "explicit",
+        };
+      return { unmapped: true, reason: "stale", staleName: hit.name };
+    }
   }
-  const hit =
-    coveringEntry(folders, real) ?? worktreeEntry(folders, keyOf(cwd));
-  if (hit) {
-    if (hit.name === NO_INSTANCE) return { unmapped: true, reason: "none" };
-    if (list.some((i) => i.name === hit.name))
-      return { instance: hit.name, source: "explicit" };
-    return { unmapped: true, reason: "stale", staleName: hit.name };
-  }
-  if (list.some((i) => i.main && i.hub))
-    return { instance: MAIN_INSTANCE, source: "default" };
+
+  if (singleMain) return { instance: MAIN_INSTANCE, source: "single" };
+  if (mainEnrolled) return { instance: MAIN_INSTANCE, source: "default" };
   return { unmapped: true, reason: "no_main" };
 }
 

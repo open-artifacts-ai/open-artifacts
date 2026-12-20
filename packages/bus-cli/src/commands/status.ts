@@ -615,6 +615,28 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     ]);
   const m = readMachine(ctx.home);
   if (m.state !== "ok") {
+    const configured = listInstances(ctx.home).filter((i) => !i.main);
+    const hasConfiguredFolders =
+      configured.length > 0 || sortedFolders.length > 0;
+    const secondaryDetails: InstanceDetailRow[] = configured.map((inst) => ({
+      name: inst.name,
+      url: canonicalAddress(inst.hub) ?? inst.hub,
+      main: false,
+      connected: false,
+      revoked: false,
+      agents: 0,
+      guests: [],
+    }));
+    const folderHint =
+      !opts.json && hasConfiguredFolders
+        ? folderBindingHint(
+            ctx.style,
+            tilde(ctx, ctx.cwd),
+            resolveFolderHome(ctx.cwd, ctx.home),
+            ctx.busCmd,
+            width,
+          )
+        : undefined;
     const attention: AttentionItem[] = [
       {
         problem: "This computer is not connected to a bus.",
@@ -630,7 +652,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
             verdict: "down",
             machine: null,
             daemon: "unregistered",
-            instanceDetails: [],
+            instanceDetails: secondaryDetails,
             folders: foldersMap,
             attention,
             currentNs: null,
@@ -644,12 +666,31 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
       );
       return 1;
     }
+    if (opts.instances && hasConfiguredFolders) {
+      say(
+        ctx,
+        renderInstancesDetail(
+          ctx.style,
+          secondaryDetails,
+          sortedFolders,
+          folderHint,
+          width,
+        ),
+      );
+      return 1;
+    }
     say(
       ctx,
       renderStatusScreen(ctx.style, {
         version: ctx.version,
         verdict: "down",
-        instances: [],
+        instances: secondaryDetails.map((i) => ({
+          name: i.name,
+          host: hostOf(i.url),
+          ok: false,
+          reason: "can't reach" as const,
+        })),
+        folderHint,
         busCmd: ctx.busCmd,
         now: ctx.now(),
         width,
@@ -772,6 +813,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
           instanceDetails,
           sortedFolders,
           folderHint,
+          width,
         ),
       );
       return 1;
@@ -866,6 +908,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
           instanceDetails,
           sortedFolders,
           folderHint,
+          width,
         ),
       );
     }
