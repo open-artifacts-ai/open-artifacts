@@ -1,8 +1,8 @@
-import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
+import { INBOX_SEARCH_V2_FLAG, MCP_INSTANCE_CONFIG_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useState } from "react";
-import { useFlagState } from "../api/useFlag";
+import { useFlag, useFlagState } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
 import { useInbox, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
@@ -18,6 +18,7 @@ import { WaitMark } from "../foryou/waiting";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { MEASURE } from "../settings/ui";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { InstanceConfigAskCard } from "./InstanceConfigAskCard";
 import { useRestoreInboxScroll } from "./inboxHistory";
 import { SearchableInbox } from "./SearchableInbox";
 import type { InboxUrlSearch } from "./searchModel";
@@ -85,6 +86,7 @@ export function InboxPage({
 
 function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
   useDocumentTitle("Inbox");
+  const instanceConfigOn = useFlag(MCP_INSTANCE_CONFIG_FLAG);
   const navigate = useNavigate();
   const openHref = useOpenHref();
   const list = useInbox(true);
@@ -203,6 +205,12 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                         <div className="mt-1 text-[12.5px] text-[var(--oa-text-muted)]">
                           {contextLine(x)}
                         </div>
+                      </div>
+                    ) : instanceConfigOn &&
+                      x.systemAsk?.kind === "instance_config_change" ? (
+                      // #5431: render the config diff & passkey Ask card inline.
+                      <div className="min-w-0">
+                        <InstanceConfigAskCard systemAsk={x.systemAsk} />
                       </div>
                     ) : (
                       <div className="min-w-0">

@@ -1,4 +1,5 @@
 import { connectorsKey } from "../../api/connectors";
+import { ConnectorWriteReview } from "../../connectors/ConnectorWriteReview";
 import { ConnectorApproval } from "../../connectors/Thread";
 import { isSendingAnswer, isSendingAsk, myPickOf, needsMe } from "./askState";
 
@@ -15,7 +16,11 @@ import type {
   MentionDelivery,
   CommentPictureRef as PictureRef,
 } from "@oa/shared";
-import { PRESENCE_PALETTE_SIZE, viewerPath } from "@oa/shared";
+import {
+  MCP_INSTANCE_CONFIG_FLAG,
+  PRESENCE_PALETTE_SIZE,
+  viewerPath,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
@@ -49,6 +54,12 @@ import {
 import { useLiveAlwaysOnBudget } from "../../folders/useLiveAlwaysOnBudget";
 import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
+
+export {
+  InstanceConfigAskCard,
+  InstanceConfigDiffView,
+} from "../../inbox/InstanceConfigAskCard";
+
 import { AppLink } from "../../library/AppLink";
 import { relativeTime } from "../../library/time";
 import { TXT } from "../ui";
@@ -1388,6 +1399,7 @@ export function AskBlock({
   const onAnswerErrorRef = useRef(onAnswerError);
   onAnswerErrorRef.current = onAnswerError;
   const plain = useAnswerAsk(artifactId, {
+    oneShot: !!ask?.connectorApproval,
     onError: (e) => {
       onAnswerErrorRef.current?.(answerError(e, errCtxRef.current));
     },
@@ -1397,9 +1409,13 @@ export function AskBlock({
   const askCardsV2 = useFlag("comments.ask_cards_v2");
   const connectorsOn = useFlag("ai.connectors");
   const memoryEnabled = useFlag("memory.enabled");
-  // #2864: no ask needs a passkey. A pick is one plain answer, even when an old
-  // server still marks the ask `confirm: "passkey"`.
+  const instanceConfigOn = useFlag(MCP_INSTANCE_CONFIG_FLAG);
+  // #2864: regular comment-thread asks stay plain when mcp.instance_config is off.
+  // When mcp.instance_config is on, SystemAsks with confirm === "passkey" execute
+  // real WebAuthn ceremonies via InstanceConfigAskCard; plain comment asks never
+  // spoof passkey confirmation.
   const answer = plain;
+  const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -1474,6 +1490,23 @@ export function AskBlock({
     ),
   );
   if (!ask) return null;
+  if (ask.connectorApproval?.once)
+    return (
+      <ConnectorWriteReview
+        key={ask.connectorApproval.approvalId}
+        artifactId={artifactId}
+        threadId={thread.id}
+        c={c}
+        disabled={
+          guest ||
+          outsider ||
+          !!readOnly ||
+          !ask.to.some((p) => p.me) ||
+          !!ask.withdrawn ||
+          !!ask.replacedBy
+        }
+      />
+    );
   if (ask.connectorApproval && !connectorsOn) return body ?? null;
   // #2511: a withdrawn card (or one a newer card replaced) has no buttons and takes no picks.
   if (ask.withdrawn || ask.replacedBy) {
@@ -1667,6 +1700,7 @@ export function AskBlock({
   const offerOwn =
     isDecider &&
     !isRiskyAsk(ask) &&
+    !(instanceConfigOn && ask.confirm === "passkey") &&
     (!ask.answer || changing) &&
     !undo.busy &&
     !(undo.enabled && undo.immediate);
@@ -1764,6 +1798,12 @@ export function AskBlock({
     !!answerWords &&
     !changing;
   const sendOwn = () => {
+    if (instanceConfigOn && ask.confirm === "passkey") {
+      const msg = "Passkey verification is required to confirm this change.";
+      setPasskeyNotice(msg);
+      onAnswerError?.(msg);
+      return;
+    }
     const words = ownText.trim();
     if (!words) return;
     const wasChanging = changing;
@@ -1796,6 +1836,17 @@ export function AskBlock({
     );
   };
   const submitOption = (optionId: string) => {
+    const targetOpt = ask.options.find((o) => o.id === optionId);
+    const isCancelPick =
+      !targetOpt?.action &&
+      (optionId === "reject" || optionId === "cancel" || optionId === "deny");
+    if (instanceConfigOn && ask.confirm === "passkey" && !isCancelPick) {
+      const msg = "Passkey verification is required to confirm this change.";
+      setPasskeyNotice(msg);
+      onAnswerError?.(msg);
+      return;
+    }
+    setPasskeyNotice(null);
     const priorPicked = picked;
     rollbackPickedRef.current = undefined;
     setErr(null);
@@ -3076,6 +3127,20 @@ export function AskBlock({
           {!mine && !ask.closed && !ask.role && (
             <p className={`${TXT} ${MUTED}`}>
               Only the people asked can answer.
+            </p>
+          )}
+          {instanceConfigOn &&
+            ask.confirm === "passkey" &&
+            !ask.answer &&
+            !ask.closed &&
+            !passkeyNotice && (
+              <p className={`m-0 ${TXT} ${MUTED}`}>
+                Approval requires your passkey.
+              </p>
+            )}
+          {passkeyNotice && (
+            <p role="alert" className={`${TXT} text-destructive`}>
+              {passkeyNotice}
             </p>
           )}
           {err != null && (
