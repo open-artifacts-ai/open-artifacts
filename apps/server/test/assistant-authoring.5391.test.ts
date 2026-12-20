@@ -22,6 +22,11 @@ import { callerOf, withCap } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
+import {
+  commitDesign,
+  createDesign,
+  inspectDesign,
+} from "../src/services/design.js";
 import { createSealedFolder } from "../src/services/folders.js";
 import { saveMemory } from "../src/services/memory.js";
 import { createSpace, putSpaceMember } from "../src/services/spaces.js";
@@ -115,17 +120,25 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
   async function timeoutAfter(
     ctx: HostedAiToolContext,
     call: { name: string; arguments: Record<string, unknown> },
+    followUp?: (result: string) => Record<string, unknown>,
   ) {
     let clock = 0;
-    const run = vi.fn(async () => {
-      if (clock) return { response: "" };
-      // Spend the normal tool budget, leaving only the synthesis window.
-      clock = 108000;
-      return {
-        tool_calls: [call],
-        usage: { prompt_tokens: 80, completion_tokens: 10 },
-      };
-    });
+    let lastToolRequested = false;
+    const run = vi.fn(
+      async (_model: string, input: { messages: { content: string }[] }) => {
+        if (clock) return { response: "" };
+        if (followUp && run.mock.calls.length === 1)
+          return { tool_calls: [call] };
+        const args = followUp
+          ? followUp(input.messages.at(-1)?.content ?? "")
+          : call.arguments;
+        lastToolRequested = true;
+        return {
+          tool_calls: [{ name: call.name, arguments: args }],
+          usage: { prompt_tokens: 80, completion_tokens: 10 },
+        };
+      },
+    );
     const settleTurn = vi.fn(async () => {});
     const releaseTurn = vi.fn(async () => {});
     const turn = await runHostedAiTurn({
@@ -136,6 +149,10 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       entryPoint: "comment_mention",
       wallClockBudgetMs: 120000,
       now: () => clock,
+      // Let the last tool start before exhausting the normal tool budget.
+      onStatus: () => {
+        if (lastToolRequested) clock = 108000;
+      },
       meter: {
         reserveTurn: async () => ({
           allowed: true,
@@ -146,7 +163,9 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       },
     });
     expect(turn.stoppedReason).toBe("timeout");
-    expect(turn.toolCalls).toEqual([call.name]);
+    expect(turn.toolCalls).toEqual(
+      followUp ? [call.name, call.name] : [call.name],
+    );
     return { turn, settleTurn, releaseTurn };
   }
   if (hosted) {
@@ -600,6 +619,343 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const { id } = (await other.json()) as { id: string };
     expect((await run(ctx, { ...d, id, expectedVersion: 1 })).ok).toBe(false);
     expect(ctx.effects.published).toHaveLength(1);
+  });
+  const designFlags = `${on},design.enabled=true,ai.workspace_reads=true`;
+  it("uses supported provider schema keywords for design_apply", async () => {
+    const ctx = context(actor, hosted, designFlags);
+    const tool = authoringTools([], await runtimeFlags(ctx.env, actor)).find(
+      (t) => t.function.name === "design_apply",
+    );
+    expect(tool).toBeDefined();
+    expect(JSON.stringify(tool?.function.parameters)).not.toMatch(
+      /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+    );
+  });
+  async function board(native = false, grouped = false) {
+    const ctx = context(actor, hosted, designFlags);
+    const layer = crypto.randomUUID();
+    const root = crypto.randomUUID();
+    const { id } = await createDesign(
+      ctx.env,
+      ctx.caller,
+      {
+        requestId: crypto.randomUUID(),
+        title: "Board",
+        ...(native
+          ? {
+              pages: [
+                {
+                  id: crypto.randomUUID(),
+                  name: "Home",
+                  boards: [
+                    {
+                      id: crypto.randomUUID(),
+                      name: "Welcome",
+                      device: "mobile" as const,
+                      elements: [
+                        ...(grouped
+                          ? [{ id: root, kind: "container" as const }]
+                          : []),
+                        {
+                          id: layer,
+                          ...(grouped ? { parentId: root } : {}),
+                          kind: "text" as const,
+                          label: "Hello",
+                          appearance: { color: "#ffff00", fontSize: 18 },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }
+          : { template: "sample" as const }),
+      },
+      ctx.agent,
+    );
+    const read = () => inspectDesign(ctx.env, ctx.caller, id);
+    const initial = await read();
+    const change = {
+      field: "token.spacing",
+      revision: initial.fields["token.spacing"].revision,
+      value: 31,
+    };
+    const preview = { id, mode: "preview", baseVersion: 1, changes: [change] };
+    const call = (input: Record<string, unknown>, target = ctx) =>
+      executeHostedAiTool(target, "design_apply", input);
+    const prepare = async (input: Record<string, unknown> = preview) => {
+      const result = await call(input);
+      expect(result).toMatchObject({ ok: true });
+      const raw = String(result.output.content).split("\n")[1] ?? "";
+      const plan = JSON.parse(raw);
+      expect(plan.applied).toBe(false);
+      return { id, mode: "apply", previewId: plan.previewId };
+    };
+    return {
+      ctx,
+      id,
+      root,
+      layer,
+      read,
+      initial,
+      change,
+      preview,
+      prepare,
+      call,
+    };
+  }
+  if (hosted) {
+    it.each(["preview", "refused", "applied"])(
+      "meters a timed-out design turn only when a revision was saved (%s)",
+      async (outcome) => {
+        const b = await board();
+        const committed = outcome === "applied";
+        const { settleTurn, releaseTurn } = await timeoutAfter(
+          b.ctx,
+          { name: "design_apply", arguments: b.preview },
+          outcome === "preview"
+            ? undefined
+            : (result) => {
+                const { output } = JSON.parse(result);
+                const plan = JSON.parse(output.content.split("\n")[1]);
+                return {
+                  id: b.id,
+                  mode: "apply",
+                  previewId: committed ? plan.previewId : crypto.randomUUID(),
+                };
+              },
+        );
+        expect((await b.read()).version).toBe(committed ? 2 : 1);
+        expect(settleTurn).toHaveBeenCalledTimes(committed ? 1 : 0);
+        expect(releaseTurn).toHaveBeenCalledTimes(committed ? 0 : 1);
+      },
+    );
+  }
+  it("hides the Design schema while disabled and consumes a pending preview on denial", async () => {
+    const b = await board();
+    const receipt = await b.prepare();
+    b.ctx.env.FLAG_OVERRIDES = designFlags.replace(
+      "agents.hosted_ai=true",
+      "agents.hosted_ai=false",
+    );
+    expect(await b.call({})).toMatchObject({
+      ok: false,
+      output: { error: "not_found" },
+    });
+    b.ctx.env.FLAG_OVERRIDES = designFlags;
+    expect((await b.call(receipt)).ok).toBe(false);
+    expect((await b.read()).version).toBe(1);
+  });
+  it("rechecks an editor's access before applying a Design preview", async () => {
+    const b = await board();
+    const editor = context(other, hosted, designFlags);
+    const share = async (role: "editor" | "viewer") =>
+      expect(
+        (
+          await api(
+            app as never,
+            R.shares(b.id),
+            cookie,
+            { method: "PUT", body: { email: other.email, role } },
+            b.ctx.env,
+          )
+        ).status,
+      ).toBe(200);
+    await share("editor");
+    const result = await b.call(b.preview, editor);
+    expect(result.ok).toBe(true);
+    const { previewId } = JSON.parse(
+      String(result.output.content).split("\n")[1] ?? "",
+    );
+    await share("viewer");
+    expect(
+      (await b.call({ id: b.id, mode: "apply", previewId }, editor)).ok,
+    ).toBe(false);
+    expect((await b.read()).version).toBe(1);
+    expect(editor.effects.published).toEqual([]);
+  });
+  it("rejects a sealed memory target before Design inspection", async () => {
+    const b = await board();
+    const saved = await saveMemory(
+      b.ctx.env,
+      actor,
+      {
+        title: "Private Design note",
+        summary: "Check access",
+        body: "Never publish",
+        alwaysOn: false,
+        confirmNew: true,
+      },
+      b.ctx.agent,
+    );
+    expect(await b.call({ ...b.preview, id: saved.id })).toMatchObject({
+      ok: false,
+      output: { error: "memory_folder" },
+    });
+    expect(b.ctx.effects.published).toEqual([]);
+  });
+  it("does not preview a component instance as an ordinary layer", async () => {
+    const b = await board(true, true);
+    const native = b.initial.native;
+    const boardId = native?.layout.value[0]?.boards[0]?.id;
+    if (!native || !boardId) throw new Error("Missing board");
+    await commitDesign(
+      b.ctx.env,
+      b.ctx.caller,
+      b.id,
+      {
+        requestId: crypto.randomUUID(),
+        baseVersion: 1,
+        componentOp: {
+          kind: "createFromSelection",
+          layoutRevision: native.layout.revision,
+          componentsRevision: null,
+          boardId,
+          rootLayerId: b.root,
+          definitionId: crypto.randomUUID(),
+          name: "Card",
+          nodeIdsByLayerId: {
+            [b.root]: crypto.randomUUID(),
+            [b.layer]: crypto.randomUUID(),
+          },
+        },
+      },
+      b.ctx.agent,
+    );
+    const state = (await b.read()).native;
+    expect(state?.layout.value[0]?.boards[0]?.elements[0]?.kind).toBe(
+      "instance",
+    );
+    const patch = {
+      field: `appearance.${b.root}`,
+      value: { radius: 3 },
+      revision: state?.appearance?.[b.root]?.revision ?? null,
+    };
+    expect(
+      (await b.call({ ...b.preview, baseVersion: 2, changes: [patch] })).ok,
+    ).toBe(false);
+    expect(b.ctx.effects.published).toEqual([]);
+  });
+  it("binds a single-use preview to one caller, page, turn and version", async () => {
+    const b = await board();
+    const receipt = await b.prepare();
+    expect((await b.read()).version).toBe(1);
+    expect(b.ctx.effects.published).toEqual([]);
+    expect(
+      (await b.call(receipt, context(actor, hosted, designFlags))).ok,
+    ).toBe(false);
+    expect((await b.call({ ...receipt, changes: [b.change] })).ok).toBe(false);
+    // Even a malformed apply consumes the prior preview. A new preview can
+    // be applied exactly once, including when two requests race.
+    expect((await b.call(receipt)).ok).toBe(false);
+    const fresh = await b.prepare();
+    const results = await Promise.all([b.call(fresh), b.call(fresh)]);
+    expect(results.filter((x) => x.ok)).toHaveLength(1);
+    expect((await b.read()).fields["token.spacing"].value).toBe(31);
+    expect(b.ctx.effects.published).toHaveLength(1);
+    expect((await b.call(fresh)).ok).toBe(false);
+    expect((await b.call(b.preview)).ok).toBe(false);
+  });
+  it("checks permissions and flags again and refuses to rebase after an unrelated edit", async () => {
+    const b = await board();
+    const { ctx } = b;
+    expect(
+      (await b.call(b.preview, context(other, hosted, designFlags))).ok,
+    ).toBe(false);
+    for (const flags of [
+      on,
+      designFlags.replace("design.enabled=true", "design.enabled=false"),
+      designFlags.replace(
+        "ai.workspace_reads=true",
+        "ai.workspace_reads=false",
+      ),
+      designFlags.replace(
+        "ai.guarded_authoring=true",
+        "ai.guarded_authoring=false",
+      ),
+    ]) {
+      const receipt = await b.prepare();
+      ctx.env.FLAG_OVERRIDES = flags;
+      expect(
+        authoringTools([], await runtimeFlags(ctx.env, actor)).some(
+          (t) => t.function.name === "design_apply",
+        ),
+      ).toBe(false);
+      expect((await b.call(receipt)).ok).toBe(false);
+      ctx.env.FLAG_OVERRIDES = designFlags;
+    }
+    const receipt = await b.prepare();
+    await commitDesign(
+      ctx.env,
+      ctx.caller,
+      b.id,
+      {
+        requestId: crypto.randomUUID(),
+        baseVersion: 1,
+        changes: [
+          {
+            field: "welcome.action.label",
+            revision: b.initial.fields["welcome.action.label"].revision,
+            value: "Unrelated",
+          },
+        ],
+      },
+      ctx.agent,
+    );
+    expect((await b.call(receipt)).ok).toBe(false);
+    expect((await b.read()).version).toBe(2);
+    await expect(
+      commitDesign(
+        ctx.env,
+        ctx.caller,
+        b.id,
+        {
+          requestId: crypto.randomUUID(),
+          baseVersion: 1,
+          changes: [
+            { field: "token.spacing", revision: b.change.revision, value: 31 },
+          ],
+        },
+        ctx.agent,
+        undefined,
+        { exactBase: true },
+      ),
+    ).rejects.toMatchObject({ code: "version_conflict" });
+    expect((await b.read()).version).toBe(2);
+    expect(ctx.effects.published).toEqual([]);
+  });
+  it("rejects stale revisions and destructive fields and merges only selected native style properties", async () => {
+    const b = await board(true);
+    const state = b.initial.native;
+    if (!state) throw new Error("Missing native board");
+    const label = {
+      field: `element.${b.layer}`,
+      revision: state.elements[b.layer]?.revision,
+      value: "Revised",
+    };
+    const style = {
+      field: `appearance.${b.layer}`,
+      revision: state.appearance?.[b.layer]?.revision,
+      value: { color: "#ff00ff" },
+    };
+    for (const changes of [
+      [{ ...label, revision: crypto.randomUUID() }],
+      [label, label],
+      [{ ...label, value: null }],
+      [{ ...label, field: "layout" }],
+      [{ ...style, value: { image: "bad" } }],
+      [{ ...style, field: `Appearance.${b.layer}` }],
+    ]) {
+      expect((await b.call({ ...b.preview, changes })).ok).toBe(false);
+    }
+    const receipt = await b.prepare({ ...b.preview, changes: [label, style] });
+    expect((await b.call(receipt)).ok).toBe(true);
+    const next = (await b.read()).native;
+    expect(next?.elements[b.layer]?.value).toBe("Revised");
+    expect(next?.appearance?.[b.layer]?.value).toMatchObject({
+      color: "#ff00ff",
+      fontSize: 18,
+    });
   });
   async function page() {
     const res = await api(app as never, R.artifacts, cookie, {

@@ -1095,6 +1095,11 @@ it("discovers then runs allowed writes directly and confines edits after a remot
     [
       edit(other),
       call("publish_artifact", {}),
+      call("design_apply", {
+        mode: "apply",
+        id,
+        previewId: crypto.randomUUID(),
+      }),
       call("create_folder", { name: "Unexpected" }),
       call("rename_folder", {
         id: newId(),
@@ -1135,7 +1140,7 @@ it("discovers then runs allowed writes directly and confines edits after a remot
   expect(second.effects.editedDocs.map((doc) => doc.id)).toEqual([id]);
   expect(
     messages.filter((m) => m.includes("A new user request is required")),
-  ).toHaveLength(6);
+  ).toHaveLength(7);
   expect(calls).toEqual(["send", "find"]);
   for (const doc of [id, other]) {
     const proof = await authorizePage(e, caller, doc, "view");
