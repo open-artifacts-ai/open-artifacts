@@ -83,7 +83,13 @@ export function AssistantGithubReads({ owner }: { owner: string }) {
     },
   });
   const change = () => {
-    if (!read.data || locked.current || read.isFetching || notice === "unknown")
+    if (
+      !read.data ||
+      (!read.data.enabled && !read.data.available) ||
+      locked.current ||
+      read.isFetching ||
+      notice === "unknown"
+    )
       return;
     restoreFocus.current = !!root.current?.contains(document.activeElement);
     locked.current = true;
@@ -146,7 +152,7 @@ export function AssistantGithubReads({ owner }: { owner: string }) {
               label="GitHub repo reads for Assistant"
               describedBy={`${id}-help ${id}-status`}
               checked={enabled}
-              disabled={write.isPending || state === "empty"}
+              disabled={write.isPending || (!enabled && !read.data?.available)}
               onChange={change}
             />
             <label htmlFor={id}>GitHub repo reads</label>

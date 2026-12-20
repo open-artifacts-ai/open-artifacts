@@ -13,6 +13,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
+import { audit, userActor } from "../services/audit.js";
 import {
   appIdOf,
   getGithubAppStatus,
@@ -94,16 +95,27 @@ export async function changeGithubGrant(
   // tab must never undo a revocation, including revoke and then re-enable.
   const next = newId();
   const appId = input.enabled ? appIdOf(env) : null;
-  const row = await stmt(
-    env.DB,
-    `insert into assistant_github_grants (owner,revision,app_id,updated_at)
-    select ?1,?2,?3,?4 where ?5 is null or exists(select 1 from assistant_github_grants where owner=?1 and revision=?5)
+  const [change] = await env.DB.batch([
+    stmt(
+      env.DB,
+      `insert into assistant_github_grants (owner,revision,app_id,updated_at)
+    select ?1,?2,?3,?4 where exists(select 1 from users where id=?1 and status='active' and erased_at is null and erase_claimed_at is null)
+      and (?5 is null or exists(select 1 from assistant_github_grants where owner=?1 and revision=?5))
     on conflict(owner) do update set revision=excluded.revision,app_id=excluded.app_id,updated_at=excluded.updated_at
     where assistant_github_grants.revision=?5 returning revision`,
-  )
-    .bind(user.id, next, appId, Date.now(), input.revision)
-    .first();
-  if (!row) throw conflict();
+    ).bind(user.id, next, appId, Date.now(), input.revision),
+    audit(
+      env,
+      "github.grant",
+      { type: "agent_grant", id: `assistant:${user.id}` },
+      userActor(user.id),
+      {
+        detail: { label: "Assistant", githubReads: input.enabled },
+        when: { sql: "changes() > 0", args: [] },
+      },
+    ),
+  ]);
+  if (!change?.results.length) throw conflict();
   return githubGrantSettings(env, user);
 }
 

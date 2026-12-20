@@ -1236,6 +1236,19 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
         { method: "PATCH", body },
         installation,
       );
+    for (const method of ["GET", "PATCH"]) {
+      const tokenAttempt = await app.fetch(
+        new Request(`https://${E.APP_HOST}${R.aiGithubReads}`, {
+          method,
+          headers: { authorization: `Bearer ${patA}` },
+        }),
+        enabled as never,
+      );
+      expect(tokenAttempt.status).toBe(403);
+      expect(await tokenAttempt.text()).toContain(
+        "GitHub repo reads for Assistant",
+      );
+    }
     const activate = { enabled: true, revision: null };
     for (const installation of [
       appEnv,
@@ -1389,6 +1402,18 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
         )
       ).status,
     ).toBe(409);
+
+    const grants = await E.DB.prepare(
+      "select detail from audit_events where action='github.grant' and actor_id=?1 and target_type='agent_grant' and target_id=?2 order by json_extract(detail,'$.githubReads')",
+    )
+      .bind(memberA.userId, `assistant:${memberA.userId}`)
+      .all<{ detail: string }>();
+    expect(grants.results.map(({ detail }) => JSON.parse(detail))).toEqual(
+      [false, false, true, true].map((githubReads) => ({
+        label: "Assistant",
+        githubReads,
+      })),
+    );
 
     // memberB's opted-in PAT calling MCP against privRepo -> still not_found (ACL denies)!
     const createdPatB = await createPat(E, memberB.userId, "mcp-gh-b");

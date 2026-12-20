@@ -2,10 +2,10 @@ import {
   AGENT_ACTIONS_FLAG,
   AI_ASSISTANT_WATCHES_FLAG,
   AI_CONNECTORS_FLAG,
-  AI_TOOL_SEARCH_FLAG,
   AnswerBodySchema,
   HOSTED_AI_FLAG,
   isId,
+  R,
   type RuntimeFlagKey,
 } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
@@ -313,9 +313,10 @@ export const enforcePolicy = (
         if (flags[flagKey] !== true) throw notFound();
       }
     }
+    const githubGrant = t.path === R.aiGithubReads;
     if (
       (reqFlags.includes(AI_CONNECTORS_FLAG) ||
-        reqFlags.includes(AI_TOOL_SEARCH_FLAG) ||
+        githubGrant ||
         reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)) &&
       (isEmbedRequest(c.req.raw) ||
         c.req.header("x-oa-embed") === "1" ||
@@ -327,9 +328,11 @@ export const enforcePolicy = (
     ) {
       throw new ApiError(
         "members_only",
-        reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)
-          ? "Sign in as a workspace member to manage watches."
-          : "Sign in as a workspace member to manage personal connectors.",
+        githubGrant
+          ? "Sign in as a workspace member to manage GitHub repo reads for Assistant."
+          : reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)
+            ? "Sign in as a workspace member to manage watches."
+            : "Sign in as a workspace member to manage personal connectors.",
       );
     }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.

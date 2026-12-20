@@ -308,7 +308,7 @@
     "0123_hosted_ai_credits.sql": "additive-reviewed",
     "0124_assistant_watches.sql": "additive-reviewed",
     "0125_offer_v2_ai_credit_packs.sql": "non-additive",
-    "0126_assistant_github_grants.sql": "additive-reviewed"
+    "0127_assistant_github_grants.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",

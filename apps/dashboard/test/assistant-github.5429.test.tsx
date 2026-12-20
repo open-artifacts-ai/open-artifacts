@@ -142,3 +142,23 @@ it.each([true, false])(
     expect(button.hasAttribute("disabled")).toBe(!enabled);
   },
 );
+
+it("keeps a confirmed revoke disabled while disconnected", async () => {
+  let writes = 0;
+  server.use(
+    http.get(path, () => HttpResponse.json({ ...on, available: false })),
+    http.patch(path, () => {
+      writes++;
+      return HttpResponse.json({ ...off, available: false, revision: newId() });
+    }),
+  );
+  show();
+  fireEvent.click(await control());
+  await screen.findByText("Off · Access revoked");
+  const button = await control();
+  expect(button.hasAttribute("disabled")).toBe(true);
+  expect(button.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(button);
+  fireEvent.click(screen.getByText("GitHub repo reads"));
+  expect(writes).toBe(1);
+});
