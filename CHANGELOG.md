@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.552.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.551.0...v0.552.0) (2026-12-20)
+
+
+### Features
+
+* **slides:** Live Presentation UI, ?live=1 sync, join banner & phone remote ([#5256](https://github.com/open-artifacts-ai/open-artifacts/issues/5256)) ([#5272](https://github.com/open-artifacts-ai/open-artifacts/issues/5272)) ([0ddd5fd](https://github.com/open-artifacts-ai/open-artifacts/commit/0ddd5fd5a1f49eac846c7c9710bc8433c1e0d315))
+
 ## [0.551.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.550.0...v0.551.0) (2026-12-20)
 
 
