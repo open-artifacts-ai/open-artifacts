@@ -184,7 +184,11 @@ export class RemoteClient {
       }
     });
   }
-  async request(c: Remote, call?: Invocation) {
+  async request(
+    c: Remote,
+    call?: Invocation,
+    expected?: { tool: RemoteTool; expires?: number; beforeCall?: () => void },
+  ) {
     connectorUrl(c.serverUrl);
     const { bearerToken, customHeaders = {} } = await this.credentials(c);
     let failure: ApiError | undefined;
@@ -227,12 +231,25 @@ export class RemoteClient {
         throw new Error("Invalid catalog");
       if (
         call &&
-        !tools.some((t) => t.name === call.tool && t.access === call.access)
+        !tools.some(
+          (t) =>
+            t.name === call.tool &&
+            t.access === call.access &&
+            (!expected ||
+              (expected.tool.description === t.description &&
+                JSON.stringify(expected.tool.inputSchema) ===
+                  JSON.stringify(t.inputSchema))),
+        )
       )
         throw new ApiError(
           "forbidden",
           "Tool changed. Refresh this connector.",
         );
+      // Discovery and authentication are asynchronous. A proposal that
+      // expired during either step must never reach tools/call.
+      if (expected?.expires !== undefined && expected.expires <= Date.now())
+        throw new ApiError("forbidden", "Approval expired.");
+      expected?.beforeCall?.();
       const output = call
         ? await mcp.client.callTool(
             { name: call.tool, arguments: call.args },

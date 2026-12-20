@@ -196,6 +196,39 @@ describe("npm delivery, independent of the command exit and deploy", () => {
     ]);
   });
 
+  it.each(
+    [157_000, 309_000].flatMap((lag) =>
+      [0, 0.5, 1].map((random) => ({ lag, random })),
+    ),
+  )(
+    "verifies a version visible $lag ms after publish without recovery (jitter $random)",
+    async ({ lag, random }) => {
+      vi.useFakeTimers({ now: GOLDEN_NOW });
+      const r = registry();
+      const read = r.fetch;
+      r.random = () => random;
+      r.fetch = async (input, init) => {
+        if (String(input) === `${url}/${g.version}` && r.now() < lag)
+          return new Response(null, { status: 404 });
+        return read(input, init);
+      };
+      expect(
+        await verifyBusPublication(p, { ...r, recovery: undefined }),
+      ).toEqual({
+        ...p,
+        status: "verified",
+        integrity,
+      });
+      expect(r.now()).toBeGreaterThanOrEqual(lag);
+      expect(r.now()).toBeLessThan(420_000);
+      expect(r.hits).toEqual([
+        `${url}/${g.version}`,
+        attestationsUrl(g.version),
+        tarballUrl(g.version),
+      ]);
+    },
+  );
+
   it("caps npm CDN propagation retries cleanly when requests consume the budget", async () => {
     let time = 0;
     const waits: number[] = [];
