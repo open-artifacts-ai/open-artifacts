@@ -482,12 +482,17 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       ).kind,
     ).toBe("reply");
   });
+  // These are independent two-minute turns. Reusing the Unix epoch for
+  // every case makes the minute limit depend on how many tests ran first.
+  let nextStart = 0;
   async function timeoutAfter(
     ctx: HostedAiToolContext,
     call: { name: string; arguments: Record<string, unknown> },
     followUp?: (result: string) => Record<string, unknown>,
     lastTool = call.name,
   ) {
+    nextStart += 120_000;
+    const start = nextStart;
     let clock = 0;
     let lastToolRequested = false;
     const run = vi.fn(
@@ -514,7 +519,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       prompt: "Save this change",
       entryPoint: "comment_mention",
       wallClockBudgetMs: 120000,
-      now: () => clock,
+      now: () => start + clock,
       // Let the last tool start before exhausting the normal tool budget.
       onStatus: () => {
         if (lastToolRequested) clock = 108000;
