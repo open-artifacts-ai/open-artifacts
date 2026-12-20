@@ -112,6 +112,43 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     expect(tools[1]?.function.parameters.required).toContain("expectedName");
     expect((await make(ctx, { name: "Closed" })).ok).toBe(true);
   });
+  async function timeoutAfter(
+    ctx: HostedAiToolContext,
+    call: { name: string; arguments: Record<string, unknown> },
+  ) {
+    let clock = 0;
+    const run = vi.fn(async () => {
+      if (clock) return { response: "" };
+      // Spend the normal tool budget, leaving only the synthesis window.
+      clock = 108000;
+      return {
+        tool_calls: [call],
+        usage: { prompt_tokens: 80, completion_tokens: 10 },
+      };
+    });
+    const settleTurn = vi.fn(async () => {});
+    const releaseTurn = vi.fn(async () => {});
+    const turn = await runHostedAiTurn({
+      env: { ...ctx.env, AI: { run } as unknown as Ai },
+      user: actor,
+      caller: ctx.caller,
+      prompt: "Save this change",
+      entryPoint: "comment_mention",
+      wallClockBudgetMs: 120000,
+      now: () => clock,
+      meter: {
+        reserveTurn: async () => ({
+          allowed: true,
+          reservationId: newId(),
+        }),
+        settleTurn,
+        releaseTurn,
+      },
+    });
+    expect(turn.stoppedReason).toBe("timeout");
+    expect(turn.toolCalls).toEqual([call.name]);
+    return { turn, settleTurn, releaseTurn };
+  }
   if (hosted) {
     it.each(["create", "rename", "unchanged", "stale"])(
       "meters an empty timeout only after a committed folder write (%s)",
@@ -134,37 +171,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
                   expectedName: kind === "stale" ? newId() : original,
                 },
               };
-        let clock = 0;
-        const run = vi.fn(async () => {
-          if (clock) return { response: "" };
-          // Spend the normal tool budget, leaving only the synthesis window.
-          clock = 108000;
-          return {
-            tool_calls: [call],
-            usage: { prompt_tokens: 80, completion_tokens: 10 },
-          };
-        });
-        const settleTurn = vi.fn(async () => {});
-        const releaseTurn = vi.fn(async () => {});
-        const turn = await runHostedAiTurn({
-          env: { ...ctx.env, AI: { run } as unknown as Ai },
-          user: actor,
-          caller: ctx.caller,
-          prompt: "Organize my folders",
-          entryPoint: "comment_mention",
-          wallClockBudgetMs: 120000,
-          now: () => clock,
-          meter: {
-            reserveTurn: async () => ({
-              allowed: true,
-              reservationId: newId(),
-            }),
-            settleTurn,
-            releaseTurn,
-          },
-        });
-        expect(turn.stoppedReason).toBe("timeout");
-        expect(turn.toolCalls).toEqual([call.name]);
+        const { settleTurn, releaseTurn } = await timeoutAfter(ctx, call);
         const committed = kind === "create" || kind === "rename";
         const row = await env.DB.prepare("select id from folders where name=?")
           .bind(name)
@@ -284,11 +291,15 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       deckFlags,
     ]) {
       const ctx = context(actor, hosted, flags);
-      const props = authoringTools(
+      const parameters = authoringTools(
         hostedAiToolDefinitions(),
         await runtimeFlags(ctx.env, actor),
-      ).find((t) => t.function.name === "publish_artifact")?.function.parameters
-        .properties;
+      ).find((t) => t.function.name === "publish_artifact")?.function
+        .parameters;
+      expect(JSON.stringify(parameters)).not.toMatch(
+        /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+      );
+      const props = parameters?.properties;
       expect(Object.hasOwn(props as object, "presenterNotes")).toBe(
         flags === deckFlags,
       );
@@ -320,6 +331,152 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         expect((await run(ctx, { ...d, ...change })).ok).toBe(false);
       }
       expect(ctx.effects.published).toEqual([]);
+    }
+  });
+  if (hosted) {
+    it("settles after publishing a deck even if synthesis times out", async () => {
+      const ctx = context(actor, hosted, deckFlags);
+      const { turn, settleTurn, releaseTurn } = await timeoutAfter(ctx, {
+        name: "publish_artifact",
+        arguments: { ...deck(), title: "Deck" },
+      });
+      expect(turn.effects.published).toHaveLength(1);
+      expect(settleTurn).toHaveBeenCalledTimes(1);
+      expect(releaseTurn).not.toHaveBeenCalled();
+    });
+  }
+  it("round-trips text assets and refuses binary paths on create and revision", async () => {
+    const ctx = context(actor, hosted, deckFlags);
+    const d = deck();
+    const files = {
+      ...d.files,
+      "slides.json": d.files["slides.json"].replace(
+        '"assets":[]',
+        '"assets":["icon.svg","data.xml"]',
+      ),
+      "icon.svg":
+        '<svg xmlns="http://www.w3.org/2000/svg"><title>One</title></svg>',
+      "data.xml": "<example>First</example>",
+    };
+    const first = await run(ctx, { ...d, title: "Vector deck", files });
+    expect(first).toMatchObject({ ok: true, output: { version: 1 } });
+    const id = first.output.id;
+    for (const path of ["icon.svg", "data.xml"]) {
+      const file = await executeHostedAiTool(ctx, "get_artifact", { id, path });
+      expect(file.output.content).toContain(
+        path === "icon.svg" ? "<title>One</title>" : "<example>First</example>",
+      );
+    }
+    const next = {
+      ...d,
+      id,
+      expectedVersion: 1,
+      files: { ...files, "data.xml": "<example>Second</example>" },
+    };
+    expect(await run(ctx, next)).toMatchObject({
+      ok: true,
+      output: { version: 2 },
+    });
+    for (const extra of ["logo.png", "brand.woff2", "file.unknown"]) {
+      const binary = { ...files, [extra]: "not a binary attachment" };
+      expect(
+        (await run(ctx, { ...d, title: "Invalid", files: binary })).ok,
+      ).toBe(false);
+      expect(
+        (await run(ctx, { ...next, expectedVersion: 2, files: binary })).ok,
+      ).toBe(false);
+    }
+    expect(ctx.effects.published).toHaveLength(2);
+  });
+  it("limits a deck to the paths that fit in a single file listing", async () => {
+    const ctx = context(actor, hosted, deckFlags);
+    const d = deck();
+    const files = {
+      ...d.files,
+      ...Object.fromEntries(
+        Array.from({ length: 18 }, (_, i) => [
+          `theme${i}.css`,
+          "p{color:navy}",
+        ]),
+      ),
+    };
+    expect(
+      (
+        await run(ctx, {
+          ...d,
+          title: "Too many",
+          files: { ...files, "last.css": "p{}" },
+        })
+      ).ok,
+    ).toBe(false);
+    const first = await run(ctx, {
+      ...d,
+      title: "Complete",
+      files,
+      presenterNotes: { cover: "" },
+    });
+    expect(first.ok).toBe(true);
+    const id = String(first.output.id);
+    const page = await executeHostedAiTool(ctx, "get_artifact", { id });
+    expect(page.output.filesTruncated).toBe(false);
+    expect(page.output.files).toHaveLength(20);
+    const response = await api(
+      app as never,
+      R.presenterNotes(id, 1),
+      cookie,
+      {},
+      ctx.env,
+    );
+    expect(await response.json()).toEqual({ notes: {} });
+  });
+  it("allows removing a slide only after clearing its saved note", async () => {
+    const ctx = context(actor, hosted, deckFlags);
+    const d = deck();
+    const first = await run(ctx, {
+      ...d,
+      title: "Notes",
+      presenterNotes: { cover: "Private" },
+    });
+    expect(first.ok).toBe(true);
+    const id = String(first.output.id);
+    const next = {
+      ...d,
+      id,
+      files: {
+        ...d.files,
+        "slides.json": d.files["slides.json"].replace("cover", "next"),
+      },
+    };
+    expect(
+      (
+        await run(ctx, {
+          ...next,
+          expectedVersion: 1,
+          presenterNotes: { cover: "" },
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      await run(ctx, {
+        ...d,
+        id,
+        expectedVersion: 1,
+        presenterNotes: { cover: "" },
+      }),
+    ).toMatchObject({ ok: true, output: { version: 2 } });
+    expect(await run(ctx, { ...next, expectedVersion: 2 })).toMatchObject({
+      ok: true,
+      output: { version: 3 },
+    });
+    for (const version of [2, 3]) {
+      const response = await api(
+        app as never,
+        R.presenterNotes(id, version),
+        cookie,
+        {},
+        ctx.env,
+      );
+      expect(await response.json()).toEqual({ notes: {} });
     }
   });
   it("keeps speaker notes outside public files and tool results, retaining them on a guarded revision", async () => {
