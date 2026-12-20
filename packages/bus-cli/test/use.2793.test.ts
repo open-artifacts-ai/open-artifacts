@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -124,7 +125,12 @@ describe("oa-bus use (#2793 S2)", () => {
     );
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-solo-")));
     (solo as { cwd: string }).cwd = dir;
+    // Unknown instance name is rejected even in single-instance mode.
+    expect(await use({ name: "nope", none: false }, solo)).toBe(1);
+    expect(existsSync(foldersFile(solo.home))).toBe(false);
     expect(await use({ name: "main", none: false }, solo)).toBe(0);
+    expect(solo.out().join("\n")).toContain("this folder already uses it");
+    expect(solo.out().join("\n")).not.toContain("every folder uses it");
     expect(existsSync(foldersFile(solo.home))).toBe(false);
     // Explicit --none persists on single-instance setups.
     expect(await use({ none: true }, solo)).toBe(0);
@@ -179,6 +185,53 @@ describe("oa-bus use (#2793 S2)", () => {
       instance: "main",
       source: "explicit",
     });
+  });
+
+  it("clears deeper nested keys under the repo root across git discovery transitions (#5288 H2 R3)", async () => {
+    const s = setup();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-git-")));
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    const nested = join(repo, "packages", "sub");
+    mkdirSync(nested, { recursive: true });
+    (s.ctx as { cwd: string }).cwd = nested;
+
+    // Transition 1: deeper `main` recorded without git discovery -> `use --none` with git discovery.
+    writeFolders({ map: { [nested]: "main" }, no: {}, seen: {} }, s.ctx.home);
+    expect(await use({ none: true }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: NO_INSTANCE });
+    expect(resolveFolderHome(nested, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+
+    // Transition 2: deeper `:none` recorded without git discovery -> `use main` with git discovery.
+    writeFolders(
+      { map: { [nested]: NO_INSTANCE }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: "main" });
+    expect(resolveFolderHome(nested, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+  });
+
+  it("refuses selecting main when main is not enrolled (named and interactive) (#5288 R3)", async () => {
+    const s = setup({ answers: ["1"] });
+    // Overwrite machine.json with hub only (no machine_token).
+    writeFileSync(
+      join(s.ctx.home, "machine.json"),
+      JSON.stringify({ hub: "https://main.example.com" }),
+      { mode: 0o600 },
+    );
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(1);
+    expect(s.ctx.err().join("\n")).toContain("not enrolled");
+    expect(existsSync(foldersFile(s.ctx.home))).toBe(false);
+
+    // Interactive pick of "1" (main) is also refused.
+    expect(await use({ none: false }, s.ctx)).toBe(1);
+    expect(existsSync(foldersFile(s.ctx.home))).toBe(false);
   });
 
   it("marks the suggested instance only on an exact canonical address", async () => {

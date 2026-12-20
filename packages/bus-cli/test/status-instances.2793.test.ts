@@ -310,17 +310,22 @@ describe("status from a Codex folder (#3714)", () => {
       ctx.cwd = cjkDir;
       ctx.env.COLUMNS = width;
       expect(await statusCmd(ctx, { instances: true })).toBe(0);
-      const foldersIdx = ctx.out().indexOf("Folders");
+      const out = ctx.out();
+      const foldersIdx = out.indexOf("Folders");
       expect(foldersIdx).toBeGreaterThan(-1);
-      for (const line of ctx.out().slice(foldersIdx + 1)) {
+      const tableLines = out.slice(foldersIdx + 1);
+      for (const line of tableLines) {
         expect(cols(line)).toBeLessThanOrEqual(maxCols);
       }
-      // Full 32-char instance name is preserved across wrapped lines (no ellipsis truncation).
-      const joined = ctx
-        .out()
-        .map((l) => l.trim())
-        .join("");
-      expect(joined).toContain(longInst);
+      // Check folder hint (before Folders, after instance headers) and folder table independently.
+      const hintLines = out
+        .slice(1, foldersIdx)
+        .filter((l) => !l.includes("https://") && l.trim() !== "");
+      for (const line of hintLines) {
+        expect(cols(line)).toBeLessThanOrEqual(maxCols);
+      }
+      expect(hintLines.map((l) => l.trim()).join("")).toContain(longInst);
+      expect(tableLines.map((l) => l.trim()).join("")).toContain(longInst);
     },
   );
 

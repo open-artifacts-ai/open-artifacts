@@ -6,6 +6,7 @@ import {
   foldersFile,
   inspectFolders,
   instanceAt,
+  isMainEnrolled,
   listInstances,
   MAIN_INSTANCE,
   NO_INSTANCE,
@@ -56,10 +57,15 @@ export async function use(
   const resolved = resolveFolderHome(ctx.cwd, ctx.home);
   const alreadyUsingMain =
     "instance" in resolved && resolved.instance === MAIN_INSTANCE;
-  if (singleMain && !opts.none && alreadyUsingMain) {
+  if (
+    singleMain &&
+    !opts.none &&
+    (opts.name === undefined || opts.name === MAIN_INSTANCE) &&
+    alreadyUsingMain
+  ) {
     say(
       ctx,
-      `Only the main instance is set up on this computer, so every folder uses it. Add another with ${ctx.busCmd} add <address>.`,
+      `Only the main instance is set up on this computer, and this folder already uses it. Add another with ${ctx.busCmd} add <address>, or run ${ctx.busCmd} use --none to opt this folder out.`,
     );
     return 0;
   }
@@ -94,18 +100,27 @@ export async function use(
       : undefined;
 
   if (opts.none) {
-    setFolderMapping(f, key, NO_INSTANCE);
+    setFolderMapping(f, key, NO_INSTANCE, ctx.cwd);
     if (open !== undefined) {
       f.no[key] = open;
       f.seen[key] = open;
-      save(f);
+    }
+    save(f);
+    const after = resolveFolderHome(ctx.cwd, ctx.home);
+    if (!("unmapped" in after && after.reason === "none")) {
+      sayErr(
+        ctx,
+        `Saved opt-out at ${clean(key)}, but ${clean(ctx.cwd)} did not resolve as opted out.`,
+      );
+      return 1;
+    }
+    if (open !== undefined) {
       say(
         ctx,
         `Done. ${clean(key)} will not use any instance. This repo's suggestion will not be offered here again.`,
       );
       return 0;
     }
-    save(f);
     say(ctx, `Done. ${clean(key)} will not use any instance.`);
     return 0;
   }
@@ -118,10 +133,25 @@ export async function use(
     );
 
   const pick = (name: string): number => {
-    setFolderMapping(f, key, name);
+    if (name === MAIN_INSTANCE && !isMainEnrolled(ctx.home)) {
+      sayErr(
+        ctx,
+        `Nothing changed: the main instance is not enrolled on this computer. Run ${ctx.busCmd} install first.`,
+      );
+      return 1;
+    }
+    setFolderMapping(f, key, name, ctx.cwd);
     if (open !== undefined) f.seen[key] = open;
     delete f.no[key];
     save(f);
+    const after = resolveFolderHome(ctx.cwd, ctx.home);
+    if (!("instance" in after && after.instance === name)) {
+      sayErr(
+        ctx,
+        `Saved ${name} at ${clean(key)}, but ${clean(ctx.cwd)} did not resolve to ${name}.`,
+      );
+      return 1;
+    }
     say(ctx, `Done. ${clean(key)} now uses ${name}.`);
     return 0;
   };

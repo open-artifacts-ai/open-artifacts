@@ -279,6 +279,16 @@ describe("folderHomeLookup (#2793 S2)", () => {
       "initial",
     );
     git("worktree", "add", "-q", "--detach", checkout);
+    const pointer = join(checkout, ".git");
+    const admin = realpathSync(
+      resolve(checkout, readFileSync(pointer, "utf8").slice(8).trimEnd()),
+    );
+    const backlink = join(admin, "gitdir");
+    if (process.platform !== "win32") {
+      // Explicitly establish trusted 0600 permissions regardless of host umask.
+      chmodSync(pointer, 0o600);
+      chmodSync(backlink, 0o600);
+    }
     const nested = join(checkout, "nested");
     mkdirSync(nested);
     const map = { [primary]: "work" };
@@ -311,12 +321,6 @@ describe("folderHomeLookup (#2793 S2)", () => {
     // B1: untrusted (group-writable 0664) .git pointer or backlink must fail
     // closed instead of silently defaulting to main.
     if (process.platform !== "win32") {
-      const pointer = join(checkout, ".git");
-      const admin = realpathSync(
-        resolve(checkout, readFileSync(pointer, "utf8").slice(8).trimEnd()),
-      );
-      const backlink = join(admin, "gitdir");
-
       // Group-writable .git pointer with primary mapped to work or :none
       writeFolders({ map: { [primary]: NO_INSTANCE }, no: {}, seen: {} }, h);
       chmodSync(pointer, 0o664);
@@ -377,6 +381,36 @@ describe("folderHomeLookup (#2793 S2)", () => {
           reason: "unusable",
         });
       } finally {
+        writeFileSync(backlink, savedBacklink, { mode: 0o600 });
+      }
+      // B1 R3: empty/whitespace backlink, unrelated file target (README), and
+      // truncated .git pointer all fail closed instead of defaulting to main.
+      const savedPointer = readFileSync(pointer, "utf8");
+      try {
+        for (const badBacklink of ["", "   \n"]) {
+          writeFileSync(backlink, badBacklink, { mode: 0o600 });
+          expect(resolveFolderHome(nested, h)).toEqual({
+            unmapped: true,
+            reason: "unusable",
+          });
+        }
+        const readme = join(primary, "README.md");
+        writeFileSync(readme, "hello\n", { mode: 0o600 });
+        writeFileSync(backlink, `${readme}\n`, { mode: 0o600 });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+        writeFileSync(backlink, savedBacklink, { mode: 0o600 });
+        for (const badPointer of ["", "gitdir:", "gitdir:   \n"]) {
+          writeFileSync(pointer, badPointer, { mode: 0o600 });
+          expect(resolveFolderHome(nested, h)).toEqual({
+            unmapped: true,
+            reason: "unusable",
+          });
+        }
+      } finally {
+        writeFileSync(pointer, savedPointer, { mode: 0o600 });
         writeFileSync(backlink, savedBacklink, { mode: 0o600 });
       }
     }

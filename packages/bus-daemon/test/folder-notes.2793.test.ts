@@ -336,8 +336,50 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
     await h.barrier();
     expect(h.of("link_bind")).toEqual([]);
     const st2 = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
-    expect(st2.claude_sessions?.find((s) => s.cwd === dirB)?.state).not.toBe(
-      "linked",
+    const secSession = st2.claude_sessions?.find((s) => s.cwd === dirB);
+    expect(secSession).toBeDefined();
+    expect(secSession?.state).not.toBe("linked");
+    expect(st2.unbound_proofs).toContainEqual(
+      expect.objectContaining({ pid: 4646, cause: "unmapped_folder" }),
+    );
+
+    // Deleted/stale instance mapping before restart also holds the proof and does not link on main.
+    const dirGone = scratch("ob-s6-gone-");
+    writeFolders(
+      {
+        map: { [dir]: NO_INSTANCE, [dirB]: "b", [dirGone]: "deleted" },
+        no: {},
+        seen: {},
+      },
+      home,
+    );
+    writeFileSync(
+      join(sessions, "4747.json"),
+      JSON.stringify({
+        pid: 4747,
+        sessionId: "sgone-pre",
+        procStart: "t0",
+        name: "name-sgone-pre",
+        messagingSocketPath: "",
+        cwd: dirGone,
+      }),
+      { mode: 0o600 },
+    );
+    await vi.waitFor(() =>
+      expect(h.daemon.agents.byRef("sgone-pre")).toBeDefined(),
+    );
+    expect(h.daemon.agents.byRef("sgone-pre")?.instance).toBeUndefined();
+    expect(
+      await daemonLinkProof({ path: h.socketPath, pid: 4747, hash: HASH_A }),
+    ).toBe(true);
+    await h.barrier();
+    expect(h.of("link_bind")).toEqual([]);
+    const st3 = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    const goneSession = st3.claude_sessions?.find((s) => s.cwd === dirGone);
+    expect(goneSession).toBeDefined();
+    expect(goneSession?.state).not.toBe("linked");
+    expect(st3.unbound_proofs).toContainEqual(
+      expect.objectContaining({ pid: 4747, cause: "unmapped_folder" }),
     );
   });
 

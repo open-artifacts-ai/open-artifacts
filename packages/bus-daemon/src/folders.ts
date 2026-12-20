@@ -217,12 +217,32 @@ function coveringEntryResult(f: Folders, real: string): CoveringResult {
 /**
  * Sets `f.map[key] = value` while removing any existing keys that normalize to
  * the same directory (e.g. `/tmp/` vs `/tmp`, or Windows casing/separator
- * variants), so an explicit choice never leaves conflicting unusable keys behind.
+ * variants). When `coveringCwd` is provided, also clears any existing keys
+ * strictly deeper than `key` that cover `coveringCwd` so an earlier nested
+ * mapping (e.g. recorded when git discovery was off) cannot shadow the new
+ * choice at the repo root.
  */
-export function setFolderMapping(f: Folders, key: string, value: string): void {
+export function setFolderMapping(
+  f: Folders,
+  key: string,
+  value: string,
+  coveringCwd?: string,
+): void {
   const norm = normalizeDirKey(key);
+  const normCwd =
+    coveringCwd !== undefined
+      ? normalizeDirKey(canonicalizePath(coveringCwd) ?? coveringCwd)
+      : undefined;
   for (const existing of Object.keys(f.map)) {
-    if (normalizeDirKey(existing) === norm) delete f.map[existing];
+    const existingNorm = normalizeDirKey(existing);
+    if (
+      existingNorm === norm ||
+      (normCwd !== undefined &&
+        inside(norm, existingNorm) &&
+        inside(existingNorm, normCwd))
+    ) {
+      delete f.map[existing];
+    }
   }
   f.map[key] = value;
 }
@@ -284,14 +304,23 @@ function findWorktreeCheckout(
   }
 }
 
+/** Parses a single-line `gitdir: <path>` pointer file; undefined if malformed/empty. */
+function parseGitdirPointer(text: string): string | undefined {
+  if (!text.startsWith("gitdir: ")) return undefined;
+  const raw = text.slice(8).replace(/\r?\n$/, "");
+  if (!raw.trim() || /[\r\n\0]/.test(raw)) return undefined;
+  return raw;
+}
+
 /**
  * Check the backlink in Git's worktree registry before inheriting a mapping.
  * Distinguishes absent inheritance (`none`) from untrusted/unverifiable
  * worktree metadata (`untrusted`, e.g. group-writable `.git` pointer or
- * registry backlink, missing backlink, or unreadable registry directory) so
- * callers fail closed instead of defaulting to `main`. Preserves the
- * deliberately supported copied-pointer case where a valid registry backlink
- * points to a different checkout.
+ * registry backlink, missing/empty/malformed backlink or pointer, or unreadable
+ * registry directory) so callers fail closed instead of defaulting to `main`.
+ * Accepts a mismatched backlink as a copied pointer ONLY after verifying that
+ * it identifies another legitimate checkout's `.git` file referencing the same
+ * registry entry.
  */
 function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
   const found = findWorktreeCheckout(target);
@@ -301,8 +330,9 @@ function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
   const file = readOwnFile(pointer, undefined, { maxBytes: 8192 });
   if (file.state === "none") return { state: "none" };
   if (file.state === "unsafe") return { state: "untrusted" };
-  if (!file.text.startsWith("gitdir: ")) return { state: "none" };
-  const adminPath = resolve(checkout, file.text.slice(8).trimEnd());
+  const rawGitDir = parseGitdirPointer(file.text);
+  if (rawGitDir === undefined) return { state: "untrusted" };
+  const adminPath = resolve(checkout, rawGitDir);
   let admin: string;
   try {
     admin = realpathSync(adminPath);
@@ -324,13 +354,24 @@ function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
     maxBytes: 8192,
   });
   if (backlink.state !== "ok") return { state: "untrusted" };
+  const rawBacklink = backlink.text.replace(/\r?\n$/, "");
+  if (!rawBacklink.trim() || /[\r\n\0]/.test(rawBacklink))
+    return { state: "untrusted" };
   try {
-    const backlinkTarget = realpathSync(
-      resolve(admin, backlink.text.trimEnd()),
-    );
+    const backlinkTarget = realpathSync(resolve(admin, rawBacklink));
     const realPointer = realpathSync(pointer);
     if (backlinkTarget === realPointer)
       return { state: "hit", entry: mapped.entry };
+    // Only accept a mismatched backlink as a copied pointer if it actually
+    // names another legitimate checkout's `.git` file pointing to this exact
+    // worktree registry entry.
+    if (basename(backlinkTarget) !== ".git") return { state: "untrusted" };
+    const other = readOwnFile(backlinkTarget, undefined, { maxBytes: 8192 });
+    if (other.state !== "ok") return { state: "untrusted" };
+    const otherGitDir = parseGitdirPointer(other.text);
+    if (otherGitDir === undefined) return { state: "untrusted" };
+    if (realpathSync(resolve(dirname(backlinkTarget), otherGitDir)) !== admin)
+      return { state: "untrusted" };
     return { state: "none" };
   } catch {
     return { state: "untrusted" };
