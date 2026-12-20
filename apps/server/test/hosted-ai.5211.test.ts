@@ -35,6 +35,7 @@ import {
   scheduleHostedAiCommentReply,
 } from "../src/ai/dispatch.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
 import {
   DEFAULT_MAX_STEPS,
   DEFAULT_MAX_TOOL_CALLS,
@@ -615,6 +616,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           user,
           caller: mintRequestCaller(callerOf(user)),
           agent: hostedAiAgentAttr(),
+          images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
           effects: {
             postedComments: [],
             published: [],
