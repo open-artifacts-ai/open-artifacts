@@ -13,7 +13,7 @@ import { fetchSlides, type SlideCommand, type SlideState } from "./slides";
 import type { Broadcast } from "./usePresentation";
 
 const CONTROL =
-  "h-7 shrink-0 px-2.5 has-[>svg]:px-2.5 text-[length:var(--oa-text-sm)] [@media(max-width:600px)]:min-h-11 [@media(pointer:coarse)]:min-h-11";
+  "h-7 shrink-0 px-2.5 has-[>svg]:px-2.5 text-[length:var(--oa-text-sm)]";
 const HANDSHAKE_TIMEOUT_MS = 3_000;
 
 export function SlidesControls({

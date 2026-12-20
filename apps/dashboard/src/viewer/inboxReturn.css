@@ -27,16 +27,13 @@ a.oa-inbox-return:focus-visible {
   background: var(--oa-divider);
   margin: 0 3px;
 }
-@media (max-width: 600px), (pointer: coarse) {
+@media (max-width: 600px) {
   a.oa-inbox-return {
     min-height: 44px;
-    min-width: 44px;
     font-size: 14px;
     padding: 0 6px;
     margin-left: -6px;
   }
-}
-@media (max-width: 600px) {
   [data-topnav-mobile] .mob-row:has(.oa-inbox-return) {
     padding-inline: 12px;
   }

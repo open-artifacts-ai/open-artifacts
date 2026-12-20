@@ -277,33 +277,18 @@
     margin-top: 2px;
   }
 }
-@media (max-width: 600px), (pointer: coarse) {
+@media (max-width: 600px) {
   .oa-action-pill {
     bottom: max(10px, env(safe-area-inset-bottom));
     gap: 4px;
     button,
     a {
-      min-height: 44px;
-      min-width: 44px;
+      min-height: 36px;
     }
     .oa-action-name {
       display: none;
     }
   }
-  .oa-action-sheet {
-    header button {
-      width: 44px;
-      height: 44px;
-    }
-    footer button {
-      min-height: 44px;
-    }
-    .oa-action-target {
-      min-height: 44px;
-    }
-  }
-}
-@media (max-width: 600px) {
   .oa-action-sheet {
     width: min(390px, 100%);
     max-width: 100%;
@@ -317,6 +302,12 @@
     }
     .oa-action-content {
       padding: 14px 16px;
+    }
+    footer button {
+      min-height: 44px;
+    }
+    .oa-action-target {
+      min-height: 38px;
     }
   }
 }
