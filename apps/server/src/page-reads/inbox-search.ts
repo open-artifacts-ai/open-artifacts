@@ -1285,6 +1285,52 @@ export async function markArtifactInboxUpdatesRead(
 }
 
 /**
+ * Resolving a comment thread as a human user marks that user's open inbox
+ * items for the thread Done and Read (preserving an earlier readAt) and clears
+ * any legacy mention snoozes atomically. Best effort, never throws.
+ */
+export async function markThreadInboxItemsDone(
+  env: Env,
+  userId: string,
+  artifactId: string,
+  threadId: string,
+  now = Date.now(),
+): Promise<number> {
+  try {
+    const db = pageDb(env);
+    const matching = and(
+      eq(inboxItems.userId, userId),
+      eq(inboxItems.artifactId, artifactId),
+      eq(inboxItems.threadId, threadId),
+      isNull(inboxItems.doneAt),
+    );
+    const [, updated] = await db.batch([
+      db.delete(inboxLater).where(
+        and(
+          eq(inboxLater.userId, userId),
+          sql`${inboxLater.itemId} in (
+            select ${inboxItems.id} from ${inboxItems} where ${matching}
+            union all
+            select 'mention:' || ${inboxItems.id} from ${inboxItems} where ${matching}
+          )`,
+        ),
+      ),
+      db
+        .update(inboxItems)
+        .set({
+          doneAt: now,
+          readAt: sql`coalesce(${inboxItems.readAt}, ${now})`,
+        })
+        .where(matching),
+    ]);
+    return updated.meta.changes ?? 0;
+  } catch (e) {
+    logWarn("inbox_items_done_failed", e, { artifactId, threadId });
+    return 0;
+  }
+}
+
+/**
  * System Ask version of a receiver's held request. No words, sender names
  * or titles leave this query. The caller still checks comments.read before
  * showing a card or accepting a pick. The DO checks the exact words again.
