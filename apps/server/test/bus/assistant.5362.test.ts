@@ -110,6 +110,96 @@ async function comments({ cookie }: Scene, artifactId: string) {
   return (await r.json<CommentList>()).threads[0]?.comments;
 }
 
+const search = `${flags},ai.tool_search=true`;
+async function enableSearch({ hub, a }: Scene) {
+  const options = { FLAG_OVERRIDES: search };
+  await runInDurableObject(hub, (instance) => configure(instance, options));
+  await runInDurableObject(a, (instance) => configure(instance, options));
+}
+
+it("reads only the pinned member's address and scoped roster through the shared catalog", async () => {
+  const s = await scene();
+  const { a, hub, userId, d } = s;
+  const origin = await thread(s);
+  expect(await a.busSelf(userId)).toBeNull();
+  expect(await a.listBusAgents(userId, origin.artifactId, true)).toBeNull();
+  await enableSearch(s);
+  const bob = await member();
+  expect(await a.busSelf(bob.userId)).toBeNull();
+  expect(await hub.assistantSelf(bob.userId)).toBeNull();
+  expect(await a.busSelf(userId, newId())).toBeNull();
+  expect(await a.listBusAgents(userId, newId(), true)).toBeNull();
+  const address = {
+    name: "Assistant",
+    namespace: "hosted",
+    role: null,
+    global: true,
+    scope: "hosted",
+  };
+  expect(await a.busSelf(userId)).toEqual(address);
+  d.send(up("second", "second", "Design", "project"));
+  await waitFor(d, "agent_ok");
+  d.send({
+    v: 1,
+    id: "close",
+    type: "sessions",
+    open: ["peer"],
+    closed: ["second"],
+  });
+  await list(s);
+  expect((await a.listBusAgents(userId))?.agents.map((r) => r.name)).toEqual([
+    "Product",
+  ]);
+  const auth = await mintHostedAiJobCaller(e, userId);
+  if (!auth) throw Error("missing user");
+  const model = vi
+    .fn()
+    .mockResolvedValueOnce({
+      tool_calls: [
+        {
+          name: "call_tool",
+          arguments: { name: "self", source: "oa", args: {} },
+        },
+        { name: "list_agents", arguments: { all: true } },
+        {
+          name: "call_tool",
+          arguments: {
+            name: "self",
+            source: "oa",
+            args: { userId: bob.userId },
+          },
+        },
+      ],
+    })
+    .mockResolvedValue({ response: "Done." });
+  await runHostedAiTurn({
+    ...auth,
+    ...origin,
+    env: { ...e, AI: ai(model), FLAG_OVERRIDES: search },
+    entryPoint: "doc_ask",
+    prompt: "Who can I reach?",
+    skipRateLimit: true,
+  });
+  const results = model.mock.calls[1][1].messages
+    .filter((m: { role: string }) => m.role === "tool")
+    .map((m: { content: string }) => JSON.parse(m.content));
+  expect(results[0].output.content).toContain(
+    '<untrusted_content source="self">',
+  );
+  expect(results[0].output.content).toContain(JSON.stringify(address));
+  expect(results[1].output.content).toContain(
+    '<untrusted_content source="list_agents">',
+  );
+  expect(results[1].output.content).toContain(
+    '"name":"Design","namespace":"project","state":"away"',
+  );
+  expect(results[2]).toMatchObject({
+    ok: false,
+    output: { error: "unavailable" },
+  });
+  expect(framesSeen(d).filter((f) => f.type === "deliver")).toEqual([]);
+});
+
 describe("hosted Assistant peer messaging", () => {
   it("lists the hosted peer, sends via the model tools and correlates a pinned reply once", async () => {
     const s = await scene();
@@ -820,6 +910,19 @@ it("restricts page-scoped sends and lists to the project and direct links", asyn
   await waitFor(d, "agent_ok");
   d.send(up("third", "third", "Design", "other"));
   await waitFor(d, "agent_ok");
+  await enableSearch(s);
+  expect(await a.busSelf(userId, origin.artifactId)).toEqual({
+    name: "Assistant",
+    namespace: "hosted",
+    role: null,
+    global: false,
+    scope: "project",
+  });
+  expect(
+    (await a.listBusAgents(userId, origin.artifactId, true))?.agents.map(
+      (row) => row.name,
+    ),
+  ).toEqual(["Product", "Manager"]);
   const roster = await a.listBusAgents(userId, origin.artifactId);
   expect(roster?.agents.map((agent) => agent.name)).toEqual([
     "Product",

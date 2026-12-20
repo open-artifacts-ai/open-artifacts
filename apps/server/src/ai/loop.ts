@@ -30,6 +30,7 @@ import { busOn } from "../services/bus.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
 import { assistant } from "./assistant-stub.js";
+import { executeBusRead, isBusRead } from "./bus-reads.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
@@ -870,6 +871,10 @@ export async function runHostedAiTurn(
           )
         ) {
           content = "A new user request is required before making changes.";
+        } else if (route?.kind === "local" && isBusRead(action.name)) {
+          content = serializeToolResult(
+            await executeBusRead(ctx, action.name, action.arguments),
+          );
         } else {
           content = serializeToolResult(
             await executeHostedAiTool(ctx, action.name, action.arguments),
