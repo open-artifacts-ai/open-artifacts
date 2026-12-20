@@ -1,7 +1,9 @@
 import {
   AI_GUARDED_AUTHORING_FLAG,
+  contentTypeFor,
   HOSTED_AI_FLAG,
   IdSchema,
+  isTextContentType,
   PresenterNotesSchema,
   PublishToolInputSchema,
   type RuntimeFlags,
@@ -21,7 +23,8 @@ import { listVersions, publish } from "../services/artifacts.js";
 import { currentAuthor, unavailable } from "./author-access.js";
 import type { HostedAiToolContext } from "./tools.js";
 
-const maxFiles = 24;
+// Keep every path discoverable through get_artifact.
+const maxFiles = 20;
 const maxBytes = 128 * 1024;
 const Slides = z.strictObject({
   format: z.literal("slides"),
@@ -43,7 +46,7 @@ export function slidesOn(flags: RuntimeFlags) {
   );
 }
 export const slideDescription =
-  " For slides supply format slides, entry (HTML path), files (all UTF-8 paths, including slides.json with schemaVersion 1, assets and slides with id, title, text, alt string array), and optional presenterNotes keyed by slide ID. Keep notes out of files. Create privately. Only revise text-only Assistant decks. Omit title and visibility on revisions. Preserve paths and IDs. Omit unchanged notes.";
+  " For slides supply format slides, entry (.html path), files (up to 20 text files, including slides.json with schemaVersion 1, assets and slides with id, title, text, alt string array), and optional presenterNotes keyed by slide ID. Keep notes out of files. Create privately. Only revise text-only Assistant decks. Omit title and visibility on revisions. Preserve paths and IDs. Omit unchanged notes. Clear a note with an empty string before removing its slide in a later revision.";
 export const slideFields = {
   format: {
     type: "string",
@@ -81,6 +84,12 @@ export async function publishSlides(
     new TextEncoder().encode(JSON.stringify(input)).byteLength > maxBytes
   )
     throw new ApiError("too_large", "Slides need a smaller bundle.");
+  if (
+    Object.keys(input.files).some(
+      (path) => !isTextContentType(contentTypeFor(path)),
+    )
+  )
+    throw new ApiError("bad_request", "Slides require text files only.");
   let manifest: z.infer<typeof SlidesManifestSchema>;
   try {
     manifest = SlidesManifestSchema.parse(
@@ -91,7 +100,7 @@ export async function publishSlides(
   }
   if (
     !Object.hasOwn(input.files, input.entry) ||
-    !/\.html?$/i.test(input.entry) ||
+    !/\.html$/i.test(input.entry) ||
     manifest.assets.some((path) => !Object.hasOwn(input.files, path))
   )
     throw new ApiError(
@@ -134,7 +143,7 @@ export async function publishSlides(
       head.files.some(
         (f) =>
           !Object.hasOwn(input.files, f.path) ||
-          !/^text\/|^application\/(json|javascript)$/.test(f.contentType),
+          !isTextContentType(f.contentType),
       )
     )
       throw new ApiError(
@@ -143,15 +152,16 @@ export async function publishSlides(
       );
     const { notes } = await readPresenterNotes(env, caller, input.id, version);
     const ids = new Set(manifest.slides.map((s) => s.id));
-    if (Object.keys(notes).some((id) => !ids.has(id)))
+    if (
+      Object.entries(notes).some(
+        ([id, text]) => text.length > 0 && !ids.has(id),
+      )
+    )
       throw new ApiError(
         "bad_request",
         "Keep all slides that have private notes.",
       );
-    input.presenterNotes = PresenterNotesSchema.parse({
-      ...notes,
-      ...input.presenterNotes,
-    });
+    input.presenterNotes = { ...notes, ...input.presenterNotes };
   } else if (
     !input.title ||
     input.expectedVersion !== undefined ||
@@ -163,6 +173,17 @@ export async function publishSlides(
     throw new ApiError(
       "bad_request",
       "A new deck requires creation access and a title. Omit expectedVersion.",
+    );
+  }
+  // An explicit empty string clears the old note. Prune after merging so
+  // omitted notes survive and cleared slide IDs cannot block later edits.
+  if (input.presenterNotes) {
+    input.presenterNotes = PresenterNotesSchema.parse(
+      Object.fromEntries(
+        Object.entries(input.presenterNotes).filter(
+          ([, text]) => text.length > 0,
+        ),
+      ),
     );
   }
   const plan = PublishToolInputSchema.parse(
