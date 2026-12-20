@@ -682,7 +682,7 @@ export function agentRepliedLater(
   if (!roleTarget && !target.linked) return false;
   return laterComments.some((reply) => {
     const a = reply.author;
-    if (a.kind !== "agent" || !a.linked) return false;
+    if (a?.kind !== "agent" || !a.linked) return false;
     if (Boolean(target.hosted) !== Boolean(a.hosted)) return false;
     if (!sameOwner(target, a)) return false;
     if (roleTarget) {
@@ -696,11 +696,11 @@ export function agentRepliedLater(
       a.name.trim().toLowerCase() === targetName ||
       a.session?.trim().toLowerCase() === targetName;
     if (!nameMatch) return false;
-    if (target.product && a.product && target.product !== a.product)
+    if ((target.product ?? undefined) !== (a.product ?? undefined))
       return false;
-    if (target.appKind && a.appKind && target.appKind !== a.appKind)
+    if ((target.appKind ?? undefined) !== (a.appKind ?? undefined))
       return false;
-    if (target.animal && a.animal && !sameAnimal(target.animal, a.animal))
+    if ((target.animal || a.animal) && !sameAnimal(target.animal, a.animal))
       return false;
     return true;
   });

@@ -1,14 +1,22 @@
-import { runInDurableObject } from "cloudflare:test";
+import {
+  createExecutionContext,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type BusNotice,
   type CommentList,
+  HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_KIND,
   type Member,
   newId,
   type CommentThread as Thread,
 } from "@oa/shared";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/env.js";
+import { createServer, mcpHandler } from "../src/mcp/server.js";
 import {
   COMMENTS_SCHEMA,
   insertComment,
@@ -168,12 +176,7 @@ describe("#5455 settleThreadTargetsForAgent (DO store)", () => {
       namespace: "ns-o",
       name: "OldAudit",
     });
-    const kRole = await roleKey(
-      artifactId,
-      owner.userId,
-      "ns-o",
-      "0123456789abcdef0123456789abcdef",
-    );
+    const kRole = await roleKey(artifactId, owner.userId, "ns-o", newId());
     const kSibling = await agentKey(artifactId, owner.userId, {
       namespace: "ns-o",
       name: "Sibling",
@@ -368,6 +371,167 @@ describe("#5455 settleThreadTargetsForAgent (DO store)", () => {
     expect(stateOf(settled.cHeldId, "held", kSession)).toBe("held");
     expect(settled.out.length).toBeGreaterThanOrEqual(3);
   });
+
+  it("enforces identity isolation: a new session id-B reusing id-A's (namespace, name) for the same owner does NOT settle id-A's target, and hosted:assistant requires matching owner and identityId", async () => {
+    const owner = await mk("iso-owner");
+    const other = await mk("iso-other");
+    const artifactId = await pub(owner);
+
+    const kSharedAddr = await agentKey(artifactId, owner.userId, {
+      namespace: "ns-iso",
+      name: "Builder",
+    });
+
+    const res = await withSql(artifactId, (sql) => {
+      const now = new Date().toISOString();
+      const t = insertThread(sql, now, {
+        actor: { kind: "user", ref: owner.userId, typed: true },
+        anchor: { kind: "note" },
+        version: 1,
+        body: "check @Builder",
+      });
+      const rootId = t.comments[0]?.id as string;
+      const cOtherHosted = insertComment(
+        sql,
+        now,
+        t.id,
+        { kind: "user", ref: other.userId, typed: true },
+        "other owner @Assistant",
+      );
+
+      insertExtras(sql, t.id, rootId, {
+        mentions: [
+          {
+            kind: "agent",
+            key: kSharedAddr,
+            name: "Builder",
+            owner: owner.userId,
+            identity: { identityId: "id-A", kind: "codex" },
+          },
+          {
+            kind: "agent",
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Assistant",
+            owner: owner.userId,
+            identity: {
+              identityId: HOSTED_AI_IDENTITY_ID,
+              kind: HOSTED_AI_IDENTITY_KIND,
+            },
+          },
+        ],
+      });
+      insertExtras(sql, t.id, cOtherHosted.id, {
+        mentions: [
+          {
+            kind: "agent",
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Assistant",
+            owner: other.userId,
+            identity: {
+              identityId: HOSTED_AI_IDENTITY_ID,
+              kind: HOSTED_AI_IDENTITY_KIND,
+            },
+          },
+        ],
+      });
+
+      // Session id-B reuses id-A's exact (namespace, name) -> same agentKey, same owner, DIFFERENT identityId.
+      const byB = settleThreadTargetsForAgent(sql, t.id, {
+        owner: owner.userId,
+        identityId: "id-B",
+        keys: [kSharedAddr],
+      });
+      const afterB = sql
+        .exec<{
+          comment_id: string;
+          key: string;
+          state: string;
+          owner: string | null;
+        }>(
+          "select comment_id, key, state, owner from comment_targets where thread_id = ? and kind = 'mention'",
+          t.id,
+        )
+        .toArray();
+
+      // Now hosted:assistant for owner settles ONLY owner's hosted row, not other's or id-A's.
+      const byHosted = settleThreadTargetsForAgent(sql, t.id, {
+        owner: owner.userId,
+        identityId: HOSTED_AI_IDENTITY_ID,
+        keys: [HOSTED_AI_AGENT_KEY],
+      });
+      const afterHosted = sql
+        .exec<{
+          comment_id: string;
+          key: string;
+          state: string;
+          owner: string | null;
+        }>(
+          "select comment_id, key, state, owner from comment_targets where thread_id = ? and kind = 'mention'",
+          t.id,
+        )
+        .toArray();
+
+      // Finally id-A itself settles its own target.
+      const byA = settleThreadTargetsForAgent(sql, t.id, {
+        owner: owner.userId,
+        identityId: "id-A",
+        keys: [kSharedAddr],
+      });
+      const afterA = sql
+        .exec<{
+          comment_id: string;
+          key: string;
+          state: string;
+          owner: string | null;
+        }>(
+          "select comment_id, key, state, owner from comment_targets where thread_id = ? and kind = 'mention'",
+          t.id,
+        )
+        .toArray();
+
+      return {
+        cOtherHostedId: cOtherHosted.id,
+        byB,
+        afterB,
+        byHosted,
+        afterHosted,
+        byA,
+        afterA,
+      };
+    });
+
+    expect(res.byB).toEqual([]);
+    expect(
+      res.afterB.find((r) => r.key === kSharedAddr && r.owner === owner.userId)
+        ?.state,
+    ).toBe("queued");
+
+    expect(res.byHosted).toHaveLength(1);
+    expect(
+      res.afterHosted.find(
+        (r) => r.key === HOSTED_AI_AGENT_KEY && r.owner === owner.userId,
+      )?.state,
+    ).toBe("seen");
+    expect(
+      res.afterHosted.find(
+        (r) =>
+          r.comment_id === res.cOtherHostedId &&
+          r.key === HOSTED_AI_AGENT_KEY &&
+          r.owner === other.userId,
+      )?.state,
+    ).toBe("queued");
+    expect(
+      res.afterHosted.find(
+        (r) => r.key === kSharedAddr && r.owner === owner.userId,
+      )?.state,
+    ).toBe("queued");
+
+    expect(res.byA).toHaveLength(1);
+    expect(
+      res.afterA.find((r) => r.key === kSharedAddr && r.owner === owner.userId)
+        ?.state,
+    ).toBe("seen");
+  });
 });
 
 describe("#5455 reply and list_comments thread read settlement", () => {
@@ -544,5 +708,209 @@ describe("#5455 reply and list_comments thread read settlement", () => {
           r.key === kReader,
       )?.state,
     ).toBe("queued");
+  });
+
+  it("does NOT settle id-A's queued target when a new session id-B reuses id-A's (namespace, name) for the same owner and replies in-thread", async () => {
+    const owner = await mk("reuse-owner");
+    await listenEachOther(E, [owner.userId]);
+    await connectBusAgents(owner.userId, [
+      { identityId: "id-A-reuse", namespace: "ns-owner", name: "Builder" },
+    ]);
+    const artifactId = await pub(owner);
+    const kBuilder = await agentKey(artifactId, owner.userId, {
+      namespace: "ns-owner",
+      name: "Builder",
+    });
+
+    const thread = await addThread(
+      E,
+      { id: artifactId, currentVersion: 1, format: "html" },
+      { kind: "user", id: owner.userId, typed: true },
+      viewerOf(owner),
+      {
+        anchor: { kind: "note" },
+        body: "Please check @Builder",
+        mentions: [{ key: kBuilder }],
+      },
+      { moderator: true },
+    );
+    const rootId = thread.comments[0]?.id as string;
+
+    // A new session id-B reuses the same (ns-owner, Builder) address for the same owner and replies.
+    await addReply(
+      E,
+      artifactId,
+      thread.id,
+      linkedWho(owner, "id-B-reuse", "Builder", "ns-owner"),
+      viewerOf(owner),
+      "New session with same name replying",
+      {},
+      { moderator: true },
+    );
+
+    const rowsAfterB = await targetRows(artifactId, thread.id);
+    expect(
+      rowsAfterB.find(
+        (r) =>
+          r.comment_id === rootId && r.kind === "mention" && r.key === kBuilder,
+      )?.state,
+    ).toBe("queued");
+
+    // Original session id-A replying DOES settle its own queued target.
+    await addReply(
+      E,
+      artifactId,
+      thread.id,
+      linkedWho(owner, "id-A-reuse", "Builder", "ns-owner"),
+      viewerOf(owner),
+      "Original session replying",
+      {},
+      { moderator: true },
+    );
+
+    const rowsAfterA = await targetRows(artifactId, thread.id);
+    expect(
+      rowsAfterA.find(
+        (r) =>
+          r.comment_id === rootId && r.kind === "mention" && r.key === kBuilder,
+      )?.state,
+    ).toBe("seen");
+  });
+
+  it("does NOT settle queued targets when MCP list_comments(threadId) is called with a read-only PAT (tokenScope: 'read') or when viewer is guest/capped/readOnly", async () => {
+    const owner = await mk("ro-owner");
+    await listenEachOther(E, [owner.userId]);
+    await connectBusAgents(owner.userId, [
+      { identityId: "id-ro-5455", namespace: "ns-owner", name: "Reader" },
+    ]);
+    const artifactId = await pub(owner);
+    const kReader = await agentKey(artifactId, owner.userId, {
+      namespace: "ns-owner",
+      name: "Reader",
+    });
+
+    const thread = await addThread(
+      E,
+      { id: artifactId, currentVersion: 1, format: "html" },
+      { kind: "user", id: owner.userId, typed: true },
+      viewerOf(owner),
+      {
+        anchor: { kind: "note" },
+        body: "Read this @Reader",
+        mentions: [{ key: kReader }],
+      },
+      { moderator: true },
+    );
+    const rootId = thread.comments[0]?.id as string;
+
+    const readerAgent = {
+      name: "Reader",
+      version: null,
+      via: { kind: "token" as const, id: "pat-ro" },
+      identity: {
+        identityId: "id-ro-5455",
+        name: "Reader",
+        kind: "codex",
+        namespace: "ns-owner",
+      },
+    };
+
+    const callListCommentsMcp = async (tokenScope: "read" | "full") => {
+      const handler = mcpHandler(E, () =>
+        createServer({
+          env: E,
+          user: owner.member,
+          sessionEpoch: 0,
+          agent: readerAgent,
+          tokenScope,
+        }),
+      );
+      const ctx = createExecutionContext();
+      const res = await handler(
+        new Request(`https://${E.APP_HOST}/mcp`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "list_comments",
+              arguments: { id: artifactId, threadId: thread.id },
+            },
+          }),
+        }),
+        E,
+        ctx,
+      );
+      await waitOnExecutionContext(ctx);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const ct = res.headers.get("content-type") ?? "";
+      const jsonLine = ct.includes("text/event-stream")
+        ? text
+            .split("\n")
+            .find(
+              (l) => l.startsWith("data:") && l.slice(5).trim().startsWith("{"),
+            )
+            ?.slice(5)
+            .trim()
+        : text;
+      const payload = JSON.parse(jsonLine ?? "{}") as {
+        result?: { isError?: boolean; structuredContent?: CommentList };
+      };
+      expect(payload.result?.isError).not.toBe(true);
+      expect(payload.result?.structuredContent?.threads[0]?.id).toBe(thread.id);
+      return payload.result?.structuredContent;
+    };
+
+    // 1. Read-only PAT calling MCP list_comments(threadId) must NOT settle queued targets.
+    await callListCommentsMcp("read");
+    let rows = await targetRows(artifactId, thread.id);
+    expect(
+      rows.find(
+        (r) =>
+          r.comment_id === rootId && r.kind === "mention" && r.key === kReader,
+      )?.state,
+    ).toBe("queued");
+
+    // 2. Service-level listThread with guest, capped, or readOnly viewer must NOT settle even if settleFor is passed.
+    const settleFor = linkedWho(owner, "id-ro-5455", "Reader");
+    for (const flags of [
+      { guest: true },
+      { capped: true },
+      { readOnly: true },
+    ] as const) {
+      await listThread(
+        E,
+        artifactId,
+        { ...viewerOf(owner), ...flags },
+        thread.id,
+        undefined,
+        { withCursor: true, settleFor },
+      );
+      rows = await targetRows(artifactId, thread.id);
+      expect(
+        rows.find(
+          (r) =>
+            r.comment_id === rootId &&
+            r.kind === "mention" &&
+            r.key === kReader,
+        )?.state,
+      ).toBe("queued");
+    }
+
+    // 3. Control: full-scope PAT calling MCP list_comments(threadId) DOES settle queued targets.
+    await callListCommentsMcp("full");
+    rows = await targetRows(artifactId, thread.id);
+    expect(
+      rows.find(
+        (r) =>
+          r.comment_id === rootId && r.kind === "mention" && r.key === kReader,
+      )?.state,
+    ).toBe("seen");
   });
 });

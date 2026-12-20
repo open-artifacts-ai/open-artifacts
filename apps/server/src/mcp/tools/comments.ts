@@ -356,7 +356,10 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           viewer,
           i.threadId,
           i.commentId,
-          { withCursor: true, settleFor: who },
+          {
+            withCursor: true,
+            ...(t.tokenScope !== "read" ? { settleFor: who } : {}),
+          },
         );
         const n = one.threads[0]?.comments.length ?? 0;
         return threadListResult(

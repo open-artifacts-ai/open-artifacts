@@ -1134,6 +1134,8 @@ export function insertExtras(
     );
 }
 
+const ROLE_KEY_RE = /^role:[1-9A-HJ-NP-Za-km-z]{16}:[0-9a-f]{32}$/;
+
 /**
  * #2577: who asked the request an agent's reply answers, or undefined. Run in
  * the reply's own transaction, so an edit or re-hold cannot slip in between.
@@ -1176,9 +1178,7 @@ export function askedByOf(
         targetKey,
       )
       .toArray();
-    const roleKey =
-      allowRole &&
-      /^role:[1-9A-HJ-NP-Za-km-z]{16}:[0-9a-f]{32}$/.test(targetKey);
+    const roleKey = allowRole && ROLE_KEY_RE.test(targetKey);
     const mine = (r: (typeof rows)[number]) =>
       r.owner === actor.ref &&
       (roleKey ||
@@ -1970,9 +1970,11 @@ export function settleTarget(
 
 /**
  * #5455: settles earlier queued/gone targets in `threadId` belonging to a
- * linked agent (strictly matching `owner` and either a roster/role key in
- * `keys` or the verified `identityId`, never held rows for that owner) to
- * `seen`, and deletes stale `away` marker rows for the settled targets.
+ * linked agent (strictly matching `owner` and either a valid `role:` key in
+ * `keys` or, for non-role session/hosted targets, the verified `identityId`,
+ * never held rows for that owner) to `seen`, and deletes stale `away` marker
+ * rows for the settled targets. Mirrors `askedByOf` identity isolation so a
+ * new session reusing `(namespace, name)` cannot settle a prior session's row.
  * Returns the distinct `{ commentId, key }` pairs that moved.
  */
 export function settleThreadTargetsForAgent(
@@ -1987,19 +1989,21 @@ export function settleThreadTargetsForAgent(
 ): { commentId: string; key: string }[] {
   const { owner, identityId } = agent;
   if (!owner || !identityId) return [];
-  const keys = [...new Set(agent.keys.filter((k) => k.length > 0))];
+  const roleKeys = [...new Set(agent.keys.filter((k) => ROLE_KEY_RE.test(k)))];
   const commentIds =
     agent.commentIds !== undefined
       ? [...new Set(agent.commentIds.filter((id) => id.length > 0))]
       : undefined;
   if (commentIds !== undefined && commentIds.length === 0) return [];
 
+  const nonRoleMatch =
+    "(key not like 'role:%' and json_extract(identity, '$.identityId') = ?)";
   const keyMatch =
-    keys.length > 0
-      ? "(key in (select value from json_each(?)) or json_extract(identity, '$.identityId') = ?)"
-      : "json_extract(identity, '$.identityId') = ?";
+    roleKeys.length > 0
+      ? `(key in (select value from json_each(?)) or ${nonRoleMatch})`
+      : nonRoleMatch;
   const keyArgs =
-    keys.length > 0 ? [JSON.stringify(keys), identityId] : [identityId];
+    roleKeys.length > 0 ? [JSON.stringify(roleKeys), identityId] : [identityId];
   const commentFilter =
     commentIds !== undefined
       ? " and comment_id in (select value from json_each(?))"

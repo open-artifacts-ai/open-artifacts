@@ -261,6 +261,34 @@ describe("#5455 defensive UI guard for historical queued/busy threads", () => {
       settleCommentForDisplay(withdrawnRoot, withdrawn.comments).mentions?.[0]
         ?.delivery,
     ).toBe("withdrawn");
+
+    // 8. Missing author on a later comment (minimal test fixtures) -> does not throw and does not suppress.
+    const missingAuthorThread = makeThread(undefined);
+    missingAuthorThread.comments.push({
+      id: "c-no-author",
+      body: "minimal",
+    } as unknown as CommentT);
+    expect(() => newProblems(missingAuthorThread.comments)).not.toThrow();
+    expect(
+      newProblems(missingAuthorThread.comments).get("c-root-5455")?.length,
+    ).toBe(1);
+
+    // 9. Presence mismatch on product, appKind, or animal -> NOT suppressed.
+    const { product: _p, ...replyWithoutProduct } = sameLinkedReply;
+    expect(
+      newProblems(makeThread(replyWithoutProduct).comments).get("c-root-5455")
+        ?.length,
+    ).toBe(1);
+    const { animal: _a, ...replyWithoutAnimal } = sameLinkedReply;
+    expect(
+      newProblems(makeThread(replyWithoutAnimal).comments).get("c-root-5455")
+        ?.length,
+    ).toBe(1);
+    expect(
+      newProblems(
+        makeThread({ ...sameLinkedReply, appKind: "custom-harness" }).comments,
+      ).get("c-root-5455")?.length,
+    ).toBe(1);
   });
 
   for (const mode of ["hosted", "self-hosted"] as const) {

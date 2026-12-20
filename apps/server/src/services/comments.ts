@@ -2414,7 +2414,13 @@ export async function listThread(
               commentId?: string;
             }
           | undefined;
-        if (opts.settleFor?.kind === "user" && identityId) {
+        if (
+          opts.settleFor?.kind === "user" &&
+          identityId &&
+          !viewer.guest &&
+          !viewer.capped &&
+          !viewer.readOnly
+        ) {
           if (viewer.caller) {
             await recheck(env, artifactId, viewer.caller, "comments.enabled");
           }
