@@ -433,13 +433,52 @@ export class LivePresentationRoom {
         };
       }
       await this.revalidateAdmittedSockets();
-      const stillCurrent = this.readActive(this.deps.now());
-      if (!stillCurrent || stillCurrent.sessionId !== current.sessionId) {
-        return { ok: true, presentation: null };
+      const latest = this.readActive(this.deps.now());
+      if (!latest) return { ok: true, presentation: null };
+      if (
+        action.sessionId !== undefined &&
+        action.sessionId !== latest.sessionId
+      ) {
+        return {
+          ok: false,
+          code: "conflict",
+          message:
+            "Live presentation session changed. Reload before ending it.",
+        };
+      }
+      if (
+        action.expectedVersion !== undefined &&
+        action.expectedVersion !== latest.version
+      ) {
+        return {
+          ok: false,
+          code: "conflict",
+          message:
+            "Live presentation state is out of date. Reload before ending it.",
+        };
+      }
+      if (!action.force && latest.presenterUserId !== presenter.userId) {
+        return {
+          ok: false,
+          code: "conflict",
+          message:
+            "Another presenter controls this session. Reload or force end to stop it.",
+        };
+      }
+      if (
+        latest.sessionId !== current.sessionId ||
+        latest.version !== current.version ||
+        latest.presenterUserId !== current.presenterUserId
+      ) {
+        return {
+          ok: false,
+          code: "conflict",
+          message: "Live presentation state changed. Reload before ending it.",
+        };
       }
       return {
         ok: true,
-        presentation: this.endStored(stillCurrent, this.deps.now()),
+        presentation: this.endStored(latest, this.deps.now()),
       };
     }
 
@@ -530,16 +569,52 @@ export class LivePresentationRoom {
     }
 
     if (action.action === "heartbeat") {
+      await this.revalidateAdmittedSockets();
+      const latest = this.readActive(this.deps.now());
+      if (!latest) {
+        return {
+          ok: false,
+          code: "conflict",
+          message:
+            "No active live presentation session. Start a session first.",
+        };
+      }
+      if (latest.sessionId !== action.sessionId) {
+        return {
+          ok: false,
+          code: "conflict",
+          message:
+            "Live presentation session changed. Reload or start presenting again.",
+        };
+      }
+      if (latest.version !== action.expectedVersion) {
+        return {
+          ok: false,
+          code: "conflict",
+          message:
+            "Live presentation state is out of date. Sync and try again.",
+        };
+      }
+      if (latest.presenterUserId !== presenter.userId) {
+        return {
+          ok: false,
+          code: "conflict",
+          message:
+            "Another presenter controls this session. Start presenting to take over.",
+        };
+      }
+      const updatedAt = this.deps.now();
       const next: StoredLivePresentation = {
-        ...current,
+        ...latest,
         ...presenterMeta,
-        updatedAt: now,
+        updatedAt,
       };
       this.kv.put(LIVE_PRESENT_STATE_KEY, next);
-      await this.deps.armAt(now + LIVE_PRESENTATION_IDLE_MS);
+      const count = this.viewerCount();
+      await this.deps.armAt(updatedAt + LIVE_PRESENTATION_IDLE_MS);
       return {
         ok: true,
-        presentation: toWireState(next, true, this.viewerCount(), true),
+        presentation: toWireState(next, true, count, true),
       };
     }
 
@@ -610,19 +685,34 @@ export class LivePresentationRoom {
         return;
       }
     }
-    // Re-arm expiry in case an earlier alarm saw the flag disabled and returned Infinity.
+    // Re-arm expiry in case an earlier alarm was dropped, then confirm the socket
+    // is still open and admitted before sending the snapshot.
     await this.deps.armAt(active.updatedAt + LIVE_PRESENTATION_IDLE_MS);
+    if (!this.isAdmitted(ws)) return;
+    const latest = this.readActive(this.deps.now(), ws);
+    if (
+      !latest ||
+      latest.sessionId !== active.sessionId ||
+      latest.presenterUserId !== active.presenterUserId
+    ) {
+      return;
+    }
     const count = this.viewerCount();
     const includePresenterId = this.metaOf(ws)?.named === true;
     try {
       ws.send(
-        encodeFrame(toWireState(active, true, count, includePresenterId)),
+        encodeFrame(toWireState(latest, true, count, includePresenterId)),
       );
       this.recordSocketViewerCount(ws, count);
     } catch {
       // Closing socket.
     }
-    await this.scheduleOrBroadcastViewerCount(active, count, now, ws);
+    await this.scheduleOrBroadcastViewerCount(
+      latest,
+      count,
+      this.deps.now(),
+      ws,
+    );
   }
 
   /** Updates remaining admitted sockets when one or more `/events` sockets close. */
@@ -675,20 +765,29 @@ export class LivePresentationRoom {
       ) {
         continue;
       }
-      if (!enabled) return Number.POSITIVE_INFINITY;
       const expiresAt = s.updatedAt + LIVE_PRESENTATION_IDLE_MS;
       if (now >= expiresAt) {
-        await this.revalidateAdmittedSockets();
-        const latest = this.stored();
-        if (
-          !latest ||
-          latest.sessionId !== s.sessionId ||
-          latest.updatedAt !== s.updatedAt
-        ) {
-          continue;
+        if (enabled) {
+          await this.revalidateAdmittedSockets();
+          const latest = this.stored();
+          if (
+            !latest ||
+            latest.sessionId !== s.sessionId ||
+            latest.updatedAt !== s.updatedAt
+          ) {
+            continue;
+          }
+          this.endStored(latest, now);
+        } else {
+          // Presenter flag is disabled: quietly delete expired KV with zero broadcast.
+          this.kv.delete(LIVE_PRESENT_STATE_KEY);
+          this.clearViewerCountMeta();
         }
-        this.endStored(latest, now);
         return Number.POSITIVE_INFINITY;
+      }
+      if (!enabled) {
+        // Keep the expiry alarm armed so expired KV state never persists indefinitely.
+        return expiresAt;
       }
       if (this.kv.get<boolean>(LIVE_PRESENT_VC_DIRTY_KEY)) {
         const sentAt = this.kv.get<number>(LIVE_PRESENT_VC_SENT_AT_KEY) ?? 0;

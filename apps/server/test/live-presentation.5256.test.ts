@@ -904,14 +904,6 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     // Disable flag while audience socket is already tagged & admitted.
     await setDoFlag(FLAG_ON_ENV, id, false);
 
-    // Alarm at expiry MUST NOT broadcast or delete stored state while flag is off.
-    await inDo(stub, async (instance, state) => {
-      instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS + 1;
-      await instance.alarm();
-      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeDefined();
-    });
-    expect(audience.frames.length).toBe(countBefore);
-
     // Disconnect while flag is off MUST NOT broadcast or mutate storage.
     await inDo(stub, async (instance, state) => {
       const socks = state.getWebSockets();
@@ -921,8 +913,20 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     });
     expect(audience.frames.length).toBe(countBefore);
 
-    // Re-enable flag before expiry after a disabled alarm fired: reconnecting
-    // serves the active snapshot AND re-arms the idle expiry deadline.
+    // Alarm BEFORE expiry while flag is off MUST keep state and keep expiry alarm armed.
+    await inDo(stub, async (instance, state) => {
+      state.storage.sql.exec("delete from index_job");
+      await state.storage.deleteAlarm();
+      instance.now = () => t0 + 30_000;
+      await instance.alarm();
+      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeDefined();
+      expect(await state.storage.getAlarm()).toBe(
+        t0 + LIVE_PRESENTATION_IDLE_MS,
+      );
+    });
+    expect(audience.frames.length).toBe(countBefore);
+
+    // Re-enable flag before expiry: reconnecting serves the active snapshot AND re-arms expiry.
     await inDo(stub, async (instance, state) => {
       instance.livePresentFlagCheck = async () => true;
       state.storage.sql.exec("delete from index_job");
@@ -937,6 +941,17 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     );
     expect(rearmed).not.toBeNull();
     expect(rearmed).toBeLessThanOrEqual(t0 + LIVE_PRESENTATION_IDLE_MS);
+
+    // Disable flag again and advance past expiry: alarm MUST clean up KV quietly with ZERO broadcast.
+    const reconnectedCountBefore = reconnected.frames.length;
+    await setDoFlag(FLAG_ON_ENV, id, false);
+    await inDo(stub, async (instance, state) => {
+      instance.now = () => t0 + LIVE_PRESENTATION_IDLE_MS + 1;
+      await instance.alarm();
+      expect(state.storage.kv.get(LIVE_PRESENT_STATE_KEY)).toBeUndefined();
+    });
+    expect(audience.frames.length).toBe(countBefore);
+    expect(reconnected.frames.length).toBe(reconnectedCountBefore);
 
     audience.ws.close(1000);
     reconnected.ws.close(1000);
@@ -1387,5 +1402,152 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     sockViewer.ws.close(1000);
     sockStranger.ws.close(1000);
     lateViewer.ws.close(1000);
+  });
+
+  it("rejects Alice's end with 409 if Bob takes over during async viewer revalidation", async () => {
+    const id = await publishDeck("team");
+    const stub = doStub(FLAG_ON_ENV, id);
+    const t0 = Date.now() + 60_000;
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+      instance.livePresentFlagCheck = async () => true;
+    });
+
+    const viewerSock = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await viewerSock.next()).type).toBe("hello");
+
+    await inDo(stub, async (instance, state) => {
+      const started = await instance.livePresentationAction(
+        { action: "start", index: 0, step: 0, blank: false },
+        { userId: owner.userId, name: "Alice Presenter", role: "owner" },
+      );
+      expect(started.ok && started.presentation).toBeTruthy();
+      const s1 = started.ok ? started.presentation : null;
+      if (!s1) throw new Error("expected started");
+
+      let tookOver = false;
+      instance.livePresentFlagCheck = async (user) => {
+        if (user?.id === viewer.userId && !tookOver) {
+          tookOver = true;
+          // Bob takes over (same sessionId, version 2) while Alice's `end` revalidates viewers.
+          instance.now = () => t0 + 5_000;
+          const handoff = await instance.livePresentationAction(
+            { action: "start", index: 1, step: 0, blank: false },
+            { userId: editor.userId, name: "Bob Remote", role: "member" },
+          );
+          expect(handoff.ok).toBe(true);
+        }
+        return true;
+      };
+
+      const endRes = await instance.livePresentationAction(
+        { action: "end", sessionId: s1.sessionId },
+        { userId: owner.userId, name: "Alice Presenter", role: "owner" },
+      );
+      expect(tookOver).toBe(true);
+      expect(endRes.ok).toBe(false);
+      if (!endRes.ok) expect(endRes.code).toBe("conflict");
+
+      const stillStored = state.storage.kv.get<{
+        sessionId: string;
+        presenterUserId: string;
+        version: number;
+      }>(LIVE_PRESENT_STATE_KEY);
+      expect(stillStored).toMatchObject({
+        sessionId: s1.sessionId,
+        presenterUserId: editor.userId,
+        version: 2,
+      });
+    });
+
+    viewerSock.ws.close(1000);
+  });
+
+  it("excludes removed viewers from heartbeat response viewerCount and skips snapshot if socket detached during onConnect", async () => {
+    const id = await publishDeck("public");
+    const stub = doStub(FLAG_ON_ENV, id);
+    const t0 = Date.now() + 60_000;
+    const enabled = new Set<string>([
+      owner.userId,
+      viewer.userId,
+      stranger.userId,
+    ]);
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+      instance.livePresentFlagCheck = async (user) =>
+        user?.id !== undefined && enabled.has(user.id);
+    });
+
+    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+    });
+    const started = LivePresentationResponseSchema.parse(
+      await startRes.json(),
+    ).presentation;
+    if (!started) throw new Error("expected started");
+
+    const vSock = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await vSock.next()).type).toBe("hello");
+    expect((await vSock.next()).type).toBe("live_presentation");
+
+    const sSock = await openEvents(FLAG_ON_ENV, id, stranger);
+    expect((await sSock.next()).type).toBe("hello");
+    expect((await sSock.next()).type).toBe("live_presentation");
+
+    // Remove stranger from targeted rollout: heartbeat MUST report viewerCount: 1.
+    enabled.delete(stranger.userId);
+    const hbRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "heartbeat",
+      sessionId: started.sessionId,
+      expectedVersion: started.version,
+    });
+    expect(hbRes.status).toBe(200);
+    expect(
+      LivePresentationResponseSchema.parse(await hbRes.json()).presentation
+        ?.viewerCount,
+    ).toBe(1);
+
+    // If a socket is detached during onConnect's pending await, no snapshot is sent.
+    await inDo(stub, async (instance, state) => {
+      const pair = new WebSocketPair();
+      state.acceptWebSocket(pair[1], ["~ev", "~ev:u", "~ev:named", "~ev:lp"]);
+      pair[1].serializeAttachment({
+        t: t0,
+        named: true,
+        lpUser: { id: viewer.userId, role: "member", emailDomain: "x.com" },
+      });
+      const received: string[] = [];
+      pair[0].accept();
+      pair[0].addEventListener("message", (e) => received.push(String(e.data)));
+
+      let detached = false;
+      instance.livePresentFlagCheck = async (user) => {
+        if (user?.id === owner.userId && !detached) {
+          detached = true;
+          // Detach the connecting socket while presenter flag check is pending.
+          const meta = pair[1].deserializeAttachment() as Record<
+            string,
+            unknown
+          >;
+          const { lp: _lp, ...rest } = meta;
+          pair[1].serializeAttachment(rest);
+        }
+        return user?.id !== undefined && enabled.has(user.id);
+      };
+
+      const lpRoom = (
+        instance as unknown as {
+          livePresent: () => { onConnect: (ws: WebSocket) => Promise<void> };
+        }
+      ).livePresent();
+      await lpRoom.onConnect(pair[1]);
+      expect(detached).toBe(true);
+      expect(received).toEqual([]);
+      pair[0].close(1000);
+    });
+
+    vSock.ws.close(1000);
+    sSock.ws.close(1000);
   });
 });
