@@ -26,6 +26,7 @@ import {
   verifyT3CodeTokenHome,
   writeT3CodeToken,
 } from "@oa/bus-daemon";
+import { T3CODE_REFUSALS } from "@oa/bus-ipc";
 import { T3CODE_OAUTH_STEPS } from "../copy.ts";
 import type { Env } from "../term.ts";
 import type { Exec } from "./adapters.ts";
@@ -634,9 +635,7 @@ export async function installT3Code(
     return {
       ok: false,
       changed: false,
-      notes: [
-        "Windows cannot verify the T3 Code listener. Run T3 Code and oa-bus together on Linux or macOS.",
-      ],
+      notes: [T3CODE_REFUSALS.t3code_windows_listener],
     };
   }
   const busDir = deps.busHome ?? join(deps.home, ".oa-bus");

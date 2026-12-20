@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import {
   canonicalHome,
   daemonSocketPath,
@@ -239,9 +239,11 @@ async function harnessesStep(
   if (out.installed.length > 0) say(ctx, c.configured(out.installed));
   else if (out.skipped.length === 0) {
     const windows = ctx.platform.startsWith("win32");
+    const pathJoin = windows ? win32.join : join;
     const desktop =
-      ctx.which("cursor") ||
-      existsSync(join(ctx.userHome, ".cursor")) ||
+      (!ctx.platform.startsWith("darwin") &&
+        (ctx.which("cursor") ||
+          existsSync(pathJoin(ctx.userHome, ".cursor")))) ||
       existsSync(join(ctx.userHome, ".config", "Claude")) ||
       existsSync(
         join(ctx.userHome, "Library", "Application Support", "Claude"),
@@ -258,11 +260,12 @@ async function harnessesStep(
         )) ||
       ["cursor", "claude-desktop"].some((id) =>
         installedConnector(id, {
-          windows,
+          platform: windows ? "win32" : (ctx.platform.split(" ")[0] ?? ""),
           home: ctx.userHome,
-          local: ctx.env.LOCALAPPDATA ?? join(ctx.userHome, "AppData", "Local"),
-          path: ctx.env.PATH,
-          join,
+          local:
+            ctx.env.LOCALAPPDATA ?? pathJoin(ctx.userHome, "AppData", "Local"),
+          path: ctx.env.PATH ?? ctx.env.Path,
+          join: pathJoin,
           exists: existsSync,
           entries: (dir) => {
             try {

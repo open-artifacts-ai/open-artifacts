@@ -1044,6 +1044,18 @@ const pluginAt = (dir: string) => {
 };
 
 describe("exactly one daemon lists agy at launch: the home the plugin routes to (agy S2b)", () => {
+  it("recognizes the pinned Windows hook including a trailing backslash", () => {
+    const command =
+      '"C:\\Jo Doe\\node.exe" bus.js --home "C:\\Jo Doe\\bus\\\\" agy-hello';
+    expect(
+      parseAgyPluginHome(
+        JSON.stringify({ "oa-bus": { SessionStart: [{ command }] } }),
+      ),
+    ).toEqual({
+      home: busHome({ OA_BUS_HOME: "C:\\Jo Doe\\bus\\" }),
+      pinned: true,
+    });
+  });
   const DEFAULT = busHome({});
   const MOVED = "/tmp/oa-s2b-moved/.oa-bus";
 

@@ -213,6 +213,7 @@ describe("install: transcript state 1, first run", () => {
 
   it("directs a Cursor-only user to Desktop", async () => {
     const ctx = fakeCtx({
+      platform: "linux",
       fetch: hub([approved]),
       ...allHarnesses({ which: () => false }),
     });

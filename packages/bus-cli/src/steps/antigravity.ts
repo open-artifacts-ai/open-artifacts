@@ -125,10 +125,14 @@ const word = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : sh(s));
  * runs it as a background command outside agy's sandbox; it has nothing in
  * it from a message, a peer or the session.
  */
-export function agyWatchCommand(busBin: string[], movedHome?: string): string {
+export function agyWatchCommand(
+  busBin: string[],
+  movedHome?: string,
+  platform: string = process.platform,
+): string {
   const argv = [...busBin, "agy-watch"];
   if (movedHome !== undefined) argv.push("--home", movedHome);
-  if (process.platform === "win32") return windowsCommand(argv);
+  if (platform === "win32") return windowsCommand(argv);
   return argv.map(word).join(" ");
 }
 
@@ -137,10 +141,11 @@ export function agyPluginFiles(
   busBin: string[],
   busHome: string,
   assets: string = AGY_PLUGIN_ASSETS,
+  platform: string = process.platform,
 ): Record<string, string> {
   const handler = {
     type: "command",
-    command: agyHookCommand(busBin, busHome),
+    command: agyHookCommand(busBin, busHome, platform),
     timeout: AGY_HOOK_TIMEOUT_S,
   };
   const hooks = {
@@ -154,7 +159,7 @@ export function agyPluginFiles(
       SHIPPED.map((f) => [f, readFileSync(join(assets, f), "utf8")]),
     ),
     "hooks.json": `${JSON.stringify(hooks, null, 2)}\n`,
-    [AGY_WATCH_FILE]: `${agyWatchCommand(busBin, busHome)}\n`,
+    [AGY_WATCH_FILE]: `${agyWatchCommand(busBin, busHome, platform)}\n`,
   };
 }
 

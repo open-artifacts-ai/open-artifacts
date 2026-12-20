@@ -21,7 +21,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, join, resolve, sep } from "node:path";
+import { delimiter, dirname, join, resolve, sep, win32 } from "node:path";
 
 export const SHIM_MARKER = "# oa-bus shim: written by oa-bus install";
 const HOME_PREFIX = "# oa-bus home: ";
@@ -33,7 +33,7 @@ export type ShimOpts = {
   busHome: string;
   /** "linux", "darwin", "win32", or ctx.platform ("linux x64"). */
   platform: string;
-  env: { PATH?: string };
+  env: { PATH?: string; Path?: string };
 };
 
 const isWindows = (platform: string) => platform.startsWith("win32");
@@ -43,11 +43,16 @@ const hint = (o: ShimOpts) =>
   isWindows(o.platform)
     ? "Add %USERPROFILE%\\.local\\bin to your user PATH and reopen the terminal."
     : LOCAL_HINT;
-const pathDirs = (p: string | undefined, platform: string) =>
-  (p ?? "")
-    .split(isWindows(platform) ? ";" : delimiter)
-    .filter((d) => d !== "")
+const pathKey = (dir: string, platform: string) =>
+  isWindows(platform) ? win32.resolve(dir).toLowerCase() : resolve(dir);
+const pathDirs = (o: ShimOpts) => {
+  const windows = isWindows(o.platform);
+  return (o.env.PATH ?? (windows ? o.env.Path : undefined) ?? "")
+    .split(windows ? ";" : delimiter)
+    .map((d) => (windows ? d.trim().replace(/^"(.*)"$/, "$1") : d))
+    .filter(Boolean)
     .map((d) => resolve(d));
+};
 
 const candidates = (o: ShimOpts) =>
   o.platform.startsWith("darwin")
@@ -63,9 +68,12 @@ export function shimText(o: {
   platform?: string;
 }): string {
   if (isWindows(o.platform ?? "")) {
-    const home = resolve(o.busHome);
+    const home = win32.isAbsolute(o.busHome) ? o.busHome : resolve(o.busHome);
+    const moved =
+      win32.resolve(home).toLowerCase() !==
+      win32.resolve(o.userHome, ".oa-bus").toLowerCase();
     const batchPath = (s: string) => {
-      if (/["\r\n]/.test(s)) throw new Error("Invalid batch path");
+      if (/["\r\n\0]/.test(s)) throw new Error("Invalid batch path");
       return s.replaceAll("%", "%%");
     };
     return [
@@ -73,7 +81,7 @@ export function shimText(o: {
       `rem ${SHIM_MARKER}`,
       `rem ${HOME_PREFIX}${Buffer.from(home).toString("base64url")}`,
       "setlocal DisableDelayedExpansion",
-      `set "OA_BUS_HOME=${batchPath(home)}"`,
+      ...(moved ? [`set "OA_BUS_HOME=${batchPath(home)}"`] : []),
       `${o.argv.map((a) => `"${batchPath(a)}"`).join(" ")} %*`,
       "",
     ].join("\r\n");
@@ -142,9 +150,13 @@ export type ShimResult =
   | { kind: "other-home"; path: string; home: string }
   | { kind: "skipped" };
 
-const sameHome = (owner: Owner | undefined, busHome: string) =>
+const sameHome = (
+  owner: Owner | undefined,
+  o: Pick<ShimOpts, "busHome" | "platform">,
+) =>
   owner?.ours === true &&
-  (owner.home === undefined || owner.home === resolve(busHome));
+  (owner.home === undefined ||
+    pathKey(owner.home, o.platform) === pathKey(o.busHome, o.platform));
 
 /** `exclusive` create: a stale or planted tmp name is unlinked first, so the mode is ours. */
 function writeShim(path: string, text: string): void {
@@ -166,23 +178,24 @@ function writeShim(path: string, text: string): void {
  * dir is refreshed too, so none keeps a stale argv.
  */
 export function installShim(o: ShimOpts & { argv: string[] }): ShimResult {
-  const onPath = new Set(pathDirs(o.env.PATH, o.platform));
+  const onPath = new Set(pathDirs(o).map((d) => pathKey(d, o.platform)));
   const list = candidates(o);
-  const dir = list.find((d) => onPath.has(d)) ?? (list[0] as string);
+  const dir =
+    list.find((d) => onPath.has(pathKey(d, o.platform))) ?? (list[0] as string);
   const path = join(dir, shimName(o));
   const owner = ownerOf(path, o.busHome);
   if (owner && !owner.ours) return { kind: "foreign", path };
-  if (owner?.ours && !sameHome(owner, o.busHome))
+  if (owner?.ours && !sameHome(owner, o))
     return { kind: "other-home", path, home: owner.home as string };
   mkdirSync(dir, { recursive: true });
   const text = shimText(o);
   writeShim(path, text);
   for (const d of list) {
     const other = join(d, shimName(o));
-    if (d !== dir && sameHome(ownerOf(other, o.busHome), o.busHome))
+    if (d !== dir && sameHome(ownerOf(other, o.busHome), o))
       writeShim(other, text);
   }
-  const on = onPath.has(dir);
+  const on = onPath.has(pathKey(dir, o.platform));
   return {
     kind: "installed",
     path,
@@ -199,8 +212,7 @@ export function removeShim(
   for (const dir of candidates({ ...o, env: {} })) {
     const file = join(dir, shimName(o));
     const owner = ownerOf(file, o.busHome);
-    if (!owner?.ours) continue;
-    if (owner.home !== undefined && owner.home !== resolve(o.busHome)) continue;
+    if (!sameHome(owner, o)) continue;
     rmSync(file, { force: true });
     removed = file;
   }
@@ -227,29 +239,32 @@ export function shimState(o: ShimOpts): ShimState | undefined {
   // npx puts its cache's node_modules/.bin (under `_npx`) first, holding the
   // package's own oa-bus: not the command a person types. A project's own
   // node_modules/.bin still counts.
-  const dirs = pathDirs(o.env.PATH, o.platform).filter(
-    (d) =>
-      !(
-        d.endsWith(`${sep}node_modules${sep}.bin`) &&
-        d.split(sep).includes("_npx")
-      ),
-  );
+  const list = candidates(o);
+  const dirs = pathDirs(o)
+    .map(
+      (dir) =>
+        list.find((d) => pathKey(d, o.platform) === pathKey(dir, o.platform)) ??
+        dir,
+    )
+    .filter(
+      (d) =>
+        !(
+          d.endsWith(`${sep}node_modules${sep}.bin`) &&
+          d.split(sep).includes("_npx")
+        ),
+    );
   for (const dir of dirs) {
     const file = join(dir, shimName(o));
     if (!executable(file)) continue;
     const owner = ownerOf(file, o.busHome);
-    return owner?.ours &&
-      (owner.home === undefined || owner.home === resolve(o.busHome))
+    return sameHome(owner, o)
       ? { kind: "ours", path: file }
       : { kind: "other", path: file };
   }
   for (const dir of candidates(o)) {
     const file = join(dir, shimName(o));
     const owner = ownerOf(file, o.busHome);
-    if (
-      owner?.ours &&
-      (owner.home === undefined || owner.home === resolve(o.busHome))
-    )
+    if (sameHome(owner, o))
       return { kind: "off-path", path: file, hint: hint(o) };
   }
   return { kind: "missing" };

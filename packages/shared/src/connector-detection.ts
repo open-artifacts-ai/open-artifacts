@@ -2,7 +2,7 @@
 export function installedConnector(
   id: string,
   opts: {
-    windows: boolean;
+    platform: string;
     path: string | undefined;
     local: string;
     home: string;
@@ -11,7 +11,8 @@ export function installedConnector(
     entries: (dir: string) => readonly string[];
   },
 ): boolean {
-  const { windows, path, local, home, join, exists, entries } = opts;
+  const windows = opts.platform === "win32";
+  const { path, local, home, join, exists, entries } = opts;
   const commands: Record<string, string> = {
     "claude-code": "claude",
     vscode: "code",
@@ -22,7 +23,12 @@ export function installedConnector(
     windsurf: "windsurf",
   };
   const command = commands[id];
-  if (command && (windows || id === "antigravity" || id === "cursor")) {
+  if (
+    command &&
+    (windows ||
+      id === "antigravity" ||
+      (id === "cursor" && opts.platform === "linux"))
+  ) {
     for (const dir of path?.split(windows ? ";" : ":") ?? []) {
       if (!dir) continue;
       if (

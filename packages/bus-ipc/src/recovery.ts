@@ -117,6 +117,8 @@ export const T3CODE_TOKEN_BINDING_ERRORS = {
 
 /** Canonical T3 Code refusal messages shared between daemon attestation and adapters. */
 export const T3CODE_REFUSALS = {
+  t3code_windows_listener:
+    "Windows cannot verify the T3 Code listener. Run T3 Code and oa-bus together on Linux or macOS.",
   ...T3CODE_TOKEN_BINDING_ERRORS,
   t3code_bad_ref: "T3 Code hello agent_ref must be t3code:<threadId>",
   t3code_thread_id_mismatch: "T3 Code hello thread_id mismatch",

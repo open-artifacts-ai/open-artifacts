@@ -340,7 +340,7 @@ export function installCli(
     },
     // Without the rescue shim (win32, or no launcher) a failed update could
     // not be undone: such an install never arms auto-update (#2552).
-    { arm: node !== undefined && !windows },
+    { arm: node !== undefined && !windows, platform },
   );
   // The shim the service runs lives outside versions/: only a hand-run install
   // writes it (#2552).

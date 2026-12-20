@@ -12,7 +12,7 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   removeIfEmpty,
@@ -26,6 +26,7 @@ import {
   readFreeHandSession,
   readFreeHandWebJson,
 } from "@oa/bus-daemon";
+import { splitWindowsCommandLine } from "@oa/bus-ipc";
 import { NON_BLOCKING_ASK_RULE, PEER_UPDATE_RULE } from "@oa/bus-protocol";
 import { brokenLink, lineIndex, targetOf, writeAtomic } from "./skill.ts";
 import { windowsCommand } from "./windows-command.ts";
@@ -109,11 +110,7 @@ function splitShellArgs(cmd: string): string[] | null {
       let closed = false;
       while (i < cmd.length) {
         const c = cmd[i] as string;
-        if (
-          c === "\\" &&
-          i + 1 < cmd.length &&
-          (process.platform !== "win32" || cmd[i + 1] === '"')
-        ) {
+        if (c === "\\" && i + 1 < cmd.length) {
           cur += cmd[i + 1];
           i += 2;
         } else if (c === '"') {
@@ -141,6 +138,7 @@ function splitShellArgs(cmd: string): string[] | null {
 }
 
 export type FreeHandOwnershipOpts = {
+  platform?: string;
   /** Expected `oa-bus` command argv (e.g. `["/usr/bin/node", "/opt/oa-bus/index.js"]` or `["oa-bus"]`). */
   busBin?: string[];
   /** Explicit current CLI entrypoint path (defaults to `process.argv[1]` when set). */
@@ -194,8 +192,10 @@ const isNpxOaBusPrefix = (prefix: string[]): boolean => {
   );
 };
 
-const isNodeBin = (tok: string): boolean =>
-  /^node(\d+)?(\.exe)?$/i.test(basename(tok));
+const isNodeBin = (tok: string, platform: string = process.platform): boolean =>
+  /^node(\d+)?(\.exe)?$/i.test(
+    platform === "win32" ? win32.basename(tok) : basename(tok),
+  );
 
 const resolvedBusHome = (opts?: FreeHandOwnershipOpts): string | null => {
   const explicit = opts?.busHome?.trim();
@@ -266,7 +266,7 @@ const matchesExactNodeEntrypoint = (
   if (
     opts?.busBin &&
     opts.busBin.length >= 2 &&
-    isNodeBin(opts.busBin[0] as string)
+    isNodeBin(opts.busBin[0] as string, opts.platform)
   ) {
     const expected = opts.busBin[1] as string;
     if (isAbsolute(expected) && isAbsolute(script)) {
@@ -299,7 +299,7 @@ const matchesOaBusLauncherPrefix = (
     if (allowForeignBinPath && isOaBusBinBase(tok)) return true;
     return false;
   }
-  if (prefix.length === 2 && isNodeBin(prefix[0] as string)) {
+  if (prefix.length === 2 && isNodeBin(prefix[0] as string, opts?.platform)) {
     const script = prefix[1] as string;
     if (matchesExactNodeEntrypoint(script, opts)) return true;
     if (candidateHomes.some((bh) => isManagedHomeEntrypoint(script, bh))) {
@@ -323,10 +323,14 @@ const hookCommandString = (entry: unknown): string | null => {
 
 function parseFreehandHookTokens(
   entry: unknown,
+  platform: string = process.platform,
 ): { prefix: string[]; pinnedHome?: string } | null {
   const cmd = hookCommandString(entry);
   if (!cmd) return null;
-  const tokens = splitShellArgs(cmd.trim());
+  const tokens =
+    platform === "win32"
+      ? splitWindowsCommandLine(cmd.trim())
+      : splitShellArgs(cmd.trim());
   if (!tokens || tokens.length < 2) return null;
   const subIdx = tokens.indexOf("freehand-hello");
   if (subIdx < 1) return null;
@@ -359,7 +363,7 @@ function parseOurFreehandHook(
   entry: unknown,
   opts?: FreeHandOwnershipOpts,
 ): { ours: true; pinnedHome?: string } | { ours: false } {
-  const parsed = parseFreehandHookTokens(entry);
+  const parsed = parseFreehandHookTokens(entry, opts?.platform);
   if (!parsed) return { ours: false };
   const thisHome = resolvedBusHome(opts);
   if (
@@ -427,7 +431,7 @@ function isForeignFreehandHook(
   entry: unknown,
   opts?: FreeHandOwnershipOpts,
 ): boolean {
-  const parsed = parseFreehandHookTokens(entry);
+  const parsed = parseFreehandHookTokens(entry, opts?.platform);
   if (!parsed) return false;
   const thisHome = resolvedBusHome(opts);
   const defaultHome = opts?.home ? resolve(join(opts.home, ".oa-bus")) : null;

@@ -786,22 +786,21 @@ export function detectConnectors(
   const platform = opts.platform ?? process.platform;
   const appSet = opts.installedAppPaths;
   const windows = platform === "win32";
-  const pathJoin = windows ? win32.join : join;
+  const paths = windows ? win32 : posix;
+  const pathJoin = paths.join;
   const probes = {
-    windows,
+    platform,
     join: pathJoin,
     home: opts.env.homeDir,
-    path: opts.env.path ?? (appSet ? undefined : process.env.PATH),
+    path: opts.env.path,
     local:
-      opts.env.localAppData ??
-      (appSet ? undefined : process.env.LOCALAPPDATA) ??
-      pathJoin(opts.env.homeDir, "AppData", "Local"),
+      opts.env.localAppData ?? pathJoin(opts.env.homeDir, "AppData", "Local"),
     exists: (file: string) => (appSet ? appSet.has(file) : existsSync(file)),
     entries: (dir: string) => {
       if (appSet)
         return [...appSet]
-          .filter((p) => win32.dirname(p) === dir)
-          .map((p) => win32.basename(p));
+          .filter((p) => paths.dirname(p) === dir)
+          .map((p) => paths.basename(p));
       try {
         return readdirSync(dir);
       } catch {
@@ -829,11 +828,11 @@ export function detectConnectors(
       : undefined;
     const profile =
       def.id === "claude-code"
-        ? join(opts.env.homeDir, ".claude")
+        ? pathJoin(opts.env.homeDir, ".claude")
         : def.id === "antigravity"
-          ? join(opts.env.homeDir, ".gemini", "antigravity")
+          ? pathJoin(opts.env.homeDir, ".gemini", "antigravity")
           : configPath
-            ? dirname(configPath)
+            ? paths.dirname(configPath)
             : undefined;
     // A leftover ~/.cursor alone is common after removing the Mac app.
     const userBundle =

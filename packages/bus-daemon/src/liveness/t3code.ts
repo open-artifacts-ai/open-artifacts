@@ -22,7 +22,11 @@ import {
   procStartOf,
   resolveT3CodeHome,
 } from "@oa/bus-adapter-claude-code";
-import { systemTool, T3CODE_TOKEN_BINDING_ERRORS } from "@oa/bus-ipc";
+import {
+  systemTool,
+  T3CODE_REFUSALS,
+  T3CODE_TOKEN_BINDING_ERRORS,
+} from "@oa/bus-ipc";
 import { parseProcNetTcp } from "../presence/attached.ts";
 import { lstartEpoch } from "../presence/opencode.ts";
 import { isRunning } from "./claude.ts";
@@ -927,7 +931,7 @@ export function inspectT3CodeRuntime(
         state: "invalid",
         reason:
           platform === "win32"
-            ? "Windows cannot verify the T3 Code listener. Run T3 Code and oa-bus together on Linux or macOS."
+            ? T3CODE_REFUSALS.t3code_windows_listener
             : `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
         path: runtimeFile,
       };
