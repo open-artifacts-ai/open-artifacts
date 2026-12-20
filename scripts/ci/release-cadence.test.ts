@@ -1066,6 +1066,13 @@ describe("off-queue regeneration", () => {
   };
   const edit = (g: ReturnType<typeof fake>) =>
     canEdit({ exec: g.exec, repo: REPO, wait: noWait });
+  it("fences stale main pushes under the release write lock", () => {
+    for (const pr of [stale.pr, undefined]) {
+      const o = { exec: fake({ ...stale, pr }).exec, repo: REPO, wait: noWait };
+      expect(canEdit(o, NEW_SHA)).toBe(false);
+      expect(canEdit(o, mainOid)).toBe(true);
+    }
+  });
   it("#4944: defer during the queue, regenerate on exit, wait for the fresh head's own CI", async () => {
     const queued = fake({ ...stale, pr: { ...stale.pr, queued: true } });
     expect(edit(queued)).toBe(false);

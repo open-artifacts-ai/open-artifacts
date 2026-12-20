@@ -5,8 +5,8 @@
 // first install in llms.txt then checks the bytes it runs against that pin.
 // Trust is Sigstore and the pins, not npm and not one workflow's outputs.
 //
-// A server whose own version has no published release, a build that is
-// offline, or one that is refused gets no pin and says why. A pre-release
+// Stable server tags can skip npm. Build pins fall back to a verified
+// published version within the bounded range. A pre-release
 // (x.y.z-suffix) pins the newest stable release below it.
 import { ReleaseError } from "../../../packages/bus-daemon/src/update/errors.ts";
 import {
@@ -209,9 +209,13 @@ export async function resolvePinWithFallback(
   o: Parameters<typeof resolvePinRequired>[2] & {
     min?: string;
     maxBack?: number;
+    unchanged?: boolean;
   } = {},
 ): Promise<PinResult> {
-  const own = await resolvePinRequired(serverVersion, deps, o);
+  const reuse = o.unchanged && isVersion(serverVersion);
+  const own = reuse
+    ? none("bus unchanged for this release", false)
+    : await resolvePinRequired(serverVersion, deps, o);
   if (own.pin !== null) return own;
   const m = SERVER_VERSION.exec(serverVersion);
   if (!m) return own;
@@ -240,6 +244,8 @@ export async function resolvePinWithFallback(
   for (const v of below) {
     const r = await resolvePinFor(v, deps);
     if (r.pin === null) continue;
+    if (reuse)
+      return { ...r, log: `bus unchanged for ${serverVersion}. ${r.log}` };
     const reason = `own ${serverVersion} not verified: ${own.why}`;
     return {
       pin: r.pin,
@@ -252,4 +258,19 @@ export async function resolvePinWithFallback(
     ...own,
     why: `${own.why}; no release at or above ${min} within ${o.maxBack ?? BUS_PIN_MAX_BACK} below ${base} verified either`,
   };
+}
+
+/** emit-version --pin. Optional builds still verify any fallback, but
+ * only a required build waits for an expected publication to propagate. */
+export function resolveBuildPin(
+  version: string,
+  env: NodeJS.ProcessEnv,
+  deps: PinDeps = {},
+) {
+  const unchanged = env.BUS_PUBLISH_EXPECTED === "false";
+  return resolvePinWithFallback(version, deps, {
+    unchanged,
+    tries: env.BUS_PIN_REQUIRED === "1" && !unchanged ? undefined : 1,
+    log: console.log,
+  });
 }
