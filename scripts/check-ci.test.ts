@@ -2218,6 +2218,7 @@ describe("prod and staging tokens never cross", () => {
       // publish-npm (#2543): the build pins the published bus release.
       expect(job.needs).toEqual([
         "release-please",
+        "bus-scope",
         "publish-npm",
         "recover-npm",
       ]);
@@ -2887,6 +2888,7 @@ describe("demo instance workflows", () => {
     it("runs in parallel with deploy-prod, only on a release and only when DEMO_ENABLED", () => {
       expect([job.needs].flat()).toEqual([
         "release-please",
+        "bus-scope",
         "publish-npm",
         "recover-npm",
       ]);
