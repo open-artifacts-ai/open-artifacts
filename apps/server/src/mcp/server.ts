@@ -89,6 +89,8 @@ export type McpContext = {
   oauthScopes?: readonly string[];
   /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
   credential?: MemoryCredential;
+  /** Server-bound revision of the member's Assistant grant. Never from MCP arguments. */
+  assistantGithubGrant?: string;
   /** Validated harness kind from X-OA-Agent-Link-Kind (if present on linked proxy calls). */
   linkKind?: string;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */

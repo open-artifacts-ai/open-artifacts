@@ -14,7 +14,17 @@ export function registerGithubTools(server: McpServer, t: ToolEnv): void {
   // Same instance check as REST. Per-token grants and repo access are still
   // enforced by the read services. Unregistered calls get MCP's unknown tool.
   if (!githubReadsConfigured(t.env)) return;
-  const ctx = () => ({ exec: t.exec });
+  const ctx = () => ({
+    exec: t.exec,
+    ...(t.credential?.kind === "assistant_read"
+      ? {
+          assistant: {
+            revision: t.assistantGithubGrant,
+            credential: t.credential,
+          },
+        }
+      : {}),
+  });
 
   server.registerTool("github_get_pr", toolConfig("github_get_pr"), (input) =>
     guard(async () => {

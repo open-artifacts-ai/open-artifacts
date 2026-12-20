@@ -66,9 +66,13 @@ function localCatalog(
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
     if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
+    if (t.name === "edit_doc")
+      return [
+        { ...t, summary: handlers.get(t.name)?.description ?? t.summary },
+      ];
     if (t.registry === "mcp" && commentToolAvailable(flags, t.name)) return [t];
     if (usesMcpRead(t.name))
-      return localReadAvailable(env, flags, t) ? [t] : [];
+      return localReadAvailable(env, flags, t, ctx.githubGrant) ? [t] : [];
     const fn = handlers.get(t.name);
     if (!fn || (t.category === "memory" && !flags["memory.enabled"])) return [];
     return [
@@ -103,9 +107,10 @@ export function turnCatalog(
           function: {
             name: t.name,
             description: t.summary,
-            parameters: usesMcpRead(t.name)
-              ? inlineParameters(t.schema())
-              : t.schema(),
+            parameters:
+              t.name === "edit_doc" || usesMcpRead(t.name)
+                ? inlineParameters(t.schema())
+                : t.schema(),
           },
         }),
       ),

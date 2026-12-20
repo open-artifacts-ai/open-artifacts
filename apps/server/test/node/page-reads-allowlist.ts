@@ -58,7 +58,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [5ae174fe8055] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [3fa4836c2925] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [b5f4e7f11bea] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
     },
@@ -270,7 +270,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [39ca8cf6de7d] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [c1bb53883dc1] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [01d425496a8b] if (!cross && !slotted) threadPage = page;": 2,
       "memoryTargets [0ef897386f60] return [...ids];": 1,
@@ -404,7 +404,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "toolConfig [fc0fd911b148] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [0816b4fa99ce] return { title: d.annotations.title, description: des...": 4,
-      'TOOL_DEFS [ee259f59095d] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
+      'TOOL_DEFS [9adb0b0782d1] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [94bc7a9f5e2c] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 8,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,

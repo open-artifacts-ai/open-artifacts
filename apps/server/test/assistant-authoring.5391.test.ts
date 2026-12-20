@@ -16,6 +16,7 @@ import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import { executeCommentTool } from "../src/ai/mcp-comment-tools.js";
+import { executeDocEdit } from "../src/ai/mcp-doc.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { routeTool, turnCatalog } from "../src/ai/tool-routing.js";
 import {
@@ -92,6 +93,125 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     executeHostedAiTool(ctx, "create_folder", data);
   const rename = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
     executeHostedAiTool(ctx, "rename_folder", data);
+  const docFlags =
+    "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=false,docs.enabled=true,docs.suggesting_and_ask_bar=true";
+  async function makeDoc(ctx: HostedAiToolContext) {
+    const response = await api(
+      app as never,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Editing",
+          format: "doc",
+          content: "# Notes\n\nReserved excerpt.",
+          visibility: "private",
+          comments: "signed-in",
+        },
+      },
+      ctx.env,
+    );
+    expect(response.status).toBe(201);
+    return (await response.json<{ id: string }>()).id;
+  }
+  it("uses the registered Doc edit schema, checks access again and records only committed operations (#5429)", async () => {
+    const ctx = context(actor, hosted, docFlags);
+    const id = await makeDoc(ctx);
+    const args = {
+      id,
+      expectedVersion: 1,
+      ops: [
+        { op: "replace", quote: "Reserved excerpt.", with: "Revised excerpt." },
+      ],
+    };
+    const catalog = turnCatalog(ctx, await runtimeFlags(ctx.env, actor), []);
+    const edit = catalog.tools.find(
+      (t) => t.function.name === "edit_doc",
+    )?.function;
+    const legacy = hostedAiToolDefinitions().find(
+      (t) => t.function.name === "edit_doc",
+    )?.function;
+    expect(edit?.parameters).toEqual(legacy?.parameters);
+    expect(edit?.parameters).toMatchObject({
+      properties: { ops: { items: { anyOf: expect.any(Array) } } },
+    });
+    for (const otherCtx of [
+      context(other, hosted, docFlags),
+      context(withCap({ ...actor }, "restricted"), hosted, docFlags),
+      context(
+        actor,
+        hosted,
+        docFlags.replace("ai.tool_search=true", "ai.tool_search=false"),
+      ),
+      context(
+        actor,
+        hosted,
+        docFlags.replace("agents.hosted_ai=true", "agents.hosted_ai=false"),
+      ),
+    ]) {
+      expect((await executeDocEdit(otherCtx, args)).ok).toBe(false);
+      expect(otherCtx.effects.editedDocs).toEqual([]);
+    }
+    const capped = context(withCap({ ...actor }, "plan"), hosted, docFlags);
+    expect((await executeDocEdit(capped, { ...args, suggest: true })).ok).toBe(
+      false,
+    );
+    expect(capped.effects.editedDocs).toEqual([]);
+    expect(
+      await executeDocEdit(ctx, { ...args, expectedVersion: 99 }),
+    ).toMatchObject({ ok: false, output: { error: "version_conflict" } });
+    expect(
+      (await executeDocEdit(ctx, { ...args, visibility: "public" })).ok,
+    ).toBe(false);
+    expect(
+      (
+        await executeDocEdit(ctx, {
+          ...args,
+          ops: [...args.ops, { op: "delete", quote: "absent" }],
+        })
+      ).ok,
+    ).toBe(false);
+    expect(ctx.effects.editedDocs).toEqual([]);
+    const receipt = await executeDocEdit(ctx, args);
+    expect(receipt).toMatchObject({ ok: true, output: { id, applied: 1 } });
+    expect(JSON.stringify(receipt)).not.toContain("excerpt");
+    expect(ctx.effects.editedDocs).toEqual([
+      { id, version: receipt.output.version },
+    ]);
+    const suggestion = await executeDocEdit(ctx, {
+      id,
+      suggest: true,
+      ops: [{ op: "insert", at: "end", markdown: "Review me" }],
+    });
+    expect(suggestion).toMatchObject({
+      ok: true,
+      output: { id, suggested: true, suggestionIds: [expect.any(String)] },
+    });
+    expect(ctx.effects.editedDocs).toHaveLength(2);
+  });
+  if (hosted)
+    it.each(["edit_doc", "call_tool"])(
+      "preserves the committed Doc edit at cutoff through %s",
+      async (name) => {
+        const ctx = context(actor, hosted, docFlags);
+        const id = await makeDoc(ctx);
+        const args = {
+          id,
+          ops: [{ op: "insert", at: "end", markdown: "Saved." }],
+        };
+        const { turn, settleTurn, releaseTurn } = await timeoutAfter(ctx, {
+          name,
+          arguments:
+            name === "edit_doc"
+              ? args
+              : { name: "edit_doc", source: "oa", args },
+        });
+        expect(turn.effects.editedDocs).toMatchObject([{ id }]);
+        expect(settleTurn).toHaveBeenCalledOnce();
+        expect(releaseTurn).not.toHaveBeenCalled();
+      },
+    );
   it("uses the registered collaboration tools as Assistant, including Ask placement and reversible reactions (#5429)", async () => {
     const flags = `${on},ai.tool_search=true,ai.connectors=false`;
     const ctx = context(actor, hosted, flags);
