@@ -451,11 +451,11 @@ for (const width of [1280, 390] as const) {
         invalidGeo?.contentClientWidth ?? 0,
       );
       expect(invalidGeo?.rowScrollWidth).toBeLessThanOrEqual(
-        (invalidGeo?.rowClientWidth ?? 0) + 1,
+        invalidGeo?.rowClientWidth ?? 0,
       );
       expect(invalidGeo?.tagText).toBe("Different root");
       expect(invalidGeo?.tagScrollWidth).toBeLessThanOrEqual(
-        (invalidGeo?.tagClientWidth ?? 0) + 1,
+        invalidGeo?.tagClientWidth ?? 0,
       );
       expect(invalidGeo?.linkWidth).toBeGreaterThanOrEqual(64);
       expect(invalidGeo?.nonOverlapping).toBe(true);
@@ -480,8 +480,11 @@ for (const width of [1280, 390] as const) {
         page.locator("article[draggable='true']").first(),
       ).toBeVisible();
 
-      // Install fake clock so the 600ms spring timer is deterministic and never races.
-      await page.clock.install();
+      // Install and pause fake clock at a fixed time so the 600ms spring timer
+      // never advances in real time before assertions and dragleave cleanup.
+      const fixedTime = Date.UTC(2026, 11, 20, 12, 0, 0);
+      await page.clock.install({ time: fixedTime });
+      await page.clock.pauseAt(fixedTime);
 
       // 1b. Valid + spring-armed dragover on collapsed level 7 (single "Spring 600ms" indicator).
       //     Pick a personal-space card ("Q4 report") so it can drop into personal folders.
@@ -558,10 +561,10 @@ for (const width of [1280, 390] as const) {
         springGeo?.contentClientWidth ?? 0,
       );
       expect(springGeo?.rowScrollWidth).toBeLessThanOrEqual(
-        (springGeo?.rowClientWidth ?? 0) + 1,
+        springGeo?.rowClientWidth ?? 0,
       );
       expect(springGeo?.springScrollWidth).toBeLessThanOrEqual(
-        (springGeo?.springClientWidth ?? 0) + 1,
+        springGeo?.springClientWidth ?? 0,
       );
       expect(springGeo?.linkWidth).toBeGreaterThanOrEqual(64);
       expect(springGeo?.nonOverlapping).toBe(true);
@@ -626,10 +629,10 @@ for (const width of [1280, 390] as const) {
       }, deepIds[5]);
       expect(dropGeo).not.toBeNull();
       expect(dropGeo?.rowScrollWidth).toBeLessThanOrEqual(
-        (dropGeo?.rowClientWidth ?? 0) + 1,
+        dropGeo?.rowClientWidth ?? 0,
       );
       expect(dropGeo?.dropScrollWidth).toBeLessThanOrEqual(
-        (dropGeo?.dropClientWidth ?? 0) + 1,
+        dropGeo?.dropClientWidth ?? 0,
       );
       expect(dropGeo?.linkWidth).toBeGreaterThanOrEqual(64);
       expect(dropGeo?.nonOverlapping).toBe(true);
