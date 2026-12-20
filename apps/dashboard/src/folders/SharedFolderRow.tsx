@@ -177,16 +177,22 @@ export function SharedFolderRow({
             {label}
           </span>
         </a>
-        {springArmed && !expanded && (
-          <span className="oa-dnd-rail-hint mr-1" data-spring-hint="">
+        {springArmed && !expanded ? (
+          <span
+            className="oa-dnd-rail-hint oa-ft-drag-pill"
+            data-spring-hint=""
+          >
             Spring 600ms
           </span>
-        )}
-        {activeDrop?.kind === "invalid" && activeDrop.reason && (
-          <span className="oa-dnd-rail-hint oa-dnd-rail-hint-bad mr-1">
+        ) : activeDrop?.kind === "invalid" && activeDrop.reason ? (
+          <span
+            className="oa-dnd-rail-hint oa-dnd-rail-hint-bad oa-ft-drag-pill oa-ft-drag-pill-shrink"
+            data-drop-tag="invalid"
+            title={activeDrop.reason}
+          >
             {activeDrop.reason}
           </span>
-        )}
+        ) : null}
       </div>
       {loading && (
         <div
