@@ -18,7 +18,8 @@ it.each([false, true])(
     const db = new DatabaseSync(":memory:");
     const apply = (file: string) =>
       applyMigration(db, file, readFileSync(join(directory, file), "utf8"));
-    const rows = (sql: string) => db.prepare(sql).all();
+    const rows = (sql: string) =>
+      db.prepare(sql).all() as Record<string, unknown>[];
     try {
       db.exec(D1_MIGRATIONS);
       for (const file of readdirSync(directory)
