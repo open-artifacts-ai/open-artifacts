@@ -147,17 +147,24 @@
     color: var(--oa-text-2);
   }
   .destination select {
+    box-sizing: border-box;
+    height: 30px;
     font: inherit;
     font-weight: 500;
     max-width: 55%;
-    padding: 2px 6px;
+    padding: 0 var(--oa-space-2);
     background: var(--oa-surface);
     color: var(--oa-text);
     border: 1px solid var(--oa-border-strong);
     border-radius: var(--oa-radius-md);
   }
+  .destination select:focus-visible {
+    outline: 2px solid var(--oa-focus);
+    outline-offset: 2px;
+  }
   @media (pointer: coarse), (hover: none), (max-width: 767px) {
     .destination select {
+      height: auto;
       min-height: 36px;
       font-size: max(16px, 1rem);
     }

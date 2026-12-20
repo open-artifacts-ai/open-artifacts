@@ -144,6 +144,15 @@
   padding: 0;
   font: inherit;
 }
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-folder-panel .search-mock {
+    height: auto;
+    min-height: 36px;
+  }
+  .oa-folder-panel .search-mock input {
+    font-size: max(16px, 1rem);
+  }
+}
 .oa-folder-panel .search-mock input::placeholder {
   color: var(--oa-text-muted);
   text-overflow: ellipsis;

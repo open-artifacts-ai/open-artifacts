@@ -76,12 +76,9 @@ export function TabOverflowPopover({
       <div
         style={{
           padding: "9px 12px 6px",
-          fontFamily: "var(--oa-font-mono)",
-          fontSize: 11,
-          fontWeight: 500,
-          letterSpacing: "0.07em",
+          fontSize: "var(--oa-text-xs)",
+          fontWeight: 600,
           color: "var(--oa-text-muted)",
-          textTransform: "uppercase",
         }}
       >
         Open Tabs ({totalCount})

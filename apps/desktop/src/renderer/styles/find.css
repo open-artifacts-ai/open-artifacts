@@ -8,6 +8,8 @@
 }
 
 .oa-find {
+  box-sizing: border-box;
+  height: 44px;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -102,7 +104,8 @@
 }
 
 .oa-find button:disabled {
-  opacity: 0.36;
+  color: var(--oa-text-muted);
+  opacity: 1;
   cursor: default;
 }
 
@@ -118,6 +121,12 @@
   padding: 0 7px;
 }
 
-.oa-find[data-compact] input {
-  font-size: 16px;
+.oa-find[data-compact] .oa-find-field input {
+  font-size: max(16px, 1rem);
+}
+
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-find .oa-find-field input {
+    font-size: max(16px, 1rem);
+  }
 }

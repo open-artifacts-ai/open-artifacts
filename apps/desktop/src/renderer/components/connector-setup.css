@@ -99,7 +99,15 @@
   font: 500 var(--oa-text-xs) var(--oa-font-sans);
 }
 .dsetup button:disabled {
-  opacity: 0.55;
+  color: var(--oa-text-muted);
+  opacity: 1;
+  cursor: default;
+}
+.dsetup .btn:disabled {
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+  color: var(--oa-text-muted);
+  opacity: 1;
   cursor: default;
 }
 .dsetup .actions {
@@ -114,17 +122,19 @@
 .dsetup .box .chunk + .chunk {
   border-top: 1px solid var(--oa-divider);
 }
+/* Ported from @oa/ui .f-switch / .f-thumb (28x16px track, 10px thumb). */
 .dsetup .switch {
   display: flex;
   justify-content: flex-start;
   background: var(--oa-surface);
   border: 1px solid var(--oa-border-strong);
   align-items: center;
-  width: 34px;
-  height: 20px;
+  width: 28px;
+  height: 16px;
   border-radius: 999px;
-  padding: 2px;
+  padding: 0;
   position: relative;
+  flex: none;
   transition: background var(--oa-duration-fast) var(--oa-ease);
 }
 .dsetup .switch[aria-checked="true"] {
@@ -135,8 +145,9 @@
 .dsetup .switch:after {
   content: "";
   display: block;
-  width: 14px;
-  height: 14px;
+  width: 10px;
+  height: 10px;
+  margin: 0 2px;
   background: var(--oa-text-muted);
   border-radius: 50%;
 }
@@ -146,7 +157,7 @@
 .dsetup .switch:before {
   content: "";
   position: absolute;
-  inset: -11px -3px;
+  inset: -12px -6px;
 }
 .dsetup .switch[aria-busy="true"] {
   justify-content: center;
@@ -164,8 +175,7 @@
   height: 28px;
   padding: 0 10px;
   font: 500 var(--oa-text-sm) / 1 var(--oa-font-sans);
-  border: 1px solid var(--oa-border);
-  transition: border-color var(--oa-duration-fast) var(--oa-ease);
+  border: 1px solid var(--oa-border-strong);
 }
 .dsetup .sections button {
   position: relative;
@@ -203,9 +213,12 @@
   background: var(--oa-surface-2);
 }
 .dsetup .btn.prime {
-  background: var(--oa-accent);
-  border-color: var(--oa-accent);
-  color: var(--oa-accent-text);
+  background: var(--oa-text);
+  border-color: var(--oa-text);
+  color: var(--oa-surface);
+}
+.dsetup .btn.prime:hover:not(:disabled) {
+  opacity: 0.88;
 }
 .dsetup .signal {
   display: flex;
@@ -333,11 +346,11 @@
   border: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--oa-space-1);
   font: 500 var(--oa-text-xs) / 1 var(--oa-font-sans);
-  min-height: 18px;
-  padding: 3px 8px;
-  border-radius: 999px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--oa-radius-sm);
   white-space: nowrap;
 }
 .oa-setup .oa-pill.acc {
@@ -442,16 +455,17 @@
 .oa-setup .oa-state-txt.busy {
   color: var(--oa-accent-fg);
 }
+/* Ported from @oa/ui .f-switch / .f-thumb (28x16px track, 10px thumb). */
 .oa-setup .oa-switch {
   display: flex;
   justify-content: flex-start;
   align-items: center;
   background: var(--oa-surface);
   border: 1px solid var(--oa-border-strong);
-  width: 34px;
-  height: 20px;
+  width: 28px;
+  height: 16px;
   border-radius: 999px;
-  padding: 2px;
+  padding: 0;
   cursor: pointer;
   position: relative;
   flex: none;
@@ -470,13 +484,27 @@
 .oa-setup .oa-switch::after {
   content: "";
   display: block;
-  width: 14px;
-  height: 14px;
+  width: 10px;
+  height: 10px;
+  margin: 0 2px;
   background: var(--oa-text-muted);
   border-radius: 50%;
 }
 .oa-setup .oa-switch[aria-checked="true"]::after,
 .oa-setup .oa-switch[data-busy="true"]::after {
+  background: var(--oa-surface);
+}
+.oa-setup .oa-switch:disabled {
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+  opacity: 1;
+  cursor: default;
+}
+.oa-setup .oa-switch[aria-checked="true"]:disabled {
+  background: var(--oa-text-2);
+  border-color: var(--oa-text-2);
+}
+.oa-setup .oa-switch[aria-checked="true"]:disabled::after {
   background: var(--oa-surface);
 }
 .oa-setup .oa-switch:focus-visible {
@@ -493,20 +521,22 @@
   min-height: 28px;
   padding: 0 10px;
   border-radius: var(--oa-radius-md);
-  border: 1px solid var(--oa-border);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   color: var(--oa-text);
   font: 500 var(--oa-text-sm) / 1 var(--oa-font-sans);
   cursor: pointer;
-  transition: border-color var(--oa-duration-fast) var(--oa-ease);
   white-space: nowrap;
 }
-.oa-setup .oa-btn:hover:not(:disabled) {
+.oa-setup .oa-btn:hover:not(:disabled, .accent, .danger, .ghost, .dark) {
   border-color: var(--oa-border-strong);
   background: var(--oa-surface-2);
 }
 .oa-setup .oa-btn:disabled {
-  opacity: 0.55;
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+  color: var(--oa-text-muted);
+  opacity: 1;
   cursor: default;
 }
 .oa-setup .oa-btn.sm {
@@ -516,22 +546,45 @@
   font-size: var(--oa-text-xs);
 }
 .oa-setup .oa-btn.accent {
-  background: var(--oa-accent);
-  border-color: var(--oa-accent);
-  color: var(--oa-accent-text);
+  background: var(--oa-text);
+  border-color: var(--oa-text);
+  color: var(--oa-surface);
 }
 .oa-setup .oa-btn.accent:hover:not(:disabled) {
-  filter: brightness(0.94);
+  opacity: 0.88;
+}
+.oa-setup .oa-btn.dark {
+  background: var(--oa-text);
+  border-color: var(--oa-text);
+  color: var(--oa-surface);
+}
+.oa-setup .oa-btn.dark:hover:not(:disabled) {
+  opacity: 0.88;
+}
+.oa-setup .oa-btn.danger {
+  background: var(--oa-danger-soft);
+  border-color: transparent;
+  color: var(--oa-danger);
+}
+.oa-setup .oa-btn.danger:hover:not(:disabled) {
+  border-color: var(--oa-danger);
 }
 .oa-setup .oa-btn.ghost {
   border-color: transparent;
   background: transparent;
-  color: var(--oa-accent-fg);
+  color: var(--oa-text-2);
   min-height: 24px;
   padding: 0 6px;
 }
+.oa-setup .oa-btn.ghost:disabled {
+  background: transparent;
+  border-color: transparent;
+  color: var(--oa-text-muted);
+  opacity: 1;
+}
 .oa-setup .oa-btn.ghost:hover:not(:disabled) {
-  background: var(--oa-accent-soft);
+  background: var(--oa-sunken);
+  color: var(--oa-text);
 }
 .oa-setup .oa-row-bar {
   margin: 0 14px 12px 54px;
@@ -651,8 +704,9 @@
   font-size: 13px;
 }
 .oa-setup .oa-try-line .oa-pill {
-  padding: 3px 8px;
-  font-size: 11px;
+  height: 18px;
+  padding: 0 6px;
+  font-size: var(--oa-text-xs);
 }
 .oa-setup .oa-try-line [role="status"],
 .oa-setup .oa-foot > span {
@@ -767,5 +821,16 @@
   }
   .oa-setup .oa-onboard-box-h {
     flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsetup .switch,
+  .dsetup .btn,
+  .dsetup .sections button,
+  .oa-setup .oa-switch,
+  .oa-setup .oa-btn {
+    transition: none;
+    animation: none;
   }
 }

@@ -218,13 +218,12 @@
   gap: 6px;
   height: 28px;
   font: 500 var(--oa-text-sm) / 1 var(--oa-font-sans);
-  border: 1px solid var(--oa-border);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   color: var(--oa-text);
   padding: 0 10px;
   border-radius: var(--oa-radius-md);
   cursor: pointer;
-  transition: border-color var(--oa-duration-fast) var(--oa-ease);
 }
 .minor:hover {
   border-color: var(--oa-border-strong);
