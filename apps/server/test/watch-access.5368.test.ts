@@ -70,6 +70,7 @@ it("binds a watch to the typed request, owner and live thread and refuses cross-
     thread: threadId,
     prompt,
     personal: true,
+    title: "Release",
   });
   if (!task) throw new Error("No task");
   expect(await watchTask(on, owner, { ...task, request: newId() })).toBeNull();
@@ -117,11 +118,16 @@ it("binds a watch to the typed request, owner and live thread and refuses cross-
   if (!start.ok) throw new Error(await start.text());
   const watch = (await start.json()) as { id: string };
   expect(watch).toMatchObject({
+    operation: input.operation,
     state: "watching",
     cap: 20,
     source: id,
     used: 0,
     reserved: 0,
+  });
+  // Reload after an ambiguous response can reconcile the operation with a GET.
+  expect(await (await settings()).json()).toMatchObject({
+    watches: [{ id: watch.id, operation: input.operation }],
   });
   expect(await (await save(input)).json()).toEqual(watch);
   expect((await save({ ...input, credits: 21 })).status).toBe(409);
