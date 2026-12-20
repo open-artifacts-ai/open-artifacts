@@ -239,9 +239,14 @@ function GuidedRow({
                 <code>oa-bus install --t3code-oauth</code> and{" "}
                 <code>oa-bus doctor</code> in a terminal.
               </>
-            )}{" "}
-            If <code>oa-bus</code> isn’t on your PATH, use Settings → Advanced →
-            Install CLI tools first.
+            )}
+            {(id === "pi" || id === "t3code") && (
+              <>
+                {" "}
+                If <code>oa-bus</code> isn’t on your PATH, use Settings →
+                Advanced → Install CLI tools first.
+              </>
+            )}
           </span>
           {!found && (
             <button
@@ -383,7 +388,9 @@ function ConnectorRow({
               (on && !onDisconnect)
             }
             onClick={toggle}
-          />
+          >
+            <span className="oa-switch-thumb" aria-hidden="true" />
+          </button>
         </div>
       </div>
       {reopen && (

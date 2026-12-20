@@ -111,6 +111,7 @@ describe.each(["Onboarding", "Connectors"])("%s supported apps", (surface) => {
     const { rerender } = render(view());
     fireEvent.click(button("Show all supported apps"));
     fireEvent.click(button("Set up Cursor"));
+    expect(screen.queryByText(/Install CLI tools/)).toBeNull();
     fireEvent.click(button("Re-check Cursor"));
     expect(onConnect).not.toHaveBeenCalled();
     const host = "research-and-international-collaboration-studio.example.org";

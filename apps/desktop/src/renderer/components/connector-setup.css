@@ -463,8 +463,7 @@
   border-radius: 20px;
   background: #737b88;
 }
-.oa-setup .oa-switch::after {
-  content: "";
+.oa-setup .oa-switch > .oa-switch-thumb {
   position: absolute;
   left: 5px;
   border-radius: 50%;
@@ -476,10 +475,10 @@
 .oa-setup .oa-switch[data-busy="true"]::before {
   background: var(--oa-accent);
 }
-.oa-setup .oa-switch[aria-checked="true"]::after {
+.oa-setup .oa-switch[aria-checked="true"] > .oa-switch-thumb {
   left: 21px;
 }
-.oa-setup .oa-switch[data-busy="true"]::after {
+.oa-setup .oa-switch[data-busy="true"] > .oa-switch-thumb {
   left: 13px;
 }
 .oa-setup .oa-btn {
@@ -769,7 +768,10 @@
   overflow-wrap: anywhere;
 }
 .oa-other {
-  margin-block: calc(-1 * var(--oa-space-4));
+  margin-block: var(--setup-disclosure-margin, calc(-1 * var(--oa-space-4)));
+}
+.oa-empty + .oa-other {
+  margin-top: var(--setup-empty-gap, calc(-1 * var(--oa-space-4)));
 }
 .oa-other:has([aria-expanded="true"]) {
   margin-bottom: 0;
@@ -816,16 +818,54 @@
   .oa-setup .oa-row-bar {
     margin: 0 12px 10px;
   }
-  .oa-setup .oa-connector .oa-btn.sm {
-    position: relative;
-  }
-  .oa-setup .oa-connector .oa-btn.sm::after {
-    content: "";
-    position: absolute;
-    inset: -11px 0;
-  }
   .oa-setup .oa-connection-link {
     justify-content: center;
+  }
+}
+/* Keep the painted controls compact. Reserve a full target inside the
+   clipped header and between actions when they wrap onto separate lines. */
+@media (max-width: 640px), (pointer: coarse) {
+  .oa-setup {
+    --setup-hit-height: 44px;
+    --setup-action-gap: 20px;
+    --setup-disclosure-margin: -8px;
+    --setup-empty-gap: 4px;
+  }
+}
+@container (max-width: 520px) {
+  .oa-setup > * {
+    --setup-hit-height: 44px;
+    --setup-action-gap: 20px;
+    --setup-disclosure-margin: -8px;
+    --setup-empty-gap: 4px;
+  }
+}
+.oa-setup .oa-onboard-box-h:has([data-recheck]) {
+  min-height: calc(var(--setup-hit-height, 37px) + 1px);
+}
+.oa-setup .oa-app-message {
+  row-gap: var(--setup-action-gap, 8px);
+}
+.oa-setup .oa-row-bar .oa-app-actions {
+  row-gap: var(--setup-action-gap, 10px);
+}
+.oa-setup
+  :is(
+    .oa-disclosure,
+    .oa-onboard-box .oa-btn.sm,
+    [data-recheck],
+    .oa-row-bar .oa-btn.sm,
+    .oa-switch:enabled
+  ) {
+  position: relative;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    height: var(--setup-hit-height, 0px);
   }
 }
 @media (prefers-reduced-motion: reduce) {

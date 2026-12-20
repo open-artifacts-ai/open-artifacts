@@ -2158,7 +2158,7 @@ export async function bootElectronDesktop(
         await cookies.remove(targetUrl, name).catch(() => {});
       }
     },
-    guidedApps: () => guidedApps(homeDir),
+    guidedApps: () => guidedApps(homeDir, process.env, platform),
     detectConnectorsFn: async (refresh) =>
       connectors.list(refresh).map(forChrome),
     copyConnectorFn: (origin, id) => {
