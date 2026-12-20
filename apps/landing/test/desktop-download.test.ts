@@ -208,6 +208,7 @@ it("only promotes a Windows installer matching the signed build digest", () => {
   ]);
   expect(signedDesktopRelease(null)).toBeNull();
   expect(signedDesktopRelease(stable)?.downloads).toEqual(macs);
+  expect(signedDesktopRelease(stable, "")?.downloads).toEqual(macs);
   expect(signedDesktopRelease(stable, "0".repeat(64))?.downloads).toEqual(macs);
   expect(
     signedDesktopRelease(stable, windows.digest.slice(7))?.downloads.get(

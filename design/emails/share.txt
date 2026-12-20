@@ -13,4 +13,4 @@ Open the artifact:
 
 You got this because {{inviterName}} shared an artifact with {{recipientEmail}} on {{instanceName}}. If you weren't expecting it, you can ignore this email.
 
-Sent by Open Artifacts, self-hosted at {{appHost}}.
+{{senderFooter}}

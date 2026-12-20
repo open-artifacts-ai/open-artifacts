@@ -88,7 +88,14 @@ it("offers only eligible stable links even without scripts", async () => {
   await page.goto(`${base}/download/`);
   const release = page.locator(".dl-release");
   const links = page.locator(".dl-card a");
-  const notes = release.locator("a");
+  const notes = release.locator('a[href*="/releases"]');
+  const browserLink = release.getByRole("link", {
+    name: "Open in your browser",
+  });
+  expect(await browserLink.getAttribute("href")).toBe(
+    process.env.HOSTED_SIGNUP_URL?.trim() ||
+      "https://signup.open-artifacts.app/",
+  );
   if (await links.count()) {
     const windows = page.locator('[data-installer="win-x64"] a');
     const digest = (await windows.count())

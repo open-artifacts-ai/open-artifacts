@@ -601,6 +601,7 @@ async function emailShare(
               hostedWide,
             })
           : shareEmail({
+              hosted,
               inviter: senderName(user),
               instance: settings.name,
               recipient: email,

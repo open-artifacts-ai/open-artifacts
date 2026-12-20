@@ -33,6 +33,7 @@ jobs:
         env:
           LANDING_V10: "true"
           HOSTED_SIGNUP_URL: https://signup.open-artifacts.app/
+          SIGNED_WINDOWS_INSTALLER_SHA256: ${{ vars.SIGNED_WINDOWS_INSTALLER_SHA256 }}
         run: pnpm --filter @oa/landing build
       - if: steps.gate.outputs.present == 'true'
         run: python3 scripts/ci/landing-assets.py apps/landing/dist

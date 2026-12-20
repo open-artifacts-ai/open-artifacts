@@ -516,6 +516,7 @@ async function invited(
       email,
       () =>
         inviteEmail({
+          hosted: env.HOSTED === "1",
           inviter: senderName(inviter),
           instance,
           recipient: email,

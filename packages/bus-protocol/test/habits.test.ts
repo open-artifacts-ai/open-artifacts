@@ -88,13 +88,12 @@ describe("the brief rules (#3043)", () => {
     );
   });
 
-  it("enforces terse chat, Open Artifacts page-for-detail, and 140-char non-user output", () => {
+  it("guides concise chat without internal staging or style rules", () => {
     expect(BRIEF_RULES).toContain(
       "Keep all chat terse. Publish and link an Open Artifacts page for detail.",
     );
-    expect(BRIEF_RULES).toContain(
-      "Outside direct user replies, one line of at most 140 characters.",
-    );
+    for (const rules of [BRIEF_RULES, MEMORY_RULES])
+      expect(rules).not.toMatch(/140|t-\*|em dashes/i);
     expect(BRIEF_RULES).not.toContain("under 140");
     expect(BRIEF_RULES).not.toContain("\u2014");
   });

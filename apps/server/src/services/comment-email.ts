@@ -280,6 +280,7 @@ export async function emailCommentRecipients(
               ...(e.invited
                 ? {
                     invited: {
+                      hosted: env.HOSTED === "1",
                       instance: settings.name,
                       email: e.email,
                       appHost: env.APP_HOST,

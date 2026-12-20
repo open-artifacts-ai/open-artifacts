@@ -2,7 +2,7 @@
 import { REPO_URL } from "@oa/shared";
 import Base from "../layouts/Base.astro";
 import { installers } from "../lib/desktop-release";
-import { landingRelease } from "../lib/landing";
+import { landingRelease, signup } from "../lib/landing";
 import "../styles/download.css";
 
 const release = await landingRelease();
@@ -58,6 +58,8 @@ const description =
             <a href={`${REPO_URL}/releases`}>Check GitHub Releases</a>
           </>
         )}
+        <span aria-hidden="true">·</span>
+        <a href={signup}>Open in your browser</a>
       </div>
     </section>
   </div>
