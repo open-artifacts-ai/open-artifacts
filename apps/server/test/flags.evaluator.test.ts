@@ -115,6 +115,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "settings.theme_picker": false,
       "settings.directory": false,
       "agents.hosted_ai": false,
+      "ai.connectors": false,
     });
   });
 

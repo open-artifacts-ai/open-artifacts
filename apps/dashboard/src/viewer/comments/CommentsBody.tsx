@@ -59,6 +59,7 @@ import {
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
+import { ConnectorActivity } from "../../connectors/Thread";
 import { isEmbed } from "../../embed";
 import { firstName } from "../../foryou/held";
 import { useDocSuggestions } from "../doc/DocSuggestionsContext";
@@ -2261,6 +2262,9 @@ function CommentRowContent({
               </Button>
             </div>
           </div>
+        )}
+        {!api.guest && !api.outsider && isHostedAiAuthor(c.author) && (
+          <ConnectorActivity artifactId={api.artifactId} comment={c} />
         )}
         {mode === "edit" ? (
           <CommentComposer

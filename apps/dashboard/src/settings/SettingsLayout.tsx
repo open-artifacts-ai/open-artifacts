@@ -94,6 +94,11 @@ const TABS: {
     agents: true,
   },
   {
+    to: "/settings/connectors",
+    label: "Connectors",
+    roles: ["owner", "admin", "member"],
+  },
+  {
     to: "/settings/machines",
     label: "Machines",
     roles: ["owner", "admin", "member"],
@@ -168,6 +173,7 @@ export function SettingsLayout({
   const preferences = usePreferencesAvailable();
   const labs = useFlag(LABS_EARLY_ACCESS_FLAG);
   const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
+  const connectorsOn = useFlag("ai.connectors");
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   // cloud#862 Slice 3 (Design of Record zM5vcdAGCiDCTQP8): the owner's tab.
   const invites = useReferralsOn();
@@ -190,6 +196,7 @@ export function SettingsLayout({
       (!t.agents ||
         hostedAiOn ||
         (machines === "full" && !agentsConsolidated)) &&
+      (t.to !== "/settings/connectors" || connectorsOn) &&
       (!t.login || login) &&
       (!t.usage || !hasFeature(me, "usage_off")) &&
       (!t.selfHosted || !me?.instance.hosted) &&

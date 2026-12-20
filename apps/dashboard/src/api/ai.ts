@@ -22,6 +22,8 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, api } from "./client";
 import { commentsKey } from "./comments";
+import { activityKey } from "./connectors";
+import { useMePassiveQuery } from "./useFlag";
 
 export const aiQk = {
   credits: ["billing", "ai-credits"] as const,
@@ -288,6 +290,7 @@ export function isCreditsExhaustedMessage(
 
 /** Invoke the built-in assistant on an existing artifact or Live Doc (supports real AbortSignal cancellation). */
 export function useHostedAiAsk(artifactId: string) {
+  const me = useMePassiveQuery().data;
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({
@@ -301,7 +304,17 @@ export function useHostedAiAsk(artifactId: string) {
         HostedAiAskResultSchema,
         signal,
       ),
-    onSuccess: () => {
+    onSuccess: ({ commentId, connectorTrace, connectorPrompt }) => {
+      if (
+        me?.flags["ai.connectors"] &&
+        commentId &&
+        (connectorTrace || connectorPrompt)
+      ) {
+        qc.setQueryData(activityKey(me.user.id, artifactId, commentId), {
+          connectorTrace,
+          connectorPrompt,
+        });
+      }
       void qc.invalidateQueries({ queryKey: commentsKey(artifactId) });
       void qc.invalidateQueries({ queryKey: aiQk.credits });
     },
