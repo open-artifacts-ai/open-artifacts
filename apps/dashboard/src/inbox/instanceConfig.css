@@ -1,0 +1,390 @@
+/* Ported directly from DoR QXmPVnXY4FMwhQ4K ("Configuration review · Custom MCP and Passkey Asks · #5431"). */
+
+.oa-ic-ask {
+  position: relative;
+  background: var(--oa-surface);
+  box-shadow: var(--oa-shadow-1);
+  padding: 14px;
+  border-radius: 9px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--oa-text);
+  font-weight: 400;
+}
+
+.oa-ic-ask-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oa-ic-pill {
+  display: inline-flex;
+  align-items: center;
+  background: #eab308;
+  color: #15181c;
+  border-radius: 12px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.oa-ic-meta {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-ic-ask-title {
+  margin: 10px 0 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -0.25px;
+  color: var(--oa-text);
+}
+
+.oa-ic-sub {
+  color: var(--oa-text-muted);
+  font-size: 12px;
+  margin: 4px 0 10px;
+}
+
+.oa-ic-reason {
+  margin: 0;
+  color: var(--oa-text);
+}
+
+.oa-ic-changes {
+  border: 1px solid var(--oa-divider);
+  border-radius: 7px;
+  margin: 12px 0;
+  overflow: hidden;
+}
+
+.oa-ic-fieldname {
+  padding: 7px 10px;
+  background: var(--oa-surface-2);
+  font-weight: 550;
+  font-size: 12px;
+  color: var(--oa-text);
+}
+
+.oa-ic-change {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.oa-ic-change > div {
+  padding: 8px 10px;
+  min-width: 0;
+  border-top: 1px solid var(--oa-divider);
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.oa-ic-change > div + div {
+  border-left: 1px solid var(--oa-divider);
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  font-weight: 600;
+}
+
+.oa-ic-change small {
+  display: block;
+  font-weight: 400;
+  font-size: 12px;
+  color: inherit;
+  margin-bottom: 3px;
+}
+
+.oa-ic-change > div:first-child small {
+  color: var(--oa-text-muted);
+}
+
+.oa-ic-change.wide {
+  grid-template-columns: 1fr;
+}
+
+.oa-ic-change.wide > div + div {
+  border-left: 0;
+}
+
+.oa-ic-hint {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  margin-top: 8px;
+}
+
+.oa-ic-box {
+  padding: 10px 12px;
+  background: var(--oa-surface-2);
+  border-radius: 7px;
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--oa-text);
+}
+
+.oa-ic-box.err {
+  color: var(--oa-danger);
+  background: var(--oa-danger-soft);
+}
+
+.oa-ic-box.ok {
+  color: var(--oa-success);
+  background: var(--oa-success-soft);
+}
+
+.oa-ic-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--oa-divider);
+  margin-top: 16px;
+  padding-top: 13px;
+}
+
+.oa-ic-btn {
+  font: 500 13px var(--oa-font-sans);
+  border: 1px solid var(--oa-border);
+  border-radius: 6px;
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  height: 30px;
+  padding: 0 10px;
+  cursor: pointer;
+  max-width: 100%;
+  position: relative;
+}
+
+.oa-ic-btn:hover:enabled {
+  background: var(--oa-sunken);
+}
+
+.oa-ic-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 3px;
+}
+
+.oa-ic-btn.primary {
+  background: var(--oa-text);
+  color: var(--oa-surface);
+  border-color: transparent;
+}
+
+.oa-ic-btn.verify {
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  border-color: transparent;
+}
+
+.oa-ic-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Custom MCP credential handoff sheet / modal (QXmPVnXY4FMwhQ4K) */
+.oa-ic-modal-shell[role="dialog"] {
+  background: var(--oa-surface);
+  box-shadow:
+    0 12px 38px rgba(0, 0, 0, 0.14),
+    0 0 0 1px var(--oa-border);
+  border: 0;
+  border-radius: 12px;
+  padding: 18px;
+  max-width: min(466px, calc(100vw - 24px));
+  gap: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--oa-text);
+}
+
+.oa-ic-modal-shell [data-slot="dialog-header"] {
+  display: none;
+}
+
+.oa-ic-modal-shell [data-slot="dialog-footer"] {
+  display: none;
+}
+
+.oa-ic-sheet-handle {
+  display: none;
+}
+
+.oa-ic-handoff-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.oa-ic-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+
+.oa-ic-icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.55;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.oa-ic-handoff-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+  line-height: 1.25;
+  color: var(--oa-text);
+}
+
+.oa-ic-field-label {
+  display: block;
+  margin: 10px 0 4px;
+  font-weight: 550;
+  font-size: 13px;
+  color: var(--oa-text);
+}
+
+.oa-ic-url {
+  display: block;
+  width: 100%;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  padding: 7px 9px;
+  border-radius: 6px;
+  min-height: 32px;
+  line-height: 1.35;
+  font-size: 13px;
+  color: var(--oa-text);
+  overflow-wrap: anywhere;
+}
+
+.oa-ic-input {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  padding: 7px 9px;
+  border-radius: 6px;
+  min-height: 32px;
+  line-height: 1.35;
+  font-size: 13px;
+  font-family: var(--oa-font-sans);
+}
+
+.oa-ic-input:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.oa-ic-context {
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 8px;
+  color: var(--oa-text);
+}
+
+.oa-ic-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--oa-divider);
+  margin-top: 16px;
+  padding-top: 13px;
+}
+
+.oa-ic-modal-footer.between {
+  justify-content: space-between;
+}
+
+@media (max-width: 600px) {
+  .oa-ic-ask {
+    border-radius: 8px;
+    padding: 13px;
+  }
+
+  .oa-ic-footer {
+    padding: 16px 0 6px;
+  }
+
+  .oa-ic-footer .oa-ic-btn,
+  .oa-ic-modal-footer .oa-ic-btn {
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .oa-ic-footer .oa-ic-btn::after,
+  .oa-ic-modal-footer .oa-ic-btn::after {
+    content: "";
+    position: absolute;
+    inset: -9px 0;
+  }
+
+  .oa-ic-modal-shell[role="dialog"] {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    transform: none;
+    --tw-translate-x: 0px;
+    --tw-translate-y: 0px;
+    translate: 0px 0px;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 15px 15px 0 0;
+    padding: 16px;
+  }
+
+  .oa-ic-modal-shell.oa-ic-modal-ask[role="dialog"] {
+    top: 50%;
+    bottom: auto;
+    left: 50%;
+    right: auto;
+    transform: none;
+    --tw-translate-x: -50%;
+    --tw-translate-y: -50%;
+    translate: -50% -50%;
+    width: calc(100vw - 28px);
+    max-width: calc(100vw - 28px);
+    border-radius: 8px;
+    padding: 14px;
+  }
+
+  .oa-ic-modal-shell:not(.oa-ic-modal-ask) .oa-ic-sheet-handle {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: 5px;
+    margin: 0 auto 15px;
+    background: var(--oa-border);
+  }
+
+  .oa-ic-input {
+    font-size: 16px;
+  }
+
+  .oa-ic-modal-footer {
+    padding: 16px 0 6px;
+  }
+}

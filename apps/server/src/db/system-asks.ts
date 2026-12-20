@@ -50,6 +50,27 @@ export async function systemRows(env: Env, actorId: string, ids: string[]) {
   return new Map(results.map((row) => [row.id, row]));
 }
 
+/** Pending, unexpired system cards of one kind for a single actor (#5431). */
+export async function pendingSystemRowsByKind(
+  env: Env,
+  actorId: string,
+  kind: SystemRow["kind"],
+  now: number,
+  limit = 100,
+): Promise<SystemRow[]> {
+  const { results } = await env.DB.prepare(
+    `select ${EFFECT_COLUMNS} from ask_effects
+     where actor_id=?1 and ask_artifact_id is null and kind=?2
+       and status='pending' and result_json is null
+       and expires_at is not null and expires_at>?3
+       and cancel_option_id is not null and ask_ref='system:' || id
+     order by created_at desc limit ?4`,
+  )
+    .bind(actorId, kind, now, limit)
+    .all<SystemRow>();
+  return results;
+}
+
 /** Only an unchanged, unexpired, unanswered system card may be reserved. A
  * crashed worker cannot orphan it forever. Domain CAS guards remain in force. */
 export async function reserveSystemAnswer(
