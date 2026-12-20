@@ -1,5 +1,13 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
+import {
+  _electron as electron,
+  expect,
+  type Locator,
+  test,
+} from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+
+import { ensureElectronBinary } from "../scripts/ensure-electron.mjs";
 
 let server: ViteDevServer;
 test.beforeAll(async () => {
@@ -52,7 +60,34 @@ async function checkTarget(button: Locator, face = 24) {
     hits: Array.from({ length: 44 }, (_, i) => i - 22),
   });
 }
-test.use({ viewport: { width: 390, height: 844 } });
+test.use({
+  viewport: { width: 390, height: 844 },
+  page: async ({ viewport }, use, testInfo) => {
+    const { binaryPath, skipped } = await ensureElectronBinary();
+    if (skipped) throw new Error(`Electron unavailable at ${binaryPath}`);
+    const entry = testInfo.outputPath("setup-targets.cjs");
+    await writeFile(
+      entry,
+      `const { app, BrowserWindow } = require("electron");
+       let window;
+       app.whenReady().then(() => {
+         window = new BrowserWindow({
+           ...${JSON.stringify(viewport)}, useContentSize: true, show: false,
+         });
+         window.loadURL("about:blank");
+       });`,
+    );
+    const app = await electron.launch({
+      executablePath: binaryPath,
+      args: [entry, `--user-data-dir=${testInfo.outputPath("profile")}`],
+    });
+    try {
+      await use(await app.firstWindow());
+    } finally {
+      await app.close();
+    }
+  },
+});
 for (const surface of ["onboarding", "connectors"]) {
   test(`${surface} compact controls have independent 44px targets`, async ({
     page,
