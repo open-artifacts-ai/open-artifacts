@@ -1,6 +1,7 @@
 import type { ConnectorId, DesktopLoadError } from "@oa/desktop-core";
 import { isPaletteKey } from "@oa/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LiveAgentSummary } from "../live-agents.ts";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { TrayMenuState } from "../main/tray-menu.ts";
 import { ConnectorsPanel } from "./components/ConnectorsPanel.tsx";
@@ -63,6 +64,7 @@ export interface DesktopShellProps {
     reviewHelper: () => void,
   ) => React.ReactNode;
   onAdvanced?: () => void;
+  onOpenAgents?: () => void;
   onCheckHelper?: () => void;
   quickOpenRequest?: number;
   search?: (query: string) => Promise<QuickOpenItem[]>;
@@ -97,6 +99,7 @@ export interface DesktopShellProps {
   onCopyConnector?: (id?: ConnectorId) => Promise<unknown>;
   onDownloadConnector?: (id: ConnectorId) => void;
   liveAgentCount?: number;
+  liveAgents?: readonly LiveAgentSummary[];
   folderStatuses?: readonly SyncedFolderState["status"][];
   tabSnapshot: TabBarSnapshot;
   overflowOpenDefault?: boolean;
@@ -173,6 +176,7 @@ export function DesktopShell({
   dockedSettings,
   settingsView,
   onAdvanced,
+  onOpenAgents,
   onCheckHelper,
   quickOpenRequest,
   search,
@@ -198,6 +202,7 @@ export function DesktopShell({
   onDownloadConnector,
   onCopyConnector,
   liveAgentCount = 0,
+  liveAgents = [],
   folderStatuses,
   tabSnapshot,
   overflowOpenDefault = false,
@@ -270,8 +275,12 @@ export function DesktopShell({
       close={closeHelper}
       state={busState}
       offline={offline || workspaceUnreachable}
+      syncing={Boolean(folderStatuses?.includes("syncing"))}
+      liveAgentCount={liveAgentCount}
+      liveAgents={liveAgents}
       host={workspaceHost}
       check={onCheckHelper}
+      onOpenAgents={onOpenAgents}
       advanced={() => {
         closeHelper();
         onAdvanced?.();

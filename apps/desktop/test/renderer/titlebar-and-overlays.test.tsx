@@ -454,3 +454,263 @@ describe("QuickOpenModal, QuitGuardDialog & TrayPopover (DoR v6 #4 + Companion D
     expect(onAction).toHaveBeenCalledWith("pause:f1");
   });
 });
+
+describe("Unified Agents & Helper Popover (Option A, DoR bCMBrikqebAfTmop, #5236)", () => {
+  const AGENTS_4 = [
+    {
+      id: "a1",
+      name: "Runtime",
+      product: "Codex",
+      namespace: "open-artifacts",
+      state: "idle" as const,
+    },
+    {
+      id: "a2",
+      name: "Manager",
+      product: "Claude Code",
+      namespace: "open-artifacts",
+      state: "working" as const,
+    },
+    {
+      id: "a3",
+      name: "Product",
+      product: "Antigravity",
+      namespace: "open-artifacts",
+      state: "idle" as const,
+    },
+    {
+      id: "a4",
+      name: "Design",
+      product: "Antigravity",
+      namespace: "open-artifacts",
+      state: "working" as const,
+    },
+  ];
+
+  it("shows 0 live agents empty state with Synced compact label and Connect an agent CTA", () => {
+    const onOpenAgents = vi.fn();
+    const onAdvanced = vi.fn();
+
+    render(
+      <DesktopShell
+        screen="workspace"
+        os="mac"
+        theme="light"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceHost="hq.open-artifacts.app"
+        busState="running"
+        liveAgentCount={0}
+        liveAgents={[]}
+        onOpenAgents={onOpenAgents}
+        onAdvanced={onAdvanced}
+      />,
+    );
+
+    const pill = screen.getByTitle("Desktop helper");
+    expect(pill).toHaveTextContent(/^Synced$/);
+    expect(pill.querySelector(".oa-compact-agents")).toBeNull();
+
+    fireEvent.click(pill);
+    const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    expect(dialog).toHaveTextContent("Live agents");
+    expect(dialog).toHaveTextContent("0 live");
+    expect(dialog).toHaveTextContent(
+      "No local agents connected right now. Connect Claude Code, Codex, or Antigravity to appear here.",
+    );
+    expect(dialog).toHaveTextContent("Helper connected · Synced");
+    expect(dialog).toHaveTextContent(
+      "Delivering live updates on hq.open-artifacts.app",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Connect an agent/ }));
+    expect(onOpenAgents).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Desktop helper" })).toBeNull();
+
+    fireEvent.click(pill);
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    expect(onAdvanced).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Desktop helper" })).toBeNull();
+  });
+
+  it("lists 4 live agents sorted working-first then alphabetical and navigates on row or CTA click", () => {
+    const onOpenAgents = vi.fn();
+
+    render(
+      <DesktopShell
+        screen="workspace"
+        os="mac"
+        theme="dark"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceHost="notes.company.internal"
+        busState="running"
+        liveAgentCount={4}
+        liveAgents={AGENTS_4}
+        onOpenAgents={onOpenAgents}
+      />,
+    );
+
+    const pill = screen.getByTitle("Desktop helper");
+    expect(pill).toHaveTextContent("4 agents live · Synced");
+    expect(pill.querySelector(".oa-compact-agents")).toHaveTextContent("4");
+
+    fireEvent.click(pill);
+    const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    expect(dialog).toHaveTextContent("4 live");
+    expect(dialog).not.toHaveTextContent("more live");
+    expect(dialog).toHaveTextContent(
+      "Delivering live updates on notes.company.internal",
+    );
+
+    const rows = dialog.querySelectorAll(".oa-hp-agent-row");
+    expect(
+      Array.from(rows).map(
+        (r) => r.querySelector(".oa-hp-ar-name")?.textContent,
+      ),
+    ).toEqual(["Design", "Manager", "Product", "Runtime"]);
+    expect(rows[0]?.querySelector(".oa-hp-ar-sub")).toHaveTextContent(
+      "Antigravity · open-artifacts",
+    );
+    expect(rows[0]?.querySelector(".oa-hp-ar-state")).toHaveTextContent(
+      "working",
+    );
+
+    fireEvent.click(rows[0] as HTMLElement);
+    expect(onOpenAgents).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Desktop helper" })).toBeNull();
+
+    fireEvent.click(pill);
+    fireEvent.click(screen.getByRole("button", { name: /View all agents/ }));
+    expect(onOpenAgents).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog", { name: "Desktop helper" })).toBeNull();
+  });
+
+  it("caps displayed agents at 5 and shows exact singular/plural overflow counts", () => {
+    const { rerender } = render(
+      <DesktopShell
+        screen="workspace"
+        os="win"
+        theme="light"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceHost="hq.open-artifacts.app"
+        busState="running"
+        liveAgentCount={12}
+        liveAgents={AGENTS_4}
+      />,
+    );
+
+    const pill = screen.getByTitle("Desktop helper");
+    expect(pill).toHaveTextContent("12 agents live · Synced");
+    fireEvent.click(pill);
+    expect(
+      screen.getByRole("dialog", { name: "Desktop helper" }),
+    ).toHaveTextContent("+ 8 more live agents");
+
+    const twelveAgents = Array.from({ length: 12 }, (_, idx) => ({
+      id: `id-${idx}`,
+      name: `Agent ${String(idx + 1).padStart(2, "0")}`,
+      product: "Claude Code",
+      namespace: "open-artifacts",
+      state: idx === 11 ? ("working" as const) : ("idle" as const),
+    }));
+
+    rerender(
+      <DesktopShell
+        screen="workspace"
+        os="win"
+        theme="light"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceHost="hq.open-artifacts.app"
+        busState="running"
+        liveAgentCount={12}
+        liveAgents={twelveAgents}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    expect(dialog.querySelectorAll(".oa-hp-agent-row")).toHaveLength(5);
+    expect(dialog).toHaveTextContent("+ 7 more live agents");
+
+    rerender(
+      <DesktopShell
+        screen="workspace"
+        os="mac"
+        theme="light"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceHost="hq.open-artifacts.app"
+        busState="running"
+        liveAgentCount={6}
+        liveAgents={twelveAgents.slice(0, 6)}
+      />,
+    );
+    expect(dialog).toHaveTextContent("+ 1 more live agent");
+  });
+
+  it("shows consistent count fallback when count > 0 without agent rows and updates footer while syncing", () => {
+    render(
+      <DesktopShell
+        screen="workspace"
+        os="mac"
+        theme="light"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceHost="hq.open-artifacts.app"
+        busState="running"
+        folderStatuses={["syncing"]}
+        liveAgentCount={3}
+        liveAgents={[]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTitle("Desktop helper"));
+    const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    expect(dialog).toHaveTextContent("3 live");
+    expect(dialog).toHaveTextContent(
+      "3 live agents connected. Open Agents to view details.",
+    );
+    expect(dialog).toHaveTextContent("Helper connected · Syncing");
+  });
+
+  it("hides stale agents and shows recovery controls when helper is offline or in error", () => {
+    const onCheckHelper = vi.fn();
+    const { rerender } = render(
+      <DesktopShell
+        screen="workspace"
+        os="mac"
+        theme="light"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceHost="hq.open-artifacts.app"
+        busState="stopped"
+        liveAgentCount={4}
+        liveAgents={AGENTS_4}
+        onCheckHelper={onCheckHelper}
+      />,
+    );
+
+    const pill = screen.getByTitle("Desktop helper");
+    expect(pill).toHaveTextContent("Helper offline");
+    fireEvent.click(pill);
+    const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    expect(dialog).toHaveTextContent("Helper offline");
+    expect(dialog).not.toHaveTextContent("Design");
+    expect(dialog).not.toHaveTextContent("View all agents");
+    fireEvent.click(screen.getByRole("button", { name: "Start helper" }));
+    expect(onCheckHelper).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <DesktopShell
+        screen="workspace"
+        os="mac"
+        theme="light"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceHost="hq.open-artifacts.app"
+        busState="error"
+        liveAgentCount={4}
+        liveAgents={AGENTS_4}
+        onCheckHelper={onCheckHelper}
+      />,
+    );
+    expect(pill).toHaveClass("err");
+    expect(dialog).toHaveTextContent("Couldn’t start the helper");
+    expect(dialog).not.toHaveTextContent("Design");
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog", { name: "Desktop helper" })).toBeNull();
+  });
+});

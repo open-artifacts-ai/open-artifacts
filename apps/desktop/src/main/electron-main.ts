@@ -20,6 +20,7 @@ import {
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
+import { parseLiveAgentsRoster } from "../live-agents.ts";
 import { SWIPE_HARDWARE_GATE_MS } from "../preload/swipe-nav.ts";
 import { SignInError } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
@@ -1246,7 +1247,7 @@ export async function bootElectronDesktop(
           : `~/${path.split(sep).join("/")}`,
     };
   }
-  async function readAgentCount(origin: string) {
+  async function readLiveAgents(origin: string) {
     const response = await electron.session
       ?.fromPartition(PARTITION_SERVERS)
       .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
@@ -1256,14 +1257,9 @@ export async function bootElectronDesktop(
       })
       .catch(() => undefined);
     const roster = response?.ok
-      ? ((await response.json().catch(() => null)) as {
-          live?: boolean;
-          agents?: { state: string }[];
-        } | null)
+      ? await response.json().catch(() => null)
       : null;
-    return roster?.live && Array.isArray(roster.agents)
-      ? roster.agents.filter((agent) => agent.state === "live").length
-      : 0;
+    return parseLiveAgentsRoster(roster);
   }
   const memory = createDesktopMemory(
     busHome,
@@ -1417,7 +1413,7 @@ export async function bootElectronDesktop(
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
     homeDir,
     notice,
-    readAgentCount,
+    readLiveAgents,
     allowedInstanceOrigins: initialAllowedOrigins,
     allowDevHttp,
     localPreviewOrigin,

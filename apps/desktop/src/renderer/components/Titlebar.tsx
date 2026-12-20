@@ -119,7 +119,14 @@ export function Titlebar({
   const compactHidden = failedTab ? totalArtifactTabs - 1 : totalArtifactTabs;
   const sync = folderStatus(folderStatuses);
   const syncing = folderStatuses?.includes("syncing");
-  const helperTone = busState !== "running" ? "warn" : syncing ? "" : "ok";
+  const helperTone =
+    busState === "error"
+      ? "err"
+      : busState !== "running"
+        ? "warn"
+        : syncing
+          ? ""
+          : "ok";
   const homeActive =
     !suppressActiveTab && snapshot.activeTabId === snapshot.homeTab.id;
 
@@ -358,17 +365,28 @@ export function Titlebar({
               )
             ) : (
               <>
-                {!syncing && (
+                {!syncing && liveAgentCount > 0 && (
                   <span className="oa-compact-agents">{liveAgentCount}</span>
                 )}
-                <span className={syncing ? undefined : "oa-sync-summary"}>
+                <span
+                  className={
+                    syncing || liveAgentCount === 0
+                      ? undefined
+                      : "oa-sync-summary"
+                  }
+                >
                   {liveAgentCount > 0 && (
                     <span className="oa-pill-agents">
                       {liveAgentCount}{" "}
-                      {liveAgentCount === 1 ? "agent" : "agents"} live ·{" "}
+                      {liveAgentCount === 1 ? "agent" : "agents"} live
+                      <span className="oa-pill-muted"> · </span>
                     </span>
                   )}
-                  {syncing ? "Syncing" : "Synced"}
+                  <span
+                    className={liveAgentCount > 0 ? "oa-pill-muted" : undefined}
+                  >
+                    {syncing ? "Syncing" : "Synced"}
+                  </span>
                 </span>
               </>
             )}
