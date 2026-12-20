@@ -857,14 +857,16 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
   });
 });
 
-describe("personal connectors require a browser session", () => {
-  const routes = Object.keys(ROUTE_POLICY).filter((route) =>
-    route.includes(" /api/v1/ai/connectors"),
+describe("personal connectors and watches require a browser session", () => {
+  const routes = Object.keys(ROUTE_POLICY).filter(
+    (route) =>
+      route.includes(" /api/v1/ai/connectors") ||
+      route.includes(" /api/v1/ai/watches"),
   );
   it.each(["PAT", "MCP OAuth"] as const)(
-    "refuses %s on every connector route",
+    "refuses %s on every connector and watch route",
     async (kind) => {
-      expect(routes).toHaveLength(9);
+      expect(routes).toHaveLength(12);
       const email =
         kind === "PAT"
           ? "connectorpat@example.com"
