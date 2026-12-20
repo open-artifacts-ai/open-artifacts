@@ -706,6 +706,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     });
   }
   async #refresh(c: Stored) {
+    // Refresh can replace the tool catalog or reconnect a different account.
+    // Even a failed refresh invalidates every outstanding call and proposal.
+    c.revision = newId();
     try {
       if (c.authType === "oauth" && c.status === "pending_oauth")
         throw new ApiError("unauthorized", "Authorization required.");
@@ -844,7 +847,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     const c = this.#kv.get<Stored>(key(d.connectorId));
     if (
       !c ||
-      pending.expires < Date.now() ||
+      pending.expires <= Date.now() ||
       pending.revision !== c.revision ||
       !attached(c) ||
       c.status !== "connected" ||
@@ -856,43 +859,80 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       )
     )
       return "Approval expired. Request the write again.";
-    if (d.optionId === "approve_and_allow") {
-      c.writePolicy = "allow_writes";
-      this.#save(c);
-    }
-    const result = await this.#execute(c, pending.call);
+    const result = await this.#execute(c, pending.call, {
+      expires: pending.expires,
+      allowFuture: d.optionId === "approve_and_allow",
+    });
     return result.error ?? "Write completed.";
   }
-  async #execute(c: Stored, call: Invocation): Promise<ToolReply> {
+  async #execute(
+    c: Stored,
+    call: Invocation,
+    approval?: { expires: number; allowFuture: boolean },
+  ): Promise<ToolReply> {
     try {
       return await this.#exclusive(c.id, async () => {
-        const { output } = await this.#remote.request(c, call);
-        if (output?.isError)
-          return { error: "The connector could not complete this action." };
-        return {
-          content: untrusted(output),
-          trace: {
-            connectorName: c.name,
-            action: call.access,
-            summary: call.tool,
-          },
-        };
+        // Acquire the connector before changing policy. A concurrent refresh
+        // or removal can own the lock while the previous revision is visible.
+        const current = this.#load(c.id);
+        const tool = current.tools.find(
+          (t) =>
+            t.name === call.tool &&
+            t.access === call.access &&
+            enabled(current, t),
+        );
+        if (
+          current.revision !== c.revision ||
+          !attached(current) ||
+          current.status !== "connected" ||
+          !tool ||
+          (approval && approval.expires <= Date.now())
+        )
+          return { error: "Connector changed. Search again." };
+        try {
+          const { output } = await this.#remote.request(current, call, {
+            tool,
+            expires: approval?.expires,
+            beforeCall: () => {
+              if (!approval?.allowFuture) return;
+              current.writePolicy = "allow_writes";
+              current.revision = newId();
+              this.#save(current);
+            },
+          });
+          if (output?.isError)
+            return { error: "The connector could not complete this action." };
+          return {
+            content: untrusted(output),
+            trace: {
+              connectorName: current.name,
+              action: call.access,
+              summary: call.tool,
+            },
+          };
+        } catch (e) {
+          // Save authentication changes under the same lock as the call.
+          if (e instanceof ApiError && e.code === "unauthorized") {
+            current.revision = newId();
+            current.status = "needs_reconnect";
+            current.statusMessage = "Reconnect this account.";
+            this.#save(current);
+            return {
+              error: current.statusMessage,
+              prompt: {
+                kind: "expired" as const,
+                ...(current.authType === "oauth"
+                  ? { connectorId: current.id }
+                  : {}),
+                connectorName: current.name,
+                presetId: current.presetId ?? undefined,
+              },
+            };
+          }
+          throw e;
+        }
       });
-    } catch (e) {
-      if (e instanceof ApiError && e.code === "unauthorized") {
-        c.status = "needs_reconnect";
-        c.statusMessage = "Reconnect this account.";
-        this.#save(c);
-        return {
-          error: c.statusMessage,
-          prompt: {
-            kind: "expired",
-            ...(c.authType === "oauth" ? { connectorId: c.id } : {}),
-            connectorName: c.name,
-            presetId: c.presetId ?? undefined,
-          },
-        };
-      }
+    } catch {
       return { error: "The connector could not complete this action." };
     }
   }
