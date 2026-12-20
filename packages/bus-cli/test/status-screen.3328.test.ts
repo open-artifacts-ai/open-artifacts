@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { saveInstance } from "@oa/bus-daemon";
 import { stripTerminalControls } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
+import { doctor } from "../src/commands/doctor.ts";
 import { status as statusCmd } from "../src/commands/status.ts";
 import { cols } from "../src/copy.ts";
 import { detectStyle, type Style } from "../src/term.ts";
@@ -477,3 +478,25 @@ describe("oa-bus status default screen (#3328 S1)", () => {
     expect(text.indexOf("Reviewer")).toBeLessThan(text.indexOf("OwnerWaiter"));
   });
 });
+
+it.each([true, false])(
+  "status and doctor flag only in-process Codex writers (in-process=%s)",
+  async (local) => {
+    const st = local ? { codex_in_process: ["Design"] } : {};
+    for (const command of [statusCmd, doctor]) {
+      const ctx = setup({ st });
+      await command(ctx);
+      const output = ctx.all().join("\n");
+      expect(output.includes("Mid-turn steering is unavailable")).toBe(local);
+      if (local) {
+        expect(output).toContain("Design");
+        expect(output).toContain("--no-daemon");
+      }
+    }
+    const ctx = setup({ st });
+    await statusCmd(ctx, { json: true });
+    expect(JSON.parse(ctx.all().join(""))).not.toHaveProperty(
+      "codex_in_process",
+    );
+  },
+);

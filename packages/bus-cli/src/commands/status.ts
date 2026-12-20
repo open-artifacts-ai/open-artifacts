@@ -53,6 +53,12 @@ export type StatusOpts = {
   json?: boolean;
 };
 
+export function codexSteeringHint(st: StatusReply): string | undefined {
+  const names = st.codex_in_process;
+  if (!names?.length) return;
+  return `Codex runs in-process for ${names.map((name) => stripTerminalControls(name)).join(", ")}. Mid-turn steering is unavailable. Restart on the managed daemon without --no-daemon or --dangerously-bypass-hook-trust.`;
+}
+
 /**
  * Stable, documented JSON shape for `oa-bus status --json` (#3328 S3).
  */
@@ -837,6 +843,8 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     return verdict === "working" ? 0 : 1;
   }
 
+  const hint = codexSteeringHint(st);
+  if (hint && (!anyDetail || opts.agents)) say(ctx, hint);
   if (anyDetail) {
     const sections: string[][] = [];
     if (opts.agents) {

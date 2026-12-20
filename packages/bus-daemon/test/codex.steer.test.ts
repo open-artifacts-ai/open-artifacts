@@ -9,6 +9,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { daemonStatus } from "@oa/bus-ipc";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
@@ -18,25 +19,59 @@ import { daemonHarness, deliverFrame, stopAll } from "./helpers.ts";
 
 afterEach(stopAll);
 
+it("status names only live Codex writers outside the managed daemon", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-pid-"));
+  mkdirSync(join(home, "app-server-daemon"));
+  writeFileSync(
+    join(home, "app-server-daemon", "daemon.pid"),
+    JSON.stringify({ pid: process.pid }),
+  );
+  const h = await daemonHarness({ codex: { home } });
+  for (const [name, pid, live] of [
+    ["managed", process.pid, true],
+    ["local", process.pid + 1, true],
+    ["away", process.pid + 2, false],
+  ] as const) {
+    h.daemon.agents.up({
+      ref: name,
+      kind: "codex",
+      proposedName: name,
+      busName: name,
+      namespace: "ns",
+      global: false,
+      pid,
+      cwd: home,
+      live,
+    });
+  }
+  const st = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+  expect(st?.codex_in_process).toEqual(["local"]);
+});
+
 describe.skipIf(process.platform === "win32")(
   "steering and waking through the local Codex control socket (#2956, #3539)",
   () => {
     it.each([
-      "active",
-      "idle",
-      "unloaded",
-      "empty-turns",
-      "steer-finished-race",
-      "resume-active-race",
-      "resume-error",
-      "start-rejected",
-      "start-disconnect",
-      "start-lost-reply",
-      "overload",
-      "unsafe",
-      "disconnect",
-      "lost-reply",
-    ] as const)("handles %s", async (mode) => {
+      ["active", "steered"],
+      ["idle", "started"],
+      ["unloaded", "started"],
+      ["empty-turns", "started"],
+      ["steer-finished-race", "started"],
+      ["resume-active-race", "steered"],
+      ["resume-error", { reason: "rpc_error", step: "resume", code: -32600 }],
+      [
+        "conflict",
+        { reason: "in_process_writer", step: "resume", code: -32600 },
+      ],
+      ["in-process", { reason: "in_process_writer", step: "writer" }],
+      ["start-rejected", { reason: "rpc_error", step: "start", code: -32600 }],
+      ["start-disconnect", "uncertain"],
+      ["start-lost-reply", "uncertain"],
+      ["overload", { reason: "rpc_error", step: "steer", code: -32001 }],
+      ["unsafe", { reason: "no_socket", step: "socket" }],
+      ["disconnect", "uncertain"],
+      ["lost-reply", "uncertain"],
+    ] as const)("handles %s", async (mode, expected) => {
       const home = mkdtempSync(join(tmpdir(), "ob-st-"));
       const dir = join(home, "app-server-control");
       mkdirSync(dir, { mode: 0o700 });
@@ -74,6 +109,7 @@ describe.skipIf(process.platform === "win32")(
             }
             const idle =
               mode === "idle" ||
+              mode === "conflict" ||
               mode === "resume-error" ||
               mode === "start-rejected" ||
               mode === "start-disconnect" ||
@@ -94,6 +130,11 @@ describe.skipIf(process.platform === "win32")(
             return result({ turnId: expectedTurnId ?? "turn-A" });
           }
           if (m.method === "thread/resume") {
+            if (mode === "conflict")
+              return error(
+                -32600,
+                "thread-store conflict: thread A already has an active writer",
+              );
             if (mode === "resume-error") return error(-32600, "missing");
             return result({
               thread: {
@@ -118,30 +159,22 @@ describe.skipIf(process.platform === "win32")(
         server.once("error", reject).listen(path, resolve),
       );
       try {
+        mkdirSync(join(home, "app-server-daemon"));
+        writeFileSync(
+          join(home, "app-server-daemon", "daemon.pid"),
+          JSON.stringify({ pid: process.pid }),
+        );
         const result = await steerCodex(home, "thread-A", "[oa-bus] message", {
+          writerPid: mode === "in-process" ? process.pid + 1 : process.pid,
           timeoutMs: mode.endsWith("lost-reply") ? 150 : 2_000,
         });
-        const expected =
-          mode === "active" || mode === "resume-active-race"
-            ? "steered"
-            : mode === "idle" ||
-                mode === "unloaded" ||
-                mode === "empty-turns" ||
-                mode === "steer-finished-race"
-              ? "started"
-              : mode === "disconnect" ||
-                  mode === "lost-reply" ||
-                  mode === "start-disconnect" ||
-                  mode === "start-lost-reply"
-                ? "uncertain"
-                : "fallback";
-        expect(result).toBe(expected);
+        expect(result).toEqual(expected);
 
         const steers = calls.filter((c) => c.method === "turn/steer");
         const resumes = calls.filter((c) => c.method === "thread/resume");
         const starts = calls.filter((c) => c.method === "turn/start");
 
-        if (mode === "unsafe") {
+        if (mode === "unsafe" || mode === "in-process") {
           expect(calls).toEqual([]);
         } else if (mode === "active") {
           expect(steers.map((c) => c.params)).toEqual([

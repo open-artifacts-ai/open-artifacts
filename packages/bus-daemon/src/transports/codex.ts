@@ -342,7 +342,14 @@ export type CodexTransportOptions = {
    */
   taken: Pick<
     TakenWatch,
-    "state" | "maybe" | "attempt" | "queued" | "take" | "drop" | "reconcile"
+    | "openTurn"
+    | "state"
+    | "maybe"
+    | "attempt"
+    | "queued"
+    | "take"
+    | "drop"
+    | "reconcile"
   >;
   /** Codex's own queue store, read only; default reads `queue_1.sqlite` in `home`. Undefined: cannot tell. */
   queueStore?: (thread: string, head: string) => QueueRead | undefined;
@@ -357,7 +364,7 @@ export type CodexTransportOptions = {
 };
 
 type Queue =
-  | { ok: true; how: "spawned" | "steered" | "known" | "taken" }
+  | { ok: true; busy?: boolean; how: "spawned" | "steered" | "known" | "taken" }
   | { ok: false; taken: "maybe" | "no" | "nobin" };
 
 /**
@@ -396,6 +403,7 @@ export class CodexTransport {
     if (!(await this.#wakes(agent))) return { ok: false, reason: "queued" };
     const r = await this.#queue(
       agent.ref,
+      agent.pid,
       mail.msg_id,
       codexText(agent, mail, this.opts.now?.()),
       {
@@ -410,7 +418,7 @@ export class CodexTransport {
     // on reconcile or started idle via turn/start: acked now.
     if (r.ok) {
       if (r.how === "taken") return { ok: true };
-      if (r.how === "steered")
+      if (r.how === "steered" || r.busy)
         return { ok: false, reason: "queued", busy: true };
       return { ok: false, reason: "queued" };
     }
@@ -426,6 +434,7 @@ export class CodexTransport {
     if (!(await this.#wakes(agent))) return false;
     const r = await this.#queue(
       agent.ref,
+      agent.pid,
       `notice:${msgId}`,
       `[oa-bus] ${text}`,
     );
@@ -444,7 +453,7 @@ export class CodexTransport {
 
   async wake(ref: string, pid: number, id: string, text: string) {
     if (!(await this.opts.wakes(pid))) return "no_host" as const;
-    const r = await this.#queue(ref, id, text);
+    const r = await this.#queue(ref, pid, id, text);
     if (r.ok) return "sent" as const;
     return r.taken === "maybe" ? ("maybe" as const) : ("failed" as const);
   }
@@ -481,6 +490,7 @@ export class CodexTransport {
 
   async #queue(
     ref: string,
+    writerPid: number,
     id: string,
     text: string,
     watch: false | { ttlMs?: number } = false,
@@ -536,6 +546,7 @@ export class CodexTransport {
         this.opts.home,
         ref,
         text,
+        { writerPid },
       );
       if (result === "started") {
         if (this.opts.taken.take(id)) return { ok: true, how: "taken" };
@@ -550,6 +561,8 @@ export class CodexTransport {
         this.opts.taken.queued(id, true);
         return { ok: false, taken: "maybe" };
       }
+      this.opts.event?.("codex_steer_fallback", { thread: ref, ...result });
+      const inProcess = result.reason === "in_process_writer";
       this.#bin ??= this.opts.resolve();
       const bin = this.#bin;
       if (!bin) {
@@ -565,9 +578,10 @@ export class CodexTransport {
       this.#missingLogged = false;
       // `=` keeps a value that starts with `-` from reading as an option.
       const baseArgs = ["queue", `--thread=${ref}`, `--message=${text}`];
-      const useResume = this.#noResumeBin !== bin.path;
+      const useResume = !inProcess && this.#noResumeBin !== bin.path;
       const args = useResume ? [...baseArgs, "--resume"] : baseArgs;
       let res: Awaited<ReturnType<CodexRun>>;
+      const busy = watch !== false && inProcess && this.opts.taken.openTurn(id);
       const runEnv = { ...process.env, CODEX_HOME: this.opts.home };
       try {
         res = await this.opts.run(bin.path, args, runEnv);
@@ -594,7 +608,7 @@ export class CodexTransport {
       }
       if (res.code === 0) {
         this.opts.taken.queued(id);
-        return { ok: true, how: "spawned" };
+        return { ok: true, how: "spawned", busy };
       }
       if (res.code === null) {
         // Killed at its timeout: it may have written the row, and a second copy is worse than a late one.

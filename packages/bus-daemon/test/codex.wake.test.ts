@@ -220,7 +220,11 @@ describe("codex queue transport (C26d)", () => {
   it.each(["started", "steered", "uncertain", "fallback"] as const)(
     "uses the control socket before queueing (%s)",
     async (result) => {
-      const steer = vi.fn(async () => result);
+      const steer = vi.fn(async () =>
+        result === "fallback"
+          ? ({ reason: "no_socket", step: "socket" } as const)
+          : result,
+      );
       const run = vi.fn(async () => ({ code: 0, stderr: "" }));
       const { t, watch, home } = transport(
         { path: "/test/codex", from: "path" },
@@ -234,7 +238,9 @@ describe("codex queue transport (C26d)", () => {
             ? { ...QUEUED, busy: true }
             : QUEUED,
       );
-      expect(steer).toHaveBeenCalledWith(home, THREAD, codexText(agent(), m));
+      expect(steer).toHaveBeenCalledWith(home, THREAD, codexText(agent(), m), {
+        writerPid: agent().pid,
+      });
       expect(run).toHaveBeenCalledTimes(result === "fallback" ? 1 : 0);
       expect(watch.state(m.msg_id)).toBe(
         result === "started" ? "taken" : "queued",
@@ -253,6 +259,77 @@ describe("codex queue transport (C26d)", () => {
     await expect(t.deliver(agent(), m)).resolves.toEqual({ ok: true });
     expect(watch.state(m.msg_id)).toBe("taken");
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it.each(["task_started", "task_complete", "turn_aborted", "missing"])(
+    "queues without resume for an in-process writer (%s)",
+    async (last) => {
+      const run = vi.fn(async (_bin: string, _args: string[]) => ({
+        code: 0,
+        stderr: "",
+      }));
+      const event = vi.fn();
+      const { t, home } = transport(
+        { path: "/test/codex", from: "path" },
+        { run, event },
+      );
+      mkdirSync(join(home, "app-server-daemon"));
+      writeFileSync(
+        join(home, "app-server-daemon", "daemon.pid"),
+        JSON.stringify({ pid: process.pid }),
+      );
+      if (last !== "missing") {
+        const record = (type: string) =>
+          JSON.stringify({ type: "event_msg", payload: { type } });
+        writeRollout(home, [
+          "x".repeat(1024 * 1024),
+          record("task_started"),
+          record(last),
+          "bad json",
+        ]);
+        appendFileSync(
+          rolloutFile(home),
+          '{"type":"event_msg","payload":{"type":"task_complete"',
+        );
+      }
+      const result = await t.deliver(
+        agent({ pid: process.pid + 1 }),
+        mail("hello"),
+      );
+      expect(result).toEqual(
+        last === "task_started" ? { ...QUEUED, busy: true } : QUEUED,
+      );
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0]?.[1]).not.toContain("--resume");
+      expect(event).toHaveBeenCalledWith("codex_steer_fallback", {
+        thread: THREAD,
+        reason: "in_process_writer",
+        step: "writer",
+      });
+    },
+  );
+
+  it("does not retry a socket writer conflict with queue --resume", async () => {
+    const run = vi.fn(async (_bin: string, _args: string[]) => ({
+      code: 0,
+      stderr: "",
+    }));
+    const event = vi.fn();
+    const conflict = {
+      reason: "in_process_writer",
+      step: "resume",
+      code: -32600,
+    } as const;
+    const { t } = transport(
+      { path: "/test/codex", from: "path" },
+      { run, event, steer: async () => conflict },
+    );
+    await t.deliver(agent(), mail("hello"));
+    expect(event).toHaveBeenCalledWith("codex_steer_fallback", {
+      thread: THREAD,
+      ...conflict,
+    });
+    expect(run.mock.calls[0]?.[1]).not.toContain("--resume");
   });
 
   it("runs `codex queue --thread=<id> --message=<text> --resume` with CODEX_HOME on fallback", async () => {
@@ -762,7 +839,7 @@ describe("resolveCodexBin", () => {
       resolve: () =>
         resolveCodexBin({ platform: "win32", path: `relative;"${dir}"` }),
       run,
-      steer: async () => "fallback",
+      steer: async () => ({ reason: "no_socket", step: "socket" }) as const,
     });
     expect(await t.notify(agent(), "new reply", "notice-1")).toBe(true);
     expect(run).toHaveBeenCalledWith(

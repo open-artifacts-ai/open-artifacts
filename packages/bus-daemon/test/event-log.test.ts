@@ -38,6 +38,19 @@ describe("formatEvent", () => {
       formatEvent(at, "agent_join", { kind: "codex", name: "a b", pid: 7 }),
     ).toBe('2026-11-11T10:00:00.000Z agent_join kind=codex name="a b" pid=7');
   });
+  it("keeps the steer fallback step and code without raw RPC text", () => {
+    expect(
+      formatEvent(at, "codex_steer_fallback", {
+        thread: "T",
+        step: "resume",
+        code: -32600,
+        reason: "in_process_writer",
+        message: "private",
+      }),
+    ).toBe(
+      "2026-11-11T10:00:00.000Z codex_steer_fallback thread=T step=resume code=-32600 reason=in_process_writer",
+    );
+  });
   it("never writes a body, a token or a hash, nor a newline", () => {
     const line = formatEvent(at, "x", {
       body: "secret text",

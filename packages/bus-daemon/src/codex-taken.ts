@@ -364,6 +364,42 @@ export class TakenWatch {
     return false;
   }
 
+  /** Snapshot before spawning: a new turn started by the queue itself isn't a busy recipient. */
+  openTurn(id: string): boolean {
+    const path = this.#recs.get(id)?.rollout;
+    if (!path) return false;
+    try {
+      const fd = openSync(path, "r");
+      try {
+        const size = fstatSync(fd).size;
+        const from = Math.max(0, size - 1024 * 1024);
+        let busy = false;
+        // readLines discards a truncated first record and any unfinished final record.
+        readLines(fd, from, size, from > 0, (line) => {
+          if (!/task_started|task_complete|turn_aborted/.test(line))
+            return false;
+          try {
+            const event = JSON.parse(line);
+            if (event?.type === "event_msg") {
+              const type = event.payload?.type;
+              if (type === "task_started") busy = true;
+              if (type === "task_complete" || type === "turn_aborted")
+                busy = false;
+            }
+          } catch {
+            // Ignore malformed lines.
+          }
+          return false;
+        });
+        return busy;
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return false;
+    }
+  }
+
   /** `codex queue` exited 0 (or, with `maybe`, was killed at its timeout). A taken record stays taken. */
   queued(id: string, maybe = false): void {
     const r = this.#recs.get(id);
