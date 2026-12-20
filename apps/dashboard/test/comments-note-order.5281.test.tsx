@@ -27,7 +27,10 @@ import {
 import { commentsKey, useThreads } from "../src/api/comments";
 import { CommentsBody } from "../src/viewer/comments/CommentsBody";
 import { arrange } from "../src/viewer/comments/model";
-import { resetNoteSubmitSeqs } from "../src/viewer/comments/tempId";
+import {
+  resetNoteSubmitSeqs,
+  useNoteSubmitRev,
+} from "../src/viewer/comments/tempId";
 import {
   type CommentsApi,
   CommentsProvider,
@@ -151,6 +154,8 @@ function makeHarnessCommentsBody({
   function Inner() {
     const q = useThreads(artifactId, true, false);
     const threads = q.data?.threads ?? [];
+    const noteOrderRev = useNoteSubmitRev();
+    void noteOrderRev;
     const { ordered, orphans } = arrange(threads, new Map());
     const [showResolved, setShowResolved] = useState(false);
     const [asksOnly, setAsksOnly] = useState(false);
@@ -1146,6 +1151,305 @@ describe("#5281 OA Design ruling & concurrency regressions", () => {
     await waitFor(() =>
       expect(sugTab).toHaveAttribute("aria-selected", "true"),
     );
+  });
+
+  it("recomputes [Second, First, Existing] after pre-POST SSE/query refetches settle for both distinct and identical bodies", async () => {
+    for (const [label, body1, body2] of [
+      ["distinct", "SSE First", "SSE Second"],
+      ["identical", "SSE Same", "SSE Same"],
+    ] as const) {
+      resetNoteSubmitSeqs();
+      const artId = `art-sse-${label}-5281`;
+      const post1 = deferred<void>();
+      const post2 = deferred<void>();
+      let postNum = 0;
+      const existing = noteThread(
+        "n-existing",
+        "Existing note",
+        "2026-12-20T01:00:00.000Z",
+      );
+      const srvSecond = noteThread(
+        "srv-sse-2",
+        body2,
+        "2026-12-20T02:00:02.000Z",
+      );
+      const srvFirst = noteThread(
+        "srv-sse-1",
+        body1,
+        "2026-12-20T02:00:05.000Z",
+      );
+      let serverThreads: CommentThread[] = [existing];
+
+      server.use(
+        http.get(`*${R.comments(artId)}`, () =>
+          HttpResponse.json({
+            threads: serverThreads,
+            open: serverThreads.length,
+            truncated: false,
+          }),
+        ),
+        http.post(`*${R.comments(artId)}`, async () => {
+          const idx = ++postNum;
+          if (idx === 1) {
+            await post1.promise;
+            return HttpResponse.json(srvFirst, { status: 201 });
+          }
+          await post2.promise;
+          return HttpResponse.json(srvSecond, { status: 201 });
+        }),
+      );
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { Inner } = makeHarnessCommentsBody({
+        artifactId: artId,
+        flat: false,
+      });
+      const { container, unmount } = render(
+        <QueryClientProvider client={qc}>
+          <Inner />
+        </QueryClientProvider>,
+      );
+      await screen.findByText("Existing note");
+      const box = screen.getByRole("textbox", {
+        name: "Comment on the whole page",
+      });
+
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: body1 } });
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      await waitFor(() =>
+        expect(container.querySelectorAll("[data-thread]")).toHaveLength(2),
+      );
+      await waitFor(() => expect(box).toHaveValue(""));
+
+      fireEvent.change(box, { target: { value: body2 } });
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      await waitFor(() =>
+        expect(container.querySelectorAll("[data-thread]")).toHaveLength(3),
+      );
+
+      // Simulate pre-POST SSE/query refetch delivering Second, then both (with First having later timestamp).
+      serverThreads = [srvSecond, existing];
+      await act(async () => {
+        await qc.invalidateQueries({ queryKey: commentsKey(artId) });
+      });
+      serverThreads = [srvFirst, srvSecond, existing];
+      await act(async () => {
+        await qc.invalidateQueries({ queryKey: commentsKey(artId) });
+      });
+
+      // Settle both authoritative POSTs -> derived ordering must recompute to [srv-sse-2, srv-sse-1, n-existing].
+      await act(async () => {
+        post2.resolve();
+        post1.resolve();
+      });
+      await waitFor(() =>
+        expect(
+          [...container.querySelectorAll("[data-thread]")].map((el) =>
+            el.getAttribute("data-thread"),
+          ),
+        ).toEqual(["srv-sse-2", "srv-sse-1", "n-existing"]),
+      );
+      unmount();
+    }
+  });
+
+  it("preserves manual filters across CommentsBody remounts and keeps succeeded First visible when overlapping Second fails", async () => {
+    // 1. Suggestions -> submit First -> re-select Suggestions -> submit Second (fails) -> First succeeds
+    const artSug = "art-overlap-sug-5281";
+    const firstOk = deferred<void>();
+    const secondFail = deferred<void>();
+    let n = 0;
+    let sugThreads: CommentThread[] = [];
+    server.use(
+      http.get(`*${R.comments(artSug)}`, () =>
+        HttpResponse.json({
+          threads: sugThreads,
+          open: sugThreads.length,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.comments(artSug)}`, async ({ request }) => {
+        const idx = ++n;
+        const { body } = (await request.json()) as { body: string };
+        if (idx === 1) {
+          await firstOk.promise;
+          const created = noteThread(
+            "srv-first-ok",
+            body,
+            "2026-12-20T02:00:01.000Z",
+          );
+          sugThreads = [created];
+          return HttpResponse.json(created, { status: 201 });
+        }
+        await secondFail.promise;
+        return HttpResponse.json(
+          { error: { code: "internal_error", message: "Fail" } },
+          { status: 500 },
+        );
+      }),
+    );
+    const qc1 = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const docSuggestions: DocSuggestionsContextValue = {
+      suggestions: [
+        {
+          suggestionId: "s-overlap",
+          authorId: "u2",
+          authorName: "Sam",
+          authorKind: "user",
+          createdAt: "2026-12-20T01:45:00.000Z",
+          kind: "insert",
+          deletedText: "",
+          insertedText: "Overlap suggestion",
+          from: 1,
+          to: 15,
+        },
+      ],
+      resolvedSuggestions: [],
+      canEdit: true,
+      canComment: true,
+      viewerId: "u1",
+      activeSuggestionKey: null,
+      selectSuggestion: vi.fn(),
+      accept: vi.fn(() => true),
+      reject: vi.fn(() => true),
+      undo: vi.fn(() => true),
+    };
+    const hSug = makeHarnessCommentsBody({
+      artifactId: artSug,
+      flat: false,
+      docSuggestions,
+    });
+    const v1 = render(
+      <QueryClientProvider client={qc1}>
+        <hSug.Inner />
+      </QueryClientProvider>,
+    );
+    const sugTab = await screen.findByRole("tab", { name: /^Suggestions/ });
+    const allTab = screen.getByRole("tab", { name: /^All/ });
+    const box1 = screen.getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+
+    fireEvent.click(sugTab);
+    fireEvent.focus(box1);
+    fireEvent.change(box1, { target: { value: "First survives" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() =>
+      expect(allTab).toHaveAttribute("aria-selected", "true"),
+    );
+    await waitFor(() => expect(box1).toHaveValue(""));
+
+    // User re-selects Suggestions and submits Second.
+    fireEvent.click(sugTab);
+    fireEvent.change(box1, { target: { value: "Second fails" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() =>
+      expect(allTab).toHaveAttribute("aria-selected", "true"),
+    );
+
+    // Second fails while First is still in flight -> stays on All, then First succeeds and stays visible.
+    await act(async () => {
+      secondFail.resolve();
+    });
+    await waitFor(() => expect(box1).toHaveValue("Second fails"));
+    expect(allTab).toHaveAttribute("aria-selected", "true");
+
+    await act(async () => {
+      firstOk.resolve();
+    });
+    await waitFor(() =>
+      expect(
+        v1.container.querySelector('[data-thread="srv-first-ok"]'),
+      ).not.toBeNull(),
+    );
+    expect(allTab).toHaveAttribute("aria-selected", "true");
+    v1.unmount();
+
+    // 2. Resolved -> submit -> close/reopen Comments -> user picks Asks -> POST succeeds OR fails -> stays on Asks
+    for (const outcome of ["success", "failure"] as const) {
+      resetNoteSubmitSeqs();
+      const artFlat = `art-remount-filter-${outcome}-5281`;
+      const gate = deferred<void>();
+      let flatThreads: CommentThread[] = [
+        noteThread(
+          "n-res",
+          "Resolved note",
+          "2026-12-20T01:00:00.000Z",
+          "resolved",
+        ),
+      ];
+      server.use(
+        http.get(`*${R.comments(artFlat)}`, () =>
+          HttpResponse.json({
+            threads: flatThreads,
+            open: flatThreads.filter((t) => t.status === "open").length,
+            truncated: false,
+          }),
+        ),
+        http.post(`*${R.comments(artFlat)}`, async ({ request }) => {
+          const { body } = (await request.json()) as { body: string };
+          await gate.promise;
+          if (outcome === "failure") {
+            return HttpResponse.json(
+              { error: { code: "internal_error", message: "Fail" } },
+              { status: 500 },
+            );
+          }
+          const created = noteThread(
+            "srv-remount-ok",
+            body,
+            "2026-12-20T02:00:00.000Z",
+          );
+          flatThreads = [created, ...flatThreads];
+          return HttpResponse.json(created, { status: 201 });
+        }),
+      );
+      const qc2 = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const m1 = makeHarnessCommentsBody({ artifactId: artFlat, flat: true });
+      const v2 = render(
+        <QueryClientProvider client={qc2}>
+          <m1.Inner />
+        </QueryClientProvider>,
+      );
+      const resolvedBtn = await screen.findByRole("button", {
+        name: /^Resolved/,
+      });
+      fireEvent.click(resolvedBtn);
+      const box = screen.getByRole("textbox", {
+        name: "Comment on the whole page",
+      });
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: `Remount ${outcome}` } });
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+
+      // Remount CommentsBody while POST is in flight, then user manually picks Asks.
+      const m2 = makeHarnessCommentsBody({ artifactId: artFlat, flat: true });
+      v2.rerender(
+        <QueryClientProvider client={qc2}>
+          <m2.Inner />
+        </QueryClientProvider>,
+      );
+      const asksBtn = screen.getByRole("button", { name: /^Asks/ });
+      fireEvent.click(asksBtn);
+      expect(asksBtn).toHaveAttribute("aria-pressed", "true");
+
+      await act(async () => {
+        gate.resolve();
+      });
+      await waitFor(() =>
+        expect(asksBtn).toHaveAttribute("aria-pressed", "true"),
+      );
+      expect(m1.revealedIds).toEqual([]);
+      expect(m2.revealedIds).toEqual([]);
+      v2.unmount();
+    }
   });
 
   it("mounts viewer cleanly with legacy column", async () => {

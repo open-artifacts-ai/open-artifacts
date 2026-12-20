@@ -7,6 +7,8 @@ import {
   numbering,
 } from "../src/viewer/comments/model";
 import {
+  claimNoteReveal,
+  isLatestNoteReveal,
   noteSubmitSeq,
   recordNoteSubmitSeq,
   resetNoteSubmitSeqs,
@@ -280,13 +282,102 @@ describe("arrange", () => {
     ]);
   });
 
-  it("prunes old note submission sequences so the map stays bounded (#5281)", () => {
+  it("prunes settled note submission sequences while keeping active pending entries and never reusing evicted reveal tokens (#5281)", () => {
+    // Active pending entry must survive pruning of >100 settled entries.
+    recordNoteSubmitSeq("tmp-active");
     for (let i = 1; i <= 120; i++) {
       recordNoteSubmitSeq(`tmp-${i}`);
+      transferNoteSubmitSeq(`tmp-${i}`, `srv-${i}`);
     }
-    expect(noteSubmitSeq("tmp-1")).toBeUndefined();
-    expect(noteSubmitSeq("tmp-20")).toBeUndefined();
-    expect(noteSubmitSeq("tmp-120")).toBe(120);
+    expect(noteSubmitSeq("tmp-active")).toBe(1);
+    expect(noteSubmitSeq("srv-1")).toBeUndefined();
+    expect(noteSubmitSeq("srv-120")).toBeDefined();
+
+    // Evicting an artifact after 64 others and reclaiming never reuses token 1.
+    const oldToken = claimNoteReveal("art-0");
+    for (let i = 1; i <= 70; i++) {
+      claimNoteReveal(`art-${i}`);
+    }
+    const newToken = claimNoteReveal("art-0");
+    expect(newToken).toBeGreaterThan(oldToken);
+    expect(isLatestNoteReveal("art-0", oldToken)).toBe(false);
+    expect(isLatestNoteReveal("art-0", newToken)).toBe(true);
+  });
+
+  it("keeps independent settled waves in real activity order: A -> B -> reply on A -> post C stays [C, A, B] and never overtakes newer external notes (#5281)", () => {
+    const note = (id: string, at: string, replyAt?: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      if (!first) return t;
+      return {
+        ...t,
+        comments: [
+          { ...first, createdAt: at },
+          ...(replyAt
+            ? [{ ...first, id: `c-${id}-reply`, createdAt: replyAt }]
+            : []),
+        ],
+      };
+    };
+
+    // Wave 1: A settled independently
+    recordNoteSubmitSeq("tmp-a");
+    transferNoteSubmitSeq("tmp-a", "srv-a");
+    // Wave 2: B settled independently
+    recordNoteSubmitSeq("tmp-b");
+    transferNoteSubmitSeq("tmp-b", "srv-b");
+    // Wave 3: C settled independently
+    recordNoteSubmitSeq("tmp-c");
+    transferNoteSubmitSeq("tmp-c", "srv-c");
+
+    const r = arrange(
+      [
+        note("srv-a", "2026-12-20T01:00:00.000Z", "2026-12-20T01:05:00.000Z"),
+        note("srv-b", "2026-12-20T01:01:00.000Z"),
+        note("external", "2026-12-20T01:03:00.000Z"),
+        note("srv-c", "2026-12-20T01:10:00.000Z"),
+      ],
+      new Map(),
+    );
+    expect(r.ordered.map((x) => x.id)).toEqual([
+      "srv-c",
+      "srv-a",
+      "external",
+      "srv-b",
+    ]);
+  });
+
+  it("maintains strict transitivity when an unrelated equal-timestamp thread sits between two overlapping wave notes (#5281)", () => {
+    const note = (id: string, at: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      return first ? { ...t, comments: [{ ...first, createdAt: at }] } : t;
+    };
+    recordNoteSubmitSeq("tmp-1");
+    recordNoteSubmitSeq("tmp-2");
+    transferNoteSubmitSeq("tmp-2", "srv-2");
+    transferNoteSubmitSeq("tmp-1", "srv-1");
+
+    const a = note("srv-1", "2026-12-20T01:55:00.000Z");
+    const u = note("unrelated", "2026-12-20T01:55:00.000Z");
+    const b = note("srv-2", "2026-12-20T01:55:00.000Z");
+
+    // Regardless of input permutation, order is consistently [srv-2, srv-1, unrelated].
+    expect(arrange([a, u, b], new Map()).ordered.map((x) => x.id)).toEqual([
+      "srv-2",
+      "srv-1",
+      "unrelated",
+    ]);
+    expect(arrange([u, a, b], new Map()).ordered.map((x) => x.id)).toEqual([
+      "srv-2",
+      "srv-1",
+      "unrelated",
+    ]);
+    expect(arrange([b, u, a], new Map()).ordered.map((x) => x.id)).toEqual([
+      "srv-2",
+      "srv-1",
+      "unrelated",
+    ]);
   });
 });
 

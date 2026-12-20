@@ -158,7 +158,13 @@ import {
   SuggestionRailTabs,
 } from "./SuggestionCards";
 import { signInHref } from "./signInHref";
-import { claimNoteReveal, isLatestNoteReveal, isSending } from "./tempId";
+import {
+  beginNoteFilterSubmit,
+  completeNoteFilterSubmit,
+  failNoteFilterSubmit,
+  isSending,
+  recordUserFilterChange,
+} from "./tempId";
 import { useAgentRemoval } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
 import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
@@ -3317,80 +3323,46 @@ export function CommentsBody({
     }
     return [notes, anchored] as const;
   }, [ordered]);
-  const userFilterGen = useRef(0);
-  const autoFilter = useRef<{
-    gen: number;
-    prevAsks: boolean;
-    prevResolved: boolean;
-    prevRail: RailFilter;
-    inFlight: number;
-    anySucceeded: boolean;
-  } | null>(null);
-  const onUserRailFilter = useCallback((next: RailFilter) => {
-    userFilterGen.current += 1;
-    autoFilter.current = null;
-    setRailFilter(next);
-  }, []);
+  const onUserRailFilter = useCallback(
+    (next: RailFilter) => {
+      recordUserFilterChange(api.artifactId);
+      setRailFilter(next);
+    },
+    [api.artifactId],
+  );
   const beforeNoteSubmit = useCallback(
     (anchorEl: HTMLElement | null): NoteSubmitHandle => {
-      const artifactId = api.artifactId;
-      const seq = claimNoteReveal(artifactId);
-      const startGen = userFilterGen.current;
       // #5281 (OA Design): switch any filter hiding ordinary whole-page notes
-      // to All immediately on submit, restoring it only if every submission in
-      // this automatic batch fails and the user did not manually change filters.
+      // to All immediately on submit; per-artifact bookkeeping survives
+      // CommentsBody remounts and overlapping batches.
       const prevAsks = flat && asksOnly;
       const prevResolved = flat && api.showResolved;
       const prevRail = railFilter;
       const hides = prevAsks || prevResolved || prevRail === "suggestions";
-      let myAuto: typeof autoFilter.current = null;
-      if (hides) {
-        if (prevAsks) setAsksOnly?.(false);
-        if (prevResolved) api.setShowResolved(false);
-        if (prevRail === "suggestions") setRailFilter("all");
-        myAuto = {
-          gen: startGen,
-          prevAsks,
-          prevResolved,
-          prevRail,
-          inFlight: 1,
-          anySucceeded: false,
-        };
-        autoFilter.current = myAuto;
-      } else if (autoFilter.current && autoFilter.current.gen === startGen) {
-        myAuto = autoFilter.current;
-        myAuto.inFlight += 1;
-      }
+      if (prevAsks) setAsksOnly?.(false);
+      if (prevResolved) api.setShowResolved(false);
+      if (prevRail === "suggestions") setRailFilter("all");
+      const token = beginNoteFilterSubmit(
+        api.artifactId,
+        hides
+          ? {
+              asksOnly: prevAsks,
+              showResolved: prevResolved,
+              railFilter: prevRail,
+            }
+          : null,
+      );
       const box = scrollerOf(anchorEl);
       if (box && box.scrollTop > 0) box.scrollTop = 0;
       return {
-        onSuccess: () => {
-          if (myAuto && autoFilter.current === myAuto) {
-            myAuto.inFlight = Math.max(0, myAuto.inFlight - 1);
-            myAuto.anySucceeded = true;
-            if (myAuto.inFlight === 0) autoFilter.current = null;
-          }
-          return (
-            isLatestNoteReveal(artifactId, seq) &&
-            userFilterGen.current === startGen
-          );
-        },
+        onSuccess: () => completeNoteFilterSubmit(token),
         rollback: () => {
-          if (
-            !myAuto ||
-            autoFilter.current !== myAuto ||
-            userFilterGen.current !== myAuto.gen
-          ) {
-            return;
-          }
-          myAuto.inFlight = Math.max(0, myAuto.inFlight - 1);
-          if (myAuto.inFlight === 0 && !myAuto.anySucceeded) {
-            autoFilter.current = null;
-            if (myAuto.prevAsks) setAsksOnly?.(true);
-            if (myAuto.prevResolved) api.setShowResolved(true);
-            if (myAuto.prevRail === "suggestions")
-              setRailFilter(myAuto.prevRail);
-          }
+          const restore = failNoteFilterSubmit(token);
+          if (!restore) return;
+          if (restore.asksOnly) setAsksOnly?.(true);
+          if (restore.showResolved) api.setShowResolved(true);
+          if (restore.railFilter === "suggestions")
+            setRailFilter(restore.railFilter);
         },
       };
     },
@@ -3761,8 +3733,7 @@ export function CommentsBody({
             className="fpill"
             aria-pressed={filter === key}
             onClick={() => {
-              userFilterGen.current += 1;
-              autoFilter.current = null;
+              recordUserFilterChange(api.artifactId);
               setAsksOnly?.(key === "asks");
               api.setShowResolved(key === "resolved");
             }}

@@ -175,24 +175,56 @@ const usePending = (id: string) =>
 
 export { isSending };
 
-/** True when two thread anchors target the same kind and location. */
+/** True when two thread anchors target the exact same kind and identity fields (packages/shared/src/anchor.ts). */
 function sameAnchor(
   a: CommentThread["anchor"],
   b: CommentThread["anchor"],
 ): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === "note" && b.kind === "note") {
-    return a.suggestionId === b.suggestionId;
+    return (
+      a.suggestionId === b.suggestionId &&
+      a.slideId === b.slideId &&
+      a.elementId === b.elementId &&
+      JSON.stringify(a.slideEdit ?? null) ===
+        JSON.stringify(b.slideEdit ?? null)
+    );
   }
   if (a.kind === "text" && b.kind === "text") {
     return (
-      a.exact === b.exact && a.prefix === b.prefix && a.suffix === b.suffix
+      a.version === b.version &&
+      a.exact === b.exact &&
+      a.prefix === b.prefix &&
+      a.suffix === b.suffix &&
+      a.blockId === b.blockId &&
+      a.elementId === b.elementId &&
+      a.block?.path === b.block?.path &&
+      a.block?.line === b.block?.line &&
+      a.block?.page === b.block?.page &&
+      a.yjs?.from === b.yjs?.from &&
+      a.yjs?.to === b.yjs?.to
     );
   }
   if (a.kind === "pin" && b.kind === "pin") {
-    return a.x === b.x && a.y === b.y && a.artboardId === b.artboardId;
+    return (
+      a.version === b.version &&
+      a.page === b.page &&
+      a.artboardId === b.artboardId &&
+      a.x === b.x &&
+      a.y === b.y
+    );
   }
-  return true;
+  if (a.kind === "element" && b.kind === "element") {
+    return (
+      a.version === b.version &&
+      a.path === b.path &&
+      a.label === b.label &&
+      a.heading === b.heading &&
+      a.x === b.x &&
+      a.y === b.y
+    );
+  }
+  return false;
 }
 
 /** The list with each pending post laid over it, minus the ones the list already carries. */
@@ -455,7 +487,13 @@ function landed(
     if (!list) return list;
     if (p.thread === null) {
       const t = server as CommentThread;
-      if (list.threads.some((x) => x.id === t.id)) return list;
+      if (list.threads.some((x) => x.id === t.id)) {
+        // Return a fresh shallow copy when a note sequence was rebound after
+        // an SSE/query refetch so consumers memoized on `threads` recompute.
+        return t.anchor.kind === "note"
+          ? { ...list, threads: [...list.threads] }
+          : list;
+      }
       return {
         ...list,
         threads:

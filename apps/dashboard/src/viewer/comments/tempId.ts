@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+
 let tmpSeq = 0;
 
 /** A client id no server id can equal. */
@@ -9,52 +11,122 @@ export const isSending = (id: string) => id.startsWith("tmp-");
 const MAX_NOTE_SUBMIT_SEQS = 100;
 const MAX_TRACKED_ARTIFACTS = 64;
 
+export type NoteSubmitMeta = {
+  seq: number;
+  waveId: number;
+  pending: boolean;
+};
+
 let noteSubmitCounter = 0;
-const noteSubmitSeqs = new Map<string, number>();
+let waveCounter = 0;
+let activeWaveId = 0;
+let noteSubmitRev = 0;
+const activePendingIds = new Set<string>();
+const noteSubmitMetaMap = new Map<string, NoteSubmitMeta>();
+const noteSubmitListeners = new Set<() => void>();
+
+let globalRevealSeq = 0;
 const latestNoteRevealByArtifact = new Map<string, number>();
 
-function pruneMap<K, V>(map: Map<K, V>, max: number) {
-  while (map.size > max) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
+export type FilterSnapshot = {
+  asksOnly: boolean;
+  showResolved: boolean;
+  railFilter: "all" | "suggestions" | "comments";
+};
+
+type AutoFilterBatch = {
+  gen: number;
+  prev: FilterSnapshot;
+};
+
+type ArtifactFilterState = {
+  userGen: number;
+  lastSubmitGen: number;
+  inFlightAll: number;
+  succeededAtGen: boolean;
+  auto: AutoFilterBatch | null;
+};
+
+let globalFilterGen = 0;
+const filterStateByArtifact = new Map<string, ArtifactFilterState>();
+
+function notifyNoteSubmit() {
+  noteSubmitRev += 1;
+  for (const listener of noteSubmitListeners) listener();
+}
+
+function pruneMap<K, V>(map: Map<K, V>, max: number, keep?: (v: V) => boolean) {
+  if (map.size <= max) return;
+  for (const [key, val] of map) {
+    if (map.size <= max) break;
+    if (keep?.(val)) continue;
+    map.delete(key);
   }
 }
 
-/** Record a monotonic submission sequence for a newly submitted whole-page note thread. */
+/** Record a monotonic submission sequence and overlapping wave id for a new whole-page note thread. */
 export function recordNoteSubmitSeq(id: string): number {
+  if (activePendingIds.size === 0) {
+    activeWaveId = ++waveCounter;
+  }
+  activePendingIds.add(id);
   const seq = ++noteSubmitCounter;
-  noteSubmitSeqs.delete(id);
-  noteSubmitSeqs.set(id, seq);
-  pruneMap(noteSubmitSeqs, MAX_NOTE_SUBMIT_SEQS);
+  noteSubmitMetaMap.delete(id);
+  noteSubmitMetaMap.set(id, { seq, waveId: activeWaveId, pending: true });
+  pruneMap(noteSubmitMetaMap, MAX_NOTE_SUBMIT_SEQS, (m) => m.pending);
+  notifyNoteSubmit();
   return seq;
 }
 
-/** Transfer a pending note thread's submission sequence to its confirmed server id. */
+/** Transfer a pending note thread's submission sequence & wave to its confirmed server id. */
 export function transferNoteSubmitSeq(tmpThreadId: string, serverId: string) {
-  const seq = noteSubmitSeqs.get(tmpThreadId);
-  if (seq === undefined) return;
-  noteSubmitSeqs.delete(tmpThreadId);
-  const existing = noteSubmitSeqs.get(serverId);
-  if (existing === undefined || seq > existing) {
-    noteSubmitSeqs.delete(serverId);
-    noteSubmitSeqs.set(serverId, seq);
-    pruneMap(noteSubmitSeqs, MAX_NOTE_SUBMIT_SEQS);
+  const entry = noteSubmitMetaMap.get(tmpThreadId);
+  activePendingIds.delete(tmpThreadId);
+  if (!entry) return;
+  noteSubmitMetaMap.delete(tmpThreadId);
+  const existing = noteSubmitMetaMap.get(serverId);
+  if (!existing || entry.seq > existing.seq) {
+    noteSubmitMetaMap.delete(serverId);
+    noteSubmitMetaMap.set(serverId, {
+      seq: entry.seq,
+      waveId: entry.waveId,
+      pending: false,
+    });
+    pruneMap(noteSubmitMetaMap, MAX_NOTE_SUBMIT_SEQS, (m) => m.pending);
   }
+  notifyNoteSubmit();
 }
 
 /** Drop a failed pending note thread's submission sequence. */
 export function dropNoteSubmitSeq(id: string) {
-  noteSubmitSeqs.delete(id);
+  activePendingIds.delete(id);
+  if (noteSubmitMetaMap.delete(id)) {
+    notifyNoteSubmit();
+  }
 }
+
+/** Read a thread's session submission metadata (sequence + overlapping wave), if any. */
+export const noteSubmitMeta = (id: string): NoteSubmitMeta | undefined =>
+  noteSubmitMetaMap.get(id);
 
 /** Read a thread's session submission sequence, if it was submitted in this session. */
 export const noteSubmitSeq = (id: string): number | undefined =>
-  noteSubmitSeqs.get(id);
+  noteSubmitMetaMap.get(id)?.seq;
 
-/** Claim a monotonic per-artifact reveal token that survives CommentsBody remounts. */
+/** Subscribe to authoritative note submission sequence changes so memoized ordering recomputes. */
+export const useNoteSubmitRev = () =>
+  useSyncExternalStore(
+    (l) => {
+      noteSubmitListeners.add(l);
+      return () => void noteSubmitListeners.delete(l);
+    },
+    () => noteSubmitRev,
+    () => 0,
+  );
+
+/** Claim a globally monotonic per-artifact reveal token that survives remounts and evictions. */
 export function claimNoteReveal(artifactId: string): number {
-  const seq = (latestNoteRevealByArtifact.get(artifactId) ?? 0) + 1;
+  const seq = ++globalRevealSeq;
   latestNoteRevealByArtifact.delete(artifactId);
   latestNoteRevealByArtifact.set(artifactId, seq);
   pruneMap(latestNoteRevealByArtifact, MAX_TRACKED_ARTIFACTS);
@@ -65,9 +137,109 @@ export function claimNoteReveal(artifactId: string): number {
 export const isLatestNoteReveal = (artifactId: string, seq: number) =>
   latestNoteRevealByArtifact.get(artifactId) === seq;
 
-/** Test-only reset for the monotonic submission sequence and reveal maps. */
+function getOrCreateFilterState(artifactId: string): ArtifactFilterState {
+  let state = filterStateByArtifact.get(artifactId);
+  if (!state) {
+    const gen = ++globalFilterGen;
+    state = {
+      userGen: gen,
+      lastSubmitGen: gen,
+      inFlightAll: 0,
+      succeededAtGen: false,
+      auto: null,
+    };
+    filterStateByArtifact.set(artifactId, state);
+    pruneMap(
+      filterStateByArtifact,
+      MAX_TRACKED_ARTIFACTS,
+      (s) => s.inFlightAll > 0,
+    );
+  }
+  return state;
+}
+
+/** Record an explicit user filter change for `artifactId` across CommentsBody remounts. */
+export function recordUserFilterChange(artifactId: string) {
+  const state = getOrCreateFilterState(artifactId);
+  state.userGen = ++globalFilterGen;
+  state.succeededAtGen = false;
+  state.auto = null;
+}
+
+export type AutoFilterSubmitToken = {
+  artifactId: string;
+  revealSeq: number;
+};
+
+/** Begin a whole-page note submission, recording any automatic switch away from a hiding filter. */
+export function beginNoteFilterSubmit(
+  artifactId: string,
+  hidingPrev: FilterSnapshot | null,
+): AutoFilterSubmitToken {
+  const state = getOrCreateFilterState(artifactId);
+  const revealSeq = claimNoteReveal(artifactId);
+  state.lastSubmitGen = state.userGen;
+  state.inFlightAll += 1;
+  if (hidingPrev !== null) {
+    state.auto = { gen: state.userGen, prev: hidingPrev };
+  }
+  return { artifactId, revealSeq };
+}
+
+/**
+ * Mark a note submission succeeded. Returns true only when it should reveal/focus:
+ * it is still the latest submission and the user has not manually changed filters since.
+ */
+export function completeNoteFilterSubmit(
+  token: AutoFilterSubmitToken,
+): boolean {
+  const state = filterStateByArtifact.get(token.artifactId);
+  if (!state) return isLatestNoteReveal(token.artifactId, token.revealSeq);
+  state.inFlightAll = Math.max(0, state.inFlightAll - 1);
+  if (state.userGen === state.lastSubmitGen) {
+    state.succeededAtGen = true;
+    if (state.inFlightAll === 0) state.auto = null;
+  }
+  return (
+    isLatestNoteReveal(token.artifactId, token.revealSeq) &&
+    state.userGen === state.lastSubmitGen
+  );
+}
+
+/**
+ * Mark a note submission failed. Returns the prior hiding filter to restore ONLY if
+ * no other submissions remain in flight, none succeeded at this filter generation,
+ * and the user has not manually changed filters since the automatic transition.
+ */
+export function failNoteFilterSubmit(
+  token: AutoFilterSubmitToken,
+): FilterSnapshot | null {
+  const state = filterStateByArtifact.get(token.artifactId);
+  if (!state) return null;
+  state.inFlightAll = Math.max(0, state.inFlightAll - 1);
+  if (
+    state.auto &&
+    state.userGen === state.auto.gen &&
+    state.inFlightAll === 0 &&
+    !state.succeededAtGen
+  ) {
+    const prev = state.auto.prev;
+    state.auto = null;
+    return prev;
+  }
+  return null;
+}
+
+/** Test-only reset for the monotonic submission sequence, reveal, and filter maps. */
 export function resetNoteSubmitSeqs() {
   noteSubmitCounter = 0;
-  noteSubmitSeqs.clear();
+  waveCounter = 0;
+  activeWaveId = 0;
+  noteSubmitRev = 0;
+  activePendingIds.clear();
+  noteSubmitMetaMap.clear();
+  globalRevealSeq = 0;
   latestNoteRevealByArtifact.clear();
+  globalFilterGen = 0;
+  filterStateByArtifact.clear();
 }

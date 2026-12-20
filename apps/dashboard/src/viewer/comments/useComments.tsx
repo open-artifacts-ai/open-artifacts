@@ -36,6 +36,7 @@ import {
   type Positions,
 } from "./model";
 import { draftBadge, threadBadge } from "./pinBadge";
+import { useNoteSubmitRev } from "./tempId";
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -797,10 +798,11 @@ export function useCommentsController({
     [setActive, setView],
   );
 
-  const { ordered, orphans } = useMemo(
-    () => arrange(threads, positions),
-    [threads, positions],
-  );
+  const noteOrderRev = useNoteSubmitRev();
+  const { ordered, orphans } = useMemo(() => {
+    void noteOrderRev;
+    return arrange(threads, positions);
+  }, [threads, positions, noteOrderRev]);
   const refetch = q.refetch;
   return useMemo(
     () => ({

@@ -5,7 +5,7 @@ import {
   type PinBadge,
   type ShellToArtifact,
 } from "@oa/shared";
-import { isSending, noteSubmitSeq } from "./tempId";
+import { isSending, noteSubmitMeta } from "./tempId";
 
 /** Where the frame says a thread sits (a hint from page code, never trusted for anything but order). */
 export type FramePosition = {
@@ -128,72 +128,77 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
   // submission wave (pending notes plus any newer confirmed note submitted
   // after the oldest pending note) ahead of older threads and ordered by
   // monotonic submission sequence so out-of-order responses never reverse them.
-  // Once settled, single-comment notes created in this session share the
-  // wave's newest finite activity instant so an older submission that reached
-  // the server later never overtakes a newer submission; once a note receives
-  // a reply (comments.length > 1), its real latest activity timestamp governs.
+  // Once settled, ONLY notes that genuinely overlapped in the same submission
+  // wave (waveId with >= 2 single-comment notes) share that wave's newest
+  // finite activity instant; independent settled notes and replied-to notes
+  // always use their real latest activity timestamp.
   let minPendingSeq: number | undefined;
-  let sessionWaveMs: number | undefined;
+  const waveCounts = new Map<number, number>();
+  const waveMaxMs = new Map<number, number>();
   for (const t of notes) {
-    const seq = noteSubmitSeq(t.id);
+    const meta = noteSubmitMeta(t.id);
     if (isSending(t.id)) {
-      if (
-        seq !== undefined &&
-        (minPendingSeq === undefined || seq < minPendingSeq)
-      ) {
-        minPendingSeq = seq;
+      if (meta && (minPendingSeq === undefined || meta.seq < minPendingSeq)) {
+        minPendingSeq = meta.seq;
       }
     }
-    if (seq !== undefined && t.comments.length <= 1) {
+    if (meta && t.comments.length <= 1) {
+      waveCounts.set(meta.waveId, (waveCounts.get(meta.waveId) ?? 0) + 1);
       const ms = Date.parse(activity(t));
-      if (
-        Number.isFinite(ms) &&
-        (sessionWaveMs === undefined || ms > sessionWaveMs)
-      ) {
-        sessionWaveMs = ms;
+      if (Number.isFinite(ms)) {
+        const cur = waveMaxMs.get(meta.waveId);
+        if (cur === undefined || ms > cur) waveMaxMs.set(meta.waveId, ms);
       }
     }
   }
   const inActiveWave = (t: CommentThread) => {
     if (isSending(t.id)) return true;
-    const seq = noteSubmitSeq(t.id);
+    const meta = noteSubmitMeta(t.id);
     return (
-      minPendingSeq !== undefined && seq !== undefined && seq >= minPendingSeq
+      minPendingSeq !== undefined &&
+      meta !== undefined &&
+      meta.seq >= minPendingSeq
     );
   };
   const effectiveMs = (t: CommentThread) => {
-    const seq = noteSubmitSeq(t.id);
+    const meta = noteSubmitMeta(t.id);
     if (
-      seq !== undefined &&
+      meta &&
       t.comments.length <= 1 &&
-      sessionWaveMs !== undefined
+      (waveCounts.get(meta.waveId) ?? 0) >= 2
     ) {
-      return sessionWaveMs;
+      const wMs = waveMaxMs.get(meta.waveId);
+      if (wMs !== undefined) return wMs;
     }
     return Date.parse(activity(t));
+  };
+  const tieSeq = (t: CommentThread) => {
+    const meta = noteSubmitMeta(t.id);
+    if (
+      meta &&
+      t.comments.length <= 1 &&
+      (waveCounts.get(meta.waveId) ?? 0) >= 2
+    ) {
+      return meta.seq;
+    }
+    return 0;
   };
   const byActivityNewest = (a: CommentThread, b: CommentThread) => {
     const aWave = inActiveWave(a);
     const bWave = inActiveWave(b);
     if (aWave !== bWave) return aWave ? -1 : 1;
-    const aSeq = noteSubmitSeq(a.id);
-    const bSeq = noteSubmitSeq(b.id);
-    if (aWave && bWave && aSeq !== bSeq) {
-      return (bSeq ?? 0) - (aSeq ?? 0);
+    if (aWave && bWave) {
+      const aSeq = noteSubmitMeta(a.id)?.seq ?? 0;
+      const bSeq = noteSubmitMeta(b.id)?.seq ?? 0;
+      if (aSeq !== bSeq) return bSeq - aSeq;
     }
     const aMs = effectiveMs(a);
     const bMs = effectiveMs(b);
     if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
       if (aMs !== bMs) return bMs - aMs;
-      if (
-        aSeq !== undefined &&
-        bSeq !== undefined &&
-        a.comments.length <= 1 &&
-        b.comments.length <= 1 &&
-        aSeq !== bSeq
-      ) {
-        return bSeq - aSeq;
-      }
+      const aTie = tieSeq(a);
+      const bTie = tieSeq(b);
+      if (aTie !== bTie) return bTie - aTie;
       return 0;
     }
     return activity(b).localeCompare(activity(a));

@@ -424,6 +424,76 @@ describe("overlayPending", () => {
     ]);
     expect(out.open).toBe(2);
   });
+
+  it("distinguishes slide notes, multi-page pins, and element paths in overlayPending (#5281)", () => {
+    // 1. Whole-page note vs slide-specific note
+    const slideNote: CommentThread = {
+      ...note("t-slide", [mine("c-slide", "Same text")]),
+      anchor: { kind: "note", slideId: "slide-2" },
+    };
+    const outSlide = overlayPending(list([slideNote]), [
+      pend(null, "Same text", []),
+    ]);
+    expect(outSlide.threads).toHaveLength(2);
+
+    // 2. Same pin coordinates on different PDF pages
+    const pinPage1: CommentThread = {
+      ...note("t-pin-p1", [mine("c-pin-p1", "Pin text")]),
+      anchor: {
+        kind: "pin",
+        version: 1,
+        page: 1,
+        x: 0.5,
+        y: 0.5,
+        contentHash: "h1",
+      },
+    };
+    const pendingPinPage2 = {
+      ...pend(null, "Pin text", []),
+      tmpThread: {
+        ...note("tmp-pin-p2", [mine("tmp-c-pin-p2", "Pin text")]),
+        anchor: {
+          kind: "pin" as const,
+          version: 1,
+          page: 2,
+          x: 0.5,
+          y: 0.5,
+          contentHash: "h1",
+        },
+      },
+    };
+    const outPin = overlayPending(list([pinPage1]), [pendingPinPage2]);
+    expect(outPin.threads).toHaveLength(2);
+
+    // 3. Different element paths
+    const elA: CommentThread = {
+      ...note("t-el-a", [mine("c-el-a", "El text")]),
+      anchor: {
+        kind: "element",
+        version: 1,
+        path: "#section-a",
+        label: "Section A",
+        x: 0.5,
+        y: 0.5,
+      },
+    };
+    const pendingElB = {
+      ...pend(null, "El text", []),
+      tmpThread: {
+        ...note("tmp-el-b", [mine("tmp-c-el-b", "El text")]),
+        anchor: {
+          kind: "element" as const,
+          version: 1,
+          path: "#section-b",
+          label: "Section B",
+          x: 0.5,
+          y: 0.5,
+        },
+      },
+    };
+    const outEl = overlayPending(list([elA]), [pendingElB]);
+    expect(outEl.threads).toHaveLength(2);
+  });
 });
 
 describe("picking an option on an ask shows at once", () => {
