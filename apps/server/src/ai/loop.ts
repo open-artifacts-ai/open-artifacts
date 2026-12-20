@@ -22,6 +22,7 @@ import type { RequestCaller } from "../page-reads/index.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
 import { assistant } from "./assistant-stub.js";
+import { authoringTools } from "./authoring.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import { createHostedAiMeter as createD1CreditsMeter } from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
@@ -420,7 +421,7 @@ export async function runHostedAiTurn(
     ];
     images.flush(messages, prompt);
     const tools = [
-      ...hostedAiToolDefinitions(),
+      ...authoringTools(hostedAiToolDefinitions(), flags),
       ...(flags ? workspaceReadTools(env, flags) : []),
       ...remote.tools,
     ];
