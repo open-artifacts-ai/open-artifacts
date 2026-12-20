@@ -50,15 +50,7 @@ function sharedIds(email: string, commentsOnly = false): SQL {
   return sql`${artifacts.id} in (select ${shares.artifactId} from ${shares} where ${shares.email} = ${email})`;
 }
 
-// #4651: exclude retired fields from every full-row read until the follow-up migration.
-const {
-  chat: _chat,
-  chatAgent: _agent,
-  chatAgentName: _name,
-  ...artifactColumns
-} = getTableColumns(artifacts);
-
-export { artifactColumns };
+export const artifactColumns = getTableColumns(artifacts);
 
 /** The one statement that reads an artifact, its space, the caller's share and space rank. */
 export function accessQuery(env: Env, c: Caller, artifactId: string) {

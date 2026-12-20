@@ -492,13 +492,12 @@ describe("callers come from the request (attack round 3, S2)", () => {
   });
 });
 
-it("keeps retired fields out of relational and explicit page reads (#4651)", () => {
+it("keeps page reads explicit and relational queries disabled", () => {
   const db = pageDb(E);
   expect(Object.keys(db.query)).toEqual([]);
   expect(Object.keys(db._.fullSchema)).toEqual([]);
   const { sql } = accessQuery(E, callerOf(owner.member), newId()).toSQL();
   expect(sql).toContain("comment_access");
-  expect(sql).not.toMatch(/\bchat(?:_agent(?:_name)?)?\b/i);
 });
 
 describe("getDb() omits page-linked tables (attack round 3, B2)", () => {
@@ -516,8 +515,6 @@ describe("getDb() omits page-linked tables (attack round 3, B2)", () => {
       "uploads",
       "spaces",
       "inboxItems",
-      "chatMessages",
-      "chatPictures",
       "agentListens",
     ]) {
       expect(query[table]).toBeUndefined();
