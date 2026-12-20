@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.561.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.560.0...v0.561.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** create folders and guard renames against concurrent changes ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5399](https://github.com/open-artifacts-ai/open-artifacts/issues/5399)) ([9cfe60c](https://github.com/open-artifacts-ai/open-artifacts/commit/9cfe60c56ab2b6d45617834ced3caa001ede6660))
+* **ai:** deliver bounded event updates for explicit watches ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5397](https://github.com/open-artifacts-ai/open-artifacts/issues/5397)) ([4abe987](https://github.com/open-artifacts-ai/open-artifacts/commit/4abe987f5c70ac32ab5f2b6126f61e9fd4f4ba99))
+
+
+### Bug Fixes
+
+* **ai:** bind Draft with AI to one requested new page ([#5366](https://github.com/open-artifacts-ai/open-artifacts/issues/5366)) ([#5406](https://github.com/open-artifacts-ai/open-artifacts/issues/5406)) ([987e2db](https://github.com/open-artifacts-ai/open-artifacts/commit/987e2db6dfdea7b5a2719c01dc54821345731f58))
+
 ## [0.560.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.559.0...v0.560.0) (2026-12-20)
 
 
