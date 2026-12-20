@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.557.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.557.0...v0.557.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ai:** ground hosted Assistant turns in the active thread and report failures ([#5372](https://github.com/open-artifacts-ai/open-artifacts/issues/5372)) ([a9fdd57](https://github.com/open-artifacts-ai/open-artifacts/commit/a9fdd573a344d6235fe84c84f22927fc6422d2a9))
+
 ## [0.557.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.556.0...v0.557.0) (2026-12-20)
 
 
