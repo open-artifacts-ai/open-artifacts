@@ -610,6 +610,34 @@ describe("Comment-backed Ask Agent composer", () => {
     expect(payload.mentions).toBeUndefined();
   });
 
+  it("keeps an explicit pick over the publisher after closing and reopening Ask Agent", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(
+      async (url) =>
+        (url.includes("/agents")
+          ? LIVE_AGENTS
+          : { id: "doc-4142", pageAgent: { key: "agent:product" } }) as never,
+    );
+    const { container } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Review",
+    });
+    const toggle = () =>
+      fireEvent.click(
+        container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+      );
+    toggle();
+    fireEvent.pointerDown(
+      await screen.findByLabelText("Target agent: Product"),
+    );
+    fireEvent.click(await screen.findByText("@Design"));
+    await screen.findByLabelText("Target agent: Design");
+    toggle();
+    expect(screen.queryByLabelText("Ask Agent prompt")).toBeNull();
+    toggle();
+    expect(await screen.findByLabelText("Target agent: Design")).toBeVisible();
+  });
+
   it("never silently redirects to another agent when an explicitly selected agent goes offline", async () => {
     vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
       if (url.includes("/agents")) return LIVE_AGENTS as never;

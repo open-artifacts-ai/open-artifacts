@@ -266,12 +266,11 @@ afterEach(() => {
 
 describe("Hosted Built-in Agent UX (#5213)", () => {
   describe("pickDefaultAgent", () => {
-    it("prefers local harness over built-in assistant when both are live", () => {
-      expect(pickDefaultAgent([HOSTED_AGENT, LOCAL_AGENT])).toEqual(
-        LOCAL_AGENT,
+    it("prefers Assistant even when a local agent comes first", () => {
+      expect(pickDefaultAgent([LOCAL_AGENT, HOSTED_AGENT])).toEqual(
+        HOSTED_AGENT,
       );
     });
-
     it("pre-selects built-in assistant automatically when zero local harnesses are online", () => {
       expect(pickDefaultAgent([HOSTED_AGENT])).toEqual(HOSTED_AGENT);
     });
@@ -597,6 +596,11 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       render(
         <HostedAiStatusesContext.Provider value={activeStatuses}>
           <AskAgentComposer
+            selection={{
+              choice: { kind: "default" },
+              setChoice: vi.fn(),
+              last: null,
+            }}
             artifactId="art_doc1"
             title="Q1 Plan"
             version={1}
