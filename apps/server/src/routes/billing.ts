@@ -1,9 +1,11 @@
 import {
+  AI_CREDIT_AUTO_RELOAD_DEFAULTS,
   AiCreditsAutoReloadPatchSchema,
   AiCreditsCheckoutInputSchema,
   BillingCheckoutInputSchema,
   type BillingUrl,
   type BillingUsage,
+  isAiCreditPackUsd,
   R,
 } from "@oa/shared";
 import { z } from "zod";
@@ -273,7 +275,19 @@ export function mountBilling(app: AppType): void {
     const user = requireHostedAiBillingManager(c);
     const patch = await jsonBody(c, AiCreditsAutoReloadPatchSchema);
     const current = await getAiCreditsView(c.env);
-    const nextPackUsd = patch.packUsd ?? current.autoReload.packUsd;
+    const currentPackUsd = current.autoReload.packUsd;
+    if (
+      patch.enabled &&
+      patch.packUsd === undefined &&
+      !isAiCreditPackUsd(currentPackUsd)
+    ) {
+      throw new ApiError(
+        "bad_request",
+        "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
+        { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+      );
+    }
+    const nextPackUsd = patch.packUsd ?? currentPackUsd;
     const nextThreshold =
       patch.thresholdMicroUsd ?? current.autoReload.thresholdMicroUsd;
     const nextMonthlyCap =
@@ -285,10 +299,16 @@ export function mountBilling(app: AppType): void {
         { path: "monthlyCapMicroUsd" },
       );
     }
+    // oa-<p>-billing rejects retired packUsd (5 | 20) with 400 bad_pack even when
+    // enabled === false. Pass wire-valid default packUsd (10) on disable while
+    // keeping tenant D1 auto_reload_pack_usd untouched at the stored legacy value.
+    const wirePackUsd = isAiCreditPackUsd(nextPackUsd)
+      ? nextPackUsd
+      : AI_CREDIT_AUTO_RELOAD_DEFAULTS.packUsd;
     await syncAutoReloadToBilling(c.env, {
       enabled: patch.enabled,
       thresholdMicroUsd: nextThreshold,
-      packUsd: nextPackUsd,
+      packUsd: wirePackUsd,
       monthlyCapMicroUsd: nextMonthlyCap,
       userId: user.id,
     });
@@ -296,7 +316,7 @@ export function mountBilling(app: AppType): void {
       await updateAutoReloadConfig(c.env, {
         enabled: patch.enabled,
         thresholdMicroUsd: nextThreshold,
-        packUsd: nextPackUsd,
+        ...(patch.packUsd !== undefined ? { packUsd: patch.packUsd } : {}),
         monthlyCapMicroUsd: nextMonthlyCap,
       }),
     );

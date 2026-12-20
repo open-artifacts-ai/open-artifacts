@@ -4,6 +4,7 @@ import {
   type AiCreditsLedgerEntry,
   type BillingTier,
   getAiCreditPack,
+  isAiCreditPackUsd,
   MICRO_USD_PER_AI_CREDIT,
   MICRO_USD_PER_USD,
   microUsdToCredits,
@@ -211,6 +212,9 @@ export function AiCreditsCard() {
   };
 
   const data = creditsQ.data;
+  const isLegacyAutoReloadPack = data
+    ? !isAiCreditPackUsd(data.autoReload.packUsd)
+    : false;
   const includedPct =
     data && data.includedCredits > 0
       ? Math.min(
@@ -225,7 +229,7 @@ export function AiCreditsCard() {
       : 0;
 
   const toggleAutoReload = () => {
-    if (!data) return;
+    if (!data || !isAiCreditPackUsd(data.autoReload.packUsd)) return;
     const nextEnabled = !data.autoReload.enabled;
     const monthlyCapMicroUsd = Math.max(
       data.autoReload.monthlyCapMicroUsd,
@@ -247,7 +251,7 @@ export function AiCreditsCard() {
   };
 
   const changeMonthlyCap = (monthlyCapMicroUsd: number) => {
-    if (!data) return;
+    if (!data || !isAiCreditPackUsd(data.autoReload.packUsd)) return;
     autoReload.mutate(
       {
         enabled: data.autoReload.enabled,
@@ -416,9 +420,11 @@ export function AiCreditsCard() {
                   type="button"
                   className="oa-ai-switch"
                   role="switch"
-                  aria-checked={data.autoReload.enabled}
+                  aria-checked={
+                    isLegacyAutoReloadPack ? false : data.autoReload.enabled
+                  }
                   aria-label="Enable auto-reload"
-                  disabled={autoReload.isPending}
+                  disabled={isLegacyAutoReloadPack || autoReload.isPending}
                   onClick={toggleAutoReload}
                 >
                   <span className="oa-ai-switch-track" aria-hidden="true" />
@@ -426,22 +432,19 @@ export function AiCreditsCard() {
                 <div className="min-w-0">
                   <label
                     htmlFor="oa-ai-autoreload-switch"
-                    className={`block text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)] ${autoReload.isPending ? "cursor-default" : "cursor-pointer"}`}
+                    className={`block text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)] ${isLegacyAutoReloadPack || autoReload.isPending ? "cursor-default" : "cursor-pointer"}`}
                   >
-                    Auto-reload{" "}
-                    {getAiCreditPack(
-                      data.autoReload.packUsd,
-                    ).packCredits.toLocaleString("en-US")}{" "}
-                    credits (${data.autoReload.packUsd}) below{" "}
-                    {microUsdToCredits(
-                      data.autoReload.thresholdMicroUsd,
-                    ).toLocaleString("en-US")}{" "}
-                    credits
+                    {isAiCreditPackUsd(data.autoReload.packUsd)
+                      ? `Auto-reload ${getAiCreditPack(data.autoReload.packUsd).packCredits.toLocaleString("en-US")} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits`
+                      : `Auto-reload paused (previous $${data.autoReload.packUsd} pack retired)`}
                   </label>
                   <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                    {data.autoReload.enabled
+                    {data.autoReload.enabled &&
+                    isAiCreditPackUsd(data.autoReload.packUsd)
                       ? `On. Automatically adds ${getAiCreditPack(data.autoReload.packUsd).packCredits.toLocaleString("en-US")} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits (up to $${Math.round(data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD)}/mo purchase cap).`
-                      : "Off ($0 overage cap by default). You will only spend included credits and purchased packs unless you turn this on."}
+                      : isLegacyAutoReloadPack
+                        ? "A new pack selection is required. Auto-reload is unavailable here. One-time purchases won’t restart it."
+                        : "Off ($0 overage cap by default). You will only spend included credits and purchased packs unless you turn this on."}
                   </div>
                 </div>
               </div>
@@ -451,7 +454,11 @@ export function AiCreditsCard() {
                   className="oa-ai-cap-select"
                   aria-label="Monthly auto-reload cap"
                   value={String(data.autoReload.monthlyCapMicroUsd)}
-                  disabled={!data.autoReload.enabled || autoReload.isPending}
+                  disabled={
+                    isLegacyAutoReloadPack ||
+                    !data.autoReload.enabled ||
+                    autoReload.isPending
+                  }
                   onChange={(e) => changeMonthlyCap(Number(e.target.value))}
                 >
                   {CAP_OPTIONS.map((opt) => (

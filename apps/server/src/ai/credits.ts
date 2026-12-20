@@ -20,7 +20,6 @@ import {
   AI_MODEL_CREDIT_WEIGHTS,
   type AiConfirmedTopupPackUsd,
   type AiCreditLedgerKind,
-  type AiCreditPackUsd,
   type AiCreditsAutoReloadPatch,
   type AiCreditsAutoReloadView,
   type AiCreditsLedgerEntry,
@@ -32,6 +31,7 @@ import {
   getAiCreditPack,
   HOSTED_AI_DEFAULT_MODEL,
   type HostedAiCreditsExhaustedDetails,
+  isAiCreditPackUsd,
   MICRO_USD_PER_AI_CREDIT,
   MICRO_USD_PER_USD,
   microUsdToCredits,
@@ -544,16 +544,26 @@ export interface AiCreditBalanceSnapshot {
   autoReload: AiCreditsAutoReloadView;
 }
 
+function normalizeStoredPackUsd(
+  raw: number | null | undefined,
+): AiConfirmedTopupPackUsd {
+  if (raw === 5 || raw === 10 || raw === 20 || raw === 24) return raw;
+  return AI_CREDIT_AUTO_RELOAD_DEFAULTS.packUsd;
+}
+
 function toAutoReloadView(
   row: AccountRow | null,
   periodKey: string,
   ledgerMonthlySpentMicroUsd: number,
 ): AiCreditsAutoReloadView {
-  const packUsd = (
-    row?.auto_reload_pack_usd === 24 ? 24 : 10
-  ) as AiCreditPackUsd;
+  const packUsd = row
+    ? normalizeStoredPackUsd(row.auto_reload_pack_usd)
+    : AI_CREDIT_AUTO_RELOAD_DEFAULTS.packUsd;
+  const legacyPack = !isAiCreditPackUsd(packUsd);
   return {
-    enabled: row ? row.auto_reload_enabled === 1 : false,
+    // Fail closed (#5420): retired legacy $5/$20 rows stay paused/inactive
+    // until an admin explicitly re-selects a current Offer v2 pack ($10 or $24).
+    enabled: row ? row.auto_reload_enabled === 1 && !legacyPack : false,
     thresholdMicroUsd:
       row?.auto_reload_threshold_micro_usd ??
       AI_CREDIT_AUTO_RELOAD_DEFAULTS.thresholdMicroUsd,
@@ -563,6 +573,7 @@ function toAutoReloadView(
       AI_CREDIT_AUTO_RELOAD_DEFAULTS.monthlyCapMicroUsd,
     monthlySpentMicroUsd: Math.max(0, ledgerMonthlySpentMicroUsd),
     monthlyPeriodKey: periodKey,
+    ...(legacyPack ? { requiresPackSelection: true } : {}),
   };
 }
 
@@ -721,11 +732,15 @@ export interface SettleTurnInput {
 
 export interface AutoReloadRecommendation {
   shouldReload: boolean;
-  packUsd: AiCreditPackUsd;
+  packUsd: AiConfirmedTopupPackUsd;
   creditMicroUsd: number;
   monthlyCapMicroUsd: number;
   monthlySpentMicroUsd: number;
-  reason?: "disabled" | "above_threshold" | "monthly_cap_reached";
+  reason?:
+    | "disabled"
+    | "above_threshold"
+    | "monthly_cap_reached"
+    | "legacy_pack_requires_reconsent";
 }
 
 export interface TurnSettlement {
@@ -795,6 +810,16 @@ export function evaluateAutoReload(
   snap: Pick<AiCreditBalanceSnapshot, "prepaidBalanceMicroUsd" | "autoReload">,
 ): AutoReloadRecommendation {
   const ar = snap.autoReload;
+  if (!isAiCreditPackUsd(ar.packUsd)) {
+    return {
+      shouldReload: false,
+      packUsd: ar.packUsd,
+      creditMicroUsd: 0,
+      monthlyCapMicroUsd: ar.monthlyCapMicroUsd,
+      monthlySpentMicroUsd: ar.monthlySpentMicroUsd,
+      reason: "legacy_pack_requires_reconsent",
+    };
+  }
   const chargeMicroUsd = ar.packUsd * MICRO_USD_PER_USD;
   const creditMicroUsd = getAiCreditPack(ar.packUsd).creditMicroUsd;
   if (!ar.enabled) {
@@ -1365,7 +1390,8 @@ export async function getAiCreditsView(
 /**
  * Update optional auto-reload preferences for `scopeId`.
  * Validates that the resulting `monthlyCapMicroUsd >= packUsd * MICRO_USD_PER_USD`
- * when auto-reload is enabled.
+ * when auto-reload is enabled. Legacy `$5`/`$20` rows preserve their stored
+ * `packUsd` when disabling and require an explicit `packUsd` (`10 | 24`) to enable.
  */
 export async function updateAutoReloadConfig(
   env: Env,
@@ -1384,8 +1410,17 @@ export async function updateAutoReloadConfig(
     .bind(scopeId)
     .first<AccountRow>();
 
-  const nextPackUsd = (patch.packUsd ??
-    (current?.auto_reload_pack_usd === 24 ? 24 : 10)) as AiCreditPackUsd;
+  const storedPackUsd = current
+    ? normalizeStoredPackUsd(current.auto_reload_pack_usd)
+    : AI_CREDIT_AUTO_RELOAD_DEFAULTS.packUsd;
+  const nextPackUsd: AiConfirmedTopupPackUsd = patch.packUsd ?? storedPackUsd;
+  if (patch.enabled && !isAiCreditPackUsd(nextPackUsd)) {
+    throw new ApiError(
+      "bad_request",
+      "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
+      { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+    );
+  }
   const nextThreshold =
     patch.thresholdMicroUsd ??
     current?.auto_reload_threshold_micro_usd ??
@@ -1514,6 +1549,8 @@ export async function creditPrepaidTopUp(
           FROM ai_credit_accounts ac
           WHERE ac.scope_id = ?8
             AND ac.auto_reload_enabled = 1
+            AND ac.auto_reload_pack_usd IN (10, 24)
+            AND ?10 IN (10, 24)
             AND (
               COALESCE((
                 SELECT SUM(
@@ -1536,6 +1573,7 @@ export async function creditPrepaidTopUp(
           now,
           scopeId,
           chargeMicroUsd,
+          input.packUsd,
         )
       : env.DB.prepare(
           `INSERT OR IGNORE INTO ai_credit_ledger (
@@ -1638,6 +1676,25 @@ export async function creditPrepaidTopUp(
     }
 
     const ar = toAutoReloadView(acc, periodKey, ledgerSpent);
+    if (
+      !isAiCreditPackUsd(input.packUsd) ||
+      (acc && !isAiCreditPackUsd(acc.auto_reload_pack_usd))
+    ) {
+      throw new ApiError(
+        "conflict",
+        "Auto-reload is paused until a current credit pack ($10 or $24) is selected.",
+        {
+          reason: "auto_reload_legacy_pack",
+          packUsd:
+            acc && !isAiCreditPackUsd(acc.auto_reload_pack_usd)
+              ? acc.auto_reload_pack_usd
+              : input.packUsd,
+          monthlyCapMicroUsd: ar.monthlyCapMicroUsd,
+          monthlySpentMicroUsd: ar.monthlySpentMicroUsd,
+          requestedMicroUsd: creditMicroUsd,
+        },
+      );
+    }
     throw new ApiError(
       "conflict",
       ar.enabled
