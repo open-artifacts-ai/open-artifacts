@@ -464,7 +464,7 @@ describe("Assistant workspace reads", () => {
       const intent = { operation: "save_memory", target: id } as const;
       for (const wrong of [
         undefined,
-        { operation: "forget_memory", target: id },
+        { operation: "forget_memory", target: id, version: 2 },
         { operation: "save_memory", target: null },
         { operation: "save_memory", target: newId() },
       ] as const) {

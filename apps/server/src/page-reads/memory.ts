@@ -1243,6 +1243,7 @@ export async function saveMemoryCore(
   const { id, title, summary, body, alwaysOn, sources, ttl } = input;
   const credential = opts?.credential;
   if (
+    credential?.kind === "assistant_forget" ||
     credential?.kind === "assistant_read" ||
     (credential?.kind === "assistant_save" &&
       (credential.userId !== user.id || credential.target !== (id ?? null)))

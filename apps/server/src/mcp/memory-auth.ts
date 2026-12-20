@@ -212,7 +212,7 @@ export type MemoryReadCredentialOptions = {
 
 type MemoryIntent =
   | { operation: "save_memory"; target: string | null }
-  | { operation: "forget_memory"; target: string };
+  | { operation: "forget_memory"; target: string; version: number };
 
 function buildCredentialGuardSql(
   env: Env,
@@ -233,27 +233,6 @@ function buildCredentialGuardSql(
       userId !== cred.userId
     )
       return { sql: "0", params: [] };
-    if (cred.kind === "assistant_forget") {
-      // Only a consumed one-use decision may authorize the exact revision.
-      // This guard is embedded in the same statement that trashes the note.
-      const now = "cast(unixepoch('subsec') * 1000 as integer)";
-      return {
-        sql: `exists (select 1 from users ar where ar.id=? and ar.status='active' and ar.session_epoch=?)
-          and exists (select 1 from ask_effects ae where ae.id=? and ae.kind='assistant_memory_forget'
-            and ae.actor_id=? and ae.ask_artifact_id is null and ae.target_artifact_id=?
-            and ae.status='committed' and ae.expires_at>${now} and ae.payload_json=?
-            and json_extract(ae.result_json,'$.optionId')='approve_once'
-            and json_extract(ae.result_json,'$.result.state')='applying')`,
-        params: [
-          userId,
-          cred.sessionEpoch,
-          cred.reviewId,
-          userId,
-          cred.noteId,
-          cred.payload,
-        ],
-      };
-    }
     return {
       sql: "exists (select 1 from users ar where ar.id = ? and ar.status = 'active' and ar.session_epoch = ?)",
       params: [userId, cred.sessionEpoch],
@@ -335,6 +314,43 @@ export function memoryCredentialGuardSql(
   cred: MemoryCredential,
   intent?: MemoryIntent,
 ): MemoryWriteGuard {
+  if (cred.kind === "assistant_forget") {
+    if (
+      cred.userId !== userId ||
+      intent?.operation !== "forget_memory" ||
+      intent.target !== cred.noteId ||
+      intent.version !== cred.version
+    )
+      return { sql: "0", params: [] };
+    // A one-use decision must already be consumed for this exact revision.
+    // Apply the same guard before dispatch and in the note's mutation.
+    const now = "cast(unixepoch('subsec') * 1000 as integer)";
+    const plan = billingCreateEntitlementSql(env, true);
+    return {
+      sql: `exists (select 1 from users mu where mu.id=? and mu.status='active' and mu.session_epoch=?${plan.sql})
+          and exists (select 1 from ask_effects ae where ae.id=? and ae.kind='assistant_memory_forget'
+            and ae.actor_id=? and ae.ask_artifact_id is null and ae.target_artifact_id=?
+            and ae.status='committed' and ae.expires_at>${now} and ae.decided_at+120000>${now}
+            and ae.payload_json=? and json_extract(ae.payload_json,'$.noteId')=ae.target_artifact_id
+            and json_extract(ae.payload_json,'$.epoch')=? and json_extract(ae.payload_json,'$.version')=?
+            and json_extract(ae.payload_json,'$.folderId')=? and json_extract(ae.payload_json,'$.title')=?
+            and json_extract(ae.result_json,'$.optionId')='approve_once'
+            and json_extract(ae.result_json,'$.result.state')='applying')`,
+      params: [
+        userId,
+        cred.sessionEpoch,
+        ...plan.params,
+        cred.reviewId,
+        userId,
+        cred.noteId,
+        cred.payload,
+        cred.sessionEpoch,
+        cred.version,
+        cred.folderId,
+        cred.title,
+      ],
+    };
+  }
   if (cred.kind === "assistant_save") {
     if (
       cred.userId !== userId ||
@@ -494,16 +510,19 @@ export async function verifyMemoryWriteCredential(
   cred: MemoryCredential,
   intent?: MemoryIntent,
 ): Promise<Member> {
-  if (cred.kind === "assistant_save") {
+  if (cred.kind === "assistant_save" || cred.kind === "assistant_forget") {
     const live = await mintHostedAiJobCaller(env, userId);
+    const guard = memoryCredentialGuardSql(env, userId, cred, intent);
     if (
       !live ||
       !canConnect(live.user) ||
       capOfCaller(live.caller) !== null ||
       live.sessionEpoch !== cred.sessionEpoch ||
-      cred.userId !== userId ||
-      intent?.operation !== "save_memory" ||
-      intent.target !== cred.target
+      guard.sql === "0" ||
+      (cred.kind === "assistant_forget" &&
+        !(await env.DB.prepare(`select 1 where ${guard.sql}`)
+          .bind(...guard.params)
+          .first()))
     )
       throw new ApiError(
         "unauthorized",

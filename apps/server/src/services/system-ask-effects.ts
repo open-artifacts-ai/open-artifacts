@@ -368,11 +368,7 @@ export const systemEffects = {
     async (env, c, e, pick) => {
       if (pick === e.cancelOptionId) return { state: "cancelled" };
       const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
-      if (
-        !row ||
-        row.status !== "committed" ||
-        row.payloadJson !== e.payloadJson
-      )
+      if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
         conflict();
       const { executeApprovedForget } = await import("../ai/memory-forget.js");
       return { state: await executeApprovedForget(env, c.user, row) };

@@ -469,6 +469,11 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           ctx.env,
           ctx.user.id,
           ctx.credential,
+          {
+            operation: "forget_memory",
+            target: input.id,
+            version: input.expectedVersion,
+          },
         );
         // #3593: enforce bus mustLink / linkUnknown / invalid proof on writes.
         if (MEMORY_WRITE_TOOLS.has("forget_memory")) {
@@ -479,6 +484,11 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           ctx.env,
           liveUser.id,
           ctx.credential,
+          {
+            operation: "forget_memory",
+            target: input.id,
+            version: input.expectedVersion,
+          },
         );
         const res = await forgetMemory(ctx.env, liveUser, input, ctx.exec, {
           ...(review

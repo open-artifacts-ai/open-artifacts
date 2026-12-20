@@ -8,10 +8,20 @@ import { proposeForget } from "../src/ai/memory-forget.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
+import {
+  beginPrivateEffect,
+  reserveSystemAnswer,
+  systemRows,
+} from "../src/db/system-asks.js";
 import type { Env } from "../src/env.js";
+import {
+  memoryCredentialGuardSql,
+  verifyMemoryWriteCredential,
+} from "../src/mcp/memory-auth.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { memoryForgetTarget } from "../src/page-reads/index.js";
 import { registerBegin, registerFinish } from "../src/services/passkeys.js";
+import { payloadOf } from "../src/services/system-ask-bindings.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
@@ -126,6 +136,96 @@ describe("private memory confirmation (#5429)", () => {
       expect(await a.read()).toEqual(result);
     },
   );
+  it("binds dispatch to a consumed decision and never retries a lost receipt", async () => {
+    const f = await fixture(true);
+    const a = await f.stage();
+    const row = (await systemRows(f.e, f.user.id, [a.id])).get(a.id);
+    if (!row) throw new Error("Missing proposal");
+    const payload = payloadOf(row);
+    if (payload.source !== "forget") throw new Error("Wrong kind");
+    const { epoch: sessionEpoch, version, title, folderId, noteId } = payload;
+    const cred = {
+      kind: "assistant_forget",
+      userId: f.user.id,
+      reviewId: a.id,
+      noteId,
+      sessionEpoch,
+      version,
+      title,
+      folderId,
+      payload: row.payloadJson,
+    } as const;
+    const intent = {
+      operation: "forget_memory",
+      target: noteId,
+      version,
+    } as const;
+    const check = () =>
+      verifyMemoryWriteCredential(f.e, f.user.id, cred, intent);
+    await expect(check()).rejects.toMatchObject({ code: "unauthorized" });
+    const token = await reserveSystemAnswer(f.e, row, Date.now());
+    if (!token) throw new Error("Missing claim");
+    const finish = await beginPrivateEffect(f.e, row, token, "test");
+    if (!finish) throw new Error("No decision");
+    expect((await check()).id).toBe(f.user.id);
+    for (const wrong of [
+      undefined,
+      { operation: "save_memory", target: noteId },
+      { ...intent, version: 2 },
+      { ...intent, target: newId() },
+    ] as const) {
+      expect(memoryCredentialGuardSql(f.e, f.user.id, cred, wrong).sql).toBe(
+        "0",
+      );
+    }
+    for (const wrong of [
+      { version: 2 },
+      { title: "Another" },
+      { reviewId: newId() },
+      { folderId: newId() },
+    ]) {
+      await expect(
+        verifyMemoryWriteCredential(
+          f.e,
+          f.user.id,
+          { ...cred, ...wrong },
+          intent,
+        ),
+      ).rejects.toMatchObject({ code: "unauthorized" });
+    }
+    expect((await a.read()).memoryReview?.state).toBe("applying");
+    await f.e.DB.prepare("update ask_effects set decided_at=? where id=?")
+      .bind(Date.now() - 121000, a.id)
+      .run();
+    await expect(check()).rejects.toMatchObject({ code: "unauthorized" });
+    expect((await a.read()).memoryReview?.state).toBe("unknown");
+    expect((await a.answer()).ok).toBe(false);
+    expect(await f.current()).toBeTruthy();
+    expect(await finish("unknown")).toBe(true);
+    expect(await finish("completed")).toBe(false);
+    expect((await a.read()).memoryReview?.state).toBe("unknown");
+  });
+  it("keeps a personal project scoped to its exact name and title", async () => {
+    const f = await fixture();
+    const saved = await executeMemorySave(f.ctx, {
+      ...f.note,
+      title: "Other title",
+      project: "notes",
+    });
+    expect(saved.ok).toBe(true);
+    f.args.id = String(saved.output.id);
+    expect(
+      (await proposeForget(f.ctx, { ...f.args, reason: "private reason" })).ok,
+    ).toBe(false);
+    const a = await f.stage();
+    expect((await a.read()).memoryReview?.scope).toBe("notes");
+    await f.e.DB.prepare("update artifacts set title=? where id=?")
+      .bind("Renamed", f.args.id)
+      .run();
+    expect((await a.answer()).ok).toBe(true);
+    expect((await a.read()).memoryReview?.state).toBe("changed");
+    expect((await f.current())?.title).toBe("Renamed");
+  });
   it("refuses a stale revision without reporting a completed action", async () => {
     const f = await fixture();
     const a = await f.stage();
