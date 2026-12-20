@@ -224,8 +224,15 @@
   font-size: 13px;
 }
 .project-links .search-input:focus {
-  outline: 2px solid var(--oa-accent);
+  outline: 2px solid var(--oa-focus);
   outline-offset: 1px;
+}
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .project-links .search-input {
+    height: auto;
+    min-height: 36px;
+    font-size: max(16px, 1rem);
+  }
 }
 
 .project-links .proj-list {
@@ -454,7 +461,7 @@
   min-height: 26px;
 }
 .project-links .btn:focus-visible {
-  outline: 2px solid var(--oa-accent);
+  outline: 2px solid var(--oa-focus);
   outline-offset: 1px;
 }
 
@@ -759,7 +766,7 @@
   text-decoration: underline;
 }
 .project-links .modal-body :is(button, [tabindex]):focus-visible {
-  outline: 2px solid var(--oa-accent);
+  outline: 2px solid var(--oa-focus);
   outline-offset: -2px;
 }
 

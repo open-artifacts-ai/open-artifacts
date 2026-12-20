@@ -84,7 +84,9 @@ export function Modal({
         ) : (
           children
         )}
-        <DialogFooter className={stickyFooter ? "shrink-0" : undefined}>
+        <DialogFooter
+          className={`max-[640px]:[&_[data-slot=button]]:min-h-9${stickyFooter ? " shrink-0" : ""}`}
+        >
           {footer}
         </DialogFooter>
       </DialogContent>

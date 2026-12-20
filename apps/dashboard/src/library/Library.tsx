@@ -1008,7 +1008,6 @@ export function Library({ scope }: { scope: Scope }) {
             <Button
               type="button"
               variant="outline"
-              size="sm"
               onClick={() => setNewFolderOpen(true)}
             >
               <FolderPlus className="size-4" aria-hidden="true" />

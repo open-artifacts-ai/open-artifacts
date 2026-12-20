@@ -225,7 +225,7 @@ export function GetStarted({
         )}
         <Step n={no(2)} state={st(2)} title="Publish your first artifact">
           {hasArtifacts ? (
-            <p className="m-0">
+            <p className="m-0 min-w-0 [overflow-wrap:anywhere]">
               Published: {o?.firstArtifact?.title ?? "your first artifact"}
             </p>
           ) : connected && !bus ? (

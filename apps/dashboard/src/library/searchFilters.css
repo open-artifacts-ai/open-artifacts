@@ -1,6 +1,7 @@
 /* Search mock v2, ZcDrgt7ZP61CwaAr. Menus and sheets render in portals. */
 :is(.sf-bar, .sf-menu, .sf-sheet, .sf-empty) {
   --sf-line: var(--oa-border);
+  --sf-control-border: var(--oa-border-strong);
   --sf-paper: var(--oa-surface);
   --sf-ink: var(--oa-text);
   --sf-muted: var(--oa-text-muted);
@@ -179,8 +180,9 @@
 .sf-cb {
   width: 16px;
   height: 16px;
-  border: 1.5px solid var(--sf-line);
-  border-radius: 4px;
+  border: 1px solid var(--sf-control-border);
+  border-radius: var(--oa-radius-sm);
+  background: var(--sf-paper);
   flex: none;
 }
 .sf-cb.round {
@@ -190,12 +192,12 @@
 .sf-dates input {
   display: block;
   width: 100%;
-  border: 1px solid var(--sf-line);
-  border-radius: 8px;
+  border: 1px solid var(--sf-control-border);
+  border-radius: var(--oa-radius-md);
   padding: 9px 11px;
   background: var(--sf-paper);
   margin-bottom: 6px;
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
 }
 .sf-footnote,
 .sf-clear {
@@ -276,29 +278,34 @@
   border: 0;
 }
 .sf-setting span {
-  width: 36px;
-  height: 21px;
-  border-radius: 99px;
-  background: var(--sf-line);
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--sf-control-border);
+  background: var(--oa-surface);
   position: relative;
+  transition: background var(--oa-duration-fast) var(--oa-ease);
 }
 .sf-setting span::after {
   content: "";
   position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 15px;
-  height: 15px;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  background: var(--oa-surface);
-  box-shadow: var(--oa-shadow-1);
+  background: var(--oa-text-muted);
+  transition:
+    transform var(--oa-duration-fast) var(--oa-ease),
+    background var(--oa-duration-fast) var(--oa-ease);
 }
 .sf-setting[aria-checked="true"] span {
-  background: var(--sf-blue);
+  background: var(--oa-text);
+  border-color: var(--oa-text);
 }
 .sf-setting[aria-checked="true"] span::after {
-  left: 18px;
-  background: var(--oa-accent-text);
+  background: var(--oa-surface);
+  transform: translateX(14px);
 }
 .sf-sheet footer {
   padding: 12px 18px;
@@ -374,7 +381,7 @@ label.sf-opt {
   cursor: inherit;
 }
 .sf-opt:has(:focus-visible) {
-  outline: 2px solid var(--sf-blue);
+  outline: 2px solid var(--oa-focus);
 }
 .sf-opt:has(:disabled) {
   opacity: 0.5;

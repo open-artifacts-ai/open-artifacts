@@ -319,18 +319,11 @@
 
 .libv2-scope-tab[data-state="active"] {
   color: var(--oa-text);
+  box-shadow: inset 0 -2px 0 var(--oa-text);
 }
 
 .libv2-scope-tab[data-state="active"]::after {
-  content: "";
-  display: block;
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--oa-text);
-  border-radius: 2px;
+  content: none;
 }
 
 .libv2-toolbar-right {
@@ -342,23 +335,24 @@
   position: relative;
 }
 
-/* When scope tabs occupy the left side, align the active tab underline flush
-   with the bottom divider while keeping 12px breathing room below the right
-   controls (#4391, #4449). */
+/* When scope tabs occupy the left side, lock the tab strip and triggers to
+   34px so the active indicator sits flush on the bottom hairline, and keep
+   adjacent desktop controls centered on the same 34px row (#4391, #4449). */
 .libv2-toolbar-row:has(.libv2-scope-tabs) {
   flex-wrap: wrap;
   padding-bottom: 0;
-  align-items: stretch;
+  align-items: center;
 }
 
 .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tabs {
+  height: 34px;
   align-items: stretch;
 }
 
 .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-toolbar-right {
   max-width: 100%;
   flex-wrap: wrap;
-  padding-bottom: 12px;
+  padding-bottom: 0;
   align-self: center;
 }
 
@@ -1120,7 +1114,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   }
 
   .libv2-scope-tab {
-    font-size: 12.5px;
+    font-size: var(--oa-text-sm);
   }
 
   .libv2-seg-sm .libv2-seg-btn {
@@ -1282,6 +1276,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   .libv2-toolbar-row .libv2-scope-tabs {
     flex: 1 1 100%;
     width: 100%;
+    height: 34px;
     box-shadow: inset 0 -1px 0 var(--oa-divider);
   }
 
@@ -1290,6 +1285,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   }
 
   .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tabs {
+    height: 34px;
     align-items: stretch;
   }
 

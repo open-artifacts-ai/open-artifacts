@@ -597,13 +597,13 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
         <TabsList
           variant="line"
           aria-label="Library scope"
-          className="libv2-scope-tabs h-auto justify-start overflow-y-visible rounded-none bg-transparent p-0"
+          className="libv2-scope-tabs justify-start overflow-y-visible rounded-none bg-transparent p-0 group-data-[orientation=horizontal]/tabs:h-[34px]"
         >
           {tabs.map((t) => (
             <TabsTrigger
               key={t.id}
               value={t.id}
-              className="libv2-scope-tab h-auto rounded-none border-0 bg-transparent shadow-none"
+              className="libv2-scope-tab h-[34px] rounded-none border-0 bg-transparent shadow-none"
             >
               {t.label}
               {t.id === "shared" && (
