@@ -121,7 +121,7 @@ export const INVITE_HTML = `<!doctype html>
         <tr>
           <td class="oa-pad" style="padding:20px 40px 32px 40px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
             <p class="oa-muted" style="margin:0;font-size:13px;line-height:20px;color:#5F6670;">You got this because {{inviterName}} added {{recipientEmail}} on {{instanceName}}. If you weren't expecting it, you can ignore this email.</p>
-            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">Sent by Open Artifacts, self-hosted at {{appHost}}.</p>
+            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">{{senderFooter}}</p>
           </td>
         </tr>
       </table>
@@ -161,7 +161,7 @@ Step-by-step guide: https://open-artifacts.com/docs/claude-and-chatgpt/
 
 You got this because {{inviterName}} added {{recipientEmail}} on {{instanceName}}. If you weren't expecting it, you can ignore this email.
 
-Sent by Open Artifacts, self-hosted at {{appHost}}.
+{{senderFooter}}
 `;
 
 export const SHARE_HTML = `<!doctype html>
@@ -264,7 +264,7 @@ export const SHARE_HTML = `<!doctype html>
         <tr>
           <td class="oa-pad" style="padding:20px 40px 32px 40px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
             <p class="oa-muted" style="margin:0;font-size:13px;line-height:20px;color:#5F6670;">You got this because {{inviterName}} shared an artifact with {{recipientEmail}} on {{instanceName}}. If you weren't expecting it, you can ignore this email.</p>
-            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">Sent by Open Artifacts, self-hosted at {{appHost}}.</p>
+            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">{{senderFooter}}</p>
           </td>
         </tr>
       </table>
@@ -291,7 +291,7 @@ Open the artifact:
 
 You got this because {{inviterName}} shared an artifact with {{recipientEmail}} on {{instanceName}}. If you weren't expecting it, you can ignore this email.
 
-Sent by Open Artifacts, self-hosted at {{appHost}}.
+{{senderFooter}}
 `;
 
 export const SETUP_REMINDER_HTML = `<!doctype html>
@@ -357,7 +357,7 @@ export const SETUP_REMINDER_HTML = `<!doctype html>
         <tr>
           <td class="oa-pad" style="padding:20px 40px 32px 40px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
             <p class="oa-muted" style="margin:0;font-size:13px;line-height:20px;color:#5F6670;">You got this because you joined {{instanceName}} as {{recipientEmail}} and no agent is connected yet. This is the only reminder. <a href="{{offUrl}}" target="_blank" class="oa-link" style="color:#2350D0;text-decoration:underline;">Don't remind me</a></p>
-            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">Sent by Open Artifacts, self-hosted at {{appHost}}.</p>
+            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">{{senderFooter}}</p>
           </td>
         </tr>
       </table>
@@ -382,5 +382,5 @@ You got this because you joined {{instanceName}} as {{recipientEmail}} and no ag
 Don't remind me:
 {{offUrl}}
 
-Sent by Open Artifacts, self-hosted at {{appHost}}.
+{{senderFooter}}
 `;

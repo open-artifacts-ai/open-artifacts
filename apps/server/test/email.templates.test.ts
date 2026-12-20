@@ -5,6 +5,7 @@ import reminderHtml from "../../../design/emails/setup-reminder.html?raw";
 import reminderTxt from "../../../design/emails/setup-reminder.txt?raw";
 import shareHtml from "../../../design/emails/share.html?raw";
 import shareTxt from "../../../design/emails/share.txt?raw";
+import { commentEmail } from "../src/email/comment-email.js";
 import {
   INVITE_HTML,
   INVITE_TXT,
@@ -13,6 +14,7 @@ import {
   SHARE_HTML,
   SHARE_TXT,
 } from "../src/email/email-templates.js";
+import { setupReminderEmail } from "../src/email/setup-reminder.js";
 import {
   fill,
   introLine,
@@ -336,3 +338,61 @@ describe("login copy (review item 11)", () => {
           expect(part).not.toContain("\u2014");
   });
 });
+
+it.each(["1", ""])(
+  "renders the sender in both email parts for HOSTED=%s",
+  (HOSTED) => {
+    const hosted = HOSTED === "1";
+    const p = { ...common, hosted, inviter: "Ada", instance: "Acme" };
+    const { appHost, instance, recipient } = p;
+    const origin = `https://${appHost}`;
+    const title = "Plan";
+    const emails = [
+      inviteEmail({ ...p, guest: false }),
+      shareEmail({
+        ...p,
+        title,
+        path: "/a/abc",
+        format: "markdown",
+        role: "editor",
+      }),
+      setupReminderEmail({
+        hosted,
+        instance,
+        recipient,
+        origin,
+        setupLine: "Connect",
+        offUrl: `${origin}/off`,
+      }),
+      commentEmail({
+        author: p.inviter,
+        title,
+        reason: "mention",
+        excerpt: "Hello",
+        url: `${origin}/a/abc`,
+        unsubUrl: `${origin}/off`,
+        settingsUrl: `${origin}/settings`,
+        leftOut: 0,
+        invited: {
+          instance,
+          email: recipient,
+          appHost,
+          hosted,
+          logoUrl: `${origin}/logo.png`,
+          canReply: true,
+        },
+      }),
+    ];
+    for (const { text, html, subject } of emails) {
+      expect(subject + text + html).not.toMatch(/\u2014|cloudflare/i);
+      for (const part of [text, html]) {
+        expect(part).toContain(
+          hosted
+            ? "Sent by Open Artifacts at app.example.com."
+            : "Sent by Open Artifacts, self-hosted at app.example.com.",
+        );
+        if (hosted) expect(part).not.toContain("self-hosted");
+      }
+    }
+  },
+);

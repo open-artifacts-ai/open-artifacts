@@ -6,7 +6,7 @@ import { deriveKey } from "../auth/keys.js";
 import type { Env } from "../env.js";
 import { escapeHtml } from "../mcp/template.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
-import { type EmailContent, fill, oneLine } from "./templates.js";
+import { type EmailContent, fill, oneLine, senderFooter } from "./templates.js";
 
 /** Why a person is emailed, most specific first: ask, mention, reply, thread. */
 export type CommentEmailReason = "ask" | "mention" | "reply" | "thread";
@@ -123,6 +123,7 @@ export function excerptOf(body: string): string {
 
 /** Extra context when emailing an invited member who hasn't signed in yet (#3565). */
 export type InvitedCommentEmailOpts = {
+  hosted?: boolean;
   instance: string;
   email: string;
   appHost: string;
@@ -148,7 +149,10 @@ function renderInvitedCommentEmail(p: {
   const title = oneLine(p.title, TITLE_MAX);
   const instance = oneLine(p.invited.instance, 80);
   const email = oneLine(p.invited.email, 320);
-  const appHost = oneLine(p.invited.appHost, 255);
+  const footer = senderFooter(
+    oneLine(p.invited.appHost, 255),
+    p.invited.hosted,
+  );
   const sharedRole = p.invited.sharedRole;
   const roleLabel = sharedRole ? shareRoleLabel(sharedRole) : null;
   const canReply = p.invited.canReply;
@@ -191,7 +195,7 @@ function renderInvitedCommentEmail(p: {
     `${cta}:\n${p.url}`,
     "--",
     `${footerBecause}\n${COPY.stop}: ${p.unsubUrl}`,
-    `Sent by Open Artifacts, self-hosted at ${appHost}.`,
+    footer,
   ].join("\n\n");
 
   const metaHtml = roleLabel
@@ -310,7 +314,7 @@ function renderInvitedCommentEmail(p: {
         <tr>
           <td class="oa-pad" style="padding:20px 40px 32px 40px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
             <p class="oa-muted" style="margin:0;font-size:13px;line-height:20px;color:#5F6670;">${e(footerBecause)} <a href="${e(p.unsubUrl)}" target="_blank" class="oa-link" style="color:#2350D0;text-decoration:underline;">${e(COPY.stop)}</a></p>
-            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">Sent by Open Artifacts, self-hosted at ${e(appHost)}.</p>
+            <p class="oa-muted" style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#5F6670;">${e(footer)}</p>
           </td>
         </tr>
       </table>

@@ -7,7 +7,7 @@ import type { Env } from "../env.js";
 import { escapeHtml } from "../mcp/template.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { SETUP_REMINDER_HTML, SETUP_REMINDER_TXT } from "./email-templates.js";
-import { type EmailContent, fill, oneLine } from "./templates.js";
+import { type EmailContent, fill, oneLine, senderFooter } from "./templates.js";
 
 export const REMIND_COPY = {
   // The email's own words are in design/emails/setup-reminder.*.
@@ -63,6 +63,7 @@ export async function verifyRemindOffToken(
  * the design's subject and body, the setup line, and "Don't remind me".
  */
 export function setupReminderEmail(p: {
+  hosted?: boolean;
   instance: string;
   recipient: string;
   /** The app origin (appOrigin); every link points only here. */
@@ -78,7 +79,7 @@ export function setupReminderEmail(p: {
   const values = {
     instanceName: oneLine(p.instance, 80),
     recipientEmail: oneLine(p.recipient, 320),
-    appHost: url.host,
+    senderFooter: senderFooter(url.host, p.hosted),
     logoUrl: new URL("/email/logo@2x.png", url.origin).href,
     setupLine: oneLine(p.setupLine, 2000),
     offUrl: off.href,

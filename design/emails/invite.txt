@@ -26,4 +26,4 @@ Step-by-step guide: https://open-artifacts.com/docs/claude-and-chatgpt/
 
 You got this because {{inviterName}} added {{recipientEmail}} on {{instanceName}}. If you weren't expecting it, you can ignore this email.
 
-Sent by Open Artifacts, self-hosted at {{appHost}}.
+{{senderFooter}}

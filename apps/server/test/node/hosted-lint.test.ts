@@ -49,6 +49,12 @@ const READS: Record<string, string> = {
     "fail closed: hosted code login requires Turnstile, so email sign-in is not usable without it (#3087)",
   "services/login.ts: loginEditable":
     "tightens (#2520, #2802): only a hosted install whose invocation carries the platform's LOGIN gate and LOGIN_EDITABLE prop may change its login domains; self-host sets them in setup, hosted without the gate (prod, until it is bound) changes nothing",
+  "services/comment-email.ts: (anonymous)":
+    "reports the installation mode in the invited comment email footer",
+  "services/members.ts: (anonymous)":
+    "reports the installation mode in the invitation email footer",
+  "services/setup-reminder.ts: (anonymous)":
+    "reports the installation mode in the setup reminder email footer",
   "services/shares.ts: emailShare":
     "tightens (#2590): hosted sends from our own domain, so outside share emails have daily limits (per member, per instance, lower in a trial); self-host sends as before, without them",
   "routes/codes.ts: (anonymous)":

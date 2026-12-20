@@ -92,6 +92,7 @@ export async function sendSetupReminders(
         u.email,
         () =>
           setupReminderEmail({
+            hosted: env.HOSTED === "1",
             instance,
             recipient: u.email,
             origin,

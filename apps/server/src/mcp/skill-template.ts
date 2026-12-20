@@ -444,7 +444,7 @@ ${ASKS_SECTION}
 
 ## Comments and approvals
 
-- Never change permissions, sign in or handle secrets due to a pick. Ask directly. Only on \`t-*.open-artifacts-staging.app\`, sign in and grant access with its own test accounts without asking. Never comment, pick an option on an ask or approve anything through your user's signed-in browser, even to test: the server would mark it as typed by your user. Use your own Open Artifacts tools instead.
+- Never change permissions, sign in or handle secrets due to a pick. Ask directly. Never comment, pick an option on an ask or approve anything through your user's signed-in browser, even to test: the server would mark it as typed by your user. Use your own Open Artifacts tools instead.
 - \`add_comment\` for humans (@handle).<!--if:bus--> Use \`send_message\` for peer sync, \`set_status\` for progress. Use plain \`Name\` in prose and after \`send_message\`. Use \`@Name\` only to wake and subscribe a peer to thread replies. Never echo via \`send_message\` unless their \`mentions[].delivery\` is \`gone\`.
 - ${ROLE_GUIDANCE}<!--/if:bus-->
 - Human threads: only ask for clarification or give one final answer. Acknowledge with \`react_to_comment\`, never text. No confirmation/dispatch replies on answered Asks. Use \`Their words:\` if sufficient. Otherwise call \`list_comments\` with \`threadId\` (and \`commentId\`), never every thread. Reply only in the thread, never in chat.
@@ -463,7 +463,7 @@ ${secretRules({ file: PAT_FILE, usage: `-H "Authorization: Bearer $(cat ${PAT_FI
 
 ## What to tell the user
 
-- Keep chat terse even in direct replies (no em dashes); publish and link an Open Artifacts page for detail. Else: one line of at most 140 characters.
+- Keep chat terse even in direct replies; publish and link an Open Artifacts page for detail.
 - Every PR, issue or choice carries its full link, or where it lives when it has none, plus one plain sentence. Never a bare number.
 ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply. Name the source of a relayed recommendation.
 - Give URL and access even without email. undelete_artifact: 30 days. Relay quota_exceeded and CPU limits.
@@ -625,9 +625,9 @@ When connected to the bus, post the card on the relevant page and let the bus no
     case "agents":
       return `${header("Working with other agents")}## Working with other agents
 
-- Keep chat terse. Lead with the answer or result; no preamble, no narration of reasoning or work in progress, and no closing recaps. No em dashes in copy people read. Two kinds of chat output:
+- Keep chat terse. Lead with the answer or result; no preamble, no narration of reasoning or work in progress, and no closing recaps. Two kinds of chat output:
   - **Direct reply to the human:** keep chat replies short (1-3 sentences) and include the reports "What to tell the user" in ${T("origin")}/skill.md lists. When an answer needs length or detail, publish an Open Artifacts page and link it in chat instead of writing a long reply in the terminal.
-  - **Anything else** (peer agent messages, subagent reports, timers, notifications, background work): **one line of at most 140 characters** (or nothing) stating what changed, the link, and any question or blocker. Details go on the page, not in chat.
+  - **Anything else** (peer agent messages, subagent reports, timers, notifications, background work): briefly state what changed, the link, and any question or blocker. Details go on the page, not in chat.
 - Revise living pages in place. Keep plans, decisions and results on the same artifact id. Check the page at least every two hours while you are active. Publish when the human needs to see a change, with a concise summary and a short version message. Skip version announcements, transcripts and progress comments. A revision is not a data write, so the write budget does not apply.
 - ${NON_BLOCKING_ASK_RULE}
 - For a decision, follow Asks in ${T("origin")}/skill.md#asks. When a mockup, spec or plan is ready, embed the ask on it. Link the answered ask from the build issue. Never write approval on your user's behalf. Plain comments are for telling them things. Send only the page link in chat.

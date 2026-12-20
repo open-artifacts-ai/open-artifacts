@@ -140,11 +140,11 @@ function toolSections(md: string): Map<string, string> {
 const GA_SKILL_OFF = "folders.enabled=false,docs.suggesting_and_ask_bar=false";
 
 describe("skill.md drift", () => {
-  it("enforces terse chat, Open Artifacts page-for-detail, and 140-char non-user output", async () => {
+  it("guides concise chat without internal staging or style rules", async () => {
     const core = await skill();
     expect(core).toContain("Keep chat terse even in direct replies");
     expect(core).toContain("publish and link an Open Artifacts page");
-    expect(core).toContain("one line of at most 140 characters");
+    expect(core).not.toMatch(/140 char|t-\*|em dashes/i);
     expect(core).not.toContain("under 140");
 
     const agents = await skillPart("agents");
@@ -153,8 +153,7 @@ describe("skill.md drift", () => {
     expect(agents).toContain(
       "publish an Open Artifacts page and link it in chat",
     );
-    expect(agents).toContain("one line of at most 140 characters");
-    expect(agents).toContain("No em dashes in copy people read.");
+    expect(agents).not.toMatch(/140 char|t-\*|em dashes/i);
     expect(agents).not.toMatch(/answer fully/i);
   });
 
@@ -629,7 +628,7 @@ describe("skill.md drift", () => {
       "Two kinds of chat output:",
       "no narration of reasoning or work in progress",
       "publish an Open Artifacts page and link it in chat instead of writing a long reply in the terminal",
-      "one line of at most 140 characters",
+      "briefly state what changed",
       "the first element inside `<body>` is that link",
       '<p><a href="PARENT_URL" target="_blank" rel="noopener">← PARENT_TITLE</a></p>',
       "PARENT_URL is the parent artifact's /a/<id> view URL and PARENT_TITLE its title",

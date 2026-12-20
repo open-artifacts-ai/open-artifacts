@@ -198,6 +198,7 @@ jobs:
           LANDING_V10: "true"
           GITHUB_TOKEN: ${{ github.token }}
           HOSTED_SIGNUP_URL: https://signup.open-artifacts.app/
+          SIGNED_WINDOWS_INSTALLER_SHA256: ${{ vars.SIGNED_WINDOWS_INSTALLER_SHA256 }}
           # Match Open Artifacts Hosted (EU Cloud, project 338859).
           # Enable cookieless tracking there before setting the public token.
           # An empty key keeps analytics off. Never use a personal API key.
