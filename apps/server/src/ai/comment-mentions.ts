@@ -12,7 +12,7 @@ import type { HostedAiToolContext } from "./tools.js";
 
 // A target must come from the current typed request. A tag in a quoted
 // comment, a model-generated body, a page or an earlier request never counts.
-export function requestedName(prompt: string) {
+function requestedName(prompt: string) {
   const match =
     /^\s*(?:@assistant[,:]?\s+)?(?:please\s+)?(?:mention|tag|notify)\s+@([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)(?=$|[\s,:!]|\.$)/i.exec(
       prompt,
@@ -23,7 +23,7 @@ export function requestedName(prompt: string) {
     : undefined;
 }
 
-export type MentionRequest = { triggerId: string; prompt: string };
+type MentionRequest = { triggerId: string; prompt: string };
 export async function resolveRequestedMention(
   ctx: HostedAiToolContext,
   request: MentionRequest,
@@ -97,7 +97,7 @@ export async function resolveRequestedMention(
     )
   )
     return;
-  return { key: target.key, name, request, used: false };
+  return { key: target.key, request, used: false };
 }
 
 export function mentionReceipt(comment: Comment) {

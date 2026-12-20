@@ -122,7 +122,7 @@ export type HostedAiToolContext = {
   artifactId?: string;
   /** Optional default thread id (e.g. the comment thread that mentioned @Assistant). */
   threadId?: string;
-  /** Mutable tracker for side effects recorded during the turn. */
+  /** Single-use authorization derived from the typed trigger, rechecked before delivery. */
   mention?: Awaited<ReturnType<typeof resolveRequestedMention>>;
   images: TurnImages;
   effects: HostedAiToolSideEffects;
@@ -1067,9 +1067,7 @@ export async function executeHostedAiTool(
             input.ask ||
             input.anchor ||
             input.mentions[0]?.key !== target.key ||
-            ctx.effects.postedComments.length ||
-            (await resolveRequestedMention(ctx, target.request))?.key !==
-              target.key
+            ctx.effects.postedComments.length
           )
             throw new ApiError(
               "forbidden",
@@ -1077,6 +1075,14 @@ export async function executeHostedAiTool(
             );
           // An ambiguous write failure must not result in a second notification.
           target.used = true;
+          if (
+            (await resolveRequestedMention(ctx, target.request))?.key !==
+            target.key
+          )
+            throw new ApiError(
+              "forbidden",
+              "The requested agent is no longer available for this mention.",
+            );
         }
         // #1218 Memory Guard (#4333): thread-only writes on a memory page are allowed,
         // while cross-page ask replaces or ask slots on memory are refused.

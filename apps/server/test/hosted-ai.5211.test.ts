@@ -3201,7 +3201,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
     }
 
     describe("explicit hosted mentions", () => {
-      async function mentionFixture(prompt: string) {
+      async function mentionFixture(prompt: string, alreadyMentioned = false) {
         const id = alicePrivateId;
         const user = aliceMember;
         const address = { namespace: "review", name: "Product" };
@@ -3211,7 +3211,11 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         ]);
         const root = await api(app as never, R.comments(id), alice.cookie, {
           method: "POST",
-          body: { anchor: { kind: "note" }, body: prompt },
+          body: {
+            anchor: { kind: "note" },
+            body: prompt,
+            ...(alreadyMentioned ? { mentions: [{ key }] } : {}),
+          },
         });
         expect(root.status).toBe(201);
         const { id: threadId, comments } = (await root.json()) as {
@@ -3246,6 +3250,27 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         ctx.mention = await resolveRequestedMention(ctx, request);
         return { ctx, input, deliver, key, request, address };
       }
+      it("does not retag an agent the user already notified", async () => {
+        const { ctx, input, deliver } = await mentionFixture(
+          "Mention @Product",
+          true,
+        );
+        expect(ctx.mention).toBeUndefined();
+        expect((await executeHostedAiTool(ctx, "add_comment", input)).ok).toBe(
+          false,
+        );
+        expect(deliver).not.toHaveBeenCalled();
+      });
+      it("allows only one concurrent call with the same target", async () => {
+        const { ctx, input, deliver } =
+          await mentionFixture("Mention @Product");
+        const outcomes = await Promise.all([
+          executeHostedAiTool(ctx, "add_comment", input),
+          executeHostedAiTool(ctx, "add_comment", input),
+        ]);
+        expect(outcomes.filter((r) => r.ok)).toHaveLength(1);
+        expect(deliver).toHaveBeenCalledTimes(1);
+      });
       it("exposes one allowed key and records actual delivery with one wake, even if the model repeats it", async () => {
         const { ctx, input, deliver, key, request, address } =
           await mentionFixture("Please mention @Product about this review.");
