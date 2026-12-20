@@ -470,7 +470,11 @@ it.each([false, true])(
                   id: "read",
                   function: {
                     name: "get_artifact",
-                    arguments: JSON.stringify({ id }),
+                    arguments: JSON.stringify(
+                      unified
+                        ? { id, find: "hidden", includeContent: true }
+                        : { id },
+                    ),
                   },
                 },
               ],
@@ -501,5 +505,6 @@ it.each([false, true])(
       },
     });
     expect(JSON.stringify(calls)).not.toContain("hidden instruction");
+    expect(calls[1]?.at(-1)?.content).not.toContain("matches");
   },
 );

@@ -1375,8 +1375,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
     collection: string,
     q: DataQueryInput,
     maxBytes: number,
+    touch?: AgentTouch,
   ): Page<DataDoc | OversizedDataDocSummary> {
-    return this.queryPage(collection, q, undefined, maxBytes);
+    return this.queryPage(collection, q, touch, maxBytes);
   }
 
   private queryPage(
