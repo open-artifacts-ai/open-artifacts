@@ -5,7 +5,7 @@ import {
   MCP_DEFAULT_JSON_BUDGET_BYTES,
   utf8Bytes,
 } from "../src/mcp/size-budget.js";
-import { renderSkill } from "../src/mcp/skill.js";
+import { renderSkill, renderSkillPart } from "../src/mcp/skill.js";
 import {
   renderSkillPartTemplate,
   renderSkillTemplate,
@@ -188,9 +188,16 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
 // Match the staging host and flag profiles in the core skill budget test.
 const formats =
   "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar";
-it.each(["1", ""])(
-  "routes subagent drafts and Asks through the linked parent (HOSTED=%s, #5302)",
-  async (HOSTED) => {
+const parentAskRule =
+  "Ephemeral subagents never post Asks. The linked parent session posts them so answers route back.";
+it.each([
+  ["1", "bus,spaces"],
+  ["1", ""],
+  ["", "bus,spaces"],
+  ["", ""],
+])(
+  "routes subagent drafts and Asks through the linked parent (HOSTED=%s, FEATURES=%s, #5302)",
+  async (HOSTED, FEATURES) => {
     for (const [profile, DOCS_PREVIEW, FLAG_OVERRIDES] of [
       [
         "off",
@@ -204,10 +211,16 @@ it.each(["1", ""])(
         APP_HOST: "t-3167-live.open-artifacts-staging.app",
         PLAN: "paid",
         HOSTED,
-        FEATURES: "bus,spaces",
+        FEATURES,
         DOCS_PREVIEW,
         FLAG_OVERRIDES,
       });
+      const guide = await renderSkillPart("asks", env);
+      expect(guide, profile).toContain(parentAskRule);
+      expect(utf8Bytes(guide), profile).toBeLessThan(
+        MCP_DEFAULT_JSON_BUDGET_BYTES,
+      );
+      expect(guide, profile).not.toContain("\u2014");
       for (const harness of [
         undefined,
         ...(Object.keys(harnessSkills) as Harness[]),
@@ -222,10 +235,8 @@ it.each(["1", ""])(
         expect(publishing, label).toContain(
           "Return drafts or save files to disk for the linked parent to publish.",
         );
-        expect(asks, label).toContain(
-          "Ephemeral subagents never post Asks. The linked parent session posts them so answers route back.",
-        );
-        expect(utf8Bytes(md), label).toBeLessThanOrEqual(
+        expect(asks, label).toContain(parentAskRule);
+        expect(utf8Bytes(md), label).toBeLessThan(
           MCP_DEFAULT_JSON_BUDGET_BYTES,
         );
         expect(md, label).not.toContain("\u2014");
