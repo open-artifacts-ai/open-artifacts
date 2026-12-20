@@ -1,4 +1,5 @@
 import {
+  AI_CREDIT_AUTO_RELOAD_DEFAULTS,
   AiCreditsAutoReloadPatchSchema,
   AiCreditsCheckoutInputSchema,
   BillingCheckoutInputSchema,
@@ -298,10 +299,16 @@ export function mountBilling(app: AppType): void {
         { path: "monthlyCapMicroUsd" },
       );
     }
+    // oa-<p>-billing rejects retired packUsd (5 | 20) with 400 bad_pack even when
+    // enabled === false. Pass wire-valid default packUsd (10) on disable while
+    // keeping tenant D1 auto_reload_pack_usd untouched at the stored legacy value.
+    const wirePackUsd = isAiCreditPackUsd(nextPackUsd)
+      ? nextPackUsd
+      : AI_CREDIT_AUTO_RELOAD_DEFAULTS.packUsd;
     await syncAutoReloadToBilling(c.env, {
       enabled: patch.enabled,
       thresholdMicroUsd: nextThreshold,
-      packUsd: nextPackUsd,
+      packUsd: wirePackUsd,
       monthlyCapMicroUsd: nextMonthlyCap,
       userId: user.id,
     });

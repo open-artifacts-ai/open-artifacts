@@ -1413,19 +1413,14 @@ export async function updateAutoReloadConfig(
   const storedPackUsd = current
     ? normalizeStoredPackUsd(current.auto_reload_pack_usd)
     : AI_CREDIT_AUTO_RELOAD_DEFAULTS.packUsd;
-  if (
-    patch.enabled &&
-    patch.packUsd === undefined &&
-    !isAiCreditPackUsd(storedPackUsd)
-  ) {
+  const nextPackUsd: AiConfirmedTopupPackUsd = patch.packUsd ?? storedPackUsd;
+  if (patch.enabled && !isAiCreditPackUsd(nextPackUsd)) {
     throw new ApiError(
       "bad_request",
       "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
       { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
     );
   }
-
-  const nextPackUsd: AiConfirmedTopupPackUsd = patch.packUsd ?? storedPackUsd;
   const nextThreshold =
     patch.thresholdMicroUsd ??
     current?.auto_reload_threshold_micro_usd ??

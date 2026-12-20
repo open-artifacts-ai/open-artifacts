@@ -13,7 +13,6 @@
 //   never double-credit.
 import {
   AI_CREDIT_PACKS,
-  type AiConfirmedTopupPackUsd,
   type AiCreditPackUsd,
   type AiCreditsAutoReloadPatch,
   type AiCreditsCheckoutResponse,
@@ -119,14 +118,14 @@ export async function syncAutoReloadToBilling(
   config: {
     enabled: boolean;
     thresholdMicroUsd: number;
-    packUsd: AiConfirmedTopupPackUsd;
+    packUsd: AiCreditPackUsd;
     monthlyCapMicroUsd: number;
     scopeId?: string;
     userId?: string;
   },
   now = Date.now(),
 ): Promise<void> {
-  if (config.enabled && !isAiCreditPackUsd(config.packUsd)) {
+  if (!isAiCreditPackUsd(config.packUsd)) {
     throw new ApiError(
       "bad_request",
       "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
