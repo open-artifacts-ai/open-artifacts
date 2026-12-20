@@ -220,11 +220,12 @@ export async function invokeWorkersAiChat(
   }
   const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
   const payload: Record<string, unknown> = {
-    messages: input.messages.map((m) =>
-      m.role === "user" && Array.isArray(m.content)
+    messages: input.messages.map((m) => {
+      const { role, content } = m;
+      return role === "user" && Array.isArray(content)
         ? {
-            role: m.role,
-            content: m.content.map((p) =>
+            role,
+            content: content.map((p) =>
               p.type === "text"
                 ? p
                 : {
@@ -233,8 +234,8 @@ export async function invokeWorkersAiChat(
                   },
             ),
           }
-        : m,
-    ),
+        : m;
+    }),
     reasoning_effort:
       input.reasoningEffort ?? HOSTED_AI_DEFAULT_REASONING_EFFORT,
     ...(input.maxTokens !== undefined ? { max_tokens: input.maxTokens } : {}),
