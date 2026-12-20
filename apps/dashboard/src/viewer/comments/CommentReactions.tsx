@@ -46,7 +46,7 @@ export function ReactionQuickBar({
     const queryTargets = () => {
       const chips = [
         ...row.querySelectorAll(
-          "button[data-mention-chip], .ask-undo .snack button",
+          "button[data-mention-chip], .ask-undo .snack button, .ask-undo-actions button, .ask-undo-actions a",
         ),
       ];
       if (reactions?.length)
@@ -59,6 +59,13 @@ export function ReactionQuickBar({
     const measure = () => {
       const chips = queryTargets();
       if (observer) {
+        const active = new Set<Element>(chips);
+        for (const prev of observed) {
+          if (!active.has(prev)) {
+            observer.unobserve(prev);
+            observed.delete(prev);
+          }
+        }
         for (const chip of chips) {
           if (!observed.has(chip)) {
             observed.add(chip);

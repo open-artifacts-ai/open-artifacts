@@ -278,7 +278,8 @@
   .stab:hover {
     color: var(--oa-text);
   }
-  .stab[aria-selected="true"] {
+  .stab[aria-selected="true"],
+  &.oa-tray-shelf .stab:first-child {
     color: var(--oa-text);
     font-weight: 650;
     /* Inset shadow avoids bottom clipping inside the overflow-x scroller. */
@@ -552,8 +553,20 @@
   background: var(--oa-text-2);
 }
 
-/* Larger coarse-pointer devices keep 44px hit areas above the 600px mobile bar. */
+/* Larger coarse-pointer devices keep 44px hit areas above the 600px mobile bar.
+   Allow bars and action groups to wrap cleanly so targets never overlap the
+   identity group or visibility badge on constrained 601px+ viewports. */
 @media (pointer: coarse) {
+  :is([data-topnav-bar1], [data-topnav-bar2]) {
+    flex-wrap: wrap;
+  }
+  [data-topnav-bar2] > div:first-child {
+    min-width: min(200px, 100%);
+  }
+  [data-topnav-bar2] [data-topnav-actions] {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
   :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn {
     min-width: 44px;
     min-height: 44px;

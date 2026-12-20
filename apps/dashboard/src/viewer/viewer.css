@@ -4475,8 +4475,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 .oa-slides-h-dot {
   position: absolute;
-  width: 10px;
-  height: 10px;
+  width: clamp(5px, 38%, 10px);
+  height: clamp(5px, 38%, 10px);
   border-radius: 2px;
   background: var(--oa-surface);
   border: 2px solid var(--oa-accent);
@@ -4490,29 +4490,29 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   display: block;
 }
 
-/* Keep corner handles fully inside the rounded overflow:hidden canvas even on
-   full-canvas or edge-aligned elements so every handle stays hit-testable. */
+/* Keep corner handles fully inside the rounded overflow:hidden canvas and
+   distinct on 8% min-height shapes (16.2px tall at 360px canvas width). */
 .oa-slides-h-dot.h-tl {
-  top: 2px;
-  left: 2px;
+  top: 1px;
+  left: 1px;
   cursor: nwse-resize;
 }
 
 .oa-slides-h-dot.h-tr {
-  top: 2px;
-  right: 2px;
+  top: 1px;
+  right: 1px;
   cursor: nesw-resize;
 }
 
 .oa-slides-h-dot.h-bl {
-  bottom: 2px;
-  left: 2px;
+  bottom: 1px;
+  left: 1px;
   cursor: nesw-resize;
 }
 
 .oa-slides-h-dot.h-br {
-  bottom: 2px;
-  right: 2px;
+  bottom: 1px;
+  right: 1px;
   cursor: nwse-resize;
 }
 
@@ -4536,7 +4536,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 .oa-slides-cv-dim-pill.is-inside {
   top: 4px;
-  left: 4px;
+  left: 16px;
 }
 
 .canvas-interactive .oa-slides-cv-el.selected .oa-slides-cv-dim-pill {

@@ -264,11 +264,16 @@
 
 /* Keep floating quick reactions from intercepting active countdown controls on
    narrow shelves (320px/360px). Restrict to :not(.sent) so reactions stay
-   available during the 5-minute post-send Unsend window. */
+   available during the 5-minute post-send Unsend window, and reserve bottom
+   clearance when post-send action links/snack sit inside the comment card so
+   floating reactions never cover "Add to your answer", Change, or Unsend. */
 [data-comment]:has(.ask-undo .snack:not(.sent))
 [data-reaction-bar]:not(.self-start) {
   visibility: hidden;
   pointer-events: none;
+}
+[data-comment]:has(.ask-undo .snack.sent, .ask-undo-actions) {
+  padding-bottom: 30px;
 }
 
 /* Keep addendum editor >= 16px on touch / hover-none / narrow viewports so iOS
