@@ -770,7 +770,10 @@ export async function runHostedAiTurn(
           );
           const cost = calculateTurnCostMicroUsd(model, {
             ...usage,
-            inputTokens: usage.inputTokens - usage.cachedInputTokens,
+            inputTokens: Math.max(
+              0,
+              usage.inputTokens - usage.cachedInputTokens,
+            ),
           }).costMicroUsd;
           await pauseHostedAi(
             env,

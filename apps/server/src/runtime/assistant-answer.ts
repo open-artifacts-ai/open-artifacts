@@ -1,4 +1,6 @@
 import { HOSTED_AI_IDENTITY_ID } from "@oa/shared";
+import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
+import { isTyped } from "../services/comment-provenance.js";
 import {
   getThread,
   participantsOf,
@@ -56,8 +58,7 @@ export function answerContext(sql: SqlStorage, task: AnswerTask) {
     ?.some(
       (p) =>
         !p.removed &&
-        p.owner === task.userId &&
-        p.identity?.identityId === HOSTED_AI_IDENTITY_ID,
+        (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)),
     );
   if (!active) return null;
   const prompt = t.comments
@@ -67,10 +68,8 @@ export function answerContext(sql: SqlStorage, task: AnswerTask) {
       (p) =>
         (!task.requestId || p.id === task.requestId) &&
         !p.deleted &&
-        p.author.kind === "user" &&
+        isTyped(p.author) &&
         p.author.ref === task.userId &&
-        p.author.typed &&
-        !p.author.agent &&
         !p.author.ownWordsMirror,
     );
   if (!prompt || prompt.editedAt || !prompt.body.trim()) return null;
@@ -85,9 +84,8 @@ export function answerContext(sql: SqlStorage, task: AnswerTask) {
       answer: null,
     };
   if (
-    answer.by.kind !== "user" ||
-    !answer.by.typed ||
-    answer.by.agent ||
+    answer.notificationApproval ||
+    !isTyped(answer.by) ||
     answer.by.ref !== task.userId ||
     answer.startedFromOptionId ||
     (ask.history?.filter((p) => p.decision).length ?? 0) > 1

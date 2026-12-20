@@ -8,8 +8,8 @@ import {
   HOSTED_AI_IDENTITY_ID,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
-import { canCtx, meetsLevel } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
+import { can, capsReads } from "../auth/policy.js";
 import { billingOn } from "../billing/plan.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
@@ -64,9 +64,12 @@ export async function executeAnswer(
       auth.caller,
       artifactId,
       "comments.write",
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof ApiError) return null;
+      throw error;
+    });
     if (
-      proof.artifact.comments !== 1 ||
+      proof?.artifact.comments !== 1 ||
       proof.sealed ||
       !meetsLevel(proof.level, "editor")
     )
@@ -100,7 +103,7 @@ export async function executeAnswer(
         caller,
         moderator,
         guest: false,
-        capped: false,
+        capped: capsReads(capOfCaller(caller)),
       },
       (now() >= task.expiresAt ? expired : text).slice(0, COMMENT_BODY_MAX),
       {},
@@ -193,11 +196,13 @@ export async function executeAnswer(
         return await post(expired);
     }
     await status(true);
-    if (!(await current()) || now() >= task.expiresAt) return false;
-    const result = await (model === HOSTED_AI_DEFAULT_MODEL
-      ? invokeWorkersAiChat(env, input)
-      : assistant(env, userId).step(input)
-    ).catch(() => null);
+    if (!(await current())) return false;
+    if (now() >= task.expiresAt) return await post(expired);
+    const invoke = async () =>
+      model === HOSTED_AI_DEFAULT_MODEL
+        ? invokeWorkersAiChat(env, input)
+        : assistant(env, userId).step(input);
+    const result = await invoke().catch(() => null);
     if (!result) return await post(expired);
     if (reservation) {
       const reservationId = reservation;
@@ -208,7 +213,7 @@ export async function executeAnswer(
         reservationId,
         model,
         usage: {
-          inputTokens: inputTokens - cachedInputTokens,
+          inputTokens: Math.max(0, inputTokens - cachedInputTokens),
           cachedInputTokens,
           outputTokens,
         },

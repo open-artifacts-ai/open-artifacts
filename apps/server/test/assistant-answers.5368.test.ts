@@ -13,6 +13,7 @@ import { app } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
+import type { AnswerTask } from "../src/runtime/assistant-answer.js";
 import { runtimeStub } from "../src/runtime/do.js";
 import { addMute } from "../src/services/inbox-mutes.js";
 import { getUser } from "../src/services/users.js";
@@ -169,6 +170,92 @@ describe("Assistant Ask resumption", () => {
     expect((await f.thread()).comments.at(-1)?.body).toBe("Compact fits.");
     expect(await f.states()).toEqual([]);
   });
+  it("resumes the request owner when another member first brought Assistant into the thread", async () => {
+    const f = await fixture();
+    const first = await login(`first-${newId().toLowerCase()}@x.com`, "member");
+    const task = await runInDurableObject(f.stub, async (_, state) => {
+      const sql = state.storage.sql;
+      // The participant row is shared. Its owner is fixed at first insertion.
+      sql.exec(
+        "update comment_participants set owner=? where thread_id=?",
+        first.userId,
+        f.threadId,
+      );
+      const row = sql
+        .exec<{ task: string }>("delete from assistant_asks returning task")
+        .one();
+      return JSON.parse(row.task) as AnswerTask;
+    });
+    const stub = runtimeStub(env, f.id);
+    await stub.pauseHostedAi(
+      { ...task, requestId: "", userId: first.userId },
+      "Which layout works for this page?",
+    );
+    await stub.pauseHostedAi(
+      { ...task, requestId: "" },
+      "Which layout works for this page?",
+    );
+    await f.pick();
+    await f.drain();
+    expect(f.inputs).toHaveLength(1);
+    expect((await f.thread()).comments.at(-1)?.author.ref).toBe(f.user.userId);
+  });
+  it("never resumes a notification approval that races initial settlement", async () => {
+    const f = await fixture();
+    const task = await runInDurableObject(f.stub, async (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "update comment_asks set options=json_set(options,'$[0].label','Approve') where comment_id=?",
+        f.ask.commentId,
+      );
+      return JSON.parse(
+        sql
+          .exec<{ task: string }>("delete from assistant_asks returning task")
+          .one().task,
+      ) as AnswerTask;
+    });
+    const stub = runtimeStub(env, f.id);
+    const result = await stub.commentsAnswer({
+      threadId: f.threadId,
+      commentId: f.ask.commentId,
+      by: { kind: "user", ref: f.user.userId, typed: true },
+      optionId: "short",
+      notificationApproval: true,
+      canDecide: true,
+      guest: false,
+      rate: `u:${f.user.userId}`,
+    });
+    expect(result.comment.ask?.answer?.notificationApproval).toBe(true);
+    await stub.pauseHostedAi(
+      { ...task, requestId: "" },
+      "Which layout works for this page?",
+    );
+    expect(await f.states()).toEqual([]);
+    await f.drain();
+    expect(f.inputs).toHaveLength(0);
+  });
+  it.each(["prompt", "answer"])(
+    "rejects copied %s provenance even when the typed bit survived",
+    async (field) => {
+      const f = await fixture();
+      await f.pick();
+      await runInDurableObject(f.stub, async (_, state) => {
+        if (field === "prompt")
+          state.storage.sql.exec(
+            "update comments set author=json_set(author,'$.origin','copy') where thread_id=? and id!=?",
+            f.threadId,
+            f.ask.commentId,
+          );
+        else
+          state.storage.sql.exec(
+            "update comment_asks set answer=json_set(answer,'$.by.origin','copy') where comment_id=?",
+            f.ask.commentId,
+          );
+      });
+      await f.drain();
+      expect(f.inputs).toEqual([]);
+    },
+  );
   it("does not arm with the flag off", async () => {
     const f = await fixture(`${HOSTED_AI_FLAG}=true`);
     await f.pick();

@@ -577,11 +577,7 @@ create table if not exists hosted_ai_jobs (
 );
 ${AGENT_RUN_SCHEMA}
 ${VIEWER_SCHEMA}
-${COMMENTS_SCHEMA}
-create table if not exists assistant_asks (
-  comment_id text primary key references comments(id) on delete cascade,
-  task text not null, consumed integer not null default 0
-);`;
+${COMMENTS_SCHEMA}`;
 
 /** presence_unbound is logged once per isolate on the accept path. */
 let unboundLogged = false;
@@ -3255,7 +3251,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
         !!context.answer && this.queueAnswer(task.commentId, context.answer.at)
       );
     });
-    if (queued) await this.armAt(this.now());
+    if (queued) await this.armAnswer();
+  }
+
+  private armAnswer() {
+    const now = this.now();
+    return this.armAt(
+      this.hostedAiDraining ? now + HOSTED_AI_JOB_LEASE_MS : now,
+    );
   }
 
   /** Called inside the pick transaction. Never store a second copy of the
@@ -4233,6 +4236,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         });
         if (isDecider && !keepTyped)
           setAnswer(this.sql, a.commentId, {
+            ...(a.notificationApproval
+              ? { notificationApproval: true as const }
+              : {}),
             ...(startedFromOptionId ? { startedFromOptionId } : {}),
             optionId: a.optionId,
             ...(words !== undefined ? { ownWords: words } : {}),
@@ -4273,7 +4279,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     });
     if (!a.mobile || !out.unchanged) this.broadcastComments();
     if (queued)
-      await this.armAt(this.now()).catch(() =>
+      await this.armAnswer().catch(() =>
         logWarn("hosted_ai_resume_failed", "queue"),
       );
     return this.indexedWords(out);
