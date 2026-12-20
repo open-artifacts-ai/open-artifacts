@@ -35,7 +35,7 @@ export function UpdatePopover({
             gap: 8,
           }}
         >
-          <strong style={{ fontSize: 13 }}>
+          <strong style={{ fontSize: "var(--oa-text-sm)", fontWeight: 600 }}>
             Downloading v{updateState.version}
           </strong>
           <span className="oa-pill acc">{pct}%</span>
@@ -50,7 +50,12 @@ export function UpdatePopover({
         >
           <div className="oa-prog-fill" style={{ width: `${pct}%` }} />
         </div>
-        <div style={{ fontSize: 11.5, color: "var(--oa-text-muted)" }}>
+        <div
+          style={{
+            fontSize: "var(--oa-text-xs)",
+            color: "var(--oa-text-muted)",
+          }}
+        >
           Downloading quietly in the background. Keep writing without
           interruption.
         </div>
@@ -77,7 +82,7 @@ export function UpdatePopover({
           gap: 6,
         }}
       >
-        <strong style={{ fontSize: 13.5 }}>
+        <strong style={{ fontSize: "var(--oa-text-md)", fontWeight: 600 }}>
           Open Artifacts {updateState.version}
         </strong>
         <span className="oa-pill ok">Ready</span>
@@ -87,7 +92,7 @@ export function UpdatePopover({
           style={{
             margin: 0,
             paddingLeft: 16,
-            fontSize: 12,
+            fontSize: "var(--oa-text-xs)",
             color: "var(--oa-text-2)",
             display: "grid",
             gap: 3,
@@ -98,7 +103,12 @@ export function UpdatePopover({
           ))}
         </ul>
       )}
-      <div style={{ fontSize: 11.5, color: "var(--oa-text-muted)" }}>
+      <div
+        style={{
+          fontSize: "var(--oa-text-xs)",
+          color: "var(--oa-text-muted)",
+        }}
+      >
         Open tabs and Docs restore automatically.
       </div>
       <div

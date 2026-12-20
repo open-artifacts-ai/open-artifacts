@@ -84,10 +84,10 @@ export function QuitGuardDialog({
                 overflow: "hidden",
                 gap: 8,
                 padding: "9px 11px",
-                borderRadius: 8,
+                borderRadius: "var(--oa-radius-md)",
                 background: "var(--oa-surface-2)",
                 border: "1px solid var(--oa-divider)",
-                fontSize: 12.5,
+                fontSize: "var(--oa-text-sm)",
               }}
             >
               <span
@@ -116,7 +116,7 @@ export function QuitGuardDialog({
               <span
                 style={{
                   flexShrink: 0,
-                  fontSize: 11.5,
+                  fontSize: "var(--oa-text-xs)",
                   color: "var(--oa-text-muted)",
                 }}
               >

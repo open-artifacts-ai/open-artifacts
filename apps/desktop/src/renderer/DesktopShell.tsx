@@ -625,12 +625,18 @@ export function DesktopShell({
           ) : (
             <section className="oa-panel-body" aria-label="Synced Folders">
               <div className="oa-empty-drop">
-                <h1 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+                <h1
+                  style={{
+                    margin: 0,
+                    fontSize: "var(--oa-text-lg)",
+                    fontWeight: 600,
+                  }}
+                >
                   No synced folder linked yet
                 </h1>
                 <div
                   style={{
-                    fontSize: 13,
+                    fontSize: "var(--oa-text-sm)",
                     color: "var(--oa-text-2)",
                     maxWidth: 400,
                   }}

@@ -8,7 +8,7 @@
   .dialog-card {
     width: 100%;
     max-width: 500px;
-    border-radius: 13px;
+    border-radius: var(--oa-radius-lg);
     background: var(--oa-surface);
     border: 1px solid var(--oa-border);
     box-shadow: var(--oa-shadow-2);
@@ -18,17 +18,17 @@
     flex-direction: column;
   }
   .dlg-head {
-    padding: 16px 18px 12px;
+    padding: var(--oa-space-4) 18px var(--oa-space-3);
     border-bottom: 1px solid var(--oa-divider);
   }
   .dlg-head h2 {
     margin: 0;
-    font-size: 16px;
-    font-weight: 700;
+    font-size: var(--oa-text-lg);
+    font-weight: 600;
   }
   .dlg-head p {
-    margin: 4px 0 0;
-    font-size: 12.5px;
+    margin: var(--oa-space-1) 0 0;
+    font-size: var(--oa-text-sm);
     color: var(--oa-text-2);
   }
   .dlg-body {
@@ -48,16 +48,20 @@
     gap: 8px;
   }
   .choice-box {
-    padding: 12px 13px;
-    border-radius: 10px;
+    padding: var(--oa-space-3) 13px;
+    border-radius: var(--oa-radius-lg);
     border: 1px solid var(--oa-divider);
     background: var(--oa-surface-2);
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--oa-space-1);
     text-align: left;
     cursor: pointer;
     width: 100%;
+  }
+  .choice-box:focus-visible {
+    outline: 2px solid var(--oa-focus);
+    outline-offset: 2px;
   }
   .choice-box[aria-pressed="true"] {
     border-color: var(--oa-accent);
@@ -135,20 +139,28 @@
     border: none;
   }
   .destination {
-    padding: 9px 12px;
-    border-radius: 8px;
+    padding: 9px var(--oa-space-3);
+    border-radius: var(--oa-radius-md);
     background: var(--oa-surface-2);
     border: 1px solid var(--oa-divider);
-    font-size: 12.5px;
+    font-size: var(--oa-text-sm);
     color: var(--oa-text-2);
   }
   .destination select {
     font: inherit;
-    font-weight: 700;
+    font-weight: 500;
     max-width: 55%;
-    background: var(--oa-surface-2);
+    padding: 2px 6px;
+    background: var(--oa-surface);
     color: var(--oa-text);
-    border: none;
+    border: 1px solid var(--oa-border-strong);
+    border-radius: var(--oa-radius-md);
+  }
+  @media (pointer: coarse), (hover: none), (max-width: 767px) {
+    .destination select {
+      min-height: 36px;
+      font-size: max(16px, 1rem);
+    }
   }
   .drop-area > span,
   .dlg-foot > span,
@@ -177,12 +189,12 @@
     font: 500 12px var(--oa-font-mono);
   }
   .banner {
-    padding: 12px;
-    border-radius: 9px;
+    padding: var(--oa-space-3);
+    border-radius: var(--oa-radius-md);
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 12.5px;
+    gap: var(--oa-space-1);
+    font-size: var(--oa-text-sm);
     color: var(--oa-success);
     background: var(--oa-success-soft);
   }

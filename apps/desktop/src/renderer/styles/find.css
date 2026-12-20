@@ -13,30 +13,28 @@
   gap: 2px;
   padding: 6px;
   background: var(--oa-surface);
-  border-radius: 10px;
-  box-shadow:
-    var(--oa-shadow-2),
-    0 7px 21px -8px #11192f38;
+  border-radius: var(--oa-radius-lg);
+  box-shadow: var(--oa-shadow-2);
 }
 
 .oa-find-field {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--oa-space-2);
   flex: 1;
   min-width: 0;
-  height: 32px;
+  height: 30px;
   background: var(--oa-surface-2);
-  border: 1px solid var(--oa-border);
+  border: 1px solid var(--oa-border-strong);
   padding: 0 9px;
   border-radius: var(--oa-radius-md);
   color: var(--oa-text-muted);
-  margin-right: 4px;
+  margin-right: var(--oa-space-1);
 }
 
 .oa-find-field:focus-within {
-  box-shadow: 0 0 0 3px var(--oa-accent-soft);
-  border-color: var(--oa-accent);
+  box-shadow: 0 0 0 2px var(--oa-accent-soft);
+  border-color: var(--oa-focus);
   background: var(--oa-surface);
 }
 
@@ -52,8 +50,8 @@
   min-width: 0;
   background: transparent;
   color: var(--oa-text);
-  font-size: 13.5px;
-  line-height: 1.5;
+  font-size: var(--oa-text-sm);
+  line-height: 1.45;
 }
 
 .oa-find-field input::placeholder {
