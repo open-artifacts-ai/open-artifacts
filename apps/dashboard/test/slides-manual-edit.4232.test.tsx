@@ -2598,6 +2598,8 @@ describe("Live session lifecycle (#5272)", () => {
       {},
       { timeout: FIRST_LOAD_MS },
     );
+    expect(view.container.querySelector(".pr-dock,details,summary")).toBeNull();
+    expect(screen.getByText("Speaker notes (editor only)")).toBeVisible();
     await reportFirstSlide('iframe[title="Current slide preview"]');
     const take = screen.getByText("Take control here");
     await waitFor(() => expect(take).toBeEnabled());

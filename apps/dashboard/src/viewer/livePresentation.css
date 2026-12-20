@@ -538,9 +538,6 @@
     opacity: 0;
     pointer-events: none;
   }
-  .aud-label {
-    white-space: nowrap;
-  }
   .pr-head {
     flex-wrap: wrap;
   }
@@ -572,9 +569,6 @@
   .pc-head {
     overflow-wrap: anywhere;
     white-space: pre-wrap;
-  }
-  .pr-notes-k {
-    cursor: pointer;
   }
   .pr-dock {
     position: sticky;

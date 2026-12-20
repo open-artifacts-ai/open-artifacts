@@ -101,6 +101,9 @@ it("serializes writes, heartbeats, copies, hands off on conflict and stops after
     sessionId: "session",
     expectedVersion: 2,
   });
+  expect(
+    screen.getByText("Presenting live from another device (3 watching)"),
+  ).toBeVisible();
   await click(/Take control/);
   await click(/End live/);
   expect(send.mock.calls[4]?.[2]).toEqual({
@@ -243,7 +246,8 @@ it("ignores initial and in-flight reports when joining Slide 3 step 1", () => {
   expect(screen.queryByText("3/4")).toBeNull();
   report(2, 1);
   expect(screen.getByText("3/4")).toBeVisible();
-  expect(screen.getByText(/Following/)).toHaveTextContent("Ada");
+  expect(screen.getByText("Following")).toBeVisible();
+  expect(screen.getByText("Ada")).toBeVisible();
   expect(screen.queryByText(/Following paused/)).toBeNull();
   fireEvent.keyDown(window, { key: "ArrowLeft" });
   report(2, 0);

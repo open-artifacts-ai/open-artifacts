@@ -35,6 +35,7 @@ for (const width of [1280, 390])
         await expect(page.locator(".live-stage")).toHaveCount(0);
         return;
       }
+      await shot(page, "pre");
       await page.getByText(/Go live/).click();
       await expect(page.getByLabel("End live")).toBeEnabled();
       await shot(page, "present");
@@ -51,6 +52,22 @@ for (const width of [1280, 390])
           .locator('.os-page:not([hidden]) [data-slide-id="cover"]'),
       ).toBeVisible();
       await shot(audience, "banner");
+      // Hold the reconnect until its pill has been captured, independently
+      // of the network speed and the socket's reconnect backoff.
+      let drop: (() => Promise<void>) | undefined;
+      let resume: (() => void) | undefined;
+      const reconnect = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      let disconnected = false;
+      await audience.routeWebSocket(
+        `**${R.events(deck.id)}`,
+        async (socket) => {
+          if (disconnected) await reconnect;
+          socket.connectToServer();
+          drop = () => socket.close();
+        },
+      );
       await audience.getByText("Join live").click();
       await expect(audience).toHaveURL(`${APP + path}?live=1`);
       await expect(audience.getByText(/Following/)).toBeVisible();
@@ -66,6 +83,13 @@ for (const width of [1280, 390])
       await audience.getByLabel("Previous slide").click();
       await expect(slide("cover")).toBeVisible();
       await expect(audience.getByText(/Following paused/)).toBeVisible();
+      await expect(audience.locator(".aud-label")).toHaveCSS(
+        "white-space",
+        "normal",
+      );
+      await expect(audience.locator(".aud-label > span").last()).toHaveText(
+        "Slide 1/4",
+      );
       await shot(audience, "paused");
       await audience.getByText("Re-sync to presenter").click();
       await expect(slide("opportunity")).toBeVisible();
@@ -75,24 +99,70 @@ for (const width of [1280, 390])
       await remote.setViewportSize(viewport);
       await remote.emulateMedia({ colorScheme });
       await expect(remote.getByText("Take control here")).toBeEnabled();
-      await shot(remote, "handoff");
+      await expect(remote.locator(".handoff-strip > span")).toHaveText(
+        /^Presenting live from another device \(\d+ watching\)$/,
+      );
+      await shot(remote, "console-handoff");
       await remote.getByText("Take control here").click();
       await expect(remote.getByLabel("End live")).toBeEnabled();
       await expect(
         remote.getByText("Pause on the alignment metric."),
       ).toBeVisible();
       await shot(remote, "console");
-      await remote.getByText("Speaker notes (editor only)").click();
-      await expect(remote.locator("details")).not.toHaveAttribute("open", "");
-      await remote.getByText("Blank", { exact: true }).click();
+      await expect(remote.locator("details, summary")).toHaveCount(0);
+      const phone = width === 390;
+      await expect(remote.locator(".pr-dock")).toHaveCount(phone ? 1 : 0);
+      if (phone) {
+        await expect(remote.locator(".pr-btn")).toHaveCount(3);
+        for (const button of await remote.locator(".pr-btn").all())
+          await expect(button).toHaveCSS("height", "48px");
+      } else {
+        await expect(remote.locator(".pc-console > :last-child")).toHaveClass(
+          "pc-grid",
+        );
+      }
+      const other = await page.context().newPage();
+      await other.setViewportSize(viewport);
+      await other.emulateMedia({ colorScheme });
+      await other.goto(path);
+      await other.getByRole("button", { name: "Present", exact: true }).click();
+      await expect(other.getByText("Take control here")).toBeEnabled();
+      await expect(other.locator(".handoff-strip > span")).toHaveText(
+        /^Presenting live from another device \(\d+ watching\)$/,
+      );
+      const bar = other.locator(".slide-controls-bar .sc-group").nth(1);
+      await expect(bar.locator(".live-pill")).toBeVisible();
+      await expect(bar.getByRole("button")).toHaveText([
+        "Copy live link",
+        "Exit presentation",
+      ]);
+      await shot(other, "handoff");
+      await other.close();
+      async function drive(label: string, key: string) {
+        if (phone) await remote.getByText(label, { exact: true }).click();
+        else await remote.keyboard.press(key);
+      }
+      await drive("Blank", "b");
       await expect(audience.getByText("Screen blanked")).toBeVisible();
-      await remote.getByText("Unblank").click();
-      await remote.getByText("← Prev").click();
+      await shot(audience, "blank");
+      await drive("Unblank", "b");
+      await expect(audience.getByText("Following")).toBeVisible();
+      await drive("← Prev", "ArrowLeft");
       await expect(slide("cover")).toBeVisible();
-      await remote.getByText("Next →").click();
+      await drive("Next →", "ArrowRight");
       await expect(slide("opportunity")).toBeVisible();
+      disconnected = true;
+      if (!drop || !resume) throw Error("Missing live socket");
+      await drop();
+      await expect(
+        audience.getByText("Reconnecting to live session…"),
+      ).toBeVisible();
+      await shot(audience, "reconnecting");
+      resume();
+      await expect(audience.getByText("Following")).toBeVisible();
       await remote.getByLabel("End live").click();
       await expect(audience.getByText("Presentation ended")).toBeVisible();
+      await shot(audience, "ended");
       await audience.getByText("Browse slides").click();
       await expect(audience).toHaveURL(APP + path);
       await audience.close();

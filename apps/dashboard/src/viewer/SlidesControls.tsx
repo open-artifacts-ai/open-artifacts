@@ -165,7 +165,7 @@ export function SlidesControls({
             </div>
             <div className="sc-group">
               <LiveActions id={id} live={live} />
-              {presenting && canPresenter && (
+              {presenting && canPresenter && (!live.active || live.mine) && (
                 <button
                   type="button"
                   className="oa-btn sm"

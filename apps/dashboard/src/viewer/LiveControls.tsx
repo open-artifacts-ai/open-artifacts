@@ -56,8 +56,7 @@ export function Handoff({ live }: { live: Broadcast }) {
       {active && !mine && busy !== "start" && (
         <div className="handoff-strip">
           <span>
-            Presenting live from another device ({active.presenterName} ·{" "}
-            {active.viewerCount} watching)
+            Presenting live from another device ({active.viewerCount} watching)
           </span>
           <button
             type="button"

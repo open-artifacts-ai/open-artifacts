@@ -778,10 +778,10 @@ function LiveConsole({
           </span>
         )}
       </div>
-      <details className="pr-notes" open>
-        <summary className="pr-notes-k">Speaker notes (editor only)</summary>
+      <div className="pr-notes">
+        <div className="pr-notes-k">Speaker notes (editor only)</div>
         {slide ? noteForSlide(notes, slide.id) : "Waiting for slide…"}
-      </details>
+      </div>
     </>
   );
   return (
@@ -834,35 +834,37 @@ function LiveConsole({
           </div>
           <div className={phone ? "pr-info" : "pr-body"}>{details}</div>
         </div>
-        <nav aria-label="Presentation controls" className="pr-dock">
-          <button
-            type="button"
-            className="pr-btn"
-            disabled={!!remote || !preview}
-            onClick={() => move("previous")}
-          >
-            ← Prev
-          </button>
-          <button
-            type="button"
-            className={`pr-btn${black ? " active" : ""}`}
-            disabled={!!remote}
-            aria-pressed={black}
-            onClick={() =>
-              !live.active && paired ? toggleBlank() : setBlank(!blank)
-            }
-          >
-            {black ? "Unblank" : "Blank"}
-          </button>
-          <button
-            type="button"
-            className="pr-btn primary"
-            disabled={!!remote || !preview}
-            onClick={() => move("next")}
-          >
-            Next →
-          </button>
-        </nav>
+        {phone && (
+          <nav aria-label="Presentation controls" className="pr-dock">
+            <button
+              type="button"
+              className="pr-btn"
+              disabled={!!remote || !preview}
+              onClick={() => move("previous")}
+            >
+              ← Prev
+            </button>
+            <button
+              type="button"
+              className={`pr-btn${black ? " active" : ""}`}
+              disabled={!!remote}
+              aria-pressed={black}
+              onClick={() =>
+                !live.active && paired ? toggleBlank() : setBlank(!blank)
+              }
+            >
+              {black ? "Unblank" : "Blank"}
+            </button>
+            <button
+              type="button"
+              className="pr-btn primary"
+              disabled={!!remote || !preview}
+              onClick={() => move("next")}
+            >
+              Next →
+            </button>
+          </nav>
+        )}
       </main>
     </LiveStyle>
   );

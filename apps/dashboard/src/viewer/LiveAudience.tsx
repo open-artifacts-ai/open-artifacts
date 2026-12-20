@@ -125,7 +125,7 @@ export function LiveAudience({
             {reconnecting ? (
               <span className="aud-label">
                 <span className="warn-dot" />
-                Reconnecting to live session…
+                <span>Reconnecting to live session…</span>
               </span>
             ) : !s?.active ? (
               <>
@@ -145,23 +145,29 @@ export function LiveAudience({
             ) : blank ? (
               <span className="aud-label">
                 <span className="live-dot" />
-                Live{sep}
+                <span>Live</span>
+                {sep}
                 {name}
                 {sep}
-                <span>Screen blanked</span>
+                <span style={{ opacity: 0.78 }}>Screen blanked</span>
               </span>
             ) : (
               <>
                 {paused ? (
                   <span className="aud-label">
                     <span className="warn-dot" />
-                    Following paused{sep}Slide {count}
+                    <span>Following paused</span>
+                    {sep}
+                    <span>Slide {count}</span>
                   </span>
                 ) : (
                   <>
                     <span className="aud-label">
                       <span className="live-dot" />
-                      Live{sep}Following {name}
+                      <span>Live</span>
+                      {sep}
+                      <span>Following</span>
+                      {name}
                     </span>
                     <span style={{ opacity: 0.75 }}>{count}</span>
                   </>
