@@ -8,7 +8,9 @@ import {
   PanelsTopLeft,
 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { LiveActions, LiveStyle } from "./LiveControls";
 import { fetchSlides, type SlideCommand, type SlideState } from "./slides";
+import type { Broadcast } from "./usePresentation";
 
 const CONTROL =
   "h-7 shrink-0 px-2.5 has-[>svg]:px-2.5 text-[length:var(--oa-text-sm)] [@media(max-width:600px)]:min-h-11 [@media(pointer:coarse)]:min-h-11";
@@ -28,6 +30,7 @@ export function SlidesControls({
   canPresenter,
   onOpenPresenter,
   presenterError,
+  live,
   deckOverride,
 }: {
   id: string;
@@ -38,6 +41,7 @@ export function SlidesControls({
   setReading: (reading: boolean) => void;
   send: (command: SlideCommand) => void;
   onInteract: () => void;
+  live?: Broadcast;
   presenting: boolean;
   onPresent: () => void;
   canPresenter?: boolean;
@@ -128,6 +132,65 @@ export function SlidesControls({
         ? "Slide controls aren’t available for this deck. You can still read slide text below or use the deck’s own navigation."
         : null;
 
+  if (live)
+    return (
+      <nav
+        className="oa-slide-controls oa-live-controls"
+        aria-label="Slides"
+        onKeyDown={onKey}
+      >
+        <LiveStyle>
+          <div className="slide-controls-bar">
+            <div className="sc-group">
+              <button
+                type="button"
+                className="oa-btn sm"
+                disabled={!canPrevious}
+                onClick={() => move("previous")}
+              >
+                ← Previous
+              </button>
+              <button
+                type="button"
+                className="oa-btn sm"
+                disabled={!canNext}
+                onClick={() => move("next")}
+              >
+                Next →
+              </button>
+              <span className="sc-pos">
+                {current
+                  ? `Slide ${current.index + 1} of ${current.count}`
+                  : problem}
+              </span>
+            </div>
+            <div className="sc-group">
+              <LiveActions id={id} live={live} />
+              {presenting && canPresenter && (!live.active || live.mine) && (
+                <button
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={onOpenPresenter}
+                >
+                  Presenter view
+                </button>
+              )}
+              {(!presenting || !live.mine) && (
+                <button
+                  ref={presentButton}
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={onPresent}
+                >
+                  {presenting ? "Exit presentation" : "Present"}
+                </button>
+              )}
+              {presenterError && <span role="alert">{presenterError}</span>}
+            </div>
+          </div>
+        </LiveStyle>
+      </nav>
+    );
   return (
     <>
       {reading && deck && (

@@ -148,7 +148,9 @@ import { FsTip, FullScreenEscape } from "./FullScreenEscape";
 import { frameLoad, newNonce, SANDBOX, safeContentUrl } from "./frame";
 import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
 import { InlineEditBanner } from "./InlineEditBanner";
+import { LiveAudience } from "./LiveAudience";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
+import { Handoff, JoinBanner, LiveStyle } from "./LiveControls";
 import { ArtifactLoader } from "./Loaders";
 import {
   createLimiter,
@@ -197,6 +199,7 @@ import {
   type Swapped,
   useLiveVersions,
 } from "./useLiveVersions";
+import { type Room, useBroadcast } from "./usePresentation";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
 import { dismissToast, toast } from "../layout/toast";
@@ -374,6 +377,7 @@ function Viewer({
   colState,
   activeState,
   viewState,
+  presentation,
   presence,
   slot,
   swapped = null,
@@ -432,6 +436,7 @@ function Viewer({
   slot?: ReactNode;
   swapped?: Swapped | null;
   onClearSwapped?: (version: number) => void;
+  presentation?: Room;
   presence?: ReactNode;
   newer?: boolean;
   onLatest?: () => void;
@@ -696,6 +701,38 @@ function Viewer({
     },
     [],
   );
+  // Fullscreen is a layout choice. The page owns the live session until
+  // it ends, loses control or loses access.
+  const canBroadcast =
+    slides && presentation && can.edit && authed && role !== "guest";
+  const broadcast = useBroadcast(
+    artifact.id,
+    canBroadcast ? presentation : undefined,
+    slideReport?.state,
+    !!slideBlank,
+  );
+  const broadcastEnabled =
+    canBroadcast &&
+    (presentingSlides || broadcast.mine || broadcast.busy === "start");
+  const following =
+    presentingSlides && !broadcast.mine ? broadcast.active : null;
+  const wasLive = useRef(false);
+  useEffect(() => {
+    if (wasLive.current && !broadcast.active) setSlideBlank(null);
+    wasLive.current = !!broadcast.active;
+  }, [broadcast.active]);
+  useEffect(() => {
+    if (!following || !slideReport) return;
+    if (
+      slideReport.state.index !== following.index ||
+      slideReport.state.step !== following.step
+    )
+      sendSlideCommand("goto", {
+        index: following.index,
+        step: following.step,
+      });
+    setSlideBlank(following.blank ? "black" : null);
+  }, [following, slideReport, sendSlideCommand]);
   const slidesRef = useRef(slides);
   slidesRef.current = slides;
   const presentingSlidesRef = useRef(false);
@@ -786,6 +823,11 @@ function Viewer({
           (event.key === " " && /^(BUTTON|A)$/.test(event.target.tagName)))
       )
         return;
+      if (broadcast.mine && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setSlideBlank((value) => (value ? null : "black"));
+        return;
+      }
       const command: SlideCommand | null =
         event.key === "ArrowRight" ||
         event.key === "ArrowDown" ||
@@ -811,7 +853,13 @@ function Viewer({
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [slides, presentingSlides, sendSlideCommand, stopPresentation]);
+  }, [
+    slides,
+    presentingSlides,
+    sendSlideCommand,
+    stopPresentation,
+    broadcast.mine,
+  ]);
 
   const presenterChannelVersion =
     presenterVersion ?? Math.max(version, inlineSessionVer ?? version);
@@ -1141,13 +1189,14 @@ function Viewer({
   const showSlideModeSwitcher = slideCanEdit || slideCanComment;
   const slidesEditorEnabled = canSlideModeSurface && showSlideModeSwitcher;
   const [pickedSlideMode, setPickedSlideMode] = useState<DocMode | null>(null);
-  const effectiveSlideMode: DocMode = !showSlideModeSwitcher
-    ? "viewing"
-    : !slideCanEdit
-      ? pickedSlideMode === "viewing"
-        ? "viewing"
-        : "suggesting"
-      : (pickedSlideMode ?? "editing");
+  const effectiveSlideMode: DocMode =
+    broadcast.mine || !showSlideModeSwitcher
+      ? "viewing"
+      : !slideCanEdit
+        ? pickedSlideMode === "viewing"
+          ? "viewing"
+          : "suggesting"
+        : (pickedSlideMode ?? "editing");
   const [slideNotesOpen, setSlideNotesOpen] = useState(false);
   const [slideSourceMode, setSlideSourceMode] = useState(false);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
@@ -3581,6 +3630,9 @@ function Viewer({
               gone={gone !== null}
             />
           )}
+          {presentation && !presentingSlides && !broadcastEnabled && (
+            <JoinBanner room={presentation} />
+          )}
           <div
             className="oa-vbody"
             data-oa-ios-version={iosReader ? version : undefined}
@@ -4079,6 +4131,7 @@ function Viewer({
                           );
                         })()}
                       <SlidesControls
+                        live={broadcastEnabled ? broadcast : undefined}
                         key={`slides-${frame.key}`}
                         id={artifact.id}
                         version={effectiveVersion}
@@ -4180,6 +4233,7 @@ function Viewer({
                     )}
                     {slides && !gone && (
                       <SlidesControls
+                        live={broadcastEnabled ? broadcast : undefined}
                         key={`slides-${frame.key}`}
                         id={artifact.id}
                         version={version}
@@ -4213,9 +4267,19 @@ function Viewer({
                   setSize={setAskSlotSize}
                   enabled={authed && canReadComments(artifact)}
                 />
+                {broadcastEnabled && !presenterConnected && (
+                  <div className="oa-live-handoff">
+                    <LiveStyle>
+                      <Handoff live={broadcast} />
+                    </LiveStyle>
+                  </div>
+                )}
                 {slides && presentingSlides && slideBlank && (
                   <div
                     className="oa-slide-blank"
+                    data-live={
+                      broadcastEnabled && !presenterConnected ? "" : undefined
+                    }
                     data-color={slideBlank}
                     role="img"
                     aria-label={`${slideBlank} presentation screen`}
@@ -4392,6 +4456,10 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   );
   const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   const presenceEnabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const liveQuery = useLocation({
+    select: (l) => new URLSearchParams(l.searchStr).get("live") === "1",
+  });
+  const livePresent = useFlag("slides.live_present");
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentHost = useRef<AgentController | null>(null);
   const [aiStatuses, setAiStatuses] =
@@ -4555,6 +4623,22 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     ) : (
       <CheckingSession />
     );
+  // Signed-out viewers have no /me. The server sends live frames only
+  // after evaluating the anonymous flag and checking artifact access.
+  const presentation =
+    !embedded &&
+    !embed &&
+    !live.gone &&
+    data.format === "slides" &&
+    (authed
+      ? livePresent
+      : me.status === "anonymous" && live.presentation?.snapshot)
+      ? live.presentation
+      : undefined;
+  if (presentation && liveQuery)
+    return (
+      <LiveAudience id={id} version={data.currentVersion} room={presentation} />
+    );
   // A doc has no frame to hold on an old version: it follows the latest, so
   // the pill ticks when the room saves one (#1100).
   const version =
@@ -4626,6 +4710,7 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
                 artifact={data}
                 version={n}
                 explicitVersion={v !== undefined}
+                presentation={shown ? presentation : undefined}
                 newest={live.latest}
                 chromeless={chromeless}
                 colState={colState}

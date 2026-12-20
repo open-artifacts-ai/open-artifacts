@@ -17,6 +17,7 @@ import { commentsKey, commentsUnavailable } from "../api/comments";
 import { qk } from "../api/queries";
 import { connectArtifactEvents, type GoneReason, onWake } from "./liveEvents";
 import { createViewerPresence } from "./presence/roster";
+import { usePresentationRoom } from "./usePresentation";
 
 /** Design's "Spec for B": act this long after the last event of a burst. */
 export const DEBOUNCE_MS = 1_000;
@@ -773,6 +774,8 @@ export function useLiveVersions(o: {
   }, [current, enqueue]);
 
   // The socket couldn't connect: refetch on window focus instead.
+  const presentation = usePresentationRoom(id);
+  const { receive, disconnect, hello: roomHello } = presentation;
   const down = useRef(false);
   // Bumped by Restore after a delete: a fresh socket.
   const [generation, setGeneration] = useState(0);
@@ -784,6 +787,8 @@ export function useLiveVersions(o: {
       embed,
       presence,
       onEvent: (e) => {
+        if (e.type === "live_presentation") receive(e.presentation);
+        if (e.type === "hello") roomHello(true);
         if (e.type === "agent_run") {
           now.current.o.onAgentRun?.(e.run);
           return;
@@ -827,6 +832,8 @@ export function useLiveVersions(o: {
       onGone: (reason: GoneReason) =>
         reason === "deleted" ? goGone("deleted") : void check(),
       onDown: () => {
+        roomHello(false);
+        disconnect(true);
         down.current = true;
       },
     });
@@ -847,7 +854,19 @@ export function useLiveVersions(o: {
       sock.current = null;
       clearTimeout(debounce.current);
     };
-  }, [id, embed, enqueue, check, goGone, generation, qc, presence]);
+  }, [
+    id,
+    embed,
+    enqueue,
+    check,
+    goGone,
+    generation,
+    qc,
+    presence,
+    receive,
+    disconnect,
+    roomHello,
+  ]);
 
   /** The owner's Restore on the deleted notice (within the 30-day window). */
   const undelete = useCallback(async () => {
@@ -1056,6 +1075,7 @@ export function useLiveVersions(o: {
   );
 
   return {
+    presentation,
     presence,
     shown,
     latest,

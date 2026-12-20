@@ -10,11 +10,14 @@ import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { api } from "../api/client";
 import { useArtifact, useVersionInfo } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { NotFound } from "../pages/NotFound";
 import { frameLoad, loadArtifactFrame, SANDBOX, safeContentUrl } from "./frame";
+import { Handoff, LiveActions, LiveStyle } from "./LiveControls";
+import { connectArtifactEvents, onWake } from "./liveEvents";
 import { noteForSlide } from "./presenterNotes";
 import {
   connectSlidesPresenterChannel,
@@ -24,6 +27,7 @@ import {
   type SlideState,
 } from "./slides";
 import { useContentUrl } from "./useContentUrl";
+import { useBroadcast, usePresentationRoom } from "./usePresentation";
 import "./presenter.css";
 
 type Blank = "black" | "white" | null;
@@ -36,16 +40,20 @@ export function PreviewFrame({
   title,
   onReady,
   reloadKey = 0,
+  onState,
 }: {
   url: string | null;
   target: { index: number; step: number } | null;
   title: string;
   onReady: () => void;
   reloadKey?: number;
+  onState?: (state: SlideState, frame: HTMLIFrameElement) => void;
 }) {
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const [ready, setReady] = useState(false);
   const nonce = useRef<string | null>(null);
+  const report = useRef(onState);
+  report.current = onState;
   const readyCallback = useRef(onReady);
   readyCallback.current = onReady;
   const targetIndex = target?.index;
@@ -82,6 +90,7 @@ export function PreviewFrame({
         return;
       const state = parseSlideState(event.data, load.nonce);
       if (!state) return;
+      report.current?.(state, frame);
       setReady(true);
       readyCallback.current();
     };
@@ -135,6 +144,7 @@ function PresenterContent({
   version: number;
   session: string;
 }) {
+  const livePresent = useFlag("slides.live_present");
   const can = useCan(artifact);
   const me = useMe();
   const [activeVersion, setActiveVersion] = useState(version);
@@ -330,6 +340,27 @@ function PresenterContent({
     });
   const setAudienceBlank = (color: Blank) =>
     channel.current?.send({ type: "blank", color });
+  if (
+    livePresent &&
+    me.me.user.role !== "guest" &&
+    !desktop &&
+    format === "slides"
+  )
+    return (
+      <LiveConsole
+        artifact={artifact}
+        url={url}
+        deck={deck}
+        notes={notes}
+        seconds={seconds}
+        paired={current}
+        pairedBlank={!!blank}
+        send={send}
+        toggleBlank={() => setAudienceBlank(blank ? null : "black")}
+        onReady={content.onLoad}
+        failed={deckFailed || notesFailed}
+      />
+    );
   const resetStage = () => {
     startedAt.current = pausedAt.current ?? Date.now();
     setSeconds(0);
@@ -618,5 +649,223 @@ export function PresenterConsole({
       version={version}
       session={session}
     />
+  );
+}
+
+function LiveConsole({
+  artifact,
+  url,
+  deck,
+  notes,
+  seconds,
+  paired,
+  pairedBlank,
+  send,
+  toggleBlank,
+  onReady,
+  failed,
+}: {
+  artifact: ArtifactSummary;
+  url: string | null;
+  deck: SlidesManifest | null;
+  notes: Record<string, string>;
+  seconds: number;
+  paired: SlideState | null;
+  pairedBlank: boolean;
+  send: (cmd: "previous" | "next") => void;
+  toggleBlank: () => void;
+  onReady: () => void;
+  failed: boolean;
+}) {
+  const room = usePresentationRoom(artifact.id);
+  const { receive, disconnect, hello } = room;
+  const [phone, setPhone] = useState(
+    () => window.matchMedia("(max-width:640px)").matches,
+  );
+  const [preview, setPreview] = useState<SlideState>();
+  const [blank, setBlank] = useState(false);
+  const frame = useRef<HTMLIFrameElement | null>(null);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width:640px)");
+    const update = () => setPhone(mq.matches);
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    const down = () => {
+      hello(false);
+      disconnect(true);
+    };
+    const socket = connectArtifactEvents({
+      id: artifact.id,
+      embed: false,
+      onEvent: (e) => {
+        if (e.type === "live_presentation") receive(e.presentation);
+        if (e.type === "hello") hello(true);
+      },
+      onGone: () => {
+        receive(null);
+        location.reload();
+      },
+      onDown: down,
+    });
+    // A phone may have been backgrounded before the first hello.
+    const offWake = onWake(socket.retry);
+    return () => {
+      socket.close();
+      offWake();
+    };
+  }, [artifact.id, receive, disconnect, hello]);
+  const live = useBroadcast(artifact.id, room, preview, blank);
+  const remote = live.mine ? null : live.active;
+  const target = remote ?? (!live.active ? paired : null);
+  const black = remote?.blank ?? (!live.active && paired ? pairedBlank : blank);
+  useEffect(() => {
+    if (remote) setBlank(remote.blank);
+    else if (!live.active && paired) setBlank(pairedBlank);
+  }, [remote, live.active, paired, pairedBlank]);
+  const current = target ?? preview;
+  const index = current?.index ?? 0;
+  const slide = deck?.slides[index];
+  const next = deck?.slides[index + 1];
+  const count = `${index + 1} / ${deck?.slides.length ?? preview?.count ?? "…"}`;
+  function move(command: "previous" | "next") {
+    if (!live.active && paired) send(command);
+    else if (frame.current) postSlideFrameCommand(frame.current, command);
+  }
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (remote || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey)
+        return;
+      if (e.key.toLowerCase() === "b") {
+        if (!live.active && paired) toggleBlank();
+        else setBlank((value) => !value);
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const cmd = e.key === "ArrowLeft" ? "previous" : "next";
+        if (!live.active && paired) send(cmd);
+        else if (frame.current) postSlideFrameCommand(frame.current, cmd);
+      } else return;
+      e.preventDefault();
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [remote, live.active, paired, send, toggleBlank]);
+  const screen = (
+    <div className="pr-preview">
+      <PreviewFrame
+        url={url}
+        target={target ?? null}
+        title="Current slide preview"
+        onReady={onReady}
+        onState={(state, el) => {
+          frame.current = el;
+          setPreview(state);
+        }}
+      />
+      {black && <div className="pr-blank-badge">Screen blanked (B)</div>}
+    </div>
+  );
+  const details = (
+    <>
+      <div className="pr-next">
+        <div>
+          <div className="pr-next-k">Up next</div>
+          <strong>{next?.title ?? "End of presentation"}</strong>
+        </div>
+        {next && !phone && (
+          <span>
+            {index + 2} / {deck?.slides.length}
+          </span>
+        )}
+      </div>
+      <div className="pr-notes">
+        <div className="pr-notes-k">Speaker notes (editor only)</div>
+        {slide ? noteForSlide(notes, slide.id) : "Waiting for slide…"}
+      </div>
+    </>
+  );
+  return (
+    <LiveStyle>
+      <main
+        aria-label="Presenter view"
+        className={phone ? "phone-remote" : "pc-console"}
+      >
+        {phone ? (
+          <header className="pr-head">
+            <LiveActions
+              live={live}
+              id={artifact.id}
+              meta={
+                <span className="pr-meta">
+                  <strong>{count}</strong>
+                  <time>{time(seconds)}</time>
+                </span>
+              }
+            />
+          </header>
+        ) : (
+          <header className="pc-head">
+            <div className="sc-group">
+              <span className="pr-next-k">Presenter</span>
+              <strong>{artifact.title}</strong>
+              <span className="sc-pos">
+                {time(seconds)} · Slide {count}
+              </span>
+            </div>
+            <div className="sc-group">
+              <LiveActions id={artifact.id} live={live} />
+            </div>
+          </header>
+        )}
+        <Handoff live={live} />
+        {failed && (
+          <p role="alert">Slide information or speaker notes unavailable.</p>
+        )}
+        <div className={phone ? "pr-body" : "pc-grid"}>
+          <div>
+            {!phone && (
+              <div className="pr-notes-k">
+                {live.active
+                  ? `Now showing to ${live.active.viewerCount} viewers`
+                  : "Current slide"}
+              </div>
+            )}
+            {screen}
+          </div>
+          <div className={phone ? "pr-info" : "pr-body"}>{details}</div>
+        </div>
+        {phone && (
+          <nav aria-label="Presentation controls" className="pr-dock">
+            <button
+              type="button"
+              className="pr-btn"
+              disabled={!!remote || !preview}
+              onClick={() => move("previous")}
+            >
+              ← Prev
+            </button>
+            <button
+              type="button"
+              className={`pr-btn${black ? " active" : ""}`}
+              disabled={!!remote}
+              aria-pressed={black}
+              onClick={() =>
+                !live.active && paired ? toggleBlank() : setBlank(!blank)
+              }
+            >
+              {black ? "Unblank" : "Blank"}
+            </button>
+            <button
+              type="button"
+              className="pr-btn primary"
+              disabled={!!remote || !preview}
+              onClick={() => move("next")}
+            >
+              Next →
+            </button>
+          </nav>
+        )}
+      </main>
+    </LiveStyle>
   );
 }
