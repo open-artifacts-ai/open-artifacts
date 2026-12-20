@@ -46,6 +46,7 @@ import {
 import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
 import { desktopUpdater, signedUpdater } from "./desktop-updater.ts";
 import { createFindBar } from "./find-bar.ts";
+import { guidedApps } from "./guided-apps.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import { type NativeFailure, notifyNative } from "./native-notification.ts";
@@ -2157,6 +2158,7 @@ export async function bootElectronDesktop(
         await cookies.remove(targetUrl, name).catch(() => {});
       }
     },
+    guidedApps: () => guidedApps(homeDir, process.env, platform),
     detectConnectorsFn: async (refresh) =>
       connectors.list(refresh).map(forChrome),
     copyConnectorFn: (origin, id) => {
