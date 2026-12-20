@@ -10,6 +10,7 @@ import {
 import { canConnect } from "../auth/agents.js";
 import { canCtx, meetsLevel } from "../auth/authz.js";
 import { can } from "../auth/policy.js";
+import { billingOn } from "../billing/plan.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
@@ -140,7 +141,7 @@ export async function executeAnswer(
     inputTokens,
     outputTokens: 512,
   }).costMicroUsd;
-  const hosted = env.HOSTED === "1";
+  const hosted = billingOn(env);
   if (
     now() >= task.expiresAt ||
     inputTokens + 512 > task.tokensLeft ||
@@ -162,7 +163,7 @@ export async function executeAnswer(
       threadId,
       active,
       phase: active ? "thinking" : "done",
-      label: active ? running : "Done",
+      label: active ? (hosted ? running : "Thinking...") : "Done",
       model,
     });
   try {
