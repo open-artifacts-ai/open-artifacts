@@ -5,7 +5,7 @@ import {
   type PinBadge,
   type ShellToArtifact,
 } from "@oa/shared";
-import { isSending } from "../../api/comments";
+import { isSending, noteSubmitSeq } from "./tempId";
 
 /** Where the frame says a thread sits (a hint from page code, never trusted for anything but order). */
 export type FramePosition = {
@@ -113,23 +113,6 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
   /** A thread's newest activity: its last comment (a thread's comments are oldest first). */
   const activity = (t: CommentThread) =>
     t.comments[t.comments.length - 1]?.createdAt ?? t.createdAt;
-  // #3032 / #5281: newly submitted optimistic notes stay at the top even under
-  // client/server clock skew, and ISO timestamps compare numerically so formats
-  // with/without milliseconds (e.g. `.914Z` vs `Z`) never mis-sort. Equal
-  // activity keeps input order (stable sort; pending/landed notes prepend).
-  const byActivityNewest = (a: CommentThread, b: CommentThread) => {
-    const aSending = isSending(a.id);
-    const bSending = isSending(b.id);
-    if (aSending !== bSending) return aSending ? -1 : 1;
-    const aAt = activity(a);
-    const bAt = activity(b);
-    const aMs = Date.parse(aAt);
-    const bMs = Date.parse(bAt);
-    if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) {
-      return bMs - aMs;
-    }
-    return bAt.localeCompare(aAt);
-  };
   const orphans: CommentThread[] = [];
   const notes: CommentThread[] = [];
   const placed: CommentThread[] = [];
@@ -141,6 +124,48 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
     else if (p && p.top !== null) placed.push(t);
     else unplaced.push(t);
   }
+  // #3032 / #5281: while any newly submitted note is in flight, keep the active
+  // submission wave (pending notes plus any newer confirmed note submitted
+  // after the oldest pending note) ahead of older threads and ordered by
+  // monotonic submission sequence so out-of-order responses never reverse them.
+  let minPendingSeq: number | undefined;
+  for (const t of notes) {
+    if (!isSending(t.id)) continue;
+    const seq = noteSubmitSeq(t.id);
+    if (
+      seq !== undefined &&
+      (minPendingSeq === undefined || seq < minPendingSeq)
+    ) {
+      minPendingSeq = seq;
+    }
+  }
+  const inActiveWave = (t: CommentThread) => {
+    if (isSending(t.id)) return true;
+    const seq = noteSubmitSeq(t.id);
+    return (
+      minPendingSeq !== undefined && seq !== undefined && seq >= minPendingSeq
+    );
+  };
+  const byActivityNewest = (a: CommentThread, b: CommentThread) => {
+    const aWave = inActiveWave(a);
+    const bWave = inActiveWave(b);
+    if (aWave !== bWave) return aWave ? -1 : 1;
+    const aSeq = noteSubmitSeq(a.id);
+    const bSeq = noteSubmitSeq(b.id);
+    if (aWave && bWave && aSeq !== bSeq) {
+      return (bSeq ?? 0) - (aSeq ?? 0);
+    }
+    const aAt = activity(a);
+    const bAt = activity(b);
+    const aMs = Date.parse(aAt);
+    const bMs = Date.parse(bAt);
+    if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+      if (aMs !== bMs) return bMs - aMs;
+      if (aSeq !== bSeq) return (bSeq ?? 0) - (aSeq ?? 0);
+      return 0;
+    }
+    return bAt.localeCompare(aAt);
+  };
   const top = (t: CommentThread) => pos.get(t.id)?.top ?? 0;
   placed.sort((a, b) => top(a) - top(b) || byAge(a, b));
   return {

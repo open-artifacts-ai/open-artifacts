@@ -342,7 +342,15 @@ describe("overlayPending", () => {
       ...mine(`tmp-${body}`, body),
       can: { edit: false, delete: false },
     },
-    tmpThread: thread === null ? note(`tmp-t-${body}`, []) : undefined,
+    tmpThread:
+      thread === null
+        ? note(`tmp-t-${body}`, [
+            {
+              ...mine(`tmp-${body}`, body),
+              can: { edit: false, delete: false },
+            },
+          ])
+        : undefined,
     known: new Set(known),
   });
   it("adds a pending reply after the thread's comments", () => {
@@ -368,15 +376,23 @@ describe("overlayPending", () => {
     expect(out.threads).toHaveLength(1);
     expect(out.open).toBe(1);
   });
-  it("prepends a new pending whole-page note thread ahead of existing threads (#5281)", () => {
+  it("prepends rapid pending whole-page notes without collapsing identical bodies (#5281)", () => {
     const existing = note("t-old", [mine("c-old", "older")]);
-    const out = overlayPending(list([existing]), [
-      pend(null, "first-new", ["t-old", "c-old"]),
-      pend(null, "second-new", ["t-old", "c-old"]),
-    ]);
+    const p1 = pend(null, "Same body", ["t-old", "c-old"]);
+    const p2 = {
+      ...pend(null, "Same body", ["t-old", "c-old"]),
+      tmp: "tmp-Same body-2",
+      tmpThread: note("tmp-t-Same body-2", [
+        {
+          ...mine("tmp-Same body-2", "Same body"),
+          can: { edit: false, delete: false },
+        },
+      ]),
+    };
+    const out = overlayPending(list([existing]), [p1, p2]);
     expect(out.threads.map((t) => t.id)).toEqual([
-      "tmp-t-second-new",
-      "tmp-t-first-new",
+      "tmp-t-Same body-2",
+      "tmp-t-Same body",
       "t-old",
     ]);
     expect(out.open).toBe(3);

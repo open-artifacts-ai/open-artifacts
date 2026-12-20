@@ -1,11 +1,16 @@
 import type { CommentThread } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   arrange,
   createGate,
   frameThreads,
   numbering,
 } from "../src/viewer/comments/model";
+import {
+  recordNoteSubmitSeq,
+  resetNoteSubmitSeqs,
+  transferNoteSubmitSeq,
+} from "../src/viewer/comments/tempId";
 
 const author = { kind: "user", name: "Sam Secret", me: false } as const;
 const thread = (
@@ -206,6 +211,54 @@ describe("arrange", () => {
       "text-top",
       "pin-mid",
       "pin-low",
+    ]);
+  });
+
+  afterEach(() => {
+    resetNoteSubmitSeqs();
+  });
+
+  it("returns 0 for equal parsed instants across Z and .000Z formats (#5281)", () => {
+    const note = (id: string, at: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      return first ? { ...t, comments: [{ ...first, createdAt: at }] } : t;
+    };
+    // Newly confirmed .000Z note prepended ahead of older Z note at same instant:
+    // must keep input order instead of letting Z overtake .000Z via localeCompare.
+    const r = arrange(
+      [
+        note("new-ms", "2026-12-20T01:55:00.000Z"),
+        note("old-z", "2026-12-20T01:55:00Z"),
+      ],
+      new Map(),
+    );
+    expect(r.ordered.map((x) => x.id)).toEqual(["new-ms", "old-z"]);
+  });
+
+  it("preserves rapid submission order across out-of-order reconciliation (#5281)", () => {
+    const note = (id: string, at: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      return first ? { ...t, comments: [{ ...first, createdAt: at }] } : t;
+    };
+    recordNoteSubmitSeq("tmp-first");
+    recordNoteSubmitSeq("tmp-second");
+    // Second submission confirms before the first.
+    transferNoteSubmitSeq("tmp-second", "srv-second");
+
+    const r = arrange(
+      [
+        note("tmp-first", "2026-12-20T01:55:01.000Z"),
+        note("srv-second", "2026-12-20T01:55:02.000Z"),
+        note("older", "2026-12-20T01:55:10.000Z"),
+      ],
+      new Map(),
+    );
+    expect(r.ordered.map((x) => x.id)).toEqual([
+      "srv-second",
+      "tmp-first",
+      "older",
     ]);
   });
 });

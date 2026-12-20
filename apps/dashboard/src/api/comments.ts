@@ -55,6 +55,13 @@ import {
 } from "../viewer/anonId";
 import { ownWordsRefusal } from "../viewer/comments/ownWords";
 import {
+  dropNoteSubmitSeq,
+  isSending,
+  recordNoteSubmitSeq,
+  tmpId,
+  transferNoteSubmitSeq,
+} from "../viewer/comments/tempId";
+import {
   type AnswerAskVars,
   type AskOverlayBaselines,
   applyAskAnswer,
@@ -166,10 +173,7 @@ const usePending = (id: string) =>
     () => NO_PENDING,
   );
 
-let tmpSeq = 0;
-/** A client id no server id can equal. */
-const tmpId = () => `tmp-${Date.now().toString(36)}-${++tmpSeq}`;
-export const isSending = (id: string) => id.startsWith("tmp-");
+export { isSending };
 
 /** The list with each pending post laid over it, minus the ones the list already carries. */
 export function overlayPending(
@@ -190,10 +194,15 @@ export function overlayPending(
     if (p.thread === null) {
       const hit = threads.find((t) => {
         const first = t.comments[0];
-        return !p.known.has(t.id) && first && landed(first, p);
+        return (
+          !isSending(t.id) && !p.known.has(t.id) && first && landed(first, p)
+        );
       });
       if (hit?.comments[0]) {
         claimed.add(hit.comments[0].id);
+        if (p.tmpThread?.anchor.kind === "note") {
+          transferNoteSubmitSeq(p.tmpThread.id, hit.id);
+        }
         continue;
       }
       if (p.tmpThread) {
@@ -422,6 +431,9 @@ function landed(
     if (!list) return list;
     if (p.thread === null) {
       const t = server as CommentThread;
+      if (p.tmpThread?.anchor.kind === "note") {
+        transferNoteSubmitSeq(p.tmpThread.id, t.id);
+      }
       if (list.threads.some((x) => x.id === t.id)) return list;
       return {
         ...list,
@@ -503,11 +515,15 @@ function usePost<
         guestName: v.guestName,
         mentions: mentionsOf(v),
       });
+      const tmpThread = tempThread(v, comment);
+      if (tmpThread?.anchor.kind === "note") {
+        recordNoteSubmitSeq(tmpThread.id);
+      }
       const p: Pending = {
         tmp: comment.id,
         thread: threadOf(v),
         comment,
-        tmpThread: tempThread(v, comment),
+        tmpThread,
         known: knownIds(qc.getQueryData<CommentList>(commentsKey(id))),
       };
       setPending(id, (cur) => [...cur, p]);
@@ -520,8 +536,11 @@ function usePost<
         void qc.invalidateQueries({ queryKey: ["mention-candidates", id] });
       }
     },
-    onError: (_e, _v, p) =>
-      p && setPending(id, (cur) => cur.filter((x) => x.tmp !== p.tmp)),
+    onError: (_e, _v, p) => {
+      if (!p) return;
+      if (p.tmpThread) dropNoteSubmitSeq(p.tmpThread.id);
+      setPending(id, (cur) => cur.filter((x) => x.tmp !== p.tmp));
+    },
     onSettled: () => qc.invalidateQueries({ queryKey: commentsKey(id) }),
   });
 }

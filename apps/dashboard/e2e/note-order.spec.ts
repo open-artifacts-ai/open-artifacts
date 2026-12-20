@@ -1,7 +1,7 @@
 // #3032 / #5281: a whole-page comment you just posted is immediately at the top
 // of the list right below the composer (optimistically and after reconciliation),
 // never below older notes or the fold.
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 
@@ -35,40 +35,79 @@ const gateNotePost = (page: Page) =>
     };
   });
 
-for (const [w, h] of [
-  [1280, 800],
-  [390, 844],
-] as const) {
-  for (const scheme of ["light", "dark"] as const) {
-    for (const hosted of [false, true] as const) {
-      test(`${w}px ${scheme} ${hosted ? "hosted" : "self-hosted"}: a posted page note is first and in view immediately and after reconciliation`, async ({
+async function expectCardRightBelowComposer(
+  composer: Locator,
+  firstCard: Locator,
+) {
+  await expect(firstCard).toBeInViewport({ ratio: 1 });
+  const [cBox, tBox] = await Promise.all([
+    composer.boundingBox(),
+    firstCard.boundingBox(),
+  ]);
+  expect(cBox).not.toBeNull();
+  expect(tBox).not.toBeNull();
+  if (!cBox || !tBox) return;
+  expect(tBox.y).toBeGreaterThanOrEqual(cBox.y + cBox.height - 2);
+  expect(tBox.y - (cBox.y + cBox.height)).toBeLessThan(48);
+}
+
+for (const layout of ["top_nav_v2", "legacy"] as const) {
+  for (const [w, h] of [
+    [1280, 800],
+    [390, 844],
+  ] as const) {
+    for (const scheme of ["light", "dark"] as const) {
+      test(`${layout} ${w}px ${scheme}: posted page note recovers scroll and renders fully right below composer immediately and after reconciliation`, async ({
         page,
       }) => {
         await page.emulateMedia({ colorScheme: scheme });
         await page.setViewportSize({ width: w, height: h });
         await gateNotePost(page);
-        const query = `mock=agents&flags=viewer.top_nav_v2${hosted ? "&hosted=1" : ""}&panel=open&tab=comments`;
-        await page.goto(`/a/${ID}?${query}`);
-        const box = page.getByRole("textbox", {
+        if (layout === "top_nav_v2") {
+          await page.goto(
+            `/a/${ID}?mock=agents&flags=viewer.top_nav_v2&panel=open&tab=comments`,
+          );
+        } else {
+          await page.goto(`/a/${ID}?mock=agents`);
+          await page.getByRole("button", { name: /^Comments/ }).click();
+        }
+        const composer = page.locator("[data-oa-composer]").filter({
+          has: page.getByRole("textbox", { name: "Comment on the whole page" }),
+        });
+        const box = composer.getByRole("textbox", {
           name: "Comment on the whole page",
         });
         await expect(box).toBeVisible();
-        // Older threads are there to land below: several, as in the report.
         const threads = page.locator("[data-thread]");
         await expect.poll(() => threads.count()).toBeGreaterThan(2);
-        const body = `New page note ${w} ${scheme} ${hosted ? "hosted" : "self"}`;
+
+        // Scroll the comments scroller down to a nonzero offset before submit
+        // to verify scroll recovery brings the new note fully into view.
+        await composer.evaluate((el) => {
+          for (let n = el.parentElement; n; n = n.parentElement) {
+            const o = getComputedStyle(n).overflowY;
+            if (o === "auto" || o === "scroll") {
+              n.scrollTop = 80;
+              break;
+            }
+          }
+        });
+
+        const body = `New page note ${layout} ${w} ${scheme}`;
         await box.fill(body);
-        await page
+        await composer
           .getByRole("button", { name: "Comment", exact: true })
           .click();
+
         // Immediately on submit (while POST is in flight), the optimistic note
-        // is the first thread card right below the composer and in view.
+        // is first, fully visible, and positioned right below the composer.
         await expect(threads.first()).toContainText(body);
         await expect(
           threads.first().locator("[data-comment][data-sending]"),
         ).toBeVisible();
-        await expect(threads.first()).toBeInViewport();
-        // Release the POST and verify it stays first after reconciliation.
+        await expectCardRightBelowComposer(composer, threads.first());
+
+        // Release POST and verify it stays first and fully visible after reconciliation.
         await page.evaluate(() =>
           (
             window as unknown as { __releaseNotePost?: () => void }
@@ -78,7 +117,7 @@ for (const [w, h] of [
           threads.first().locator("[data-comment][data-sending]"),
         ).toHaveCount(0);
         await expect(threads.first()).toContainText(body);
-        await expect(threads.first()).toBeInViewport();
+        await expectCardRightBelowComposer(composer, threads.first());
       });
     }
   }

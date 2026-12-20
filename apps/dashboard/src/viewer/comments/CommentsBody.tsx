@@ -2925,16 +2925,24 @@ export function PinBeside({ frame }: { frame: HTMLElement | null }) {
   );
 }
 
+type NoteSubmitHandle = {
+  isLatest: () => boolean;
+  rollback: () => void;
+};
+
 function NewThread({
   api,
   flat = false,
+  onNoteSubmit,
 }: {
   api: CommentsApi;
   flat?: boolean;
+  onNoteSubmit?: (anchorEl: HTMLElement | null) => NoteSubmitHandle;
 }) {
   const create = useCreateThread(api.artifactId, api.guest);
   // #2610: the page's agent this thread will notify, removable.
   const notify = usePageAgentChip(api);
+  const wrap = useRef<HTMLDivElement>(null);
   const last = useRef("");
   const lastDraft = useRef<NonNullable<typeof api.draft> | null>(null);
   const draft = api.draft;
@@ -2943,7 +2951,7 @@ function NewThread({
     ("anchor" in draft ? draft.version : undefined) ?? api.version;
   const guest = api.guest ? { guestName: api.guestName.trim() } : {};
   return (
-    <div className="flex flex-col gap-2" data-oa-composing="">
+    <div ref={wrap} className="flex flex-col gap-2" data-oa-composing="">
       {(api.older || draftVersion !== api.version) && (
         <p className={`${TXT} ${MUTED}`}>
           You're commenting on version {draftVersion}.
@@ -3010,7 +3018,12 @@ function NewThread({
               <button
                 type="button"
                 className="cursor-pointer border-0 bg-transparent p-0 underline"
-                onClick={() =>
+                onClick={() => {
+                  const submit = onNoteSubmit?.(wrap.current);
+                  if (!submit) {
+                    const box = scrollerOf(wrap.current);
+                    if (box && box.scrollTop > 0) box.scrollTop = 0;
+                  }
                   void create
                     .mutateAsync({
                       anchor: { kind: "note" },
@@ -3024,12 +3037,19 @@ function NewThread({
                     .then(
                       (t) => {
                         api.cancelDraft(true);
-                        // #3032: the new note sits at the top: show it there.
-                        if ("comments" in t) api.reveal(t.id);
+                        // #3032 / #5281: reveal only if no newer note was submitted.
+                        if (
+                          "comments" in t &&
+                          (submit ? submit.isLatest() : true)
+                        ) {
+                          api.reveal(t.id);
+                        }
                       },
-                      () => {},
-                    )
-                }
+                      () => {
+                        submit?.rollback();
+                      },
+                    );
+                }}
               >
                 Add as a page note
               </button>
@@ -3041,7 +3061,15 @@ function NewThread({
   );
 }
 
-function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
+function NoteComposer({
+  api,
+  flat,
+  onNoteSubmit,
+}: {
+  api: CommentsApi;
+  flat: boolean;
+  onNoteSubmit: (anchorEl: HTMLElement | null) => NoteSubmitHandle;
+}) {
   const create = useCreateThread(api.artifactId, api.guest);
   const lost = useLost(lostKey.note(api.artifactId));
   // #1100: a doc's "Comment" on a selection hands its quote here.
@@ -3099,11 +3127,10 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
           const optOut = notify.bodyFor(x);
           const pageAgent = notify.pendingFor(body, x);
           if (!flat) reset();
-          // #5281: reset scroll before inserting the optimistic note so
-          // useKeepScroll does not anchor on older threads and push the new
-          // note above the fold while the request is in flight.
-          const box = scrollerOf(wrap.current);
-          if (box && box.scrollTop > 0) box.scrollTop = 0;
+          // #5281: switch hiding filters to All and reset scroll before
+          // inserting the optimistic note so it renders immediately in view
+          // right below the composer.
+          const submit = onNoteSubmit(wrap.current);
 
           return create
             .mutateAsync({
@@ -3114,11 +3141,17 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
               ...optOut,
               pageAgent,
             })
-            .then((t) => {
-              if (flat) reset();
-              if ("comments" in t) api.reveal(t.id);
-              return t;
-            });
+            .then(
+              (t) => {
+                if (flat) reset();
+                if ("comments" in t && submit.isLatest()) api.reveal(t.id);
+                return t;
+              },
+              (err) => {
+                submit.rollback();
+                throw err;
+              },
+            );
         }}
       />
     </div>
@@ -3274,6 +3307,48 @@ export function CommentsBody({
     askIds,
     pairedThreadIds,
   ]);
+  const [orderedNotes, orderedAnchored] = useMemo(() => {
+    const notes: CommentThread[] = [];
+    const anchored: CommentThread[] = [];
+    for (const t of ordered) {
+      if (t.anchor.kind === "note") notes.push(t);
+      else anchored.push(t);
+    }
+    return [notes, anchored] as const;
+  }, [ordered]);
+  const latestNoteSubmit = useRef(0);
+  const beforeNoteSubmit = useCallback(
+    (anchorEl: HTMLElement | null): NoteSubmitHandle => {
+      const seq = ++latestNoteSubmit.current;
+      // #5281 (OA Design): switch any filter hiding ordinary whole-page notes
+      // to All immediately on submit, restoring it if the POST fails.
+      const prevAsks = flat && asksOnly;
+      const prevResolved = flat && api.showResolved;
+      const prevRail = railFilter;
+      if (prevAsks) setAsksOnly?.(false);
+      if (prevResolved) api.setShowResolved(false);
+      if (prevRail === "suggestions") setRailFilter("all");
+      const box = scrollerOf(anchorEl);
+      if (box && box.scrollTop > 0) box.scrollTop = 0;
+      return {
+        isLatest: () => latestNoteSubmit.current === seq,
+        rollback: () => {
+          if (latestNoteSubmit.current !== seq) return;
+          if (prevAsks) setAsksOnly?.(true);
+          if (prevResolved) api.setShowResolved(true);
+          if (prevRail === "suggestions") setRailFilter(prevRail);
+        },
+      };
+    },
+    [
+      flat,
+      asksOnly,
+      api.showResolved,
+      api.setShowResolved,
+      setAsksOnly,
+      railFilter,
+    ],
+  );
   const suggestionCards = useMemo(() => {
     const items: {
       suggestion: (typeof suggestions)[number];
@@ -3320,6 +3395,9 @@ export function CommentsBody({
       seen.add(t.id);
       out.push(t);
     };
+    if (showComments) {
+      for (const t of orderedNotes) add(t);
+    }
     if (showSuggestions) {
       for (const { suggestion: s } of suggestionCards) {
         const cardKey = suggestionKey(s.suggestionId, s.authorId);
@@ -3329,7 +3407,7 @@ export function CommentsBody({
       }
     }
     if (showComments) {
-      for (const t of ordered) add(t);
+      for (const t of orderedAnchored) add(t);
       for (const t of orphans) add(t);
     }
     return out;
@@ -3340,7 +3418,8 @@ export function CommentsBody({
     api.view,
     api.openDecision,
     api.decisions,
-    ordered,
+    orderedNotes,
+    orderedAnchored,
     orphans,
     none,
     showSuggestions,
@@ -3407,7 +3486,7 @@ export function CommentsBody({
       className={short || draftOpen || decisions ? "hidden" : "contents"}
     >
       {api.canComment ? (
-        <NoteComposer api={api} flat={flat} />
+        <NoteComposer api={api} flat={flat} onNoteSubmit={beforeNoteSubmit} />
       ) : (
         api.guest && <SignInLink box />
       )}
@@ -3485,6 +3564,7 @@ export function CommentsBody({
             "pin" in api.draft ? api.draft.pin : api.draft.anchor,
           )}
           api={api}
+          onNoteSubmit={beforeNoteSubmit}
         />
       )}
       {note}
@@ -3539,39 +3619,54 @@ export function CommentsBody({
           )
         ) : (
           <>
-            {showSuggestions && suggestionCards.length > 0 && (
-              <ul
-                aria-label="Suggestions"
-                className="m-0 flex list-none flex-col gap-2.5 p-0"
-              >
-                {suggestionCards.map(
-                  ({ suggestion: s, resolvedOutcome, resolvedThreadIds }) => {
-                    const cardKey = suggestionKey(s.suggestionId, s.authorId);
-                    const paired = pairedThreadsByCardKey.get(cardKey) ?? [];
-                    return (
-                      <SuggestionCard
-                        key={cardKey}
-                        suggestion={s}
-                        pairedThreads={paired}
-                        resolvedOutcome={resolvedOutcome}
-                        resolvedThreadIds={resolvedThreadIds}
-                        api={api}
-                        docSuggestions={docSuggestions}
-                      />
-                    );
-                  },
+            {showSuggestions && suggestionCards.length > 0 ? (
+              <>
+                {showComments && orderedNotes.length > 0 && (
+                  <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                    {orderedNotes.map(renderThread)}
+                  </ul>
                 )}
-              </ul>
-            )}
-            {showSuggestions &&
-              !showComments &&
-              suggestionCards.length === 0 && (
-                <p className={`${TXT} ${MUTED}`}>No open suggestions.</p>
-              )}
-            {showComments && ordered.length > 0 && (
-              <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                {ordered.map(renderThread)}
-              </ul>
+                <ul
+                  aria-label="Suggestions"
+                  className="m-0 flex list-none flex-col gap-2.5 p-0"
+                >
+                  {suggestionCards.map(
+                    ({ suggestion: s, resolvedOutcome, resolvedThreadIds }) => {
+                      const cardKey = suggestionKey(s.suggestionId, s.authorId);
+                      const paired = pairedThreadsByCardKey.get(cardKey) ?? [];
+                      return (
+                        <SuggestionCard
+                          key={cardKey}
+                          suggestion={s}
+                          pairedThreads={paired}
+                          resolvedOutcome={resolvedOutcome}
+                          resolvedThreadIds={resolvedThreadIds}
+                          api={api}
+                          docSuggestions={docSuggestions}
+                        />
+                      );
+                    },
+                  )}
+                </ul>
+                {showComments && orderedAnchored.length > 0 && (
+                  <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                    {orderedAnchored.map(renderThread)}
+                  </ul>
+                )}
+              </>
+            ) : (
+              <>
+                {showSuggestions &&
+                  !showComments &&
+                  suggestionCards.length === 0 && (
+                    <p className={`${TXT} ${MUTED}`}>No open suggestions.</p>
+                  )}
+                {showComments && ordered.length > 0 && (
+                  <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                    {ordered.map(renderThread)}
+                  </ul>
+                )}
+              </>
             )}
             {showComments &&
               !showSuggestions &&
