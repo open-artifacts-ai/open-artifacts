@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.556.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.555.1...v0.556.0) (2026-12-20)
+
+
+### Features
+
+* **ai,bus:** enable oa_bus peer messaging for hosted @Assistant ([#5370](https://github.com/open-artifacts-ai/open-artifacts/issues/5370)) ([49c10bb](https://github.com/open-artifacts-ai/open-artifacts/commit/49c10bb1c7af97f29464323c7058a80e355ed919))
+* **ai:** persist owner watch limits and deduplicate events ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5379](https://github.com/open-artifacts-ai/open-artifacts/issues/5379)) ([41a42ff](https://github.com/open-artifacts-ai/open-artifacts/commit/41a42ff7bb59284265bf142c52aa268d214fde65))
+
+
+### Bug Fixes
+
+* **release:** publish the bus only for changed bus packages ([#5380](https://github.com/open-artifacts-ai/open-artifacts/issues/5380)) ([4fcc5b3](https://github.com/open-artifacts-ai/open-artifacts/commit/4fcc5b3fd1ecc40805e1d90b6227bc9c7411c5e1))
+
 ## [0.555.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.555.0...v0.555.1) (2026-12-20)
 
 
