@@ -37,6 +37,7 @@ import {
   calculateTurnCostMicroUsd,
   createHostedAiMeter as createD1CreditsMeter,
 } from "./credits.js";
+import { assistantGithubRevision } from "./github-grant.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import { TurnImages } from "./images.js";
 import {
@@ -44,6 +45,7 @@ import {
   isInstanceConfigTool,
 } from "./instance-config-tools.js";
 import { executeCommentTool, isCommentTool } from "./mcp-comment-tools.js";
+import { executeDocEdit } from "./mcp-doc.js";
 import { executeMemorySave } from "./mcp-memory.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
 import {
@@ -525,6 +527,11 @@ export async function runHostedAiTurn(
       }).catch(() => undefined);
     }
     if (ctx.mention) ctx.bus = undefined;
+    if (!peer && entryPoint !== "draft" && flags && searchEnabled(flags)) {
+      ctx.githubGrant =
+        (await assistantGithubRevision(env, user, flags).catch(() => null)) ??
+        undefined;
+    }
     const catalog =
       entryPoint !== "draft" && flags && searchEnabled(flags)
         ? turnCatalog(ctx, flags, servers)
@@ -876,6 +883,10 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && action.name === "save_memory") {
           content = serializeToolResult(
             await executeMemorySave(ctx, action.arguments),
+          );
+        } else if (route?.kind === "local" && action.name === "edit_doc") {
+          content = serializeToolResult(
+            await executeDocEdit(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
           content = serializeToolResult(
