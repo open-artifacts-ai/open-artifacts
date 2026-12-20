@@ -1316,7 +1316,7 @@ export function mountComments(app: AppType): void {
         notificationApproval,
         mobile,
       },
-      // #2381: a decider must edit the page; a guest-role member's pick is marked.
+      // Page edits require editor rights. answerAsk verifies personal connector ownership separately.
       caps,
       raw.data.reason,
       effect?.beforeCommit,

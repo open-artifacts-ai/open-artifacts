@@ -1,0 +1,146 @@
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createOpenAI } from "@ai-sdk/openai";
+import { HOSTED_AI_DEFAULT_MODEL } from "@oa/shared";
+import { generateText, jsonSchema, type ModelMessage, tool } from "ai";
+import { createGatewayFetch, createWorkersAI } from "workers-ai-provider";
+import type { Env } from "../env.js";
+import { isModel, models } from "./models.js";
+import {
+  type AiMessage,
+  extractTokenUsage,
+  type WorkersAiChatInput,
+  type WorkersAiChatResult,
+} from "./workers-ai.js";
+
+function modelFor(env: Env, id: string) {
+  const binding = env.AI;
+  if (!binding || !isModel(id)) throw new Error("Model unavailable");
+  const gateway = env.AI_GATEWAY_ID?.trim();
+  if (models[id].provider === "native") {
+    return createWorkersAI({
+      binding,
+      ...(gateway ? { gateway: { id: gateway, skipCache: true } } : {}),
+    })(id);
+  }
+  if (!gateway) throw new Error("Model unavailable");
+  const transport = {
+    apiKey: "unified",
+    fetch: createGatewayFetch({ binding, gateway, skipCache: true }),
+  };
+  return models[id].provider === "anthropic"
+    ? createAnthropic(transport)(id)
+    : createOpenAI(transport).chat(id);
+}
+
+// Preserve the call ID for the subsequent result without replaying malformed JSON.
+function historyInput(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+function message(m: AiMessage): ModelMessage {
+  const { role } = m;
+  if (role === "tool")
+    return {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: m.tool_call_id,
+          toolName: m.name,
+          output: { type: "text", value: m.content },
+        },
+      ],
+    };
+  if (role === "assistant")
+    return {
+      role: m.role,
+      content: [
+        ...(m.content ? [{ type: "text" as const, text: m.content }] : []),
+        ...(m.tool_calls ?? []).map((c) => ({
+          type: "tool-call" as const,
+          toolCallId: c.id,
+          toolName: c.function.name,
+          input: historyInput(c.function.arguments),
+        })),
+      ],
+    };
+  return { role: m.role, content: m.content };
+}
+
+// @harness-crutch Fast models sometimes fence or double-encode a JSON object.
+// Never infer missing arguments or change the requested tool.
+export function repairInput(input: string): string | null {
+  try {
+    const raw = JSON.parse(
+      input
+        .trim()
+        .replace(/^\x60{3}(?:json)?\s*/i, "")
+        .replace(/\s*\x60{3}$/, ""),
+    );
+    const obj = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return obj && typeof obj === "object" && !Array.isArray(obj)
+      ? JSON.stringify(obj)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One model step. The caller owns authorization, tool dispatch, limits and settlement. */
+export async function generateStep(
+  env: Env,
+  input: WorkersAiChatInput,
+): Promise<WorkersAiChatResult> {
+  const tools = Object.fromEntries(
+    (input.tools ?? []).map(({ function: f }) => [
+      f.name,
+      tool({
+        description: f.description,
+        inputSchema: jsonSchema<Record<string, unknown>>(f.parameters),
+      }),
+    ]),
+  );
+  const result = await generateText({
+    model: modelFor(env, input.model ?? HOSTED_AI_DEFAULT_MODEL),
+    messages: input.messages.map(message),
+    tools,
+    maxRetries: 0,
+    providerOptions: {
+      "workers-ai": { reasoning_effort: input.reasoningEffort ?? "high" },
+    },
+    maxOutputTokens: input.maxTokens,
+    repairToolCall: async ({ toolCall }) => {
+      const repaired = repairInput(toolCall.input);
+      return repaired ? { ...toolCall, input: repaired } : null;
+    },
+  });
+  const usage = result.totalUsage;
+  return {
+    content: result.text,
+    finishReason: result.finishReason,
+    usage: extractTokenUsage({
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cachedInputTokens: usage.inputTokenDetails.cacheReadTokens,
+    }),
+    toolCalls: result.toolCalls.flatMap((c) =>
+      c.invalid ||
+      !Object.hasOwn(tools, c.toolName) ||
+      !c.input ||
+      typeof c.input !== "object" ||
+      Array.isArray(c.input)
+        ? []
+        : [
+            {
+              id: c.toolCallId,
+              name: c.toolName,
+              arguments: c.input as Record<string, unknown>,
+            },
+          ],
+    ),
+  };
+}

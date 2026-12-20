@@ -157,6 +157,7 @@ export async function runHostedAiAsk(args: {
     user,
     caller,
     prompt: input.prompt,
+    model: input.model,
     entryPoint: "doc_ask",
     exec,
     artifactId: artifact.id,
@@ -212,6 +213,8 @@ export async function runHostedAiAsk(args: {
     stoppedReason: turn.stoppedReason,
     toolCalls: turn.toolCalls,
     usage: turn.usage,
+    ...(turn.connectorTrace ? { connectorTrace: turn.connectorTrace } : {}),
+    ...(turn.connectorPrompt ? { connectorPrompt: turn.connectorPrompt } : {}),
   };
 }
 
@@ -245,6 +248,7 @@ export async function runHostedAiDraft(args: {
     user,
     caller,
     prompt: input.prompt,
+    model: input.model,
     entryPoint: "draft",
     exec,
     meter,
@@ -296,6 +300,8 @@ export async function runHostedAiDraft(args: {
     stoppedReason: turn.stoppedReason,
     toolCalls: turn.toolCalls,
     usage: turn.usage,
+    ...(turn.connectorTrace ? { connectorTrace: turn.connectorTrace } : {}),
+    ...(turn.connectorPrompt ? { connectorPrompt: turn.connectorPrompt } : {}),
   };
 }
 

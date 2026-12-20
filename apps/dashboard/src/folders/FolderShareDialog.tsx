@@ -145,7 +145,7 @@ export function FolderShareDialog({
         title={`Share "${folder.name}"`}
         sheetOnPhone
         footer={
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
             Done
           </Button>
         }
@@ -169,6 +169,7 @@ export function FolderShareDialog({
             <Button
               type="button"
               variant="outline"
+              size="sm"
               disabled={busy}
               onClick={() => {
                 setPending(null);
@@ -180,6 +181,7 @@ export function FolderShareDialog({
             {error?.stale ? (
               <Button
                 type="button"
+                size="sm"
                 disabled={busy}
                 onClick={() => void submitShare(pending.email, pending.role)}
               >
@@ -188,6 +190,7 @@ export function FolderShareDialog({
             ) : (
               <Button
                 type="button"
+                size="sm"
                 disabled={busy || !pending.preview.confirmToken}
                 aria-busy={busy}
                 onClick={() =>
@@ -203,7 +206,7 @@ export function FolderShareDialog({
             )}
           </>
         ) : (
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
             Done
           </Button>
         )

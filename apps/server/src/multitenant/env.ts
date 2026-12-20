@@ -54,6 +54,7 @@ export type SharedEnv = Pick<
   | "EMAIL"
   | "USER_PRESENCE"
   | "DIRECTORY_SYNC"
+  | "ASSISTANT_AGENT"
   | "BUS_HUB"
   | "STREAM_HUB"
 > &
@@ -131,6 +132,8 @@ export function withTenantEnv(
     EMAIL: base.EMAIL,
     DB: workspaceDatabase(base.WORKSPACE_DB, installId),
     ...tenantStores(base, installId, vars.SESSION_SECRET),
+    ASSISTANT_AGENT:
+      base.ASSISTANT_AGENT && namespace(base.ASSISTANT_AGENT, installId),
     BUS_HUB: base.BUS_HUB && namespace(base.BUS_HUB, installId),
     STREAM_HUB: base.STREAM_HUB && namespace(base.STREAM_HUB, installId),
     USER_PRESENCE:

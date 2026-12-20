@@ -104,6 +104,7 @@ import { errorTail } from "./login.ts";
 import { menubarLine } from "./menubar.ts";
 import { approvalsFileFor } from "./namespace.ts";
 import {
+  codexWriterNames,
   type Healthz,
   healthzBody,
   hostOf,
@@ -324,6 +325,8 @@ export async function doctor(ctx: Ctx): Promise<number> {
     );
     if (ctx.service.kind) pass(lines[0] as string);
     else warn(lines);
+    const writers = codexWriterNames(st);
+    if (writers) warn(c.codexInProcess(writers));
     const update = await updateTarget(
       ctx,
       st,

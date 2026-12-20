@@ -20,6 +20,7 @@
       { "name": "USER_PRESENCE", "class_name": "UserPresence" },
       { "name": "DIRECTORY_SYNC", "class_name": "DirectorySync" },
       { "name": "BUS_HUB", "class_name": "BusHub" },
+      { "name": "ASSISTANT_AGENT", "class_name": "AssistantAgent" },
       { "name": "DOC_ROOM", "class_name": "DocRoom" },
       { "name": "STREAM_HUB", "class_name": "StreamHub" }
     ]
@@ -30,7 +31,8 @@
     { "tag": "v3", "new_sqlite_classes": ["DirectorySync"] },
     { "tag": "v4", "new_sqlite_classes": ["BusHub"] },
     { "tag": "v5", "new_sqlite_classes": ["DocRoom"] },
-    { "tag": "v6", "new_sqlite_classes": ["StreamHub"] }
+    { "tag": "v6", "new_sqlite_classes": ["StreamHub"] },
+    { "tag": "v7", "new_sqlite_classes": ["AssistantAgent"] }
   ],
   "ratelimits": [
     {

@@ -19,6 +19,7 @@ const FIELDS = new Set([
   "kind",
   "pid",
   "reason",
+  "step",
   "code",
   "version",
   "state",

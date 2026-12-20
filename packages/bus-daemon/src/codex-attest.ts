@@ -134,7 +134,7 @@ export function codexOaEntries(busHome: string, origin: string): string[] {
 }
 
 /** A thread's first scan starts this far from the end: the open call is near it. */
-const TAIL_CAP = 8 * 1024 * 1024;
+export const TAIL_CAP = 8 * 1024 * 1024;
 /**
  * A longer line is skipped, never buffered: an oa_bus call or its output is
  * small, and session_meta (with base_instructions) is tens of KB.

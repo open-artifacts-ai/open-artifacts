@@ -19,7 +19,7 @@ import {
   socketFolderLines,
   tilde,
 } from "../context.ts";
-import { HARNESS_LABEL } from "../copy.ts";
+import { codexSteeringHint, HARNESS_LABEL } from "../copy.ts";
 import { originOf, readMachine } from "../machine.ts";
 import { memorySetupHint } from "../steps/machine-proxy.ts";
 import { savedSkill, skillVersion } from "../steps/skill.ts";
@@ -53,6 +53,10 @@ export type StatusOpts = {
   links?: boolean;
   json?: boolean;
 };
+
+export function codexWriterNames(st: StatusReply): string | undefined {
+  return st.codex_in_process?.map(cleanText).filter(Boolean).join(", ");
+}
 
 /**
  * Stable, documented JSON shape for `oa-bus status --json` (#3328 S3).
@@ -891,11 +895,19 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     return verdict === "working" ? 0 : 1;
   }
 
+  const writers = codexWriterNames(st);
+  const codexHint = writers ? codexSteeringHint(writers) : undefined;
   if (anyDetail) {
     const sections: string[][] = [];
     if (opts.agents) {
       sections.push(
-        renderAgentsDetail(ctx.style, nsData.blocks, ctx.now(), width),
+        renderAgentsDetail(
+          ctx.style,
+          nsData.blocks,
+          ctx.now(),
+          width,
+          codexHint,
+        ),
       );
     }
     if (opts.messages) {
@@ -930,6 +942,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
       machine: m.label || st.label,
       instances,
       folderHint,
+      codexHint,
       memoryHint:
         hz.memory && !hz.problem && st.hub === "connected"
           ? memorySetupHint(m.hub, width - 2)

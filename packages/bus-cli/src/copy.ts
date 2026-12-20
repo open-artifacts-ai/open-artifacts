@@ -15,6 +15,14 @@ import { box, glyph, paint, type Style, type Tone } from "./term.ts";
  * here; the logic never holds copy.
  */
 
+const CODEX_WRITERS = "Codex runs in-process for ";
+const CODEX_STEERING =
+  "Mid-turn steering is unavailable. Restart on the managed daemon";
+const CODEX_FLAGS = "without --no-daemon or --dangerously-bypass-hook-trust.";
+
+export const codexSteeringHint = (names: string) =>
+  `${CODEX_WRITERS}${names}. ${CODEX_STEERING} ${CODEX_FLAGS}`;
+
 export const WIDTH = 80;
 const MIN = 10 * 60_000;
 
@@ -1208,6 +1216,13 @@ export function copy(
     codexNoWakeCheck: () => [
       warn("No codex binary found, so idle Codex threads are not woken"),
       next(`Install the Codex CLI, then run ${bus} install again.`),
+    ],
+    codexInProcess: (names: string) => [
+      warn(
+        `${CODEX_WRITERS}${cutCols(names, WIDTH - cols(CODEX_WRITERS) - 4, more)}.`,
+      ),
+      next(CODEX_STEERING),
+      next(CODEX_FLAGS),
     ],
     codexHomeMismatch: (shell: string, service: string) => {
       // Both paths share the line: the shell's keeps at least 15 columns.

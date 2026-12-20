@@ -351,7 +351,7 @@ export function MemberGetStarted() {
           title={MEMBER_STEPS.publish}
         >
           {s.published ? (
-            <p className="m-0">
+            <p className="m-0 min-w-0 [overflow-wrap:anywhere]">
               Published: {o?.firstArtifact?.title ?? "your first artifact"}
             </p>
           ) : s.connected && !s.bus ? (

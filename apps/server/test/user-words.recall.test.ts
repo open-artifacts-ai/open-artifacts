@@ -194,6 +194,36 @@ const decide = async (
 };
 
 describe("recall by meaning", () => {
+  it("matches standalone issue IDs as exact tokens without vector recall (#5308)", async () => {
+    const artifactId = await pub();
+    for (const body of [
+      "Ship #5256.",
+      "See 5256",
+      "#3575",
+      "152560",
+      "52560",
+      "5256a",
+    ])
+      await say(owner, artifactId, body);
+    await drain();
+    const c = await client(owner);
+    const before = ai.queries().length;
+    for (const q of ["5256", "#5256", "525", "#525"]) {
+      const result = await find(c, { artifactId, q });
+      expect(result.recall).toBe("keyword");
+      expect(result.entries.map((e) => e.text).sort()).toEqual(
+        q.endsWith("6") ? ["See 5256", "Ship #5256."] : [],
+      );
+    }
+    expect(ai.queries()).toHaveLength(before);
+    const keywordClient = await client(owner, E);
+    const mixed = await find(keywordClient, { artifactId, q: "issue 525" });
+    expect(mixed.entries).toEqual([]);
+    expect((await find(c, { artifactId, q: "release 5256" })).recall).toBe(
+      "hybrid",
+    );
+  });
+
   it("1: finds words by meaning with no shared keyword, and says hybrid", async () => {
     const id = await pub();
     await say(owner, id, "bandaids on top of bandaids");

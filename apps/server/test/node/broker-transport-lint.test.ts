@@ -19,6 +19,8 @@ const HELPER = "auth/broker-transport.ts";
 
 /** `file: enclosing function: first argument` → what it fetches. */
 const FETCHES: Record<string, string> = {
+  "ai/ssrf.ts: guardedFetch: alias":
+    "HTTPS connector and OAuth traffic, including validated manual redirects",
   "auth/broker-transport.ts: brokerFetch: req":
     "the broker over HTTPS: self-host only (after the HOSTED=1 throw)",
   "auth/providers/google.ts: exchange: GOOGLE_TOKEN_URL":

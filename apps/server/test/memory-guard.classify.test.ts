@@ -106,6 +106,13 @@ const BODY_TARGET_ROUTES = [
 const touchesArtifact = (key: string): boolean => {
   const [method, path = ""] = key.split(" ");
   if (method === "GET" || method === "HEAD") return false;
+  // Explicitly classify personal connector mutations as exempt. Their :id
+  // is a connector, never a page or a folder.
+  if (
+    path === "/api/v1/ai/connectors" ||
+    path.startsWith("/api/v1/ai/connectors/")
+  )
+    return true;
   if (BULK_MEMBER_ROUTES.includes(key)) return true;
   if (BODY_TARGET_ROUTES.includes(key)) return true;
   if (SESSION_ONLY_ROUTES.some(([k]) => k === key)) return true;

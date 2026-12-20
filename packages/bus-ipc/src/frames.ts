@@ -768,6 +768,8 @@ export const StatusReply = z.object({
       ),
     }),
   ),
+  /** Local live Codex writers outside the managed daemon. */
+  codex_in_process: z.array(z.string()).optional(),
   /** Config files refused or noted (#1527). Absent from older daemons, and when there are none. */
   config_files: z.array(ConfigFile).optional(),
   /**

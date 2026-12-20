@@ -29,6 +29,7 @@ import {
   BillingTierSchema,
   HOSTED_AI_DEFAULT_MODEL,
   type HostedAiCreditsExhaustedDetails,
+  MICRO_USD_PER_AI_CREDIT,
   MICRO_USD_PER_USD,
   microUsdToCredits,
   newId,
@@ -50,6 +51,7 @@ import {
 import { memberCount } from "../billing/seats.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { models } from "./models.js";
 
 /** Default workspace-level credit scope identifier. */
 export const DEFAULT_CREDIT_SCOPE = "workspace" as const;
@@ -84,17 +86,20 @@ export interface ModelTariff {
  * - Cached input: $0.006 / 1M tokens =     6_000 micro-USD / 1M
  * - Output:       $1.20 / 1M tokens  = 1_200_000 micro-USD / 1M
  */
-export const MODEL_TARIFFS: Readonly<Record<string, ModelTariff>> = {
-  [HOSTED_AI_DEFAULT_MODEL]: {
-    model: HOSTED_AI_DEFAULT_MODEL,
-    tariffVersion: HOSTED_AI_TARIFF_VERSION,
-    inputMicroUsdPerMillion: 300_000,
-    cachedInputMicroUsdPerMillion: 6_000,
-    outputMicroUsdPerMillion: 1_200_000,
-    /** ~1 high-effort turn ($0.005 = 5_000 micro-USD). */
-    defaultReserveMicroUsd: 5_000,
-  },
-};
+export const MODEL_TARIFFS: Readonly<Record<string, ModelTariff>> =
+  Object.fromEntries(
+    Object.entries(models).map(([model, { credits }]) => [
+      model,
+      {
+        model,
+        tariffVersion: HOSTED_AI_TARIFF_VERSION,
+        inputMicroUsdPerMillion: 300_000 * credits,
+        cachedInputMicroUsdPerMillion: 6_000 * credits,
+        outputMicroUsdPerMillion: 1_200_000 * credits,
+        defaultReserveMicroUsd: MICRO_USD_PER_AI_CREDIT * credits,
+      },
+    ]),
+  );
 
 /**
  * Per-plan monthly included allowances in integer micro-USD (non-rollover):

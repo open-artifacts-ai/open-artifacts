@@ -2610,6 +2610,20 @@ const SPACES = "/api/v1/spaces";
 const DIR = "/api/v1/directory";
 const syncOff = code("directory_sync_off");
 
+function connectorProbe(
+  body: Record<string, unknown>,
+  expected = "not_found",
+): OrgWrite {
+  const probe = {
+    req: async () => ({ path: "", body }),
+    allow: (r: Answer) =>
+      expected === "not_found"
+        ? r.status === 404 && r.message === "Connector not found."
+        : r.code === expected,
+  };
+  return { refuse: probe, real: probe };
+}
+
 /** Every instance write route's two requests (ORG's non-GET routes). */
 export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "PATCH /api/v1/me": {
@@ -3274,6 +3288,23 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  "POST /api/v1/ai/connectors": connectorProbe(
+    { name: "Probe", serverUrl: "http://example.org", authType: "none" },
+    "invalid_connector_url",
+  ),
+  "POST /api/v1/ai/connectors/test": connectorProbe(
+    { serverUrl: "http://example.org", authType: "none" },
+    "invalid_connector_url",
+  ),
+  "POST /api/v1/ai/connectors/oauth/start": connectorProbe({
+    connectorId: SOME_ID,
+  }),
+  "PATCH /api/v1/ai/connectors/:id": connectorProbe({ name: "Probe" }),
+  "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey": connectorProbe({
+    enabled: false,
+  }),
+  "POST /api/v1/ai/connectors/:id/refresh": connectorProbe({}),
+  "DELETE /api/v1/ai/connectors/:id": connectorProbe({}),
   // #5211: Hosted AI "Draft with AI" (artifact.create, flag-gated; unbound AI returns ai_unavailable).
   "POST /api/v1/ai/draft": {
     refuse: invalid(),
@@ -3930,7 +3961,7 @@ function orgProbe(
         ? `${path}?handle=sample`
         : path === "/api/v1/inbox/facets"
           ? `${path}?kind=page`
-          : fill(path, t);
+          : fill(path.replace(":assistantKey", "hosted%3Aassistant"), t);
     if (method === "GET") {
       const r = await send(io, base, p, cred);
       // A missing binding is distinct from a denial at the policy gate.
@@ -4189,6 +4220,18 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/notices/guest_shares/dismiss", org("notices.own")],
   ["POST /api/v1/notices/guest_summary/dismiss", org("notices.manage")],
   ["POST /api/v1/design", org("artifact.create")],
+  ["GET /api/v1/ai/connectors", org("mcp.connect"), [200]],
+  ["POST /api/v1/ai/connectors", org("mcp.connect")],
+  ["POST /api/v1/ai/connectors/test", org("mcp.connect")],
+  ["POST /api/v1/ai/connectors/oauth/start", org("mcp.connect")],
+  ["GET /api/v1/ai/connectors/oauth/callback", org("mcp.connect"), [302]],
+  ["PATCH /api/v1/ai/connectors/:id", org("mcp.connect")],
+  [
+    "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey",
+    org("mcp.connect"),
+  ],
+  ["POST /api/v1/ai/connectors/:id/refresh", org("mcp.connect")],
+  ["DELETE /api/v1/ai/connectors/:id", org("mcp.connect")],
   ["POST /api/v1/ai/draft", org("artifact.create")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a

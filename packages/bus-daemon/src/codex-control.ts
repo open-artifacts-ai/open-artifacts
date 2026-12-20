@@ -1,6 +1,7 @@
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { connect } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
+import { isValidPid } from "@oa/bus-ipc";
 import { CodexThreadIdSchema } from "@oa/bus-protocol";
 import WebSocket from "ws";
 
@@ -273,4 +274,27 @@ export async function readCodexControlThreads(
       })();
     });
   });
+}
+
+/** Codex 0.179 writes JSON here. Missing or stale metadata leaves steering to the socket probe. */
+export async function managedCodexPid(
+  home: string,
+): Promise<number | undefined> {
+  try {
+    const file = join(home, "app-server-daemon", "daemon.pid");
+    const stat = await lstat(file);
+    const uid = process.getuid?.();
+    if (
+      !stat.isFile() ||
+      stat.size > 4096 ||
+      (uid !== undefined && stat.uid !== uid)
+    )
+      return;
+    const { pid } = JSON.parse(await readFile(file, "utf8"));
+    if (typeof pid !== "number" || !isValidPid(pid)) return;
+    process.kill(pid, 0);
+    return pid;
+  } catch {
+    return undefined;
+  }
 }

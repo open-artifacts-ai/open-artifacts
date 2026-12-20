@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.549.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.549.0...v0.549.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus,server:** sync shared skills on instance switches and match decision IDs exactly ([#5322](https://github.com/open-artifacts-ai/open-artifacts/issues/5322)) ([6399ea5](https://github.com/open-artifacts-ai/open-artifacts/commit/6399ea58064faae9509ab42605c62fdfd59b4e80))
+
+## [0.549.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.3...v0.549.0) (2026-12-20)
+
+
+### Features
+
+* **dashboard,ai:** add personal connectors and hosted write approvals ([#5312](https://github.com/open-artifacts-ai/open-artifacts/issues/5312)) ([1361e59](https://github.com/open-artifacts-ai/open-artifacts/commit/1361e5987d315e6bbb0cad03ff5596143b515ee3))
+
+
+### Bug Fixes
+
+* **bus-daemon:** filter invalid PIDs before ps -p on Linux ([#5276](https://github.com/open-artifacts-ai/open-artifacts/issues/5276)) ([#5278](https://github.com/open-artifacts-ai/open-artifacts/issues/5278)) ([1e72095](https://github.com/open-artifacts-ai/open-artifacts/commit/1e720951b1fe97c390aca9715cdecd9ddd45ad0e))
+* **bus-protocol,server:** route subagent drafts and Asks through the linked parent ([#5319](https://github.com/open-artifacts-ai/open-artifacts/issues/5319)) ([333c0a2](https://github.com/open-artifacts-ai/open-artifacts/commit/333c0a231ab89690a9a3d5a4e60e84dacaf8c32e))
+* **comments:** notify Assistant only on explicit mentions ([#5287](https://github.com/open-artifacts-ai/open-artifacts/issues/5287)) ([1d40e22](https://github.com/open-artifacts-ai/open-artifacts/commit/1d40e2226cf8e6405c827e81bfbb03356a564beb))
+* **dashboard:** align artifact viewer, chrome, comments and asks with UI styleguide ([#5301](https://github.com/open-artifacts-ai/open-artifacts/issues/5301)) ([3380a73](https://github.com/open-artifacts-ai/open-artifacts/commit/3380a73349965bcfb9da3928c312455a697463cc))
+* **dashboard:** align memory, sign-in, spaces, sharing and error pages with UI styleguide ([#5303](https://github.com/open-artifacts-ai/open-artifacts/issues/5303)) ([cef7ed6](https://github.com/open-artifacts-ai/open-artifacts/commit/cef7ed6b0cca6ef2cf11f9b343bf286f565a0918))
+* **ui:** prevent horizontal scrolling in left navigation sidebar ([#5289](https://github.com/open-artifacts-ai/open-artifacts/issues/5289)) ([b6b0ba3](https://github.com/open-artifacts-ai/open-artifacts/commit/b6b0ba333d797c95a75e4f6d3fae06f2143e5503))
+
 ## [0.548.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.2...v0.548.3) (2026-12-20)
 
 

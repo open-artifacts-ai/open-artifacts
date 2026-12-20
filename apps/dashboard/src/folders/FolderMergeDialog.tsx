@@ -180,6 +180,7 @@ export function FolderMergeDialog({
             <Button
               type="button"
               variant="outline"
+              size="sm"
               disabled={busy}
               onClick={() => {
                 setPreview(null);
@@ -191,6 +192,7 @@ export function FolderMergeDialog({
             {error?.stale ? (
               <Button
                 type="button"
+                size="sm"
                 disabled={busy}
                 onClick={() =>
                   void runPreview(preview.targetId, preview.targetName)
@@ -201,6 +203,7 @@ export function FolderMergeDialog({
             ) : (
               <Button
                 type="button"
+                size="sm"
                 disabled={busy || !preview.data.confirmToken}
                 aria-busy={busy}
                 onClick={() => void runConfirm()}
@@ -211,11 +214,12 @@ export function FolderMergeDialog({
           </>
         ) : (
           <>
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
               Cancel
             </Button>
             <Button
               type="button"
+              size="sm"
               disabled={busy || current.id === null}
               aria-busy={busy}
               onClick={() => {

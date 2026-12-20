@@ -135,7 +135,12 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
             </p>
           )}
           <DialogFooter>
-            <Button type="submit" disabled={!title.trim() || busy}>
+            <Button
+              type="submit"
+              size="sm"
+              className="[@media(max-width:640px)]:min-h-9"
+              disabled={!title.trim() || busy}
+            >
               {busy ? "Creating…" : "Create Design"}
             </Button>
           </DialogFooter>
