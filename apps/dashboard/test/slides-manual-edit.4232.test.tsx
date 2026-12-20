@@ -1504,21 +1504,25 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     fireEvent.click(addBtn);
     await waitFor(() => expect(mock.savedPayloads).toHaveLength(1));
 
-    // Simulate iframe reporting slide state (4 slides after add) so Present button appears.
-    const iframe = document.querySelector(
-      "iframe.oa-vframe",
-    ) as HTMLIFrameElement | null;
-    expect(iframe).not.toBeNull();
+    // The save request can precede the v2 frame swap. Report the four slides
+    // only from the saved frame, using the nonce assigned to that load.
     const { frameLoad } = await import("../src/viewer/frame");
-    await waitFor(() =>
-      expect(frameLoad(iframe as HTMLIFrameElement)).not.toBeNull(),
+    const { iframe, nonce } = await waitFor(
+      () => {
+        const frame =
+          document.querySelector<HTMLIFrameElement>("iframe.oa-vframe");
+        const load = frame && frameLoad(frame);
+        if (!frame?.contentWindow || !load || !frame.src.includes("/v2/__view"))
+          throw Error("Waiting for the saved deck frame");
+        return { iframe: frame, nonce: load.nonce };
+      },
+      { timeout: FIRST_LOAD_MS },
     );
-    const nonce = frameLoad(iframe as HTMLIFrameElement)?.nonce;
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
           origin: "null",
-          source: iframe?.contentWindow ?? null,
+          source: iframe.contentWindow,
           data: {
             oa: 1,
             type: "slides.state",
@@ -1578,7 +1582,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
 
     // Opening the console before the player finishes loading must
     // request the live state on load without changing the slide.
-    if (!iframe?.contentWindow) throw Error("Missing deck");
+    if (!iframe.contentWindow) throw Error("Missing deck");
     const post = vi.spyOn(iframe.contentWindow, "postMessage");
     fireEvent.load(iframe);
     expect(post).toHaveBeenCalledWith(
