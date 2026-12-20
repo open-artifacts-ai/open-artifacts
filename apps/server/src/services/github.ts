@@ -1,3 +1,4 @@
+import { billingOn } from "../billing/plan.js";
 import { BoundedMemo } from "../util/bounded-memo.js";
 // #2619 Step 1: GitHub App webhook ingestion, repo access scoping, PR/release
 // follows, and fixed-template bus notices.
@@ -1309,6 +1310,7 @@ async function suspendReposForInstallation(
 type WebhookJob =
   | {
       type: "pr_event";
+      occurred?: number;
       kind:
         | "pr_opened"
         | "pr_commits"
@@ -1373,11 +1375,16 @@ function buildWebhookJob(
     const pr = extractPullRequest(payload.pull_request, repoId, repoRow.repo);
     if (!pr) return null;
 
+    const raw = isObj(payload.pull_request) ? payload.pull_request : null;
+    const occurred = action === "opened" ? raw?.created_at : raw?.merged_at;
+    const when =
+      typeof occurred === "string" ? Date.parse(occurred) : undefined;
     if (action === "opened" || action === "synchronize") {
       const kind = action === "opened" ? "pr_opened" : "pr_commits";
       const insider = pr.isSameRepo || pr.authorInsider || senderTrusted;
       return {
         type: "pr_event",
+        occurred: when,
         kind,
         repoRow,
         deliveryId,
@@ -1405,6 +1412,7 @@ function buildWebhookJob(
         closedByMaintainer;
       return {
         type: "pr_event",
+        occurred: when,
         kind,
         repoRow,
         deliveryId,
@@ -1555,6 +1563,26 @@ async function executeWebhookJob(env: Env, job: WebhookJob): Promise<void> {
       pushed,
       receivedAt: job.now,
     });
+    if (
+      job.insider &&
+      job.occurred !== undefined &&
+      job.occurred <= job.now &&
+      (job.kind === "pr_opened" || job.kind === "pr_merged") &&
+      billingOn(env)
+    ) {
+      const event = job.kind;
+      const occurred = job.occurred;
+      await import("../ai/watch-events.js")
+        .then(({ collectWatchEvent }) =>
+          collectWatchEvent(env, {
+            source: job.repoRow.repo,
+            delivery: job.deliveryId,
+            occurred,
+            event,
+          }),
+        )
+        .catch((e) => logError("assistant_watch_event", e));
+    }
     return;
   }
 
