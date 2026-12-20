@@ -581,8 +581,8 @@ ${COMMENTS_SCHEMA}`;
 
 /** presence_unbound is logged once per isolate on the accept path. */
 let unboundLogged = false;
-/** Lease duration for an in-flight hosted AI job before marking it interrupted (3 min). */
-const HOSTED_AI_JOB_LEASE_MS = 180_000;
+/** Lease duration for an in-flight hosted AI job before marking it interrupted (11 min, exceeding the 10 min DO turn budget). */
+const HOSTED_AI_JOB_LEASE_MS = 660_000;
 
 type SqlParam = string | number | null;
 

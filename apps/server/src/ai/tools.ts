@@ -8,6 +8,7 @@ import {
   KeyRefSchema,
   type ListQuery,
   LoadMemoryInputSchema,
+  MAX_EDITS,
   type Member,
   MemoryReadInputSchema,
   MemorySearchInputSchema,
@@ -327,7 +328,7 @@ export function hostedAiToolDefinitions(
       function: {
         name: "publish_artifact",
         description:
-          "Create a new page or publish a new revision of an existing editable page. Never sets public visibility autonomously.",
+          "Create a new page or publish a new revision of an existing editable page. For HTML, Markdown or code updates, prefer edits with expectedVersion to preserve other files; each old string must match exactly once in order, sending only id, expectedVersion, edits and optional message. Never sets public visibility autonomously.",
         parameters: {
           type: "object",
           properties: {
@@ -342,6 +343,20 @@ export function hostedAiToolDefinitions(
               enum: ["doc", "markdown", "html", "code"],
             },
             content: { type: "string" },
+            edits: {
+              type: "array",
+              minItems: 1,
+              maxItems: MAX_EDITS,
+              items: {
+                type: "object",
+                properties: {
+                  old: { type: "string", minLength: 1 },
+                  new: { type: "string" },
+                },
+                required: ["old", "new"],
+                additionalProperties: false,
+              },
+            },
             message: { type: "string", description: "Short change summary." },
             visibility: {
               type: "string",

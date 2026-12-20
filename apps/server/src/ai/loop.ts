@@ -61,18 +61,37 @@ import {
 } from "./workers-ai.js";
 import { isWorkspaceRead, workspaceReadTools } from "./workspace-reads.js";
 
-/** Default bounded tool-call cap per hosted agent turn (#5211). */
-export const DEFAULT_MAX_TOOL_CALLS = 20;
-/** Default maximum model round-trips per turn. */
-export const DEFAULT_MAX_STEPS = 24;
-/** Default hard wall-clock budget per turn in milliseconds (2 minutes). */
-export const DEFAULT_WALL_CLOCK_BUDGET_MS = 120_000;
+/** Default bounded tool-call cap per async DO turn (#5211, #5427). */
+export const DEFAULT_MAX_TOOL_CALLS = 50;
+/** Default maximum model round-trips per async DO turn (#5427). */
+export const DEFAULT_MAX_STEPS = 60;
+/** Default hard wall-clock budget per async DO turn in milliseconds (10 minutes, #5427). */
+export const DEFAULT_WALL_CLOCK_BUDGET_MS = 600_000;
 /** Time reserved before wallClockBudgetMs for the final tool-less synthesis pass. */
 export const FINAL_SYNTHESIS_RESERVE_MS = 15_000;
-/** Default hard token budget (input + output) per turn. */
-export const DEFAULT_TOKEN_BUDGET = 128_000;
+/** Default hard token budget (input + output) per async DO turn (#5427). */
+export const DEFAULT_TOKEN_BUDGET = 256_000;
+/** Bounded limits for synchronous HTTP AI endpoints (#5427). */
+export const SYNC_HTTP_MAX_TOOL_CALLS = 20;
+export const SYNC_HTTP_MAX_STEPS = 24;
+export const SYNC_HTTP_WALL_CLOCK_BUDGET_MS = 120_000;
+export const SYNC_HTTP_TOKEN_BUDGET = 128_000;
 /** Per-user turns allowed per minute. */
 export const HOSTED_AI_TURNS_PER_MIN = 20;
+
+const LOCAL_COMMIT_TOOLS: ReadonlySet<string> = new Set([
+  "publish_artifact",
+  "edit_doc",
+  "add_comment",
+  "save_memory",
+  "create_folder",
+  "rename_folder",
+  "design_apply",
+]);
+
+function isLocalCommitTool(name: string): boolean {
+  return LOCAL_COMMIT_TOOLS.has(name);
+}
 
 export type HostedAiStatusUpdate = {
   agentKey: string;
@@ -543,6 +562,9 @@ export async function runHostedAiTurn(
                 text.length / 4,
             ),
             now() - startedAt,
+            maxToolCalls,
+            tokenBudget,
+            wallClockBudgetMs,
           )
         : text;
     let afterRead = false;
@@ -629,6 +651,7 @@ export async function runHostedAiTurn(
       });
 
       let hitCap = false;
+      let capReason: "timeout" | "max_steps" | null = null;
       for (let i = 0; i < res.toolCalls.length; i++) {
         const tc = res.toolCalls[i];
         const toolElapsedMs = now() - startedAt;
@@ -637,21 +660,24 @@ export async function runHostedAiTurn(
           (toolCallsExecuted > 0 &&
             toolElapsedMs >= wallClockBudgetMs - synthesisReserveMs)
         ) {
-          stoppedReason = "timeout";
-          hitCap = true;
+          capReason = "timeout";
         } else if (toolCallsExecuted >= maxToolCalls) {
-          stoppedReason = "max_steps";
-          hitCap = true;
+          capReason = "max_steps";
         }
-        if (hitCap) {
-          // Pair remaining tool_calls with synthetic tool responses so a
-          // follow-up synthesis call never fails schema validation.
-          for (let j = i; j < res.toolCalls.length; j++) {
-            const skipped = res.toolCalls[j];
+        if (capReason !== null) {
+          hitCap = true;
+          // Never discard an already-emitted fast local commit tool when a
+          // turn crosses its reserve or tool-call boundary (#5427).
+          if (!isLocalCommitTool(tc.name)) {
+            if (stoppedReason === "completed") {
+              stoppedReason = capReason;
+            }
+            // Pair skipped tool_call with a synthetic tool response so a
+            // follow-up synthesis call never fails schema validation.
             messages.push({
               role: "tool",
-              tool_call_id: skipped.id,
-              name: skipped.name,
+              tool_call_id: tc.id,
+              name: tc.name,
               content: metered(
                 serializeToolResult({
                   ok: false,
@@ -663,8 +689,11 @@ export async function runHostedAiTurn(
                 }),
               ),
             });
+            continue;
           }
-          break;
+          if (stoppedReason === "completed") {
+            stoppedReason = capReason;
+          }
         }
         toolCallsExecuted += 1;
         toolCallsList.push(tc.name);
@@ -692,6 +721,7 @@ export async function runHostedAiTurn(
             if (result.ok) {
               finalReply = "Created the draft.";
               hasSubstantiveReply = true;
+              stoppedReason = "completed";
               hitCap = true;
               break;
             }
@@ -820,11 +850,16 @@ export async function runHostedAiTurn(
     }
 
     if (!finalReply) {
+      const savedPage =
+        effects.published.length > 0 || effects.editedDocs.length > 0;
       if (stoppedReason === "max_steps") {
-        finalReply = `Reached the step limit (${maxToolCalls} tool calls) before finishing. Please follow up if you'd like me to continue.`;
+        finalReply = savedPage
+          ? `Saved your changes before reaching the step limit (${maxToolCalls} tool calls). Please follow up if you'd like me to continue.`
+          : `Reached the step limit (${maxToolCalls} tool calls) before finishing. Please follow up if you'd like me to continue.`;
       } else if (stoppedReason === "timeout") {
-        finalReply =
-          "Reached the time limit for this turn before finishing. Please follow up to continue.";
+        finalReply = savedPage
+          ? "Saved your changes before reaching the time limit for this turn. Please follow up if you'd like me to continue."
+          : "Reached the time limit for this turn before finishing. Please follow up to continue.";
       } else if (stoppedReason === "token_budget") {
         finalReply =
           "Reached the token budget for this turn before finishing. Please follow up to continue.";

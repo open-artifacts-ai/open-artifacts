@@ -21,7 +21,11 @@ import {
   turnMeter,
   untrusted,
 } from "../src/ai/connector-tools.js";
-import { DEFAULT_MAX_STEPS, runHostedAiTurn } from "../src/ai/loop.js";
+import {
+  DEFAULT_MAX_STEPS,
+  runHostedAiTurn,
+  SYNC_HTTP_MAX_STEPS,
+} from "../src/ai/loop.js";
 import { RemoteClient } from "../src/ai/remote.js";
 import { connectorUrl, guardedFetch } from "../src/ai/ssrf.js";
 import { app } from "../src/app.js";
@@ -414,7 +418,7 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
     expect(steps[0].messages[0].content).not.toContain("inputSchema");
     expect(steps[1].messages.at(-1)?.content).toContain("inputSchema");
     expect(steps[1].messages.at(-1)?.content).toContain(
-      `[turn meter: step 1/${DEFAULT_MAX_STEPS} | tools 1`,
+      `[turn meter: step 1/${SYNC_HTTP_MAX_STEPS} | tools 1`,
     );
     expect(calls).toEqual([]);
     const comments = await (await request(R.comments(id))).text();

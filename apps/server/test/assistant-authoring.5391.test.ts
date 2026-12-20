@@ -979,7 +979,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       edits: [{ old: "unique", new: "edited" }],
     };
   }
-  it("gates the schema and execution independently and leaves the shared definitions unchanged", async () => {
+  it("exposes edits on hosted AI even before ai.guarded_authoring rolls out while still refusing when agents.hosted_ai is off (#5427)", async () => {
     const patch = await page();
     const tools = hostedAiToolDefinitions();
     const definition = async (ctx: HostedAiToolContext) =>
@@ -989,14 +989,14 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     expect(await definition(context(actor, hosted))).toHaveProperty("edits");
     for (const flags of [
       "agents.hosted_ai=true",
-      "ai.guarded_authoring=true",
       "agents.hosted_ai=true,ai.guarded_authoring=false",
     ]) {
       const ctx = context(actor, hosted, flags);
-      expect(await definition(ctx)).not.toHaveProperty("edits");
-      expect((await run(ctx, patch)).ok).toBe(false);
-      expect(ctx.effects.published).toEqual([]);
+      expect(await definition(ctx)).toHaveProperty("edits");
     }
+    const disabled = context(actor, hosted, "ai.guarded_authoring=true");
+    expect((await run(disabled, patch)).ok).toBe(false);
+    expect(disabled.effects.published).toEqual([]);
   });
   it("requires a current version and unambiguous edits, and preserves every other file", async () => {
     const ctx = context(actor, hosted),
