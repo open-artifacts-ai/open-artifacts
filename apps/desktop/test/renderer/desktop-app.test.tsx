@@ -360,7 +360,10 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     await act(async () => push({ screen: "connectors" }));
     fireEvent.click(await screen.findByText("Re-check"));
     expect(screen.getByRole("switch")).toBeEnabled();
-    expect(screen.getByText("Re-check")).toBeDisabled();
+    expect(screen.getByText("Re-check")).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     await act(async () => reject());
     expect(
       await screen.findByRole("switch", { name: "Toggle Cursor" }),

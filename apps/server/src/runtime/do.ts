@@ -1366,6 +1366,36 @@ export class ArtifactRuntime extends DurableObject<Env> {
     q: DataQueryInput,
     touch?: AgentTouch,
   ): Page<DataDoc> {
+    return this.queryPage(collection, q, touch);
+  }
+
+  /** Bound the page inside the object. Preserve query ordering and keyset
+   * cursors even when a large record has to be summarized. */
+  queryBudgeted(
+    collection: string,
+    q: DataQueryInput,
+    maxBytes: number,
+  ): Page<DataDoc | OversizedDataDocSummary> {
+    return this.queryPage(collection, q, undefined, maxBytes);
+  }
+
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch: AgentTouch | undefined,
+  ): Page<DataDoc>;
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch: AgentTouch | undefined,
+    maxBytes: number,
+  ): Page<DataDoc | OversizedDataDocSummary>;
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch?: AgentTouch,
+    maxBytes?: number,
+  ): Page<DataDoc | OversizedDataDocSummary> {
     const c = dataName(collection, "collection");
     const parsed = DataQuerySchema.safeParse(q ?? {});
     if (!parsed.success) fail("bad_request", "invalid query");
@@ -1465,19 +1495,38 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
     }
     const dir = desc ? "desc" : "asc";
-    const rows = this.sql
-      .exec<DocRow & { sv: SqlStorageValue }>(
-        `select id, data, updated_at, updated_by, outsider, ${sv} as sv from docs
+    const rows = this.sql.exec<DocRow & { sv: SqlStorageValue }>(
+      `select id, data, updated_at, updated_by, outsider, ${sv} as sv from docs
          where ${conds.join(" and ")} order by sv ${dir}, id ${dir} limit ?`,
-        ...svp,
-        ...params,
-        limit + 1,
-      )
-      .toArray();
-    const items = rows.slice(0, limit);
-    const last = items[items.length - 1];
+      ...svp,
+      ...params,
+      limit + 1,
+    );
+    let last: (DocRow & { sv: SqlStorageValue }) | undefined;
+    let more = false;
+    const items: (DataDoc | OversizedDataDocSummary)[] = [];
+    // Leave room for the wrapper and a full encoded ordering cursor.
+    let used = 160 + MAX_CURSOR;
+    for (const row of rows) {
+      if (items.length === limit) {
+        more = true;
+        break;
+      }
+      const doc = toDoc(row);
+      if (maxBytes === undefined) items.push(doc);
+      else {
+        const bytes = enc.encode(JSON.stringify(doc)).length;
+        if (items.length && used + bytes > maxBytes) {
+          more = true;
+          break;
+        }
+        items.push(used + bytes > maxBytes ? summarizeOversizedDoc(doc) : doc);
+        used += bytes + 1;
+      }
+      last = row;
+    }
     let nextCursor: string | null = null;
-    if (rows.length > limit && last) {
+    if (more && last) {
       const lv = last.sv;
       if (lv !== null && typeof lv !== "number" && typeof lv !== "string")
         fail("internal", "unexpected sort value");
@@ -1495,7 +1544,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           : encodeCursor({ ...base, u: last.updated_at, h: sortHash(lv) });
     }
     this.touchWith(touch);
-    return { items: items.map(toDoc), nextCursor };
+    return { items, nextCursor };
   }
 
   set(
@@ -5339,6 +5388,7 @@ type RpcMethods =
   | "count"
   | "capUsage"
   | "query"
+  | "queryBudgeted"
   | "set"
   | "update"
   | "delete"

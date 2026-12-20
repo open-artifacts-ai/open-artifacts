@@ -58,6 +58,7 @@ import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
 import type { AiToolDefinition } from "./workers-ai.js";
+import { isWorkspaceRead, workspaceRead } from "./workspace-reads.js";
 
 /**
  * Strict allowlist of internal OA tools exposed to the hosted built-in agent (#5211).
@@ -135,6 +136,8 @@ export function statusForTool(toolName: string): {
   phase: HostedAiStatusPhase;
   label: string;
 } {
+  if (isWorkspaceRead(toolName))
+    return { phase: "searching_workspace", label: "Reading workspace..." };
   switch (toolName) {
     case "load_memory":
     case "memory_search":
@@ -659,6 +662,37 @@ export async function executeHostedAiTool(
   toolName: string,
   rawArgs: Record<string, unknown>,
 ): Promise<HostedAiToolOutcome> {
+  if (isWorkspaceRead(toolName)) {
+    try {
+      const result = await workspaceRead(ctx, toolName, rawArgs);
+      const nextCursor =
+        result &&
+        "nextCursor" in result &&
+        typeof result.nextCursor === "string"
+          ? result.nextCursor
+          : undefined;
+      // Keep pagination usable even if a large record expands during JSON
+      // escaping. Size the final encoding, never cut through the trust frame.
+      const source = JSON.stringify(result);
+      let end = Math.min(source.length, MAX_TOOL_CONTENT_CHARS);
+      for (;;) {
+        const body =
+          end === source.length
+            ? source
+            : `${source.slice(0, end)}\n[truncated]`;
+        const outcome = {
+          ok: true,
+          output: { content: wrapUntrustedContent(toolName, body), nextCursor },
+        };
+        if (JSON.stringify(outcome).length <= MAX_TOOL_RESULT_CHARS)
+          return outcome;
+        if (!end) throw new ApiError("bad_request", "Result too large.");
+        end = Math.floor(end * 0.75);
+      }
+    } catch (error) {
+      return formatError(error);
+    }
+  }
   if (!ALLOWED_SET.has(toolName)) {
     return {
       ok: false,
