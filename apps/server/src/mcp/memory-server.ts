@@ -55,6 +55,7 @@ export type MemoryMcpContext = {
   caller: RequestCaller;
   agent: AgentAttr | null;
   credential: MemoryCredential;
+  onSaved?: () => void;
   exec?: Pick<ExecutionContext, "waitUntil">;
   clientVersion?: boolean;
   tokenScope?: TokenScope;
@@ -367,6 +368,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           ctx.env,
           ctx.user.id,
           ctx.credential,
+          { operation: "save_memory", target: input.id ?? null },
         );
         // #3593: enforce bus mustLink / linkUnknown / invalid proof on writes.
         const agent = agentNow();
@@ -378,6 +380,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           ctx.env,
           liveUser.id,
           ctx.credential,
+          { operation: "save_memory", target: input.id ?? null },
         );
         const started = Date.now();
         try {
@@ -388,6 +391,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
             agent,
             ctx.exec,
             {
+              onSaved: ctx.onSaved,
               caller: ctx.caller,
               credential: ctx.credential,
               writeGuard,

@@ -43,6 +43,9 @@ export async function executeMemorySave(
       exec,
       user: fresh.user,
       caller: fresh.caller,
+      onSaved: () => {
+        ctx.effects.savedMemories++;
+      },
       credential: {
         kind: "assistant_save",
         userId: fresh.user.id,
@@ -54,7 +57,6 @@ export async function executeMemorySave(
     const data = (await callRegisteredTool(server, "save_memory", args))
       ?.structuredContent as SaveMemoryOutput | undefined;
     if (!data?.id || !data.version) return denied;
-    ctx.effects.savedMemories++;
     // Nearby notes, project names and source URLs are user content. The
     // registered read tools frame those separately if a later read needs them.
     const { id, version, expiresAt, alwaysOnProposal } = data;

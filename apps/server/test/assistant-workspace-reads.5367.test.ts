@@ -267,6 +267,99 @@ describe("Assistant workspace reads", () => {
       ).toBe(expected);
     }
   });
+  it("rechecks hosted plan locks at save and SQL commit, even for the billing owner in a job", async () => {
+    const ctx = context(owner, on, true);
+    ctx.env.TIER = "team";
+    ctx.env.OWNER_EMAIL = owner.email;
+    const row = await getUserWithEpoch(env, owner.id);
+    if (!row) throw new Error("Missing owner");
+    const cred = {
+      kind: "assistant_save",
+      userId: owner.id,
+      sessionEpoch: row.sessionEpoch,
+      target: null,
+    } as const;
+    const intent = { operation: "save_memory", target: null } as const;
+    const guard = memoryCredentialGuardSql(ctx.env, owner.id, cred, intent);
+    const allowed = () =>
+      env.DB.prepare(`select 1 where ${guard.sql}`)
+        .bind(...guard.params)
+        .first();
+    const verify = () =>
+      verifyMemoryWriteCredential(ctx.env, owner.id, cred, intent);
+    expect(await allowed()).toBeTruthy();
+    expect((await verify()).id).toBe(owner.id);
+    const previous = await env.DB.prepare(
+      "select value from settings where key='billing.plan'",
+    ).first<string>("value");
+    try {
+      for (const override of [
+        { status: "suspended" },
+        { status: "lapsed" },
+        { status: "past_due", graceUntil: 1 },
+        { asOf: 1 },
+        { tier: "trial", trialEndsAt: null },
+        { tier: "solo", status: "lapsed" },
+        { tier: "solo", status: "active" },
+      ]) {
+        await env.DB.prepare(
+          "insert or replace into settings(key,value) values ('billing.plan',?)",
+        )
+          .bind(
+            JSON.stringify({
+              tier: "team",
+              status: "active",
+              version: 2,
+              asOf: Date.now(),
+              graceUntil: null,
+              trialEndsAt: null,
+              ...override,
+            }),
+          )
+          .run();
+        if (override.tier === "solo" && override.status === "active") {
+          expect(await allowed()).toBeTruthy();
+          expect((await verify()).id).toBe(owner.id);
+          const other = {
+            ...cred,
+            userId: stranger.id,
+            sessionEpoch:
+              (await getUserWithEpoch(env, stranger.id))?.sessionEpoch ?? 0,
+          };
+          await expect(
+            verifyMemoryWriteCredential(ctx.env, stranger.id, other, intent),
+          ).rejects.toMatchObject({ code: "unauthorized" });
+          const scoped = memoryCredentialGuardSql(
+            ctx.env,
+            stranger.id,
+            other,
+            intent,
+          );
+          expect(
+            await env.DB.prepare(`select 1 where ${scoped.sql}`)
+              .bind(...scoped.params)
+              .first(),
+          ).toBeNull();
+        } else {
+          expect(await allowed()).toBeNull();
+          await expect(verify()).rejects.toMatchObject({
+            code: "unauthorized",
+          });
+        }
+      }
+    } finally {
+      if (previous === null)
+        await env.DB.prepare(
+          "delete from settings where key='billing.plan'",
+        ).run();
+      else
+        await env.DB.prepare(
+          "insert or replace into settings(key,value) values ('billing.plan',?)",
+        )
+          .bind(previous)
+          .run();
+    }
+  });
   it.each([false, true])(
     "saves via the registered memory handler without silently changing rules (hosted=%s, #5429)",
     async (hosted) => {
@@ -368,8 +461,29 @@ describe("Assistant workspace reads", () => {
         ["save_memory", { ...note, title: "Wrong target" }],
       ] as const)
         expect(await callRegisteredTool(server, name, args)).toBeNull();
+      const intent = { operation: "save_memory", target: id } as const;
+      for (const wrong of [
+        undefined,
+        { operation: "forget_memory", target: id },
+        { operation: "save_memory", target: null },
+        { operation: "save_memory", target: newId() },
+      ] as const) {
+        expect(
+          memoryCredentialGuardSql(ctx.env, user.id, credential, wrong).sql,
+        ).toBe("0");
+        await expect(
+          verifyMemoryWriteCredential(ctx.env, user.id, credential, wrong),
+        ).rejects.toMatchObject({ code: "unauthorized" });
+      }
       expect(
-        (await verifyMemoryWriteCredential(ctx.env, user.id, credential)).id,
+        (
+          await verifyMemoryWriteCredential(
+            ctx.env,
+            user.id,
+            credential,
+            intent,
+          )
+        ).id,
       ).toBe(user.id);
       await expect(
         verifyMemoryReadCredential(ctx.env, user.id, credential),
@@ -379,9 +493,14 @@ describe("Assistant workspace reads", () => {
         [user, { ...credential, sessionEpoch: sessionEpoch + 1 }],
       ] as const) {
         await expect(
-          verifyMemoryWriteCredential(ctx.env, member.id, cred),
+          verifyMemoryWriteCredential(ctx.env, member.id, cred, intent),
         ).rejects.toMatchObject({ code: "unauthorized" });
-        const guard = memoryCredentialGuardSql(ctx.env, member.id, cred);
+        const guard = memoryCredentialGuardSql(
+          ctx.env,
+          member.id,
+          cred,
+          intent,
+        );
         const stmt = env.DB.prepare(`select 1 as ok where ${guard.sql}`);
         expect(
           await (guard.params.length

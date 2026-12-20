@@ -70,6 +70,7 @@ export async function saveMemory(
     credential?: MemoryCredential;
     writeGuard?: MemoryWriteGuard;
     busNamespace?: string;
+    onSaved?: () => void;
   },
 ): Promise<SaveMemoryOutput> {
   const res = await saveMemoryCore(env, user, rawInput, agent, ctx, {
@@ -77,6 +78,7 @@ export async function saveMemory(
     credential: opts?.credential,
     busNamespace: opts?.busNamespace,
   });
+  opts?.onSaved?.();
   // #4354: an edit rejected every pending always-on proposal on the item in
   // its D1 batch; withdraw those cards too so none stays open that D1 can
   // never confirm. With a new proposal, they name its card as the replacement.
