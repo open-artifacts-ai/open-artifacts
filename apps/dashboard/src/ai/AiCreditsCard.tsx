@@ -399,6 +399,7 @@ export function AiCreditsCard() {
             <div className="oa-ai-autoreload-row">
               <div className="oa-ai-switch-wrap">
                 <button
+                  id="oa-ai-autoreload-switch"
                   type="button"
                   className="oa-ai-switch"
                   role="switch"
@@ -406,9 +407,14 @@ export function AiCreditsCard() {
                   aria-label="Enable auto-reload"
                   disabled={autoReload.isPending}
                   onClick={toggleAutoReload}
-                />
-                <div>
-                  <div className="text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)]">
+                >
+                  <span className="oa-ai-switch-track" aria-hidden="true" />
+                </button>
+                <div className="min-w-0">
+                  <label
+                    htmlFor="oa-ai-autoreload-switch"
+                    className={`block text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)] ${autoReload.isPending ? "cursor-default" : "cursor-pointer"}`}
+                  >
                     Auto-reload{" "}
                     {data.autoReload.packUsd === 20 ? "4,000" : "1,000"} credits
                     (${data.autoReload.packUsd}) below{" "}
@@ -416,7 +422,7 @@ export function AiCreditsCard() {
                       data.autoReload.thresholdMicroUsd,
                     ).toLocaleString("en-US")}{" "}
                     credits
-                  </div>
+                  </label>
                   <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
                     {data.autoReload.enabled
                       ? `On. Automatically adds ${data.autoReload.packUsd === 20 ? "4,000" : "1,000"} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits (up to ${microUsdToCredits(data.autoReload.monthlyCapMicroUsd).toLocaleString("en-US")} credits / $${Math.round(data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD)}/mo).`
@@ -424,8 +430,8 @@ export function AiCreditsCard() {
                   </div>
                 </div>
               </div>
-              <label className="inline-flex items-center gap-1.5 text-[length:var(--oa-text-xs)] text-[var(--oa-text-2)]">
-                Monthly cap
+              <label className="oa-ai-cap-label text-[length:var(--oa-text-xs)] text-[var(--oa-text-2)]">
+                <span>Monthly cap</span>
                 <select
                   className="oa-ai-cap-select"
                   aria-label="Monthly auto-reload cap"
