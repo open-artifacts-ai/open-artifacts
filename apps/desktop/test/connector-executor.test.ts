@@ -1414,3 +1414,27 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
     }
   });
 });
+
+it.each([
+  ["claude-desktop", "Local\\Packages\\Claude_123"],
+  ["claude-desktop", "Local\\AnthropicClaude"],
+  ["cursor", "Local\\Programs\\cursor\\Cursor.exe"],
+  ["codex", "tools\\codex.cmd"],
+  ["claude-code", "tools\\claude.bat"],
+  ["antigravity", "tools\\agy.exe"],
+  ["antigravity", ".gemini\\config"],
+])("discovers %s from %s before first launch", (id, file) => {
+  const homeDir = "C:\\Jo Doe";
+  const rows = detectConnectors({
+    platform: "win32",
+    env: {
+      homeDir,
+      appData: homeDir + "\\Roaming",
+      localAppData: homeDir + "\\Local",
+      path: "C:\\other;" + homeDir + "\\tools",
+    },
+    installedAppPaths: new Set([homeDir + "\\" + file]),
+    mcpUrl: "https://example.com/mcp",
+  });
+  expect(rows.find((row) => row.id === id)?.detected).toBe(true);
+});

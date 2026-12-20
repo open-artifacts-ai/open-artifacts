@@ -24,7 +24,6 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installVersion, isSafeVersion } from "@oa/bus-daemon";
-import { BUS_CMD } from "@oa/bus-protocol";
 import type {
   Isolation,
   Service,
@@ -313,8 +312,10 @@ export function installCli(
   home: string,
   src: CliSource,
   node?: string,
+  platform: string = process.platform,
 ): string {
-  if (node !== undefined) checkRescueDestination(home);
+  const windows = platform === "win32";
+  if (node !== undefined && !windows) checkRescueDestination(home);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   chmodSync(home, 0o700);
   installVersion(
@@ -329,7 +330,8 @@ export function installCli(
             cpSync(join(pkg, name), join(tmp, name), { recursive: true });
       } else writeFileSync(join(tmp, entryName(src)), shim(src));
       chmodSync(tmp, 0o700);
-      if (node !== undefined) {
+      if (node !== undefined && windows) cpSync(node, join(tmp, "node.exe"));
+      else if (node !== undefined) {
         writeFileSync(join(tmp, "node"), launcherText(node), { mode: 0o700 });
         chmodSync(join(tmp, "node"), 0o700);
       }
@@ -338,11 +340,11 @@ export function installCli(
     },
     // Without the rescue shim (win32, or no launcher) a failed update could
     // not be undone: such an install never arms auto-update (#2552).
-    { arm: node !== undefined && process.platform !== "win32" },
+    { arm: node !== undefined && !windows },
   );
   // The shim the service runs lives outside versions/: only a hand-run install
   // writes it (#2552).
-  if (node !== undefined) writeRescue(home, launcherText(node));
+  if (node !== undefined && !windows) writeRescue(home, launcherText(node));
   return join(home, "bin", entryName(src));
 }
 
@@ -498,10 +500,9 @@ export function systemService(d: ServiceDeps): Service {
           : undefined;
   const home = () => resolve(d.home());
   const names = () => serviceNames(home(), d.userHome);
-  // win32 has no sh: it keeps the node install ran under.
-  const launcherNode = () => (d.platform === "win32" ? undefined : d.execPath);
+
   const nodeOf = (h: string) =>
-    d.platform === "win32" ? d.execPath : launcherOf(h);
+    d.platform === "win32" ? join(h, "bin", "node.exe") : launcherOf(h);
   const entryOf = () => join(home(), "bin", entryName(d.source()));
   const installFile = () => join(home(), "install.json");
   const record = (): Record_ => {
@@ -709,7 +710,7 @@ export function systemService(d: ServiceDeps): Service {
           return { skipped, idle: true };
       }
       const h = home();
-      if (launcherNode() !== undefined) checkRescueDestination(h);
+      if (d.platform !== "win32") checkRescueDestination(h);
       const src = d.source();
       const logs = join(h, "logs");
       const u: Unit = {
@@ -748,7 +749,7 @@ export function systemService(d: ServiceDeps): Service {
       // Isolated: only the fallback daemon this home recorded is ours to stop.
       const left = await stopDaemon(skipped !== undefined);
       if (left !== undefined) return { running: left };
-      installCli(h, src, launcherNode());
+      installCli(h, src, d.execPath, d.platform);
       mkdirSync(logs, { recursive: true, mode: 0o700 });
       const f = fresh();
       // XDG_CONFIG_HOME moved since the last install: drop the old unit.
@@ -866,7 +867,7 @@ export function systemService(d: ServiceDeps): Service {
     cli() {
       const argv = [
         nodeOf(home()),
-        installCli(home(), d.source(), launcherNode()),
+        installCli(home(), d.source(), d.execPath, d.platform),
       ];
       // The harness entries run this argv, with or without a service
       // (--no-service): argv() reads it back.

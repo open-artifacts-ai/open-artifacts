@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { claudeSettingsFile } from "./output-style.ts";
 import { writeAtomic } from "./skill.ts";
 import { readInstallFile, updateInstallFile } from "./step.ts";
+import { windowsCommand } from "./windows-command.ts";
 
 export const CLAUDE_WAITING_HOOK_EVENTS = [
   { event: "PermissionRequest", matcher: "" },
@@ -47,6 +48,7 @@ export function claudeWaitingHookCommand(
   busBin: string[],
   home?: string,
   busHome?: string,
+  platform: string = process.platform,
 ): string {
   const moved =
     home !== undefined &&
@@ -54,6 +56,8 @@ export function claudeWaitingHookCommand(
     resolve(busHome) !== join(home, ".oa-bus")
       ? ["--home", resolve(busHome)]
       : [];
+  if (platform === "win32")
+    return windowsCommand([...busBin, ...moved, "waiting-hook"]);
   return [...busBin, ...moved, "waiting-hook"].map(shellQuote).join(" ");
 }
 

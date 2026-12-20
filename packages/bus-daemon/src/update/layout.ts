@@ -224,9 +224,9 @@ export function swap(home: string, version: string): void {
   const tmp = `${bin}.${process.pid}.new`;
   rmSync(tmp, { recursive: true, force: true });
   try {
-    // Relative, so a moved home still resolves.
+    // Node resolves a relative junction target against the installer cwd.
     symlinkSync(
-      join("versions", version),
+      process.platform === "win32" ? target : join("versions", version),
       tmp,
       process.platform === "win32" ? "junction" : undefined,
     );

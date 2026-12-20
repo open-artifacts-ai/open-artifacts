@@ -396,9 +396,12 @@ describe("systemService on win32 (Task Scheduler lifecycle)", () => {
 
     // Missing node is reported by doctor problems().
     rmSync(t.fakeNode);
+    const node = join(t.home, "bin", "node.exe");
+    expect(existsSync(node)).toBe(true);
+    rmSync(node);
     expect(t.svc.problems?.()).toContainEqual({
       kind: "node-missing",
-      node: t.fakeNode,
+      node,
     });
 
     // others() lists other hashed task XML files in the same tasks dir.

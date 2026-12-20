@@ -51,12 +51,9 @@ export function installedForm(
   platform: string = process.platform,
 ): string | undefined {
   const isWin = platform.startsWith("win32");
-  const nodeCandidates = isWin
-    ? [join(home, "bin", "node.exe"), join(home, "bin", "node")]
-    : [join(home, "bin", "node")];
-  const node = nodeCandidates.find((p) => existsSync(p));
+  const node = join(home, "bin", isWin ? "node.exe" : "node");
   const entry = join(home, "bin", "dist", "index.js");
-  if (!node || !existsSync(entry)) return undefined;
+  if (!existsSync(node) || !existsSync(entry)) return undefined;
   if (isWin) {
     return `& ${quoteWinPowerShell(node)} ${quoteWinPowerShell(entry)}`;
   }

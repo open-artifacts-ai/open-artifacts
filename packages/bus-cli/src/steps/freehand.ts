@@ -28,6 +28,7 @@ import {
 } from "@oa/bus-daemon";
 import { NON_BLOCKING_ASK_RULE, PEER_UPDATE_RULE } from "@oa/bus-protocol";
 import { brokenLink, lineIndex, targetOf, writeAtomic } from "./skill.ts";
+import { windowsCommand } from "./windows-command.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -66,12 +67,14 @@ const sh = (s: string): string =>
 export function freehandHookCommand(
   busBin: string[],
   busHome?: string,
+  platform: string = process.platform,
 ): string {
   const args = [
     ...busBin,
     "freehand-hello",
     ...(busHome ? ["--home", busHome] : []),
   ];
+  if (platform === "win32") return windowsCommand(args);
   return args.map(sh).join(" ");
 }
 
@@ -106,7 +109,11 @@ function splitShellArgs(cmd: string): string[] | null {
       let closed = false;
       while (i < cmd.length) {
         const c = cmd[i] as string;
-        if (c === "\\" && i + 1 < cmd.length) {
+        if (
+          c === "\\" &&
+          i + 1 < cmd.length &&
+          (process.platform !== "win32" || cmd[i + 1] === '"')
+        ) {
           cur += cmd[i + 1];
           i += 2;
         } else if (c === '"') {

@@ -166,13 +166,14 @@ describe("oa-bus on PATH (#1626)", () => {
     expect(removeShim({ ...w, env })).toBe(join(w.local, "oa-bus"));
   });
 
-  it("Windows: no shim, nothing written", () => {
+  it("Windows: owned batch shim on PATH", () => {
     const w = world({ platform: "win32" });
     const r = installShim({ ...w, env: { PATH: w.local } });
-    expect(r.kind).toBe("skipped");
-    expect(existsSync(w.local)).toBe(false);
-    expect(shimState({ ...w, env: { PATH: w.local } })).toBeUndefined();
-    expect(removeShim(w)).toBeUndefined();
+    const file = join(w.local, "oa-bus.cmd");
+    expect(r).toMatchObject({ kind: "installed", path: file, onPath: true });
+    expect(readFileSync(file, "utf8")).toContain(" %*");
+    expect(shimState({ ...w, env: { PATH: w.local } })?.kind).toBe("ours");
+    expect(removeShim(w)).toBe(file);
   });
 
   it("state: ours on PATH, missing, another oa-bus first, ours off PATH", () => {

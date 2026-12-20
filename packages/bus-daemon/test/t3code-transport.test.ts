@@ -388,6 +388,7 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       ).toEqual({ ok: true, connectOrigin: "https://localhost:3773" });
     }
 
+    expect(defaultListeningFamilies(4242, 3773, "win32")).toBeNull();
     // defaultListeningFamilies on Linux distinguishes ENOENT on /proc/net/tcp6 from read errors (EACCES/EIO).
     const errnoErr = (code: string) =>
       Object.assign(new Error(code), { code }) as NodeJS.ErrnoException;

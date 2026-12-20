@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from "node:util";
 import { codexAppBin, resolveCodexBin } from "@oa/bus-daemon";
 import { parse } from "smol-toml";
 import { writeAtomic } from "./skill.ts";
+import { windowsCommand } from "./windows-command.ts";
 
 /**
  * Codex (C26e). Its MCP servers live in `${CODEX_HOME:-~/.codex}/config.toml`,
@@ -572,6 +573,7 @@ export function codexHookCommand(
   busBin: string[],
   home?: string,
   busHome?: string,
+  platform: string = process.platform,
 ): string {
   const moved =
     home !== undefined &&
@@ -579,6 +581,8 @@ export function codexHookCommand(
     resolve(busHome) !== join(home, ".oa-bus")
       ? ["--home", resolve(busHome)]
       : [];
+  if (platform === "win32")
+    return windowsCommand([...busBin, ...moved, "rules", "codex-hook"]);
   return [...busBin, ...moved, "rules", "codex-hook"].map(shellQuote).join(" ");
 }
 

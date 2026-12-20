@@ -394,6 +394,29 @@ describe("status from a Codex folder (#3714)", () => {
     expect(ctx.raw()).not.toContain("oa-bus use");
   });
 
+  it.each([
+    [NO_INSTANCE, "none"],
+    ["gone", "stale"],
+  ] as const)("reports %s in JSON", async (target, reason) => {
+    const ctx = ctxWith(connected, true);
+    ctx.cwd = realpathSync(ctx.userHome);
+    writeFolders({ map: { [ctx.cwd]: target }, no: {}, seen: {} }, ctx.home);
+    expect(await statusCmd(ctx, { json: true })).toBe(1);
+    expect(JSON.parse(ctx.raw())).toMatchObject({
+      verdict: "degraded",
+      folderReason: reason,
+    });
+  });
+  it("reports no_main when only a secondary instance remains", async () => {
+    const ctx = ctxWith(connected, true);
+    ctx.cwd = realpathSync(ctx.userHome);
+    unlinkSync(join(ctx.home, "machine.json"));
+    expect(await statusCmd(ctx, { json: true })).toBe(1);
+    expect(JSON.parse(ctx.raw())).toMatchObject({
+      verdict: "down",
+      folderReason: "no_main",
+    });
+  });
   it("keeps JSON machine-readable and the machine verdict unchanged", async () => {
     const ctx = ctxWith(connected, true);
     expect(await statusCmd(ctx, { json: true })).toBe(0);

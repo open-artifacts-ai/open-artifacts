@@ -579,6 +579,7 @@ export function defaultListeningFamilies(
     });
   }
 
+  if (platform === "win32") return null;
   const r = spawnSync(
     systemTool("lsof"),
     ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fptn"],
@@ -924,7 +925,10 @@ export function inspectT3CodeRuntime(
     if (families === null) {
       return {
         state: "invalid",
-        reason: `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
+        reason:
+          platform === "win32"
+            ? "Windows cannot verify the T3 Code listener. Run T3 Code and oa-bus together on Linux or macOS."
+            : `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
         path: runtimeFile,
       };
     }

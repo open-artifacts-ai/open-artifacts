@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   constants as fsConstants,
   fstatSync,
   lstatSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   unlinkSync,
@@ -34,7 +36,7 @@ import {
   SymlinkRefusedError,
   writeConnectorConfigAtomic,
 } from "@oa/desktop-core";
-import type { ConnectorFailureStage } from "@oa/shared";
+import { type ConnectorFailureStage, installedConnector } from "@oa/shared";
 import type { OpenCodePlugin } from "@open-artifacts/bus/src/steps/opencode.ts";
 import { desktopMemoryEntry } from "./bus-launcher.ts";
 import {
@@ -783,6 +785,30 @@ export function detectConnectors(
 ): DetectedConnector[] {
   const platform = opts.platform ?? process.platform;
   const appSet = opts.installedAppPaths;
+  const windows = platform === "win32";
+  const pathJoin = windows ? win32.join : join;
+  const probes = {
+    windows,
+    join: pathJoin,
+    home: opts.env.homeDir,
+    path: opts.env.path ?? (appSet ? undefined : process.env.PATH),
+    local:
+      opts.env.localAppData ??
+      (appSet ? undefined : process.env.LOCALAPPDATA) ??
+      pathJoin(opts.env.homeDir, "AppData", "Local"),
+    exists: (file: string) => (appSet ? appSet.has(file) : existsSync(file)),
+    entries: (dir: string) => {
+      if (appSet)
+        return [...appSet]
+          .filter((p) => win32.dirname(p) === dir)
+          .map((p) => win32.basename(p));
+      try {
+        return readdirSync(dir);
+      } catch {
+        return [];
+      }
+    },
+  };
 
   return CONNECTOR_REGISTRY.map((def) => {
     const configPath = configFor(def.id, platform, opts.env);
@@ -815,6 +841,7 @@ export function detectConnectors(
         ? join(opts.env.homeDir, "Applications", bundle)
         : undefined;
     const installed =
+      installedConnector(def.id, probes) ||
       (def.id === "opencode" && !!opts.openCodeBin) ||
       [
         macPath,

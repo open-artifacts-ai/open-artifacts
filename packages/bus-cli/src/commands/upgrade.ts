@@ -183,7 +183,8 @@ export async function upgrade(
     );
     return 1;
   }
-  const launcher = join(ctx.home, "bin", "node");
+  const binary = ctx.platform.startsWith("win32") ? "node.exe" : "node";
+  const launcher = join(ctx.home, "bin", binary);
   let dest: string;
   try {
     dest = stage(ctx.home, target, (dir) => {
@@ -193,8 +194,8 @@ export async function upgrade(
       // The launcher the service and the harness entries run; the installer
       // replaces it with one for this node.
       if (existsSync(launcher)) {
-        copyFileSync(launcher, join(dir, "node"));
-        chmodSync(join(dir, "node"), 0o700);
+        copyFileSync(launcher, join(dir, binary));
+        chmodSync(join(dir, binary), 0o700);
       }
     });
   } catch {

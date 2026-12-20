@@ -7,7 +7,7 @@
 // Ownership: ours is a script carrying SHIM_MARKER, or a symlink pointing into
 // the bus home. Anything else named `oa-bus` (a global npm install, the user's
 // own script) is left alone. Uninstall removes only ours, and only for the bus
-// home the script names. Windows has no sh: no shim.
+// home the script names. Windows uses a batch file.
 
 import {
   accessSync,
@@ -37,9 +37,15 @@ export type ShimOpts = {
 };
 
 const isWindows = (platform: string) => platform.startsWith("win32");
-const pathDirs = (p: string | undefined) =>
+const shimName = (o: Pick<ShimOpts, "platform">) =>
+  isWindows(o.platform) ? "oa-bus.cmd" : NAME;
+const hint = (o: ShimOpts) =>
+  isWindows(o.platform)
+    ? "Add %USERPROFILE%\\.local\\bin to your user PATH and reopen the terminal."
+    : LOCAL_HINT;
+const pathDirs = (p: string | undefined, platform: string) =>
   (p ?? "")
-    .split(delimiter)
+    .split(isWindows(platform) ? ";" : delimiter)
     .filter((d) => d !== "")
     .map((d) => resolve(d));
 
@@ -54,7 +60,24 @@ export function shimText(o: {
   argv: string[];
   busHome: string;
   userHome: string;
+  platform?: string;
 }): string {
+  if (isWindows(o.platform ?? "")) {
+    const home = resolve(o.busHome);
+    const batchPath = (s: string) => {
+      if (/["\r\n]/.test(s)) throw new Error("Invalid batch path");
+      return s.replaceAll("%", "%%");
+    };
+    return [
+      "@echo off",
+      `rem ${SHIM_MARKER}`,
+      `rem ${HOME_PREFIX}${Buffer.from(home).toString("base64url")}`,
+      "setlocal DisableDelayedExpansion",
+      `set "OA_BUS_HOME=${batchPath(home)}"`,
+      `${o.argv.map((a) => `"${batchPath(a)}"`).join(" ")} %*`,
+      "",
+    ].join("\r\n");
+  }
   const moved = resolve(o.busHome) !== resolve(o.userHome, ".oa-bus");
   return [
     "#!/bin/sh",
@@ -91,7 +114,17 @@ function ownerOf(file: string, busHome: string): Owner | undefined {
   }
   if (!st.isFile() || st.size > 4096) return { ours: false };
   try {
-    const lines = readFileSync(file, "utf8").split("\n");
+    const lines = readFileSync(file, "utf8").split(/\r?\n/);
+    if (lines[1] === `rem ${SHIM_MARKER}`) {
+      const prefix = `rem ${HOME_PREFIX}`;
+      if (!lines[2]?.startsWith(prefix)) return { ours: false };
+      return {
+        ours: true,
+        home: Buffer.from(lines[2].slice(prefix.length), "base64url").toString(
+          "utf8",
+        ),
+      };
+    }
     if (lines[1] !== SHIM_MARKER) return { ours: false };
     const h = lines[2]?.startsWith(HOME_PREFIX)
       ? lines[2].slice(HOME_PREFIX.length)
@@ -133,11 +166,10 @@ function writeShim(path: string, text: string): void {
  * dir is refreshed too, so none keeps a stale argv.
  */
 export function installShim(o: ShimOpts & { argv: string[] }): ShimResult {
-  if (isWindows(o.platform)) return { kind: "skipped" };
-  const onPath = new Set(pathDirs(o.env.PATH));
+  const onPath = new Set(pathDirs(o.env.PATH, o.platform));
   const list = candidates(o);
   const dir = list.find((d) => onPath.has(d)) ?? (list[0] as string);
-  const path = join(dir, NAME);
+  const path = join(dir, shimName(o));
   const owner = ownerOf(path, o.busHome);
   if (owner && !owner.ours) return { kind: "foreign", path };
   if (owner?.ours && !sameHome(owner, o.busHome))
@@ -146,7 +178,7 @@ export function installShim(o: ShimOpts & { argv: string[] }): ShimResult {
   const text = shimText(o);
   writeShim(path, text);
   for (const d of list) {
-    const other = join(d, NAME);
+    const other = join(d, shimName(o));
     if (d !== dir && sameHome(ownerOf(other, o.busHome), o.busHome))
       writeShim(other, text);
   }
@@ -155,7 +187,7 @@ export function installShim(o: ShimOpts & { argv: string[] }): ShimResult {
     kind: "installed",
     path,
     onPath: on,
-    ...(on ? {} : { hint: LOCAL_HINT }),
+    ...(on ? {} : { hint: hint(o) }),
   };
 }
 
@@ -163,10 +195,9 @@ export function installShim(o: ShimOpts & { argv: string[] }): ShimResult {
 export function removeShim(
   o: Omit<ShimOpts, "env"> & { env?: unknown },
 ): string | undefined {
-  if (isWindows(o.platform)) return undefined;
   let removed: string | undefined;
   for (const dir of candidates({ ...o, env: {} })) {
-    const file = join(dir, NAME);
+    const file = join(dir, shimName(o));
     const owner = ownerOf(file, o.busHome);
     if (!owner?.ours) continue;
     if (owner.home !== undefined && owner.home !== resolve(o.busHome)) continue;
@@ -191,13 +222,12 @@ const executable = (f: string) => {
   }
 };
 
-/** Read-only, for doctor: what `oa-bus` resolves to, and whether that is this install. undefined on Windows. */
+/** Read-only, for doctor: what `oa-bus` resolves to, and whether that is this install. */
 export function shimState(o: ShimOpts): ShimState | undefined {
-  if (isWindows(o.platform)) return undefined;
   // npx puts its cache's node_modules/.bin (under `_npx`) first, holding the
   // package's own oa-bus: not the command a person types. A project's own
   // node_modules/.bin still counts.
-  const dirs = pathDirs(o.env.PATH).filter(
+  const dirs = pathDirs(o.env.PATH, o.platform).filter(
     (d) =>
       !(
         d.endsWith(`${sep}node_modules${sep}.bin`) &&
@@ -205,7 +235,7 @@ export function shimState(o: ShimOpts): ShimState | undefined {
       ),
   );
   for (const dir of dirs) {
-    const file = join(dir, NAME);
+    const file = join(dir, shimName(o));
     if (!executable(file)) continue;
     const owner = ownerOf(file, o.busHome);
     return owner?.ours &&
@@ -214,13 +244,13 @@ export function shimState(o: ShimOpts): ShimState | undefined {
       : { kind: "other", path: file };
   }
   for (const dir of candidates(o)) {
-    const file = join(dir, NAME);
+    const file = join(dir, shimName(o));
     const owner = ownerOf(file, o.busHome);
     if (
       owner?.ours &&
       (owner.home === undefined || owner.home === resolve(o.busHome))
     )
-      return { kind: "off-path", path: file, hint: LOCAL_HINT };
+      return { kind: "off-path", path: file, hint: hint(o) };
   }
   return { kind: "missing" };
 }

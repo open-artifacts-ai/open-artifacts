@@ -915,7 +915,8 @@ export async function doctor(ctx: Ctx): Promise<number> {
   const showFolderLine =
     listInstances(ctx.home).some((i) => !i.main) ||
     Object.keys(readFolders(ctx.home).map).length > 0 ||
-    ("unmapped" in folderBinding && folderBinding.reason !== "no_main");
+    ("unmapped" in folderBinding &&
+      (folderBinding.reason !== "no_main" || existsSync(ctx.cwd)));
   const folderLine = showFolderLine
     ? folderBindingHint(
         ctx.style,

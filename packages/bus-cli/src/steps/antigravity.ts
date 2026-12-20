@@ -35,6 +35,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { busHome, resolveT3CodeHome } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
+import { windowsCommand } from "./windows-command.ts";
 
 /** The plugin's folder name, which agy also keys its on/off switch by. */
 export const AGY_PLUGIN_NAME = "oa-bus";
@@ -73,7 +74,13 @@ const sh = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
  * sends the next call to Node, which asks the session to start it again;
  * Node also checks the watcher's start time, which the shell can't.
  */
-export function agyHookCommand(busBin: string[], busHome: string): string {
+export function agyHookCommand(
+  busBin: string[],
+  busHome: string,
+  platform: string = process.platform,
+): string {
+  if (platform === "win32")
+    return windowsCommand([...busBin, "--home", busHome, "agy-hello"]);
   const argv = [...busBin, "agy-hello"].map(sh).join(" ");
   return (
     `export OA_BUS_HOME=${sh(busHome)}; ` +
@@ -121,6 +128,7 @@ const word = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : sh(s));
 export function agyWatchCommand(busBin: string[], movedHome?: string): string {
   const argv = [...busBin, "agy-watch"];
   if (movedHome !== undefined) argv.push("--home", movedHome);
+  if (process.platform === "win32") return windowsCommand(argv);
   return argv.map(word).join(" ");
 }
 

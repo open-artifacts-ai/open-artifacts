@@ -169,7 +169,10 @@ export async function use(
       );
       return 1;
     }
-    say(ctx, `Done. ${clean(writtenKey)} now uses ${name}.`);
+    say(
+      ctx,
+      `Done. ${clean(writtenKey)} now uses ${name}. Restart sessions still connected to another instance.`,
+    );
     return syncSharedSkill(ctx);
   };
 
@@ -281,6 +284,9 @@ export async function use(
     );
     return 1;
   }
-  say(ctx, `Done. ${clean(writtenKey)} now uses ${chosen.name}.`);
+  say(
+    ctx,
+    `Done. ${clean(writtenKey)} now uses ${chosen.name}. Restart sessions still connected to another instance.`,
+  );
   return syncSharedSkill(ctx);
 }

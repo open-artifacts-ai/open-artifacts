@@ -8,6 +8,7 @@ export * from "./ask-slots.js";
 export * from "./bus-notices.js";
 export * from "./comment-email-copy.js";
 export * from "./comments.js";
+export * from "./connector-detection.js";
 export * from "./connectors.js";
 export * from "./decisions.js";
 export * from "./design.js";

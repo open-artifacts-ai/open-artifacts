@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { daemonSocketPath, isNamedPipePath } from "@oa/bus-adapter-claude-code";
 import {
@@ -11,6 +12,7 @@ import {
 } from "@oa/bus-adapter-mcp-json";
 import { canonicalAddress, MAIN_INSTANCE } from "@oa/bus-daemon";
 import { isProxy, proxyCommand } from "./machine-proxy.ts";
+import { windowsCommand } from "./windows-command.ts";
 
 /**
  * #1822: Claude Code runs a `headersHelper` command when it connects to an
@@ -41,9 +43,29 @@ const quote = (s: string) =>
 /** The helper command line for an entry; `tokenFile` keeps a token entry's Authorization. */
 export function proofHelper(
   busBin: string[],
-  // `tokenFile` is shell text taken from the old helper, so it stays as it was.
-  opts: { tokenFile?: string; busHome?: string; instance?: string },
+  // The old helper supplies shell text. Expand a leading tilde for Windows.
+  opts: {
+    tokenFile?: string;
+    busHome?: string;
+    instance?: string;
+    platform?: string;
+    userHome?: string;
+  },
 ): string {
+  if ((opts.platform ?? process.platform) === "win32") {
+    const file = opts.tokenFile;
+    const token =
+      file && /^~[\\/]/.test(file)
+        ? win32.join(opts.userHome ?? homedir(), file.slice(2))
+        : file;
+    return windowsCommand([
+      ...busBin,
+      ...(opts.busHome ? ["--home", opts.busHome] : []),
+      PROOF_COMMAND,
+      ...(opts.instance ? [PROOF_INSTANCE_FLAG, opts.instance] : []),
+      ...(token ? ["--token-file", token] : []),
+    ]);
+  }
   const run = [
     ...(opts.busHome ? [`OA_BUS_HOME=${quote(opts.busHome)}`] : []),
     ...busBin.map(quote),
@@ -75,6 +97,8 @@ export function helperInstance(helper: string): string | undefined {
  * only ever adopted, refreshed or undone by the bus whose home it names.
  */
 export function helperHome(helper: string): string | undefined {
+  const win = / --home (?:"([^"]+)"|(\S+)) mcp-proof/.exec(helper);
+  if (win) return resolve(win[1] ?? win[2] ?? "");
   const m = /(?:^|[ {])OA_BUS_HOME=('(?:[^']|'\\'')*'|\S+)/.exec(helper)?.[1];
   if (m === undefined) return undefined;
   return resolve(

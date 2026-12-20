@@ -77,6 +77,7 @@ export type StatusJson = {
     agents: number;
     guests: string[];
   }[];
+  folderReason?: string;
   folders: Record<string, string>;
   attention: { problem: string; fix: string }[];
   project: {
@@ -527,6 +528,7 @@ function makeJson(opts: {
   daemon: StatusJson["daemon"];
   instanceDetails: InstanceDetailRow[];
   folders: Record<string, string>;
+  folderReason: string | undefined;
   attention: AttentionItem[];
   currentNs: string | null;
   projectAgents: StatusAgent[];
@@ -558,6 +560,7 @@ function makeJson(opts: {
   return {
     v: 1,
     version: opts.ctx.version,
+    ...(opts.folderReason ? { folderReason: opts.folderReason } : {}),
     verdict: opts.verdict,
     machine: opts.machine,
     daemon: opts.daemon,
@@ -611,6 +614,12 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
   const c = ctx.copy;
   const width = terminalWidth(ctx);
   const foldersMap = readFolders(ctx.home).map;
+  const binding = resolveFolderHome(ctx.cwd, ctx.home);
+  const folderReason =
+    "unmapped" in binding &&
+    (binding.reason !== "unusable" || existsSync(ctx.cwd))
+      ? binding.reason
+      : undefined;
   const sortedFolders = Object.entries(foldersMap)
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([dir, name]): [string, string] => [
@@ -636,7 +645,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
         ? folderBindingHint(
             ctx.style,
             tilde(ctx, ctx.cwd),
-            resolveFolderHome(ctx.cwd, ctx.home),
+            binding,
             ctx.busCmd,
             width,
           )
@@ -658,6 +667,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
             daemon: "unregistered",
             instanceDetails: secondaryDetails,
             folders: foldersMap,
+            folderReason,
             attention,
             currentNs: null,
             projectAgents: [],
@@ -705,14 +715,13 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
   }
   const agentsPageUrl = `${originOf(m.hub)}/settings/agents`;
   // #3714: the hubs can be healthy while this folder has nowhere to join.
-  // Use the daemon's lookup (including worktree inheritance), without changing
-  // the machine-wide verdict or the status --json contract.
+  // Keep the text view machine-wide. JSON callers also need folder readiness.
   const folderHint = opts.json
     ? undefined
     : folderBindingHint(
         ctx.style,
         tilde(ctx, ctx.cwd),
-        resolveFolderHome(ctx.cwd, ctx.home),
+        binding,
         ctx.busCmd,
         width,
       );
@@ -736,6 +745,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
             daemon: "revoked",
             instanceDetails,
             folders: foldersMap,
+            folderReason,
             attention,
             currentNs: null,
             projectAgents: [],
@@ -797,6 +807,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
             daemon: probe.state,
             instanceDetails,
             folders: foldersMap,
+            folderReason,
             attention,
             currentNs: null,
             projectAgents: [],
@@ -854,6 +865,14 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     st,
     health: hz,
   });
+  if (opts.json && folderReason)
+    attention.push({
+      problem:
+        folderReason === "none"
+          ? "This folder is opted out (--none)."
+          : "This folder has no instance.",
+      fix: `Run ${ctx.busCmd} use.`,
+    });
   const anyUp = instances.some((i) => i.ok);
   const verdict: Verdict = !anyUp
     ? "down"
@@ -882,6 +901,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
           daemon: "up",
           instanceDetails,
           folders: foldersMap,
+          folderReason,
           attention,
           currentNs: nsData.current ?? null,
           projectAgents: nsData.agents,
