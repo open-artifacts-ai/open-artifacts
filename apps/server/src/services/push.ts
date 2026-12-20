@@ -680,7 +680,10 @@ export function pushPayload(
       : "";
     const sender = lead.asker_name.trim();
     const waitingBody =
-      sender && sender !== "Someone" && sender !== "An agent"
+      sender &&
+      sender !== "Someone" &&
+      sender !== "An agent" &&
+      sender !== "Agent"
         ? `${sender} is waiting for your answer`
         : DEFAULT_BODY;
     // One item (several are the counts above).
@@ -1323,9 +1326,10 @@ export function pushSenderName(
     identity?.identityId === HOSTED_AI_IDENTITY_ID
   )
     return HOSTED_AI_AGENT_NAME;
-  if (identity || !cleanName(actor.agent.name ?? null)) return "An agent";
+  const unlinked = cleanName(actor.agent.name ?? null);
+  if (identity || !unlinked) return "An agent";
   return agentFace(
-    { ref: actor.ref, agent: actor.agent },
+    { ref: actor.ref, agent: { ...actor.agent, name: unlinked } },
     { userId, guest: false },
     undefined,
     new Map(),

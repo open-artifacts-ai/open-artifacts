@@ -3,6 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type Inbox, type NotificationPrefs, newId, R } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
@@ -772,7 +773,7 @@ const productAgent = {
 };
 
 describe("push attribution (#5269)", () => {
-  it.each(["", "  ", " Someone ", "An agent"])(
+  it.each(["", "  ", " Someone ", "An agent", "Agent"])(
     "hides the question for placeholder %j",
     (asker_name) => {
       const payload = pushPayload(
@@ -790,6 +791,59 @@ describe("push attribution (#5269)", () => {
         "OA",
       );
       expect(payload.body).toBe(DEFAULT_BODY);
+    },
+  );
+
+  it.each([
+    {
+      scenario: "private PAT",
+      agent: { name: "  Leo-Workstation  ", via: "t:workstation" },
+      ownerBody: "Leo-Workstation is waiting for your answer",
+      teammateBody: "A member's agent is waiting for your answer",
+    },
+    {
+      scenario: "blank linked name",
+      agent: {
+        ...productAgent,
+        identity: { identityId: "id-blank", kind: "codex", name: "  " },
+      },
+      ownerBody: DEFAULT_BODY,
+      teammateBody: DEFAULT_BODY,
+    },
+    {
+      scenario: "hosted assistant",
+      agent: hostedAiAgentAttr(),
+      ownerBody: "Assistant is waiting for your answer",
+      teammateBody: "Assistant is waiting for your answer",
+    },
+  ])(
+    "keeps the question private for both recipients of a $scenario Ask",
+    async ({ agent, ownerBody, teammateBody }) => {
+      const { E } = await world();
+      if ("hosted" in agent) E.HOSTED = "1";
+      const owner = await enroll(E, { lockScreenDetail: false });
+      const teammate = await enroll(E, { lockScreenDetail: false });
+      const people = [owner.u.userId, teammate.u.userId];
+      const { sent } = fakePush();
+      const id = newId();
+      const ask = item(`ask:${id}`);
+      await seed(people, ask);
+      await queueAskPush(E, people, new Set(), PUB, ask.threadId, id, {
+        question: ask.excerpt,
+        asker: JSON.stringify({ kind: "user", ref: owner.u.userId, agent }),
+      });
+      for (const [recipient, expected] of [
+        [owner, ownerBody],
+        [teammate, teammateBody],
+      ] as const) {
+        const deliveries = sentTo(sent, recipient.b);
+        expect(deliveries).toHaveLength(1);
+        const clear = await decrypt((deliveries[0] as Sent).body, recipient.b);
+        expect(JSON.parse(clear).body).toBe(expected);
+        expect(clear).not.toContain(ask.excerpt);
+        if (recipient !== owner || "identity" in agent)
+          expect(clear).not.toContain("Leo-Workstation");
+      }
     },
   );
 
