@@ -98,6 +98,8 @@ export type McpContext = {
   desktopProof?: DesktopProofKey;
   /** Present only on the ordinary MCP endpoint when viewer presence is enabled. */
   viewerAgent?: ViewerAgent;
+  /** Internal turn settlement only. An idempotent no-op is not a committed write. */
+  onCollaborationChange?: () => void;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */

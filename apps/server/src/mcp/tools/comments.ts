@@ -672,6 +672,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           active,
         ),
       );
+      if (result.changed) t.onCollaborationChange?.();
       return ok(
         result.reacted
           ? `Reacted with ${i.emoji} to comment ${i.commentId} on ${i.id}.`
@@ -699,6 +700,9 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           who,
           viewer,
           resolved ? "resolved" : "open",
+          (changed) => {
+            if (changed) t.onCollaborationChange?.();
+          },
         ),
       );
       // #3163: ids and status by default; verbose: true keeps the full thread.
@@ -723,6 +727,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         userId: t.user.id,
         agent: t.agentNow()?.name ?? null,
       });
+      t.onCollaborationChange?.();
       return ok(
         `Placed ask ${slot.commentId} (from ${slot.homeArtifactId}) in slot "${slot.key}" on ${slot.id}.`,
         slot,
