@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.548.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.547.0...v0.548.0) (2026-12-20)
+
+
+### Features
+
+* **desktop:** download signed stable updates and guard native restarts ([#5300](https://github.com/open-artifacts-ai/open-artifacts/issues/5300)) ([2b37379](https://github.com/open-artifacts-ai/open-artifacts/commit/2b3737994fec7780174bbda03eab045cb43798b0))
+
+
+### Bug Fixes
+
+* **dashboard:** align settings, billing, AI credits and audit log with UI styleguide ([#5297](https://github.com/open-artifacts-ai/open-artifacts/issues/5297)) ([20b6024](https://github.com/open-artifacts-ai/open-artifacts/commit/20b6024c7852a868b83d8de173f943d2fa2a521a))
+
 ## [0.547.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.1...v0.547.0) (2026-12-20)
 
 
