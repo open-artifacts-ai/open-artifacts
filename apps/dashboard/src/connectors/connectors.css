@@ -568,19 +568,7 @@
 @media (max-width: 600px), (pointer: coarse) {
   .connectors .field :is(input, select) {
     font-size: max(16px, 1rem);
-    min-height: 44px;
-  }
-  .connectors
-    :is(
-      .btn,
-      .seg button,
-      .tool-item button,
-      .conn-toggle,
-      .oa-line-tab,
-      .link-btn
-    ) {
-    min-height: 44px;
-    min-width: 44px;
+    min-height: 32px;
   }
 }
 .connectors .conn-toggle .conn-name {

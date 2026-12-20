@@ -281,10 +281,6 @@
   .oa-action-pill {
     bottom: max(10px, env(safe-area-inset-bottom));
     gap: 4px;
-    button,
-    a {
-      min-height: 36px;
-    }
     .oa-action-name {
       display: none;
     }
@@ -302,12 +298,6 @@
     }
     .oa-action-content {
       padding: 14px 16px;
-    }
-    footer button {
-      min-height: 44px;
-    }
-    .oa-action-target {
-      min-height: 38px;
     }
   }
 }

@@ -359,17 +359,11 @@
   }
 }
 
-/* Touch screens: 16px inputs so iOS Safari never zooms (#3438), and touch-sized buttons. */
+/* Touch screens: 16px inputs so iOS Safari never zooms (#3438). */
 @media (pointer: coarse), (hover: none), (max-width: 767px) {
   .oa-ref-input {
     height: auto;
     min-height: 36px;
     font-size: max(16px, 1rem);
-  }
-  .oa-ref-btn,
-  .oa-ref-btn[data-size="xs"] {
-    height: auto;
-    min-height: 36px;
-    padding-block: 6px;
   }
 }

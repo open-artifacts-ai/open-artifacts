@@ -87,9 +87,3 @@
   text-decoration: underline;
   font-weight: 600;
 }
-@media (pointer: coarse), (hover: none), (max-width: 767px) {
-  .oa-shortcut .warnA button {
-    min-width: 44px;
-    min-height: 44px;
-  }
-}

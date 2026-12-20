@@ -281,21 +281,21 @@ for (const width of [1280, 390]) {
 
 test.describe("Touch controls", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
-  test("Agents keeps touch targets and the toolbar stable while searching", async ({
+  test("Agents keeps touch controls compact and the toolbar stable while searching", async ({
     page,
   }) => {
     await mockAgents(page, true);
     await page.goto("/agents/roles?mock=off");
     const list = page.locator(".agents-table");
     await expect(list.locator(".row")).toBeVisible();
-    for (const selector of [
-      ".heading button",
-      "nav a",
-      ".bar > button",
-      ".field",
-      ".more",
-    ]) {
-      await expect(list.locator(selector).first()).toHaveCSS("height", "44px");
+    for (const [selector, height] of [
+      [".heading button", "28px"],
+      ["nav a", "36px"],
+      [".bar > button", "36px"],
+      [".field", "36px"],
+      [".more", "32px"],
+    ] as const) {
+      await expect(list.locator(selector).first()).toHaveCSS("height", height);
     }
     await expect(list.locator("input")).toHaveCSS("font-size", "16px");
     await list.getByRole("button", { name: "Filter", exact: true }).click();
@@ -313,7 +313,7 @@ test.describe("Touch controls", () => {
     await list.locator("input").fill("No such agent");
     await expect(list.getByText("No matches")).toBeVisible();
     expect(await bar.boundingBox()).toEqual(before);
-    await expect(list.locator(".field button")).toHaveCSS("height", "44px");
+    await expect(list.locator(".field button")).toHaveCSS("height", "26px");
   });
 });
 
