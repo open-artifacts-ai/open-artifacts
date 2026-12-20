@@ -33,7 +33,7 @@ import {
   type Proc,
   parseCodexConfigHome,
 } from "../src/codex-attest.ts";
-import { readFolders, writeFolders } from "../src/folders.ts";
+import { NO_INSTANCE, readFolders, writeFolders } from "../src/folders.ts";
 import { DEFAULT_WATCH_POLL_MS } from "../src/fs-watch.ts";
 import { daemonHarness, hello, stopAll, wsServer } from "./helpers.ts";
 
@@ -1301,7 +1301,12 @@ describe("daemon Codex first-write registration (#3393)", () => {
       { mode: 0o600 },
     );
     const folders = {
-      map: { "/mapped": "main", "/other": "other" },
+      map: {
+        "/mapped": "main",
+        "/other": "other",
+        "/unmapped": NO_INSTANCE,
+        "/unapproved": NO_INSTANCE,
+      },
       no: {},
       seen: {},
     };

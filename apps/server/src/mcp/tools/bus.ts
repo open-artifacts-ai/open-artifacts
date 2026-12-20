@@ -7,7 +7,7 @@ import {
   ROLE_PROPOSAL_TTL_MIN,
 } from "../../services/bus.js";
 import { guard, ok, type ToolEnv } from "../server.js";
-import { toolConfig } from "../tool-defs.js";
+import { ROLE_GUIDANCE, toolConfig } from "../tool-defs.js";
 
 // #1372, #3393: the bus's one /mcp tool, offered only while the bus is on
 // (BUS_HUB bound, not hosted). It ALWAYS proposes a role change; the member
@@ -41,7 +41,7 @@ export function registerBusTools(server: McpServer, t: ToolEnv): void {
               ? `point ${role} at ${p.agentName}${was}`
               : `create ${role} pointing at ${p.agentName}`;
         return ok(
-          `Proposed: ${what}. Nothing has changed. Give the person this link to confirm it in their browser, signed in (it works once and expires in ${ROLE_PROPOSAL_TTL_MIN} minutes): ${confirmUrl}`,
+          `Proposed: ${what}. Nothing has changed. ${ROLE_GUIDANCE} This link expires in ${ROLE_PROPOSAL_TTL_MIN} minutes: ${confirmUrl}`,
           { proposal: p, confirmUrl },
         );
       }),

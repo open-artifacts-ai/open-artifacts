@@ -1757,6 +1757,774 @@ interface ResolvedSlideCanvasInternal {
   }>;
 }
 
+const FONT_STYLESHEET_HOST_RE =
+  /^(?:fonts\.googleapis\.com|fonts\.gstatic\.com|fonts\.bunny\.net)$/i;
+
+const SHELL_SELECTOR_TOKEN_RE =
+  /^(?:html|body|\*|:root|\.os-stage|\.os-frame|\.os-page|\.os-counter|\.os-controls|\.os-progress|\.os-bar|\.os-nav|#os-frame|#os-cur|#os-total)$/i;
+
+const SHELL_SURFACE_SELECTOR_TOKEN_RE =
+  /^(?:\.os-stage|\.os-frame|\.os-page|#os-frame)$/i;
+
+const STARTER_SLIDE_SELECTOR_RE =
+  /^\.os-starter-slide(?:\s*(?:>\s*)?(?:h[1-6]|p))?$/i;
+
+const STARTER_SLIDE_SAFE_PROPS = new Set([
+  "width",
+  "height",
+  "max-width",
+  "margin",
+  "padding",
+  "box-sizing",
+  "display",
+  "flex-direction",
+  "align-items",
+  "justify-content",
+  "gap",
+  "text-align",
+  "background",
+  "background-color",
+  "color",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "line-height",
+  "letter-spacing",
+]);
+
+const LOSSY_SHELL_SURFACE_PROPS = new Set([
+  "grid-template",
+  "grid-template-columns",
+  "grid-template-rows",
+  "grid-template-areas",
+  "grid-auto-flow",
+  "grid-auto-columns",
+  "grid-auto-rows",
+  "gap",
+  "row-gap",
+  "column-gap",
+  "columns",
+  "column-count",
+  "column-width",
+  "box-shadow",
+  "text-shadow",
+  "clip-path",
+  "mask",
+  "mask-image",
+  "backdrop-filter",
+  "-webkit-backdrop-filter",
+  "filter",
+  "mix-blend-mode",
+  "animation",
+  "animation-name",
+]);
+
+const LOSSY_LAYOUT_PROPS = new Set([
+  "grid",
+  "grid-template",
+  "grid-template-columns",
+  "grid-template-rows",
+  "grid-template-areas",
+  "grid-area",
+  "grid-column",
+  "grid-column-start",
+  "grid-column-end",
+  "grid-row",
+  "grid-row-start",
+  "grid-row-end",
+  "grid-auto-flow",
+  "grid-auto-columns",
+  "grid-auto-rows",
+  "place-items",
+  "place-content",
+  "place-self",
+  "align-items",
+  "align-content",
+  "align-self",
+  "justify-items",
+  "justify-content",
+  "justify-self",
+  "flex",
+  "flex-direction",
+  "flex-wrap",
+  "flex-flow",
+  "flex-grow",
+  "flex-shrink",
+  "flex-basis",
+  "gap",
+  "row-gap",
+  "column-gap",
+  "columns",
+  "column-count",
+  "column-width",
+]);
+
+const LOSSY_VISUAL_PROPS = new Set([
+  "box-shadow",
+  "text-shadow",
+  "clip-path",
+  "mask",
+  "mask-image",
+  "backdrop-filter",
+  "-webkit-backdrop-filter",
+  "filter",
+  "mix-blend-mode",
+  "transform",
+  "animation",
+  "animation-name",
+]);
+
+const LOSSY_SURFACE_BORDER_PROPS = new Set([
+  "border",
+  "border-top",
+  "border-right",
+  "border-bottom",
+  "border-left",
+  "border-radius",
+  "border-inline",
+  "border-block",
+  "outline",
+]);
+
+const LOSSY_POSITION_OFFSET_PROPS = new Set([
+  "inset",
+  "inset-block",
+  "inset-inline",
+  "top",
+  "right",
+  "bottom",
+  "left",
+  "z-index",
+]);
+
+const LOSSY_MEDIA_SIZING_PROPS = new Set([
+  "width",
+  "height",
+  "min-width",
+  "min-height",
+  "max-width",
+  "max-height",
+  "aspect-ratio",
+  "object-fit",
+  "object-position",
+]);
+
+const LOSSY_DISPLAY_RE =
+  /^(?:grid|inline-grid|flex|inline-flex|table|inline-table|table-row|table-cell|table-header-group|table-row-group|contents)$/i;
+const LOSSY_POSITION_RE = /^(?:absolute|fixed|sticky)$/i;
+const LOSSY_BG_FN_RE = /(?:gradient\s*\(|url\s*\(|image-set\s*\()/i;
+const CSS_VAR_FN_RE = /var\s*\(/i;
+const PSEUDO_ELEMENT_RE = /::?(?:before|after)\b/i;
+const NON_CANVAS_HTML_TAG_RE = /^(?:table|canvas|video|audio)$/i;
+
+interface ParsedCssStyleRule {
+  selector: string;
+  decls: Array<[string, string]>;
+}
+
+function isFontStylesheetUrl(raw: string): boolean {
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, "");
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    return (
+      (u.protocol === "https:" || u.protocol === "http:") &&
+      FONT_STYLESHEET_HOST_RE.test(u.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function stripCssComments(css: string): string {
+  let out = "";
+  let i = 0;
+  let quote: '"' | "'" | null = null;
+  while (i < css.length) {
+    const ch = css[i];
+    const next = css[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && next !== undefined) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = css.indexOf("*/", i + 2);
+      if (end < 0) break;
+      out += " ";
+      i = end + 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function splitRespectingParens(raw: string, sep: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")" && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth -= 1;
+    } else if (ch === sep && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(raw.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(raw.slice(start).trim());
+  return parts.filter(Boolean);
+}
+
+function parseCssDeclarations(body: string): Array<[string, string]> {
+  const decls: Array<[string, string]> = [];
+  for (const part of splitRespectingParens(body, ";")) {
+    const colon = part.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const val = part
+      .slice(colon + 1)
+      .replace(/!\s*important\s*$/i, "")
+      .trim();
+    if (prop && val) decls.push([prop, val]);
+  }
+  return decls;
+}
+
+function findMatchingBrace(css: string, openIdx: number): number {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = openIdx; i < css.length; i += 1) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function extractCssStyleRules(css: string): {
+  rules: ParsedCssStyleRule[];
+  hasNonFontImport: boolean;
+} {
+  const cleaned = stripCssComments(css);
+  const rules: ParsedCssStyleRule[] = [];
+  let hasNonFontImport = false;
+
+  const parseBlock = (src: string, depth: number): void => {
+    if (depth > 6) return;
+    let i = 0;
+    while (i < src.length) {
+      while (i < src.length && /\s/.test(src[i] ?? "")) i += 1;
+      if (i >= src.length) break;
+
+      const nextBrace = src.indexOf("{", i);
+      const nextSemi = src.indexOf(";", i);
+
+      if (nextSemi >= 0 && (nextBrace < 0 || nextSemi < nextBrace)) {
+        const stmt = src.slice(i, nextSemi).trim();
+        if (/^@import\b/i.test(stmt)) {
+          const urlMatch =
+            stmt.match(/url\(\s*([^)]+)\s*\)/i) ??
+            stmt.match(/^@import\s+(['"][^'"]+['"])/i);
+          if (!urlMatch?.[1] || !isFontStylesheetUrl(urlMatch[1])) {
+            hasNonFontImport = true;
+          }
+        }
+        i = nextSemi + 1;
+        continue;
+      }
+
+      if (nextBrace < 0) break;
+      const prelude = src.slice(i, nextBrace).trim();
+      const closeIdx = findMatchingBrace(src, nextBrace);
+      if (closeIdx < 0) break;
+      const body = src.slice(nextBrace + 1, closeIdx);
+      i = closeIdx + 1;
+
+      if (!prelude) continue;
+      if (prelude.startsWith("@")) {
+        if (
+          /^@(?:media|supports|layer|container|scope|starting-style)\b/i.test(
+            prelude,
+          )
+        ) {
+          parseBlock(body, depth + 1);
+        }
+        continue;
+      }
+
+      const decls = parseCssDeclarations(body);
+      if (decls.length > 0) {
+        rules.push({ selector: prelude, decls });
+      }
+    }
+  };
+
+  parseBlock(cleaned, 0);
+  return { rules, hasNonFontImport };
+}
+
+function stripSimpleShellModifiers(rawSelector: string): string | null {
+  const s = rawSelector.trim();
+  if (!s) return null;
+  // Allow only plain attribute selectors (e.g. [hidden], [data-idx="0"],
+  // [data-slide-id="cover"], [data-theme="dark"]), simple state pseudos,
+  // and :root's :not([data-theme="light"]) dark-mode override.
+  // Never blindly strip :has(...), :is(...), :where(...), or combinators.
+  const withoutSafeAttrs = s
+    .replace(/\[[a-z0-9_-]+(?:[~|^$*]?=(?:"[^"]*"|'[^']*'|[^\]]*))?\]/gi, "")
+    .replace(/:not\(\s*\[data-theme=(?:"[^"]*"|'[^']*')\]\s*\)/gi, "")
+    .replace(
+      /::?(?:before|after|first-line|first-letter|placeholder|marker|backdrop|selection)\b/gi,
+      "",
+    )
+    .replace(
+      /:(?:hover|focus|focus-visible|focus-within|active|visited)\b/gi,
+      "",
+    )
+    .trim();
+  return withoutSafeAttrs;
+}
+
+function isPureShellSelector(rawSelector: string): boolean {
+  const base = stripSimpleShellModifiers(rawSelector);
+  if (base === null) return true;
+  return SHELL_SELECTOR_TOKEN_RE.test(base);
+}
+
+function isShellSurfaceSelector(rawSelector: string): boolean {
+  const base = stripSimpleShellModifiers(rawSelector);
+  if (!base) return false;
+  return SHELL_SURFACE_SELECTOR_TOKEN_RE.test(base);
+}
+
+function hasLossyShellSurfaceDecl(
+  decls: ReadonlyArray<[string, string]>,
+): boolean {
+  for (const [prop, val] of decls) {
+    const low = val.toLowerCase();
+    if (LOSSY_SHELL_SURFACE_PROPS.has(prop)) return true;
+    if (prop === "background-image" && low !== "none") return true;
+    if (
+      (prop === "background" || prop === "background-color") &&
+      LOSSY_BG_FN_RE.test(low)
+    ) {
+      return true;
+    }
+    if (
+      prop === "display" &&
+      /^(?:flex|inline-flex|table|inline-table)$/i.test(low)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whitelist PR #5251 (#5249) `STARTER_SLIDES_HTML` rules (`.os-starter-slide`,
+ * `.os-starter-slide h1`, `.os-starter-slide p`) so brand-new `+ New -> Slides`
+ * decks remain editable on the visual canvas while rejecting any custom layout,
+ * gradient, shadow, border, or nested class rules added on top.
+ */
+function isAllowedStarterSlideRule(
+  rawSelector: string,
+  decls: ReadonlyArray<[string, string]>,
+): boolean {
+  const trimmed = rawSelector.trim();
+  if (!STARTER_SLIDE_SELECTOR_RE.test(trimmed)) return false;
+  const isContainer = /^\.os-starter-slide$/i.test(trimmed);
+  for (const [prop, val] of decls) {
+    if (!STARTER_SLIDE_SAFE_PROPS.has(prop)) return false;
+    const low = val.toLowerCase();
+    if (LOSSY_BG_FN_RE.test(low)) return false;
+    if (prop === "display") {
+      if (!isContainer || low !== "flex") return false;
+    }
+    if (
+      (prop === "background" ||
+        prop === "background-color" ||
+        prop === "color") &&
+      CSS_VAR_FN_RE.test(low) &&
+      !/^var\(\s*--(?:bg|fg|muted|accent)\s*\)$/i.test(low)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const STAGE_CENTERING_PROPS = new Set([
+  "position",
+  "inset",
+  "top",
+  "right",
+  "bottom",
+  "left",
+  "width",
+  "height",
+  "display",
+  "align-items",
+  "justify-content",
+  "background",
+  "background-color",
+  "overflow",
+]);
+
+function isStarterShellStageFlex(
+  rawSelector: string,
+  decls: ReadonlyArray<[string, string]>,
+): boolean {
+  if (!/^\.os-stage$/i.test(rawSelector.trim())) return false;
+  for (const [prop, val] of decls) {
+    if (!STAGE_CENTERING_PROPS.has(prop)) return false;
+    const low = val.toLowerCase();
+    if (LOSSY_BG_FN_RE.test(low)) return false;
+    if (prop === "display" && low !== "flex" && low !== "grid") return false;
+  }
+  return true;
+}
+
+function stripPseudoForMatch(selector: string): string {
+  return selector
+    .replace(
+      /::?(?:before|after|first-line|first-letter|placeholder|marker|backdrop|selection)\b/gi,
+      "",
+    )
+    .replace(
+      /:(?:hover|focus|focus-visible|focus-within|active|visited)\b/gi,
+      "",
+    )
+    .trim();
+}
+
+function hasLossySlideSurfaceDecl(
+  decls: ReadonlyArray<[string, string]>,
+): boolean {
+  for (const [prop, val] of decls) {
+    if (prop === "display" && LOSSY_DISPLAY_RE.test(val)) return true;
+    if (LOSSY_LAYOUT_PROPS.has(prop) || LOSSY_VISUAL_PROPS.has(prop)) {
+      return true;
+    }
+    if (LOSSY_SURFACE_BORDER_PROPS.has(prop)) {
+      if (val !== "0" && val !== "none") return true;
+    }
+    if (prop === "background-image" && val.toLowerCase() !== "none") {
+      return true;
+    }
+    if (
+      (prop === "background" || prop === "background-color") &&
+      (LOSSY_BG_FN_RE.test(val) || CSS_VAR_FN_RE.test(val))
+    ) {
+      return true;
+    }
+    if (CSS_VAR_FN_RE.test(val)) return true;
+  }
+  return false;
+}
+
+function hasLossyContentDecl(
+  decls: ReadonlyArray<[string, string]>,
+  matchesMediaOrSvg: boolean,
+): boolean {
+  for (const [prop, val] of decls) {
+    const low = val.toLowerCase();
+    if (prop === "display" && LOSSY_DISPLAY_RE.test(low)) return true;
+    if (prop === "position" && LOSSY_POSITION_RE.test(low)) return true;
+    if (
+      LOSSY_LAYOUT_PROPS.has(prop) ||
+      LOSSY_VISUAL_PROPS.has(prop) ||
+      LOSSY_POSITION_OFFSET_PROPS.has(prop)
+    ) {
+      return true;
+    }
+    if (LOSSY_SURFACE_BORDER_PROPS.has(prop)) {
+      if (low !== "0" && low !== "none") return true;
+    }
+    if (prop === "background-image" && low !== "none") return true;
+    if (
+      (prop === "background" || prop === "background-color") &&
+      low !== "none" &&
+      low !== "transparent" &&
+      low !== "inherit" &&
+      low !== "initial" &&
+      low !== "unset"
+    ) {
+      return true;
+    }
+    if (prop === "opacity" && low !== "1") return true;
+    if ((prop === "float" || prop === "clear") && low !== "none") return true;
+    if (
+      prop === "object-fit" ||
+      prop === "object-position" ||
+      prop === "aspect-ratio"
+    ) {
+      return true;
+    }
+    if (matchesMediaOrSvg && LOSSY_MEDIA_SIZING_PROPS.has(prop)) return true;
+    if (CSS_VAR_FN_RE.test(val)) return true;
+  }
+  return false;
+}
+
+function safeQueryMatches(el: Element, selector: string): boolean {
+  try {
+    return el.matches(selector);
+  } catch {
+    return false;
+  }
+}
+
+function safeQuerySelectorAll(scope: Element, selector: string): Element[] {
+  try {
+    return Array.from(scope.querySelectorAll(selector));
+  } catch {
+    return [];
+  }
+}
+
+function isSvgDescendant(el: Element): boolean {
+  let cur: Element | null = el.parentElement;
+  while (cur) {
+    if (cur.tagName.toLowerCase() === "svg") return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function hasExplicitInlineCanvasBox(
+  decls: ReadonlyMap<string, string>,
+): boolean {
+  return (
+    decls.get("position")?.toLowerCase() === "absolute" &&
+    decls.has("left") &&
+    decls.has("top") &&
+    decls.has("width") &&
+    decls.has("height")
+  );
+}
+
+/**
+ * Return true when a deck relies on stylesheet-driven CSS layout/visuals
+ * (Grid/Flexbox, gradients, cards, borders, shadows, SVG sizing, CSS custom
+ * properties, pseudo-elements, external stylesheets, tables, or media) that
+ * `SlidesVisualCanvas` would strip and corrupt (#5250).
+ *
+ * Keeps simple box-positioned decks (and pure shell/stage stylesheets such as
+ * `.os-stage`, `.os-frame`, `.os-page`, `.os-counter`, plus basic typography
+ * rules like `v5`/`v6`/`v7` manual-edit fixtures) working on the visual canvas.
+ */
+function isStylesheetDrivenDeck(
+  doc: Document,
+  slideNodes: ReadonlyArray<HTMLElement>,
+  contentKind: "os-page" | "slide-elements",
+): boolean {
+  // 1. Non-font external stylesheets cannot be reconstructed in SlidesVisualCanvas.
+  for (const link of Array.from(
+    doc.querySelectorAll('link[rel~="stylesheet"][href]'),
+  )) {
+    const href = link.getAttribute("href") ?? "";
+    if (!isFontStylesheetUrl(href)) return true;
+  }
+
+  // 2. Collect all inline <style> rules in document order.
+  const allRules: ParsedCssStyleRule[] = [];
+  for (const styleEl of Array.from(doc.querySelectorAll("style"))) {
+    const { rules, hasNonFontImport } = extractCssStyleRules(
+      styleEl.textContent ?? "",
+    );
+    if (hasNonFontImport) return true;
+    allRules.push(...rules);
+  }
+
+  // 3. Check every slide in the deck (both CSS rules and inline/DOM structure)
+  // so no slide in a rich CSS deck is ever flattened behind SlidesVisualCanvas.
+  for (const slideNode of slideNodes) {
+    const root = resolveSlideContentRoot(slideNode, contentKind);
+
+    // Check non-shell ancestors of slideNode (e.g. STARTER_SLIDES_HTML's `main { display: grid }`).
+    const surfaceHosts: Element[] = [slideNode];
+    if (root !== slideNode) surfaceHosts.push(root);
+    let anc: Element | null = slideNode.parentElement;
+    while (anc && anc !== doc.body && anc !== doc.documentElement) {
+      if (
+        !anc.classList.contains("os-stage") &&
+        !anc.classList.contains("os-frame") &&
+        anc.id !== "os-frame"
+      ) {
+        surfaceHosts.push(anc);
+      }
+      anc = anc.parentElement;
+    }
+
+    // (a) Check inline styles & unsupported HTML tags on slideNode, root, and descendants.
+    const checkSurfaceInlineDecls = (
+      decls: ReadonlyMap<string, string>,
+    ): boolean => {
+      for (const [prop, val] of decls) {
+        const low = val.toLowerCase();
+        if (
+          (prop === "display" &&
+            /^(?:grid|inline-grid|table|inline-table|table-row|table-cell)$/i.test(
+              low,
+            )) ||
+          prop.startsWith("grid-template") ||
+          prop.startsWith("grid-auto") ||
+          (prop === "background-image" && low !== "none") ||
+          ((prop === "background" || prop === "background-color") &&
+            (LOSSY_BG_FN_RE.test(low) || CSS_VAR_FN_RE.test(low))) ||
+          LOSSY_VISUAL_PROPS.has(prop) ||
+          CSS_VAR_FN_RE.test(val)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (checkSurfaceInlineDecls(parseInlineDecls(slideNode))) {
+      return true;
+    }
+    if (root !== slideNode && checkSurfaceInlineDecls(parseInlineDecls(root))) {
+      return true;
+    }
+
+    const htmlDescendants = Array.from(root.querySelectorAll("*")).filter(
+      (el) => !isFlowSpacerOrDescendant(el, root) && !isSvgDescendant(el),
+    );
+    for (const el of htmlDescendants) {
+      const tag = el.tagName.toLowerCase();
+      if (NON_CANVAS_HTML_TAG_RE.test(tag)) return true;
+      if (
+        tag === "iframe" &&
+        !el.hasAttribute("data-oa-el-id") &&
+        (el.getAttribute("src") ?? "").trim() !== "" &&
+        (el.getAttribute("src") ?? "").trim().toLowerCase() !== "about:blank"
+      ) {
+        return true;
+      }
+      const decls = parseInlineDecls(el);
+      if (decls.size === 0) continue;
+      for (const [prop, val] of decls) {
+        const low = val.toLowerCase();
+        if (
+          (prop === "background-image" && low !== "none") ||
+          ((prop === "background" || prop === "background-color") &&
+            (LOSSY_BG_FN_RE.test(low) || CSS_VAR_FN_RE.test(low))) ||
+          LOSSY_VISUAL_PROPS.has(prop) ||
+          CSS_VAR_FN_RE.test(val)
+        ) {
+          return true;
+        }
+      }
+      if (!hasExplicitInlineCanvasBox(decls)) {
+        const disp = decls.get("display")?.trim().toLowerCase() ?? "";
+        if (LOSSY_DISPLAY_RE.test(disp) && el.children.length > 0) {
+          return true;
+        }
+      }
+    }
+
+    // (b) Check stylesheet rules matching surface hosts or content descendants.
+    for (const rule of allRules) {
+      const selectors = splitRespectingParens(rule.selector, ",");
+      for (const rawSel of selectors) {
+        if (isAllowedStarterSlideRule(rawSel, rule.decls)) continue;
+        if (isPureShellSelector(rawSel)) {
+          // Reject rich layout/visual styling declared directly on `.os-page`,
+          // `.os-frame`, `#os-frame`, or `.os-stage` (while keeping bare
+          // `.os-page { position: absolute; inset: 0 }` and `.os-page { display: grid; place-items: center }`
+          // shell rules compatible with existing visual-canvas decks).
+          if (
+            isShellSurfaceSelector(rawSel) &&
+            !isStarterShellStageFlex(rawSel, rule.decls) &&
+            hasLossyShellSurfaceDecl(rule.decls)
+          ) {
+            return true;
+          }
+          continue;
+        }
+        const isPseudoEl = PSEUDO_ELEMENT_RE.test(rawSel);
+        const matchSel = stripPseudoForMatch(rawSel);
+        if (!matchSel) continue;
+
+        if (
+          surfaceHosts.some((host) => safeQueryMatches(host, matchSel)) &&
+          (isPseudoEl || hasLossySlideSurfaceDecl(rule.decls))
+        ) {
+          return true;
+        }
+
+        const matchedDescendants = safeQuerySelectorAll(root, matchSel).filter(
+          (el) => !isFlowSpacerOrDescendant(el, root) && !isSvgDescendant(el),
+        );
+        if (matchedDescendants.length === 0) continue;
+        if (isPseudoEl) return true;
+        const matchesMediaOrSvg = matchedDescendants.some((el) => {
+          const t = el.tagName.toLowerCase();
+          return (
+            t === "svg" ||
+            t === "img" ||
+            t === "figure" ||
+            el.querySelector(":scope > svg, :scope > img") !== null
+          );
+        });
+        if (hasLossyContentDecl(rule.decls, matchesMediaOrSvg)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
 function resolveSlideCanvasInternal(
   deck: SlidesManifest,
   html: string,
@@ -1769,6 +2537,15 @@ function resolveSlideCanvasInternal(
 
   const resolved = resolveSlideDeck(deck, html);
   if (!resolved) return null;
+  if (
+    isStylesheetDrivenDeck(
+      resolved.ctx.doc,
+      resolved.ctx.nodes,
+      resolved.ctx.kind,
+    )
+  ) {
+    return null;
+  }
   const slideNode = resolved.nodeForSlide(slide.id, slideIndex);
   if (!slideNode) return null;
 

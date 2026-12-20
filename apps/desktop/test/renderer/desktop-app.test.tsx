@@ -103,6 +103,62 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     expect(close).toHaveBeenCalledWith("t1");
   });
 
+  it("streams update progress and requests a guarded restart from the existing popover", async () => {
+    let guard!: (state: unknown) => void;
+    let push!: (state: unknown) => void;
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === "auth:status")
+        return { signedIn: true, instanceOrigin: "https://team.example" };
+      if (channel === "app:status")
+        return { update: { status: "idle", automatic: true } };
+      if (channel === "folders:list") return [];
+      return null;
+    });
+    const bridge = createChromeBridge(invoke, (channel, listener) => {
+      if (channel === "app:quit-guard") guard = listener;
+      if (channel === "app:state-changed") push = listener;
+      return () => {};
+    });
+    render(<DesktopApp bridge={bridge} />);
+    await screen.findByText("Open Artifacts Workspace");
+    await act(async () =>
+      push({
+        update: {
+          status: "downloading",
+          version: "1.2.3",
+          percent: 42,
+          automatic: true,
+        },
+      }),
+    );
+    fireEvent.click(screen.getByText("Downloading 1.2.3 · 42%"));
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "42",
+    );
+    await act(async () =>
+      push({ update: { status: "ready", version: "1.2.3", automatic: true } }),
+    );
+    fireEvent.click(screen.getByText("Restart to update"));
+    expect(invoke).toHaveBeenCalledWith("app:restart-to-update", {});
+    await act(async () =>
+      guard({
+        reason: "update",
+        dirtyTabs: [
+          {
+            id: "d",
+            title: "Dirty",
+            url: "https://team.example/a/d",
+            dirty: true,
+          },
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.queryByText("Restart to update")).toBeNull();
+    expect(screen.getByText("Update ready · v1.2.3")).toBeVisible();
+  });
+
   it("keeps the title bar and folder in sync through the first scan and rescan", async () => {
     let push!: (payload: unknown) => void;
     const scanning: SyncedFolderState = {

@@ -3,7 +3,7 @@
    in Dark mode. Ported from the locked v4 mock. */
 
 :root {
-  --vo-ok-border: #9ad7b0;
+  --vo-ok-border: color-mix(in srgb, var(--oa-success) 40%, transparent);
 
   /* Claude Desktop theme-adaptive tokens (Light: Warm Alabaster) */
   --cd-canvas: #faf9f5;
@@ -25,8 +25,6 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --vo-ok-border: #2b6442;
-
     /* Claude Desktop Dark: Warm Charcoal */
     --cd-canvas: #21211f;
     --cd-sidebar: #1b1b19;
@@ -47,8 +45,6 @@
 }
 
 :root[data-theme="dark"] {
-  --vo-ok-border: #2b6442;
-
   --cd-canvas: #21211f;
   --cd-sidebar: #1b1b19;
   --cd-card: #2b2b28;
@@ -130,7 +126,7 @@
 
 .vo-shot-card {
   border: 1px solid var(--cd-border);
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   overflow: hidden;
   background: var(--cd-canvas);
   display: flex;
@@ -143,7 +139,7 @@
   padding: 8px 12px;
   border-bottom: 1px solid var(--oa-divider);
   background: var(--oa-surface);
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   font-weight: 600;
   color: var(--oa-text);
   display: flex;
@@ -502,40 +498,44 @@
 
 .vo-app-tabs {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  gap: 18px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  box-shadow: inset 0 -1px 0 var(--oa-divider);
+}
+
+.vo-app-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .vo-app-tab {
-  border: 1px solid var(--oa-border);
-  background: var(--oa-surface);
-  color: var(--oa-text-2);
-  border-radius: 7px;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-weight: 500;
+  flex: none;
+  white-space: nowrap;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--oa-text-muted);
+  font: 500 var(--oa-text-sm) var(--oa-font-sans);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  line-height: 1.3;
 }
 
 .vo-app-tab:hover {
-  background: var(--oa-surface-2);
-  border-color: var(--oa-border-strong);
+  color: var(--oa-text);
 }
 
 .vo-app-tab[aria-selected="true"] {
-  background: var(--oa-accent-soft);
-  border-color: var(--oa-accent);
-  color: var(--oa-accent-fg);
-  font-weight: 600;
+  color: var(--oa-text);
+  box-shadow: inset 0 -2px 0 var(--oa-text);
 }
 
 .vo-app-tab:focus-visible {
   outline: 2px solid var(--oa-focus);
-  outline-offset: 2px;
+  outline-offset: -2px;
+  border-radius: var(--oa-radius-sm);
 }
 
 .vo-app-panel {
@@ -579,6 +579,7 @@
   min-width: 0;
   width: 100%;
   border: 0;
+  border-radius: var(--oa-radius-sm);
   background: transparent;
   padding: 0;
   margin: 0;
@@ -586,11 +587,15 @@
   overflow: hidden;
   color: var(--oa-text);
   font-family: var(--oa-font-mono);
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   line-height: 1.45;
   overflow-wrap: anywhere;
   field-sizing: content;
-  outline: none;
+}
+
+.vo-copy-input:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 
 .vo-copy-btn {
@@ -598,13 +603,13 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 25px;
+  height: 24px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--oa-radius-sm);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text);
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -655,10 +660,10 @@
 .vo-conn-card {
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   padding: 15px 16px;
   display: grid;
-  gap: 12px;
+  gap: var(--oa-space-3);
   align-content: start;
   min-width: 0;
 }
@@ -674,14 +679,14 @@
 .vo-conn-head h2,
 .vo-conn-head h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--oa-text-md);
   font-weight: 600;
   color: var(--oa-text);
 }
 
 .vo-conn-copy {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-2);
   line-height: 1.48;
 }
@@ -706,11 +711,10 @@
 
 @media (max-width: 520px) {
   .vo-app-tabs {
-    gap: 4px;
+    gap: 14px;
   }
   .vo-app-tab {
-    padding: 4px 8px;
-    font-size: 11px;
+    font-size: var(--oa-text-sm);
   }
   .vo-app-panel {
     padding: 10px;
@@ -721,10 +725,24 @@
   }
   .vo-copy-btn {
     width: 100%;
-    height: 29px;
+    height: auto;
+    min-height: 36px;
   }
   .vo-cd-mode-btn {
     width: 24px;
     height: 20px;
+  }
+}
+
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .vo-app-tab {
+    min-height: 36px;
+  }
+  .vo-copy-btn {
+    height: auto;
+    min-height: 36px;
+  }
+  .vo-copy-input {
+    font-size: max(16px, 1rem);
   }
 }

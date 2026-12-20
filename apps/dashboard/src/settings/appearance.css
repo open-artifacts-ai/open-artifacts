@@ -1,27 +1,15 @@
-/* #4657, ptkRGfquFipTixGP v1. Keep the preview palette local to the card. */
+/* #4657, ptkRGfquFipTixGP v1. Uses canonical Studio --oa-* tokens; the
+   miniature light/dark window previews keep fixed swatch palettes. */
 .oa-appearance {
-  --surface: light-dark(#fff, #1b1f27);
-  --rule: light-dark(#e0e4ea, #2a303b);
-  --muted: light-dark(#656e7b, #8993a3);
-  --hi: light-dark(#1d45b8, #a4b9ff);
-  --oa-border: light-dark(#c8cfd9, #363e4c);
-  --oa-border-strong: light-dark(#8d96a4, #5c6678);
-  --oa-accent-soft: light-dark(#e7edfc, rgba(127, 156, 255, 0.16));
-  color: light-dark(#15181c, #eef1f6);
-  font:
-    400 13.5px / 1.45 -apple-system,
-    BlinkMacSystemFont,
-    "SF Pro Text",
-    "Segoe UI",
-    Inter,
-    sans-serif;
+  color: var(--oa-text);
+  font: 400 var(--oa-text-sm) / 1.45 var(--oa-font-sans);
   -webkit-font-smoothing: antialiased;
-  border: 1px solid var(--rule);
-  border-radius: 13px;
-  background: var(--surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: var(--oa-radius-lg);
+  background: var(--oa-surface);
   display: grid;
-  gap: 12px;
-  padding: 20px;
+  gap: var(--oa-space-3);
+  padding: var(--oa-space-5);
   min-width: 0;
 }
 .oa-appearance button {
@@ -30,18 +18,18 @@
   font: inherit;
 }
 .oa-appearance button:focus-visible {
-  outline: 2px solid var(--oa-accent);
-  outline-offset: 3px;
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 .oa-appearance h3 {
-  font-weight: 620;
-  font-size: 16px;
-  letter-spacing: -0.25px;
+  font-weight: 600;
+  font-size: var(--oa-text-md);
+  letter-spacing: -0.015em;
 }
 .oa-appearance .note {
-  color: var(--muted);
+  color: var(--oa-text-muted);
   line-height: 1.45;
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
 }
 .oa-appearance .themes {
   display: grid;
@@ -51,12 +39,12 @@
 }
 .oa-appearance .themes button {
   border: 1px solid var(--oa-border);
-  border-radius: 11px;
+  border-radius: var(--oa-radius-md);
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
-  background: var(--surface);
+  background: var(--oa-surface);
   padding: 6px 6px 10px;
 }
 .oa-appearance .themes button:hover {
@@ -66,14 +54,14 @@
   box-shadow: inset 0 0 0 1px var(--oa-accent);
   border-color: var(--oa-accent);
   background: var(--oa-accent-soft);
-  color: var(--hi);
+  color: var(--oa-accent-fg);
 }
 .oa-appearance .tileTitle {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--oa-text-sm);
+  font-weight: 500;
   padding: 0 5px;
 }
 .oa-appearance .tileTitle:before {
@@ -82,7 +70,7 @@
   height: 13px;
   box-sizing: border-box;
   border: 1px solid var(--oa-border-strong);
-  background: var(--surface);
+  background: var(--oa-surface);
   border-radius: 50%;
 }
 .oa-appearance [aria-checked="true"] .tileTitle:before {
@@ -154,7 +142,7 @@
 }
 .oa-appearance .warnA {
   color: var(--oa-danger);
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -165,13 +153,13 @@
 .oa-appearance .warnA button {
   border: 0;
   background: none;
-  color: var(--hi);
+  color: var(--oa-accent-fg);
   font-weight: 600;
   padding: 5px;
 }
 @media (max-width: 779px) {
   .oa-appearance {
-    padding: 16px;
+    padding: var(--oa-space-4);
   }
   .oa-appearance .themes {
     gap: 6px;
@@ -179,7 +167,7 @@
   .oa-appearance .tileTitle {
     justify-content: center;
     padding: 0;
-    font-size: 12px;
+    font-size: var(--oa-text-xs);
     gap: 5px;
   }
   .oa-appearance .pre {

@@ -3,7 +3,7 @@
 // links nothing itself.
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { saveInstance, writeFolders } from "@oa/bus-daemon";
+import { NO_INSTANCE, saveInstance, writeFolders } from "@oa/bus-daemon";
 import { BUS_ROUTES } from "@oa/bus-protocol";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "../src/index.ts";
@@ -147,9 +147,13 @@ describe("link", () => {
     expect(ctx.err().join("\n")).toContain("different instances");
   });
 
-  it("an unmapped folder with several instances is refused, and nothing is sent", async () => {
-    const { ctx, run, calls, app } = setup();
+  it("an opted-out folder (--none) with several instances is refused, and nothing is sent", async () => {
+    const { ctx, run, calls, app, docs } = setup();
     addWork(ctx, [app]);
+    writeFolders(
+      { map: { [app]: "work", [docs]: NO_INSTANCE }, no: {}, seen: {} },
+      ctx.home,
+    );
     expect(await run("link", "app", "docs")).toBe(1);
     expect(calls).toHaveLength(0);
     expect(ctx.err().join("\n")).toContain("isn't tied to an instance");

@@ -39,7 +39,7 @@
   display: grid;
   min-width: 0;
   gap: 7px;
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   line-height: 19px;
 }
 
@@ -53,9 +53,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   padding: 11px 40px 11px 12px;
-  font: 12px / 1.55 var(--oa-font-mono);
+  font: var(--oa-text-xs) / 1.55 var(--oa-font-mono);
   background: var(--oa-surface-2);
-  border-radius: 8px;
+  border-radius: var(--oa-radius-lg);
   border: 1px solid var(--oa-divider);
   max-height: 220px;
 }
@@ -65,7 +65,7 @@
   top: 4px;
   right: 4px;
   padding: 7px;
-  border-radius: 5px;
+  border-radius: var(--oa-radius-sm);
   color: var(--oa-text-2);
 }
 
@@ -75,18 +75,18 @@
 
 .oa-mcp-note {
   color: var(--oa-text-muted);
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   line-height: 19px;
   overflow-wrap: anywhere;
 }
 
 .oa-mcp-note code {
-  font: 12px var(--oa-font-mono);
+  font: var(--oa-text-xs) var(--oa-font-mono);
   color: var(--oa-text);
 }
 
 .oa-mcp-message {
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text-2);
   line-height: 18px;
 }
@@ -97,7 +97,7 @@
 }
 
 .oa-mcp-message[data-error="true"] {
-  color: light-dark(#a11d26, #ffa4a4);
+  color: var(--oa-danger);
 }
 
 @media (max-width: 767px) {
@@ -130,10 +130,10 @@
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
-    font: 12.5px / 18px var(--oa-font-mono);
+    font: var(--oa-text-xs) / 18px var(--oa-font-mono);
     padding: 6px 9px;
     border: 1px solid var(--oa-border-strong);
-    border-radius: 6px;
+    border-radius: var(--oa-radius-md);
     user-select: all;
   }
 }

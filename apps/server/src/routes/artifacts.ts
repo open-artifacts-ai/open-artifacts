@@ -778,7 +778,9 @@ export function mountArtifacts(app: AppType): void {
     const user = requireUser(c);
     const who = requestCaller(c);
     const id = idParam(c);
-    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c), {
+      requireSlidesManualEdit: true,
+    });
     if (!interactiveSession(c)) {
       throw new ApiError(
         "human_session_required",
@@ -854,7 +856,9 @@ export function mountArtifacts(app: AppType): void {
     const user = requireUser(c);
     const who = requestCaller(c);
     const id = idParam(c);
-    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c), {
+      requireSlidesManualEdit: true,
+    });
     if (!interactiveSession(c)) {
       throw new ApiError(
         "human_session_required",

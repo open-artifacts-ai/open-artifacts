@@ -2568,8 +2568,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * #2793 S4: the instance a session's proofs are for: the one it is homed on.
    * A record on no hub yet counts as main only while main is the one link.
    */
-  const homedOf = (rec: AgentRecord): string | undefined =>
-    rec.instance ?? (lanes.multi ? undefined : MAIN_INSTANCE);
+  const homedOf = (rec: AgentRecord): string | undefined => {
+    if (rec.instance !== undefined) return rec.instance;
+    if (lanes.multi) return undefined;
+    const r = lookup(rec.cwd);
+    return "instance" in r && r.instance === MAIN_INSTANCE
+      ? MAIN_INSTANCE
+      : undefined;
+  };
   /**
    * A proof for a session that is homed nowhere yet (its folder is unmapped) is
    * held, keyed by pid, start time and instance, and sent on that instance's
@@ -5791,6 +5797,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           code: "bad_frame",
           message: "agy_failed is for a watcher connection",
         };
+      // A shared exec hello cannot authorize a different request, even if
+      // the adapter lied about its tool. Also covers Codex under T3 Code.
+      const read = hello.codex?.read_tool;
+      if (read && frame.type !== (read === "list_agents" ? "list" : read))
+        return {
+          type: "error",
+          id: frame.id,
+          code: "unauthorized",
+          message: `this connection may only call ${read}`,
+        };
       // #1856: a proxied Open Artifacts call proves the thread's link and nothing else.
       if (linkOnly.has(hello) && frame.type !== "link_proof")
         return {
@@ -5991,9 +6007,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               if (!lane.hub.open || lane.revoked) return linkError(lane);
             }
             if (reply?.type !== "roster") return undefined;
-            return reply.agents.find(
+            const row = reply.agents.find(
               (a) => a.name === me.busName && a.namespace === me.namespace,
             );
+            return { ...row, role: reply.self_role };
           });
         },
         setStatus: (f, ref, reply) => {

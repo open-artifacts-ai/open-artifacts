@@ -1,36 +1,31 @@
-/* #4662, smTHJnQqMLvDuzdW v1, web Profile card. */
+/* #4662, smTHJnQqMLvDuzdW v1, web Profile card. Aligned to Studio --oa-* tokens. */
 .oa-shortcut {
   -webkit-font-smoothing: antialiased;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 44px;
   align-items: center;
-  gap: 14px;
-  padding: 20px;
-  border: 1px solid light-dark(#e0e4ea, #2a303b);
-  border-radius: 13px;
-  background: light-dark(#fff, #1b1f27);
-  color: light-dark(#15181c, #eef1f6);
-  font:
-    400 13.5px / 1.45 -apple-system,
-    BlinkMacSystemFont,
-    "SF Pro Text",
-    "Segoe UI",
-    Inter,
-    sans-serif;
+  gap: var(--oa-space-3);
+  padding: var(--oa-space-5);
+  border: 1px solid var(--oa-divider);
+  border-radius: var(--oa-radius-lg);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font: 400 var(--oa-text-sm) / 1.45 var(--oa-font-sans);
 }
 @media (max-width: 600px) {
   .oa-shortcut {
-    padding: 16px;
+    padding: var(--oa-space-4);
   }
 }
 .oa-shortcut strong {
-  font-size: 14px;
+  font-size: var(--oa-text-md);
+  font-weight: 600;
 }
 .oa-shortcut p {
-  margin: 4px 0 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: light-dark(#464e59, #b8c0ce);
+  margin: var(--oa-space-1) 0 0;
+  font-size: var(--oa-text-xs);
+  line-height: 1.45;
+  color: var(--oa-text-muted);
 }
 .oa-shortcut .keySwitch {
   width: 44px;
@@ -41,48 +36,60 @@
   border: 0;
   padding: 0;
   cursor: pointer;
-  border-radius: 10px;
+  border-radius: var(--oa-radius-md);
 }
 .oa-shortcut .keySwitch:focus-visible {
-  outline: 2px solid light-dark(#1d45b8, #a4b9ff);
-  outline-offset: 3px;
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 .oa-shortcut .keySwitch i {
   width: 36px;
-  height: 21px;
-  padding: 3px;
-  border-radius: 22px;
+  height: 20px;
+  padding: 2px;
+  border-radius: 999px;
   display: flex;
-  background: light-dark(#656e7b, #8993a3);
+  border: 1px solid var(--oa-border-strong);
+  background: var(--oa-surface);
   align-items: center;
+  transition: background var(--oa-duration-fast) var(--oa-ease);
 }
 .oa-shortcut .keySwitch i::before {
   content: "";
-  width: 15px;
-  height: 15px;
-  background: white;
-  border-radius: 100%;
-  box-shadow: 0 1px 3px #0003;
+  width: 14px;
+  height: 14px;
+  background: var(--oa-text-muted);
+  border-radius: 50%;
+  transition: background var(--oa-duration-fast) var(--oa-ease);
 }
 .oa-shortcut .keySwitch[aria-checked="true"] i {
-  background: light-dark(#1d45b8, #a4b9ff);
+  background: var(--oa-text);
+  border-color: var(--oa-text);
   justify-content: flex-end;
+}
+.oa-shortcut .keySwitch[aria-checked="true"] i::before {
+  background: var(--oa-surface);
 }
 .oa-shortcut .warnA {
   grid-column: 1 / -1;
-  color: light-dark(#be2f1c, #ff7f6b);
-  font-size: 13px;
+  color: var(--oa-danger);
+  font-size: var(--oa-text-sm);
   display: flex;
   align-items: center;
   gap: 10px;
   justify-content: space-between;
 }
 .oa-shortcut .warnA button {
-  min-width: 44px;
-  min-height: 44px;
+  min-height: 28px;
   flex: none;
-  padding: 5px;
+  padding: 0 var(--oa-space-2);
+  border-radius: var(--oa-radius-md);
   cursor: pointer;
   text-decoration: underline;
   font-weight: 600;
+}
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-shortcut .warnA button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

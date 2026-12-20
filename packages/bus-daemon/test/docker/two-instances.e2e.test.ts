@@ -15,10 +15,10 @@ import { daemonLinkProof, daemonStatus } from "@oa/bus-ipc";
 import { BUS_CAPS, PING, PONG } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
-import { writeFolders } from "../../src/folders.ts";
+import { NO_INSTANCE, readFolders, writeFolders } from "../../src/folders.ts";
 import { daemonHarness, deliverFrame, stopAll, wsServer } from "../helpers.ts";
 
-const TOKEN_A = "oa_machine_SECRETSECRETSECRET";
+const TOKEN_A = "oa_machine_SECRETSECRETSECRET11111111111111";
 const TOKEN_B = `oa_machine_${"b".repeat(28)}7f3a`;
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
@@ -172,10 +172,15 @@ describe("two instances, one bus (#2793)", () => {
   it("key A never appears toward B, and key B never toward A", async () => {
     const { h, hubB } = await setup();
     await settled(hubB, "sb");
-    expect(h.upgrades.map((u) => u.auth)).toEqual([`Bearer ${TOKEN_A}`]);
+    const mainAuth = h.upgrades[0]?.auth ?? "";
+    const mainToken = mainAuth.replace(/^Bearer /, "");
+    expect(h.upgrades.map((u) => u.auth)).toEqual([
+      "Bearer oa_machine_SECRETSECRETSECRET",
+    ]);
     expect(hubB.upgrades).toEqual([`Bearer ${TOKEN_B}`]);
     expect(h.raw.join("\n")).not.toContain(TOKEN_B);
     expect(hubB.everything()).not.toContain(TOKEN_A);
+    expect(hubB.everything()).not.toContain(mainToken);
   });
 
   it("a B-folder session is absent from A's roster, and the other way round", async () => {
@@ -251,19 +256,62 @@ describe("two instances, one bus (#2793)", () => {
     expect(hubB.raw.join("\n")).not.toContain(HASH_A);
   });
 
-  it("an unmapped folder registers on no hub and its session is told how to answer", async () => {
+  it("an unmapped folder defaults to main and binds Claude link proof seamlessly (#5288)", async () => {
     const { h, hubB, sessions } = await setup();
+    const dirDefault = scratch("oa-e2e-default-");
+    sessionFile(sessions, 4444, "sdef", dirDefault);
+    await vi.waitFor(() => expect(h.daemon.agents.byRef("sdef")).toBeDefined());
+    expect(h.daemon.agents.byRef("sdef")?.instance).toBe("main");
+    expect(
+      await daemonLinkProof({
+        path: h.socketPath,
+        pid: 4444,
+        hash: HASH_A,
+      }),
+    ).toBe(true);
+    const bound = await h.next("link_bind");
+    expect(bound).toMatchObject({
+      type: "link_bind",
+      agent_ref: "sdef",
+      hash: HASH_A,
+    });
+    const st = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    expect(st.claude_sessions?.find((s) => s.cwd === dirDefault)).toMatchObject(
+      { state: "linked" },
+    );
+    await settled(hubB, "sb");
+    expect(hubB.raw.join("\n")).not.toContain('"sdef"');
+  });
+
+  it("an opted-out folder (--none) registers on no hub, holds proofs, and its session is told how to answer", async () => {
+    const { h, hubB, sessions, home } = await setup();
     const dirU = scratch("oa-e2e-U-");
+    const existing = readFolders(home);
+    writeFolders(
+      { ...existing, map: { ...existing.map, [dirU]: NO_INSTANCE } },
+      home,
+    );
     sessionFile(sessions, 4444, "su", dirU);
     await vi.waitFor(() => expect(h.daemon.agents.byRef("su")).toBeDefined());
     expect(h.daemon.agents.byRef("su")?.instance).toBeUndefined();
+    const HASH_OPT = "c".repeat(64);
+    expect(
+      await daemonLinkProof({
+        path: h.socketPath,
+        pid: 4444,
+        hash: HASH_OPT,
+      }),
+    ).toBe(true);
     const c = await h.adapter("su2", { cwd: dirU });
     expect(c.welcome.bus_name).toBeDefined();
     await settled(hubB, "sb");
+    await h.barrier();
     expect(h.raw.join("\n")).not.toContain('"su"');
     expect(hubB.raw.join("\n")).not.toContain('"su"');
     expect(h.raw.join("\n")).not.toContain('"su2"');
     expect(hubB.raw.join("\n")).not.toContain('"su2"');
+    expect(h.raw.join("\n")).not.toContain(HASH_OPT);
+    expect(hubB.raw.join("\n")).not.toContain(HASH_OPT);
     const me = await c.request({ type: "self", row: true });
     expect(me).toMatchObject({
       type: "error",

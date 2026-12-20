@@ -1,7 +1,7 @@
 /* #5007, H3SFMmsjWNxnSvJm. */
 .oa-memory-hint {
   margin-top: -10px;
-  font: 400 13px / 1.45 var(--oa-font-sans);
+  font: 400 var(--oa-text-sm) / 1.45 var(--oa-font-sans);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -28,7 +28,7 @@
   display: grid;
   place-items: center;
   flex: none;
-  border-radius: 6px;
+  border-radius: var(--oa-radius-md);
   width: 28px;
   height: 28px;
   color: var(--oa-text-muted);
@@ -40,7 +40,7 @@
 @media (max-width: 639px) {
   .oa-memory-hint {
     width: 100%;
-    font-size: 12.5px;
+    font-size: var(--oa-text-xs);
     gap: 5px;
   }
   .oa-memory-hint .hide {

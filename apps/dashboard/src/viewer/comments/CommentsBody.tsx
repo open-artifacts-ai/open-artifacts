@@ -44,7 +44,6 @@ import {
 import { ApiClientError } from "../../api/client";
 import {
   commentError,
-  isSending,
   TooManyMentions,
   useArtifactAgents,
   useCommentErrorCtx,
@@ -159,6 +158,13 @@ import {
   SuggestionRailTabs,
 } from "./SuggestionCards";
 import { signInHref } from "./signInHref";
+import {
+  beginNoteFilterSubmit,
+  completeNoteFilterSubmit,
+  failNoteFilterSubmit,
+  isSending,
+  recordUserFilterChange,
+} from "./tempId";
 import { useAgentRemoval } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
 import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
@@ -2925,16 +2931,24 @@ export function PinBeside({ frame }: { frame: HTMLElement | null }) {
   );
 }
 
+type NoteSubmitHandle = {
+  onSuccess: () => boolean;
+  rollback: () => void;
+};
+
 function NewThread({
   api,
   flat = false,
+  onNoteSubmit,
 }: {
   api: CommentsApi;
   flat?: boolean;
+  onNoteSubmit?: (anchorEl: HTMLElement | null) => NoteSubmitHandle;
 }) {
   const create = useCreateThread(api.artifactId, api.guest);
   // #2610: the page's agent this thread will notify, removable.
   const notify = usePageAgentChip(api);
+  const wrap = useRef<HTMLDivElement>(null);
   const last = useRef("");
   const lastDraft = useRef<NonNullable<typeof api.draft> | null>(null);
   const draft = api.draft;
@@ -2943,7 +2957,7 @@ function NewThread({
     ("anchor" in draft ? draft.version : undefined) ?? api.version;
   const guest = api.guest ? { guestName: api.guestName.trim() } : {};
   return (
-    <div className="flex flex-col gap-2" data-oa-composing="">
+    <div ref={wrap} className="flex flex-col gap-2" data-oa-composing="">
       {(api.older || draftVersion !== api.version) && (
         <p className={`${TXT} ${MUTED}`}>
           You're commenting on version {draftVersion}.
@@ -3010,7 +3024,12 @@ function NewThread({
               <button
                 type="button"
                 className="cursor-pointer border-0 bg-transparent p-0 underline"
-                onClick={() =>
+                onClick={() => {
+                  const submit = onNoteSubmit?.(wrap.current);
+                  if (!submit) {
+                    const box = scrollerOf(wrap.current);
+                    if (box && box.scrollTop > 0) box.scrollTop = 0;
+                  }
                   void create
                     .mutateAsync({
                       anchor: { kind: "note" },
@@ -3024,12 +3043,20 @@ function NewThread({
                     .then(
                       (t) => {
                         api.cancelDraft(true);
-                        // #3032: the new note sits at the top: show it there.
-                        if ("comments" in t) api.reveal(t.id);
+                        // #3032 / #5281: reveal only if no newer note was submitted
+                        // and the user did not manually switch filters while pending.
+                        if (
+                          "comments" in t &&
+                          (submit ? submit.onSuccess() : true)
+                        ) {
+                          api.reveal(t.id);
+                        }
                       },
-                      () => {},
-                    )
-                }
+                      () => {
+                        submit?.rollback();
+                      },
+                    );
+                }}
               >
                 Add as a page note
               </button>
@@ -3041,7 +3068,15 @@ function NewThread({
   );
 }
 
-function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
+function NoteComposer({
+  api,
+  flat,
+  onNoteSubmit,
+}: {
+  api: CommentsApi;
+  flat: boolean;
+  onNoteSubmit: (anchorEl: HTMLElement | null) => NoteSubmitHandle;
+}) {
   const create = useCreateThread(api.artifactId, api.guest);
   const lost = useLost(lostKey.note(api.artifactId));
   // #1100: a doc's "Comment" on a selection hands its quote here.
@@ -3059,10 +3094,11 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
     [quote, api.artifactId],
   );
   const compact = useContext(Compact);
+  const wrap = useRef<HTMLDivElement>(null);
   // #2610: the page's agent this thread will notify, removable.
   const notify = usePageAgentChip(api);
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={wrap} className="flex flex-col gap-2">
       {api.guest && <GuestName api={api} />}
       <CommentComposer
         label="Comment on the whole page"
@@ -3098,6 +3134,10 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
           const optOut = notify.bodyFor(x);
           const pageAgent = notify.pendingFor(body, x);
           if (!flat) reset();
+          // #5281: switch hiding filters to All and reset scroll before
+          // inserting the optimistic note so it renders immediately in view
+          // right below the composer.
+          const submit = onNoteSubmit(wrap.current);
 
           return create
             .mutateAsync({
@@ -3108,11 +3148,17 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
               ...optOut,
               pageAgent,
             })
-            .then((t) => {
-              if (flat) reset();
-              if ("comments" in t) api.reveal(t.id);
-              return t;
-            });
+            .then(
+              (t) => {
+                if (flat) reset();
+                if ("comments" in t && submit.onSuccess()) api.reveal(t.id);
+                return t;
+              },
+              (err) => {
+                submit.rollback();
+                throw err;
+              },
+            );
         }}
       />
     </div>
@@ -3268,6 +3314,68 @@ export function CommentsBody({
     askIds,
     pairedThreadIds,
   ]);
+  const [orderedNotes, orderedAnchored] = useMemo(() => {
+    const notes: CommentThread[] = [];
+    const anchored: CommentThread[] = [];
+    for (const t of ordered) {
+      if (t.anchor.kind === "note") notes.push(t);
+      else anchored.push(t);
+    }
+    return [notes, anchored] as const;
+  }, [ordered]);
+  const onUserRailFilter = useCallback(
+    (next: RailFilter) => {
+      recordUserFilterChange(api.artifactId);
+      setRailFilter(next);
+    },
+    [api.artifactId],
+  );
+  const beforeNoteSubmit = useCallback(
+    (anchorEl: HTMLElement | null): NoteSubmitHandle => {
+      // #5281 (OA Design): switch any filter hiding ordinary whole-page notes
+      // to All immediately on submit; per-artifact bookkeeping survives
+      // CommentsBody remounts and overlapping batches.
+      const prevAsks = flat && asksOnly;
+      const prevResolved = flat && api.showResolved;
+      const prevRail = railFilter;
+      const hides = prevAsks || prevResolved || prevRail === "suggestions";
+      if (prevAsks) setAsksOnly?.(false);
+      if (prevResolved) api.setShowResolved(false);
+      if (prevRail === "suggestions") setRailFilter("all");
+      const token = beginNoteFilterSubmit(
+        api.artifactId,
+        hides
+          ? {
+              asksOnly: prevAsks,
+              showResolved: prevResolved,
+              railFilter: prevRail,
+            }
+          : null,
+      );
+      const box = scrollerOf(anchorEl);
+      if (box && box.scrollTop > 0) box.scrollTop = 0;
+      return {
+        onSuccess: () => completeNoteFilterSubmit(token),
+        rollback: () => {
+          const restore = failNoteFilterSubmit(token);
+          if (!restore) return;
+          if (restore.asksOnly) setAsksOnly?.(true);
+          if (restore.showResolved) api.setShowResolved(true);
+          if (restore.railFilter === "suggestions")
+            setRailFilter(restore.railFilter);
+        },
+      };
+    },
+    [
+      api.artifactId,
+      flat,
+      asksOnly,
+      api.showResolved,
+      api.setShowResolved,
+      setAsksOnly,
+      railFilter,
+    ],
+  );
   const suggestionCards = useMemo(() => {
     const items: {
       suggestion: (typeof suggestions)[number];
@@ -3314,6 +3422,9 @@ export function CommentsBody({
       seen.add(t.id);
       out.push(t);
     };
+    if (showComments) {
+      for (const t of orderedNotes) add(t);
+    }
     if (showSuggestions) {
       for (const { suggestion: s } of suggestionCards) {
         const cardKey = suggestionKey(s.suggestionId, s.authorId);
@@ -3323,7 +3434,7 @@ export function CommentsBody({
       }
     }
     if (showComments) {
-      for (const t of ordered) add(t);
+      for (const t of orderedAnchored) add(t);
       for (const t of orphans) add(t);
     }
     return out;
@@ -3334,7 +3445,8 @@ export function CommentsBody({
     api.view,
     api.openDecision,
     api.decisions,
-    ordered,
+    orderedNotes,
+    orderedAnchored,
     orphans,
     none,
     showSuggestions,
@@ -3401,7 +3513,7 @@ export function CommentsBody({
       className={short || draftOpen || decisions ? "hidden" : "contents"}
     >
       {api.canComment ? (
-        <NoteComposer api={api} flat={flat} />
+        <NoteComposer api={api} flat={flat} onNoteSubmit={beforeNoteSubmit} />
       ) : (
         api.guest && <SignInLink box />
       )}
@@ -3434,7 +3546,7 @@ export function CommentsBody({
       {!flat && !decisions && docSuggestions !== null && (
         <SuggestionRailTabs
           filter={railFilter}
-          onFilter={setRailFilter}
+          onFilter={onUserRailFilter}
           suggestionsCount={suggestions.length}
           commentsCount={openStandaloneCount}
         />
@@ -3462,7 +3574,10 @@ export function CommentsBody({
               type="button"
               aria-pressed={api.showResolved}
               className={`-my-1.5 min-h-6 cursor-pointer border-0 bg-transparent px-0 py-1.5 underline max-sm:-my-2.5 max-sm:min-h-8 max-sm:py-2.5 underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] ${MUTED}`}
-              onClick={() => api.setShowResolved(!api.showResolved)}
+              onClick={() => {
+                recordUserFilterChange(api.artifactId);
+                api.setShowResolved(!api.showResolved);
+              }}
             >
               {api.showResolved
                 ? "Hide resolved"
@@ -3479,6 +3594,7 @@ export function CommentsBody({
             "pin" in api.draft ? api.draft.pin : api.draft.anchor,
           )}
           api={api}
+          onNoteSubmit={beforeNoteSubmit}
         />
       )}
       {note}
@@ -3533,6 +3649,11 @@ export function CommentsBody({
           )
         ) : (
           <>
+            {showComments && orderedNotes.length > 0 && (
+              <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                {orderedNotes.map(renderThread)}
+              </ul>
+            )}
             {showSuggestions && suggestionCards.length > 0 && (
               <ul
                 aria-label="Suggestions"
@@ -3562,9 +3683,9 @@ export function CommentsBody({
               suggestionCards.length === 0 && (
                 <p className={`${TXT} ${MUTED}`}>No open suggestions.</p>
               )}
-            {showComments && ordered.length > 0 && (
+            {showComments && orderedAnchored.length > 0 && (
               <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                {ordered.map(renderThread)}
+                {orderedAnchored.map(renderThread)}
               </ul>
             )}
             {showComments &&
@@ -3615,6 +3736,7 @@ export function CommentsBody({
             className="fpill"
             aria-pressed={filter === key}
             onClick={() => {
+              recordUserFilterChange(api.artifactId);
               setAsksOnly?.(key === "asks");
               api.setShowResolved(key === "resolved");
             }}

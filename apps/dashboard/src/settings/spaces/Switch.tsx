@@ -28,7 +28,7 @@ export function Switch({
       aria-describedby={describedBy}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="relative inline-flex h-[22px] w-[38px] flex-none items-center rounded-full border border-transparent bg-input transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 aria-checked:bg-primary"
+      className="relative inline-flex h-[22px] w-[38px] flex-none items-center rounded-full border border-transparent bg-input transition-colors after:pointer-events-none after:content-[''] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 aria-checked:bg-primary max-md:after:pointer-events-auto max-md:after:absolute max-md:after:-inset-x-[3px] max-md:after:-inset-y-[11px] [@media(pointer:coarse)]:after:pointer-events-auto [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-x-[3px] [@media(pointer:coarse)]:after:-inset-y-[11px]"
     >
       <span
         aria-hidden="true"

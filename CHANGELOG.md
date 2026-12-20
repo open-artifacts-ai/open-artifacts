@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.548.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.1...v0.548.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus:** default unmapped folders to main in multi-instance setups ([#5293](https://github.com/open-artifacts-ai/open-artifacts/issues/5293)) ([6aa891d](https://github.com/open-artifacts-ai/open-artifacts/commit/6aa891d0d3521b36b9d37c4e90c9fde035c7d6be))
+* **comments:** keep newly submitted whole-page notes at top of comments list ([#5281](https://github.com/open-artifacts-ai/open-artifacts/issues/5281)) ([#5286](https://github.com/open-artifacts-ai/open-artifacts/issues/5286)) ([a83380d](https://github.com/open-artifacts-ai/open-artifacts/commit/a83380dd639164dfd56582091046387029cb9ca3))
+* **slides:** keep real slide iframe visible and enable in-place text editing ([#5250](https://github.com/open-artifacts-ai/open-artifacts/issues/5250)) ([#5254](https://github.com/open-artifacts-ai/open-artifacts/issues/5254)) ([56cd663](https://github.com/open-artifacts-ai/open-artifacts/commit/56cd663fb4e126fd7eafabc28011aa0950257eff))
+
+## [0.548.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.0...v0.548.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus-daemon,codex:** allow parallel read-only oa_bus calls in one Codex exec ([#5265](https://github.com/open-artifacts-ai/open-artifacts/issues/5265)) ([62f2842](https://github.com/open-artifacts-ai/open-artifacts/commit/62f28427bd773556c09aed3fa293a98c3578405a))
+* **bus:** expose role ownership in self and clear stale transfer labels ([#5267](https://github.com/open-artifacts-ai/open-artifacts/issues/5267)) ([b89fb80](https://github.com/open-artifacts-ai/open-artifacts/commit/b89fb8051bd29cf9e751031053783f6d23e154c2))
+
+## [0.548.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.547.0...v0.548.0) (2026-12-20)
+
+
+### Features
+
+* **desktop:** download signed stable updates and guard native restarts ([#5300](https://github.com/open-artifacts-ai/open-artifacts/issues/5300)) ([2b37379](https://github.com/open-artifacts-ai/open-artifacts/commit/2b3737994fec7780174bbda03eab045cb43798b0))
+
+
+### Bug Fixes
+
+* **dashboard:** align settings, billing, AI credits and audit log with UI styleguide ([#5297](https://github.com/open-artifacts-ai/open-artifacts/issues/5297)) ([20b6024](https://github.com/open-artifacts-ai/open-artifacts/commit/20b6024c7852a868b83d8de173f943d2fa2a521a))
+
 ## [0.547.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.1...v0.547.0) (2026-12-20)
 
 

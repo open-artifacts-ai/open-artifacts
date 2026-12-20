@@ -262,25 +262,25 @@ export type RouteCtx = {
    */
   linkIssue?: (ref: string) => { reason: string; action: string } | undefined;
   /**
-   * The agent's own hub roster row, for `self` with `row`: its status.
+   * The agent's own hub roster row, for `self` with `row`: its role and status.
    * A disconnected instance or explicit registration refusal is an error.
-   * A missing row or a slow roster only omits the optional status.
+   * A slow roster omits both fields.
    */
   ownRow?: (
     ref: string,
-  ) => Promise<StatusRow | ToolError | undefined> | undefined;
+  ) => Promise<SelfFields | ToolError | undefined> | undefined;
 };
 
-/** The status fields of a roster row. */
-type StatusRow = Pick<
+/** Hub fields for the self tool. */
+type SelfFields = Pick<
   z.infer<typeof AgentInfo>,
-  "status" | "status_label" | "status_at"
+  "role" | "status" | "status_label" | "status_at"
 >;
 
-/** Only the status fields a row carries, none undefined. */
-const statusOf = (row: StatusRow | undefined): StatusRow =>
+/** Only the role and status fields a row carries, none undefined. */
+const selfFields = (row: SelfFields | undefined): SelfFields =>
   Object.fromEntries(
-    (["status", "status_label", "status_at"] as const).flatMap((k) =>
+    (["role", "status", "status_label", "status_at"] as const).flatMap((k) =>
       row?.[k] === undefined ? [] : [[k, row[k]]],
     ),
   );
@@ -385,14 +385,14 @@ export function routeLocal(
           ...(linkIssue ? { link_issue: linkIssue } : {}),
         },
       } as const;
-      // The status is the hub's: asked for only by the self tool.
+      // Only the self tool needs the hub's role and status.
       const own = frame.row ? ctx.ownRow?.(ref) : undefined;
       if (!own) return { ...self, agent: { ...self.agent, ...localQueue() } };
-      const answer = (row: StatusRow | ToolError | undefined) => {
+      const answer = (row: SelfFields | ToolError | undefined) => {
         if (row && "type" in row) return reply({ ...row, v: 1, id: frame.id });
         return reply({
           ...self,
-          agent: { ...self.agent, ...statusOf(row), ...localQueue() },
+          agent: { ...self.agent, ...selfFields(row), ...localQueue() },
           v: 1,
           id: frame.id,
         });

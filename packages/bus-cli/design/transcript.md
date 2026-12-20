@@ -472,11 +472,14 @@ carries the state. The CLI colours them when it prints them itself.
 summary line per namespace (namespaces are per session), each followed by its
 table. Exit code 0 only in the connected and healthy state, 1 in every other.
 
-On a computer with multiple instances, an unmapped working folder adds one
-line after the instances in both the default view and `--instances` (#3714).
-For example, `  ~/scratch has no instance. Run oa-bus use.` A parent mapping
-or an inherited worktree mapping covers the folder. The hint leaves the
-machine verdict, exit code and `--json` output unchanged.
+On a computer with multiple instances (or an explicit `--none` opt-out), the
+working folder adds one binding line after the instances in both the default
+view and `--instances` (#3714, #5288): `  ~/proj uses main (default).`,
+`  ~/proj uses work.`, `  ~/scratch is opted out (--none). Run oa-bus use.`, or
+`  ~/scratch has no instance. Run oa-bus use.` (when `main` is not enrolled or a
+mapping is stale/unusable). A parent mapping or a trusted inherited worktree
+mapping covers the folder. The line leaves the machine verdict, exit code and
+`--json` output unchanged.
 
 Connected and healthy (the daemon reports an open hub link):
 
