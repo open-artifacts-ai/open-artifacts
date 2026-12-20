@@ -73,7 +73,11 @@ import { canUseBus } from "../bus/access";
 import { isEmbed, isFullPath } from "../embed";
 import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
-import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import {
+  compactRailInvalidReason,
+  FolderTree,
+  useActiveFolderPath,
+} from "../folders/FolderTree";
 import {
   MEMORY_DRAG_TYPE,
   useMemoryGlobalDrag,
@@ -781,10 +785,13 @@ function Link({
           onClick={(e) => go(e, to, open)}
         >
           {icon}
-          <span>{label}</span>
+          <span className="min-w-0 truncate">{label}</span>
           {activeDrop?.kind === "invalid" && activeDrop.reason && (
-            <span className="oa-dnd-rail-hint oa-dnd-rail-hint-bad ml-auto">
-              {activeDrop.reason}
+            <span
+              className="oa-dnd-rail-hint oa-dnd-rail-hint-bad ml-auto shrink-0"
+              title={activeDrop.reason}
+            >
+              {compactRailInvalidReason(activeDrop.reason)}
             </span>
           )}
           {!activeDrop && count !== undefined && count > 0 && (
@@ -794,8 +801,8 @@ function Link({
               title={countLabel ? `${count} ${countLabel}` : undefined}
               className={
                 countTone === "warning"
-                  ? "ml-auto rounded-full bg-[var(--oa-warning-soft)] px-1.5 py-px text-[11px] font-semibold tabular-nums text-[var(--oa-warning)]"
-                  : "ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
+                  ? "ml-auto shrink-0 rounded-full bg-[var(--oa-warning-soft)] px-1.5 py-px text-[11px] font-semibold tabular-nums text-[var(--oa-warning)]"
+                  : "ml-auto shrink-0 rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
               }
             >
               {count}
@@ -803,7 +810,7 @@ function Link({
             </span>
           )}
           {typeof attention === "string" ? (
-            <SyncDot tone={attention} className="ml-auto" />
+            <SyncDot tone={attention} className="ml-auto shrink-0" />
           ) : (
             attention && <AttentionDot />
           )}
@@ -901,7 +908,7 @@ function Sidebar({
       {/* The phone sheet has no inset container, so it takes the desktop's
           8px itself. */}
       <SidebarContent className="in-data-[mobile=true]:px-2">
-        <nav aria-label="Primary">
+        <nav aria-label="Primary" className="min-w-0">
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
@@ -999,7 +1006,10 @@ function Sidebar({
                             onClick={(e) => go(e, `/f/${memoryProject.id}`)}
                           >
                             <FolderOpen {...RAIL_ICON} />
-                            <span title={memoryProject.name}>
+                            <span
+                              className="min-w-0 truncate"
+                              title={memoryProject.name}
+                            >
                               {memoryProject.name}
                             </span>
                           </a>
@@ -1013,7 +1023,7 @@ function Sidebar({
           </SidebarGroup>
         </nav>
         {me && !guest && (foldersEnabled || (desktop && localSync)) && (
-          <nav aria-label="My Artifacts">
+          <nav aria-label="My Artifacts" className="min-w-0">
             <SidebarGroup>
               <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
               <SidebarGroupContent>
@@ -1029,7 +1039,7 @@ function Sidebar({
           </nav>
         )}
         {sharedRoots.size > 0 && (
-          <nav aria-label="Shared folders">
+          <nav aria-label="Shared folders" className="min-w-0">
             <SidebarGroup>
               <SidebarGroupLabel>Shared folders</SidebarGroupLabel>
               <SidebarGroupContent>
@@ -1054,7 +1064,7 @@ function Sidebar({
         {me && !guest && (
           <>
             <SidebarSeparator className="mx-2 my-1" />
-            <nav aria-label="Workspace">
+            <nav aria-label="Workspace" className="min-w-0">
               <SidebarGroup>
                 <SidebarGroupContent>
                   <SidebarMenu>

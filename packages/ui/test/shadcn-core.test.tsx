@@ -9,7 +9,13 @@ import {
   badgeVariants,
   buttonVariants,
   SidebarBrand,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarMenu,
+  SidebarMenuItem,
   SidebarProvider,
+  SidebarSeparator,
 } from "../src/shadcn";
 import { tokens } from "../src/tokens/index";
 import { cases } from "./shadcn-fixtures";
@@ -226,6 +232,52 @@ describe("SidebarBrand", () => {
     expect(container.querySelector("svg")?.getAttribute("aria-hidden")).toBe(
       "true",
     );
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("Sidebar horizontal overflow guard (#5285)", () => {
+  it("keeps SidebarContent vertically scrollable, horizontally hidden, and preserves icon-collapsible overflow-hidden", () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    const { container } = render(
+      <SidebarProvider>
+        <SidebarContent>
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <SidebarMenuItem>Item</SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+          <SidebarSeparator />
+        </SidebarContent>
+      </SidebarProvider>,
+    );
+    const content = container.querySelector('[data-sidebar="content"]');
+    expect(content).not.toBeNull();
+    const contentClasses = content?.className.split(/\s+/) ?? [];
+    expect(contentClasses).toContain("overflow-y-auto");
+    expect(contentClasses).toContain("overflow-x-hidden");
+    expect(contentClasses).toContain(
+      "group-data-[collapsible=icon]:overflow-hidden",
+    );
+    expect(contentClasses).not.toContain("overflow-auto");
+
+    const sep = container.querySelector('[data-sidebar="separator"]');
+    expect(sep).not.toBeNull();
+    expect(sep?.className).toContain("data-[orientation=horizontal]:w-auto");
+
+    const groupContent = container.querySelector(
+      '[data-sidebar="group-content"]',
+    );
+    expect(groupContent?.className.split(/\s+/)).toContain("min-w-0");
+
+    const menuItem = container.querySelector('[data-sidebar="menu-item"]');
+    expect(menuItem?.className.split(/\s+/)).toContain("min-w-0");
     vi.unstubAllGlobals();
   });
 });
