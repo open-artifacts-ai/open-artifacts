@@ -59,6 +59,6 @@ export function queryKeywords(query: string) {
   const terms = [...new Set(content.length ? content : tokens)].slice(0, 16);
   return terms.map((term) => ({
     forms: inflections(term),
-    prefix: term === tokens.at(-1) ? term : undefined,
+    prefix: term === tokens.at(-1) && !/^\d+$/.test(term) ? term : undefined,
   }));
 }
