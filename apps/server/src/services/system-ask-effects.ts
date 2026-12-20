@@ -1,7 +1,15 @@
-import type { Member, SystemAskAnswerBody } from "@oa/shared";
+import {
+  AI_CONNECTORS_FLAG,
+  type Member,
+  type SystemAskAnswerBody,
+} from "@oa/shared";
 import type { z } from "zod";
-import { type SystemRow, systemRef } from "../db/system-asks.js";
+import { assistant } from "../ai/assistant-stub.js";
+import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
+import { type SystemRow, systemRef, systemRows } from "../db/system-asks.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { readHeldAskStates } from "../page-reads/index.js";
 import { allow, notNow } from "./agent-requests.js";
@@ -15,6 +23,7 @@ import {
   viewBusLinkProposal,
   viewBusReachProposal,
 } from "./bus.js";
+import { applyInstanceConfigOperation } from "./instance-config-apply.js";
 import {
   decideStreamKeyRequest,
   REQUEST_TTL_MS,
@@ -22,6 +31,7 @@ import {
 } from "./stream-key-approval.js";
 import {
   busBinding,
+  configChangePayload,
   heldBinding,
   heldPayload,
   reachLinkPayload,
@@ -178,6 +188,99 @@ const held: Handler<z.infer<typeof heldPayload>, SystemContext> = async (
   return result;
 };
 
+const configChange: Handler<
+  z.infer<typeof configChangePayload>,
+  SystemContext
+> = async (env, c, e, pick) => {
+  if (pick === e.cancelOptionId) {
+    return { rejected: true, operation: e.payload.operation };
+  }
+  if (e.payload.connectorOp) {
+    const op = e.payload.connectorOp;
+    const flags = await runtimeFlags(env, c.user, undefined, {
+      allowStale: false,
+    });
+    if (!flags[AI_CONNECTORS_FLAG]) {
+      throw new ApiError(
+        "not_found",
+        "Connectors are not enabled on this instance.",
+      );
+    }
+    const caller = callerOf(c.user);
+    if (
+      !orgCan(c.user, "mcp.connect", {
+        cap: capOfCaller(caller),
+        suspended: suspendedMember(c.user),
+      })
+    ) {
+      throw new ApiError(
+        "forbidden",
+        "You do not have permission to manage connectors.",
+      );
+    }
+    if (!env.ASSISTANT_AGENT) {
+      throw new ApiError(
+        "ai_unavailable",
+        "Connectors are currently unavailable.",
+      );
+    }
+    const stub = assistant(env, c.user.id);
+    if (op.action === "start_oauth") {
+      const res = await stub.manage({
+        op: "start",
+        input: {
+          ...(op.presetId ? { presetId: op.presetId } : {}),
+          ...(op.connectorId ? { connectorId: op.connectorId } : {}),
+          ...(op.serverUrl ? { serverUrl: op.serverUrl } : {}),
+          ...(op.name ? { name: op.name } : {}),
+          ...(op.returnTo ? { returnTo: op.returnTo } : {}),
+        },
+      });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      const flow = (res.data ?? {}) as { authorizeUrl?: string };
+      return {
+        applied: true,
+        status: "awaiting_browser_oauth",
+        authorizeUrl: flow.authorizeUrl ?? null,
+      };
+    }
+    if (!op.connectorId) conflict();
+    if (op.action === "disconnect") {
+      const res = await stub.manage({ op: "delete", id: op.connectorId });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    if (op.assistantKey !== undefined && op.enabled !== undefined) {
+      const res = await stub.manage({
+        op: "attach",
+        id: op.connectorId,
+        key: op.assistantKey,
+        enabled: op.enabled,
+      });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    if (op.writePolicy !== undefined) {
+      const res = await stub.manage({
+        op: "patch",
+        id: op.connectorId,
+        input: { writePolicy: op.writePolicy },
+      });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    conflict();
+  }
+  const applied = await applyInstanceConfigOperation(
+    env,
+    c.user,
+    e.payload.operation,
+    e.payload.targetId,
+    e.payload.patch,
+  );
+  return { applied: true, operation: e.payload.operation, result: applied };
+};
+
 export const systemEffects = {
   stream_key_mint: systemEffect(
     streamPayload,
@@ -253,5 +356,14 @@ export const systemEffects = {
       if (r) return { card: await heldBinding(actor, r) };
     },
     held,
+  ),
+  instance_config_change: systemEffect(
+    configChangePayload,
+    async (env, actor, p) => {
+      const id = systemId(p);
+      const row = (await systemRows(env, actor, [id])).get(id);
+      if (row) return { card: row };
+    },
+    configChange,
   ),
 };

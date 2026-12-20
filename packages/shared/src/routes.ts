@@ -24,6 +24,8 @@ export const R = {
   /** Interactive sessions only. Pending system cards are listed in meInbox. */
   systemAsk: (id: string) => `/api/v1/me/system-asks/${seg(id)}`,
   systemAskAnswer: (id: string) => `/api/v1/me/system-asks/${seg(id)}/answer`,
+  systemAskChallenge: (id: string) =>
+    `/api/v1/me/system-asks/${seg(id)}/challenge`,
   /** GET (InboxSearchQuery) -> InboxSearchResponse (#4145): ACL-scoped GitHub-style inbox search (gated behind `inbox.search_v2`). */
   inboxSearch: "/api/v1/inbox/search",
   /** GET (InboxFacetsQuery) -> InboxFacetsResponse (#4145): top 10 ACL-filtered inbox facet matches with live counts (gated behind `inbox.search_v2`). */
@@ -839,6 +841,10 @@ export const R = {
   aiConnectorsTest: "/api/v1/ai/connectors/test",
   aiConnectorsOAuthStart: "/api/v1/ai/connectors/oauth/start",
   aiConnectorsOAuthCallback: "/api/v1/ai/connectors/oauth/callback",
+  aiConnectorHandoff: (token: string) =>
+    `/api/v1/ai/connectors/handoffs/${seg(token)}`,
+  aiConnectorHandoffComplete: (token: string) =>
+    `/api/v1/ai/connectors/handoffs/${seg(token)}/complete`,
   aiConnector: (id: string) => `/api/v1/ai/connectors/${seg(id)}`,
   aiConnectorAssistant: (id: string, assistantKey: string) =>
     `/api/v1/ai/connectors/${seg(id)}/assistants/${seg(assistantKey)}`,

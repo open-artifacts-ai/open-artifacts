@@ -936,3 +936,34 @@ export const verifyPick = (
     assertion,
     now,
   );
+
+/** Scope for WebAuthn passkey verification on a standalone SystemAsk (#5431). */
+export const systemAskScope = (id: string) => `system_ask:${id}`;
+
+export async function systemAskChallenge(
+  env: Env,
+  userId: string,
+  id: string,
+  optionId: string,
+  now = Date.now(),
+): Promise<PasskeyChallenge> {
+  return requestOptions(env, userId, "pick", systemAskScope(id), optionId, now);
+}
+
+export const verifySystemAskPick = (
+  env: Env,
+  userId: string,
+  id: string,
+  optionId: string,
+  assertion: unknown,
+  now = Date.now(),
+) =>
+  verifyForScope(
+    env,
+    userId,
+    "pick",
+    systemAskScope(id),
+    optionId,
+    assertion,
+    now,
+  );

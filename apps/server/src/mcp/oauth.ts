@@ -134,6 +134,8 @@ export type GrantProps = {
   issuedAt?: number;
   /** A combined Desktop consent ends when that sign-in is revoked. */
   desktopTokenId?: string;
+  /** Granted OAuth scopes for this client (#5431). */
+  scope?: string[];
 };
 
 const MAX_CLIENT_NAME = 64;
@@ -317,6 +319,9 @@ async function apiFetch(
                   linkKind: link.linkKind,
                   flags,
                   analyticsState,
+                  ...(props?.scope !== undefined
+                    ? { oauthScopes: props.scope }
+                    : {}),
                 });
           return server;
         },
@@ -911,6 +916,10 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       userId: user.id,
       clientName: clientNameOf(client?.clientName, approved.request.clientId),
       issuedAt: Date.now(),
+      ...(Array.isArray(approved.request.scope) &&
+      approved.request.scope.length > 0
+        ? { scope: approved.request.scope }
+        : {}),
     };
     // Still active right before the grant is written. A status change that
     // commits after this read is later than issuedAt, so the grant is

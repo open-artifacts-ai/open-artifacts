@@ -1,0 +1,15 @@
+{
+  "compatibility": "additive",
+  "tests": "Instance config MCP tests (instance-config-mcp.5431.test.ts) cover mcp.instance_config flag-off fail-closed behavior, flag-on tool discovery and execution, orgCan RBAC, afterRead taint escalation, WebAuthn passkey verification enforcement on SystemAsk approvals, SSRF refusal, zero-secret browser handoff token lifecycle, Tier 3 exclusions, and provider JSON schema cleanliness.",
+  "changes": [
+    "add migrations 0126_instance_config_mcp.sql",
+    "add routes DELETE /api/v1/ai/connectors/handoffs/:token",
+    "add routes GET /api/v1/ai/connectors/handoffs/:token",
+    "add routes POST /api/v1/ai/connectors/handoffs/:token/complete",
+    "add routes POST /api/v1/me/system-asks/:id/challenge",
+    "add runtimeFlags mcp.instance_config",
+    "add tools inspect_instance_config",
+    "add tools manage_connectors",
+    "add tools propose_instance_change"
+  ]
+}

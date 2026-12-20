@@ -81,6 +81,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.assistant_watches",
       "ai.guarded_authoring",
       "ai.tool_search",
+      "mcp.instance_config",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
