@@ -78,7 +78,7 @@
 .pin-controls > button {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text-2);

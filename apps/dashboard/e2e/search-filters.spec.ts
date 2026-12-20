@@ -210,15 +210,18 @@ test("Sort popover anchors flush to Sort on wrapped desktop rows and fits mobile
   expect((await sortEl.boundingBox())?.width).toBe(sortWidthBefore);
   const addPerson = page.getByRole("button", { name: "Add a person" });
   expect(await addPerson.evaluate((el) => getComputedStyle(el).color)).toBe(
-    "rgb(174, 182, 195)",
+    "rgb(144, 151, 161)",
   );
   const sharedSwitch = page.getByRole("switch", { name: "Shared with me" });
   await sharedSwitch.click();
   await expect(sharedSwitch).toHaveAttribute("aria-checked", "true");
-  const knobBg = await sharedSwitch
-    .locator("span")
-    .evaluate((el) => getComputedStyle(el, "::after").backgroundColor);
-  expect(knobBg).toBe("rgb(21, 24, 28)");
+  await expect
+    .poll(() =>
+      sharedSwitch
+        .locator("span")
+        .evaluate((el) => getComputedStyle(el, "::after").backgroundColor),
+    )
+    .toBe("rgb(28, 31, 35)");
 });
 
 test("Filtered empty state keeps Clear filters bordered with or without Search all time", async ({

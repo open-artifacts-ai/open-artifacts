@@ -20,7 +20,7 @@
 }
 
 .oa-synced-link:focus-visible {
-  outline: 2px solid var(--oa-accent);
+  outline: 2px solid var(--oa-focus);
   outline-offset: 2px;
 }
 
@@ -34,24 +34,24 @@
   border: 1px solid transparent;
   white-space: nowrap;
   font: 600 11px / 1.2 var(--oa-font-sans);
-  color: var(--oa-success);
-  background: light-dark(#e3f4e9, rgb(91 199 127 / 16%));
+  color: var(--oa-success-fg);
+  background: var(--oa-success-soft);
 }
 
 .oa-synced-pill[data-state="paused"] {
-  color: light-dark(#8a5a00, #f0be4a);
-  background: light-dark(#fbf0d9, rgb(234 179 8 / 16%));
+  color: var(--oa-warning);
+  background: var(--oa-warning-soft);
 }
 
 .oa-synced-pill[data-state="error"] {
-  color: light-dark(#be2f1c, #ff7f6b);
-  background: light-dark(#fbe7e3, rgb(255 127 107 / 16%));
+  color: var(--oa-danger);
+  background: var(--oa-danger-soft);
 }
 
 .oa-synced-pill[data-state="offline"] {
-  color: light-dark(#464e59, #b8c0ce);
-  background: light-dark(#f6f7fa, #222731);
-  border-color: light-dark(#e0e4ea, #2a303b);
+  color: var(--oa-text-2);
+  background: var(--oa-surface-2);
+  border-color: var(--oa-divider);
 }
 
 .oa-synced-pill::before {
