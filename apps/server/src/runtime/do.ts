@@ -1596,7 +1596,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     actor: string,
     outsider = false,
     touch?: AgentTouch,
+    expected?: DataDoc,
   ): DataDoc {
+    // Compare and merge synchronously within this actor. A missing row
+    // cannot become an upsert, even if a delete raced the Assistant.
+    if (expected !== undefined) {
+      const current = this.get(collection, id);
+      if (!current || JSON.stringify(current) !== JSON.stringify(expected))
+        fail("conflict", "The record changed. Read it again.");
+    }
     const result = this.merge(collection, id, patch, actor, outsider).doc;
     this.touchWith(touch);
     return result;

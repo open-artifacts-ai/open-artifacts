@@ -35,6 +35,7 @@ import {
 } from "../services/folder-read.js";
 import { suggestFolders } from "../services/folders.js";
 import { publishableSpaces, spacesOn } from "../services/spaces.js";
+import { rememberRecord } from "./data-authoring.js";
 import type { HostedAiToolContext } from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
@@ -153,13 +154,13 @@ export async function workspaceRead(
     !fresh ||
     !canConnect(fresh.user) ||
     ctx.caller.kind !== "user" ||
-    ctx.caller.user.id !== user.id ||
-    !available(
-      name,
-      env,
-      await runtimeFlags(env, fresh.user, exec, { allowStale: false }),
-    )
+    ctx.caller.user.id !== user.id
   )
+    throw new ApiError("not_found", "Workspace tool unavailable.");
+  const flags = await runtimeFlags(env, fresh.user, exec, {
+    allowStale: false,
+  });
+  if (!available(name, env, flags))
     throw new ApiError("not_found", "Workspace tool unavailable.");
   const { caller } = fresh;
   switch (name) {
@@ -258,11 +259,20 @@ export async function workspaceRead(
     case "artifact_data_list":
     case "artifact_data_query": {
       const runtime = await store({ env, caller }, id, "data.read");
+      if (name === "artifact_data_get") {
+        const { collection, docId } = reads[name][0].parse(raw);
+        const doc = await runtimeCall(() => runtime.get(collection, docId));
+        await recheck(env, id, caller);
+        return rememberRecord(
+          ctx,
+          id,
+          collection,
+          proof.artifact.currentVersion,
+          doc,
+          flags,
+        );
+      }
       const data = await runtimeCall(async () => {
-        if (name === "artifact_data_get") {
-          const { collection, docId } = reads[name][0].parse(raw);
-          return { doc: await runtime.get(collection, docId) };
-        }
         if (name === "artifact_data_list") {
           const { collection, cursor, limit } = reads[name][0].parse(raw);
           return runtime.listBudgeted(collection, cursor, limit ?? 20, 12000);

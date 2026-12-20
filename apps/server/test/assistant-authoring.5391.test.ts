@@ -552,6 +552,143 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       fontSize: 18,
     });
   });
+  async function live(dataWriters: "viewers" | "editors" = "editors") {
+    const flags = `${on},ai.workspace_reads=true`;
+    const ctx = context(actor, hosted, flags);
+    const viewer = context(other, hosted, flags);
+    const route = async (path: string, method: string, body: unknown) => {
+      const r = await api(
+        app as never,
+        path,
+        cookie,
+        { method, body },
+        ctx.env,
+      );
+      if (!r.ok) throw Error(await r.text());
+      return r.json() as Promise<{ id: string }>;
+    };
+    const { id } = await route(R.artifacts, "POST", {
+      title: "Notes",
+      format: "html",
+      content: "<p>Notes</p>",
+      visibility: "private",
+      capabilities: { db: true },
+      dataWriters,
+    });
+    const target = { id, collection: "tasks", docId: "first" };
+    const path = R.dataDoc(id, target.collection, target.docId);
+    const put = (data: unknown) => route(path, "PUT", data);
+    const base = {
+      name: "First",
+      status: "new",
+      tags: ["a"],
+      details: { author: "Alice" },
+    };
+    await put(base);
+    const read = async (who = ctx) => {
+      const result = await executeHostedAiTool(
+        who,
+        "artifact_data_get",
+        target,
+      );
+      expect(result.ok).toBe(true);
+      const data = JSON.parse(
+        String(result.output.content).split("\n")[1] ?? "",
+      );
+      return {
+        ...target,
+        expectedVersion: data.pageVersion,
+        expectedUpdatedAt: data.doc?.updatedAt,
+        patch: { status: "done" },
+      };
+    };
+    const update = (input: Record<string, unknown>, who = ctx) =>
+      executeHostedAiTool(who, "artifact_data_update", input);
+    const current = async () =>
+      (await (await api(app as never, path, cookie, {}, ctx.env)).json()) as {
+        data: unknown;
+      };
+    const share = () =>
+      route(R.shares(id), "PUT", { email: other.email, role: "viewer" });
+    return {
+      read,
+      update,
+      current,
+      ctx,
+      viewer,
+      base,
+      put,
+      share,
+      id,
+      route,
+      target,
+    };
+  }
+  it("only patches a previously read record in the same turn and preserves unrelated fields", async () => {
+    const l = await live();
+    const input = await l.read();
+    expect(input.expectedVersion).toBe(1);
+    expect((await l.update(input, { ...l.ctx })).ok).toBe(false);
+    const results = await Promise.all([l.update(input), l.update(input)]);
+    expect(results.filter((x) => x.ok)).toHaveLength(1);
+    expect(results.find((x) => x.ok)?.output.updated).toBe(true);
+    expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
+    for (const patch of [
+      { tags: false },
+      { details: "x" },
+      { foo: null },
+      { status: [] },
+      {},
+      { constructor: "x" },
+    ]) {
+      expect((await l.update({ ...(await l.read()), patch })).ok).toBe(false);
+    }
+    expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
+  });
+  it("refuses a stale record, a stale page and a missing record", async () => {
+    const l = await live();
+    const input = await l.read();
+    await l.put({ ...l.base, status: "later" });
+    expect((await l.update(input)).ok).toBe(false);
+    expect((await l.current()).data).toEqual({ ...l.base, status: "later" });
+    const second = await l.read();
+    await l.route(R.versions(l.id), "POST", {
+      format: "html",
+      content: "<p>Second</p>",
+      expectedVersion: 1,
+    });
+    expect((await l.update(second)).ok).toBe(false);
+    const missing = await executeHostedAiTool(l.ctx, "artifact_data_get", {
+      ...l.target,
+      docId: "absent",
+    });
+    expect(missing.ok).toBe(true);
+    expect(
+      (await l.update({ ...second, expectedVersion: 2, docId: "absent" })).ok,
+    ).toBe(false);
+  });
+  it("checks data writer policy and flags at use", async () => {
+    const l = await live();
+    await l.share();
+    expect((await l.update(await l.read(l.viewer), l.viewer)).ok).toBe(false);
+    const input = await l.read();
+    l.ctx.env.FLAG_OVERRIDES = `${on},ai.workspace_reads=false`;
+    expect(
+      authoringTools([], await runtimeFlags(l.ctx.env, actor)).some(
+        (t) => t.function.name === "artifact_data_update",
+      ),
+    ).toBe(false);
+    expect((await l.update(input)).ok).toBe(false);
+    expect((await l.current()).data).toEqual(l.base);
+    const writable = await live("viewers");
+    await writable.share();
+    expect(
+      await writable.update(
+        await writable.read(writable.viewer),
+        writable.viewer,
+      ),
+    ).toMatchObject({ ok: true });
+  });
   async function page() {
     const res = await api(app as never, R.artifacts, cookie, {
       method: "POST",
