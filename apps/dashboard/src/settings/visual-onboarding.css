@@ -3,7 +3,7 @@
    in Dark mode. Ported from the locked v4 mock. */
 
 :root {
-  --vo-ok-border: #9ad7b0;
+  --vo-ok-border: color-mix(in srgb, var(--oa-success) 40%, transparent);
 
   /* Claude Desktop theme-adaptive tokens (Light: Warm Alabaster) */
   --cd-canvas: #faf9f5;
@@ -25,8 +25,6 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --vo-ok-border: #2b6442;
-
     /* Claude Desktop Dark: Warm Charcoal */
     --cd-canvas: #21211f;
     --cd-sidebar: #1b1b19;
@@ -47,8 +45,6 @@
 }
 
 :root[data-theme="dark"] {
-  --vo-ok-border: #2b6442;
-
   --cd-canvas: #21211f;
   --cd-sidebar: #1b1b19;
   --cd-card: #2b2b28;
@@ -130,7 +126,7 @@
 
 .vo-shot-card {
   border: 1px solid var(--cd-border);
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   overflow: hidden;
   background: var(--cd-canvas);
   display: flex;
@@ -143,7 +139,7 @@
   padding: 8px 12px;
   border-bottom: 1px solid var(--oa-divider);
   background: var(--oa-surface);
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   font-weight: 600;
   color: var(--oa-text);
   display: flex;
@@ -510,9 +506,9 @@
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text-2);
-  border-radius: 7px;
+  border-radius: var(--oa-radius-md);
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
@@ -598,13 +594,13 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 25px;
+  height: 24px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--oa-radius-sm);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text);
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -655,10 +651,10 @@
 .vo-conn-card {
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   padding: 15px 16px;
   display: grid;
-  gap: 12px;
+  gap: var(--oa-space-3);
   align-content: start;
   min-width: 0;
 }
@@ -674,14 +670,14 @@
 .vo-conn-head h2,
 .vo-conn-head h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--oa-text-md);
   font-weight: 600;
   color: var(--oa-text);
 }
 
 .vo-conn-copy {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-2);
   line-height: 1.48;
 }

@@ -631,7 +631,7 @@ export function VisualAppPicker({
             buttonLabel="Copy setup prompt"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--oa-divider)] pt-[6px]">
-            <p className="m-0 text-[11.5px] text-[var(--oa-text-muted)]">
+            <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
               Logs in through your browser, connects live comment replies, and
               publishes your first private starter page.
             </p>
@@ -759,7 +759,7 @@ export function VisualAppPicker({
           aria-labelledby={`${baseId}-tab-dev`}
           className="vo-app-panel"
         >
-          <p className="m-0 text-[12.5px] text-[var(--oa-text-2)]">
+          <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-2)]">
             Paste into <strong>Claude Code</strong>, <strong>Cursor</strong>,{" "}
             <strong>Codex</strong>, <strong>OpenCode</strong>, or{" "}
             <strong>pi</strong>:

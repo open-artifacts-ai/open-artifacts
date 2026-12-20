@@ -121,8 +121,8 @@ export function ExperimentalSettings() {
     return (
       <div className={STACK} aria-busy="true">
         <span className="sr-only">Loading…</span>
-        <Skeleton className="h-[96px] rounded-xl" />
-        <Skeleton className="h-[280px] rounded-xl" />
+        <Skeleton className="h-[96px] rounded-[var(--oa-radius-lg)]" />
+        <Skeleton className="h-[280px] rounded-[var(--oa-radius-lg)]" />
       </div>
     );
 

@@ -148,10 +148,10 @@
   min-width: 224px;
   max-width: calc(100vw - 32px);
   padding: 5px;
-  border-radius: 9px;
+  border-radius: var(--oa-radius-lg);
   background: var(--oa-surface);
   border: 1px solid var(--oa-divider);
-  box-shadow: var(--oa-shadow-2, 0 8px 24px rgba(20, 24, 30, 0.14));
+  box-shadow: var(--oa-shadow-2);
   display: grid;
   gap: 2px;
 }
@@ -330,13 +330,13 @@
 .oa-ai-draft-form input {
   flex: 1;
   min-width: 190px;
-  height: 36px;
-  padding: 0 11px;
-  border-radius: 7px;
-  border: 1px solid var(--oa-border);
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   color: var(--oa-text);
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
 }
 .oa-ai-starters {
   display: flex;
@@ -404,7 +404,7 @@
 /* Settings -> Agents / Assistant card */
 .oa-ai-assistant-card {
   border: 1px solid var(--oa-divider);
-  border-radius: 9px;
+  border-radius: var(--oa-radius-lg);
   background: var(--oa-surface-2);
   padding: 14px;
   display: grid;
@@ -517,13 +517,13 @@
   color: var(--oa-text-2);
 }
 .oa-ai-inst-field input {
-  height: 34px;
+  height: 30px;
   padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--oa-border);
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   color: var(--oa-text);
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
 }
 
 /* Connectors toggle strip (DoR v8 Section 3) */
@@ -727,35 +727,38 @@
   display: inline-flex;
   justify-content: flex-start;
   align-items: center;
-  width: 36px;
-  height: 20px;
+  width: 34px;
+  height: 18px;
   padding: 2px;
   border-radius: 999px;
-  border: 0;
-  background: var(--oa-border-strong);
+  border: 1px solid var(--oa-border-strong);
+  background: var(--oa-surface);
   flex: none;
   cursor: pointer;
-  transition: background-color 140ms;
+  transition: background-color var(--oa-duration-fast) var(--oa-ease);
 }
 .oa-ai-switch[aria-checked="true"] {
   justify-content: flex-end;
   background: var(--oa-accent);
+  border-color: var(--oa-accent);
 }
 .oa-ai-switch::after {
   content: "";
-  width: 16px;
-  height: 16px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  background: var(--oa-text-muted);
+}
+.oa-ai-switch[aria-checked="true"]::after {
+  background: var(--oa-accent-text);
 }
 .oa-ai-cap-select {
   height: 28px;
   padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--oa-border);
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text);
 }
 .oa-ai-cap-select:disabled {

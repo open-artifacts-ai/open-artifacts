@@ -261,7 +261,7 @@ export function AiCreditsCard() {
     <SettingsCard id="ai-credits-card" title="AI credits">
       <div className="grid min-w-0 gap-4" data-ai-credits-card="hosted">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <p className="m-0 text-[12.5px] text-[var(--oa-text-muted)]">
+          <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
             1 credit = 1 DeepSeek v4.1 Flash response. Frontier models use more
             credits per response. Connected local harnesses are always free.
           </p>
@@ -278,7 +278,7 @@ export function AiCreditsCard() {
         {creditsQ.isError && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] p-3 text-[12.5px]"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] p-3 text-[length:var(--oa-text-xs)]"
           >
             <span>
               {errorCopy(creditsQ.error, "Couldn't load AI credits right now.")}
@@ -346,7 +346,7 @@ export function AiCreditsCard() {
             </div>
 
             <div>
-              <div className="mb-1.5 text-[12.5px] font-semibold text-[var(--oa-text)]">
+              <div className="mb-1.5 text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
                 Monthly AI credits included by plan
               </div>
               <div className="oa-ai-tier-strip">
@@ -373,10 +373,10 @@ export function AiCreditsCard() {
 
             <div className="oa-ai-topup-row">
               <div>
-                <div className="text-[13px] font-semibold text-[var(--oa-text)]">
+                <div className="text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)]">
                   Prepaid AI credit packs
                 </div>
-                <div className="text-[12px] text-[var(--oa-text-muted)]">
+                <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
                   One-time purchase · Never expire · Work across all models
                 </div>
               </div>
@@ -384,6 +384,7 @@ export function AiCreditsCard() {
                 {data.packs.map((pack) => (
                   <Button
                     key={pack.packUsd}
+                    size="sm"
                     variant={pack.packUsd === 5 ? "default" : "outline"}
                     disabled={checkout.isPending}
                     onClick={() => buyPack(pack.packUsd)}
@@ -407,7 +408,7 @@ export function AiCreditsCard() {
                   onClick={toggleAutoReload}
                 />
                 <div>
-                  <div className="text-[13px] font-semibold text-[var(--oa-text)]">
+                  <div className="text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)]">
                     Auto-reload{" "}
                     {data.autoReload.packUsd === 20 ? "4,000" : "1,000"} credits
                     (${data.autoReload.packUsd}) below{" "}
@@ -416,14 +417,14 @@ export function AiCreditsCard() {
                     ).toLocaleString("en-US")}{" "}
                     credits
                   </div>
-                  <div className="text-[12px] text-[var(--oa-text-muted)]">
+                  <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
                     {data.autoReload.enabled
                       ? `On. Automatically adds ${data.autoReload.packUsd === 20 ? "4,000" : "1,000"} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits (up to ${microUsdToCredits(data.autoReload.monthlyCapMicroUsd).toLocaleString("en-US")} credits / $${Math.round(data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD)}/mo).`
                       : "Off. You will see an inline prompt if credits run out."}
                   </div>
                 </div>
               </div>
-              <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--oa-text-2)]">
+              <label className="inline-flex items-center gap-1.5 text-[length:var(--oa-text-xs)] text-[var(--oa-text-2)]">
                 Monthly cap
                 <select
                   className="oa-ai-cap-select"
@@ -456,12 +457,12 @@ export function AiCreditsCard() {
             </div>
 
             <div>
-              <div className="mb-1.5 text-[12.5px] font-semibold text-[var(--oa-text)]">
+              <div className="mb-1.5 text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
                 Recent AI credit usage
               </div>
               <div className="oa-ai-usage-wrap">
                 {data.recentLedger.length === 0 ? (
-                  <p className="m-0 p-3 text-[12px] text-[var(--oa-text-muted)]">
+                  <p className="m-0 p-3 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
                     No AI credit activity yet.
                   </p>
                 ) : (
