@@ -7,7 +7,6 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="${GITHUB_OUTPUT:-/dev/null}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
-MARK="-- oa:non-additive"
 
 wr() {
   if [ -n "${WRANGLER:-}" ]; then "$WRANGLER" "$@"; else pnpm --filter @oa/server exec wrangler "$@"; fi
@@ -38,8 +37,6 @@ case "${1:-}" in
       hold "prod runs $running, which has no release tag $prev to compare migrations with"
     git -C "$root" rev-parse -q --verify "refs/tags/$TAG" > /dev/null ||
       hold "no release tag $TAG"
-    added="$(git -C "$root" diff --name-only --diff-filter=A "$prev" "$TAG" -- 'apps/server/migrations/*.sql')" ||
-      hold "could not list the migrations $TAG adds"
     # An already-shipped server migration must never change: installs record
     # applied migrations by name, so an edit never reaches a deployed database.
     changed="$(git -C "$root" diff --name-only --diff-filter=MDRT "$prev" "$TAG" -- 'apps/server/migrations/*.sql')" ||
@@ -49,22 +46,15 @@ case "${1:-}" in
       hold "$TAG changes an already-deployed server migration (${names% }); add a new migration instead"
     fi
     # Validate the released files against the same policy that reviewed the PR.
-    validation="$(python3 "$root/scripts/ci/check-migration-marker.py" "$root" "$prev" apps/server/migrations "$TAG" 2>&1)" ||
-      hold "migration review check failed for $TAG: $validation"
-    marked=()
-    while IFS= read -r f; do
-      [ -n "$f" ] || continue
-      # sed reads it all (head could SIGPIPE git and look like an error).
-      first="$(git -C "$root" show "$TAG:$f" | sed -n 1p)" || hold "could not read $f"
-      if [ "$first" = "$MARK" ]; then marked+=("$f"); fi
-    done <<< "$added"
-    if [ ${#marked[@]} -eq 0 ]; then
+    marked="$(node --experimental-strip-types --no-warnings "$root/scripts/ci/check-migration-marker.ts" "$root" "$prev" "$TAG" 2>&1)" ||
+      hold "migration review check failed for $TAG: $marked"
+    if [ -z "$marked" ]; then
       echo "hold=false" >> "$out"
       echo "guarded=false" >> "$out"
       echo "no non-additive migration in $TAG (since $prev, which prod runs)"
       exit 0
     fi
-    echo "non-additive migration(s) in $TAG: ${marked[*]}"
+    echo "non-additive migration(s) in $TAG: $marked"
     echo "hold=false" >> "$out"
     echo "guarded=true" >> "$out"
     ;;
