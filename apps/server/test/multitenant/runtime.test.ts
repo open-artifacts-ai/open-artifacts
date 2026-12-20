@@ -14,7 +14,7 @@ import { createPat, verifyPat } from "../../src/auth/pat.js";
 import { putSendKey, sendKeyOwner } from "../../src/bus/send-only.js";
 import { retryRead, setRetryDeps, withRetries } from "../../src/db/retry.js";
 import { stmt } from "../../src/db/stmt.js";
-import { objectName } from "../../src/env.js";
+import { type Env, objectName } from "../../src/env.js";
 import { runtimeFlags } from "../../src/flags/index.js";
 import { oauthEnv } from "../../src/mcp/oauth-store.js";
 import { migrate } from "../../src/multitenant/database.js";
@@ -572,7 +572,7 @@ it("forces vector filters and scopes direct ID reads, queries and deletes", asyn
   const recall = await recallAccess(b);
   if (recall.mode !== "hybrid") throw new Error("missing recall");
   expect(
-    await withQueryVector(recall, "memory_search", "q", (queryVector) =>
+    await withQueryVector(recall, "u", "memory_search", "q", (queryVector) =>
       meaningIds(recall, "u", { queryVector }),
     ),
   ).toEqual(["same"]);
@@ -789,5 +789,57 @@ it("scopes migration reads and writes to the selected workspace, including after
     expect(ctx.storage.kv.get("workspace:name")).toBe(
       `${A.installId}:same:name`,
     );
+  });
+});
+
+it("renews warm alarm leases, rotates config and stops directory sync on suspension", async () => {
+  const stub = base.DIRECTORY_SYNC?.getByName(`${A.installId}:sync`);
+  if (!stub) throw new Error("Missing binding");
+  await runInDurableObject(stub, async (_, ctx) => {
+    const { DirectorySync } = await import("../../src/multitenant/index.js");
+    const { SyncEngine } = await import("../../src/directory/sync.js");
+    const start = Date.UTC(2099, 0, 1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const alarm = vi.spyOn(SyncEngine.prototype, "alarm").mockResolvedValue();
+    let config = A;
+    const fetch = vi.fn(async () => Response.json(config));
+    try {
+      const sync = new DirectorySync(ctx, {
+        ...base,
+        TENANT_CONFIG: { fetch } as unknown as Fetcher,
+      });
+      await ctx.blockConcurrencyWhile(async () => {});
+      const state = sync as unknown as {
+        env: Env;
+        box: { tok: unknown; fault: unknown };
+      };
+      await sync.alarm();
+      expect(alarm).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(state.env.ACCESS_CLIENT_SECRET).toBe("test-only");
+      config = {
+        ...A,
+        configVersion: 2,
+        vars: { ...A.vars, PLAN: undefined, ACCESS_CLIENT_SECRET: "rotated" },
+      };
+      clock.mockReturnValue(start + 60_000);
+      await sync.alarm();
+      expect(state.env.PLAN).toBeUndefined();
+      expect(state.env.ACCESS_CLIENT_SECRET).toBe("rotated");
+      expect(alarm).toHaveBeenCalledTimes(2);
+      state.box.tok = { token: "synthetic" };
+      state.box.fault = { stage: "internal" };
+      await ctx.storage.setAlarm(start + 600_000);
+      config = { ...config, serving: false, configVersion: "3" };
+      clock.mockReturnValue(start + 120_000);
+      await sync.alarm();
+      expect(alarm).toHaveBeenCalledTimes(2);
+      expect(state.box.tok).toBeNull();
+      expect(state.box.fault).toBeNull();
+      expect(await ctx.storage.getAlarm()).toBeNull();
+    } finally {
+      clock.mockRestore();
+      alarm.mockRestore();
+    }
   });
 });

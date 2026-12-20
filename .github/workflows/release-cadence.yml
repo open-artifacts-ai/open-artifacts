@@ -24,6 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   cadence:
+    environment: release-app
     # Dispatch may select a ref. Only main in the real repository can write.
     if: ${{ github.repository == 'open-artifacts-ai/open-artifacts' && github.ref == 'refs/heads/main' }}
     # Coalesce cadence events above. Serialize the job with release-please

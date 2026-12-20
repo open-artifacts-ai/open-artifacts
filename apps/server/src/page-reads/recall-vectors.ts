@@ -89,6 +89,7 @@ export async function writeRecallVectors(
       physical: physicalVectorId(index, id),
     })),
   );
+  const { settleAfter } = await processedMutations(index);
   const now = Date.now();
   const rows = await DB.prepare(CLAIM)
     .bind(data, token, now + LEASE_MS, now)
@@ -138,7 +139,7 @@ export async function writeRecallVectors(
     DB.prepare(`update recall_vectors set lease=null,lease_until=null,
       write_mutation=?1,write_at=?2 where lease=?3`).bind(
       mutation,
-      Date.now(),
+      settleAfter(),
       token,
     ),
   ]);
@@ -195,7 +196,7 @@ async function removeBatch(
     )
       throw new Error("Recall index scope changed");
   }
-  const done = await processedMutations(index);
+  const { done, settleAfter } = await processedMutations(index);
   const ready = rows.filter(
     (r) => !r.write_mutation || done(r.write_mutation, r.write_at),
   );
@@ -213,18 +214,20 @@ async function removeBatch(
       physical_id=?1 || vector_id, delete_at=?2, write_mutation=null, write_at=null
       where lease=?3 and vector_id in (select value from json_each(?4))
       returning vector_id`)
-      .bind(physicalVectorId(index, ""), Date.now(), token, serialized)
+      .bind(physicalVectorId(index, ""), settleAfter(), token, serialized)
       .all();
     if (claimed.results.length !== ids.length)
       throw new Error("Lost recall cleanup lease");
     const { mutationId } = await index.deleteByIds(ids);
     if (!mutationId) throw new Error("Missing deletion receipt");
-    const at = Date.now();
+    const at = settleAfter();
     await DB.prepare(`update recall_vectors set delete_mutation=?1,delete_at=?2
       where lease=?3 and vector_id in (select value from json_each(?4))`)
       .bind(mutationId, at, token, serialized)
       .run();
-    if ((await processedMutations(index))(mutationId, at)) check.push(...chunk);
+    // Only the exact receipt can settle a deletion on this pass.
+    if ((await processedMutations(index)).done(mutationId, null))
+      check.push(...chunk);
   }
   if (!check.length) return;
   const gone: string[] = [];

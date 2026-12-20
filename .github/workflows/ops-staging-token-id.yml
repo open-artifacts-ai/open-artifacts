@@ -9,6 +9,7 @@ concurrency:
 jobs:
   id:
     if: github.ref == 'refs/heads/main'
+    environment: staging
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

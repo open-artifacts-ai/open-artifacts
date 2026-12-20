@@ -203,6 +203,10 @@ export function fakeVectorize() {
           metadata: (store.get(id) as Stored).metadata,
         }));
     },
+    /** Advance past the settlement margin when a different receipt is latest. */
+    settleWrites() {
+      processedUpToDatetime = new Date(Date.now() + 120_000).toISOString();
+    },
     async describe() {
       return {
         vectorCount: store.size,

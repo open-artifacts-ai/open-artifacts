@@ -58,7 +58,12 @@ export async function processedMutations(index: Vectorize) {
   const info = await (scopes.get(index)?.base ?? index).describe();
   const stamp: unknown = info.processedUpToDatetime;
   const time = typeof stamp === "number" ? stamp : Date.parse(String(stamp));
-  return (receipt: string, accepted: number | null) =>
-    String(info.processedUpToMutation) === receipt ||
-    (accepted !== null && Number.isFinite(time) && time > accepted);
+  return {
+    // Record after acceptance, even when Vectorize is ahead of this Worker.
+    settleAfter: () =>
+      Math.max(Date.now(), Number.isFinite(time) ? time : 0) + 60_000,
+    done: (receipt: string, accepted: number | null) =>
+      String(info.processedUpToMutation) === receipt ||
+      (accepted !== null && Number.isFinite(time) && time > accepted),
+  };
 }

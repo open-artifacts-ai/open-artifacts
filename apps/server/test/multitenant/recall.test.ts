@@ -393,6 +393,10 @@ it.each(["off", "paused", "exhausted"] as const)(
     await embedUserWords(restricted);
     expect(lookups).not.toHaveBeenCalled();
     expect(index.deletes).toEqual([]);
+    // A newer receipt for the other workspace cannot settle these writes.
+    await drainRecallDeletes(restricted);
+    expect(index.deletes).toEqual([]);
+    index.settleWrites();
     // Privileged erasure needs no AI binding at all.
     await tick(state === "off" ? { ...restricted, AI: undefined } : restricted);
     expect(index.deletes.flat().sort()).toEqual(mine);
@@ -510,6 +514,7 @@ it("reconciles an audited legacy inventory, rejects foreign IDs and resumes purg
     await purgeTenantRecall({ ...base, RECALL_INDEX: undefined }, install),
   ).toBe(false);
   await evictDurableObject(base.WORKSPACE_DB.getByName(install));
+  index.settleWrites();
   expect(await purgeTenantRecall(base, install)).toBe(true);
   expect([...index.store.keys()]).toEqual([foreign]);
 });
@@ -562,36 +567,57 @@ it.each(["never", "cursor", "inventory", "word", "pending"] as const)(
   },
 );
 
-it("keeps an absent ID pending across concurrent purges until the deletion receipt settles", async () => {
-  const { base, index, lookups } = bindings();
-  const a = await workspace(base, "iabsent0000a", "saffron");
-  const install = a.config.installId;
-  await embedMemoryPages(a.e);
-  const old = await index.describe();
-  const progress = vi.spyOn(index, "describe").mockResolvedValue({
-    ...old,
-    processedUpToDatetime: new Date(0).toISOString(),
-  });
-  lookups.mockClear();
-  const purge = () => purgeTenantRecall(base, install);
-  expect(await Promise.all([purge(), purge()])).toEqual([false, false]);
-  expect(index.deletes).toEqual([[`${install}:m:note`]]);
-  expect(index.store.size).toBe(0);
-  expect(lookups).not.toHaveBeenCalled();
-  const receipt = await a.e.DB.prepare(
-    "select delete_mutation from recall_vectors",
-  ).first<string>("delete_mutation");
-  expect(receipt).toBeTruthy();
-  expect(await purge()).toBe(false);
-  progress.mockResolvedValue({
-    ...old,
-    processedUpToMutation: String(receipt),
-    processedUpToDatetime: new Date(0).toISOString(),
-  });
-  expect(await purge()).toBe(true);
-  expect(lookups).toHaveBeenCalledWith([`${install}:m:note`]);
-  expect(index.deletes).toHaveLength(1);
-});
+it.each([5_000, 30_000])(
+  "keeps an absent ID pending across concurrent purges with %i ms clock skew until the deletion receipt settles",
+  async (skew) => {
+    const { base, index, lookups } = bindings();
+    const a = await workspace(
+      base,
+      skew === 5000 ? "iabsent0000a" : "iabsent0000b",
+      "saffron",
+    );
+    const install = a.config.installId;
+    const describe = index.describe.bind(index);
+    const watermark = Date.now() + skew;
+    const progress = vi.spyOn(index, "describe").mockResolvedValue({
+      ...(await describe()),
+      processedUpToDatetime: new Date(watermark).toISOString(),
+    });
+    await embedMemoryPages(a.e);
+    const read = async (field: "write_at" | "delete_at") =>
+      a.e.DB.prepare(
+        "select write_at,delete_at from recall_vectors",
+      ).first<number>(field);
+    expect(await read("write_at")).toBeGreaterThanOrEqual(watermark + 60_000);
+    lookups.mockClear();
+    const purge = () => purgeTenantRecall(base, install);
+    expect(await purge()).toBe(false);
+    expect(index.deletes).toEqual([]);
+    const old = await describe();
+    progress.mockResolvedValue({
+      ...old,
+      processedUpToDatetime: new Date(watermark).toISOString(),
+    });
+    expect(await Promise.all([purge(), purge()])).toEqual([false, false]);
+    expect(index.deletes).toEqual([[`${install}:m:note`]]);
+    expect(index.store.size).toBe(0);
+    expect(lookups).not.toHaveBeenCalled();
+    const receipt = await a.e.DB.prepare(
+      "select delete_mutation from recall_vectors",
+    ).first<string>("delete_mutation");
+    expect(receipt).toBeTruthy();
+    expect(await read("delete_at")).toBeGreaterThanOrEqual(watermark + 60_000);
+    expect(await purge()).toBe(false);
+    progress.mockResolvedValue({
+      ...old,
+      processedUpToMutation: String(receipt),
+      processedUpToDatetime: new Date(0).toISOString(),
+    });
+    expect(await purge()).toBe(true);
+    expect(lookups).toHaveBeenCalledWith([`${install}:m:note`]);
+    expect(index.deletes).toHaveLength(1);
+  },
+);
 
 it("tracks an in-flight decision ID before a concurrent word deletion can remove its source", async () => {
   const { base, index } = bindings();
@@ -782,7 +808,7 @@ it("handles async settlement and mid-batch getByIds failure across >1,000 vector
   while (!done && passes < 20) {
     passes++;
     // Mutations accepted in earlier passes settle before the next pass starts.
-    if (passes > 3) settledTime = Date.now() + 60_000;
+    if (passes > 3) settledTime = Date.now() + 120_000;
     done = await purgeTenantRecall(base, install);
   }
 

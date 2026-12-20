@@ -7,7 +7,7 @@ import {
   R,
 } from "@oa/shared";
 import { PDFDocument } from "pdf-lib";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { contentApp } from "../src/content/app.js";
@@ -35,6 +35,10 @@ import {
 } from "../src/esigning/service.js";
 import { createServer } from "../src/mcp/server.js";
 import { patch, publish, softDelete } from "../src/services/artifacts.js";
+import {
+  recordBrowserLimit,
+  reservePdfLaunch,
+} from "../src/services/browser-budget.js";
 import { createSealedFolder } from "../src/services/folders.js";
 import {
   COMPLETION_ATTACHMENT_BYTES,
@@ -1269,7 +1273,40 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
   });
 });
 
+beforeEach(async () => {
+  await env.DB.prepare(
+    "delete from counters where key like 'browser_%' or key like 'signing_%'",
+  ).run();
+});
+
+it("limits concurrent tenant exports and isolates signing from the short and daily stops", async () => {
+  const e = envFlagOn({});
+  const now = Date.UTC(2026, 1, 1);
+  const attempts = await Promise.all(
+    Array.from({ length: 8 }, () => reservePdfLaunch(e, "browser", now)),
+  );
+  expect(attempts.filter(Boolean)).toHaveLength(4);
+  await recordBrowserLimit(e, "browser", now + 30_000, { status: 429 });
+  expect(await reservePdfLaunch(e, "browser", now + 60_000)).toBe(false);
+  expect(await reservePdfLaunch(e, "signing", now + 60_000)).toBe(true);
+  expect(await reservePdfLaunch(e, "browser", now + 90_000)).toBe(true);
+  await recordBrowserLimit(
+    e,
+    "browser",
+    now + 90_000,
+    new Error("daily quota exceeded"),
+  );
+  expect(await reservePdfLaunch(e, "browser", now + 180_000)).toBe(false);
+  expect(await reservePdfLaunch(e, "signing", now + 180_000)).toBe(true);
+  expect(await reservePdfLaunch(e, "browser", now + 86_400_000)).toBe(true);
+});
+
 it("delivers the immutable signed document and sealed certificate PDFs, retrying a failed completion without signing twice", async () => {
+  await env.DB.prepare(
+    "insert or replace into counters(key,n,day) values('browser_stop',1,?)",
+  )
+    .bind(new Date().toISOString().slice(0, 10))
+    .run();
   const page = await PDFDocument.create();
   page.addPage();
   const fake = makeFakeBrowser({ pdfData: await page.saveAsBase64() });
@@ -1475,7 +1512,12 @@ it.each([
   },
 );
 
-it("opens the shared browser budget circuit on a certificate launch 429 and blocks the next launch", async () => {
+it("keeps certificate cooldown independent of export stops", async () => {
+  await env.DB.prepare(
+    "insert or replace into counters(key,n,day) values('browser_stop',1,?)",
+  )
+    .bind(new Date().toISOString().slice(0, 10))
+    .run();
   const limited = makeFakeBrowser({ launchStatus: 429 });
   await expect(
     printCertificateHtml(
@@ -1483,12 +1525,17 @@ it("opens the shared browser budget circuit on a certificate launch 429 and bloc
       "<p>certificate</p>",
     ),
   ).rejects.toMatchObject({ code: "rate_limited" });
+  expect(
+    await env.DB.prepare(
+      "select n from counters where key='signing_cooldown'",
+    ).first(),
+  ).toBeTruthy();
   const fetch = vi.fn();
   await expect(
     printCertificateHtml(
       envFlagOn({ BROWSER: { fetch } as unknown as Fetcher }),
       "<p>retry</p>",
     ),
-  ).rejects.toThrow("budget exhausted");
+  ).rejects.toThrow("rate limited");
   expect(fetch).not.toHaveBeenCalled();
 });

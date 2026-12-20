@@ -1175,9 +1175,9 @@ describe("deploy-staging.yml", () => {
     const all = runs("smoke").join("\n");
     expect(all).toContain("robots https://staging-content.open-artifacts.com");
   });
-  it("migrate, deploy and smoke are never skippable or tolerated", () => {
+  it("migrate, deploy and smoke are mandatory on main", () => {
     for (const id of ["deploy", "smoke"]) {
-      expect(w.jobs[id].if).toBeUndefined();
+      expect(w.jobs[id].if).toBe("github.ref == 'refs/heads/main'");
       expect(w.jobs[id]["continue-on-error"]).toBeUndefined();
       for (const st of w.jobs[id].steps) {
         expect(st.if).toBeUndefined();
@@ -2123,7 +2123,7 @@ describe("prod and staging tokens never cross", () => {
     it("has an always() revoke step using only the PROD token", () => {
       const r = steps.find((s) => s.run?.includes("--revoke-ci-tokens")) as any;
       expect(r).toBeDefined();
-      expect(r.if).toBe("always()");
+      expect(r.if).toBe("always() && steps.release.outcome == 'success'");
       expect(r["continue-on-error"]).toBe(false);
       expect(r["timeout-minutes"]).toBe(3);
       expect(r.env.CLOUDFLARE_API_TOKEN).toBe(

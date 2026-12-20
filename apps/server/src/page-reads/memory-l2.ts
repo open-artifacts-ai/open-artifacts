@@ -1108,6 +1108,7 @@ async function meaningLists(
     if (recall.mode === "keyword") return null;
     return await withQueryVector(
       recall,
+      userId,
       "memory_search",
       q,
       async (queryVector) => {

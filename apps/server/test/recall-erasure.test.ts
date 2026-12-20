@@ -152,6 +152,9 @@ it("trashing a folder with recall off queues only the indexed pages in its subtr
       .results,
   ).toEqual([{ vector_id: word }]);
   await drainRecallDeletes(off);
+  expect(index.deletes).toEqual([]);
+  index.settleWrites();
+  await drainRecallDeletes(off);
   expect(index.deletes.flat()).toEqual([word]);
   expect([...index.store.keys()]).toEqual([`m:${id}`]);
   expect(ai.calls).toHaveLength(calls);
@@ -194,6 +197,7 @@ it("member erasure fences the user's words on other pages and notes until verifi
     erase_claimed_at: expect.any(Number),
   });
   index.failWrites = null;
+  index.settleWrites();
   await eraseMember(off, userId, SYSTEM_ACTOR);
   expect(await member.first("erased_at")).toBeTruthy();
   expect(own()).toHaveLength(0);

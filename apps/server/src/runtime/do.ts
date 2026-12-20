@@ -2661,9 +2661,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const retryIn =
       result === "deferred"
         ? THUMB.launchGapMs
-        : result === "launch_failed"
-          ? THUMB_LAUNCH_BACKOFF_MS
-          : null;
+        : result === "cooldown"
+          ? THUMB.cooldownMs
+          : result === "launch_failed"
+            ? THUMB_LAUNCH_BACKOFF_MS
+            : null;
     if (retryIn !== null && job.attempts + 1 < THUMB_MAX_ATTEMPTS)
       this.sql.exec(
         `update thumb_job set due = ? ${same}`,

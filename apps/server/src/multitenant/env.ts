@@ -20,6 +20,8 @@ type Variables = {
   [K in keyof Env as Env[K] extends string | undefined ? K : never]: Env[K];
 };
 export type TenantConfig = {
+  serving?: boolean;
+  configVersion?: string | number;
   installId: string;
   vars: Omit<
     Variables,
@@ -68,7 +70,7 @@ const MAX_WORKSPACES = 64;
 
 export function withTenantEnv(
   base: SharedEnv,
-  { installId, vars: input }: TenantConfig,
+  { installId, vars: input, configVersion }: TenantConfig,
 ): Env {
   // Dispatch may leave optional variables explicitly undefined. Omit them
   // from both the runtime env and the cache key.
@@ -94,9 +96,10 @@ export function withTenantEnv(
   )
     throw new Error("Invalid workspace configuration");
   const entries = Object.entries(vars);
-  const key = JSON.stringify(
+  const key = JSON.stringify([
+    configVersion,
     entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-  );
+  ]);
   let cache = memo.get(base);
   if (!cache) {
     cache = new Map();

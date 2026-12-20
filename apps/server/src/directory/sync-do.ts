@@ -126,6 +126,10 @@ export class DirectorySync extends DurableObject<Env> {
     return withoutCred(() => this.engine.testHold(groupId, email, on));
   }
 
+  stop(): Promise<void> {
+    return withoutCred(() => this.engine.stop());
+  }
+
   reset(): Promise<void> {
     return withoutCred(() => this.engine.reset());
   }
