@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "apps/server/test/node/migration-offer-v2-ai-credit-packs.test.ts rehearses 0125_offer_v2_ai_credit_packs.sql on a populated DB preserving row counts, prepaid balances, and legacy pack values (5, 20) while widening CHECK to (5, 10, 20, 24). apps/server/test/billing.ai-credits.5212.test.ts covers allowances, $10/$24 packs, mixed legacy $5/$20 + $10/$24 sync, billed-USD caps, and default $0-overage caps on all paid tiers.",
+  "changes": ["add migrations 0125_offer_v2_ai_credit_packs.sql"]
+}

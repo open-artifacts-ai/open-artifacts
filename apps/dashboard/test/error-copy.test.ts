@@ -127,7 +127,7 @@ it.each([
   [
     "solo_unpaid",
     "Publishing is paused until this instance's Solo plan is paid. Ask your instance owner.",
-    "Your Solo plan is paused. Keep publishing for $1/month or $10/year.",
+    "Your Solo plan is paused. Keep publishing for $5/month or $50/year.",
   ],
   // Design, Self-serve screens v6, decision 3: one line per reason. The member
   // lines for lapsed and payment_failed end with what still works (#1844).
