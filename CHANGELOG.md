@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.553.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.6...v0.553.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** enable multimodal image inputs for @Assistant ([#5365](https://github.com/open-artifacts-ai/open-artifacts/issues/5365)) ([83b6909](https://github.com/open-artifacts-ai/open-artifacts/commit/83b6909ae01061d4bb9cca5c4b1f087895a3549d))
+* **viewer,ai:** default Ask Agent to the publisher, last pick or Assistant ([#5363](https://github.com/open-artifacts-ai/open-artifacts/issues/5363)) ([5c9b452](https://github.com/open-artifacts-ai/open-artifacts/commit/5c9b452ddbeeb7c0dbef92063ff67f3b55b2795b))
+
+
+### Bug Fixes
+
+* **ai,comments:** keep Assistant active in hosted threads without bus delivery ([#5364](https://github.com/open-artifacts-ai/open-artifacts/issues/5364)) ([9958f5c](https://github.com/open-artifacts-ai/open-artifacts/commit/9958f5c1c386ca07c551bdc75e056f39543479fd))
+* **ai:** ship AssistantAgent v7 migration unbound first for [#1315](https://github.com/open-artifacts-ai/open-artifacts/issues/1315) two-step rollout ([#5369](https://github.com/open-artifacts-ai/open-artifacts/issues/5369)) ([950c879](https://github.com/open-artifacts-ai/open-artifacts/commit/950c8796d3431c381e63609d785dd49227cb3b1a))
+
 ## [0.552.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.5...v0.552.6) (2026-12-20)
 
 
