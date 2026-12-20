@@ -16,8 +16,17 @@ export type AiToolCall = {
   rawArguments?: string;
 };
 
+export type AiUserPart =
+  | { type: "text"; text: string }
+  | {
+      type: "image";
+      mediaType: "image/jpeg" | "image/png" | "image/webp" | "image/gif";
+      image: string;
+    };
+
 export type AiMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | AiUserPart[] }
   | {
       role: "assistant";
       content: string | null;
@@ -211,7 +220,22 @@ export async function invokeWorkersAiChat(
   }
   const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
   const payload: Record<string, unknown> = {
-    messages: input.messages,
+    messages: input.messages.map((m) => {
+      const { role, content } = m;
+      return role === "user" && Array.isArray(content)
+        ? {
+            role,
+            content: content.map((p) =>
+              p.type === "text"
+                ? p
+                : {
+                    type: "image_url",
+                    image_url: { url: `data:${p.mediaType};base64,${p.image}` },
+                  },
+            ),
+          }
+        : m;
+    }),
     reasoning_effort:
       input.reasoningEffort ?? HOSTED_AI_DEFAULT_REASONING_EFFORT,
     ...(input.maxTokens !== undefined ? { max_tokens: input.maxTokens } : {}),
