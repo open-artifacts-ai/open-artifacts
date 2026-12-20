@@ -2,6 +2,8 @@ import {
   AGENT_ACTIONS_FLAG,
   AI_ASSISTANT_WATCHES_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_TOOL_SEARCH_FLAG,
+  AI_WORKSPACE_READS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -528,6 +530,14 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "POST /api/v1/artifacts": {
     org: "artifact.create",
+  },
+  "GET /api/v1/ai/github-reads": {
+    org: "github.read",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
+  },
+  "PATCH /api/v1/ai/github-reads": {
+    org: "github.read",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
   },
   "GET /api/v1/ai/watches": {
     org: "mcp.connect",
@@ -1198,6 +1208,8 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
  * that compare the route gate's exact fields.
  */
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
+  "GET /api/v1/ai/github-reads",
+  "PATCH /api/v1/ai/github-reads",
   "GET /api/v1/ai/watches",
   "POST /api/v1/ai/watches",
   "POST /api/v1/ai/watches/:id/stop",

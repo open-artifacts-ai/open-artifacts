@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.572.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.571.0...v0.572.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** require a private one-use Ask for each discovered connector write ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5448](https://github.com/open-artifacts-ai/open-artifacts/issues/5448)) ([deb53c1](https://github.com/open-artifacts-ai/open-artifacts/commit/deb53c1aa95de8198cb54ca48c95809930ae5ac9))
+* **ai:** route reactions, thread status and Ask placement through MCP ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5441](https://github.com/open-artifacts-ai/open-artifacts/issues/5441)) ([94bd26c](https://github.com/open-artifacts-ai/open-artifacts/commit/94bd26cf946f998590b2b332d9efc0eaedfa2ba1))
+* **dashboard,server:** OA Instance Config MCP UI slice 2 ([#5431](https://github.com/open-artifacts-ai/open-artifacts/issues/5431)) ([#5449](https://github.com/open-artifacts-ai/open-artifacts/issues/5449)) ([f26daa6](https://github.com/open-artifacts-ai/open-artifacts/commit/f26daa682c203a7b5f2f061ba6d0e94c0661f1c2))
+
 ## [0.571.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.570.1...v0.571.0) (2026-12-20)
 
 

@@ -19,6 +19,7 @@ import {
   parseGithubRepoFullName,
   RATE_PREFIX,
 } from "@oa/shared";
+import { assistantGithubRevision } from "../ai/github-grant.js";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller } from "../auth/authz.js";
 import { type Cred, currentCred } from "../auth/cred.js";
@@ -26,8 +27,10 @@ import { orgCan } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import { type Cap, refundAll, takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import type { MemoryCredential } from "../mcp/memory-auth.js";
 import { sha256Hex } from "../util/crypto.js";
 import { audit, credOf, userActor, withRequestCred } from "./audit.js";
 import {
@@ -43,6 +46,7 @@ import {
   githubApiFetch,
   setPrivateReadMemory,
 } from "./github-app.js";
+import { getUserWithEpoch } from "./users.js";
 
 export const GITHUB_READ_USER_HOURLY_LIMIT = 300;
 export const GITHUB_READ_AGENT_HOURLY_LIMIT = 150;
@@ -57,6 +61,10 @@ const BODY_EXCERPT_MAX_CHARS = 1500;
 const textDec = new TextDecoder("utf-8", { fatal: true });
 
 export type GithubReadContext = {
+  assistant?: {
+    revision?: string;
+    credential: Extract<MemoryCredential, { kind: "assistant_read" }>;
+  };
   now?: number;
   exec?: Pick<ExecutionContext, "waitUntil">;
   limits?: {
@@ -229,7 +237,25 @@ async function authorizeGithubRead(
   ) {
     throw new ApiError("not_found", "Not found");
   }
-  if (!(await grantAllowsGithubReads(env, user.id, currentCred()))) {
+  if (opts.assistant) {
+    const { revision, credential } = opts.assistant;
+    const live = await getUserWithEpoch(env, user.id);
+    if (
+      !revision ||
+      credential.userId !== user.id ||
+      !live ||
+      live.sessionEpoch !== credential.sessionEpoch ||
+      (await assistantGithubRevision(
+        env,
+        live.user,
+        await runtimeFlags(env, live.user, undefined, { allowStale: false }),
+      )) !== revision
+    )
+      throw new ApiError(
+        "forbidden",
+        "Assistant repository access is unavailable.",
+      );
+  } else if (!(await grantAllowsGithubReads(env, user.id, currentCred()))) {
     throw new ApiError(
       "forbidden",
       "GitHub repo reads are not enabled for this agent grant or token",
@@ -278,7 +304,11 @@ async function authorizeGithubRead(
 
   const actor = withRequestCred(userActor(user.id));
   const cred = credOf(actor);
-  const credKey = cred?.id ? `${cred.kind}:${cred.id}` : `user:${user.id}`;
+  const credKey = opts.assistant
+    ? `assistant:${user.id}`
+    : cred?.id
+      ? `${cred.kind}:${cred.id}`
+      : `user:${user.id}`;
 
   const agentLimit = opts.limits?.agentHourly ?? GITHUB_READ_AGENT_HOURLY_LIMIT;
   const userLimit = opts.limits?.userHourly ?? GITHUB_READ_USER_HOURLY_LIMIT;
@@ -310,15 +340,28 @@ function recordGithubReadAudit(
   repo: string,
   kind: string,
   cached: boolean,
-  exec?: Pick<ExecutionContext, "waitUntil">,
+  ctx: GithubReadContext,
 ): Promise<void> {
-  const actor = withRequestCred(userActor(actorUserId));
+  const { exec } = ctx;
+  const actor = ctx.assistant
+    ? {
+        ...userActor(actorUserId),
+        cred: { kind: "system" as const, id: "assistant" },
+      }
+    : withRequestCred(userActor(actorUserId));
   const p = audit(
     env,
     "github.read",
     { type: "github_repo", id: repo },
     actor,
-    { detail: { repo, kind, cached } },
+    {
+      detail: {
+        repo,
+        kind,
+        cached,
+        ...(ctx.assistant ? { via: "assistant" } : {}),
+      },
+    },
   )
     .run()
     .then(() => undefined)
@@ -600,14 +643,7 @@ export async function readGithubPullRequest(
   }
 
   const cached = prRes.cached && checksCached;
-  await recordGithubReadAudit(
-    env,
-    auth.actorUserId,
-    repo,
-    "pr",
-    cached,
-    ctx.exec,
-  );
+  await recordGithubReadAudit(env, auth.actorUserId, repo, "pr", cached, ctx);
 
   return {
     repo,
@@ -697,7 +733,7 @@ export async function readGithubChecks(
       repo,
       "checks_run",
       cached,
-      ctx.exec,
+      ctx,
     );
     return {
       repo,
@@ -791,7 +827,7 @@ export async function readGithubChecks(
     repo,
     "checks",
     cached,
-    ctx.exec,
+    ctx,
   );
 
   return {
@@ -851,7 +887,7 @@ export async function readGithubReleases(
       repo,
       "tags",
       res.cached,
-      ctx.exec,
+      ctx,
     );
     return {
       repo,
@@ -919,7 +955,7 @@ export async function readGithubReleases(
     repo,
     "releases",
     res.cached,
-    ctx.exec,
+    ctx,
   );
   return {
     repo,
@@ -990,7 +1026,7 @@ export async function readGithubFile(
     repo,
     "file",
     res.cached,
-    ctx.exec,
+    ctx,
   );
   return {
     repo,
@@ -1068,7 +1104,7 @@ export async function readGithubDiff(
     repo,
     "diff",
     res.cached,
-    ctx.exec,
+    ctx,
   );
   return {
     repo,

@@ -3322,6 +3322,9 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  "PATCH /api/v1/ai/github-reads": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
   "POST /api/v1/ai/watches": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
@@ -4295,6 +4298,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/notices/guest_shares/dismiss", org("notices.own")],
   ["POST /api/v1/notices/guest_summary/dismiss", org("notices.manage")],
   ["POST /api/v1/design", org("artifact.create")],
+  ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
+  ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
   ["GET /api/v1/ai/watches", org("mcp.connect"), [200], undefined, HOSTED_ONLY],
   ["POST /api/v1/ai/watches", org("mcp.connect"), [], undefined, HOSTED_ONLY],
   [
