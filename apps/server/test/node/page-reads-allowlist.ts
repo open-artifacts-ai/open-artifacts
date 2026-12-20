@@ -316,8 +316,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      'renderSkillTemplate [76f4f0f5b7e0] return `--- name: ${T("name")} description: "Open Art...': 2,
-      "renderSkillTemplate [7b61e5c36b15] export function renderSkillTemplate(spaces = true): s...": 1,
+      'renderSkillTemplate [4304d74b0180] return `--- name: ${T("name")} description: "Open Art...': 2,
+      "renderSkillTemplate [a450be89f956] export function renderSkillTemplate(spaces = true): s...": 1,
       'renderSkillPartTemplate [cdaf917bbf4b] return `${header("Formats, uploads, sharing and error...': 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [65fdc1be2d91] return `${header("Live data and public interactive pa...': 1,
@@ -331,10 +331,10 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [f79c1742717b] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [6525b1d6bb76] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
-      "SKILL_TEMPLATE [e0da0fc88adf] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
-      "SKILL_TEMPLATE_NO_SPACES [edb971a4b3d3] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
+      "SKILL_PART_TEMPLATES [b86d3ef787a8] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [89fbf84e2f78] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_TEMPLATE [55c7966473a8] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
+      "SKILL_TEMPLATE_NO_SPACES [6766036e7a5b] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
   },
   "mcp/skill.ts": {
@@ -404,7 +404,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "toolConfig [fc0fd911b148] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [0816b4fa99ce] return { title: d.annotations.title, description: des...": 4,
-      'TOOL_DEFS [dda562771ba1] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
+      'TOOL_DEFS [125cde2c743c] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [94bc7a9f5e2c] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 8,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,
@@ -446,7 +446,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated upgrade guide copy",
     statements: {
-      "UPGRADE_TEMPLATE [aee0930d360d] export const UPGRADE_TEMPLATE = `--- name: {{name}} d...": 2,
+      "UPGRADE_TEMPLATE [0c2bc3ed7dfc] export const UPGRADE_TEMPLATE = `--- name: {{name}} d...": 2,
     },
   },
   "onboarding/untouched.ts": {
