@@ -570,7 +570,7 @@ export const ThreadAgentSchema = z.object({
   machine: z.string().optional(),
   canRemove: z.boolean(),
   /**
-   * #2921: the viewer's own agent (not a role: its holder changes), muteable
+   * #2921: Assistant or the viewer's own agent (not a role: its holder changes), muteable
    * from browser notifications by this thread and key (R.meInboxMutes). Never
    * an identity id: no comment payload carries one.
    */
@@ -794,6 +794,8 @@ export const ReplyBodySchema = z
     ...extras,
     /** #2508: pictures reserved with R.commentPictures. A comment with none needs text. */
     pictures: pictureRefs,
+    /** Optional per-reply selection for Assistant. Bus followers use thread controls. */
+    notify: z.array(KeyRefSchema).max(100).optional(),
     /** #2577: as add_comment's `requestCommentId`; only a verified agent's reply uses it. */
     requestCommentId: key.optional(),
   })

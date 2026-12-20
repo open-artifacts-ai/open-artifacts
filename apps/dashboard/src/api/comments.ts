@@ -784,6 +784,7 @@ export const useReply = (id: string, guest = false) =>
         "POST",
         R.commentReplies(id, v.thread),
         {
+          ...(v.notify ? { notify: v.notify } : {}),
           body: v.body,
           ...(v.guestName ? { guestName: v.guestName } : {}),
           ...(v.mentions?.length ? { mentions: v.mentions } : {}),

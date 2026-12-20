@@ -7,10 +7,12 @@ import {
   type CommentReactionEmoji,
   type Comment as CommentT,
   type CommentThread,
+  HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_FLAG,
   MENTIONS_MAX,
   type MentionCandidate,
+  type ReplyBody,
   viewerPath,
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
@@ -744,7 +746,10 @@ function CommentComposer({
   label: string;
   submit: string;
   extra?: React.ReactNode;
-  onSubmit: (body: string, extras: Extras) => Promise<unknown>;
+  onSubmit: (
+    body: string,
+    extras: Extras & Pick<ReplyBody, "notify">,
+  ) => Promise<unknown>;
   onCancel?: () => void;
   initial?: string;
   /** Text kept by the owner of the draft across the box unmounting, and where to keep it. */
@@ -1022,6 +1027,8 @@ function CommentComposer({
     return out;
   })();
   const baseRecipients = (notifyBase?.recipients ?? []).filter((r) => {
+    if (r.key === HOSTED_AI_AGENT_KEY && mentionedNow.includes(r.key))
+      return false;
     if (r.key !== pageAgentKey) return true;
     // The server adds the page agent only when there are words and no agent
     // @mention, so the dropdown omits it for a picture-only note or an agent mention.
@@ -1038,7 +1045,10 @@ function CommentComposer({
     ),
   ];
   const toggleNotify = (key: string) => {
-    if (notifyBase?.recipients.some((r) => r.key === key)) {
+    if (
+      key !== HOSTED_AI_AGENT_KEY &&
+      notifyBase?.recipients.some((r) => r.key === key)
+    ) {
       notifyBase.onToggle(key);
       return;
     }
@@ -1340,6 +1350,8 @@ function CommentComposer({
         setText((cur) => (cur === rawAtSubmit ? "" : cur));
         setDismissed([]);
         setListFailed(false);
+        const submittedExclusions = mentionExcluded;
+        setMentionExcluded(new Set());
         handedOff = true;
         setTimeout(() => {
           once.current = false;
@@ -1348,15 +1360,32 @@ function CommentComposer({
         try {
           await onSubmit(body, {
             mentions,
+            ...(hostedAiOn
+              ? {
+                  notify: [
+                    ...mentions,
+                    ...baseRecipients
+                      .filter(
+                        (r) =>
+                          mentionOk &&
+                          r.canTick &&
+                          !notifyExcluded.has(r.key) &&
+                          !keys.includes(r.key),
+                      )
+                      .map(({ key }) => ({ key })),
+                  ],
+                }
+              : {}),
             ...(people.length ? { people } : {}),
             ...(sharePeople ? { sharePeople } : {}),
             ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
           });
-          // #3942: a fresh comment starts with no one unticked.
-          setMentionExcluded(new Set());
         } catch (e) {
           // Never lose typed text: it goes back in front of anything typed since.
           if (mounted.current) {
+            setMentionExcluded(
+              (cur) => new Set([...submittedExclusions, ...cur]),
+            );
             setText((cur) => (cur.trim() ? `${body}\n${cur}` : body));
             const trim = rawAtSubmit.length - rawAtSubmit.trimStart().length;
             setDismissed((cur) => [
@@ -2520,8 +2549,15 @@ function ThreadCard({
   const allProblems = useMemo(() => newProblems(t.comments), [t.comments]);
   // Thread followers share the notification menu with explicit mentions.
   const rm = useAgentRemoval(t, api);
-  // Assistant belongs only in the draft's explicit mention recipients.
-  const followers = (t.agents ?? []).filter((a) => !isHostedAiAgent(a));
+  const followers = (t.agents ?? []).filter(
+    (a) =>
+      !isHostedAiAgent(a) ||
+      (hostedAiOn &&
+        !resolved &&
+        !a.muted &&
+        !a.removed &&
+        a.key !== rm.gone?.key),
+  );
   const notifyBase =
     !api.guest && !api.capped
       ? {
@@ -2868,6 +2904,7 @@ function ThreadCard({
                   thread: t.id,
                   body,
                   ...extrasBody(x),
+                  notify: x.notify,
                   ...(api.guest ? { guestName: api.guestName.trim() } : {}),
                 });
               }}
