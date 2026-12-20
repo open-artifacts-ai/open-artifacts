@@ -87,6 +87,7 @@ import {
   newProblems,
   nextAskFor,
   removeMention,
+  settleCommentForDisplay,
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
@@ -2184,12 +2185,18 @@ function CommentRowContent({
   const problems = allProblems.get(c.id);
   // #3939: a comment that mentions the viewer gets the yellow row.
   const mentionsMe = c.people?.some((p) => p.me);
+  // #5455: suppress stale queued/gone delivery UI when the same linked agent
+  // already replied later in this thread (historical threads).
+  const displayComment = useMemo(
+    () => settleCommentForDisplay(c, thread.comments),
+    [c, thread.comments],
+  );
   // The mentions (each with its delivery) and the thread agents told by a reply, together.
-  const mentioned = (c.mentions ?? []).filter(
+  const mentioned = (displayComment.mentions ?? []).filter(
     (m): m is typeof m & { delivery: NonNullable<typeof m.delivery> } =>
       !!m.delivery,
   );
-  const told = c.notified ?? [];
+  const told = displayComment.notified ?? [];
   const tight = useTightHeader(
     marks && (mentioned.length > 0 || told.length > 0),
   );
@@ -2235,8 +2242,8 @@ function CommentRowContent({
           <div className="break-words" {...roving}>
             <MentionedText
               body={c.body}
-              mentions={mentionsWithPeople(c)}
-              requestFacts={c.requestFacts}
+              mentions={mentionsWithPeople(displayComment)}
+              requestFacts={displayComment.requestFacts}
               guest={api.guest}
               marks={marks}
               createdAt={c.createdAt}
@@ -2250,8 +2257,8 @@ function CommentRowContent({
           <div className={`break-words ${CTXT}`} {...roving}>
             <MentionedText
               body={c.body}
-              mentions={mentionsWithPeople(c)}
-              requestFacts={c.requestFacts}
+              mentions={mentionsWithPeople(displayComment)}
+              requestFacts={displayComment.requestFacts}
               guest={api.guest}
               marks={marks}
               createdAt={c.createdAt}
@@ -2303,7 +2310,7 @@ function CommentRowContent({
             <DeliveryFaces
               mentions={mentioned}
               told={told}
-              requestFacts={c.requestFacts}
+              requestFacts={displayComment.requestFacts}
               createdAt={c.createdAt}
               compact={tight.stage >= 2}
             />

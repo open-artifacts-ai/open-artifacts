@@ -1969,6 +1969,89 @@ export function settleTarget(
 }
 
 /**
+ * #5455: settles earlier queued/gone targets in `threadId` belonging to a
+ * linked agent (strictly matching `owner` and either a roster/role key in
+ * `keys` or the verified `identityId`, never held rows for that owner) to
+ * `seen`, and deletes stale `away` marker rows for the settled targets.
+ * Returns the distinct `{ commentId, key }` pairs that moved.
+ */
+export function settleThreadTargetsForAgent(
+  sql: SqlStorage,
+  threadId: string,
+  agent: {
+    owner: string;
+    identityId: string;
+    keys: readonly string[];
+    commentIds?: readonly string[];
+  },
+): { commentId: string; key: string }[] {
+  const { owner, identityId } = agent;
+  if (!owner || !identityId) return [];
+  const keys = [...new Set(agent.keys.filter((k) => k.length > 0))];
+  const commentIds =
+    agent.commentIds !== undefined
+      ? [...new Set(agent.commentIds.filter((id) => id.length > 0))]
+      : undefined;
+  if (commentIds !== undefined && commentIds.length === 0) return [];
+
+  const keyMatch =
+    keys.length > 0
+      ? "(key in (select value from json_each(?)) or json_extract(identity, '$.identityId') = ?)"
+      : "json_extract(identity, '$.identityId') = ?";
+  const keyArgs =
+    keys.length > 0 ? [JSON.stringify(keys), identityId] : [identityId];
+  const commentFilter =
+    commentIds !== undefined
+      ? " and comment_id in (select value from json_each(?))"
+      : "";
+  const commentArgs =
+    commentIds !== undefined ? [JSON.stringify(commentIds)] : [];
+
+  const where = `thread_id = ?
+    and kind in ('mention', 'reply', 'asker', 'asked')
+    and state in ('queued', 'gone')
+    and owner = ?
+    and ${keyMatch}
+    and exists (
+      select 1 from comments c
+       where c.id = comment_targets.comment_id
+         and c.deleted_at is null
+    )
+    and not exists (
+      select 1 from comment_targets h
+       where h.comment_id = comment_targets.comment_id
+         and h.kind = 'held'
+         and h.owner = comment_targets.owner
+         and h.state = 'held'
+    )${commentFilter}`;
+  const args = [threadId, owner, ...keyArgs, ...commentArgs];
+
+  const rows = sql
+    .exec<{ commentId: string; key: string }>(
+      `select distinct comment_id as commentId, key from comment_targets where ${where}`,
+      ...args,
+    )
+    .toArray();
+  if (rows.length === 0) return [];
+
+  const changed = sql.exec(
+    `update comment_targets set state = 'seen' where ${where}`,
+    ...args,
+  ).rowsWritten;
+  if (changed <= 0) return [];
+
+  for (const r of rows) {
+    sql.exec(
+      "delete from comment_targets where thread_id = ? and comment_id = ? and kind = 'away' and key = ?",
+      threadId,
+      r.commentId,
+      r.key,
+    );
+  }
+  return rows;
+}
+
+/**
  * #1752: after a refused asker notice, gives the asker bound back when every
  * mention and asker target of the comment reads gone (as the Worker does
  * after a send). A thread-reply row (#2035) is not the asker's: it never holds

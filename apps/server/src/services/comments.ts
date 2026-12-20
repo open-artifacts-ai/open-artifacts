@@ -2385,6 +2385,8 @@ export async function listThread(
     rawThread?: StoredThread;
     /** Optional callback invoked with the capped raw `StoredThread` after `commentsGet` so request-scoped loaders can reuse only needed comments. */
     onRawThread?: (thread: StoredThread) => void;
+    /** #5455: when a verified linked agent reads a specific thread via MCP `list_comments`, settle its earlier queued/gone targets to `seen`. */
+    settleFor?: CommentWho;
   },
 ): Promise<CommentList & { passMembers?: PassGroup }> {
   // The one thread straight from the store, not the page's capped list, so a
@@ -2400,8 +2402,36 @@ export async function listThread(
   } else {
     try {
       if (opts?.withCursor) {
+        const identityId =
+          opts.settleFor?.kind === "user"
+            ? opts.settleFor.agent?.identity?.identityId
+            : undefined;
+        let settleArg:
+          | {
+              owner: string;
+              identityId: string;
+              keys: string[];
+              commentId?: string;
+            }
+          | undefined;
+        if (opts.settleFor?.kind === "user" && identityId) {
+          if (viewer.caller) {
+            await recheck(env, artifactId, viewer.caller, "comments.enabled");
+          }
+          const { keys } = await authorParticipantWithKeys(
+            env,
+            artifactId,
+            opts.settleFor,
+          );
+          settleArg = {
+            owner: opts.settleFor.id,
+            identityId,
+            keys,
+            ...(commentId !== undefined ? { commentId } : {}),
+          };
+        }
         const got = await call(() =>
-          stub(env, artifactId).commentsGetWithLatest(threadId),
+          stub(env, artifactId).commentsGetWithLatest(threadId, settleArg),
         );
         full = got.thread;
         latest = got.latest;
@@ -2878,58 +2908,87 @@ const participantOf = (a: RosterAgent): StoredParticipant => ({
  * identity (a legacy token, an unlinked grant) cannot be told apart from the
  * member's other agents, so it does not join by commenting.
  */
+async function authorParticipantWithKeys(
+  env: Env,
+  artifactId: string,
+  who: CommentWho,
+): Promise<{ participants: StoredParticipant[]; keys: string[] }> {
+  const id = who.kind === "user" ? who.agent?.identity : undefined;
+  if (who.kind !== "user" || !id) return { participants: [], keys: [] };
+  if (isHostedAiIdentity(id)) {
+    return {
+      participants: [
+        {
+          kind: "agent",
+          key: HOSTED_AI_AGENT_KEY,
+          name: HOSTED_AI_AGENT_NAME,
+          owner: who.id,
+          namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+          identity: {
+            identityId: HOSTED_AI_IDENTITY_ID,
+            kind: HOSTED_AI_IDENTITY_KIND,
+          },
+        },
+      ],
+      keys: [HOSTED_AI_AGENT_KEY],
+    };
+  }
+  const keys = new Set<string>();
+  const address = { namespace: id.namespace, name: id.name };
+  const validSession = BusAddressSchema.safeParse(address).success;
+  const sessionKey = validSession
+    ? await agentKey(artifactId, who.id, address)
+    : undefined;
+  if (sessionKey) keys.add(sessionKey);
+  const face = (await agentFacesOf(env, who.id, [id.identityId])).get(
+    id.identityId,
+  );
+  const held = face?.intervals?.filter((r) => r.until === null) ?? [];
+  for (const r of held) {
+    const rAddr = { namespace: r.namespace, name: r.role };
+    if (BusAddressSchema.safeParse(rAddr).success)
+      keys.add(await roleKey(artifactId, who.id, r.namespace, r.roleId));
+  }
+  const role = held.find((r) => r.namespace === id.namespace) ?? held[0];
+  if (role) {
+    const roleAddress = { namespace: role.namespace, name: role.role };
+    if (!BusAddressSchema.safeParse(roleAddress).success)
+      return { participants: [], keys: [...keys] };
+    return {
+      participants: [
+        {
+          kind: "agent",
+          key: await roleKey(artifactId, who.id, role.namespace, role.roleId),
+          name: role.role,
+          owner: who.id,
+          namespace: role.namespace,
+        },
+      ],
+      keys: [...keys],
+    };
+  }
+  if (!sessionKey) return { participants: [], keys: [...keys] };
+  return {
+    participants: [
+      {
+        kind: "agent",
+        key: sessionKey,
+        name: id.name,
+        owner: who.id,
+        namespace: id.namespace,
+        identity: { identityId: id.identityId, kind: id.kind },
+      },
+    ],
+    keys: [...keys],
+  };
+}
+
 async function authorParticipant(
   env: Env,
   artifactId: string,
   who: CommentWho,
 ): Promise<StoredParticipant[]> {
-  const id = who.kind === "user" ? who.agent?.identity : undefined;
-  if (who.kind !== "user" || !id) return [];
-  if (isHostedAiIdentity(id)) {
-    return [
-      {
-        kind: "agent",
-        key: HOSTED_AI_AGENT_KEY,
-        name: HOSTED_AI_AGENT_NAME,
-        owner: who.id,
-        namespace: HOSTED_AI_IDENTITY_NAMESPACE,
-        identity: {
-          identityId: HOSTED_AI_IDENTITY_ID,
-          kind: HOSTED_AI_IDENTITY_KIND,
-        },
-      },
-    ];
-  }
-  const face = (await agentFacesOf(env, who.id, [id.identityId])).get(
-    id.identityId,
-  );
-  const held = face?.intervals?.filter((r) => r.until === null) ?? [];
-  const role = held.find((r) => r.namespace === id.namespace) ?? held[0];
-  if (role) {
-    const address = { namespace: role.namespace, name: role.role };
-    if (!BusAddressSchema.safeParse(address).success) return [];
-    return [
-      {
-        kind: "agent",
-        key: await roleKey(artifactId, who.id, role.namespace, role.roleId),
-        name: role.role,
-        owner: who.id,
-        namespace: role.namespace,
-      },
-    ];
-  }
-  const address = { namespace: id.namespace, name: id.name };
-  if (!BusAddressSchema.safeParse(address).success) return [];
-  return [
-    {
-      kind: "agent",
-      key: await agentKey(artifactId, who.id, address),
-      name: id.name,
-      owner: who.id,
-      namespace: id.namespace,
-      identity: { identityId: id.identityId, kind: id.kind },
-    },
-  ];
+  return (await authorParticipantWithKeys(env, artifactId, who)).participants;
 }
 
 /**
@@ -4377,7 +4436,9 @@ async function addReplyInner(
       "bad_request",
       "A comment that mentions an agent needs text",
     );
-  const [me] = await authorParticipant(env, artifactId, who);
+  const { participants: authorParticipants, keys: settleKeys } =
+    await authorParticipantWithKeys(env, artifactId, who);
+  const [me] = authorParticipants;
   const participants = [...r.participants, ...(me ? [me] : [])];
   // #3335: when a role holder answers an earlier session-keyed request (#2577),
   // carry its session roster key so askedByOf still verifies the original target.
@@ -4418,6 +4479,7 @@ async function addReplyInner(
         ...(claim ? { allowEmpty: true } : {}),
         ...(r.extras ? { extras: r.extras } : {}),
         ...(participants.length ? { participants } : {}),
+        ...(settleKeys.length ? { settleKeys } : {}),
         // #2577: proved in the DO write (askedByOf); a reply with no verified agent carries none.
         ...(me && extras.requestCommentId
           ? {
