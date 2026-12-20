@@ -637,6 +637,7 @@ describe("RPC surface", () => {
       "agentByNativeRef",
       "agentByProof",
       "assistantListAgents",
+      "assistantSelf",
       "assistantSendMessage",
       "assistantStatus",
       "awaitProofLink",
