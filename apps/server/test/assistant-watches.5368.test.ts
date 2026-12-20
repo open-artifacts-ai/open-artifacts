@@ -12,10 +12,11 @@ import {
   type WatchInput,
 } from "../src/ai/watch-store.js";
 import {
-  patchMember,
+  restoreMember,
   SYSTEM_ACTOR,
   setUserStatus,
 } from "../src/services/members.js";
+import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
 
 const start = 1_800_000_000_000;
@@ -44,30 +45,37 @@ async function fixture() {
   };
 }
 describe("personal watch limits (#5368)", () => {
-  it.each(["guest", "suspended"] as const)(
+  it("rejects guest creation without allocating a row", async () => {
+    const { input } = await fixture();
+    const guest = await login(`guest-${newId().toLowerCase()}@x.com`, "guest");
+    await expect(
+      insertWatch(db, guest.userId, input, now),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect(await ownerWatches(db, guest.userId, now)).toEqual([]);
+  });
+  it.each(["removed", "suspended"] as const)(
     "permanently pauses watches when the owner becomes %s",
     async (state) => {
       const { id, owner, input } = await fixture();
-      if (state === "guest")
-        // MemberPatch cannot set guest. Exercise the database transition directly.
-        await db
-          .prepare("update users set role='guest' where id=?")
-          .bind(owner)
-          .run();
-      else
-        await setUserStatus(
-          env,
-          owner,
-          "suspended",
-          "admin_suspend",
-          SYSTEM_ACTOR,
-        );
+      await setUserStatus(
+        env,
+        owner,
+        state,
+        state === "removed" ? "admin_remove" : "admin_suspend",
+        SYSTEM_ACTOR,
+      );
       await expect(
         insertWatch(db, owner, { ...input, operation: newId() }, now),
       ).rejects.toMatchObject({ code: "forbidden" });
-      if (state === "guest")
-        await patchMember(env, owner, { role: "member" }, SYSTEM_ACTOR);
-      else
+      if (state === "removed") {
+        const admin = await login(
+          `admin-${newId().toLowerCase()}@x.com`,
+          "admin",
+        );
+        const actor = await getUser(env, admin.userId);
+        if (!actor) throw new Error("Missing admin fixture");
+        await restoreMember(env, owner, actor);
+      } else
         await setUserStatus(
           env,
           owner,
@@ -75,6 +83,12 @@ describe("personal watch limits (#5368)", () => {
           "admin_restore",
           SYSTEM_ACTOR,
         );
+      expect(
+        await db
+          .prepare("select status from users where id=?")
+          .bind(owner)
+          .first("status"),
+      ).toBe("active");
       expect(await enqueueWatchEvent(db, id, "later", now, now)).toBe(false);
       expect(await endWatch(db, owner, id, "stopped")).toMatchObject({
         state: "access",
