@@ -87,6 +87,7 @@ const SAMPLE_MANIFEST: SlidesManifest = {
 
 function setupSlidesMock(opts: {
   slidesEnabled?: boolean;
+  livePresent?: boolean;
   manualEdit?: boolean;
   access?: "owner" | "editor" | "commenter" | "viewer";
   role?: "owner" | "admin" | "member" | "guest";
@@ -166,6 +167,7 @@ function setupSlidesMock(opts: {
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           "slides.enabled": slidesEnabled,
+          "slides.live_present": opts.livePresent ?? false,
           [SLIDES_MANUAL_EDIT_FLAG]: manualEdit,
         },
       }),
@@ -2451,5 +2453,51 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     );
     expect(mock.getManifest().slides[0]?.title).toBe("Updated Manifest Title");
     unmount();
+  });
+});
+
+describe("Live presentation gates (#5256)", () => {
+  it.each([
+    ["owner", false],
+    ["viewer", true],
+    ["owner", true],
+  ] as const)("checks %s with rollout %s", async (access, livePresent) => {
+    setupSlidesMock({ access, livePresent, manualEdit: false });
+    mount(`/a/${SLIDE_DECK_ID}${livePresent ? "" : "?live=1"}`);
+    await screen.findByRole(
+      "heading",
+      { name: "The Invisible Architecture of Color" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    const { frameLoad } = await import("../src/viewer/frame");
+    const iframe = await waitFor(() => {
+      const el = document.querySelector<HTMLIFrameElement>("iframe.oa-vframe");
+      if (!el || !frameLoad(el)) throw Error("Waiting for slides");
+      return el;
+    });
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: iframe.contentWindow,
+          origin: "null",
+          data: {
+            oa: 1,
+            type: "slides.state",
+            protocol: 1,
+            nonce: frameLoad(iframe)?.nonce,
+            index: 0,
+            count: 3,
+            step: 0,
+            steps: 0,
+          },
+        }),
+      );
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Present" }));
+    await screen.findByText("Exit presentation");
+    expect(!!screen.queryByText(/Go live/)).toBe(
+      livePresent && access === "owner",
+    );
+    expect(document.querySelector(".live-banner,.live-stage")).toBeNull();
   });
 });
