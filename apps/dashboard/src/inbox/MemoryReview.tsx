@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import { inboxSearchKeys } from "../api/inbox-search";
+import { qk } from "../api/queries";
 import {
   fetchSystemAsk,
   obtainSystemAskPasskeyAssertion,
@@ -46,6 +47,11 @@ const results = {
     "Prompt dismissed",
     "Verification cancelled",
     "You can try again before this request expires.",
+  ],
+  retry: [
+    "Verification unavailable",
+    "Couldn’t start verification",
+    "No approval was sent. Try again in a moment.",
   ],
   blocked: [
     "Passkey unavailable",
@@ -135,13 +141,17 @@ function Decision({
         ? review.state
         : phase === "proposal" && (ask.closed || ask.answer)
           ? "unknown"
-          : ["proposal", "dismissed", "blocked"].includes(phase) &&
+          : ["proposal", "dismissed", "retry", "blocked"].includes(phase) &&
               now >= expires
             ? "expired"
             : phase;
-  const open = ["proposal", "dismissed", "blocked", "cancelling"].includes(
-    state,
-  );
+  const open = [
+    "proposal",
+    "dismissed",
+    "retry",
+    "blocked",
+    "cancelling",
+  ].includes(state);
   const busy =
     state === "cancelling" ||
     state === "verify" ||
@@ -172,7 +182,7 @@ function Decision({
   const style =
     state === "completed"
       ? "success"
-      : state === "failed" || state === "changed"
+      : state === "failed" || state === "changed" || state === "retry"
         ? "error"
         : "";
   const stamp = timestamp.format(expires);
@@ -208,6 +218,7 @@ function Decision({
       return;
     }
     setPhase(r.state);
+    void qc.invalidateQueries({ queryKey: qk.me, exact: true });
     // Keep the receipt on screen. Refresh the Inbox when it next opens.
     for (const queryKey of [
       inboxKey,
@@ -225,6 +236,9 @@ function Decision({
     const ac = new AbortController();
     controller.current = ac;
     focus.current = true;
+    // A failed challenge can be requested again. After submission only a
+    // status read is safe, even if the answer response never arrives.
+    let challenging = false;
     try {
       if (choice === "check") {
         setChecking(true);
@@ -234,6 +248,7 @@ function Decision({
       }
       let assertion: SystemAskAssertion | undefined;
       if (choice === "approve_once" && pass) {
+        challenging = true;
         setPhase("verify");
         const result = await obtainSystemAskPasskeyAssertion(
           card.id,
@@ -249,10 +264,13 @@ function Decision({
                 ? "expired"
                 : result.reason === "cancelled"
                   ? "dismissed"
-                  : "blocked",
+                  : result.reason === "error"
+                    ? "retry"
+                    : "blocked",
           );
           return;
         }
+        challenging = false;
         assertion = result.assertion;
       }
       if (ac.signal.aborted) return;
@@ -272,7 +290,9 @@ function Decision({
           error instanceof ApiClientError &&
             (error.status === 404 || error.status === 403)
             ? "denied"
-            : "unknown",
+            : challenging
+              ? "retry"
+              : "unknown",
         );
     } finally {
       controller.current = null;
