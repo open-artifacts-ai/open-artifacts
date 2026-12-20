@@ -1,7 +1,7 @@
 // Tool names, descriptions, input schemas and one example each: the single
 // source for the MCP server, tool-manifest.json (scripts/emit-tool-manifest.ts)
-// and the skill (scripts/emit-skill.ts). Data plus @oa/shared (built, so the
-// build scripts can load it in plain Node). Keep them vendor-neutral.
+// and the skill (scripts/emit-skill.ts). Use schemas and plain constants
+// that build scripts can load in plain Node. Keep them vendor-neutral.
 import {
   AddCommentInputSchema,
   AppendUploadChunkInputSchema,
@@ -26,7 +26,6 @@ import {
   DetachArtifactToolInputSchema,
   DownloadPdfToolInputSchema,
   EditCommentInputSchema,
-  EditDocInputSchema,
   GetArtifactInputSchema,
   GetCommentPictureInputSchema,
   GetFolderInputSchema,
@@ -71,6 +70,7 @@ import {
   WithdrawSignatureRequestToolInputSchema,
 } from "@oa/shared";
 import { z } from "zod";
+import { docToolInput } from "./doc-input.ts";
 
 const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
 /** A well-formed artifact id for the examples. */
@@ -499,7 +499,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "edit_doc",
-    inputSchema: EditDocInputSchema,
+    inputSchema: docToolInput,
     example: {
       id: ID,
       ops: [
