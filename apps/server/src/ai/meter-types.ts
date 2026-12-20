@@ -1,6 +1,10 @@
 import type { HostedAiStoppedReason, HostedAiTokenUsage } from "@oa/shared";
 
-export type HostedAiEntryPoint = "comment_mention" | "doc_ask" | "draft";
+export type HostedAiEntryPoint =
+  | "comment_mention"
+  | "doc_ask"
+  | "draft"
+  | "bus_peer";
 
 export type HostedAiMeterReserveInput = {
   userId: string;
