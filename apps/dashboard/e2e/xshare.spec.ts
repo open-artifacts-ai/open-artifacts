@@ -155,12 +155,12 @@ for (const width of [1280, 390]) {
       const box = await revoked.boundingBox();
       expect(box?.width).toBe(width === 1280 ? 460 : 366);
       const title = revoked.getByRole("heading");
-      await expect(title).toHaveCSS("font-size", "18px");
-      await expect(title).toHaveCSS("font-weight", "700");
+      await expect(title).toHaveCSS("font-size", "20px");
+      await expect(title).toHaveCSS("font-weight", "600");
       await expect(revoked.locator("p")).toHaveCSS("font-size", "13px");
       await expect(revoked.locator("p")).toHaveCSS(
         "color",
-        colorScheme === "light" ? "rgb(95, 102, 112)" : "rgb(143, 152, 168)",
+        colorScheme === "light" ? "rgb(95, 102, 112)" : "rgb(144, 151, 161)",
       );
     });
   }
