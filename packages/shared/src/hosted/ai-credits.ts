@@ -50,6 +50,11 @@ export const AI_CREDIT_PACK_USD_VALUES = [10, 24] as const;
 export const AiCreditPackUsdSchema = z.union([z.literal(10), z.literal(24)]);
 export type AiCreditPackUsd = z.infer<typeof AiCreditPackUsdSchema>;
 
+/** True for current Offer v2 prepaid/auto-reload pack tiers ($10 or $24). */
+export function isAiCreditPackUsd(value: number): value is AiCreditPackUsd {
+  return value === 10 || value === 24;
+}
+
 /** Grandfathered legacy pack tiers ($5 / $20) accepted on confirmed top-up sync only. */
 export const AiConfirmedTopupPackUsdSchema = z.union([
   z.literal(5),
@@ -222,10 +227,12 @@ export type AiCreditsAutoReloadPatch = z.infer<
 export const AiCreditsAutoReloadViewSchema = z.object({
   enabled: z.boolean(),
   thresholdMicroUsd: z.number().int().nonnegative(),
-  packUsd: AiCreditPackUsdSchema,
+  packUsd: AiConfirmedTopupPackUsdSchema,
   monthlyCapMicroUsd: z.number().int().positive(),
   monthlySpentMicroUsd: z.number().int().nonnegative(),
   monthlyPeriodKey: z.string().regex(/^\d{4}-\d{2}$/),
+  /** True when a retired legacy $5/$20 pack is stored and requires explicit $10/$24 re-selection. */
+  requiresPackSelection: z.boolean().optional(),
 });
 export type AiCreditsAutoReloadView = z.infer<
   typeof AiCreditsAutoReloadViewSchema

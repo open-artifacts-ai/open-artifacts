@@ -4,6 +4,7 @@ import {
   type AiCreditsLedgerEntry,
   type BillingTier,
   getAiCreditPack,
+  isAiCreditPackUsd,
   MICRO_USD_PER_AI_CREDIT,
   MICRO_USD_PER_USD,
   microUsdToCredits,
@@ -428,20 +429,17 @@ export function AiCreditsCard() {
                     htmlFor="oa-ai-autoreload-switch"
                     className={`block text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)] ${autoReload.isPending ? "cursor-default" : "cursor-pointer"}`}
                   >
-                    Auto-reload{" "}
-                    {getAiCreditPack(
-                      data.autoReload.packUsd,
-                    ).packCredits.toLocaleString("en-US")}{" "}
-                    credits (${data.autoReload.packUsd}) below{" "}
-                    {microUsdToCredits(
-                      data.autoReload.thresholdMicroUsd,
-                    ).toLocaleString("en-US")}{" "}
-                    credits
+                    {isAiCreditPackUsd(data.autoReload.packUsd)
+                      ? `Auto-reload ${getAiCreditPack(data.autoReload.packUsd).packCredits.toLocaleString("en-US")} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits`
+                      : `Auto-reload paused (previous $${data.autoReload.packUsd} pack retired)`}
                   </label>
                   <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                    {data.autoReload.enabled
+                    {data.autoReload.enabled &&
+                    isAiCreditPackUsd(data.autoReload.packUsd)
                       ? `On. Automatically adds ${getAiCreditPack(data.autoReload.packUsd).packCredits.toLocaleString("en-US")} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits (up to $${Math.round(data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD)}/mo purchase cap).`
-                      : "Off ($0 overage cap by default). You will only spend included credits and purchased packs unless you turn this on."}
+                      : !isAiCreditPackUsd(data.autoReload.packUsd)
+                        ? "Paused ($0 overage cap). Select a current $10 or $24 pack to turn auto-reload back on."
+                        : "Off ($0 overage cap by default). You will only spend included credits and purchased packs unless you turn this on."}
                   </div>
                 </div>
               </div>

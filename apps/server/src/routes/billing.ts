@@ -4,6 +4,7 @@ import {
   BillingCheckoutInputSchema,
   type BillingUrl,
   type BillingUsage,
+  isAiCreditPackUsd,
   R,
 } from "@oa/shared";
 import { z } from "zod";
@@ -273,7 +274,19 @@ export function mountBilling(app: AppType): void {
     const user = requireHostedAiBillingManager(c);
     const patch = await jsonBody(c, AiCreditsAutoReloadPatchSchema);
     const current = await getAiCreditsView(c.env);
-    const nextPackUsd = patch.packUsd ?? current.autoReload.packUsd;
+    const currentPackUsd = current.autoReload.packUsd;
+    if (
+      patch.enabled &&
+      patch.packUsd === undefined &&
+      !isAiCreditPackUsd(currentPackUsd)
+    ) {
+      throw new ApiError(
+        "bad_request",
+        "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
+        { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+      );
+    }
+    const nextPackUsd = patch.packUsd ?? currentPackUsd;
     const nextThreshold =
       patch.thresholdMicroUsd ?? current.autoReload.thresholdMicroUsd;
     const nextMonthlyCap =
@@ -296,7 +309,7 @@ export function mountBilling(app: AppType): void {
       await updateAutoReloadConfig(c.env, {
         enabled: patch.enabled,
         thresholdMicroUsd: nextThreshold,
-        packUsd: nextPackUsd,
+        ...(patch.packUsd !== undefined ? { packUsd: patch.packUsd } : {}),
         monthlyCapMicroUsd: nextMonthlyCap,
       }),
     );

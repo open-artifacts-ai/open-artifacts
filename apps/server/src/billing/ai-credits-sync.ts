@@ -13,6 +13,7 @@
 //   never double-credit.
 import {
   AI_CREDIT_PACKS,
+  type AiConfirmedTopupPackUsd,
   type AiCreditPackUsd,
   type AiCreditsAutoReloadPatch,
   type AiCreditsCheckoutResponse,
@@ -20,6 +21,7 @@ import {
   type BillingConfirmedAiTopup,
   BillingConfirmedAiTopupsResponseSchema,
   expectedCreditMicroUsdForPackUsd,
+  isAiCreditPackUsd,
 } from "@oa/shared";
 import { z } from "zod";
 import {
@@ -117,13 +119,20 @@ export async function syncAutoReloadToBilling(
   config: {
     enabled: boolean;
     thresholdMicroUsd: number;
-    packUsd: AiCreditPackUsd;
+    packUsd: AiConfirmedTopupPackUsd;
     monthlyCapMicroUsd: number;
     scopeId?: string;
     userId?: string;
   },
   now = Date.now(),
 ): Promise<void> {
+  if (config.enabled && !isAiCreditPackUsd(config.packUsd)) {
+    throw new ApiError(
+      "bad_request",
+      "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
+      { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+    );
+  }
   if (!billingActive(env)) {
     throw billingUnavailable();
   }
