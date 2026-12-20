@@ -10,13 +10,13 @@ import {
   type RuntimeFlags,
   STREAMS_FLAG,
 } from "@oa/shared";
+import { withoutCred } from "../auth/cred.js";
 import type { Env } from "../env.js";
 import { createMemoryServer } from "../mcp/memory-server.js";
 import { createServer } from "../mcp/server.js";
 import { READ_TOOLS } from "../mcp/write-tools.js";
 import { authorizePage, recheck } from "../page-reads/index.js";
 import { readVersionFile } from "../services/artifacts.js";
-import { githubReadsConfigured } from "../services/github-app.js";
 import { spacesOn } from "../services/spaces.js";
 import { currentAuthor } from "./author-access.js";
 import { rememberRecord } from "./data-authoring.js";
@@ -48,13 +48,14 @@ const core = new Set([
   "list_artifacts",
   "search_artifacts",
 ]);
+// GitHub reads need a distinct per-agent opt-in. The member's browser
+// session and an unrelated connector grant cannot stand in for it.
 export function usesMcpRead(name: string) {
   return (
     name === "load_memory" ||
     (READ_TOOLS.has(name) &&
       (pageReads.has(name) ||
         core.has(name) ||
-        name.startsWith("github_") ||
         [
           "list_spaces",
           "get_folder",
@@ -82,7 +83,6 @@ function available(env: Env, flags: RuntimeFlags, name: string) {
     return flags["memory.enabled"];
   if (core.has(name)) return true;
   if (!flags[AI_WORKSPACE_READS_FLAG]) return false;
-  if (name.startsWith("github_")) return githubReadsConfigured(env);
   switch (name) {
     case "list_spaces":
       return spacesOn(env);
@@ -146,6 +146,8 @@ const denied: HostedAiToolOutcome = {
 async function readImage(
   ctx: HostedAiToolContext,
   id: string,
+  caller: HostedAiToolContext["caller"],
+  verify: () => Promise<void>,
   value: Record<string, unknown>,
   args: Record<string, unknown>,
 ) {
@@ -154,6 +156,7 @@ async function readImage(
   // Never send SVG source to the model as text, even when the ordinary
   // MCP result includes a text representation of the image.
   delete value.content;
+  delete value.matches;
   if (args.includeContent === false) return;
   const file = version.files.find(
     (f) => f.path === (args.path ?? version.entry),
@@ -166,7 +169,7 @@ async function readImage(
     async () => {
       const { body, contentType } = await readVersionFile(
         ctx.env,
-        ctx.caller,
+        caller,
         id,
         version.version,
         file.path,
@@ -177,7 +180,7 @@ async function readImage(
       }
       return body.body;
     },
-    () => recheck(ctx.env, id, ctx.caller),
+    verify,
   );
 }
 
@@ -219,24 +222,33 @@ export async function executeMcpRead(
             tokenScope: "read",
           })
         : createServer({ ...options, sessionEpoch: fresh.sessionEpoch });
-    const result = await read(server, name, args);
+    const result = await withoutCred(() => read(server, name, args));
     if (!result) return denied;
-    const current = await currentAuthor(ctx);
-
-    if (
-      !available(env, current.flags, name) ||
-      current.fresh.sessionEpoch !== fresh.sessionEpoch
-    )
-      return denied;
-    const comments = name === "get_comment_picture" || name === "list_comments";
-    const verify = () =>
-      recheck(
-        env,
-        id,
-        current.fresh.caller,
-        comments ? "comments.enabled" : "view",
-      );
-    if (page) await verify();
+    const comments =
+      name === "get_comment_picture" ||
+      name === "list_comments" ||
+      (name === "design_inspect" && args.includeComments === true);
+    // Re-mint at each release boundary, including after image bytes arrive.
+    const reauthorize = async () => {
+      const current = await currentAuthor(ctx);
+      if (
+        !available(env, current.flags, name) ||
+        current.fresh.sessionEpoch !== fresh.sessionEpoch
+      )
+        throw new Error("Read no longer authorized.");
+      if (page)
+        await recheck(
+          env,
+          id,
+          current.fresh.caller,
+          comments ? "comments.enabled" : "view",
+        );
+      return current;
+    };
+    const current = await reauthorize();
+    const verify = async () => {
+      await reauthorize();
+    };
 
     // Keep the response structured and bounded. MCP text blocks can contain
     // signed download links, client instructions and base64 previews.
@@ -251,7 +263,14 @@ export async function executeMcpRead(
     let image: ImageResult | undefined;
     if (name === "get_artifact") {
       delete data.downloadUrl;
-      image = await readImage(ctx, id, data, args);
+      image = await readImage(
+        ctx,
+        id,
+        current.fresh.caller,
+        verify,
+        data,
+        args,
+      );
     } else if (
       name === "artifact_data_get" &&
       page &&
@@ -283,6 +302,9 @@ export async function executeMcpRead(
         );
       }
     }
+    // attach() treats a failed recheck as a skipped image. Withhold the
+    // associated metadata as well if access changed during the fetch.
+    if (image && !image.attached) await verify();
     if (!image && !result.structuredContent) return denied;
     const encoded = JSON.stringify(data);
     const nextCursor =
