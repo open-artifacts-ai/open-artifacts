@@ -28,7 +28,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
-import { assistant } from "../ai/assistant-agent.js";
+import { assistant } from "../ai/assistant-stub.js";
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";

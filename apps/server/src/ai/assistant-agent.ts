@@ -169,12 +169,7 @@ function slugOf(name: string) {
   );
 }
 
-export function assistant(env: Env, userId: string) {
-  const ns = env.ASSISTANT_AGENT;
-  if (!ns)
-    throw new ApiError("ai_unavailable", "The assistant is unavailable.");
-  return ns.get(ns.idFromName(`assistant:${userId}`));
-}
+export { assistant } from "./assistant-stub.js";
 
 /** The hosted namespace prefixes the logical name with the verified installation ID. */
 export class AssistantAgent extends Agent<Env & Cloudflare.Env> {

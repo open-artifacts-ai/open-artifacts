@@ -1,4 +1,4 @@
-import { type ArtifactAgent, COMMENT_BODY_MAX } from "@oa/shared";
+import { COMMENT_BODY_MAX, HOSTED_AI_FLAG } from "@oa/shared";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,17 +12,14 @@ import { type RefObject, useMemo, useState } from "react";
 import { useArtifactAgents, useCreateThread } from "../api/comments";
 import { errorCopy } from "../api/errorCopy";
 import { BUS_POLL_MS, useArtifact } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
 import {
-  askSubmitNotice,
+  type AskSelection,
   liveAgentsOf,
-  pickDefaultAgent,
-} from "./doc/DocBottomBar";
-
-export type AskAgentChoice =
-  | { kind: "default" }
-  | { kind: "agent"; key: string; name: string }
-  | { kind: "teammates" };
+  resolveAskTarget,
+} from "./askAgentSelection";
+import { askSubmitNotice } from "./doc/DocBottomBar";
 
 type NewThreadAnchor = Parameters<
   ReturnType<typeof useCreateThread>["mutateAsync"]
@@ -39,14 +36,18 @@ export function useAskAgentDraft(
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
     livePollMs: BUS_POLL_MS,
     refetchOnMountAlways: true,
   });
   const agentsError = mentionAllowed && agentsQ.isError;
   const liveAgents = useMemo(
-    () => (mentionAllowed && !agentsError ? liveAgentsOf(agentsQ.data) : []),
-    [mentionAllowed, agentsError, agentsQ.data],
+    () =>
+      mentionAllowed && !agentsError
+        ? liveAgentsOf(agentsQ.data, hostedAiOn)
+        : [],
+    [mentionAllowed, agentsError, agentsQ.data, hostedAiOn],
   );
   const settled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
 
@@ -69,6 +70,7 @@ export function useAskAgentDraft(
  * post. The caller owns the anchor, the body format and the thread anchor.
  */
 export function useAskAgent({
+  selection,
   artifactId,
   guest,
   canMention,
@@ -77,6 +79,7 @@ export function useAskAgent({
   threadAnchor,
   onAskPosted,
 }: {
+  selection: AskSelection;
   artifactId: string;
   guest: boolean;
   canMention: boolean;
@@ -87,7 +90,7 @@ export function useAskAgent({
   onAskPosted?: (threadId: string) => void;
 }) {
   const mentionAllowed = canMention && !guest && open;
-  const [choice, setChoice] = useState<AskAgentChoice>({ kind: "default" });
+  const { choice, setChoice } = selection;
   const artifactQ = useArtifact(artifactId);
   const pageAgent = mentionAllowed ? (artifactQ.data?.pageAgent ?? null) : null;
   const {
@@ -102,34 +105,13 @@ export function useAskAgent({
     setNotice,
   } = useAskAgentDraft(artifactId, mentionAllowed);
 
-  const { targetAgent, pickedOffline } = useMemo(() => {
-    if (!mentionAllowed || choice.kind === "teammates" || agentsError) {
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: false,
-      };
-    }
-    if (choice.kind === "agent") {
-      const picked = liveAgents.find((a) => a.key === choice.key);
-      if (picked) return { targetAgent: picked, pickedOffline: false };
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: settled,
-      };
-    }
-    return {
-      targetAgent: pickDefaultAgent(liveAgents, pageAgent?.key ?? null),
-      pickedOffline: false,
-    };
-  }, [
-    mentionAllowed,
-    choice,
-    agentsError,
+  const { targetAgent, pickedOffline } = resolveAskTarget(
+    selection,
     liveAgents,
-    settled,
     pageAgent?.key,
-  ]);
-
+    settled,
+    !mentionAllowed || agentsError,
+  );
   const createThread = useCreateThread(artifactId, guest);
   const showTarget =
     mentionAllowed &&
@@ -321,13 +303,7 @@ export function AskAgentComposer({
                 <DropdownMenuItem
                   key={agent.key}
                   className="oa-fb-menu-item"
-                  onSelect={() =>
-                    setChoice({
-                      kind: "agent",
-                      key: agent.key,
-                      name: agent.name,
-                    })
-                  }
+                  onSelect={() => setChoice({ kind: "agent", agent })}
                 >
                   <AppMark
                     product={agent.product}
