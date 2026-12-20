@@ -73,7 +73,11 @@ import { canUseBus } from "../bus/access";
 import { isEmbed, isFullPath } from "../embed";
 import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
-import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import {
+  compactRailInvalidReason,
+  FolderTree,
+  useActiveFolderPath,
+} from "../folders/FolderTree";
 import {
   MEMORY_DRAG_TYPE,
   useMemoryGlobalDrag,
@@ -783,8 +787,11 @@ function Link({
           {icon}
           <span className="min-w-0 truncate">{label}</span>
           {activeDrop?.kind === "invalid" && activeDrop.reason && (
-            <span className="oa-dnd-rail-hint oa-dnd-rail-hint-bad ml-auto shrink-0">
-              {activeDrop.reason}
+            <span
+              className="oa-dnd-rail-hint oa-dnd-rail-hint-bad ml-auto shrink-0"
+              title={activeDrop.reason}
+            >
+              {compactRailInvalidReason(activeDrop.reason)}
             </span>
           )}
           {!activeDrop && count !== undefined && count > 0 && (

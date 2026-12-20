@@ -375,17 +375,19 @@ for (const width of [1280, 390] as const) {
     await expect(level7Row).toBeVisible();
 
     if (width >= 600) {
-      // 1a. Invalid dragover ("Different root folder") directly on deep level 7:
-      //     in hosted mode, the All tab includes a shared-space artifact; find one
-      //     that yields "Different root folder" (or pick the first card in All).
+      // 1a. Invalid dragover ("Different root" from "Different root folder") directly on deep level 7:
+      //     deterministically pick the shared-space card ("Meeting notes") from All.
       await page.evaluate((targetId) => {
-        const src = document.querySelector<HTMLElement>(
-          "article[draggable='true']",
+        const cards = Array.from(
+          document.querySelectorAll<HTMLElement>("article[draggable='true']"),
         );
+        const src = cards.find((c) => c.textContent?.includes("Meeting notes"));
         const tgt = document.querySelector<HTMLElement>(
           `[data-folder-rail-item="${targetId}"] > .oa-ft-row`,
         );
-        if (!src || !tgt) throw new Error("Missing drag source or target");
+        if (!src || !tgt) {
+          throw new Error("Missing shared-space drag source or target");
+        }
         const dt = new DataTransfer();
         const sr = src.getBoundingClientRect();
         src.dispatchEvent(
@@ -435,6 +437,9 @@ for (const width of [1280, 390] as const) {
           contentClientWidth: content.clientWidth,
           rowScrollWidth: row.scrollWidth,
           rowClientWidth: row.clientWidth,
+          tagText: tag.textContent?.trim() ?? "",
+          tagScrollWidth: tag.scrollWidth,
+          tagClientWidth: tag.clientWidth,
           linkWidth: lr.width,
           nonOverlapping: tr.left >= lr.right - 1,
           tagInsideRow: tr.left >= rr.left - 1 && tr.right <= rr.right + 1,
@@ -448,23 +453,35 @@ for (const width of [1280, 390] as const) {
       expect(invalidGeo?.rowScrollWidth).toBeLessThanOrEqual(
         (invalidGeo?.rowClientWidth ?? 0) + 1,
       );
+      expect(invalidGeo?.tagText).toBe("Different root");
+      expect(invalidGeo?.tagScrollWidth).toBeLessThanOrEqual(
+        (invalidGeo?.tagClientWidth ?? 0) + 1,
+      );
       expect(invalidGeo?.linkWidth).toBeGreaterThanOrEqual(64);
       expect(invalidGeo?.nonOverlapping).toBe(true);
       expect(invalidGeo?.tagInsideRow).toBe(true);
       expect(invalidGeo?.tagInsideContent).toBe(true);
 
-      await page.evaluate(() => {
-        const src = document.querySelector<HTMLElement>(
-          "article[draggable='true']",
+      await page.evaluate((targetId) => {
+        const tgt = document.querySelector<HTMLElement>(
+          `[data-folder-rail-item="${targetId}"] > .oa-ft-row`,
         );
+        tgt?.dispatchEvent(new DragEvent("dragleave", { bubbles: true }));
+        const cards = Array.from(
+          document.querySelectorAll<HTMLElement>("article[draggable='true']"),
+        );
+        const src = cards.find((c) => c.textContent?.includes("Meeting notes"));
         src?.dispatchEvent(new DragEvent("dragend", { bubbles: true }));
-      });
+      }, deepIds[6]);
 
       // Switch to Mine tab so the draggable card belongs to the personal space.
       await page.getByRole("tab", { name: "Mine" }).click();
       await expect(
         page.locator("article[draggable='true']").first(),
       ).toBeVisible();
+
+      // Install fake clock so the 600ms spring timer is deterministic and never races.
+      await page.clock.install();
 
       // 1b. Valid + spring-armed dragover on collapsed level 7 (single "Spring 600ms" indicator).
       //     Pick a personal-space card ("Q4 report") so it can drop into personal folders.
@@ -476,8 +493,9 @@ for (const width of [1280, 390] as const) {
         const tgt = document.querySelector<HTMLElement>(
           `[data-folder-rail-item="${targetId}"] > .oa-ft-row`,
         );
-        if (!src || !tgt)
+        if (!src || !tgt) {
           throw new Error("Missing personal drag source or target");
+        }
         const dt = new DataTransfer();
         const sr = src.getBoundingClientRect();
         src.dispatchEvent(
@@ -502,6 +520,7 @@ for (const width of [1280, 390] as const) {
           );
         });
       }, deepIds[6]);
+      await page.clock.runFor(50);
 
       await expect(level7Row.locator("[data-spring-hint]")).toBeVisible();
       await expect(level7Row.locator(".oa-ft-drop-badge")).toHaveCount(0);
@@ -525,6 +544,8 @@ for (const width of [1280, 390] as const) {
           contentClientWidth: content.clientWidth,
           rowScrollWidth: row.scrollWidth,
           rowClientWidth: row.clientWidth,
+          springScrollWidth: spring.scrollWidth,
+          springClientWidth: spring.clientWidth,
           linkWidth: lr.width,
           nonOverlapping: sr.left >= lr.right - 1,
           springInsideRow: sr.left >= rr.left - 1 && sr.right <= rr.right + 1,
@@ -539,30 +560,41 @@ for (const width of [1280, 390] as const) {
       expect(springGeo?.rowScrollWidth).toBeLessThanOrEqual(
         (springGeo?.rowClientWidth ?? 0) + 1,
       );
+      expect(springGeo?.springScrollWidth).toBeLessThanOrEqual(
+        (springGeo?.springClientWidth ?? 0) + 1,
+      );
       expect(springGeo?.linkWidth).toBeGreaterThanOrEqual(64);
       expect(springGeo?.nonOverlapping).toBe(true);
       expect(springGeo?.springInsideRow).toBe(true);
       expect(springGeo?.springInsideContent).toBe(true);
 
-      // 1c. Valid dragover on expanded deep level 6 ("Drop" indicator).
-      await page.evaluate((targetId) => {
-        const tgt = document.querySelector<HTMLElement>(
-          `[data-folder-rail-item="${targetId}"] > .oa-ft-row`,
-        );
-        if (!tgt) throw new Error("Missing expanded level 6 row");
-        const dt = new DataTransfer();
-        const tr = tgt.getBoundingClientRect();
-        tgt.dispatchEvent(
-          new DragEvent("dragover", {
-            bubbles: true,
-            cancelable: true,
-            dataTransfer: dt,
-            clientX: tr.left + tr.width / 2,
-            clientY: tr.top + tr.height / 2,
-          }),
-        );
-      }, deepIds[5]);
+      // Explicitly clear dragleave on level 7 before moving hover to level 6.
+      await page.evaluate(
+        ({ prevId, nextId }) => {
+          const prev = document.querySelector<HTMLElement>(
+            `[data-folder-rail-item="${prevId}"] > .oa-ft-row`,
+          );
+          const next = document.querySelector<HTMLElement>(
+            `[data-folder-rail-item="${nextId}"] > .oa-ft-row`,
+          );
+          if (!prev || !next) throw new Error("Missing level 7 or level 6 row");
+          prev.dispatchEvent(new DragEvent("dragleave", { bubbles: true }));
+          const dt = new DataTransfer();
+          const tr = next.getBoundingClientRect();
+          next.dispatchEvent(
+            new DragEvent("dragover", {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: dt,
+              clientX: tr.left + tr.width / 2,
+              clientY: tr.top + tr.height / 2,
+            }),
+          );
+        },
+        { prevId: deepIds[6], nextId: deepIds[5] },
+      );
 
+      // 1c. Valid dragover on expanded deep level 6 ("Drop" indicator).
       const level6Row = page.locator(
         `[data-folder-rail-item="${deepIds[5]}"] > .oa-ft-row`,
       );
@@ -584,6 +616,8 @@ for (const width of [1280, 390] as const) {
         return {
           rowScrollWidth: row.scrollWidth,
           rowClientWidth: row.clientWidth,
+          dropScrollWidth: drop.scrollWidth,
+          dropClientWidth: drop.clientWidth,
           linkWidth: lr.width,
           nonOverlapping: dr.left >= lr.right - 1,
           dropInsideRow: dr.left >= rr.left - 1 && dr.right <= rr.right + 1,
@@ -594,17 +628,26 @@ for (const width of [1280, 390] as const) {
       expect(dropGeo?.rowScrollWidth).toBeLessThanOrEqual(
         (dropGeo?.rowClientWidth ?? 0) + 1,
       );
+      expect(dropGeo?.dropScrollWidth).toBeLessThanOrEqual(
+        (dropGeo?.dropClientWidth ?? 0) + 1,
+      );
       expect(dropGeo?.linkWidth).toBeGreaterThanOrEqual(64);
       expect(dropGeo?.nonOverlapping).toBe(true);
       expect(dropGeo?.dropInsideRow).toBe(true);
       expect(dropGeo?.dropInsideContent).toBe(true);
 
-      await page.evaluate(() => {
-        const src = document.querySelector<HTMLElement>(
-          "article[draggable='true']",
+      await page.evaluate((targetId) => {
+        const tgt = document.querySelector<HTMLElement>(
+          `[data-folder-rail-item="${targetId}"] > .oa-ft-row`,
         );
+        tgt?.dispatchEvent(new DragEvent("dragleave", { bubbles: true }));
+        const cards = Array.from(
+          document.querySelectorAll<HTMLElement>("article[draggable='true']"),
+        );
+        const src = cards.find((c) => c.textContent?.includes("Q4 report"));
         src?.dispatchEvent(new DragEvent("dragend", { bubbles: true }));
-      });
+      }, deepIds[5]);
+      await page.clock.resume();
     }
 
     // 3. Deep error row at level 7: expand deepIds[6] (returns 500) and verify

@@ -74,17 +74,35 @@ export function useActiveFolderPath(path: string) {
 
 /**
  * Tapered left indentation: 16px per level for depths 0..4, then progressively
- * smaller steps (10px -> 6px -> 2px) so every depth up to the 20-level server
- * limit stays visually distinguishable without crowding the rail.
+ * smaller steps (10px -> 6px -> 2px) through depth 20 so every adjacent depth
+ * in both personal (0..19) and shared (1..20) trees stays visually distinct
+ * without crowding the rail.
  */
-const padLeft = (depth: number): number => {
+export const padLeft = (depth: number): number => {
   if (depth <= 0) return 4;
   const d1 = Math.min(depth, 4);
   const d2 = Math.min(Math.max(depth - 4, 0), 2);
   const d3 = Math.min(Math.max(depth - 6, 0), 3);
-  const d4 = Math.min(Math.max(depth - 9, 0), 10);
+  const d4 = Math.min(Math.max(depth - 9, 0), 11);
   return 4 + d1 * 16 + d2 * 10 + d3 * 6 + d4 * 2;
 };
+
+/**
+ * Compact monotonic left indentation during active drag-over so deep rows
+ * preserve a subtle depth cue (4px..24px across depths 0..20) while reserving
+ * room for the folder link and complete drag feedback pill.
+ */
+export const dragPadLeft = (depth: number): number => {
+  if (depth <= 0) return 4;
+  return Math.min(padLeft(depth), 4 + Math.min(depth, 20));
+};
+
+/**
+ * Compact label for invalid rail drop reasons so the pill renders completely
+ * without internal ellipsis truncation on a 224px desktop rail.
+ */
+export const compactRailInvalidReason = (reason: string): string =>
+  reason === "Different root folder" ? "Different root" : reason;
 
 function FolderBranch({
   folder,
@@ -334,9 +352,7 @@ function FolderBranch({
       <div
         className={`oa-ft-row${active ? " oa-ft-active" : ""}${dnd.enabled || ctx.enabled ? ` oa-dnd-tree-row${dndClasses}` : ""}`}
         style={{
-          paddingLeft: activeDrop
-            ? Math.min(padLeft(depth), 12)
-            : padLeft(depth),
+          paddingLeft: activeDrop ? dragPadLeft(depth) : padLeft(depth),
         }}
         data-folder-depth={depth}
         data-drop-target={dnd.enabled ? folder.id : undefined}
@@ -414,7 +430,7 @@ function FolderBranch({
             data-drop-tag="invalid"
             title={activeDrop.reason}
           >
-            {activeDrop.reason}
+            {compactRailInvalidReason(activeDrop.reason)}
           </span>
         ) : null}
       </div>

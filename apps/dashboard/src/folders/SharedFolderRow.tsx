@@ -13,6 +13,7 @@ import {
 } from "react";
 import { useHosted } from "../auth/permissions";
 import { type DropTargetInfo, useFolderDnd } from "./FolderDndContext";
+import { compactRailInvalidReason } from "./FolderTree";
 
 export function SharedFolderRow({
   root,
@@ -184,13 +185,15 @@ export function SharedFolderRow({
           >
             Spring 600ms
           </span>
+        ) : activeDrop?.kind === "valid" ? (
+          <span className="oa-ft-drop-badge oa-ft-drag-pill">Drop</span>
         ) : activeDrop?.kind === "invalid" && activeDrop.reason ? (
           <span
             className="oa-dnd-rail-hint oa-dnd-rail-hint-bad oa-ft-drag-pill oa-ft-drag-pill-shrink"
             data-drop-tag="invalid"
             title={activeDrop.reason}
           >
-            {activeDrop.reason}
+            {compactRailInvalidReason(activeDrop.reason)}
           </span>
         ) : null}
       </div>
