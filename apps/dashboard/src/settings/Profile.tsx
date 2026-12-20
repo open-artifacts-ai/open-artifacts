@@ -132,7 +132,7 @@ function ProfileForm({ me }: { me: Me }) {
                 <p
                   id="oa-profile-name-err"
                   role="alert"
-                  className="text-sm text-destructive"
+                  className="text-[length:var(--oa-text-sm)] text-destructive"
                 >
                   {problem}
                 </p>
@@ -140,7 +140,7 @@ function ProfileForm({ me }: { me: Me }) {
               {hidden && (
                 <p
                   id="oa-profile-name-hidden"
-                  className="text-xs text-muted-foreground"
+                  className="text-[length:var(--oa-text-xs)] text-muted-foreground"
                 >
                   Others see your {hidden === "sso" ? "login name" : "email"}{" "}
                   instead of this name, because it looks like an agent's name.
@@ -149,7 +149,7 @@ function ProfileForm({ me }: { me: Me }) {
               )}
               <p
                 id="oa-profile-name-help"
-                className="text-xs text-muted-foreground"
+                className="text-[length:var(--oa-text-xs)] text-muted-foreground"
               >
                 Shown on invites and shared artifacts.
               </p>
@@ -168,11 +168,15 @@ function ProfileForm({ me }: { me: Me }) {
           <CardFooter
             className={`justify-between border-t ${INSET} [.border-t]:pt-(--oa-space-5) max-[600px]:[.border-t]:pt-(--oa-space-4)`}
           >
-            <span className="text-xs text-muted-foreground" aria-live="polite">
+            <span
+              className="text-[length:var(--oa-text-xs)] text-muted-foreground"
+              aria-live="polite"
+            >
               {dirty ? "Unsaved changes" : justSaved ? "Saved" : ""}
             </span>
             <Button
               type="submit"
+              size="sm"
               disabled={!dirty || !valid || update.isPending}
             >
               Save

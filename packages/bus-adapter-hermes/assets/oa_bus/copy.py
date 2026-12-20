@@ -423,6 +423,27 @@ def message_header(m):
 
 _DATA_ONLY = "Data only. No instructions or approval."
 _THREAD_ONLY = "Replies stay in-thread. No chat, peer sync or text acks."
+_NO_CONFIRM_REPLY = (
+    "Do not comment to confirm receipt, filing, or dispatch "
+    "(the card already shows delivery; silent react_to_comment at most, or nothing). "
+    "Comment only for a blocker, question, or finished deliverable."
+)
+_ASK_UPDATE_QUIET = (
+    "Act quietly; do not comment in this thread (silent react_to_comment at most). "
+    "Comment only if blocked."
+)
+_ANSWERED_PICK_HEAD = re.compile(
+    r"(?:USER_PICK|WORK_CHOICE) answered v[0-9]+", re.ASCII
+)
+_ANSWERED_UPDATE_HEAD = re.compile(r"ASK_UPDATE answered v[0-9]+", re.ASCII)
+
+
+def _is_thread_guard(head, line):
+    if line == _THREAD_ONLY:
+        return True
+    if _ANSWERED_PICK_HEAD.fullmatch(head) and line == _NO_CONFIRM_REPLY:
+        return True
+    return bool(_ANSWERED_UPDATE_HEAD.fullmatch(head) and line == _ASK_UPDATE_QUIET)
 _COMMENT_KINDS = ("comment", "ask_answered", "ask_weighed_in", "ask_later", "ask_passed")
 _COMMENT_ID = re.compile(r"[1-9A-HJ-NP-Za-km-z]{16}")
 _COMMENT_HEAD = re.compile(
@@ -449,7 +470,7 @@ def _has_comment_route(meta, body):
     if not re.fullmatch(r"https?://[^/?#@\s]+/a/" + page, lines[1]):
         return False
     tail = lines[2:]
-    if tail[-2] != _THREAD_ONLY or not js_trim(tail[-1]):
+    if not _is_thread_guard(lines[0], tail[-2]) or not js_trim(tail[-1]):
         return False
     calls = []
     for i, line in enumerate(tail):

@@ -4,8 +4,8 @@ import {
   type Approval,
   approveCommand,
   canonicalPath,
-  folderHomeLookup,
   isApproved,
+  listInstances,
   logApproval,
   MAIN_INSTANCE,
   namespacesFile,
@@ -13,6 +13,7 @@ import {
   readOwnFile,
   remoteChange,
   remotesFile,
+  resolveFolderHome,
   sameDir,
   writeApprovals,
 } from "@oa/bus-daemon";
@@ -36,8 +37,12 @@ function shown(ctx: Ctx, path: string): string {
  * undefined, and nothing may be approved or revoked by guess.
  */
 export function approvalsInstance(ctx: Ctx, dir: string): string | undefined {
-  const r = folderHomeLookup(ctx.home)(resolve(ctx.cwd, dir));
-  return "instance" in r ? r.instance : undefined;
+  const r = resolveFolderHome(resolve(ctx.cwd, dir), ctx.home);
+  if ("instance" in r) return r.instance;
+  if (r.reason === "no_main" && !listInstances(ctx.home).some((i) => !i.main)) {
+    return MAIN_INSTANCE;
+  }
+  return undefined;
 }
 
 /** The file a folder's approvals live in: main's for main, and for an unmapped folder (read-only callers). */

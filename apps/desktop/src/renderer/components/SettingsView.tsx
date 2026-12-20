@@ -124,6 +124,7 @@ export interface SettingsProps
     SoloShellProps,
     "os" | "theme" | "onWindowClose" | "onWindowMinimize" | "onWindowMaximize"
   > {
+  updateDetail?: string;
   portal?: HTMLElement;
   origin: string;
   offline: boolean;
@@ -146,6 +147,7 @@ export interface SettingsProps
   onSignOut: () => void;
 }
 export function SettingsView({
+  updateDetail,
   portal,
   origin,
   section,
@@ -438,7 +440,7 @@ export function SettingsView({
             <div className="box">
               <Row
                 title={`Version ${prefs?.version ?? "…"}`}
-                description="Check for a newer version."
+                description={updateDetail ?? "Check for a newer version."}
               >
                 {action("Check for updates", () => void perform("updates"))}
               </Row>

@@ -416,6 +416,26 @@ function parseFolders(raw: unknown): SyncedFolderState[] {
   return out;
 }
 
+function updateDescription(raw: unknown) {
+  if (!raw || typeof raw !== "object" || !("automatic" in raw)) return;
+  if (!raw.automatic) return "Manual downloads only.";
+  if ("status" in raw) {
+    switch (raw.status) {
+      case "checking":
+        return "Checking for updates…";
+      case "downloading":
+        return "Downloading automatically…";
+      case "error":
+        return "Update failed. Try again.";
+      case "ready":
+        return "Ready to restart.";
+      case "up-to-date":
+        return "Up to date · Automatic downloads on.";
+    }
+  }
+  return "Automatic downloads on.";
+}
+
 function parseUpdateState(raw: unknown): UpdateBannerState {
   if (!raw || typeof raw !== "object") return { status: "idle" };
   const obj = raw as Record<string, unknown>;
@@ -464,6 +484,7 @@ function parseAppStatus(raw: unknown): {
   offline?: boolean;
   liveAgentCount?: number;
   liveAgents?: LiveAgentSummary[];
+  updateDescription?: string;
   update?: UpdateBannerState;
 } {
   if (!raw || typeof raw !== "object") return {};
@@ -479,6 +500,7 @@ function parseAppStatus(raw: unknown): {
         : undefined,
     liveAgents:
       "liveAgents" in obj ? parseLiveAgentSummaries(obj.liveAgents) : undefined,
+    updateDescription: updateDescription(obj.update),
     update: obj.update !== undefined ? parseUpdateState(obj.update) : undefined,
   };
 }
@@ -567,6 +589,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [selectedFolderId, setSelectedFolderId] = useState<string>();
   const [folders, setFolders] = useState<SyncedFolderState[]>([]);
   const folderRefresh = useRef(0);
+  const [updateDetail, setUpdateDetail] = useState<string>();
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
   });
@@ -693,6 +716,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
         if (appStatus.update !== undefined) {
           setUpdateState(appStatus.update);
+          setUpdateDetail(appStatus.updateDescription);
         }
 
         setScreen((prev) =>
@@ -764,6 +788,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     });
     const unsubState = bridge.events.onStateChanged((payload) => {
       if (payload && typeof payload === "object") {
+        if ("update" in payload) {
+          setUpdateState(parseUpdateState(payload.update));
+          setUpdateDetail(updateDescription(payload.update));
+          return;
+        }
         if ("importState" in payload) {
           modal.current.importing = !!payload.importState;
           setImportState(payload.importState as ImportState | null);
@@ -1325,6 +1354,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       settingsView={(apps, reviewHelper) =>
         bridge && workspaceOrigin ? (
           <SettingsView
+            updateDetail={updateDetail}
             portal={portal ?? undefined}
             os={os}
             theme={theme}
@@ -1626,8 +1656,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             if (
               result &&
               typeof result === "object" &&
-              "ok" in result &&
-              result.ok
+              (("ok" in result && result.ok) ||
+                ("updateUnavailable" in result && result.updateUnavailable))
             )
               setQuitGuardDirtyTabs([]);
           })

@@ -19,10 +19,20 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { executeHostedAiCommentReplyJob } from "../src/ai/dispatch.js";
 import {
+  DEFAULT_MAX_STEPS,
   DEFAULT_MAX_TOOL_CALLS,
+  DEFAULT_TOKEN_BUDGET,
   DEFAULT_WALL_CLOCK_BUDGET_MS,
   type HostedAiStatusUpdate,
   runHostedAiTurn,
@@ -45,6 +55,7 @@ import {
   readLiveDocText,
 } from "../src/page-reads/index.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { installDelivery } from "../src/services/bus-delivery.js";
 import { agentKey } from "../src/services/comment-agents.js";
 import { ownThreadAgentIdentity } from "../src/services/comments.js";
 import { getUser } from "../src/services/users.js";
@@ -1330,8 +1341,37 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(readContent.match(/<\/untrusted_content>/g)).toHaveLength(1);
     });
 
-    it("terminates cleanly at the 8-tool-call cap and wall-clock timeout without real sleeps", async () => {
-      // 1) Step cap (DEFAULT_MAX_TOOL_CALLS = 8): model keeps requesting list_artifacts.
+    it("sets the per-turn defaults for multi-page research", () => {
+      expect(DEFAULT_MAX_TOOL_CALLS).toBe(20);
+      expect(DEFAULT_MAX_STEPS).toBe(24);
+      expect(DEFAULT_TOKEN_BUDGET).toBe(128_000);
+    });
+
+    it("instructs the model to report unavailable capabilities without searching for them", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [
+          { message: { content: "I can't message peers over the bus." } },
+        ],
+      }));
+      await runHostedAiTurn({
+        env: envWith({ AI: mock.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Message a peer over the bus",
+        entryPoint: "doc_ask",
+      });
+      expect(mock.calls[0]?.input.messages).toContainEqual(
+        expect.objectContaining({
+          role: "system",
+          content: expect.stringMatching(
+            /none of your available tools.*say so immediately and briefly without calling tools to search/i,
+          ),
+        }),
+      );
+    });
+
+    it("terminates cleanly at the default tool-call cap and wall-clock timeout without real sleeps", async () => {
+      // 1) The model keeps requesting list_artifacts.
       const infiniteToolAi = makeMockAi((_c, idx) => ({
         choices: [
           {
@@ -2521,6 +2561,15 @@ describe("Hosted built-in agent runtime (#5211)", () => {
   });
 
   describe("Hosted AI thread participants & legacy deduplication (#5253)", () => {
+    function spyOnDelivery() {
+      const deliver = vi.fn(async () => "dropped" as const);
+      const previous = installDelivery({ deliver });
+      onTestFinished(() => {
+        installDelivery(previous);
+      });
+      return deliver;
+    }
+
     const clearQueuedHostedAiJob = async (
       targetEnv: Env,
       artifactId: string,
@@ -2611,7 +2660,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         hosted: true,
       });
 
-      // Also verify notified on a subsequent human reply carries hosted: true and keeps 1 agent.
+      // #5280: a prior Assistant reply doesn't subscribe it to bus notices.
+      const deliver = spyOnDelivery();
       const followUp = await api(
         app as never,
         R.commentReplies(alicePrivateId, created.id),
@@ -2623,6 +2673,46 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         onEnv,
       );
       expect(followUp.status).toBe(201);
+      const reply = (await followUp.json()) as { id: string };
+      const runtime = runtimeStub(onEnv, alicePrivateId);
+      await runInDurableObject(
+        runtime as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          expect(
+            state.storage.sql
+              .exec(
+                "select key from comment_reply_notices where thread_id = ?",
+                created.id,
+              )
+              .toArray(),
+          ).toEqual([]);
+          expect(
+            state.storage.sql
+              .exec(
+                "select key from comment_targets where comment_id = ? and kind in ('reply', 'held')",
+                reply.id,
+              )
+              .toArray(),
+          ).toEqual([]);
+        },
+      );
+      // Reproduce a pre-fix delivery row and verify it stays out of the view.
+      await runtime.commentsReplyTargets({
+        threadId: created.id,
+        commentId: reply.id,
+        targets: [
+          {
+            p: {
+              kind: "agent",
+              key: HOSTED_AI_AGENT_KEY,
+              name: HOSTED_AI_AGENT_NAME,
+              namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+              owner: alice.userId,
+            },
+            state: "gone",
+          },
+        ],
+      });
       const afterRes = await api(
         app as never,
         R.comments(alicePrivateId),
@@ -2636,12 +2726,9 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(afterThread?.agents).toHaveLength(1);
       expect(afterThread?.agents?.[0]?.key).toBe(HOSTED_AI_AGENT_KEY);
       expect(afterThread?.agents?.[0]?.hosted).toBe(true);
-      const notified = afterThread?.comments[2]?.notified;
-      expect(notified).toHaveLength(1);
-      expect(notified?.[0]).toMatchObject({
-        key: HOSTED_AI_AGENT_KEY,
-        hosted: true,
-      });
+      expect(afterThread?.comments[2]?.body).toBe("Thanks!");
+      expect(afterThread?.comments[2]?.notified ?? []).toEqual([]);
+      expect(deliver).not.toHaveBeenCalled();
     });
 
     it("deduplicates legacy hashed-key participant alongside hosted:assistant and removes both", async () => {
@@ -2912,7 +2999,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         },
       );
 
-      // 2a-i: Plain reply on a legacy duplicate thread notifies under HOSTED_AI_AGENT_KEY (not legacy hashed key).
+      // #5280: neither the legacy nor the canonical participant gets bus delivery.
+      const deliver = spyOnDelivery();
       const plainReply = await api(
         app as never,
         R.commentReplies(alicePrivateId, created.id),
@@ -2953,16 +3041,15 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       const plainMsg = thread?.comments.find(
         (c) => c.body === "Plain follow-up",
       );
-      expect(plainMsg?.notified).toHaveLength(1);
-      expect(plainMsg?.notified?.[0]).toMatchObject({
-        key: HOSTED_AI_AGENT_KEY,
-        hosted: true,
-      });
+      expect(plainMsg).toBeDefined();
+      expect(plainMsg?.notified ?? []).toEqual([]);
+      expect(deliver).not.toHaveBeenCalled();
       const mentionMsg = thread?.comments.find(
         (c) => c.body === "@Assistant explicit follow-up",
       );
       expect(mentionMsg?.mentions).toHaveLength(1);
       expect(mentionMsg?.mentions?.[0]).toMatchObject({
+        delivery: "delivered",
         key: HOSTED_AI_AGENT_KEY,
         hosted: true,
       });

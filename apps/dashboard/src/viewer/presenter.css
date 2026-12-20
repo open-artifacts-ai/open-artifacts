@@ -9,7 +9,7 @@
   padding: 20px 24px;
   color: #f4f4f4;
   background: var(--presenter-bg);
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--oa-font-sans);
 }
 
 .oa-presenter-head {
@@ -130,8 +130,15 @@
   padding: 7px 9px;
   color: #fff;
   background: #1b1b1e;
-  border: 1px solid #5b5b61;
-  border-radius: 6px;
+  border: 1px solid #6f7279;
+  border-radius: var(--oa-radius-md);
+}
+.oa-presenter:not([data-desktop]) :is(button, input, a):focus-visible,
+.oa-presenter[data-desktop]
+  .oa-presenter-grid
+  :is(button, input, a):focus-visible {
+  outline: 2px solid #7f9cff;
+  outline-offset: 2px;
 }
 .oa-presenter-controls {
   display: flex;
@@ -148,7 +155,7 @@
 .oa-presenter-controls button,
 .oa-presenter-jump button {
   color: #f4f4f4;
-  border-color: #5b5b61;
+  border-color: #6f7279;
   background: #1b1b1e;
 }
 .oa-presenter-controls button[aria-pressed="true"] {
@@ -231,6 +238,10 @@
     color: var(--oa-text);
     font-size: 13px;
     border-bottom: 1px solid var(--oa-divider);
+  }
+  .desktop-presenter-toolbar :is(button, input, a):focus-visible {
+    outline: 2px solid var(--oa-focus);
+    outline-offset: 2px;
   }
   .desktop-presenter-toolbar strong {
     flex: 1;

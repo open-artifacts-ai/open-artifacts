@@ -98,7 +98,7 @@ export function agentStatus(a: BusAgent, now = Date.now()): AgentStatus {
   if (a.state === "away")
     return {
       status: "Away",
-      text: `Away ${awayAge(a.since, now).replace(/^away /, "")}`,
+      text: awayAge(a.since, now).replace(/^away/, "Away"),
       title:
         "Its session closed. The bus keeps its name and its mail for an hour.",
     };

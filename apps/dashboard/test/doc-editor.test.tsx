@@ -1488,6 +1488,41 @@ describe("DocEditor", () => {
       }
     });
 
+    it("warns before browser reload until the last batch is acknowledged", async () => {
+      const p = fakeProviders();
+      const { container } = render(
+        <DocEditor {...base} canEdit makeProvider={p.make} />,
+      );
+      const f = p.made.last as NonNullable<typeof p.made.last>;
+      f.autoHello = { updateAcks: true };
+      act(() => f.connect());
+      await screen.findByRole("toolbar");
+      const doc = container.querySelector(".oa-doc");
+      const warns = () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+      const drain = async () => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + 100);
+        });
+      };
+
+      expect(warns()).toBe(false);
+      const text = f.doc.getText("t");
+      act(() => text.insert(0, "Locally saved p"));
+      expect(warns()).toBe(true);
+      await drain();
+      act(() => text.insert(text.length, "roof."));
+      act(() => f.frame('{"type":"update_ack"}'));
+      expect(doc).toHaveAttribute("data-reload-guard", "saving");
+      expect(warns()).toBe(true);
+      await drain();
+      expect(f.sentUpdates).toHaveLength(2);
+      expect(warns()).toBe(true);
+      act(() => f.frame('{"type":"update_ack"}'));
+      expect(doc).not.toHaveAttribute("data-reload-guard");
+      expect(warns()).toBe(false);
+    });
+
     it("keeps a desktop close blocked after socket drain until storage ACK", async () => {
       const p = fakeProviders();
       const unblocked = vi.fn();

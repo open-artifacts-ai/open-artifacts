@@ -4,7 +4,7 @@
 // strict identifier validation (never interpolating untrusted prose).
 // Real hub, real daemon sockets; waits are frames and signals, never sleeps.
 import { runInDurableObject } from "cloudflare:test";
-import { BUS_CAPS, type ServerFrame } from "@oa/bus-protocol";
+import { BUS_CAPS, type ServerFrame, STATUS_WINDOW_MS } from "@oa/bus-protocol";
 import { NOTICE_SENDER } from "@oa/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -23,6 +23,7 @@ import {
   ns,
   up,
   waitFor,
+  waitForId,
 } from "./helpers.js";
 
 let seq = 0;
@@ -61,6 +62,8 @@ async function setupHub(
     BUS_CAPS.roles,
     BUS_CAPS.links,
     BUS_CAPS.deliveryMeta,
+    BUS_CAPS.selfRole,
+    BUS_CAPS.waitingPermission,
   ],
 ) {
   const m = await member();
@@ -103,10 +106,24 @@ async function setupHub(
     clocked.add(m.userId);
     await runInDurableObject(hub, (i) => BusHub.setTestClock(i, ms));
   };
-  return { m, mach, d, space, hub, sql, reg, clock };
+  const roster = (ref: string) => {
+    const requestId = id("list");
+    d.send({ v: 1, id: requestId, type: "list", from_ref: ref });
+    return waitForId(d, "roster", requestId);
+  };
+  return { m, mach, d, space, hub, sql, reg, clock, roster };
 }
 
 describe("role transfer handoff briefing (#5177)", () => {
+  it("omits self_role for a legacy socket even when the caller holds a role", async () => {
+    const s = await setupHub([BUS_CAPS.rename, BUS_CAPS.roles]);
+    const holder = await s.reg(uniq("legacy"));
+    expect((await s.hub.putRole(s.space, uniq("Design"), holder.id)).ok).toBe(
+      true,
+    );
+    expect(await s.roster(holder.ref)).not.toHaveProperty("self_role");
+  });
+
   it("immediately flushes a structured handoff briefing notice to a live outgoing holder and notifies the incoming holder", async () => {
     const s = await setupHub();
     const old = await s.reg(uniq("mgr-old"));
@@ -120,6 +137,33 @@ describe("role transfer handoff briefing (#5177)", () => {
       (f): f is DeliverFrame => f.type === "deliver",
     );
     expect(initDelivers).toHaveLength(0);
+    const now = Date.now();
+    await s.clock(now);
+    await s.sql(
+      `update agents set status = 'idle', status_label = 'Design', status_at = ?,
+       status_next = '{"state":"working","label":"Design"}', status_due = ?,
+       waiting_kind = 'permission', waiting_label = 'Approve bash', waiting_since = ?
+       where id = ?`,
+      now,
+      now + STATUS_WINDOW_MS,
+      now,
+      old.id,
+    );
+    const held = { name: role, namespace: s.space };
+    const timestamp = new Date(now).toISOString();
+    // Free-form waiting labels stay in storage. Only protocol labels go on the wire.
+    const preserved = {
+      status: "idle",
+      status_at: timestamp,
+      waiting_permission: { kind: "permission", since: timestamp },
+    };
+    const before = await s.roster(old.ref);
+    expect(before.self_role).toEqual(held);
+    expect(before.agents.find((a) => a.bus_name === role)).toMatchObject({
+      ...preserved,
+      status_label: "Design",
+    });
+    expect((await s.roster(next.ref)).self_role).toBeNull();
 
     const transfer = await s.hub.putRole(s.space, role, next.id);
     expect(transfer.ok).toBe(true);
@@ -133,6 +177,10 @@ describe("role transfer handoff briefing (#5177)", () => {
     const incoming = delivers.find((f) => f.to_ref === next.ref);
 
     expect(outgoing).toBeDefined();
+    expect(outgoing?.body).toContain("Active git worktrees");
+    expect(outgoing?.body).toContain("running subagents or workers");
+    expect(outgoing?.body).not.toContain("\u2014");
+    expect(incoming?.body).not.toContain("\u2014");
     expect(outgoing?.body).toContain(
       `Your role "${role}" moved to ${next.name}.`,
     );
@@ -159,6 +207,27 @@ describe("role transfer handoff briefing (#5177)", () => {
       "previous holder was notified and prompted to send you one concise handoff briefing over oa_bus",
     );
     expect(incoming?.body).not.toContain("offline or unreachable");
+
+    const [stored] = await s.sql<{
+      name: string;
+      status_label: string | null;
+      status_next: string;
+      waiting_label: string;
+    }>(
+      "select name, status_label, status_next, waiting_label from agents where id = ?",
+      old.id,
+    );
+    expect(stored).toMatchObject({
+      status_label: null,
+      status_next: '{"state":"working"}',
+      waiting_label: "Approve bash",
+    });
+    const after = await s.roster(old.ref);
+    expect(after.self_role).toBeNull();
+    expect((await s.roster(next.ref)).self_role).toEqual(held);
+    const displaced = after.agents.find((a) => a.bus_name === stored?.name);
+    expect(displaced).toMatchObject(preserved);
+    expect(displaced).not.toHaveProperty("status_label");
 
     // Outgoing holder can immediately send the briefing to `role` and it routes to `next`.
     const sendId = id("send");

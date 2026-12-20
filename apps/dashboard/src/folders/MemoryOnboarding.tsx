@@ -194,23 +194,33 @@ function MemoryScopes() {
 /** Desktop handles its own setup. Keep the #4384 starter and URL here. */
 function DesktopSteps() {
   const track = useOnboardingEvents();
-  const [promptCopied, setPromptCopied] = useState(false);
-  const [mcpCopied, setMcpCopied] = useState(false);
+  const [promptFeedback, setPromptFeedback] = useState<
+    "copied" | "error" | null
+  >(null);
+  const [mcpFeedback, setMcpFeedback] = useState<"copied" | "error" | null>(
+    null,
+  );
   const mcpUrl = `${window.location.origin}/memory/mcp`;
 
-  const copyPrompt = () => {
-    void navigator.clipboard.writeText(starterPrompt).then(() => {
+  const copyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(starterPrompt);
       track?.({ event: "onboarding_prompt_copied", source: "memory" });
-      setPromptCopied(true);
-      setTimeout(() => setPromptCopied(false), 2000);
-    });
+      setPromptFeedback("copied");
+      setTimeout(() => setPromptFeedback(null), 2000);
+    } catch {
+      setPromptFeedback("error");
+    }
   };
 
-  const copyMcp = () => {
-    void navigator.clipboard.writeText(mcpUrl).then(() => {
-      setMcpCopied(true);
-      setTimeout(() => setMcpCopied(false), 2000);
-    });
+  const copyMcp = async () => {
+    try {
+      await navigator.clipboard.writeText(mcpUrl);
+      setMcpFeedback("copied");
+      setTimeout(() => setMcpFeedback(null), 2000);
+    } catch {
+      setMcpFeedback("error");
+    }
   };
 
   return (
@@ -227,11 +237,16 @@ function DesktopSteps() {
           <span className="oa-mem-ob-prompt-text">"{starterPrompt}"</span>
           <button
             type="button"
-            className={`oa-mem-ob-btn-copy${promptCopied ? " is-copied" : ""}`}
-            onClick={copyPrompt}
+            className={`oa-mem-ob-btn-copy${promptFeedback === "copied" ? " is-copied" : ""}`}
+            onClick={() => void copyPrompt()}
+            onBlur={() => setPromptFeedback(null)}
           >
-            {promptCopied ? "Copied" : "Copy prompt"}
+            {promptFeedback === "copied" ? "Copied" : "Copy prompt"}
           </button>
+        </div>
+        <div role="status" className="oa-mcp-message">
+          {promptFeedback === "error" &&
+            "Select the prompt and copy it manually."}
         </div>
         <MemoryScopes />
       </div>
@@ -248,11 +263,15 @@ function DesktopSteps() {
           <span className="oa-mem-ob-mcp-url">{mcpUrl}</span>
           <button
             type="button"
-            className={`oa-mem-ob-btn-copy${mcpCopied ? " is-copied" : ""}`}
-            onClick={copyMcp}
+            className={`oa-mem-ob-btn-copy${mcpFeedback === "copied" ? " is-copied" : ""}`}
+            onClick={() => void copyMcp()}
+            onBlur={() => setMcpFeedback(null)}
           >
-            {mcpCopied ? "Copied" : "Copy URL"}
+            {mcpFeedback === "copied" ? "Copied" : "Copy URL"}
           </button>
+        </div>
+        <div role="status" className="oa-mcp-message">
+          {mcpFeedback === "error" && "Select the URL and copy it manually."}
         </div>
         <p className="oa-mem-ob-connect-hint">
           Need setup steps? Open{" "}

@@ -62,9 +62,9 @@ A browser opens so you can approve this machine. The command shows the full addr
 oa-bus use
 ```
 
-It lists your instances and you pick one. A folder you have not picked for sits on no instance. The first session there is told to run `oa-bus use` in that folder.
+It lists your instances and you pick one. Folders without an explicit mapping default to your enrolled `main` instance. To leave a folder (and its subfolders and registered worktrees) disconnected from every instance instead of defaulting to `main`, run `oa-bus use --none` there. A deeper `oa-bus use <name>` overrides a parent mapping or `--none` opt-out.
 
-The running bus connects to the new instance only when it restarts, for example after an update or when you restart the service. Until then, folders mapped to it stay off every hub. When it restarts, each session is placed again by the folder map: a session in a folder with no answer leaves your main instance and sits on none until you run `oa-bus use` there. So run `oa-bus use` in the folders you work in before you restart.
+The running bus connects to the new instance only when it restarts, for example after an update or when you restart the service. Until then, folders mapped to the new instance stay off every hub, while existing live sessions keep their current hub and unmapped folders continue using `main` by default (unless `main` is not enrolled or the folder is opted out with `oa-bus use --none`).
 
 Each session's home is the instance for its folder. Keys are never shared between instances. A repo can suggest an instance with an `instance` key in its `.oa-bus.json`. That is only a suggestion: nothing changes until you answer it with `oa-bus use`. Only bus 0.218.0 or newer reads that key; an older bus refuses the whole file. `oa-bus doctor` tells you when a repo file has it.
 
@@ -78,7 +78,7 @@ Each session's home is the instance for its folder. Keys are never shared betwee
 
 For workspace access alone, [Orca's MCP settings](https://orca.dev/docs/agents/mcp-servers) accept your workspace's `/mcp` URL under **Settings → MCP servers**. Check for an existing connection first so the same tools appear only once. The URL provides page tools. The local bus still needs its own installer.
 
-**Which instance will a worktree use?** With only the main instance, all folders use it. With several instances, the most specific mapped folder containing the agent's working directory wins. Otherwise a Git worktree registered with its primary checkout inherits the mapping covering that checkout, even outside the original folder. Git's worktree registry must point back to this worktree. A second clone, a copied `.git` pointer or a mount missing that registry cannot inherit this way.
+**Which instance will a worktree use?** With only an enrolled `main` instance (and no `--none` opt-out), all folders use `main`. With several instances, the deepest explicit folder mapping (or `--none` opt-out) covering the agent's working directory wins. Otherwise a Git worktree registered with its primary checkout inherits the mapping or `--none` opt-out covering that checkout, even outside the original folder, provided Git's `.git` pointer and worktree registry backlink are trusted and point back to this worktree. If no mapping or opt-out covers the folder, it defaults to `main` when `main` is enrolled. A second clone, a copied `.git` pointer or a mount missing that registry cannot inherit this way; untrusted worktree metadata fails closed and stays unmapped.
 
 1. In a terminal on the agent's host, open the worktree and run `oa-bus status --instances` and `oa-bus doctor`.
 2. To select a different instance, run `oa-bus use` in that terminal. Inside a repository it maps that checkout's root. The explicit worktree choice takes precedence over inheritance. Check the workspace address separately in the agent's MCP settings.

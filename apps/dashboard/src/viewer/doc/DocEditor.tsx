@@ -355,11 +355,9 @@ export function DocEditor(props: DocEditorProps) {
   useEffect(() => () => onStatus?.(null), [onStatus]);
   // Design: while this tab holds edits the room does not have, leaving or
   // closing it asks first. Off again once they are delivered.
-  // Desktop can close the native view without a browser prompt. Cover
-  // in-flight and offline edits there, including the outgoing batch.
-  const holding =
-    holdsUnsaved(snap) ||
-    Boolean(window.oaDesktop && !snap.ended && snap.pendingWrites);
+  // Reload can discard a buffered batch even after an earlier one was
+  // acknowledged. Keep the warning until the last write drains and is stored.
+  const holding = holdsUnsaved(snap) || (!snap.ended && snap.pendingWrites);
   useEffect(() => {
     if (!holding) return;
     const warn = (e: BeforeUnloadEvent) => {

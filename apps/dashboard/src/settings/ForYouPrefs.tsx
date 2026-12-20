@@ -47,9 +47,9 @@ import { DesktopNotifications, desktopNote } from "./DesktopNotifications";
 import { OptionSelect } from "./OptionSelect";
 import { Switch } from "./spaces/Switch";
 
-const MUTED_SM = "text-[12.5px] text-[var(--oa-text-muted)]";
+const MUTED_SM = "text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]";
 const BOX =
-  "rounded-[12px] border border-[var(--oa-divider)] bg-[var(--oa-surface)] px-3.5 py-3 text-[length:var(--oa-text-sm)]";
+  "rounded-[var(--oa-radius-lg)] border border-[var(--oa-divider)] bg-[var(--oa-surface)] px-3.5 py-3 text-[length:var(--oa-text-sm)]";
 const ROW =
   "flex flex-nowrap items-center justify-between gap-[var(--oa-space-3)] py-2.5";
 /** The second line of a row at <=600 (the quiet-hours times). */
@@ -590,7 +590,7 @@ function Devices({
               <div className="flex flex-none items-center gap-2">
                 <span
                   data-device="on"
-                  className="rounded-full border border-[var(--oa-divider)] px-2 py-0.5 text-[12px]"
+                  className="rounded-full border border-[var(--oa-divider)] px-2 py-0.5 text-[length:var(--oa-text-xs)]"
                 >
                   On
                 </span>

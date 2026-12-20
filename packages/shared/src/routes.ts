@@ -833,6 +833,15 @@ export const R = {
   streamProducer: (name: string) => `/api/v1/streams/${seg(name)}/producer`,
   /** GET -> StreamHealth for the caller's own named stream (#3998). */
   streamHealth: (name: string) => `/api/v1/streams/${seg(name)}/health`,
+  aiConnectors: "/api/v1/ai/connectors",
+  aiConnectorsTest: "/api/v1/ai/connectors/test",
+  aiConnectorsOAuthStart: "/api/v1/ai/connectors/oauth/start",
+  aiConnectorsOAuthCallback: "/api/v1/ai/connectors/oauth/callback",
+  aiConnector: (id: string) => `/api/v1/ai/connectors/${seg(id)}`,
+  aiConnectorAssistant: (id: string, assistantKey: string) =>
+    `/api/v1/ai/connectors/${seg(id)}/assistants/${seg(assistantKey)}`,
+  aiConnectorRefresh: (id: string) =>
+    `/api/v1/ai/connectors/${seg(id)}/refresh`,
   /** POST HostedAiDraftInput -> 201 HostedAiDraftResult (#5211): draft a v1 artifact via the hosted built-in agent (gated behind agents.hosted_ai). */
   aiDraft: "/api/v1/ai/draft",
   /** POST HostedAiAskInput -> 200 HostedAiAskResult (#5211): invoke the hosted built-in agent on an artifact or Live Doc (gated behind agents.hosted_ai). */

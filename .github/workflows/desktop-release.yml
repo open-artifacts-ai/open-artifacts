@@ -321,6 +321,8 @@ jobs:
           path: |
             apps/desktop/release/mac-${{ matrix.arch }}/*.dmg
             apps/desktop/release/mac-${{ matrix.arch }}/*.dmg.sha256
+            apps/desktop/release/mac-${{ matrix.arch }}/*.zip
+            apps/desktop/release/mac-${{ matrix.arch }}/*.zip.sha256
           if-no-files-found: error
 
   verify-mac:
@@ -361,6 +363,19 @@ jobs:
           hdiutil attach "${dmg[0]}" -readonly -nobrowse -noautoopen -mountpoint "$mount"
           trap 'hdiutil detach "$mount" || hdiutil detach "$mount" -force' EXIT
           ditto "$mount/Open Artifacts.app" "$dir/Open Artifacts.app"
+      - name: Verify the stapled Squirrel update against the DMG signer
+        if: needs.prepare.outputs.mac == 'true'
+        run: |
+          set -euo pipefail
+          cd "apps/desktop/release/mac-$ARCH"
+          shasum -a 256 -c ./*.zip.sha256
+          ditto -x -k ./*.zip "$RUNNER_TEMP/squirrel"
+          app="$RUNNER_TEMP/squirrel/Open Artifacts.app"
+          test -f "$app/Contents/Resources/app-update.yml"
+          requirement=$(codesign -d -r- "Open Artifacts.app" 2>&1 | sed -n 's/^designated => //p')
+          test -n "$requirement"
+          codesign --verify --deep --strict -R="$requirement" "$app"
+          xcrun stapler validate "$app"
       - name: Install verification tools
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
@@ -811,7 +826,7 @@ jobs:
           node-version: "22"
       - name: Build the shared download parser
         run: |
-          pnpm --filter open-artifacts --filter @oa/shared install --frozen-lockfile --ignore-scripts
+          pnpm --filter open-artifacts --filter @oa/shared --filter @oa/desktop install --frozen-lockfile --ignore-scripts
           pnpm --filter @oa/shared build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -825,6 +840,8 @@ jobs:
         with:
           name: win-x64
           path: apps/desktop/release/win-x64
+      # Generate latest-mac.yml, latest.yml and the NSIS .blockmap only
+      # from the verified, timestamped bytes, outside signing runners.
       - name: Verify, publish and check desktop-stable with gh release
         env:
           GH_TOKEN: ${{ github.token }}

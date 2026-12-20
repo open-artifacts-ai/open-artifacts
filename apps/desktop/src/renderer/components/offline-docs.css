@@ -10,10 +10,10 @@
   overflow-wrap: anywhere;
 }
 .oa-offline-list button:hover {
-  border-color: var(--oa-accent);
+  border-color: var(--oa-border-strong);
 }
 .oa-offline-list button:focus-visible {
-  outline: 2px solid var(--oa-accent);
+  outline: 2px solid var(--oa-focus);
   outline-offset: -2px;
 }
 .oa-offline-home:not([hidden]) {
@@ -56,12 +56,12 @@
 }
 .oa-offline-col h2 {
   margin: 0 0 14px;
-  font: 700 24px / 1.18 var(--oa-font-display, var(--oa-font-sans));
+  font: 600 var(--oa-text-2xl) / 1.2 var(--oa-font-sans);
   letter-spacing: -0.025em;
 }
 .oa-offline-text {
   white-space: pre-wrap;
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: var(--oa-text-sm);
+  line-height: 1.6;
   color: var(--oa-text-2);
 }
