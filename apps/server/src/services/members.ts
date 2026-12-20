@@ -692,7 +692,11 @@ const STATUS_OF = "select status from users where id = ?1";
 export const REVOKE_WATCHES = `update assistant_watches set state='access'
   where state='watching' and owner in (select value from json_each(?1))
     and exists (select 1 from users u where u.id = assistant_watches.owner
-      and (u.status != 'active' or u.role = 'guest'))`;
+      and (u.status != 'active' or u.role = 'guest' or u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
+
+export const REVOKE_RESTRICTED_WATCHES = `update assistant_watches set state='access'
+ where state='watching' and exists (select 1 from users u where u.id=assistant_watches.owner
+   and (u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
 
 // #1291: the same rule for bus machines, in the same batch (their tokens stop
 // at the next connect; the open sockets close through revokeUserLive).
@@ -1121,6 +1125,7 @@ export async function restoreMember(
     }),
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
     stmt(env.DB, RESTORED).bind(id),
+    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
   ]);
   const r = out[3]?.results[0] as
     | (Parameters<typeof toMember>[0] & { status: string } & MemberExtrasRow)
@@ -1174,6 +1179,7 @@ export async function reviveFromSync(
       when: { sql: "changes() > 0", args: [] },
     }),
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
+    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
   ]);
   if (!out[0]?.meta.changes) return false;
   // Belt and braces: nothing they held before survives the epoch bump.

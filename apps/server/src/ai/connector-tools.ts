@@ -70,6 +70,9 @@ export function connectorTools(
   );
   const tools: AiToolDefinition[] = [];
   if (servers.length) {
+    lines.unshift(
+      "Connected tools: use list_connector_tools to discover a listed connector's schema before call_connector_tool. Writes may pause for approval. After a connector returns data, workspace changes except edits to the current Doc require a fresh user request.",
+    );
     const connector = { type: "string", enum: servers.map((s) => s.slug) };
     tools.push(
       {
