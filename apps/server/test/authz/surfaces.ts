@@ -2542,6 +2542,8 @@ const fill = (path: string, t: OrgTarget) =>
     .replace(":grantId", "probe-grant")
     // #3313: a site host. A public hostname, never the literal route key.
     .replace(":host", "docs.example.com")
+    // #5431: a syntactically valid handoff token (24+ chars) that matches no row.
+    .replace(":token", "probe_token_1234567890123456")
     // An unknown query key: 400 past the guard, before any Google call.
     .replace(/\/directory\/groups$/, "/directory/groups?probe=1");
 
@@ -2590,6 +2592,16 @@ const noSystemAsk = (r: Answer) =>
   r.status === 404 &&
   r.code === "not_found" &&
   r.message === "No such system Ask";
+/** #5431: the 404 of a connector handoff the caller does not have (distinct from the policy gate's 404). */
+const noHandoff = (r: Answer) =>
+  r.status === 404 &&
+  r.code === "not_found" &&
+  r.message === "Handoff not found.";
+/** #5431: the 404 of cancelling a pending connector handoff the caller does not have. */
+const noPendingHandoff = (r: Answer) =>
+  r.status === 404 &&
+  r.code === "not_found" &&
+  r.message === "Pending handoff not found.";
 /** #2577: the 404 of a request the caller does not hold (see NO_HELD in services/agent-requests.ts). */
 const noHeld = (r: Answer) =>
   r.code === "not_found" && r.message === "No such held request";
@@ -3336,32 +3348,25 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   }),
   "POST /api/v1/ai/connectors/:id/refresh": connectorProbe({}),
   "DELETE /api/v1/ai/connectors/:id": connectorProbe({}),
-  "GET /api/v1/ai/connectors/handoffs/:token": {
-    real: {
-      req: () => ({
-        path: "/api/v1/ai/connectors/handoffs/probe_token_1234567890123456",
-      }),
-      allow: code("not_found"),
-    },
-  },
-  "POST /api/v1/ai/connectors/handoffs/:token/complete": {
-    refuse: invalid(),
-    real: {
-      req: () => ({
+  "POST /api/v1/ai/connectors/handoffs/:token/complete": (() => {
+    const probe = {
+      req: async () => ({
         path: "/api/v1/ai/connectors/handoffs/probe_token_1234567890123456/complete",
         body: {},
       }),
-      allow: code("not_found"),
-    },
-  },
-  "DELETE /api/v1/ai/connectors/handoffs/:token": {
-    real: {
-      req: () => ({
+      allow: noHandoff,
+    };
+    return { refuse: probe, real: probe };
+  })(),
+  "DELETE /api/v1/ai/connectors/handoffs/:token": (() => {
+    const probe = {
+      req: async () => ({
         path: "/api/v1/ai/connectors/handoffs/probe_token_1234567890123456",
       }),
-      allow: code("not_found"),
-    },
-  },
+      allow: noPendingHandoff,
+    };
+    return { refuse: probe, real: probe };
+  })(),
   // #5211: Hosted AI "Draft with AI" (artifact.create, flag-gated; unbound AI returns ai_unavailable).
   "POST /api/v1/ai/draft": {
     refuse: invalid(),
@@ -4039,6 +4044,9 @@ function orgProbe(
       if (r.status === 403 && r.code === "members_only") return "deny";
       // #4308: a member or guest on an Owner/Admin settings page: told, refused.
       if (r.status === 403 && r.code === "admins_only") return "deny";
+      // #5431: a missing handoff is distinct from a policy-gate 404.
+      if (route === "GET /api/v1/ai/connectors/handoffs/:token")
+        return classify(route, r, noHandoff);
       return classify(route, r, (x) =>
         x.status === 409
           ? okStatus.includes(409) && x.code === "member_active"
