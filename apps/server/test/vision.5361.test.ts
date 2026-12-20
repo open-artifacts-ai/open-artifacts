@@ -214,6 +214,73 @@ it.each([
     );
 });
 
+it("keeps a later picture out of a queued turn even when both prompts match", async () => {
+  const owner = await login(`trigger-${newId()}@x.com`, "owner");
+  const create = await api(app, R.artifacts, owner.cookie, {
+    method: "POST",
+    body: {
+      title: "Review",
+      format: "html",
+      content: "<p>Ready</p>",
+      visibility: "private",
+    },
+  });
+  const { id } = (await create.json()) as { id: string };
+  const prompt = "Check this";
+  const post = await api(app, R.comments(id), owner.cookie, {
+    method: "POST",
+    body: { anchor: { kind: "note" }, body: prompt },
+  });
+  const { id: threadId, comments } = (await post.json()) as {
+    id: string;
+    comments: { id: string }[];
+  };
+  const reservation = await api(app, R.commentPictures(id), owner.cookie, {
+    method: "POST",
+    body: { type: "image/png", bytes: bytes.length },
+  });
+  const { url, pictureId } =
+    (await reservation.json()) as CommentPictureReserved;
+  const u = new URL(url);
+  const upload = await fetchAndWait(
+    app,
+    new Request(`http://app.localhost${u.pathname}${u.search}`, {
+      method: "PUT",
+      headers: { "content-length": String(bytes.length) },
+      body: bytes as BodyInit,
+    }),
+  );
+  expect(upload.status).toBe(200);
+  const follow = await api(app, R.commentReplies(id, threadId), owner.cookie, {
+    method: "POST",
+    body: { body: prompt, pictures: [{ pictureId }] },
+  });
+  expect(follow.status).toBe(201);
+  const calls: unknown[] = [];
+  const AI = {
+    async run(_model: string, input: { messages: unknown[] }) {
+      calls.push(input.messages);
+      return { response: "Checked." };
+    },
+  } as unknown as Ai;
+  const local = { ...env, AI, FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` } as Env;
+  const reply = (await follow.json()) as { id: string };
+  for (const commentId of [comments[0].id, reply.id]) {
+    expect(
+      await executeHostedAiCommentReplyJob({
+        env: local,
+        artifactId: id,
+        userId: owner.userId,
+        threadId,
+        commentId,
+        prompt,
+      }),
+    ).toBe(true);
+  }
+  expect(JSON.stringify(calls[0])).not.toContain(image);
+  expect(JSON.stringify(calls[1])).toContain(image);
+});
+
 it("attaches image pages and visible comment pictures on mention, Ask and batched reads, refusing private reads", async () => {
   const owner = await login(`vision-${newId()}@x.com`, "owner");
   const create = await api(app, R.artifacts, owner.cookie, {

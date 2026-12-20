@@ -167,6 +167,24 @@ it.each([
         .bind(owner.userId, repo)
         .run();
     await follow();
+    const { insertWatch, ownerWatches } = await import(
+      "../src/ai/watch-store.js"
+    );
+    const watched = await insertWatch(
+      E.DB,
+      owner.userId,
+      {
+        operation: newId(),
+        destination: newId(),
+        thread: newId(),
+        request: newId(),
+        source: "review/sibling",
+        event: "pr_opened",
+        hours: 1,
+        credits: 1,
+      },
+      at - 1,
+    );
     await follow("review/sibling");
     const checks: string[] = [];
     const fetch = vi
@@ -262,6 +280,11 @@ it.each([
       ).toEqual({
         suspended: scenario.endsWith("webhook") ? null : at,
         follows: scenario.endsWith("webhook") ? 1 : 0,
+      });
+      const [watch] = await ownerWatches(E.DB, owner.userId, at);
+      expect(watch).toMatchObject({
+        id: watched.id,
+        state: scenario.endsWith("webhook") ? "watching" : "access",
       });
       const state =
         await E.DB.prepare(`select suspended_at as suspended, updated_at as updated,
