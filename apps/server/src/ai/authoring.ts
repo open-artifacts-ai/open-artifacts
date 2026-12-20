@@ -12,6 +12,7 @@ import { authorizePage } from "../page-reads/index.js";
 import { listVersions } from "../services/artifacts.js";
 import { currentAuthor, unavailable } from "./author-access.js";
 import { folderTools } from "./folder-tools.js";
+import { slideDescription, slideFields, slidesOn } from "./slide-authoring.js";
 import type { HostedAiToolContext } from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
@@ -43,11 +44,13 @@ export function authoringTools(
         ...fn,
         description:
           fn.description +
-          " For any existing page, read the current version and supply expectedVersion. For HTML, Markdown or code, prefer edits to preserve all other files. Each old string must match exactly once in order. With edits send only id, expectedVersion and an optional message. Never retry a conflict without reading the new version.",
+          " For any existing page, read the current version and supply expectedVersion. For HTML, Markdown or code, prefer edits to preserve all other files. Each old string must match exactly once in order. With edits send only id, expectedVersion and an optional message. Never retry a conflict without reading the new version." +
+          (slidesOn(flags) ? slideDescription : ""),
         parameters: {
           ...fn.parameters,
           properties: {
             ...props,
+            ...(slidesOn(flags) ? slideFields : {}),
             edits: {
               type: "array",
               minItems: 1,

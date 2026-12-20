@@ -56,7 +56,7 @@ function context(
 const run = (ctx: HostedAiToolContext, raw: Record<string, unknown>) =>
   executeHostedAiTool(ctx, "publish_artifact", raw);
 describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
-  let actor: Member, other: Member, cookie: string;
+  let actor: Member, other: Member, cookie: string, bobCookie: string;
   const bytes = Buffer.from([0, 2, 255, 1, 234]);
   beforeAll(async () => {
     const tag = newId().toLowerCase();
@@ -65,6 +65,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     actor = (await getUser(env, alice.userId)) as Member;
     other = (await getUser(env, bob.userId)) as Member;
     cookie = alice.cookie;
+    bobCookie = bob.cookie;
   });
   const folderContext = (
     user = actor,
@@ -190,6 +191,187 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         })
       ).ok,
     ).toBe(true);
+  });
+  const deckFlags = `${on},slides.enabled=true`;
+  const deck = (title = "Opening") => ({
+    format: "slides",
+    entry: "deck.html",
+    files: {
+      "deck.html": `<!doctype html><html><body><section>${title}</section></body></html>`,
+      "slides.json": JSON.stringify({
+        schemaVersion: 1,
+        assets: [],
+        slides: [{ id: "cover", title, text: "", alt: [] }],
+      }),
+    },
+  });
+  it("only exposes decks with the authoring and slides gates, rejecting incomplete bundles and upload handles", async () => {
+    for (const flags of [
+      on,
+      "agents.hosted_ai=true,slides.enabled=true",
+      "slides.enabled=true,ai.guarded_authoring=true",
+      deckFlags,
+    ]) {
+      const ctx = context(actor, hosted, flags);
+      const props = authoringTools(
+        hostedAiToolDefinitions(),
+        await runtimeFlags(ctx.env, actor),
+      ).find((t) => t.function.name === "publish_artifact")?.function.parameters
+        .properties;
+      expect(Object.hasOwn(props as object, "presenterNotes")).toBe(
+        flags === deckFlags,
+      );
+      const d = { ...deck(), title: "Plan" };
+      if (flags !== deckFlags) {
+        expect((await run(ctx, d)).ok).toBe(false);
+        continue;
+      }
+      for (const change of [
+        { entry: "unknown.html" },
+        { files: { "deck.html": "no manifest" } },
+        { files: { ...d.files, "x.bin": { uploadId: newId() } } },
+        { files: { ...d.files, "deck.html": "x".repeat(132000) } },
+        { files: { ...d.files, "slides.json": "{" } },
+        {
+          files: {
+            ...d.files,
+            "slides.json": d.files["slides.json"].replace(
+              '"assets":[]',
+              '"assets":["missing.jpg"]',
+            ),
+          },
+        },
+        { visibility: "team" },
+        { presenterNotes: { missing: "Hidden" } },
+        { id: newId() },
+        { expectedVersion: 2 },
+      ]) {
+        expect((await run(ctx, { ...d, ...change })).ok).toBe(false);
+      }
+      expect(ctx.effects.published).toEqual([]);
+    }
+  });
+  it("keeps speaker notes outside public files and tool results, retaining them on a guarded revision", async () => {
+    const ctx = context(actor, hosted, deckFlags);
+    const secret = "eyes only";
+    const first = await run(ctx, {
+      ...deck(),
+      title: "Report",
+      presenterNotes: { cover: secret },
+    });
+    expect(first).toMatchObject({ ok: true, output: { version: 1 } });
+    const id = String(first.output.id);
+    expect(JSON.stringify(first)).not.toContain(secret);
+    const verify = async (v: number, content: string) => {
+      const notes = await api(
+        app as never,
+        R.presenterNotes(id, v),
+        cookie,
+        {},
+        ctx.env,
+      );
+      expect(await notes.json()).toEqual({ notes: { cover: content } });
+      for (const path of ["deck.html", "slides.json"]) {
+        const result = await executeHostedAiTool(ctx, "get_artifact", {
+          id,
+          path,
+        });
+        expect(result.ok).toBe(true);
+        expect(JSON.stringify(result)).not.toContain(secret);
+      }
+    };
+    await verify(1, secret);
+    const viewer = await api(
+      app as never,
+      R.shares(id),
+      cookie,
+      { method: "PUT", body: { email: other.email, role: "viewer" } },
+      ctx.env,
+    );
+    expect(viewer.status).toBe(200);
+    expect(
+      (await api(app as never, R.presenterNotes(id, 1), bobCookie, {}, ctx.env))
+        .status,
+    ).toBe(404);
+    const publicFile = await api(
+      app as never,
+      R.versionFile(id, 1, "deck.html"),
+      bobCookie,
+      {},
+      ctx.env,
+    );
+    expect(publicFile.status).toBe(200);
+    expect(await publicFile.text()).not.toContain(secret);
+    const revision = { ...deck("Changed"), id, expectedVersion: 1 };
+    expect((await run(context(other, hosted, deckFlags), revision)).ok).toBe(
+      false,
+    );
+    expect(
+      (await run(ctx, { ...revision, expectedVersion: undefined })).ok,
+    ).toBe(false);
+    expect(
+      (
+        await run(ctx, {
+          ...revision,
+          files: {
+            ...revision.files,
+            "slides.json": revision.files["slides.json"].replace(
+              "cover",
+              "new",
+            ),
+          },
+        })
+      ).ok,
+    ).toBe(false);
+    expect(await run(ctx, revision)).toMatchObject({
+      ok: true,
+      output: { version: 2 },
+    });
+    expect((await run(ctx, revision)).ok).toBe(false);
+    await verify(2, secret);
+    expect(
+      (
+        await run(ctx, {
+          ...revision,
+          expectedVersion: 2,
+          visibility: "private",
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      await run(ctx, {
+        ...revision,
+        expectedVersion: 2,
+        presenterNotes: { cover: "Later" },
+      }),
+    ).toMatchObject({ ok: true, output: { version: 3 } });
+    await verify(3, "Later");
+    expect(JSON.stringify(ctx.effects)).not.toContain(secret);
+  });
+  it("does not discard an existing asset or overwrite a manually published deck", async () => {
+    const ctx = context(actor, hosted, deckFlags);
+    const d = deck();
+    const first = await run(ctx, {
+      ...d,
+      title: "Asset",
+      visibility: "private",
+      files: { ...d.files, "deck.css": "body{color:navy}" },
+    });
+    expect(first.ok).toBe(true);
+    expect(
+      (await run(ctx, { ...d, id: first.output.id, expectedVersion: 1 })).ok,
+    ).toBe(false);
+    const other = await api(
+      app as never,
+      R.artifacts,
+      cookie,
+      { method: "POST", body: { ...d, title: "Manual" } },
+      ctx.env,
+    );
+    expect(other.status).toBe(201);
+    const { id } = (await other.json()) as { id: string };
+    expect((await run(ctx, { ...d, id, expectedVersion: 1 })).ok).toBe(false);
+    expect(ctx.effects.published).toHaveLength(1);
   });
   async function page() {
     const res = await api(app as never, R.artifacts, cookie, {
