@@ -1,4 +1,5 @@
 import { connectorsKey } from "../../api/connectors";
+import { ConnectorWriteReview } from "../../connectors/ConnectorWriteReview";
 import { ConnectorApproval } from "../../connectors/Thread";
 import { isSendingAnswer, isSendingAsk, myPickOf, needsMe } from "./askState";
 
@@ -1398,6 +1399,7 @@ export function AskBlock({
   const onAnswerErrorRef = useRef(onAnswerError);
   onAnswerErrorRef.current = onAnswerError;
   const plain = useAnswerAsk(artifactId, {
+    oneShot: !!ask?.connectorApproval,
     onError: (e) => {
       onAnswerErrorRef.current?.(answerError(e, errCtxRef.current));
     },
@@ -1488,6 +1490,23 @@ export function AskBlock({
     ),
   );
   if (!ask) return null;
+  if (ask.connectorApproval?.once)
+    return (
+      <ConnectorWriteReview
+        key={ask.connectorApproval.approvalId}
+        artifactId={artifactId}
+        threadId={thread.id}
+        c={c}
+        disabled={
+          guest ||
+          outsider ||
+          !!readOnly ||
+          !ask.to.some((p) => p.me) ||
+          !!ask.withdrawn ||
+          !!ask.replacedBy
+        }
+      />
+    );
   if (ask.connectorApproval && !connectorsOn) return body ?? null;
   // #2511: a withdrawn card (or one a newer card replaced) has no buttons and takes no picks.
   if (ask.withdrawn || ask.replacedBy) {

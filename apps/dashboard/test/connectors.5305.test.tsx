@@ -8,10 +8,18 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type HttpHandler, HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { useHostedAiAsk } from "../src/api/ai";
+import { qk } from "../src/api/queries";
 import { publicHttps } from "../src/connectors/AddConnector";
 import { ConnectorActivity } from "../src/connectors/Thread";
 import { AskBlock } from "../src/viewer/comments/asks";
-import { calls, installHarness, mountHosted, server, wrapper } from "./harness";
+import {
+  calls,
+  installHarness,
+  lastClient,
+  mountHosted,
+  server,
+  wrapper,
+} from "./harness";
 
 installHarness();
 
@@ -302,6 +310,75 @@ const thread: CommentThread = {
   resolvedBy: null,
   comments: [comment],
 };
+it("updates pending legacy choices across search rollout and preserves prior answers", async () => {
+  if (!comment.ask) throw new Error("Missing legacy Ask");
+  const flags = (search: boolean) =>
+    lastClient.setQueryData(qk.me, {
+      user: { id: "owner", role: "member" },
+      flags: {
+        "agents.hosted_ai": true,
+        "ai.connectors": true,
+        "ai.tool_search": search,
+      },
+    });
+  const card = (c: Comment) => (
+    <AskBlock
+      from={false}
+      artifactId="art"
+      thread={{ ...thread, comments: [c] }}
+      c={c}
+    />
+  );
+  flags(false);
+  const view = render(card(comment), { wrapper });
+  const options = () =>
+    Array.from(view.container.querySelectorAll("[data-option]"), (el) => [
+      el.getAttribute("data-option"),
+      el.querySelector(".opt-letter")?.textContent,
+    ]);
+  const all = [
+    ["once", "A"],
+    ["allow", "B"],
+    ["cancel", "C"],
+  ];
+  expect(options()).toEqual(all);
+  const original = screen.getByText(/Tool:.*create_issue/).textContent;
+  flags(true);
+  await waitFor(() =>
+    expect(options()).toEqual([
+      ["once", "A"],
+      ["cancel", "B"],
+    ]),
+  );
+  expect(screen.queryByText(/automatically/)).toBeNull();
+  expect(screen.getByText(/Tool:.*create_issue/).textContent).toBe(original);
+  view.rerender(
+    card({
+      ...comment,
+      ask: {
+        ...comment.ask,
+        answer: {
+          by: { kind: "user", me: true, name: "Leo" },
+          at: new Date().toISOString(),
+          typed: true,
+          yes: true,
+          optionId: "allow",
+        },
+      },
+    }),
+  );
+  expect(options()).toEqual(all);
+  expect(
+    view.container.querySelector(".picked")?.getAttribute("data-option"),
+  ).toBe("allow");
+  expect(
+    view.container.querySelectorAll("button[data-option]:enabled"),
+  ).toHaveLength(0);
+  view.rerender(card(comment));
+  flags(false);
+  await waitFor(() => expect(options()).toEqual(all));
+});
+
 it.each([false, true])(
   "gates trace, recovery and server-confirmed approvals (%s)",
   async (on) => {
