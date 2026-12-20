@@ -5,6 +5,7 @@ import {
   pinAnchorSchema,
   textAnchorSchema,
 } from "./anchor.js";
+import { ConnectorPromptSchema, ConnectorTraceSchema } from "./connectors.js";
 import {
   CommentReactionEmojiSchema,
   CommentReactionSchema,
@@ -23,12 +24,14 @@ export const ASK_RETRACT_MS = 5 * 60_000;
 
 /** Server-executed cards use reserved option IDs, even when no option widens access. */
 export function isImmediateAsk(ask: {
+  connectorApproval?: unknown;
   memoryProposal?: unknown;
   shape?: string;
   options: readonly { id: string }[];
 }): boolean {
   return (
     !!ask.shape ||
+    !!ask.connectorApproval ||
     !!ask.memoryProposal ||
     ask.options.some(
       ({ id }) =>
@@ -242,6 +245,26 @@ export const MemoryProposalMetaSchema = z.object({
 });
 export type MemoryProposalMeta = z.infer<typeof MemoryProposalMetaSchema>;
 
+export const ConnectorWriteApprovalMetaSchema = z.object({
+  kind: z.literal("connector_write"),
+  approvalId: z.string().min(1),
+  connectorId: z.string().min(1),
+  connectorName: z.string().min(1),
+  accountLabel: z.string().nullable().optional(),
+  toolName: z.string().min(1),
+  callCount: z.number().int().min(1),
+  argsSummary: z.record(z.string(), z.unknown()),
+  items: z.array(z.string()).optional(),
+  options: z.object({
+    approveOnce: z.string().min(1),
+    approveAndAllow: z.string().min(1),
+    cancel: z.string().min(1),
+  }),
+});
+export type ConnectorWriteApprovalMeta = z.infer<
+  typeof ConnectorWriteApprovalMetaSchema
+>;
+
 /** An ask on a comment (#1535). `closed` means the thread is resolved. */
 export const CommentAskSchema = z
   .object({
@@ -251,6 +274,7 @@ export const CommentAskSchema = z
     shape: z.literal("signoff").optional(),
     /** #3846: present only on structured agent-proposed always-on global memory rule asks. */
     memoryProposal: MemoryProposalMetaSchema.optional(),
+    connectorApproval: ConnectorWriteApprovalMetaSchema.optional(),
     canReask: z.boolean().optional(),
     canSignOff: z.boolean().optional(),
     signoffState: z.enum(["waiting", "split", "ready"]).optional(),
@@ -465,6 +489,8 @@ const pictureRefs = z
   .optional();
 
 export const CommentSchema = z.object({
+  connectorTrace: ConnectorTraceSchema.optional(),
+  connectorPrompt: ConnectorPromptSchema.optional(),
   id: z.string(),
   body: z.string(),
   author: CommentAuthorSchema,

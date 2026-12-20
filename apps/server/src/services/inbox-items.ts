@@ -34,7 +34,12 @@ import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor.js";
 import { isOutsideUser } from "./mention-guards.js";
-import { agentMuteKeys, deliverPushEvent, queueMentionPush } from "./push.js";
+import {
+  agentMuteKeys,
+  deliverPushEvent,
+  pushSenderName,
+  queueMentionPush,
+} from "./push.js";
 import type { SystemInboxAccess } from "./system-asks.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
@@ -215,7 +220,7 @@ export async function writeInboxItems(
         await deliverPushEvent(env, [r.userId], {
           ...item,
           kind: "ask",
-          askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
+          askerName: pushSenderName(r.actor, r.userId),
           agentKey: r.kind === "reply" ? agentMuteKeys(r.actor) : null,
         });
     }

@@ -10,11 +10,14 @@ import {
   formatEvent,
   globalFile,
   isGlobalDir,
+  listInstances,
   nearestConfig,
   probeFsWatch,
+  readFolders,
   readGlobalDirs,
   readSuggestion,
   remotesFile,
+  resolveFolderHome,
   resolveNamespace,
   scanConfigFiles,
 } from "@oa/bus-daemon";
@@ -108,6 +111,7 @@ import {
   MEMORY_HINT_HEADERS,
   updateTarget,
 } from "./status.ts";
+import { folderBindingHint, terminalWidth } from "./status-view.ts";
 
 const HEALTHZ_TIMEOUT_MS = 10_000;
 /** The first oa-bus that reads the `instance` key of .oa-bus.json (#2840); older ones refuse the file. */
@@ -906,6 +910,27 @@ export async function doctor(ctx: Ctx): Promise<number> {
     );
   if (isMacPlatform(ctx.platform) && readMenubarSetting(ctx.home) !== undefined)
     say(ctx, menubarLine(ctx));
+
+  const folderBinding = resolveFolderHome(ctx.cwd, ctx.home);
+  const showFolderLine =
+    listInstances(ctx.home).some((i) => !i.main) ||
+    Object.keys(readFolders(ctx.home).map).length > 0 ||
+    ("unmapped" in folderBinding && folderBinding.reason !== "no_main");
+  const folderLine = showFolderLine
+    ? folderBindingHint(
+        ctx.style,
+        tilde(ctx, ctx.cwd),
+        folderBinding,
+        ctx.busCmd,
+        terminalWidth(ctx),
+      )
+    : undefined;
+  if (folderLine) {
+    const lines = folderLine.split("\n").map((l) => l.trimStart());
+    if ("unmapped" in folderBinding && folderBinding.reason !== "none")
+      warn(lines);
+    else say(ctx, lines);
+  }
 
   const allow = globalFile(ctx.home);
   const list = readGlobalDirs(allow);

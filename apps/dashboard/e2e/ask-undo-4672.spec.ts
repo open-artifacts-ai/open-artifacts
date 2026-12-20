@@ -224,5 +224,83 @@ for (const shelf of [320, 360]) {
     expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
       true,
     );
+    // Hover the comment and confirm quick reactions never intercept Undo send or
+    // Send now at 90% button height.
+    const commentKey = await bar
+      .locator("xpath=ancestor::*[@data-comment][1]")
+      .getAttribute("data-comment");
+    if (!commentKey) throw new Error("Missing data-comment id");
+    const stableComment = panel.locator(`[data-comment="${commentKey}"]`);
+    await stableComment.hover();
+    for (const label of ["Undo send", "Send now"]) {
+      const btn = bar.getByRole("button", { name: label });
+      await expect(btn).toBeVisible();
+      const hitSelf = await btn.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height * 0.9;
+        const hit = document.elementFromPoint(x, y);
+        return hit === el || el.contains(hit);
+      });
+      expect(hitSelf, `${label} intercepted on hover at ${shelf}px`).toBe(true);
+    }
+    // After sending (during the 5-minute post-send Unsend window), Quick
+    // reactions AND post-send footer buttons must stay hit-testable on hover.
+    await page.clock.resume();
+    await bar.getByRole("button", { name: "Send now" }).click();
+    const sent = panel.locator(".snack.sent");
+    await expect(sent).toBeVisible();
+    await stableComment.hover();
+    const quickReact = stableComment.locator(
+      'button[data-reaction-quick="👍"]',
+    );
+    await expect(quickReact).toBeVisible();
+    await expect(stableComment.locator("[data-reaction-bar]")).not.toHaveCSS(
+      "visibility",
+      "hidden",
+    );
+    await expect
+      .poll(() =>
+        quickReact.evaluate((el) => {
+          if (getComputedStyle(el).opacity === "0") return false;
+          const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            r.left + r.width / 2,
+            r.top + r.height / 2,
+          );
+          return hit === el || el.contains(hit);
+        }),
+      )
+      .toBe(true);
+    for (const label of ["Unsend", "Add to your answer"]) {
+      const target = stableComment.getByRole("button", { name: label });
+      if ((await target.count()) === 0) continue;
+      const ok = await target.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          r.left + r.width / 2,
+          r.top + r.height * 0.9,
+        );
+        return hit === el || el.contains(hit);
+      });
+      expect(ok, `${label} intercepted post-send at ${shelf}px`).toBe(true);
+    }
+    // After Unsend, Quick reactions must still be hit-testable on hover.
+    await sent.getByRole("button", { name: "Unsend" }).click();
+    await expect(sent).toHaveCount(0);
+    await stableComment.hover();
+    await expect
+      .poll(() =>
+        quickReact.evaluate((el) => {
+          if (getComputedStyle(el).opacity === "0") return false;
+          const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            r.left + r.width / 2,
+            r.top + r.height / 2,
+          );
+          return hit === el || el.contains(hit);
+        }),
+      )
+      .toBe(true);
   });
 }

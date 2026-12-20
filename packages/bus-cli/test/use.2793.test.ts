@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -8,8 +9,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  changedSuggestionNote,
+  folderHomeLookup,
   foldersFile,
+  NO_INSTANCE,
   readFolders,
+  resolveFolderHome,
   saveInstance,
   writeFolders,
 } from "@oa/bus-daemon";
@@ -65,6 +70,11 @@ describe("oa-bus use (#2793 S2)", () => {
   it("parses use, use <name> and use --none", () => {
     expect(parse(["use"])).toMatchObject({ cmd: "use", none: false });
     expect(parse(["use", "work"])).toMatchObject({ cmd: "use", name: "work" });
+    expect(parse(["use", ""])).toMatchObject({
+      cmd: "use",
+      name: "",
+      none: false,
+    });
     expect(parse(["use", "--none"])).toMatchObject({ cmd: "use", none: true });
     expect(() => parse(["use", "work", "--none"])).toThrow(/usage/);
     expect(() => parse(["use", "--yes"])).toThrow(/does not apply/);
@@ -110,7 +120,7 @@ describe("oa-bus use (#2793 S2)", () => {
     expect(await use({ name: "work", none: false }, ctx)).toBe(0);
   });
 
-  it("a single-instance home says so and writes nothing", async () => {
+  it("a single-instance home says so and writes nothing, but honors --none and restores with use main (#5288 H2)", async () => {
     const { ctx } = setup();
     const solo = fakeCtx({ stdinIsTTY: true }, true);
     mkdirSync(solo.home, { recursive: true });
@@ -119,9 +129,295 @@ describe("oa-bus use (#2793 S2)", () => {
       JSON.stringify({ hub: "https://main.example.com", machine_token: OTHER }),
       { mode: 0o600 },
     );
-    expect(await use({ name: "main", none: false }, solo)).toBe(0);
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-solo-")));
+    (solo as { cwd: string }).cwd = dir;
+    // Unknown or empty instance name is rejected even in single-instance mode.
+    expect(await use({ name: "nope", none: false }, solo)).toBe(1);
+    expect(await use({ name: "", none: false }, solo)).toBe(1);
     expect(existsSync(foldersFile(solo.home))).toBe(false);
+    expect(await use({ name: "main", none: false }, solo)).toBe(0);
+    expect(solo.out().join("\n")).toContain("this folder already uses it");
+    expect(solo.out().join("\n")).not.toContain("every folder uses it");
+    expect(existsSync(foldersFile(solo.home))).toBe(false);
+    // Explicit --none persists on single-instance setups.
+    expect(await use({ none: true }, solo)).toBe(0);
+    expect(readFolders(solo.home).map).toEqual({ [dir]: NO_INSTANCE });
+    expect(resolveFolderHome(dir, solo.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    // `use main` replaces the opt-out cleanly.
+    expect(await use({ name: "main", none: false }, solo)).toBe(0);
+    expect(readFolders(solo.home).map).toEqual({ [dir]: "main" });
+    expect(resolveFolderHome(dir, solo.home)).toEqual({
+      instance: "main",
+      source: "single",
+    });
+
+    // Inherited worktree opt-out: bare `use` does not falsely claim every folder uses main,
+    // and `use main` overrides the inherited opt-out cleanly.
+    const primary = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-wt-p-")));
+    const wt = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-wt-c-")));
+    const admin = join(primary, ".git", "worktrees", "c");
+    mkdirSync(admin, { recursive: true });
+    writeFileSync(join(wt, ".git"), `gitdir: ${admin}\n`, { mode: 0o600 });
+    writeFileSync(join(admin, "gitdir"), `${join(wt, ".git")}\n`, {
+      mode: 0o600,
+    });
+    writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n", {
+      mode: 0o600,
+    });
+    writeFolders(
+      { map: { [primary]: NO_INSTANCE }, no: {}, seen: {} },
+      solo.home,
+    );
+    (solo as { cwd: string }).cwd = wt;
+    solo.readLine = vi.fn(async () => "");
+    expect(await use({ none: false }, solo)).toBe(0);
+    expect(solo.out().join("\n")).toContain("1. main");
+    expect(await use({ name: "main", none: false }, solo)).toBe(0);
+    expect(resolveFolderHome(wt, solo.home)).toEqual({
+      instance: "main",
+      source: "single",
+    });
     expect(ctx).toBeTruthy();
+  });
+
+  it("replaces equivalent normalized keys atomically when saving (#5288 R2)", async () => {
+    const s = setup();
+    writeFolders(
+      { map: { [`${s.dir}/`]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [s.dir]: "main" });
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+  });
+
+  it("clears deeper nested keys under the repo root across git discovery transitions (#5288 H2 R3)", async () => {
+    const s = setup();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-git-")));
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    const nested = join(repo, "packages", "sub");
+    mkdirSync(nested, { recursive: true });
+    (s.ctx as { cwd: string }).cwd = nested;
+
+    // Transition 1: deeper `main` recorded without git discovery -> `use --none` with git discovery.
+    writeFolders({ map: { [nested]: "main" }, no: {}, seen: {} }, s.ctx.home);
+    expect(await use({ none: true }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: NO_INSTANCE });
+    expect(resolveFolderHome(nested, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+
+    // Transition 2: deeper `:none` recorded without git discovery -> `use main` with git discovery.
+    writeFolders(
+      { map: { [nested]: NO_INSTANCE }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: "main" });
+    expect(resolveFolderHome(nested, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+
+    // H2 R4: intermediate ancestor opt-out (/repo/packages -> :none) must be
+    // preserved when updating a nested package (/repo/packages/bus-daemon -> main),
+    // keeping sibling /repo/packages/bus-ipc opted out.
+    const pkgs = join(repo, "packages");
+    const busDaemon = join(pkgs, "bus-daemon");
+    const busIpc = join(pkgs, "bus-ipc");
+    mkdirSync(busDaemon, { recursive: true });
+    mkdirSync(busIpc, { recursive: true });
+    writeFolders(
+      { map: { [pkgs]: NO_INSTANCE, [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    (s.ctx as { cwd: string }).cwd = busDaemon;
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(resolveFolderHome(busDaemon, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+    expect(resolveFolderHome(pkgs, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(resolveFolderHome(busIpc, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+
+    // H2 R5: repository-root opt-out (/repo -> :none) must ALSO be preserved
+    // when updating a nested override (/repo/packages/bus-daemon -> main),
+    // keeping sibling /repo/packages/bus-ipc opted out.
+    writeFolders(
+      { map: { [repo]: NO_INSTANCE, [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    (s.ctx as { cwd: string }).cwd = busDaemon;
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(resolveFolderHome(busDaemon, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+    expect(resolveFolderHome(repo, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(resolveFolderHome(busIpc, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+
+    // Interactive prompt uses effective target key (busDaemon, not repo).
+    s.ctx.readLine = vi.fn(async () => "");
+    expect(await use({ none: false }, s.ctx)).toBe(0);
+    expect(s.ctx.out().join("\n")).toContain(
+      `Which instance should ${busDaemon} use?`,
+    );
+  });
+
+  it("reloads folders.json after readLine so pressing Enter never erases a concurrent opt-out (#5288 R5)", async () => {
+    const s = setup();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-conc-")));
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    const busIpc = join(repo, "packages", "bus-ipc");
+    mkdirSync(busIpc, { recursive: true });
+    writeFolders({ map: { [repo]: "work" }, no: {}, seen: {} }, s.ctx.home);
+    writeFileSync(
+      join(repo, ".oa-bus.json"),
+      JSON.stringify({ instance: "https://new.example.com" }),
+      { mode: 0o600 },
+    );
+    (s.ctx as { cwd: string }).cwd = repo;
+    // Mutate folders.json concurrently while interactive prompt is open, then press Enter.
+    s.ctx.readLine = vi.fn(async () => {
+      const cur = readFolders(s.ctx.home);
+      writeFolders(
+        { ...cur, map: { ...cur.map, [busIpc]: NO_INSTANCE } },
+        s.ctx.home,
+      );
+      return "";
+    });
+    expect(await use({ none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map[busIpc]).toBe(NO_INSTANCE);
+    expect(resolveFolderHome(busIpc, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(readFolders(s.ctx.home).seen[repo]).toBe("https://new.example.com");
+  });
+
+  it("refuses interactive selection if concurrent edits widen the prompted scope (#5288 R6)", async () => {
+    const s = setup();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-widen-")));
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    const busDaemon = join(repo, "packages", "bus-daemon");
+    const busIpc = join(repo, "packages", "bus-ipc");
+    mkdirSync(busDaemon, { recursive: true });
+    mkdirSync(busIpc, { recursive: true });
+    writeFolders(
+      { map: { [repo]: NO_INSTANCE, [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    (s.ctx as { cwd: string }).cwd = busDaemon;
+    // Concurrently remove the nested override during readLine, then select `1` (main).
+    s.ctx.readLine = vi.fn(async () => {
+      writeFolders(
+        { map: { [repo]: NO_INSTANCE }, no: {}, seen: {} },
+        s.ctx.home,
+      );
+      return "1";
+    });
+    expect(await use({ none: false }, s.ctx)).toBe(1);
+    expect(s.ctx.err().join("\n")).toContain("scope would change");
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: NO_INSTANCE });
+    expect(resolveFolderHome(busIpc, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+  });
+
+  it("interactive numbered selection cleans up deeper key on discovery transition and aligns suggestion history (#5288 R7)", async () => {
+    const s = setup();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-disc-")));
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    const busDaemon = join(repo, "packages", "bus-daemon");
+    mkdirSync(busDaemon, { recursive: true });
+    (s.ctx as { cwd: string }).cwd = busDaemon;
+
+    // Outcome 1: starting with only nested `work`, interactively selecting `1` (main)
+    // removes the nested key and binds `repo -> main` with exit 0.
+    writeFolders(
+      { map: { [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    s.ctx.readLine = vi.fn(async () => "1");
+    expect(await use({ none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: "main" });
+    expect(resolveFolderHome(busDaemon, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+
+    // Outcome 2: starting with only nested `work` and a changed suggestion,
+    // interactively selecting `2` (work) cleans up the nested key and records
+    // `seen[repo]` so `changedSuggestionNote` does not re-emit.
+    const sug = "https://work.example.com";
+    writeFileSync(
+      join(repo, ".oa-bus.json"),
+      JSON.stringify({ instance: sug }),
+      { mode: 0o600 },
+    );
+    writeFolders(
+      { map: { [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    s.ctx.readLine = vi.fn(async () => "2");
+    expect(await use({ none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: "work" });
+    expect(readFolders(s.ctx.home).seen[repo]).toBe(sug);
+    expect(changedSuggestionNote(busDaemon, s.ctx.home, repo)).toBeUndefined();
+  });
+
+  it("does not persist seen[key] suggestion history when a selection is rejected (#5288 R4)", async () => {
+    const s = setup();
+    writeFolders({ map: { [s.dir]: "work" }, no: {}, seen: {} }, s.ctx.home);
+    s.writeSuggest({ instance: "https://new.example.com" });
+    // Rejected unknown name leaves seen untouched.
+    expect(await use({ name: "nope", none: false }, s.ctx)).toBe(1);
+    expect(readFolders(s.ctx.home).seen).toEqual({});
+    // Rejected unenrolled main leaves seen untouched.
+    writeFileSync(
+      join(s.ctx.home, "machine.json"),
+      JSON.stringify({ hub: "https://main.example.com" }),
+      { mode: 0o600 },
+    );
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(1);
+    expect(readFolders(s.ctx.home).seen).toEqual({});
+  });
+
+  it("refuses selecting main when main is not enrolled (named and interactive) (#5288 R3)", async () => {
+    const s = setup({ answers: ["1"] });
+    // Overwrite machine.json with hub only (no machine_token).
+    writeFileSync(
+      join(s.ctx.home, "machine.json"),
+      JSON.stringify({ hub: "https://main.example.com" }),
+      { mode: 0o600 },
+    );
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(1);
+    expect(s.ctx.err().join("\n")).toContain("not enrolled");
+    expect(existsSync(foldersFile(s.ctx.home))).toBe(false);
+
+    // Interactive pick of "1" (main) is also refused.
+    expect(await use({ none: false }, s.ctx)).toBe(1);
+    expect(existsSync(foldersFile(s.ctx.home))).toBe(false);
   });
 
   it("marks the suggested instance only on an exact canonical address", async () => {
@@ -206,15 +502,57 @@ describe("oa-bus use (#2793 S2)", () => {
     expect(readFolders(s.ctx.home).map).toEqual({ [s.dir]: "work" });
   });
 
-  it("use --none remembers a no, and the hint is not offered again", async () => {
+  it("use --none remembers a no, records explicit opt-out, and the hint is not offered again", async () => {
     const s = setup({ suggest: "https://work.example.com", answers: ["", ""] });
     expect(await use({ none: true }, s.ctx)).toBe(0);
     expect(readFolders(s.ctx.home).no).toEqual({
       [s.dir]: "https://work.example.com",
     });
-    expect(readFolders(s.ctx.home).map).toEqual({});
+    expect(readFolders(s.ctx.home).map).toEqual({ [s.dir]: NO_INSTANCE });
+    expect(folderHomeLookup(s.ctx.home)(s.dir)).toEqual({ unmapped: true });
     await use({ none: false }, s.ctx);
     expect(s.ctx.out().join("\n")).not.toMatch(/suggested by this repo/);
+  });
+
+  it("use --none without a suggestion opts the folder out, and use <name> replaces or overrides it (#5288)", async () => {
+    const s = setup();
+    const child = join(s.dir, "sub");
+    mkdirSync(child);
+    // Default before opt-out is main.
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "default",
+    });
+    // Opt out the parent folder.
+    expect(await use({ none: true }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [s.dir]: NO_INSTANCE });
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(resolveFolderHome(child, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    // Deeper explicit mapping overrides the parent --none opt-out.
+    (s.ctx as { cwd: string }).cwd = child;
+    expect(await use({ name: "work", none: false }, s.ctx)).toBe(0);
+    expect(resolveFolderHome(child, s.ctx.home)).toEqual({
+      instance: "work",
+      source: "explicit",
+    });
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    // Running use <name> on the opted-out folder replaces --none cleanly.
+    (s.ctx as { cwd: string }).cwd = s.dir;
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map[s.dir]).toBe("main");
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
   });
 
   it("refuses to cut an address over 120 characters", async () => {

@@ -26,6 +26,7 @@ await build({
     rollupOptions: {
       external: ["electron", /^node:/],
       output: {
+        codeSplitting: false,
         format: "es",
         entryFileNames: "electron-main.mjs",
       },

@@ -63,6 +63,7 @@ import {
   storeCall as call,
   decisionSubscriptionsEnabled,
   designBoardInVersion,
+  markThreadInboxItemsDone,
   matchesLiveQuote,
   type PageProof,
   pageOf,
@@ -340,7 +341,7 @@ const faceViewer = (v: CommentViewer, hostedInstall?: boolean): FaceViewer => ({
 const rateKeyOf = (w: CommentWho): string =>
   w.kind === "user" ? `u:${w.id}` : w.rate;
 
-const actorOf = (w: CommentWho): StoredActor =>
+const actorOf = (w: CommentWho, author?: StoredParticipant): StoredActor =>
   w.kind === "user"
     ? {
         kind: "user",
@@ -361,6 +362,9 @@ const actorOf = (w: CommentWho): StoredActor =>
                         name: w.agent.identity.name,
                         kind: w.agent.identity.kind,
                         namespace: w.agent.identity.namespace,
+                        ...(author && roleIdFromKey(author.key)
+                          ? { roleName: author.name }
+                          : {}),
                       },
                     }
                   : {}),
@@ -1954,6 +1958,10 @@ const commentOfRaw = (
   users: Ctx,
 ): Comment => {
   const author = authorView(c.author, viewer, users, c.createdAt);
+  // Older replies can carry a spurious offline notice for Assistant.
+  const notified = c.notified?.filter(
+    (m) => !isHostedAiAgentKey(m.key) && !isHostedAiIdentity(m.identity),
+  );
   const shown = (c.mentions ?? []).map((m) =>
     agentName(
       currentName(m, users),
@@ -2108,9 +2116,9 @@ const commentOfRaw = (
           },
         }
       : {}),
-    ...(c.notified?.length && !outsider(viewer) && viewer.userId !== null
+    ...(notified?.length && !outsider(viewer) && viewer.userId !== null
       ? {
-          notified: c.notified.map((m) => ({
+          notified: notified.map((m) => ({
             key: m.key,
             name: agentName(
               currentName(m, users),
@@ -3782,6 +3790,7 @@ async function addThreadInner(
   const pageIdentity = page
     ? r.extras?.mentions?.find((m) => m.key === page.key)?.identity
     : undefined;
+  const [author] = await authorParticipant(env, a.id, who);
   const participants = [
     ...r.participants,
     ...(page
@@ -3793,7 +3802,7 @@ async function addThreadInner(
           },
         ]
       : []),
-    ...(await authorParticipant(env, a.id, who)),
+    ...(author ? [author] : []),
   ];
   // #2508: the pictures are claimed (yours, uploaded, unused, this page)
   // before the comment is written, and given back if it never is.
@@ -3816,7 +3825,7 @@ async function addThreadInner(
               commentId: opts.preallocatedIds.commentId,
             }
           : {}),
-        actor: actorOf(who),
+        actor: actorOf(who, author),
         rate: rateKeyOf(who),
         counted: true,
         anchor,
@@ -4065,15 +4074,10 @@ async function threadReply(
     const typed = isTyped(c.author);
     let senderGate: MentionGate | undefined;
     let outside: boolean | undefined;
-    let seenHostedAi = r.agents.some((x) => isHostedAiAgentKey(x.agent.key));
-    const hasCanonicalHosted = due.some((p) => isHostedAiAgentKey(p.key));
     for (const p of due) {
+      // Older runtimes can still return Assistant. Release any hold below.
+      if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) continue;
       if (shadowedByRole(p, roleScope, lctx)) continue;
-      if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
-        if (hasCanonicalHosted && !isHostedAiAgentKey(p.key)) continue;
-        if (seenHostedAi) continue;
-        seenHostedAi = true;
-      }
       if (p.owner !== c.author.ref) {
         if (!typed) continue;
         // Another person's agent: not for an outside member, and under the mention limits.
@@ -4303,7 +4307,7 @@ async function addReplyInner(
   );
   let c: StoredComment & { replayed?: true };
   try {
-    const actor = actorOf(who);
+    const actor = actorOf(who, me);
     c = await call(() =>
       stub(env, artifactId).commentsReply({
         mobile: opts.mobile,
@@ -5459,6 +5463,9 @@ export async function setStatus(
     async (t, changed) => {
       onChanged?.(changed);
       await indexStatus(env, artifactId, threadId, status);
+      if (status === "resolved" && who.kind === "user" && !who.agent) {
+        await markThreadInboxItemsDone(env, who.id, artifactId, threadId);
+      }
       invalidateAskSlotsCache(artifactId, env);
       return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
     },

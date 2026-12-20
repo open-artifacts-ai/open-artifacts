@@ -15,6 +15,13 @@ function storedUpdates(page: Page) {
   return () => n;
 }
 
+async function expectStored(page: Page, stored: () => number) {
+  // An ACK can belong to a prefix. Once the full edit is visible, wait for
+  // the room to clear its batch, socket buffer and all outstanding ACKs.
+  await expect.poll(stored).toBeGreaterThan(0);
+  await expect(page.locator(".oa-doc:not([data-reload-guard])")).toBeVisible();
+}
+
 test("Docs editor saves through the real local room and survives reload", async ({
   page,
   member,
@@ -31,10 +38,9 @@ test("Docs editor saves through the real local room and survives reload", async 
   await editor.click();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.type(" Locally saved proof.");
-  await expect.poll(stored).toBeGreaterThan(0);
   await expect(editor).toContainText("Locally saved proof.");
-  // Main's quiet chrome (#4139) hides normal Saved/Saving. The wire ACK above
-  // proves storage; the reload below independently proves the edit survives.
+  await expectStored(page, stored);
+  // Main's quiet chrome (#4139) hides normal Saved/Saving.
   await expect(page.locator(".oa-docstate")).toHaveCount(0);
   await expect(
     page.getByRole("status").filter({ hasText: /Saving|Saved/ }),
@@ -95,7 +101,8 @@ test("real local comment anchor survives a remote edit and reload", async ({
       selection?.addRange(range);
     });
   await remote.keyboard.insertText("Remote prefix. ");
-  await expect.poll(stored).toBeGreaterThan(0);
+  await expect(editor).toContainText("Remote prefix.");
+  await expectStored(remote, stored);
   await expect
     .poll(() =>
       page.locator(".ProseMirror").evaluate((node) => {
@@ -112,6 +119,7 @@ test("real local comment anchor survives a remote edit and reload", async ({
   );
   await remote.close();
   await page.reload();
+  await expect(page.locator(".ProseMirror")).toContainText("Remote prefix.");
   await expect(page.locator(".oa-doc-anchor")).toContainText(
     "Original paragraph.",
   );

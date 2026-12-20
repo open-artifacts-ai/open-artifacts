@@ -18,6 +18,7 @@ import { useDocumentTitle } from "../../layout/useDocumentTitle";
 import { AppLink } from "../../library/AppLink";
 import { AgentTile } from "../comments/AuthorFace";
 import { Connection, useAgentProfile } from "./Profile";
+import "./agentProfilePage.css";
 
 // Keep the ref stable so polling the profile never steals focus.
 function focusBack(link: HTMLAnchorElement | null) {
@@ -105,7 +106,10 @@ export function AgentProfilePage() {
   const bus = canUseBus(me);
   const mine = profile.mine;
   return (
-    <div className="oa-presence vp-page">
+    <div
+      className="oa-presence vp-page"
+      data-agent-profile={standalone || undefined}
+    >
       <nav className="vp-nav" aria-label="Agent profile">
         <AppLink
           ref={standalone ? focusBack : undefined}
@@ -137,35 +141,42 @@ export function AgentProfilePage() {
         )}
       </nav>
       <div className="vp-detail">
-        <div className="vp-flex">
-          <AgentTile animal={profile.animal} size={48} />
+        <div className={standalone ? "vp-flex vp-card" : "vp-flex"}>
+          <AgentTile animal={profile.animal} size={standalone ? 36 : 48} />
           <div className="vp-grow">
             <h1>
-              {profile.name} <span className="vp-badge">agent</span>
+              {profile.name}{" "}
+              {!standalone && <span className="vp-badge">agent</span>}
             </h1>
-            <p className="vp-small">for {profile.owner}</p>
+            {standalone ? (
+              <small>{["Agent", mine?.app].filter(Boolean).join(" · ")}</small>
+            ) : (
+              <p className="vp-small">for {profile.owner}</p>
+            )}
           </div>
           <strong className="vp-connection">
             <Connection profile={profile} />
           </strong>
         </div>
         {mine && (
-          <section className="vp-card">
-            <h2>
-              {standalone && profile.state === "away" ? "Last report" : "Now"}
-            </h2>
-            {mine.status && <p className="vp-report">{mine.status}</p>}
-            <small>
-              {[
-                mine.status && `Reported by ${profile.name}`,
-                mine.lastActiveAt &&
-                  `Last active ${agoText(mine.lastActiveAt)}`,
-              ]
-                .filter(Boolean)
-                .join(" · ") || "No status reported."}
-            </small>
+          <section className={standalone ? undefined : "vp-card"}>
+            <div className={standalone ? "vp-card" : undefined}>
+              <h2>
+                {standalone && profile.state === "away" ? "Last report" : "Now"}
+              </h2>
+              {mine.status && <p className="vp-report">{mine.status}</p>}
+              <small>
+                {[
+                  mine.status && `Reported by ${profile.name}`,
+                  mine.lastActiveAt &&
+                    `Last active ${agoText(mine.lastActiveAt)}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "No status reported."}
+              </small>
+            </div>
             {(mine.machine || mine.app || mine.namespace) && (
-              <div className="vp-foot">
+              <div className={standalone ? "vp-card" : "vp-foot"}>
                 <h2>Where it runs</h2>
                 <dl>
                   {mine.machine && (

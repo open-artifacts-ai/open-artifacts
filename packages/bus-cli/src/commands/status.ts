@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import {
   canonicalAddress,
-  folderHomeLookup,
   listInstances,
+  NO_INSTANCE,
   readFolders,
+  resolveFolderHome,
   resolveNamespace,
 } from "@oa/bus-daemon";
 import { type StatusReply, stripTerminalControls } from "@oa/bus-ipc";
@@ -26,6 +27,7 @@ import {
   type AttentionItem,
   classifyAgent,
   cleanText,
+  folderBindingHint,
   type InstanceDetailRow,
   type InstanceView,
   isUnnamedHidden,
@@ -41,7 +43,6 @@ import {
   type StatusNamespaceBlock,
   shortNamespace,
   terminalWidth,
-  unmappedFolderHint,
   type Verdict,
 } from "./status-view.ts";
 
@@ -228,6 +229,9 @@ export const updateTarget = async (
   return newest !== undefined && !semverGte(mine, newest) ? newest : undefined;
 };
 
+const formatFolderTarget = (name: string): string =>
+  name === NO_INSTANCE ? "none (--none)" : name;
+
 const FOLDERS_SHOWN = 50;
 
 /**
@@ -280,7 +284,7 @@ export function instanceBlocks(
               .slice(0, FOLDERS_SHOWN)
               .map(
                 ([dir, name]) =>
-                  `  ${clean(tilde(ctx, dir))} -> ${clean(name)}`,
+                  `  ${clean(tilde(ctx, dir))} -> ${clean(formatFolderTarget(name))}`,
               ),
             ...(map.length > FOLDERS_SHOWN
               ? [`  and ${map.length - FOLDERS_SHOWN} more`]
@@ -609,9 +613,34 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
   const foldersMap = readFolders(ctx.home).map;
   const sortedFolders = Object.entries(foldersMap)
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([dir, name]): [string, string] => [tilde(ctx, dir), name]);
+    .map(([dir, name]): [string, string] => [
+      tilde(ctx, dir),
+      formatFolderTarget(name),
+    ]);
   const m = readMachine(ctx.home);
   if (m.state !== "ok") {
+    const configured = listInstances(ctx.home).filter((i) => !i.main);
+    const hasConfiguredFolders =
+      configured.length > 0 || sortedFolders.length > 0;
+    const secondaryDetails: InstanceDetailRow[] = configured.map((inst) => ({
+      name: inst.name,
+      url: canonicalAddress(inst.hub) ?? inst.hub,
+      main: false,
+      connected: false,
+      revoked: false,
+      agents: 0,
+      guests: [],
+    }));
+    const folderHint =
+      !opts.json && hasConfiguredFolders
+        ? folderBindingHint(
+            ctx.style,
+            tilde(ctx, ctx.cwd),
+            resolveFolderHome(ctx.cwd, ctx.home),
+            ctx.busCmd,
+            width,
+          )
+        : undefined;
     const attention: AttentionItem[] = [
       {
         problem: "This computer is not connected to a bus.",
@@ -627,7 +656,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
             verdict: "down",
             machine: null,
             daemon: "unregistered",
-            instanceDetails: [],
+            instanceDetails: secondaryDetails,
             folders: foldersMap,
             attention,
             currentNs: null,
@@ -641,12 +670,31 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
       );
       return 1;
     }
+    if (opts.instances && hasConfiguredFolders) {
+      say(
+        ctx,
+        renderInstancesDetail(
+          ctx.style,
+          secondaryDetails,
+          sortedFolders,
+          folderHint,
+          width,
+        ),
+      );
+      return 1;
+    }
     say(
       ctx,
       renderStatusScreen(ctx.style, {
         version: ctx.version,
         verdict: "down",
-        instances: [],
+        instances: secondaryDetails.map((i) => ({
+          name: i.name,
+          host: hostOf(i.url),
+          ok: false,
+          reason: "can't reach" as const,
+        })),
+        folderHint,
         busCmd: ctx.busCmd,
         now: ctx.now(),
         width,
@@ -659,10 +707,15 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
   // #3714: the hubs can be healthy while this folder has nowhere to join.
   // Use the daemon's lookup (including worktree inheritance), without changing
   // the machine-wide verdict or the status --json contract.
-  const folderHint =
-    !opts.json && "unmapped" in folderHomeLookup(ctx.home)(ctx.cwd)
-      ? unmappedFolderHint(ctx.style, tilde(ctx, ctx.cwd), ctx.busCmd, width)
-      : undefined;
+  const folderHint = opts.json
+    ? undefined
+    : folderBindingHint(
+        ctx.style,
+        tilde(ctx, ctx.cwd),
+        resolveFolderHome(ctx.cwd, ctx.home),
+        ctx.busCmd,
+        width,
+      );
   if (m.revoked) {
     const instances = buildInstances(ctx, m.hub, true);
     const instanceDetails = buildInstanceDetails(ctx, m.hub, true);
@@ -764,6 +817,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
           instanceDetails,
           sortedFolders,
           folderHint,
+          width,
         ),
       );
       return 1;
@@ -866,6 +920,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
           instanceDetails,
           sortedFolders,
           folderHint,
+          width,
         ),
       );
     }

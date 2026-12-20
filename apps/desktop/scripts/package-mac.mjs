@@ -22,6 +22,7 @@ import { hasPreloads, stagePreloads } from "./desktop-preloads.mjs";
 import { resolveDesktopVersion } from "./desktop-version.mjs";
 import { ensureElectronBinary } from "./ensure-electron.mjs";
 import { stageBusRuntime } from "./stage-bus.mjs";
+import { writeUpdateConfig } from "./update-config.mjs";
 
 export { resolveDesktopVersion };
 
@@ -723,6 +724,7 @@ export async function packageMacApp(opts = {}) {
     "packaging",
     "entitlements.mac.inherit.plist",
   );
+  if (signing) writeUpdateConfig(join(appBundlePath, "Contents", "Resources"));
   signMacAppBundle(
     appBundlePath,
     identity,
@@ -774,6 +776,17 @@ export async function packageMacApp(opts = {}) {
       { stdio: "inherit" },
     );
     notarizeMacRelease(dmgPath, appBundlePath, signing);
+    const zipName = dmgName.replace(/\.dmg$/, ".zip");
+    const zipPath = join(releaseDir, zipName);
+    execFileSync("/usr/bin/ditto", [
+      "-c",
+      "-k",
+      "--sequesterRsrc",
+      "--keepParent",
+      appBundlePath,
+      zipPath,
+    ]);
+    writeFileSync(`${zipPath}.sha256`, `${sha256File(zipPath)}  ${zipName}\n`);
   }
 
   const dmgSha256 = sha256File(dmgPath);

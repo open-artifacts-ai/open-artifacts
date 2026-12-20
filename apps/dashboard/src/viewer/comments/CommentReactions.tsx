@@ -43,12 +43,36 @@ export function ReactionQuickBar({
     const el = bar.current;
     const row = el?.closest("[data-comment]");
     if (!el || !row || !onOverlap || inline) return;
-    const chips = [...row.querySelectorAll("button[data-mention-chip]")];
-    if (reactions?.length)
-      chips.push(
-        ...row.querySelectorAll("[data-reaction-pills=inspectable] button"),
-      );
+    const queryTargets = () => {
+      const chips = [
+        ...row.querySelectorAll(
+          "button[data-mention-chip], .ask-undo .snack button, .ask-undo-actions button, .ask-undo-actions a",
+        ),
+      ];
+      if (reactions?.length)
+        chips.push(
+          ...row.querySelectorAll("[data-reaction-pills=inspectable] button"),
+        );
+      return chips;
+    };
+    const observed = new Set<Element>();
     const measure = () => {
+      const chips = queryTargets();
+      if (observer) {
+        const active = new Set<Element>(chips);
+        for (const prev of observed) {
+          if (!active.has(prev)) {
+            observer.unobserve(prev);
+            observed.delete(prev);
+          }
+        }
+        for (const chip of chips) {
+          if (!observed.has(chip)) {
+            observed.add(chip);
+            observer.observe(chip);
+          }
+        }
+      }
       const b = el.getBoundingClientRect();
       onOverlap(
         chips.some((chip) => {
@@ -62,13 +86,22 @@ export function ReactionQuickBar({
         }),
       );
     };
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(measure);
+    observer?.observe(row);
+    observer?.observe(el);
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(row);
-    observer.observe(el);
-    for (const chip of chips) observer.observe(chip);
-    return () => observer.disconnect();
+    const mutations =
+      typeof MutationObserver === "undefined"
+        ? undefined
+        : new MutationObserver(measure);
+    mutations?.observe(row, { childList: true, subtree: true });
+    return () => {
+      mutations?.disconnect();
+      observer?.disconnect();
+    };
   }, [inline, onOverlap, reactions]);
   return (
     <fieldset

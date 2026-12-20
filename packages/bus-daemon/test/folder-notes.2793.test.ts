@@ -6,14 +6,16 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callTool, TOOLS } from "@oa/bus-adapter-claude-code";
-import { ADAPTER_CAPS } from "@oa/bus-ipc";
+import { ADAPTER_CAPS, daemonLinkProof, daemonStatus } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { writeFolders } from "../src/folders.ts";
+import { NO_INSTANCE, writeFolders } from "../src/folders.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
 afterEach(stopAll);
 
+const TOKEN_A = "oa_machine_SECRETSECRETSECRET11111111111111";
 const TOKEN_B = `oa_machine_${"b".repeat(28)}7f3a`;
+const HASH_A = "a".repeat(64);
 const scratch = (p: string) => realpathSync(mkdtempSync(join(tmpdir(), p)));
 
 function twoInstanceHome() {
@@ -24,7 +26,7 @@ function twoInstanceHome() {
       hub: "https://a.example.test",
       machine_id: "m",
       label: "l",
-      machine_token: "oa_machine_SECRETSECRETSECRET",
+      machine_token: TOKEN_A,
     }),
     { mode: 0o600 },
   );
@@ -58,7 +60,11 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
     const home = twoInstanceHome();
     const dir = scratch("ob-s6-u-");
     writeFolders(
-      { map: { "/unrelated/project": "b" }, no: {}, seen: {} },
+      {
+        map: { "/unrelated/project": "b", [dir]: NO_INSTANCE },
+        no: {},
+        seen: {},
+      },
       home,
     );
     const h = await daemonHarness({
@@ -131,6 +137,7 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
       JSON.stringify({ hub: "https://private.example.test" }),
       { mode: 0o600 },
     );
+    writeFolders({ map: { "/work": NO_INSTANCE }, no: {}, seen: {} }, home);
     const h = await daemonHarness({ instancesHome: home });
     const client = await h.adapter("u2", {
       cwd: `/work/${TOKEN_B}/oa_pat_SECRET/subfolder`,
@@ -198,7 +205,7 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
         hub: "https://a.example.test",
         machine_id: "m",
         label: "l",
-        machine_token: "oa_machine_SECRETSECRETSECRET",
+        machine_token: TOKEN_A,
       }),
       { mode: 0o600 },
     );
@@ -207,7 +214,7 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
     await h.adapter("early", { cwd: dir });
     expect(h.daemon.agents.byRef("early")?.instance).toBe("main");
     await h.next("agent_up");
-    // `oa-bus add` completes: a second instance, the folder is unmapped.
+    // `oa-bus add` completes: a second instance; unmapped folders default to main (#5288).
     mkdirSync(join(home, "instances"), { recursive: true, mode: 0o700 });
     writeFileSync(
       join(home, "instances", "b.json"),
@@ -220,15 +227,160 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
       }),
       { mode: 0o600 },
     );
-    const late = await h.adapter("late", { cwd: dir });
+    await h.adapter("late", { cwd: dir });
     expect(h.daemon.agents.byRef("early")?.instance).toBe("main");
     expect(h.daemon.agents.byRef("early")?.live).toBe(true);
-    expect(h.daemon.agents.byRef("late")?.instance).toBeUndefined();
-    expect(await late.request({ type: "self", row: true })).toMatchObject({
+    expect(h.daemon.agents.byRef("late")?.instance).toBe("main");
+    // Explicit opt-out applies to new sessions without moving live ones.
+    writeFolders({ map: { [dir]: NO_INSTANCE }, no: {}, seen: {} }, home);
+    const optedOut = await h.adapter("opted-out", { cwd: dir });
+    expect(h.daemon.agents.byRef("early")?.instance).toBe("main");
+    expect(h.daemon.agents.byRef("opted-out")?.instance).toBeUndefined();
+    expect(await optedOut.request({ type: "self", row: true })).toMatchObject({
       type: "error",
       code: "hub_unavailable",
     });
     await vi.waitFor(() => expect(h.daemon.hub.open).toBe(true));
+  });
+
+  it("an opted-out Claude session after adding a secondary before daemon restart does not link on main (#5288)", async () => {
+    const home = scratch("ob-s6-prerestart-");
+    writeFileSync(
+      join(home, "machine.json"),
+      JSON.stringify({
+        hub: "https://a.example.test",
+        machine_id: "m",
+        label: "l",
+        machine_token: TOKEN_A,
+      }),
+      { mode: 0o600 },
+    );
+    const sessions = scratch("ob-s6-claude-");
+    const dir = scratch("ob-s6-optout-");
+    const h = await daemonHarness({
+      instancesHome: home,
+      claude: {
+        sessionsDir: sessions,
+        socketsDir: join(sessions, "r"),
+        syncMs: 20,
+        procStart: () => "t0",
+        isRunning: () => true,
+      },
+    });
+    // Add secondary + opt out folder while daemon is still single-lane (before restart).
+    mkdirSync(join(home, "instances"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(home, "instances", "b.json"),
+      JSON.stringify({
+        name: "b",
+        hub: "https://b.example.test",
+        machine_id: "",
+        label: "l",
+        machine_token: TOKEN_B,
+      }),
+      { mode: 0o600 },
+    );
+    writeFolders({ map: { [dir]: NO_INSTANCE }, no: {}, seen: {} }, home);
+    writeFileSync(
+      join(sessions, "4545.json"),
+      JSON.stringify({
+        pid: 4545,
+        sessionId: "so",
+        procStart: "t0",
+        name: "name-so",
+        messagingSocketPath: "",
+        cwd: dir,
+      }),
+      { mode: 0o600 },
+    );
+    await vi.waitFor(() => expect(h.daemon.agents.byRef("so")).toBeDefined());
+    expect(h.daemon.agents.byRef("so")?.instance).toBeUndefined();
+    expect(
+      await daemonLinkProof({ path: h.socketPath, pid: 4545, hash: HASH_A }),
+    ).toBe(true);
+    await h.barrier();
+    expect(h.of("link_bind")).toEqual([]);
+    const st = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    const optSession = st.claude_sessions?.find((s) => s.cwd === dir);
+    expect(optSession).toBeDefined();
+    expect(optSession?.state).not.toBe("linked");
+    expect(st.unbound_proofs).toContainEqual(
+      expect.objectContaining({ pid: 4545, cause: "unmapped_folder" }),
+    );
+
+    // Explicit mapping to the newly added secondary before restart also must not link on main.
+    const dirB = scratch("ob-s6-sec-");
+    writeFolders(
+      { map: { [dir]: NO_INSTANCE, [dirB]: "b" }, no: {}, seen: {} },
+      home,
+    );
+    writeFileSync(
+      join(sessions, "4646.json"),
+      JSON.stringify({
+        pid: 4646,
+        sessionId: "sb-pre",
+        procStart: "t0",
+        name: "name-sb-pre",
+        messagingSocketPath: "",
+        cwd: dirB,
+      }),
+      { mode: 0o600 },
+    );
+    await vi.waitFor(() =>
+      expect(h.daemon.agents.byRef("sb-pre")).toBeDefined(),
+    );
+    expect(h.daemon.agents.byRef("sb-pre")?.instance).toBeUndefined();
+    expect(
+      await daemonLinkProof({ path: h.socketPath, pid: 4646, hash: HASH_A }),
+    ).toBe(true);
+    await h.barrier();
+    expect(h.of("link_bind")).toEqual([]);
+    const st2 = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    const secSession = st2.claude_sessions?.find((s) => s.cwd === dirB);
+    expect(secSession).toBeDefined();
+    expect(secSession?.state).not.toBe("linked");
+    expect(st2.unbound_proofs).toContainEqual(
+      expect.objectContaining({ pid: 4646, cause: "unmapped_folder" }),
+    );
+
+    // Deleted/stale instance mapping before restart also holds the proof and does not link on main.
+    const dirGone = scratch("ob-s6-gone-");
+    writeFolders(
+      {
+        map: { [dir]: NO_INSTANCE, [dirB]: "b", [dirGone]: "deleted" },
+        no: {},
+        seen: {},
+      },
+      home,
+    );
+    writeFileSync(
+      join(sessions, "4747.json"),
+      JSON.stringify({
+        pid: 4747,
+        sessionId: "sgone-pre",
+        procStart: "t0",
+        name: "name-sgone-pre",
+        messagingSocketPath: "",
+        cwd: dirGone,
+      }),
+      { mode: 0o600 },
+    );
+    await vi.waitFor(() =>
+      expect(h.daemon.agents.byRef("sgone-pre")).toBeDefined(),
+    );
+    expect(h.daemon.agents.byRef("sgone-pre")?.instance).toBeUndefined();
+    expect(
+      await daemonLinkProof({ path: h.socketPath, pid: 4747, hash: HASH_A }),
+    ).toBe(true);
+    await h.barrier();
+    expect(h.of("link_bind")).toEqual([]);
+    const st3 = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    const goneSession = st3.claude_sessions?.find((s) => s.cwd === dirGone);
+    expect(goneSession).toBeDefined();
+    expect(goneSession?.state).not.toBe("linked");
+    expect(st3.unbound_proofs).toContainEqual(
+      expect.objectContaining({ pid: 4747, cause: "unmapped_folder" }),
+    );
   });
 
   it("namespace approval is read from the home instance's own file", async () => {

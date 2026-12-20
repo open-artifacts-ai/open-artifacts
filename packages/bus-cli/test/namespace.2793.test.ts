@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  NO_INSTANCE,
   namespacesFile,
   readApprovals,
   resolveNamespace,
@@ -71,8 +72,9 @@ describe("namespace approvals per instance (#2793)", () => {
     expect(readApprovals(namespacesFile(ctx.home, "work")).entries).toEqual([]);
   });
 
-  it("an unmapped folder with several instances is refused", async () => {
-    const { ctx, run } = setup(false);
+  it("an opted-out folder (--none) with several instances is refused", async () => {
+    const { ctx, ops, run } = setup(false);
+    writeFolders({ map: { [ops]: NO_INSTANCE }, no: {}, seen: {} }, ctx.home);
     expect(await run("approve", "ops")).toBe(1);
     expect(ctx.all().join("\n")).toContain("use here first");
     expect(existsSync(namespacesFile(ctx.home))).toBe(false);

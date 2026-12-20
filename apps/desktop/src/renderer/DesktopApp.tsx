@@ -4,6 +4,10 @@ import type {
   DesktopLoadError,
 } from "@oa/desktop-core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type LiveAgentSummary,
+  parseLiveAgentSummaries,
+} from "../live-agents.ts";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
@@ -412,6 +416,26 @@ function parseFolders(raw: unknown): SyncedFolderState[] {
   return out;
 }
 
+function updateDescription(raw: unknown) {
+  if (!raw || typeof raw !== "object" || !("automatic" in raw)) return;
+  if (!raw.automatic) return "Manual downloads only.";
+  if ("status" in raw) {
+    switch (raw.status) {
+      case "checking":
+        return "Checking for updates…";
+      case "downloading":
+        return "Downloading automatically…";
+      case "error":
+        return "Update failed. Try again.";
+      case "ready":
+        return "Ready to restart.";
+      case "up-to-date":
+        return "Up to date · Automatic downloads on.";
+    }
+  }
+  return "Automatic downloads on.";
+}
+
 function parseUpdateState(raw: unknown): UpdateBannerState {
   if (!raw || typeof raw !== "object") return { status: "idle" };
   const obj = raw as Record<string, unknown>;
@@ -459,6 +483,8 @@ function parseAppStatus(raw: unknown): {
   busState?: BusState;
   offline?: boolean;
   liveAgentCount?: number;
+  liveAgents?: LiveAgentSummary[];
+  updateDescription?: string;
   update?: UpdateBannerState;
 } {
   if (!raw || typeof raw !== "object") return {};
@@ -472,6 +498,9 @@ function parseAppStatus(raw: unknown): {
       Number.isFinite(obj.liveAgentCount)
         ? Math.max(0, Math.floor(obj.liveAgentCount))
         : undefined,
+    liveAgents:
+      "liveAgents" in obj ? parseLiveAgentSummaries(obj.liveAgents) : undefined,
+    updateDescription: updateDescription(obj.update),
     update: obj.update !== undefined ? parseUpdateState(obj.update) : undefined,
   };
 }
@@ -526,6 +555,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
+  const liveAgentCountRef = useRef(0);
+  const [liveAgents, setLiveAgents] = useState<LiveAgentSummary[]>([]);
   const [tabSnapshot, setTabSnapshot] =
     useState<TabBarSnapshot>(EMPTY_TAB_SNAPSHOT);
   const [checkingApps, setCheckingApps] = useState(false);
@@ -558,6 +589,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [selectedFolderId, setSelectedFolderId] = useState<string>();
   const [folders, setFolders] = useState<SyncedFolderState[]>([]);
   const folderRefresh = useRef(0);
+  const [updateDetail, setUpdateDetail] = useState<string>();
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
   });
@@ -615,6 +647,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setDuplicateId(undefined);
           setSelectedFolderId(undefined);
           setLocalSyncEnabled(false);
+          liveAgentCountRef.current = 0;
+          setLiveAgentCount(0);
+          setLiveAgents([]);
           setScreen("signin");
           return;
         }
@@ -665,10 +700,23 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (appStatus.busState === "running") setConnectorOutcomes(clearPaused);
         if (appStatus.offline !== undefined) setOffline(appStatus.offline);
         if (appStatus.liveAgentCount !== undefined) {
+          const prevCount = liveAgentCountRef.current;
+          liveAgentCountRef.current = appStatus.liveAgentCount;
           setLiveAgentCount(appStatus.liveAgentCount);
+          if (appStatus.liveAgents !== undefined) {
+            setLiveAgents(appStatus.liveAgents);
+          } else if (
+            appStatus.liveAgentCount === 0 ||
+            appStatus.liveAgentCount !== prevCount
+          ) {
+            setLiveAgents([]);
+          }
+        } else if (appStatus.liveAgents !== undefined) {
+          setLiveAgents(appStatus.liveAgents);
         }
         if (appStatus.update !== undefined) {
           setUpdateState(appStatus.update);
+          setUpdateDetail(appStatus.updateDescription);
         }
 
         setScreen((prev) =>
@@ -740,6 +788,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     });
     const unsubState = bridge.events.onStateChanged((payload) => {
       if (payload && typeof payload === "object") {
+        if ("update" in payload) {
+          setUpdateState(parseUpdateState(payload.update));
+          setUpdateDetail(updateDescription(payload.update));
+          return;
+        }
         if ("importState" in payload) {
           modal.current.importing = !!payload.importState;
           setImportState(payload.importState as ImportState | null);
@@ -785,9 +838,18 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
         if (
           "liveAgentCount" in payload &&
-          typeof payload.liveAgentCount === "number"
+          typeof payload.liveAgentCount === "number" &&
+          Number.isFinite(payload.liveAgentCount)
         ) {
-          setLiveAgentCount(payload.liveAgentCount);
+          const nextCount = Math.max(0, Math.floor(payload.liveAgentCount));
+          const prevCount = liveAgentCountRef.current;
+          liveAgentCountRef.current = nextCount;
+          setLiveAgentCount(nextCount);
+          if ("liveAgents" in payload) {
+            setLiveAgents(parseLiveAgentSummaries(payload.liveAgents));
+          } else if (nextCount === 0 || nextCount !== prevCount) {
+            setLiveAgents([]);
+          }
           return;
         }
         if ("screen" in payload && payload.screen === "quick-open") {
@@ -974,6 +1036,43 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     },
     [bridge, refreshState],
   );
+
+  const handleOpenAgents = useCallback(() => {
+    if (!workspaceOrigin) return;
+    let targetOrigin: string;
+    try {
+      targetOrigin = new URL(workspaceOrigin).origin;
+    } catch {
+      return;
+    }
+    const allTabs = [
+      tabSnapshot.homeTab,
+      ...tabSnapshot.visibleTabs,
+      ...tabSnapshot.overflowTabs,
+    ];
+    const existing = allTabs.find((tab) => {
+      if (tab.zone !== "server") return false;
+      try {
+        const parsed = new URL(tab.url);
+        return (
+          parsed.origin === targetOrigin &&
+          parsed.pathname.replace(/\/+$/, "") === "/agents"
+        );
+      } catch {
+        return false;
+      }
+    });
+    if (existing) {
+      handleActivateTab(existing.id);
+      return;
+    }
+    setScreen("workspace");
+    if (!bridge) return;
+    void bridge.tabs
+      .open(`${targetOrigin}/agents`)
+      .then(() => refreshState())
+      .catch(() => undefined);
+  }, [workspaceOrigin, tabSnapshot, handleActivateTab, bridge, refreshState]);
 
   const quickOpenItems = useMemo<QuickOpenItem[]>(() => {
     const allTabs = [
@@ -1228,6 +1327,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setRequestedSection("advanced");
         setScreen("settings");
       }}
+      onOpenAgents={handleOpenAgents}
       onCheckHelper={async () => {
         if (!bridge?.app.settings) return;
         setBusState("starting");
@@ -1254,6 +1354,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       settingsView={(apps, reviewHelper) =>
         bridge && workspaceOrigin ? (
           <SettingsView
+            updateDetail={updateDetail}
             portal={portal ?? undefined}
             os={os}
             theme={theme}
@@ -1303,6 +1404,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       localSyncEnabled={localSyncEnabled}
       busState={busState}
       liveAgentCount={liveAgentCount}
+      liveAgents={liveAgents}
       folderStatuses={folders.map((folder) => folder.status)}
       tabSnapshot={tabSnapshot}
       updateState={updateState}
@@ -1554,8 +1656,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             if (
               result &&
               typeof result === "object" &&
-              "ok" in result &&
-              result.ok
+              (("ok" in result && result.ok) ||
+                ("updateUnavailable" in result && result.updateUnavailable))
             )
               setQuitGuardDirtyTabs([]);
           })

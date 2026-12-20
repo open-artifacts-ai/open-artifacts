@@ -15,6 +15,7 @@ import { parse } from "yaml";
 import {
   checkInstaller,
   publishRelease,
+  releaseFiles,
   verifyRelease,
 } from "../scripts/desktop-release.mjs";
 import {
@@ -776,6 +777,11 @@ describe("desktop-stable promotion", () => {
       const digest = createHash("sha256").update(id).digest("hex");
       writeFileSync(join(root, name), id);
       writeFileSync(join(root, `${name}.sha256`), `${digest}  ${name}\n`);
+      if (id !== "win-x64") {
+        const zip = name.replace(".dmg", ".zip");
+        writeFileSync(join(root, zip), id);
+        writeFileSync(join(root, `${zip}.sha256`), `${digest}  ${zip}\n`);
+      }
       return checkInstaller(root, id, "1.2.3");
     });
     const release = {
@@ -806,55 +812,138 @@ describe("desktop-stable promotion", () => {
     expect(() => writeWindowsChecksum(setup.path)).toThrow(/Empty/);
   });
 
-  it("checks all six files before creating the release and preserves the server latest tag", () => {
-    const { dir, files, release } = fixture();
-    const run = vi.fn((...args: string[]) => {
-      if (args[1] === "view")
-        throw Object.assign(new Error(), { stderr: "release not found" });
-      return JSON.stringify(release);
-    });
-    publishRelease(dir, "1.2.3", "sha", run);
-    expect(run).toHaveBeenCalledWith(
-      "release",
-      "create",
-      "desktop-stable",
-      ...files.map((f) => f.path),
-      "--target",
-      "sha",
-      "--title",
-      expect.any(String),
-      "--notes",
-      expect.any(String),
-      "--latest=false",
+  it("hashes both stapled ZIPs and the signed setup, with a matching blockmap", async () => {
+    const { dir } = fixture();
+    const files = await releaseFiles(dir, "1.2.3");
+    for (const name of ["latest-mac.yml", "latest.yml"]) {
+      const info = parse(readFileSync(join(dir, name), "utf8"));
+      expect(info.version).toBe("1.2.3");
+      expect(info.files.map((f: { url: string }) => f.url)).toEqual(
+        (name === "latest.yml"
+          ? ["win-x64-setup.exe"]
+          : ["mac-arm64.zip", "mac-x64.zip"]
+        ).map((s) => `Open-Artifacts-1.2.3-${s}`),
+      );
+      for (const entry of info.files) {
+        const file = files.find((f) => f.name === entry.url);
+        if (!file) throw new Error("Missing feed asset");
+        const bytes = readFileSync(file.path);
+        expect(entry.sha512).toBe(
+          createHash("sha512").update(bytes).digest("base64"),
+        );
+        expect(entry.size).toBe(bytes.length);
+      }
+    }
+    const map = files.find((f) => f.name.endsWith(".exe.blockmap"));
+    if (!map) throw new Error("Missing blockmap");
+    const { gunzipSync } = await import("node:zlib");
+    expect(
+      JSON.parse(gunzipSync(readFileSync(map.path)).toString()).files[0].sizes,
+    ).toEqual([7]);
+    writeFileSync(
+      join(dir, "mac-x64", "Open-Artifacts-1.2.3-mac-x64.zip"),
+      "tampered",
     );
-    run.mockClear();
-    writeFileSync(files[4].path, "tampered");
-    expect(() => publishRelease(dir, "1.2.3", "sha", run)).toThrow(/checksum/);
+    const run = vi.fn();
+    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
+      /checksum/,
+    );
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("checks new uploads before pruning only superseded installers and checksums", () => {
+  it("verifies the draft before switching stable and restores the previous release on failure", async () => {
     const { dir, release } = fixture();
-    const old = "Open-Artifacts-1.2.2-mac-x64.dmg";
-    for (const name of [old, `${old}.sha256`, "notes.md"]) {
-      release.assets.push({ ...release.assets[0], name });
-    }
+    const files = await releaseFiles(dir, "1.2.3");
+    const assets = files.map(({ name, digest }) => ({
+      ...release.assets[0],
+      name,
+      digest: `sha256:${digest}`,
+      browser_download_url:
+        "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/" +
+        name,
+    }));
+    let candidate = "",
+      fail = false,
+      first = false,
+      failRevert = false,
+      lag = true;
+    const pause = vi.fn(async () => {});
     const run = vi.fn((...args: string[]) => {
-      if (args[1] === "delete-asset")
-        release.assets = release.assets.filter((a) => a.name !== args[3]);
-      return JSON.stringify(release);
+      if (args[1] === "view" && args[2] === "desktop-stable" && first)
+        throw new Error("release not found");
+      if (args[1] === "view" && args[2] === candidate && lag) {
+        lag = false;
+        throw new Error("release not found");
+      }
+      if (failRevert && args[5] === `tag_name=${candidate}`)
+        throw new Error("retraction failed");
+      if (args[1] === "view")
+        return JSON.stringify({
+          databaseId: args[2] === "desktop-stable" ? 1 : 2,
+        });
+      if (args[1] === "create") candidate = args[2];
+      if (args[1].endsWith("/2"))
+        return JSON.stringify({ draft: true, tag_name: candidate, assets });
+      if (args[1].endsWith("/desktop-stable") && fail)
+        throw new Error("failed check");
+      return JSON.stringify({ ...release, id: 2, assets });
     });
-    publishRelease(dir, "1.2.3", "sha", run);
-    expect(run.mock.calls.map((args) => args[1]).slice(0, 3)).toEqual([
-      "view",
-      "upload",
-      "edit",
-    ]);
+    await publishRelease(dir, "1.2.3", "sha", run, pause);
+    expect(pause).toHaveBeenCalledOnce();
+    expect(run.mock.calls[1]).toEqual(
+      expect.arrayContaining([
+        "--draft",
+        "--target",
+        "sha",
+        ...files.map((f) => f.path),
+      ]),
+    );
     expect(
-      run.mock.calls
-        .filter((args) => args[1] === "delete-asset")
-        .map((args) => args[3]),
-    ).toEqual([old, `${old}.sha256`]);
+      run.mock.calls.filter((c) => c.includes("PATCH")).map((c) => c[5]),
+    ).toEqual(["tag_name=desktop-previous-1", "tag_name=desktop-stable"]);
+    fail = true;
+    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
+      "failed check",
+    );
+    expect(run.mock.calls.at(-1)).toEqual(
+      expect.arrayContaining([
+        "repos/{owner}/{repo}/releases/1",
+        "tag_name=desktop-stable",
+        "make_latest=false",
+      ]),
+    );
+    run.mockClear();
+    first = true;
+    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
+      "failed check",
+    );
+    expect(
+      run.mock.calls.filter((c) => c.includes("PATCH")).map((c) => c[5]),
+    ).toEqual(["tag_name=desktop-stable", `tag_name=${candidate}`]);
+    expect(run.mock.calls.at(-1)).toContain("draft=true");
+    first = false;
+    failRevert = true;
+    await expect(
+      publishRelease(dir, "1.2.3", "sha", run),
+    ).rejects.toMatchObject({
+      errors: [
+        expect.objectContaining({ message: "failed check" }),
+        expect.objectContaining({ message: "retraction failed" }),
+      ],
+    });
+    expect(run.mock.calls.at(-1)).toEqual(
+      expect.arrayContaining([
+        "repos/{owner}/{repo}/releases/1",
+        "tag_name=desktop-stable",
+        "draft=false",
+      ]),
+    );
+    run.mockClear();
+    assets.pop();
+    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
+      "Incomplete",
+    );
+    expect(run.mock.calls.some((c) => c.includes("PATCH"))).toBe(false);
   });
 
   it("refuses a ZIP-only release, altered digests and incorrect download URLs", () => {

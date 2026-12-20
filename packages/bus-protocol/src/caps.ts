@@ -191,6 +191,7 @@ export const BUS_CAPS = {
   deliveryMeta: "delivery_meta",
   /** Status roster includes name origin for Claude sessions. */
   rosterNameChosen: "roster_name_chosen",
+  selfRole: "self_role",
 } as const;
 /** Opt-in on the socket upgrade: released hubs accept at most 16 hello caps. */
 export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";

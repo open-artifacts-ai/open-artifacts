@@ -63,10 +63,12 @@ const LINK = {
   border: 0,
   padding: 0,
   font: "inherit",
-  color: "var(--oa-accent)",
+  color: "var(--oa-accent-fg)",
   textDecoration: "underline",
   cursor: "pointer",
 } as const;
+const LINK_FOCUS =
+  "rounded-[var(--oa-radius-sm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]";
 
 const PENDING_FALLBACK = "Couldn't send the code. Try again.";
 const CODE_FALLBACK = "That code didn't work. Check it and try again.";
@@ -169,6 +171,15 @@ export function CodeSignIn({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorField, setErrorField] = useState<"email" | "code" | null>(null);
+  const clearError = () => {
+    setError(null);
+    setErrorField(null);
+  };
+  const showError = (msg: string, field: "email" | "code" | null = null) => {
+    setError(msg);
+    setErrorField(field);
+  };
   /** A 429's reason, shown as an inline warning for as long as the buttons are held. */
   const [notice, setNotice] = useState<string | null>(null);
   const [slotError, setSlotError] = useState<string | null>(null);
@@ -205,7 +216,7 @@ export function CodeSignIn({
   /** Holds every send and verify button with its reason; both clear, silently, after Retry-After. */
   const hold = (seconds: number, reason: string) => {
     clearTimeout(holdTimer.current);
-    setError(null);
+    clearError();
     setNotice(reason);
     setHeld(true);
     holdTimer.current = setTimeout(() => {
@@ -221,7 +232,7 @@ export function CodeSignIn({
   };
 
   const send = async (address: string) => {
-    setError(null);
+    clearError();
     setSlotError(null);
     setBusy(true);
     const body: CodeRequest = {
@@ -261,7 +272,7 @@ export function CodeSignIn({
         codesOff(e) ||
         (e instanceof ApiClientError && e.code === "not_found")
       )
-        setError(googleHref ? CODES_OFF_GOOGLE : CODES_OFF);
+        showError(googleHref ? CODES_OFF_GOOGLE : CODES_OFF);
       else if (e instanceof ApiClientError && e.code === "turnstile_required")
         setSlotError(errorCopy(e, PENDING_FALLBACK));
       else if (
@@ -269,8 +280,8 @@ export function CodeSignIn({
         e.code === "bad_request" &&
         fieldOf(e.details) === "email"
       )
-        setError("Enter a valid email address.");
-      else setError(errorCopy(e, PENDING_FALLBACK));
+        showError("Enter a valid email address.", "email");
+      else showError(errorCopy(e, PENDING_FALLBACK));
     } finally {
       setBusy(false);
     }
@@ -280,7 +291,8 @@ export function CodeSignIn({
     event.preventDefault();
     const address = email.trim();
     const problem = emailProblem(address);
-    setError(problem);
+    if (problem) showError(problem, "email");
+    else clearError();
     setSlotError(null);
     if (problem || held) return;
     void send(address);
@@ -289,9 +301,9 @@ export function CodeSignIn({
   const onSubmitCode = async (event: FormEvent) => {
     event.preventDefault();
     if (!pending || held) return;
-    setError(null);
+    clearError();
     if (!isCompleteCode(code, pending.codeLength)) {
-      setError(`Enter all ${pending.codeLength} digits.`);
+      showError(`Enter all ${pending.codeLength} digits.`, "code");
       return;
     }
     setBusy(true);
@@ -306,25 +318,26 @@ export function CodeSignIn({
       if (codesOff(e)) {
         // Codes went off mid-flow: the email step says so, Google stays a way in.
         backToEmail();
-        setError(googleHref ? CODES_OFF_GOOGLE : CODES_OFF);
+        showError(googleHref ? CODES_OFF_GOOGLE : CODES_OFF);
         return;
       }
       if (e instanceof ApiClientError && e.status === 401 && failure) {
         if (failure === "no_pending") {
           // No (or a stale) request in this browser: back to the address, kept.
           backToEmail();
-          setError("Start again: enter your email to get a code.");
+          showError("Start again: enter your email to get a code.");
           return;
         }
         if (failure === "seat_limit") {
           // #2580: the join is full; a new code won't help, an invite will.
           backToEmail();
-          setError(SEAT_LIMIT(instance));
+          showError(SEAT_LIMIT(instance));
           return;
         }
         setCode("");
-        setError(
+        showError(
           failure === "expired" ? CODE_EXPIRED : CODE_FALLBACK, // Design: no try counts
+          "code",
         );
         return;
       }
@@ -332,7 +345,7 @@ export function CodeSignIn({
         hold(limit.retryAfter, TOO_MANY_TRIES);
         return;
       }
-      setError(errorCopy(e, CODE_FALLBACK));
+      showError(errorCopy(e, CODE_FALLBACK));
     } finally {
       setBusy(false);
     }
@@ -340,6 +353,7 @@ export function CodeSignIn({
 
   /** The address step again, with the typed address kept. */
   const backToEmail = () => {
+    focusEmailRef.current = true;
     setPending(null);
     setCode("");
     resendAt.current = 0;
@@ -351,12 +365,19 @@ export function CodeSignIn({
     void send(pending.email);
   };
 
+  const focusEmailRef = useRef(false);
+  useEffect(() => {
+    if (!pending && focusEmailRef.current) {
+      focusEmailRef.current = false;
+      emailField.current?.focus();
+    }
+  }, [pending]);
+
   const startOver = () => {
     if (onStartOver) return onStartOver();
     backToEmail();
-    setError(null);
+    clearError();
     setSlotError(null);
-    emailField.current?.focus();
   };
 
   // One slot per request step (the widget remounts with each step, a fresh token each time).
@@ -366,7 +387,10 @@ export function CodeSignIn({
         <Turnstile ref={widget} siteKey={turnstileSiteKey} onToken={setToken} />
       )}
       {slotError && (
-        <p role="alert" style={{ margin: "8px 0 0", fontSize: 13 }}>
+        <p
+          role="alert"
+          style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
+        >
           {slotError}
         </p>
       )}
@@ -380,7 +404,7 @@ export function CodeSignIn({
         <h2
           style={{
             margin: "24px 0 8px",
-            fontSize: 20,
+            fontSize: "var(--oa-text-xl)",
             fontWeight: 600,
             letterSpacing: "-0.01em",
           }}
@@ -393,7 +417,7 @@ export function CodeSignIn({
         <p
           style={{
             margin: "0 0 20px",
-            fontSize: 13,
+            fontSize: "var(--oa-text-sm)",
             color: "var(--oa-text-muted)",
           }}
         >
@@ -411,6 +435,10 @@ export function CodeSignIn({
             placeholder={picture(pending.codeLength)}
             autoFocus
             spellCheck={false}
+            aria-invalid={errorField === "code" ? true : undefined}
+            aria-describedby={
+              errorField === "code" ? "signin-code-error" : undefined
+            }
             style={{
               marginTop: 6,
               textAlign: "center",
@@ -420,7 +448,11 @@ export function CodeSignIn({
             }}
           />
           {error && (
-            <p role="alert" style={{ margin: "8px 0 0", fontSize: 13 }}>
+            <p
+              id="signin-code-error"
+              role="alert"
+              style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
+            >
               {error}
             </p>
           )}
@@ -447,6 +479,7 @@ export function CodeSignIn({
             <button
               type="button"
               style={LINK}
+              className={LINK_FOCUS}
               onClick={resend}
               disabled={busy || held}
             >
@@ -454,7 +487,12 @@ export function CodeSignIn({
             </button>
           )}
           <span aria-hidden="true"> · </span>
-          <button type="button" style={LINK} onClick={startOver}>
+          <button
+            type="button"
+            style={LINK}
+            className={LINK_FOCUS}
+            onClick={startOver}
+          >
             Use a different email
           </button>
         </p>
@@ -476,7 +514,10 @@ export function CodeSignIn({
         aria-busy={busy || undefined}
       >
         {error && (
-          <p role="alert" style={{ margin: "8px 0 0", fontSize: 13 }}>
+          <p
+            role="alert"
+            style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
+          >
             {error}
           </p>
         )}
@@ -500,7 +541,10 @@ export function CodeSignIn({
         {variant === "guest" ? "Email" : "Work email"}
       </Label>
       {variant === "trial" && (
-        <p id="signin-email-hint" style={{ margin: "4px 0 8px", fontSize: 13 }}>
+        <p
+          id="signin-email-hint"
+          style={{ margin: "4px 0 8px", fontSize: "var(--oa-text-sm)" }}
+        >
           Or the email you were invited with.
         </p>
       )}
@@ -513,12 +557,24 @@ export function CodeSignIn({
         onChange={(e) => setEmail(e.target.value)}
         autoComplete="email"
         placeholder="you@company.com"
-        aria-describedby={variant === "trial" ? "signin-email-hint" : undefined}
+        aria-invalid={errorField === "email" ? true : undefined}
+        aria-describedby={
+          [
+            variant === "trial" ? "signin-email-hint" : null,
+            errorField === "email" ? "signin-email-error" : null,
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         style={variant === "guest" ? { marginTop: 6 } : undefined}
         spellCheck={false}
       />
       {error && (
-        <p role="alert" style={{ margin: "8px 0 0", fontSize: 13 }}>
+        <p
+          id="signin-email-error"
+          role="alert"
+          style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
+        >
           {error}
         </p>
       )}
@@ -566,8 +622,8 @@ function HeldNotice({ children }: { children: string }) {
         alignItems: "flex-start",
         margin: "8px 0 0",
         padding: "8px 10px",
-        borderRadius: 6,
-        fontSize: 13,
+        borderRadius: "var(--oa-radius-md)",
+        fontSize: "var(--oa-text-sm)",
         color: "var(--oa-warning)",
         background: "var(--oa-warning-soft)",
       }}

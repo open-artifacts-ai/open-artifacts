@@ -14,7 +14,7 @@ The top-level `v` field versions the schema. Any breaking change (renaming, remo
 | `machine` | `string \| null` | Approved machine label, or `null` when unregistered. |
 | `daemon` | `"up" \| "down" \| "stalled" \| "unregistered" \| "revoked"` | Local daemon/registration state. |
 | `instances` | `Instance[]` | Configured Open Artifacts instances and their link status. |
-| `folders` | `Record<string, string>` | Folder-to-instance overrides from `folders.json`. |
+| `folders` | `Record<string, string>` | Folder-to-instance overrides from `folders.json` (local instance name, or `":none"` for an explicit `oa-bus use --none` opt-out). |
 | `attention` | `{ problem: string; fix: string }[]` | Active problems and plain fixes (empty when healthy). |
 | `project` | `Project` | Current folder's namespace summary and full agent list. |
 | `other_projects` | `{ namespace: string; name: string; count: number }[]` | Other namespaces with live agents on this machine. |

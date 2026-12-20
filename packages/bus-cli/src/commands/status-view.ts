@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import type { FolderBinding } from "@oa/bus-daemon";
 import { displayKind, stripTerminalControls } from "@oa/bus-ipc";
 import type { Ctx } from "../context.ts";
 import { ago, cols, cutCols, cutMiddle } from "../copy.ts";
@@ -79,10 +80,108 @@ export const cleanText = (s: string): string =>
 export function terminalWidth(ctx: Pick<Ctx, "stdout" | "env">): number {
   const col = ctx.stdout.columns;
   if (typeof col === "number" && Number.isFinite(col) && col > 0)
-    return Math.max(40, Math.floor(col));
+    return Math.max(20, Math.floor(col));
   const envCol = Number.parseInt(ctx.env.COLUMNS ?? "", 10);
-  if (Number.isFinite(envCol) && envCol > 0) return Math.max(40, envCol);
+  if (Number.isFinite(envCol) && envCol > 0) return Math.max(20, envCol);
   return 80;
+}
+
+/**
+ * Splits a single token across multiple lines on grapheme boundaries so no
+ * characters of a binding label (e.g. a 32-char instance name) are dropped.
+ */
+function splitLongToken(token: string, room: number): string[] {
+  const segs = [
+    ...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(
+      token,
+    ),
+  ].map((s) => s.segment);
+  const parts: string[] = [];
+  let cur = "";
+  for (const seg of segs) {
+    if (cur && cols(cur) + cols(seg) > room) {
+      parts.push(cur);
+      cur = seg;
+    } else {
+      cur += seg;
+    }
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+
+/** Wraps `text` onto lines of at most `width` display columns without truncating. */
+function wrapNoTruncate(prefix: string, text: string, width: number): string[] {
+  const cleaned = cleanText(text);
+  const room = Math.max(4, width - cols(prefix));
+  if (cols(cleaned) <= room) return [`${prefix}${cleaned}`];
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    if (cols(w) > room) {
+      if (cur) {
+        out.push(`${prefix}${cur}`);
+        cur = "";
+      }
+      const chunks = splitLongToken(w, room);
+      for (let i = 0; i < chunks.length - 1; i++)
+        out.push(`${prefix}${chunks[i]}`);
+      cur = chunks.at(-1) ?? "";
+    } else if (!cur) {
+      cur = w;
+    } else if (cols(cur) + 1 + cols(w) <= room) {
+      cur = `${cur} ${w}`;
+    } else {
+      out.push(`${prefix}${cur}`);
+      cur = w;
+    }
+  }
+  if (cur) out.push(`${prefix}${cur}`);
+  return out;
+}
+
+/** Clips a directory path to at most `room` display columns (CJK-safe). */
+function fitDir(dir: string, room: number, more: string): string {
+  const short = cutMiddle(dir, room, more);
+  if (cols(short) <= room) return short;
+  return cutCols(basename(dir), room, more);
+}
+
+/**
+ * Fits a `  <dir><suffix>` line within `width` columns while reserving space for
+ * `suffix` first so the binding label is never dropped. If `dir` + `suffix`
+ * cannot share one line, puts the clipped `dir` on line 1 and wraps `suffix`
+ * without truncation on subsequent lines. When an optional `fix` command is
+ * provided and cannot fit on the same line, wraps `fix` separately.
+ */
+function formatFolderBinding(
+  style: Style,
+  folder: string,
+  suffix: string,
+  width: number,
+  fix?: string,
+): string {
+  const more = glyph(style, "more");
+  const dir = cleanText(folder);
+  const combined = fix ? `${suffix} ${fix}` : suffix;
+  const combinedRoom = width - cols(combined) - 2;
+  if (combinedRoom >= 4) {
+    return `  ${fitDir(dir, combinedRoom, more)}${combined}`;
+  }
+  const suffixRoom = width - cols(suffix) - 2;
+  const lines: string[] = [];
+  if (suffixRoom >= 4) {
+    lines.push(`  ${fitDir(dir, suffixRoom, more)}${suffix}`);
+  } else {
+    const maxLine = Math.max(4, width - 2);
+    lines.push(`  ${fitDir(dir, maxLine, more)}`);
+    lines.push(...wrapNoTruncate("  ", suffix.trimStart(), width));
+  }
+  if (fix) {
+    lines.push(...wrapNoTruncate("  ", fix, width));
+  }
+  return lines.join("\n");
 }
 
 /** Leave the command intact. Prefer the folder name when the full path won't fit. */
@@ -92,13 +191,45 @@ export function unmappedFolderHint(
   busCmd: string,
   width: number,
 ): string {
-  const fix = ` has no instance. Run ${cleanText(busCmd)} use.`;
-  const room = Math.max(4, width - cols(fix) - 2);
-  const dir = cleanText(folder);
-  const more = glyph(style, "more");
-  const short = cutMiddle(dir, room, more);
-  const name = cols(short) <= room ? short : cutCols(basename(dir), room, more);
-  return `  ${name}${fix}`;
+  return formatFolderBinding(
+    style,
+    folder,
+    " has no instance.",
+    width,
+    `Run ${cleanText(busCmd)} use.`,
+  );
+}
+
+/**
+ * Multi-instance folder binding line (#5288). Returns undefined for single-instance
+ * homes so their output stays unchanged. Always sanitizes via `cleanText` and fits
+ * within `width` columns while preserving the binding label and recovery command.
+ */
+export function folderBindingHint(
+  style: Style,
+  folder: string,
+  binding: FolderBinding,
+  busCmd: string,
+  width: number,
+): string | undefined {
+  if ("instance" in binding) {
+    if (binding.source === "single") return undefined;
+    const suffix =
+      binding.source === "default"
+        ? ` uses ${cleanText(binding.instance)} (default).`
+        : ` uses ${cleanText(binding.instance)}.`;
+    return formatFolderBinding(style, folder, suffix, width);
+  }
+  if (binding.reason === "none") {
+    return formatFolderBinding(
+      style,
+      folder,
+      " is opted out (--none).",
+      width,
+      `Run ${cleanText(busCmd)} use.`,
+    );
+  }
+  return unmappedFolderHint(style, folder, busCmd, width);
 }
 
 /** Compact machine label for the verdict line and agent rows. */
@@ -334,7 +465,7 @@ export function renderStatusScreen(
     }
   }
 
-  if (screen.folderHint) lines.push(screen.folderHint);
+  if (screen.folderHint) lines.push(...screen.folderHint.split("\n"));
   for (const hint of [screen.memoryHint, screen.codexHint]) {
     if (hint)
       lines.push(...wrapWithPrefix("  ", 2, "  ", 2, hint, width, more));
@@ -681,10 +812,12 @@ export function renderInstancesDetail(
   instances: InstanceDetailRow[],
   folders: [string, string][],
   folderHint?: string,
+  width?: number,
 ): string[] {
   const p = (tone: Parameters<typeof paint>[1], s: string) =>
     paint(style, tone, s);
   const g = (n: Parameters<typeof glyph>[1]) => glyph(style, n);
+  const more = g("more");
   const lines: string[] = [bold(style, "Instances")];
   for (const i of instances) {
     const badge = i.revoked
@@ -701,11 +834,24 @@ export function renderInstancesDetail(
       lines.push(`    ${p("muted", `guest session: ${cleanText(guest)}`)}`);
     }
   }
-  if (folderHint) lines.push(folderHint);
+  if (folderHint) lines.push(...folderHint.split("\n"));
   if (folders.length > 0) {
     lines.push("", bold(style, "Folders"));
     for (const [dir, inst] of folders) {
-      lines.push(`  ${cleanText(dir)} ${g("step")} ${cleanText(inst)}`);
+      const cleanDir = cleanText(dir);
+      const suffix = ` ${g("step")} ${cleanText(inst)}`;
+      if (width === undefined) {
+        lines.push(`  ${cleanDir}${suffix}`);
+      } else {
+        const room = width - cols(suffix) - 2;
+        if (room >= 4) {
+          lines.push(`  ${fitDir(cleanDir, room, more)}${suffix}`);
+        } else {
+          const maxLine = Math.max(4, width - 2);
+          lines.push(`  ${fitDir(cleanDir, maxLine, more)}`);
+          lines.push(...wrapNoTruncate("  ", suffix.trimStart(), width));
+        }
+      }
     }
   }
   return lines;

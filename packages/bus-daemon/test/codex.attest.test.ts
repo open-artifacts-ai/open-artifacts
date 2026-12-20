@@ -1409,6 +1409,137 @@ describe("codex code-mode attestation (C27)", () => {
     expect(check.attestNow(codeHello())).toEqual(ok);
   });
 
+  const batch = exec("ctc_synthetic01", "call_exec1", TURN, undefined, {
+    input:
+      "await Promise.all([tools.mcp__oa_bus__self({}), tools.mcp__oa_bus__list_agents({}), tools.mcp__oa_bus__following({})])",
+  });
+  const start = cmMeta() + turnEv("task_started");
+  const reads = [
+    codeHello({ read_tool: "self" }),
+    codeHello({ read_tool: "list_agents", call_id: EXEC2 }),
+    codeHello({
+      read_tool: "following",
+      call_id: "exec-45b07873-5013-45d2-ac6e-24bff618a48f",
+    }),
+  ] as const;
+
+  it("serves three concurrent reads on separate connections to one open exec", async () => {
+    const { home } = cmHome(start + batch);
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: { home, ...fakeProcs() },
+    });
+    h.toDaemon({
+      id: "w",
+      type: "hello_ok",
+      machine_id: "1".repeat(16),
+      machine_label: "laptop",
+      server_version: "1",
+      caps: ["follow"],
+    });
+    await h.quiet();
+    const request = async (
+      hello: Hello,
+      type: "self" | "list" | "following",
+    ) => {
+      const client = await h.adapter(CM_THREAD, { ...hello, caps: ["follow"] });
+      return client.request({ type });
+    };
+    const replies = Promise.all([
+      request(reads[0], "self"),
+      request(reads[1], "list"),
+      request(reads[2], "following"),
+    ]);
+    h.toDaemon({ id: (await h.next("list")).id, type: "roster", agents: [] });
+    h.toDaemon({
+      id: (await h.next("following")).id,
+      type: "follows",
+      follows: [],
+    });
+    expect((await replies).map((r) => r.type)).toEqual([
+      "agent",
+      "roster",
+      "follows",
+    ]);
+  });
+
+  it("rechecks the exec mode after concurrent flush retries and rejects reused call ids", async () => {
+    const { home, rollout } = cmHome(start);
+    let release!: () => void;
+    const flushed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const check = codexAttestor({
+      home,
+      ...fakeProcs({ retryMs: 1, sleep: () => flushed }),
+    });
+    const write = codeHello({
+      call_id: "exec-11111111-1111-4111-8111-111111111111",
+    });
+    const pending = [...reads, write].map((h) => check.attest(h));
+    appendFileSync(rollout, batch);
+    release();
+    expect(await Promise.all(pending)).toEqual([ok, ok, ok, once]);
+    for (const read of reads) expect(check.attestNow(read)).toEqual(no);
+    expect(
+      check.attestNow(
+        codeHello({ call_id: "exec-22222222-2222-4222-8222-222222222222" }),
+      ),
+    ).toEqual(once);
+  });
+
+  it("requires the literal read name and an open exec even after a successful read", () => {
+    const { home, rollout } = cmHome(
+      start + exec("ctc_synthetic01", "call_exec1"),
+    );
+    const check = codexAttestor({ home, ...fakeProcs() });
+    expect(check.attestNow(reads[0])).toEqual(no);
+    expect(check.attestNow(reads[1])).toEqual(ok);
+    appendFileSync(rollout, execOutput("call_exec1"));
+    expect(check.attestNow(codeHello({ read_tool: "list_agents" }))).toEqual(
+      no,
+    );
+  });
+
+  it.each([
+    { type: "send", to: "peer", body: "hello" },
+    { type: "set_status", state: "working" },
+    { type: "follow", artifact: "abc" },
+    { type: "unfollow", artifact: "abc" },
+    { type: "propose_reach", namespaces: ["ns"] as string[] },
+    { type: "fetch", msg_id: "1".repeat(16) },
+  ] as const)(
+    "blocks $type on a read connection and keeps exclusive calls single use",
+    async (frame) => {
+      const tool = frame.type === "send" ? "send_message" : frame.type;
+      const input = `tools.mcp__oa_bus__${tool}({}); tools.mcp__oa_bus__self({})`;
+      const { home } = cmHome(
+        start +
+          exec("ctc_synthetic01", "call_exec1", TURN, undefined, { input }),
+      );
+      const check = codexAttestor({ home, ...fakeProcs() });
+      expect(check.attestNow(codeHello())).toEqual(ok);
+      expect(check.attestNow(codeHello())).toEqual(no);
+      expect(
+        check.attestNow(codeHello({ call_id: EXEC2, read_tool: "self" })),
+      ).toEqual(once);
+      expect(check.attestNow(codeHello({ call_id: EXEC2 }))).toEqual(once);
+
+      const h = await daemonHarness({
+        attest: undefined,
+        codex: { home, ...fakeProcs() },
+      });
+      const c = await h.adapter(CM_THREAD, reads[0]);
+      expect(await c.request(frame)).toMatchObject({
+        type: "error",
+        code: "unauthorized",
+      });
+      await expect(
+        h.adapter(CM_THREAD, codeHello({ call_id: EXEC2 })),
+      ).rejects.toThrow(CODEX_REFUSALS.oneExec);
+    },
+  );
+
   function rotateRollout(home: string, rollout: string) {
     const resumed = rollout.replace(".jsonl", "_resumed.jsonl");
     writeFileSync(resumed, CODE_MODE + exec("ctc_new", "call_new"));
@@ -1467,7 +1598,7 @@ describe("codex code-mode attestation (C27)", () => {
     expect(check.attestNow(codeHello())).toEqual(ok);
     expect(check.attestNow(codeHello({ call_id: EXEC2 }))).toEqual(once);
     expect(CODEX_REFUSALS.oneExec).toBe(
-      "this exec already made an Open Artifacts bus call. Make each Open Artifacts bus call in its own exec.",
+      "Only self, list_agents and following can share a Codex exec. Run each other bus call, including fetch, in its own exec.",
     );
     // The next exec gets its one call.
     appendFileSync(rollout, exec("ctc_synthetic02", "call_exec2"));

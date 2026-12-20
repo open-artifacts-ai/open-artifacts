@@ -2352,4 +2352,38 @@ describe("the comment notice", () => {
         .run();
     }
   });
+
+  it("#5258 resolve_comment via MCP does not mark the human owner's inbox items Done or Read", async () => {
+    const id = await pub();
+    await putShare(E, owner.member, id, {
+      email: reader.email,
+      role: "commenter",
+    });
+    const t = (await (
+      await api(app, comments(id), reader.cookie, {
+        method: "POST",
+        body: { anchor: { kind: "note" }, body: "needs human review" },
+      })
+    ).json()) as Thread;
+
+    const before = (
+      await E.DB.prepare(
+        "select read_at as readAt, done_at as doneAt from inbox_items where artifact_id = ? and user_id = ? and thread_id = ?",
+      )
+        .bind(id, owner.userId, t.id)
+        .all<{ readAt: number | null; doneAt: number | null }>()
+    ).results;
+    expect(before).toEqual([{ readAt: null, doneAt: null }]);
+
+    sc(await tool(owner.client, "resolve_comment", { id, threadId: t.id }));
+
+    const after = (
+      await E.DB.prepare(
+        "select read_at as readAt, done_at as doneAt from inbox_items where artifact_id = ? and user_id = ? and thread_id = ?",
+      )
+        .bind(id, owner.userId, t.id)
+        .all<{ readAt: number | null; doneAt: number | null }>()
+    ).results;
+    expect(after).toEqual([{ readAt: null, doneAt: null }]);
+  });
 });

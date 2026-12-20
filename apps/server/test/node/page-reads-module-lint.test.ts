@@ -235,6 +235,7 @@ const API = [
   "loadPdfExportRow",
   "makeFolder",
   "markArtifactInboxUpdatesRead",
+  "markThreadInboxItemsDone",
   "markFolderMoveConfirmStatus",
   "memoryPredicate",
   "memoryRead",
