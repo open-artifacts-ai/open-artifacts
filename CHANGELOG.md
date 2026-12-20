@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.550.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.549.1...v0.550.0) (2026-12-20)
+
+
+### Features
+
+* **agents,ai:** add per-member hosted assistants and personal MCP connectors ([#5313](https://github.com/open-artifacts-ai/open-artifacts/issues/5313)) ([263f539](https://github.com/open-artifacts-ai/open-artifacts/commit/263f53934b6879d81983a3908587247842017ae8))
+
+
+### Bug Fixes
+
+* **bus-daemon:** detect in-process Codex writers and report busy turns ([#5279](https://github.com/open-artifacts-ai/open-artifacts/issues/5279)) ([c49d32d](https://github.com/open-artifacts-ai/open-artifacts/commit/c49d32dbe310ed09e32d3f07df3c66e3b85e8ca1))
+
 ## [0.549.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.549.0...v0.549.1) (2026-12-20)
 
 
