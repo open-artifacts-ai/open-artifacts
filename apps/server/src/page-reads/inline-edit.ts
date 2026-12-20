@@ -1,5 +1,6 @@
 import {
   bytesHead,
+  canonicalPresenterNotesJson,
   checkEntry,
   contentTypeFor,
   detectBinary,
@@ -19,6 +20,8 @@ import {
   type Member,
   newId,
   normalizePath,
+  type PresenterNotes,
+  SLIDES_MANIFEST_PATH,
   textHead,
   viewerPath,
 } from "@oa/shared";
@@ -49,11 +52,22 @@ import { apiFormat, storedFormat } from "../services/doc-format.js";
 import { applyInlineEditPatches } from "../services/inline-edit-patch.js";
 import { EDIT_MAX_BYTES, type ManifestEntry } from "../services/manifest.js";
 import { seedSearchStmt } from "../services/search.js";
+import {
+  checkSlidesManifestSize,
+  consumeSlidesManifest,
+  isSlidesManualEditEnabled,
+  parseSlidesManifest,
+} from "../services/slides.js";
+import {
+  serializeSlidesManifestWithinLimit,
+  syncSlidesManifestFromHtml,
+} from "../services/slides-manifest-sync.js";
 import { getUser } from "../services/users.js";
 import { sha256Sink } from "../util/digest.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
 import { mintRequestCaller, type RequestCaller } from "./caller.js";
 import { authorizePage, type PageProof, pageOf } from "./proof.js";
+import { clearPreviousSlidesBodyStmt } from "./slide-writes.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 
@@ -428,7 +442,8 @@ export async function isInlineEditEnabled(
 
 /**
  * Authorizes an inline edit request before reading/validating the JSON body.
- * - Flag off -> 404
+ * - Flag off -> 404 (and for Slides when `requireSlidesManualEdit` is set,
+ *   requires `slides.enabled && slides.manual_edit`, else 404)
  * - Non-viewable / trashed artifact -> 404 (no existence oracle)
  * - Plan-locked editor/owner -> 403 plan_required / plan_read_only
  * - Signed-in viewer / commenter / capped guest -> 403 forbidden
@@ -440,9 +455,17 @@ export async function authorizeInlineEdit(
   user: Member,
   artifactId: string,
   ctx?: Ctx,
+  opts?: { requireSlidesManualEdit?: boolean },
 ): Promise<PageProof<"view">> {
   if (!(await isInlineEditEnabled(env, who, ctx))) throw notFound();
   const proof = await authorizePage(env, who, artifactId, "view");
+  if (
+    opts?.requireSlidesManualEdit &&
+    proof.artifact.slides === 1 &&
+    !(await isSlidesManualEditEnabled(env, who, ctx))
+  ) {
+    throw notFound();
+  }
   if (!can(proof.level, "publish", accessCtx(who, proof))) {
     const memberLock = planOfMember(user)?.lock ?? null;
     const lock =
@@ -498,11 +521,36 @@ export async function computeManifestStateHash(
   return sha256Hex(utf8Encoder.encode(JSON.stringify(canonical)));
 }
 
+function parseStoredSlidesNotes(raw: string | null): PresenterNotes {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as PresenterNotes;
+    }
+  } catch {
+    // Ignore corrupt legacy JSON and hash empty notes deterministically.
+  }
+  return {};
+}
+
+async function computeSlidesRoomStateHash(
+  entries: readonly ManifestEntry[],
+  presenterNotesRaw: string | null,
+): Promise<string> {
+  const rawBundleStateHash = await computeManifestStateHash(entries);
+  const notesJson = canonicalPresenterNotesJson(
+    parseStoredSlidesNotes(presenterNotesRaw),
+  );
+  return sha256Hex(utf8Encoder.encode(`${rawBundleStateHash}:${notesJson}`));
+}
+
 type CurrentVersionRow = {
   entry: string;
   manifest: string;
   language: string | null;
   slides: number;
+  presenter_notes: string | null;
   format: Format | null;
   created_by: string;
   agent_name: string | null;
@@ -536,10 +584,10 @@ function editorInitials(displayName: string): string {
   return single.slice(0, 2).toUpperCase();
 }
 
-/** Validates that a verified artifact proof is eligible for inline editing (HTML/Markdown, non-doc, non-slides, non-sealed). */
+/** Validates that a verified artifact proof is eligible for inline editing (HTML/Markdown/Slides, non-doc, non-design, non-sealed). */
 export function assertInlineEditEligible(
   proof: PageProof<"view">,
-): "html" | "markdown" {
+): "html" | "markdown" | "slides" {
   const a = proof.artifact;
   if (proof.sealed) {
     throw new ApiError(
@@ -550,13 +598,14 @@ export function assertInlineEditEligible(
   const artifactFormat = apiFormat(a.format, a.doc, a.nativeDesign, a.slides);
   if (
     a.doc === 1 ||
-    a.slides === 1 ||
     a.nativeDesign === 1 ||
-    (artifactFormat !== "html" && artifactFormat !== "markdown")
+    (artifactFormat !== "html" &&
+      artifactFormat !== "markdown" &&
+      artifactFormat !== "slides")
   ) {
     throw new ApiError(
       "unsupported_format",
-      `Inline editing is only supported for html and markdown artifacts (got ${artifactFormat}).`,
+      `Inline editing is only supported for html, markdown, and slides artifacts (got ${artifactFormat}).`,
       { format: artifactFormat },
     );
   }
@@ -609,13 +658,20 @@ export async function connectInlineEditRoom(
   let currentContentHash: string | null = null;
   try {
     const row = await env.DB.prepare(
-      "select manifest from versions where artifact_id = ?1 and version = ?2",
+      "select manifest, slides, presenter_notes from versions where artifact_id = ?1 and version = ?2",
     )
       .bind(id, proof.artifact.currentVersion)
-      .first<{ manifest: string }>();
+      .first<{
+        manifest: string;
+        slides: number;
+        presenter_notes: string | null;
+      }>();
     if (row) {
       const entries = JSON.parse(row.manifest) as ManifestEntry[];
-      currentContentHash = await computeManifestStateHash(entries);
+      currentContentHash =
+        row.slides === 1
+          ? await computeSlidesRoomStateHash(entries, row.presenter_notes)
+          : await computeManifestStateHash(entries);
     }
   } catch {
     // Non-fatal: room still works with version-based checks if digest lookup fails.
@@ -657,7 +713,16 @@ export async function persistInlineEditFromRoom(
     throw new ApiError("forbidden", "Inline editing access was revoked.");
   }
   const who = mintRequestCaller(callerOf(user));
-  const proof = await authorizeInlineEdit(env, who, user, artifactId);
+  const proof = await authorizeInlineEdit(
+    env,
+    who,
+    user,
+    artifactId,
+    undefined,
+    {
+      requireSlidesManualEdit: true,
+    },
+  );
   return applyInlineEdit(env, proof, user, input, undefined, onCommitted);
 }
 
@@ -707,7 +772,7 @@ export async function applyInlineEdit(
   const db = env.DB;
   const cur = await db
     .prepare(
-      `select v.entry, v.manifest, v.language, v.slides, v.format,
+      `select v.entry, v.manifest, v.language, v.slides, v.presenter_notes, v.format,
               v.created_by, v.agent_name, v.agent_via, v.agent_identity,
               v.edit_session_id,
               exists (
@@ -721,12 +786,18 @@ export async function applyInlineEdit(
     .first<CurrentVersionRow>();
   if (!cur) throw notFound();
 
-  const versionFormat: Format =
-    cur.slides === 1 ? "slides" : (cur.format ?? (a.format as Format));
-  if (versionFormat !== "html" && versionFormat !== "markdown") {
+  const isSlides = cur.slides === 1;
+  const versionFormat: Format = isSlides
+    ? "slides"
+    : (cur.format ?? (a.format as Format));
+  if (
+    versionFormat !== "html" &&
+    versionFormat !== "markdown" &&
+    versionFormat !== "slides"
+  ) {
     throw new ApiError(
       "unsupported_format",
-      `Inline editing is only supported for html and markdown artifacts (got ${versionFormat}).`,
+      `Inline editing is only supported for html, markdown, and slides artifacts (got ${versionFormat}).`,
       { format: versionFormat },
     );
   }
@@ -771,7 +842,7 @@ export async function applyInlineEdit(
 
   const outcome = applyInlineEditPatches(
     sourceText,
-    versionFormat,
+    versionFormat === "slides" ? "html" : versionFormat,
     input.patches,
   );
   if (!outcome.ok) {
@@ -805,9 +876,55 @@ export async function applyInlineEdit(
     );
   }
 
+  // Sync slides.json title/text for touched slides in the same saved version (#5250 Phase 1).
+  let nextSlidesManifestUpdate: {
+    entry: ManifestEntry;
+    json: string;
+    bytes: Uint8Array;
+    digest: string;
+    newKey: string;
+  } | null = null;
+  if (isSlides) {
+    const manifestEntry = entries.find((m) => m.path === SLIDES_MANIFEST_PATH);
+    if (manifestEntry) {
+      const manifestObj = await env.FILES.get(manifestEntry.key);
+      if (manifestObj) {
+        const currentManifest = await consumeSlidesManifest(manifestObj);
+        const synced = syncSlidesManifestFromHtml(
+          currentManifest,
+          patchedText,
+          input.patches,
+        );
+        if (synced && synced !== currentManifest) {
+          const serialized = serializeSlidesManifestWithinLimit(
+            synced,
+            currentManifest,
+          );
+          if (serialized) {
+            checkSlidesManifestSize(serialized.bytes.byteLength);
+            parseSlidesManifest(serialized.bytes);
+            const digest = await sha256Hex(serialized.bytes);
+            nextSlidesManifestUpdate = {
+              entry: manifestEntry,
+              json: serialized.json,
+              bytes: serialized.bytes,
+              digest,
+              newKey: `files/${id}/${newId()}`,
+            };
+          }
+        }
+      }
+    }
+  }
+
   let totalBundleBytes = newSize;
   for (const m of entries) {
-    if (m.path !== cur.entry) totalBundleBytes += m.size;
+    if (m.path === cur.entry) continue;
+    if (nextSlidesManifestUpdate && m.path === SLIDES_MANIFEST_PATH) {
+      totalBundleBytes += nextSlidesManifestUpdate.bytes.byteLength;
+    } else {
+      totalBundleBytes += m.size;
+    }
   }
   if (totalBundleBytes > LIMITS.publishBytes) {
     throw new ApiError(
@@ -837,7 +954,7 @@ export async function applyInlineEdit(
     cur.agent_name === null &&
     cur.agent_via === null &&
     cur.agent_identity === null &&
-    cur.slides === 0 &&
+    cur.slides === (isSlides ? 1 : 0) &&
     cur.has_signature_request === 0;
 
   if (!canCoalesce) {
@@ -847,15 +964,38 @@ export async function applyInlineEdit(
   const contentHash = await sha256Hex(patchedBytes);
   const newKey = `files/${id}/${newId()}`;
   const contentType = entryFile.contentType || contentTypeFor(cur.entry);
-  await putIdempotent(
-    env.FILES,
-    newKey,
-    wellFormed ? patchedText : patchedBytes,
-    { httpMetadata: { contentType } },
-  );
+  const uploadedKeys: string[] = [];
+  try {
+    await putIdempotent(
+      env.FILES,
+      newKey,
+      wellFormed ? patchedText : patchedBytes,
+      { httpMetadata: { contentType } },
+    );
+    uploadedKeys.push(newKey);
+    if (nextSlidesManifestUpdate) {
+      const manifestContentType =
+        nextSlidesManifestUpdate.entry.contentType ||
+        contentTypeFor(SLIDES_MANIFEST_PATH);
+      await putIdempotent(
+        env.FILES,
+        nextSlidesManifestUpdate.newKey,
+        nextSlidesManifestUpdate.json,
+        { httpMetadata: { contentType: manifestContentType } },
+      );
+      uploadedKeys.push(nextSlidesManifestUpdate.newKey);
+    }
+  } catch (e) {
+    if (uploadedKeys.length > 0) {
+      await env.FILES.delete(uploadedKeys).catch((err) =>
+        logError("inline_edit_orphan_delete_failed", err),
+      );
+    }
+    throw e;
+  }
 
   const cleanupNewKey = async () => {
-    await env.FILES.delete([newKey]).catch((e) =>
+    await env.FILES.delete(uploadedKeys).catch((e) =>
       logError("inline_edit_orphan_delete_failed", e),
     );
   };
@@ -864,37 +1004,61 @@ export async function applyInlineEdit(
 
   const enqueueUncertainNewKey = async () => {
     // When a D1 batch throws, the commit outcome is uncertain (e.g. a lost
-    // response after commit). Never delete `newKey` synchronously; enqueue it
-    // for deferred GC which only deletes keys unreferenced by `versions`.
-    await db
-      .prepare(
-        `insert or ignore into inline_edit_superseded_keys (
-           r2_key, artifact_id, superseded_at
-         ) values (?1, ?2, ?3)`,
-      )
-      .bind(newKey, id, now)
-      .run()
-      .catch((e) => logError("inline_edit_uncertain_key_enqueue_failed", e));
+    // response after commit). Never delete uploaded keys synchronously; enqueue
+    // them for deferred GC which only deletes keys unreferenced by `versions`.
+    for (const k of uploadedKeys) {
+      await db
+        .prepare(
+          `insert or ignore into inline_edit_superseded_keys (
+             r2_key, artifact_id, superseded_at
+           ) values (?1, ?2, ?3)`,
+        )
+        .bind(k, id, now)
+        .run()
+        .catch((e) => logError("inline_edit_uncertain_key_enqueue_failed", e));
+    }
   };
 
-  const newManifestEntries: ManifestEntry[] = entries.map((m) =>
-    m.path === cur.entry
-      ? {
-          path: m.path,
-          key: newKey,
-          size: newSize,
-          contentType,
-          digest: contentHash,
-        }
-      : m,
-  );
+  const newManifestEntries: ManifestEntry[] = entries.map((m) => {
+    if (m.path === cur.entry) {
+      return {
+        path: m.path,
+        key: newKey,
+        size: newSize,
+        contentType,
+        digest: contentHash,
+      };
+    }
+    if (nextSlidesManifestUpdate && m.path === SLIDES_MANIFEST_PATH) {
+      return {
+        path: m.path,
+        key: nextSlidesManifestUpdate.newKey,
+        size: nextSlidesManifestUpdate.bytes.byteLength,
+        contentType:
+          nextSlidesManifestUpdate.entry.contentType ||
+          contentTypeFor(SLIDES_MANIFEST_PATH),
+        digest: nextSlidesManifestUpdate.digest,
+      };
+    }
+    return m;
+  });
   const newManifestJson = JSON.stringify(newManifestEntries);
-  const bundleStateHash = await computeManifestStateHash(newManifestEntries);
+  const bundleStateHash = isSlides
+    ? await computeSlidesRoomStateHash(newManifestEntries, cur.presenter_notes)
+    : await computeManifestStateHash(newManifestEntries);
   const message = input.message ?? null;
+  const slidesFlag = isSlides ? 1 : 0;
 
   // Path A: Atomic session-coalesced update of the active human session version.
   if (canCoalesce) {
-    const oldKey = entryFile.key;
+    const oldKeys: string[] = [];
+    if (entryFile.key !== newKey) oldKeys.push(entryFile.key);
+    if (
+      nextSlidesManifestUpdate &&
+      nextSlidesManifestUpdate.entry.key !== nextSlidesManifestUpdate.newKey
+    ) {
+      oldKeys.push(nextSlidesManifestUpdate.entry.key);
+    }
     const coalesceStmts: D1PreparedStatement[] = [
       db
         .prepare(
@@ -907,12 +1071,13 @@ export async function applyInlineEdit(
            where artifact_id = ?4
              and version = ?5
              and manifest = ?8
+             and presenter_notes is ?9
              and edit_session_id = ?6
              and created_by = ?7
              and agent_name is null
              and agent_via is null
              and agent_identity is null
-             and slides = 0
+             and slides = ?10
              and not exists (
                select 1 from signature_requests sr
                where sr.artifact_id = versions.artifact_id
@@ -924,7 +1089,7 @@ export async function applyInlineEdit(
                  and a.deleted_at is null
                  and a.current_version = ?5
                  and a.doc = 0
-                 and a.slides = 0
+                 and a.slides = ?10
              )
            returning version`,
         )
@@ -937,6 +1102,8 @@ export async function applyInlineEdit(
           input.editSessionId,
           user.id,
           cur.manifest,
+          cur.presenter_notes,
+          slidesFlag,
         ),
       db
         .prepare(
@@ -956,10 +1123,10 @@ export async function applyInlineEdit(
         )
         .bind(now, id, expected, input.editSessionId, user.id, newManifestJson),
     ];
-    if (oldKey !== newKey) {
-      // Never delete the superseded R2 object synchronously: warm content
-      // requests and concurrent restoreVersion() calls may still reference it.
-      // Record it atomically for deferred GC after INLINE_EDIT_GC_GRACE_MS.
+    for (const oldKey of oldKeys) {
+      // Never delete superseded R2 objects synchronously: warm content
+      // requests and concurrent restoreVersion() calls may still reference them.
+      // Record them atomically for deferred GC after INLINE_EDIT_GC_GRACE_MS.
       coalesceStmts.push(
         db
           .prepare(
@@ -1019,20 +1186,13 @@ export async function applyInlineEdit(
       };
     }
 
-    // Only treat the CAS miss as proven when there is NO returning row AND
-    // `meta.changes === 0`. If `meta.changes` is missing or non-zero, never
-    // delete `newKey` synchronously — enqueue it for deferred GC instead.
-    // Check whether a concurrent save/publish changed current_version or
-    // manifest (409 version_conflict), or whether ONLY a signature request
-    // attached to the unchanged manifest (fall through to Path B reusing
-    // `newKey`). Always clean up or enqueue `newKey` in `finally` unless we
-    // cleanly fall through, so a failed conflict reread can never strand it.
     let fallthroughToPathB = false;
     try {
       const live = await db
         .prepare(
           `select a.current_version as v,
                   v.manifest as manifest,
+                  v.presenter_notes as presenter_notes,
                   exists (
                     select 1 from signature_requests sr
                     where sr.artifact_id = a.id and sr.version = ?2
@@ -1042,19 +1202,25 @@ export async function applyInlineEdit(
            where a.id = ?1 and a.deleted_at is null`,
         )
         .bind(id, expected)
-        .first<{ v: number; manifest: string | null; signed: number }>();
+        .first<{
+          v: number;
+          manifest: string | null;
+          presenter_notes: string | null;
+          signed: number;
+        }>();
       if (!live) {
         throw notFound();
       }
-      if (live.v !== expected || live.manifest !== cur.manifest) {
+      if (
+        live.v !== expected ||
+        live.manifest !== cur.manifest ||
+        live.presenter_notes !== cur.presenter_notes
+      ) {
         throw versionConflict(live.v, expected);
       }
       if (live.signed === 0) {
         throw versionConflict(live.v, expected);
       }
-      // A signature request attached concurrently while the manifest remained
-      // identical: fall through to Path B to allocate a brand-new version vN+1
-      // without mutating the signed version.
       await requireFreeStorage(env, 1);
       fallthroughToPathB = true;
     } finally {
@@ -1069,8 +1235,9 @@ export async function applyInlineEdit(
   }
 
   // Path B: Atomic allocation of a brand-new human-attributed version vN+1.
-  // Guards BOTH `current_version = expected` AND the exact `manifest` read on
-  // `expected`, so a concurrent coalescing edit on `expected` cannot be lost.
+  // Guards BOTH `current_version = expected` AND the exact `manifest` (and
+  // `presenter_notes` for slides) read on `expected`, so a concurrent
+  // coalescing edit on `expected` cannot be lost.
   const stmts: D1PreparedStatement[] = [
     db
       .prepare(
@@ -1083,16 +1250,17 @@ export async function applyInlineEdit(
            and deleted_at is null
            and current_version = ?3
            and doc = 0
-           and slides = 0
+           and slides = ?5
            and exists (
              select 1 from versions v
              where v.artifact_id = artifacts.id
                and v.version = ?3
                and v.manifest = ?4
+               and v.presenter_notes is ?6
            )
          returning current_version`,
       )
-      .bind(now, id, expected, cur.manifest),
+      .bind(now, id, expected, cur.manifest, slidesFlag, cur.presenter_notes),
     db
       .prepare(
         `insert into versions (
@@ -1100,7 +1268,7 @@ export async function applyInlineEdit(
            language, message, agent_name, agent_version, agent_via,
            agent_identity, created_by, created_at, format, edit_session_id
          )
-         select id, current_version, ?1, ?2, 0, null,
+         select id, current_version, ?1, ?2, ?11, ?12,
                 ?3, ?4, null, null, null,
                 null, ?5, ?6, ?7, ?8
          from artifacts
@@ -1119,7 +1287,10 @@ export async function applyInlineEdit(
         input.editSessionId,
         id,
         expected + 1,
+        slidesFlag,
+        isSlides ? cur.presenter_notes : null,
       ),
+    ...(isSlides ? [clearPreviousSlidesBodyStmt(db, id)] : []),
     seedSearchStmt(db, id),
   ];
   const creator = creatorStmt(env, user.id, id, now, 0);

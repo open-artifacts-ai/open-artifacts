@@ -5,7 +5,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 // TanStack serializes requests in a scope, but runs every onMutate immediately.
 // Keep one snapshot per cached query. Each response advances that snapshot,
@@ -18,7 +18,14 @@ const snapshots = new WeakMap<Query, { base: unknown; pending: Set<Layer> }>();
 export function useConfirmedData<T>(key: QueryKey) {
   const cache = useQueryClient().getQueryCache();
   const hash = hashKey(key);
-  return useSyncExternalStore(cache.subscribe, () => {
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      cache.subscribe((event) => {
+        if (event.query.queryHash === hash) onStoreChange();
+      }),
+    [cache, hash],
+  );
+  return useSyncExternalStore(subscribe, () => {
     const query = cache.get(hash);
     if (!query) return undefined;
     return (snapshots.get(query)?.base ?? query.state.data) as T | undefined;

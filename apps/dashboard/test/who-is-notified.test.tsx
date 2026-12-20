@@ -1,4 +1,5 @@
 // #3939/#3942: the who-is-notified dropdown, tested directly (no harness).
+import { HOSTED_AI_AGENT_KEY } from "@oa/shared";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -166,5 +167,70 @@ describe("WhoIsNotified (#3942)", () => {
     const dot = item.querySelector<HTMLElement>("[data-presence]");
     expect(dot).not.toBeNull();
     expect(dot?.dataset.presence).toBe("off");
+  });
+
+  it("renders HostedAiMark (zero animal tiles or dashed robots) for @Assistant in trigger and menu (#5253)", async () => {
+    render(
+      <WhoIsNotified
+        recipients={[
+          recipient({
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Assistant",
+            sub: "gets replies",
+            a: {
+              kind: "agent",
+              name: "Assistant",
+              hosted: true,
+              linked: true,
+              animal: { id: "rhino", color: 5 },
+              me: false,
+            },
+          }),
+        ]}
+        excluded={new Set()}
+        onToggle={vi.fn()}
+      />,
+    );
+    expect(trigger().querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(1);
+    expect(trigger().querySelectorAll("[data-animal]")).toHaveLength(0);
+    expect(trigger().querySelectorAll('[data-avatar="agent"]')).toHaveLength(0);
+
+    const menu = await open();
+    const item = within(menu).getByRole("menuitemcheckbox", {
+      name: /Assistant/,
+    });
+    expect(item.querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(1);
+    expect(item.querySelectorAll("[data-animal]")).toHaveLength(0);
+    expect(item.querySelectorAll('[data-avatar="agent"]')).toHaveLength(0);
+  });
+
+  it("renders HostedAiMark by HOSTED_AI_AGENT_KEY even when NotifyRecipient.a omits hosted and linked (#5253)", async () => {
+    render(
+      <WhoIsNotified
+        recipients={[
+          recipient({
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Assistant",
+            sub: "mentioned",
+            a: {
+              kind: "agent",
+              name: "Assistant",
+              me: false,
+            },
+          }),
+        ]}
+        excluded={new Set()}
+        onToggle={vi.fn()}
+      />,
+    );
+    expect(trigger().querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(1);
+    expect(trigger().querySelectorAll('[data-avatar="agent"]')).toHaveLength(0);
+
+    const menu = await open();
+    const item = within(menu).getByRole("menuitemcheckbox", {
+      name: /Assistant/,
+    });
+    expect(item.querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(1);
+    expect(item.querySelectorAll('[data-avatar="agent"]')).toHaveLength(0);
   });
 });

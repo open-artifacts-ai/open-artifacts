@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { anchorInputSchema } from "./comments.js";
+import { ConnectorPromptSchema, ConnectorTraceSchema } from "./connectors.js";
 import { ArtifactSummarySchema, IdSchema } from "./schemas.js";
 
 /** Canonical hosted built-in agent identity and model defaults (#5211). */
@@ -59,6 +60,8 @@ export type HostedAiAskInput = z.infer<typeof HostedAiAskInputSchema>;
 export const HostedAiAskResultSchema = z.object({
   threadId: z.string(),
   commentId: z.string().optional(),
+  connectorTrace: ConnectorTraceSchema.optional(),
+  connectorPrompt: ConnectorPromptSchema.optional(),
   reply: z.string(),
   model: z.string(),
   attribution: z.string(),
@@ -83,6 +86,8 @@ export const HostedAiDraftResultSchema = z.object({
   artifact: ArtifactSummarySchema,
   version: z.number().int().min(1),
   url: z.string(),
+  connectorTrace: ConnectorTraceSchema.optional(),
+  connectorPrompt: ConnectorPromptSchema.optional(),
   reply: z.string(),
   model: z.string(),
   attribution: z.string(),

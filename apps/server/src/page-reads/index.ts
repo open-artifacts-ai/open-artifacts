@@ -158,6 +158,7 @@ export {
   type InboxBulkTarget,
   type InboxSearchUpdateRow,
   markArtifactInboxUpdatesRead,
+  markThreadInboxItemsDone,
   readAgentInboxItems,
   readInboxAskRows,
   readInboxBadge,

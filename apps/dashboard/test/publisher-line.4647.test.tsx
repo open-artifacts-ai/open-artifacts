@@ -282,3 +282,24 @@ it("keeps the read-only agent card free of relink details", () => {
   expect(sheet).not.toHaveTextContent(/acme-macbook-pro|Linked agent/);
   expect(within(sheet).queryByRole("button", { name: helpName })).toBeNull();
 });
+
+it("renders HostedAiMark (zero animal tiles) when the publisher agent is hosted (#5253)", () => {
+  const { sheet } = show({
+    canRelink: false,
+    p: {
+      ...publisher,
+      agent: {
+        ...version,
+        name: "Assistant",
+        hosted: true,
+        linked: true,
+        animal: { id: "rhino", color: 5 },
+      },
+    },
+  });
+  expect(
+    sheet.querySelectorAll("[data-hosted-ai-mark]").length,
+  ).toBeGreaterThan(0);
+  expect(sheet.querySelectorAll("[data-animal]")).toHaveLength(0);
+  expect(sheet.querySelectorAll('[data-avatar="agent"]')).toHaveLength(0);
+});

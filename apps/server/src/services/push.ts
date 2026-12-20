@@ -7,9 +7,12 @@
 // device: held for the 10-minute bundle, for quiet hours and for a pause, one
 // notification for everything due. Replies in your threads and shares interrupt
 // only at the "everything" level. The text is written here and never taken from
-// a client. The asker and the question show only with lockScreenDetail.
+// a client. The question shows only with lockScreenDetail.
 import {
   BUS_PERMISSION_WAIT_LABELS,
+  HOSTED_AI_AGENT_NAME,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_KIND,
   newId,
   type PushPayload,
   type PushSubscribeBody,
@@ -36,7 +39,12 @@ import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
 import { readHeldAskStates } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
-import { agentFace } from "./agent-display.js";
+import {
+  agentFace,
+  cleanName,
+  plainAgentName,
+  productOf,
+} from "./agent-display.js";
 import { apnsDeviceUsers, apnsTargets, sendApnsRecorded } from "./apns.js";
 import { itemExcerpt } from "./inbox-items.js";
 import { laterRows } from "./inbox-later.js";
@@ -443,10 +451,13 @@ export async function queuePush(
   }
 }
 
-/** Serialize creation and delivery for a member, so concurrent asks share a bundle. */ export async function deliverPushEvent(
+/** Serialize creation and delivery for a member, so concurrent asks share a bundle. */
+export async function deliverPushEvent(
   env: Env,
   people: string[],
-  item: PushItem,
+  item: Omit<PushItem, "askerName"> & {
+    askerName: string | ((userId: string) => string);
+  },
 ) {
   if (!pushOn(env)) return;
   for (let i = 0; i < people.length; i += IN_CHUNK) {
@@ -458,7 +469,13 @@ export async function queuePush(
       try {
         await env.ARTIFACT_RUNTIME.getByName(`push:${member.id}`).pushEvent(
           member.id,
-          item,
+          {
+            ...item,
+            askerName:
+              typeof item.askerName === "function"
+                ? item.askerName(member.id)
+                : item.askerName,
+          },
         );
       } catch (error) {
         logWarn("push_queue_failed", error, { userId: member.id });
@@ -508,7 +525,7 @@ export async function queueAskPush(
     kind: "ask",
     artifactId,
     threadId,
-    askerName: actor.agent?.name ?? actor.name ?? "Someone",
+    askerName: (userId) => pushSenderName(actor, userId),
     excerpt: info.question,
     askerRef: actor.agent ? actor.ref : null,
     agentKey: agentMuteKeys(actor),
@@ -586,7 +603,7 @@ export function permissionPushBody(
   machineLabel: string,
   label?: string | null,
 ): string {
-  const name = stripNameControls(agentName).trim() || "An agent";
+  const name = busPushName(agentName);
   const machine = stripNameControls(machineLabel).trim() || "your machine";
   const safeLabel =
     typeof label === "string" && ALLOWED_PERMISSION_LABELS.has(label)
@@ -661,6 +678,14 @@ export function pushPayload(
         ? `${lead.asker_name} mentioned you: ${lead.excerpt}`
         : `${lead.asker_name} asks: ${lead.excerpt}`
       : "";
+    const sender = lead.asker_name.trim();
+    const waitingBody =
+      sender &&
+      sender !== "Someone" &&
+      sender !== "An agent" &&
+      sender !== "Agent"
+        ? `${sender} is waiting for your answer`
+        : DEFAULT_BODY;
     // One item (several are the counts above).
     body = isPermissionPush(lead)
       ? detail
@@ -676,7 +701,7 @@ export function pushPayload(
             ? asks
             : mention
               ? DEFAULT_MENTION_BODY
-              : DEFAULT_BODY;
+              : waitingBody;
   }
   const href = isSystemPush(lead)
     ? systemHref(workspaceId(lead).slice("system:".length))
@@ -1232,9 +1257,7 @@ async function returningItem(
     key: `later:${row.item_id}:${row.until}`,
     artifactId: source.artifact_id,
     threadId: source.thread_id ?? "",
-    askerName: mention
-      ? mentionSenderName(actor, row.user_id)
-      : (actor?.agent?.name ?? actor?.name ?? "Someone"),
+    askerName: pushSenderName(actor, row.user_id),
     excerpt: source.excerpt ?? "",
     askerRef: !mention && actor?.agent ? actor.ref : null,
     agentKey: agentMuteKeys(actor),
@@ -1276,12 +1299,37 @@ export async function queueLaterReturns(
   }
 }
 
+// The hub already supplies a verified role or session for permission and role pushes.
+function busPushName(name: string, kind?: string): string {
+  return plainAgentName(
+    cleanName(name) ?? "An agent",
+    kind ? productOf(kind) : undefined,
+  );
+}
+
 // Use the comment's agent attribution for lock-screen details. Without an owner
 // profile, agentFace uses a generic label for a teammate's private connection.
-function mentionSenderName(actor: StoredActor | null, userId: string): string {
-  if (!actor?.agent) return actor?.name ?? "Someone";
+export function pushSenderName(
+  actor: StoredActor | null,
+  userId: string,
+): string {
+  if (!actor?.agent) return cleanName(actor?.name ?? null) ?? "Someone";
+  const { identity, hosted } = actor.agent;
+  if (identity) {
+    const name =
+      cleanName(identity.roleName ?? null) ?? cleanName(identity.name ?? null);
+    if (name) return busPushName(name, identity.kind);
+  }
+  if (
+    hosted ||
+    identity?.kind === HOSTED_AI_IDENTITY_KIND ||
+    identity?.identityId === HOSTED_AI_IDENTITY_ID
+  )
+    return HOSTED_AI_AGENT_NAME;
+  const unlinked = cleanName(actor.agent.name ?? null);
+  if (identity || !unlinked) return "An agent";
   return agentFace(
-    { ref: actor.ref, agent: actor.agent },
+    { ref: actor.ref, agent: { ...actor.agent, name: unlinked } },
     { userId, guest: false },
     undefined,
     new Map(),
@@ -1298,7 +1346,7 @@ export const queueMentionPush = (
   deliverPushEvent(env, [userId], {
     ...item,
     kind: "ask",
-    askerName: mentionSenderName(actor, userId),
+    askerName: pushSenderName(actor, userId),
     agentKey: agentMuteKeys(actor),
   });
 
@@ -1323,7 +1371,7 @@ export const queuePermissionPush = (
     kind: "ask",
     artifactId: "",
     threadId: "",
-    askerName: opts.agentName,
+    askerName: busPushName(opts.agentName),
     excerpt: permissionPushBody(opts.agentName, opts.machineLabel, opts.label),
     askerRef: null,
     agentKey: null,
@@ -1392,7 +1440,7 @@ export const queueRolePush = (
     kind: "ask",
     artifactId: "",
     threadId: "",
-    askerName: stripNameControls(opts.agentName).trim() || "An agent",
+    askerName: busPushName(opts.agentName),
     excerpt: stripNameControls(opts.excerpt).trim() || DEFAULT_ROLE_BODY,
     askerRef: null,
     agentKey: null,

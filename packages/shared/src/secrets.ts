@@ -95,10 +95,9 @@ export function secretRules(
     "usage" in opts
       ? opts.usage
       : `${opts.envVar}="$(cat ${opts.file})" ${opts.command ?? "pnpm --reporter=silent oa:setup …"}`;
-  return `- Never ask for the token in chat. Hand the user the line above. ${BANG_RULE} Never print, echo or log the value.
-- Read the file only to pass it on, inside the command you run: \`${usage}\`. Never put the value in text you show.
-- The file (${opts.file}) is mode 0600 in a 0700 directory. To rotate, run the line again (it overwrites the file); delete the file when it is no longer needed.
-- If \`read\` fails because there is no terminal, ask the user to run the line in a regular terminal window.`;
+  return `- Never ask for the token in chat. Offer this command. ${BANG_RULE}
+- Never display or log the token. Read it only in the invoking command, e.g. \`${usage}\`.
+- Keep the file at 0600 in a 0700 directory. Rerun to rotate. Delete when unused.`;
 }
 
 /**

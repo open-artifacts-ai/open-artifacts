@@ -1243,50 +1243,48 @@ describe("Shared Memory UI (#3846): Revoke button WCAG AA contrast tokens", () =
     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
   };
 
-  const extractTokens = (block: string) => {
-    const pick = (name: string): string => {
-      const m = block.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})\\s*;`));
-      expect(m, `missing token ${name}`).not.toBeNull();
-      return (m as RegExpMatchArray)[1] as string;
-    };
-    return {
-      bg: pick("--oa-mem-danger-bg"),
-      hoverBg: pick("--oa-mem-danger-hover-bg"),
-      fg: pick("--oa-mem-danger-fg"),
-    };
-  };
-
-  it("maintains >= 4.5:1 WCAG AA contrast for .oa-mem-btn-danger in light and dark (normal + hover)", () => {
+  it("maintains >= 4.5:1 text and >= 3:1 border WCAG contrast for .oa-mem-btn-danger in light and dark (normal + hover)", () => {
     const css = readFileSync(
       resolve(__dirname, "../src/folders/memoryUi.css"),
       "utf8",
     );
+    const tokensCss = readFileSync(
+      resolve(__dirname, "../../../packages/ui/src/tokens/tokens.css"),
+      "utf8",
+    );
 
-    // .oa-mem-btn-danger must use dedicated high-contrast tokens, not raw --oa-danger
     const btnRule = css.match(/\.oa-mem-btn-danger\s*\{[^}]*\}/)?.[0] ?? "";
     const hoverRule =
       css.match(
         /\.oa-mem-btn-danger:hover:not\(:disabled\)\s*\{[^}]*\}/,
       )?.[0] ?? "";
-    expect(btnRule).toContain("var(--oa-mem-danger-bg)");
-    expect(btnRule).toContain("var(--oa-mem-danger-fg)");
-    expect(btnRule).not.toContain("var(--oa-danger)");
-    expect(hoverRule).toContain("var(--oa-mem-danger-hover-bg)");
-    expect(hoverRule).toContain("var(--oa-mem-danger-fg)");
-    expect(hoverRule).not.toContain("var(--oa-danger)");
+    expect(btnRule).toContain("background: var(--oa-danger-soft)");
+    expect(btnRule).toContain("color: var(--oa-danger)");
+    expect(btnRule).toContain("border-color: var(--oa-danger)");
+    expect(hoverRule).toContain("color: var(--oa-danger)");
+    expect(hoverRule).toContain("border-color: var(--oa-danger)");
+    expect(css).not.toContain("--oa-mem-danger-");
 
-    const lightBlock = css.match(/:root\s*\{[^}]*\}/)?.[0] ?? "";
+    const pickToken = (block: string, name: string): string => {
+      const m = block.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})\\s*;`));
+      expect(m, `missing token ${name}`).not.toBeNull();
+      return (m as RegExpMatchArray)[1] as string;
+    };
+
+    const lightBlock = tokensCss.match(/:root\s*\{[^}]*\}/)?.[0] ?? "";
     const darkMediaBlock =
-      css.match(
+      tokensCss.match(
         /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme="light"\]\)\s*\{[^}]*\}/,
       )?.[0] ?? "";
     const darkAttrBlock =
-      css.match(/:root\[data-theme="dark"\]\s*\{[^}]*\}/)?.[0] ?? "";
+      tokensCss.match(/:root\[data-theme="dark"\]\s*\{[^}]*\}/)?.[0] ?? "";
 
     for (const block of [lightBlock, darkMediaBlock, darkAttrBlock]) {
-      const t = extractTokens(block);
-      expect(contrastRatio(t.fg, t.bg)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(t.fg, t.hoverBg)).toBeGreaterThanOrEqual(4.5);
+      const fg = pickToken(block, "--oa-danger");
+      const bg = pickToken(block, "--oa-danger-soft");
+      const surface = pickToken(block, "--oa-surface");
+      expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(fg, surface)).toBeGreaterThanOrEqual(3);
     }
   });
 });

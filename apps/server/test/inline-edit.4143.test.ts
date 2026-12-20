@@ -56,6 +56,12 @@ const ON_WITH_SLIDES_ENV: Env = {
   FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true,slides.enabled=true`,
 } as Env;
 
+const ON_WITH_SLIDES_MANUAL_ENV: Env = {
+  ...(env as object),
+  ENVIRONMENT: "dev",
+  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true,slides.enabled=true,slides.manual_edit=true`,
+} as Env;
+
 function sendReq(
   targetEnv: Env,
   path: string,
@@ -786,10 +792,8 @@ describe("inline edit (#4143 slice 1)", () => {
         },
       },
     );
-    expect(slidesRes.status).toBe(400);
-    expect(
-      ((await slidesRes.json()) as { error: { code: string } }).error.code,
-    ).toBe("unsupported_format");
+    // When slides.manual_edit is off, Slides inline-edit fails closed with 404.
+    expect(slidesRes.status).toBe(404);
 
     // Trashed artifact -> 404.
     const trashedId = await createHtmlArtifact();
@@ -2386,5 +2390,194 @@ describe("inline edit (#4143 slice 1)", () => {
     expect(fileRes.status).toBe(200);
     const stored = await fileRes.text();
     expect(stored).toBe(mdContent.replace("\nHello\n", "\nReplacement\n"));
+  });
+
+  it("patches slides entry HTML surgically, syncs slides.json, preserves presenter_notes, coalesces, and enforces viewer 403 (#5250 Phase 1)", async () => {
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+    const deckHtml = `<!doctype html>
+<html>
+<head><style>.s-cobalt{background:linear-gradient(225deg,#8caaff,#2350d0);color:#fff}</style></head>
+<body>
+  <div id="os-frame" class="os-frame" data-osd-canvas>
+    <div class="os-page" data-idx="0">
+      <section data-slide-id="intro" class="slide s-cobalt">
+        <h1 data-oa-id="s1h">Original Deck Title</h1>
+        <p data-oa-id="s1p">Original subtitle copy.</p>
+        <svg class="mark" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>
+      </section>
+    </div>
+    <div class="os-page" data-idx="1" hidden>
+      <section data-slide-id="summary" class="slide">
+        <h2 data-oa-id="s2h">Untouched Slide</h2>
+        <p>Untouched body.</p>
+      </section>
+    </div>
+  </div>
+</body>
+</html>`;
+    const initialManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "intro",
+          title: "Original Deck Title",
+          text: "Original subtitle copy.",
+          alt: [],
+        },
+        {
+          id: "summary",
+          title: "Untouched Slide",
+          text: "Untouched body.",
+          alt: [],
+        },
+      ],
+    };
+
+    const slidesArt = await publish(
+      ON_WITH_SLIDES_MANUAL_ENV,
+      member as never,
+      {
+        title: `Slides Inline ${tag}`,
+        format: "slides",
+        entry: "index.html",
+        presenterNotes: { intro: "Keep these speaker notes!" },
+        files: {
+          "index.html": deckHtml,
+          "slides.json": JSON.stringify(initialManifest),
+        },
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    // Grant viewer-only access to the second user.
+    await putShare(ON_WITH_SLIDES_MANUAL_ENV, member as never, slidesArt.id, {
+      email: viewer.email,
+      role: "viewer",
+    });
+
+    // Viewer refused with 403.
+    const viewerRes = await sendReq(
+      ON_WITH_SLIDES_MANUAL_ENV,
+      R.inlineEdit(slidesArt.id),
+      viewer.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-slides-edit-1",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "s1h" },
+              beforeText: "Original Deck Title",
+              afterText: "Viewer Should Fail",
+            },
+          ],
+        },
+      },
+    );
+    expect(viewerRes.status).toBe(403);
+
+    // First owner edit -> 201 (new version v2).
+    const res1 = await sendReq(
+      ON_WITH_SLIDES_MANUAL_ENV,
+      R.inlineEdit(slidesArt.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-slides-edit-1",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "s1h" },
+              beforeText: "Original Deck Title",
+              afterText: "Updated Deck Title",
+            },
+          ],
+        },
+      },
+    );
+    expect(res1.status).toBe(201);
+    const body1 = InlineEditResultSchema.parse(await res1.json());
+    expect(body1.version).toBe(2);
+    expect(body1.coalesced).toBe(false);
+
+    // Second edit in same session -> 200 coalesced into v2!
+    const res2 = await sendReq(
+      ON_WITH_SLIDES_MANUAL_ENV,
+      R.inlineEdit(slidesArt.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-slides-edit-1",
+          expectedVersion: body1.version,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "s1p" },
+              beforeText: "Original subtitle copy.",
+              afterText: "Updated subtitle copy.",
+            },
+          ],
+        },
+      },
+    );
+    expect(res2.status).toBe(200);
+    const body2 = InlineEditResultSchema.parse(await res2.json());
+    expect(body2.version).toBe(2);
+    expect(body2.coalesced).toBe(true);
+
+    // Verify patched HTML preserves <style>, SVG, and untouched slide byte-for-byte.
+    const htmlRes = await sendReq(
+      ON_WITH_SLIDES_MANUAL_ENV,
+      R.versionFile(slidesArt.id, 2, "index.html"),
+      owner.cookie,
+    );
+    expect(htmlRes.status).toBe(200);
+    expect(await htmlRes.text()).toBe(
+      deckHtml
+        .replace("Original Deck Title", "Updated Deck Title")
+        .replace("Original subtitle copy.", "Updated subtitle copy."),
+    );
+
+    // Verify slides.json synced title/text in the same saved version.
+    const manifestRes = await sendReq(
+      ON_WITH_SLIDES_MANUAL_ENV,
+      R.versionFile(slidesArt.id, 2, "slides.json"),
+      owner.cookie,
+    );
+    expect(manifestRes.status).toBe(200);
+    const manifest = (await manifestRes.json()) as typeof initialManifest;
+    expect(manifest.slides[0]).toEqual({
+      id: "intro",
+      title: "Updated Deck Title",
+      text: "Updated subtitle copy.",
+      alt: [],
+    });
+    expect(manifest.slides[1]).toEqual(initialManifest.slides[1]);
+
+    // Verify private presenterNotes preserved on v2 and version stays slides=1.
+    const v2Row = await env.DB.prepare(
+      "select slides, presenter_notes from versions where artifact_id = ? and version = 2",
+    )
+      .bind(slidesArt.id)
+      .first<{ slides: number; presenter_notes: string | null }>();
+    expect(v2Row?.slides).toBe(1);
+    expect(JSON.parse(v2Row?.presenter_notes ?? "{}")).toEqual({
+      intro: "Keep these speaker notes!",
+    });
+
+    // Verify flag-off WS fails closed with 404.
+    const wsOffRes = await sendReq(
+      ON_WITH_SLIDES_ENV,
+      R.inlineEditWs(slidesArt.id),
+      owner.cookie,
+      { method: "GET" },
+    );
+    expect(wsOffRes.status).toBe(404);
   });
 });

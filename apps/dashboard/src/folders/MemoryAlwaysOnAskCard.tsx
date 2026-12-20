@@ -224,7 +224,7 @@ export function MemoryAlwaysOnAskCard({
       {error && (
         <p
           role="alert"
-          className="m-0 text-[12px] text-[var(--oa-danger)]"
+          className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-danger)]"
           data-memory-ask-error=""
         >
           {error}

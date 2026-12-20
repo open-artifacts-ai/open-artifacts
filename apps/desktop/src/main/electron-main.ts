@@ -20,6 +20,7 @@ import {
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
+import { parseLiveAgentsRoster } from "../live-agents.ts";
 import { SWIPE_HARDWARE_GATE_MS } from "../preload/swipe-nav.ts";
 import { SignInError } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
@@ -43,6 +44,7 @@ import {
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
 import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
+import { desktopUpdater, signedUpdater } from "./desktop-updater.ts";
 import { createFindBar } from "./find-bar.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
@@ -164,6 +166,7 @@ export interface ElectronTrayLike {
 }
 
 export interface ElectronModuleLike {
+  autoUpdater?: Parameters<typeof desktopUpdater>[2];
   screen?: {
     getPrimaryDisplay(): { workArea: Rect };
     getAllDisplays?(): { workArea: Rect }[];
@@ -253,6 +256,7 @@ export interface ElectronModuleLike {
         executeJavaScript(source: string): Promise<unknown>;
       };
       send(channel: string, payload: unknown): void;
+      isDestroyed?(): boolean;
       focus?(): void;
       on?(event: string, listener: (...args: unknown[]) => void): void;
       insertCSS?(css: string): Promise<unknown>;
@@ -1246,7 +1250,7 @@ export async function bootElectronDesktop(
           : `~/${path.split(sep).join("/")}`,
     };
   }
-  async function readAgentCount(origin: string) {
+  async function readLiveAgents(origin: string) {
     const response = await electron.session
       ?.fromPartition(PARTITION_SERVERS)
       .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
@@ -1256,14 +1260,9 @@ export async function bootElectronDesktop(
       })
       .catch(() => undefined);
     const roster = response?.ok
-      ? ((await response.json().catch(() => null)) as {
-          live?: boolean;
-          agents?: { state: string }[];
-        } | null)
+      ? await response.json().catch(() => null)
       : null;
-    return roster?.live && Array.isArray(roster.agents)
-      ? roster.agents.filter((agent) => agent.state === "live").length
-      : 0;
+    return parseLiveAgentsRoster(roster);
   }
   const memory = createDesktopMemory(
     busHome,
@@ -1339,9 +1338,36 @@ export async function bootElectronDesktop(
       .showMessageBox({ type: "info", message, detail: "", buttons: ["OK"] })
       .catch(() => {});
   };
-  // Use the same complete, stable promotion as the download page. This
-  // command checks availability only and never downloads or executes code.
-  function checkUpdates() {
+  // Keep the manual release dialog available while checking signing eligibility.
+  let updates = desktopUpdater(undefined, () => {});
+  const canSendUpdates = () =>
+    !quitting && !mainWindow.webContents.isDestroyed?.();
+  function sendUpdate() {
+    if (canSendUpdates())
+      mainWindow.webContents.send("app:state-changed", {
+        update: updates.state(),
+      });
+  }
+  const initialized = signedUpdater(isPackaged, platform, resourcesDir).then(
+    (native) => {
+      if (!native || !canSendUpdates()) return;
+      updates = desktopUpdater(
+        native,
+        sendUpdate,
+        platform === "darwin" ? electron.autoUpdater : undefined,
+      );
+    },
+  );
+  async function checkUpdates() {
+    await initialized;
+    if (updates.state().automatic) {
+      await updates.check();
+      const state = updates.state();
+      if (state.status === "up-to-date") notice("Open Artifacts is up to date");
+      if (state.status === "error")
+        notice("Unable to update. Please try again later.");
+      return state;
+    }
     return showUpdates().catch((error) => {
       logDesktop(busHome, "update failed");
       throw error;
@@ -1364,7 +1390,7 @@ export async function bootElectronDesktop(
           ? "Open Artifacts is up to date"
           : "Open Artifacts Desktop",
       detail: `Installed ${version} · Latest stable ${release.version}`,
-      buttons: ["OK", "Release Notes"],
+      buttons: ["OK", "Downloads and Release Notes"],
     });
     if (
       choice &&
@@ -1417,7 +1443,7 @@ export async function bootElectronDesktop(
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
     homeDir,
     notice,
-    readAgentCount,
+    readLiveAgents,
     allowedInstanceOrigins: initialAllowedOrigins,
     allowDevHttp,
     localPreviewOrigin,
@@ -1875,14 +1901,22 @@ export async function bootElectronDesktop(
     },
     appHost: {
       checkUpdates,
+      updateState: () => updates.state(),
       quitNow: () => {
         quitting = true;
         app.quit();
       },
       restartToUpdate: async () => {
         quitting = true;
+        // The workspace is already torn down. Exit even if native staging
+        // fails asynchronously or the download disappeared during shutdown.
+        try {
+          if (updates.install(() => app.quit())) return { ok: true };
+        } catch {
+          logDesktop(busHome, "update failed");
+        }
         app.quit();
-        return { ok: true };
+        return { ok: false };
       },
     },
     trayHost,
@@ -2194,7 +2228,10 @@ export async function bootElectronDesktop(
     (e as { preventDefault?: () => void } | undefined)?.preventDefault?.();
     void runtime.handleCloseAttempt();
   });
+  let stopUpdates: (() => void) | undefined;
   app.on("will-quit", () => {
+    quitting = true;
+    stopUpdates?.();
     connectors.reset();
     signInRunSeq += 1;
     if (activeSignInSession) {
@@ -2221,5 +2258,10 @@ export async function bootElectronDesktop(
     startupLink = undefined;
   }
   runtime.start();
+  void initialized.then(() => {
+    if (!canSendUpdates() || !updates.state().automatic) return;
+    sendUpdate();
+    stopUpdates = updates.start();
+  });
   return { runtime };
 }

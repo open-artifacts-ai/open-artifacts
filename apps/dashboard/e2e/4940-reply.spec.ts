@@ -10,7 +10,7 @@ for (const width of [1280, 390]) {
     }) => {
       const dark = colorScheme === "dark";
       const blue = dark ? "rgb(127, 156, 255)" : "rgb(35, 80, 208)";
-      const ink = dark ? "rgb(16, 19, 26)" : "rgb(255, 255, 255)";
+      const ink = dark ? "rgb(19, 21, 24)" : "rgb(255, 255, 255)";
       const border = dark ? "rgb(103, 110, 120)" : "rgb(132, 139, 149)";
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
@@ -39,7 +39,7 @@ for (const width of [1280, 390]) {
         await reply.hover();
         await expect(reply).toHaveCSS(
           "background-color",
-          dark ? "rgb(164, 185, 255)" : "rgb(29, 69, 184)",
+          dark ? "rgb(163, 184, 255)" : "rgb(29, 69, 184)",
         );
         await reply.click();
         await page.mouse.move(0, 0);

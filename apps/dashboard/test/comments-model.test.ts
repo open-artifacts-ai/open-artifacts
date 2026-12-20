@@ -1,11 +1,19 @@
 import type { CommentThread } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   arrange,
   createGate,
   frameThreads,
   numbering,
 } from "../src/viewer/comments/model";
+import {
+  claimNoteReveal,
+  isLatestNoteReveal,
+  noteSubmitSeq,
+  recordNoteSubmitSeq,
+  resetNoteSubmitSeqs,
+  transferNoteSubmitSeq,
+} from "../src/viewer/comments/tempId";
 
 const author = { kind: "user", name: "Sam Secret", me: false } as const;
 const thread = (
@@ -164,6 +172,292 @@ describe("arrange", () => {
     const r = arrange(t, pos);
     expect(r.ordered.map((x) => x.id)).toEqual(["block-mid", "exact-low"]);
     expect(r.orphans.map((x) => x.id)).toEqual(["gone"]);
+  });
+
+  it("keeps pending whole-page notes first even under clock skew and sorts fractional ms accurately, while preserving document order for inline and pin threads (#5281)", () => {
+    const note = (id: string, at: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      return first ? { ...t, comments: [{ ...first, createdAt: at }] } : t;
+    };
+    const pin = {
+      kind: "pin",
+      version: 1,
+      x: 0.4,
+      y: 0.2,
+      contentHash: "h1",
+    } as const;
+    const t = [
+      // Existing note with server timestamp ahead of the client clock (skew).
+      note("server-ahead", "2026-12-20T01:55:35.000Z"),
+      // Note without ms vs note with fractional ms in the same second.
+      note("no-ms", "2026-12-20T01:55:33Z"),
+      note("with-ms", "2026-12-20T01:55:33.914Z"),
+      // Newly submitted optimistic note whose local clock is behind the server.
+      note("tmp-new-note", "2026-12-20T01:55:30.000Z"),
+      // Inline text and pin threads that must keep document order.
+      thread("pin-low", pin),
+      thread("text-top", text),
+      thread("pin-mid", pin),
+    ];
+    const pos = new Map([
+      ["pin-low", { state: "pin" as const, top: 600 }],
+      ["text-top", { state: "exact" as const, top: 80 }],
+      ["pin-mid", { state: "pin" as const, top: 240 }],
+    ]);
+    const r = arrange(t, pos);
+    expect(r.ordered.map((x) => x.id)).toEqual([
+      "tmp-new-note",
+      "server-ahead",
+      "with-ms",
+      "no-ms",
+      "text-top",
+      "pin-mid",
+      "pin-low",
+    ]);
+  });
+
+  afterEach(() => {
+    resetNoteSubmitSeqs();
+  });
+
+  it("returns 0 for equal parsed instants across Z and .000Z formats (#5281)", () => {
+    const note = (id: string, at: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      return first ? { ...t, comments: [{ ...first, createdAt: at }] } : t;
+    };
+    // Newly confirmed .000Z note prepended ahead of older Z note at same instant:
+    // must keep input order instead of letting Z overtake .000Z via localeCompare.
+    const r = arrange(
+      [
+        note("new-ms", "2026-12-20T01:55:00.000Z"),
+        note("old-z", "2026-12-20T01:55:00Z"),
+      ],
+      new Map(),
+    );
+    expect(r.ordered.map((x) => x.id)).toEqual(["new-ms", "old-z"]);
+  });
+
+  it("preserves rapid submission order across out-of-order reconciliation (#5281)", () => {
+    const note = (id: string, at: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      return first ? { ...t, comments: [{ ...first, createdAt: at }] } : t;
+    };
+    recordNoteSubmitSeq("tmp-first");
+    recordNoteSubmitSeq("tmp-second");
+    // Second submission confirms before the first.
+    transferNoteSubmitSeq("tmp-second", "srv-second");
+
+    const r = arrange(
+      [
+        note("tmp-first", "2026-12-20T01:55:01.000Z"),
+        note("srv-second", "2026-12-20T01:55:02.000Z"),
+        note("older", "2026-12-20T01:55:10.000Z"),
+      ],
+      new Map(),
+    );
+    expect(r.ordered.map((x) => x.id)).toEqual([
+      "srv-second",
+      "tmp-first",
+      "older",
+    ]);
+
+    // First completes AFTER Second and receives a LATER server timestamp:
+    // final order still stays [srv-second, srv-first, older].
+    transferNoteSubmitSeq("tmp-first", "srv-first");
+    const rSettled = arrange(
+      [
+        note("srv-first", "2026-12-20T01:55:25.000Z"),
+        note("srv-second", "2026-12-20T01:55:20.000Z"),
+        note("older", "2026-12-20T01:55:10.000Z"),
+      ],
+      new Map(),
+    );
+    expect(rSettled.ordered.map((x) => x.id)).toEqual([
+      "srv-second",
+      "srv-first",
+      "older",
+    ]);
+  });
+
+  it("prunes settled note submission sequences while keeping active pending entries and never reusing evicted reveal tokens (#5281)", () => {
+    // Active pending entry must survive pruning of >100 settled entries.
+    recordNoteSubmitSeq("tmp-active");
+    for (let i = 1; i <= 120; i++) {
+      recordNoteSubmitSeq(`tmp-${i}`);
+      transferNoteSubmitSeq(`tmp-${i}`, `srv-${i}`);
+    }
+    expect(noteSubmitSeq("tmp-active")).toBe(1);
+    expect(noteSubmitSeq("srv-1")).toBeUndefined();
+    expect(noteSubmitSeq("srv-120")).toBeDefined();
+
+    // Evicting an artifact after 64 others and reclaiming never reuses token 1.
+    const oldToken = claimNoteReveal("art-0");
+    for (let i = 1; i <= 70; i++) {
+      claimNoteReveal(`art-${i}`);
+    }
+    const newToken = claimNoteReveal("art-0");
+    expect(newToken).toBeGreaterThan(oldToken);
+    expect(isLatestNoteReveal("art-0", oldToken)).toBe(false);
+    expect(isLatestNoteReveal("art-0", newToken)).toBe(true);
+  });
+
+  it("keeps independent settled waves in real activity order: A -> B -> reply on A -> post C stays [C, A, B] and never overtakes newer external notes (#5281)", () => {
+    const note = (id: string, at: string, replyAt?: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      if (!first) return t;
+      return {
+        ...t,
+        comments: [
+          { ...first, createdAt: at },
+          ...(replyAt
+            ? [{ ...first, id: `c-${id}-reply`, createdAt: replyAt }]
+            : []),
+        ],
+      };
+    };
+
+    // Wave 1: A settled independently
+    recordNoteSubmitSeq("tmp-a");
+    transferNoteSubmitSeq("tmp-a", "srv-a");
+    // Wave 2: B settled independently
+    recordNoteSubmitSeq("tmp-b");
+    transferNoteSubmitSeq("tmp-b", "srv-b");
+    // Wave 3: C settled independently
+    recordNoteSubmitSeq("tmp-c");
+    transferNoteSubmitSeq("tmp-c", "srv-c");
+
+    const r = arrange(
+      [
+        note("srv-a", "2026-12-20T01:00:00.000Z", "2026-12-20T01:05:00.000Z"),
+        note("srv-b", "2026-12-20T01:01:00.000Z"),
+        note("external", "2026-12-20T01:03:00.000Z"),
+        note("srv-c", "2026-12-20T01:10:00.000Z"),
+      ],
+      new Map(),
+    );
+    expect(r.ordered.map((x) => x.id)).toEqual([
+      "srv-c",
+      "srv-a",
+      "external",
+      "srv-b",
+    ]);
+  });
+
+  it("maintains strict transitivity when an unrelated equal-timestamp thread sits between two overlapping wave notes (#5281)", () => {
+    const note = (id: string, at: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      return first ? { ...t, comments: [{ ...first, createdAt: at }] } : t;
+    };
+    recordNoteSubmitSeq("tmp-1");
+    recordNoteSubmitSeq("tmp-2");
+    transferNoteSubmitSeq("tmp-2", "srv-2");
+    transferNoteSubmitSeq("tmp-1", "srv-1");
+
+    const a = note("srv-1", "2026-12-20T01:55:00.000Z");
+    const u = note("unrelated", "2026-12-20T01:55:00.000Z");
+    const b = note("srv-2", "2026-12-20T01:55:00.000Z");
+
+    // Regardless of input permutation, order is consistently [srv-2, srv-1, unrelated].
+    expect(arrange([a, u, b], new Map()).ordered.map((x) => x.id)).toEqual([
+      "srv-2",
+      "srv-1",
+      "unrelated",
+    ]);
+    expect(arrange([u, a, b], new Map()).ordered.map((x) => x.id)).toEqual([
+      "srv-2",
+      "srv-1",
+      "unrelated",
+    ]);
+    expect(arrange([b, u, a], new Map()).ordered.map((x) => x.id)).toEqual([
+      "srv-2",
+      "srv-1",
+      "unrelated",
+    ]);
+  });
+
+  it("isolates submission waves per artifact, keeps equal-timestamp independent C ahead of overlapping A/B, and stays transitive with malformed timestamps (#5281)", () => {
+    const note = (id: string, at: string, replyAt?: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      if (!first) return t;
+      return {
+        ...t,
+        comments: [
+          { ...first, createdAt: at },
+          ...(replyAt
+            ? [{ ...first, id: `c-${id}-reply`, createdAt: replyAt }]
+            : []),
+        ],
+      };
+    };
+
+    // 1. Two-artifact wave isolation: an in-flight POST on art-B must not merge
+    // independent submissions on art-A into a single wave.
+    recordNoteSubmitSeq("tmp-other", "art-B");
+    recordNoteSubmitSeq("tmp-a", "art-A");
+    transferNoteSubmitSeq("tmp-a", "srv-a");
+    recordNoteSubmitSeq("tmp-b", "art-A");
+    transferNoteSubmitSeq("tmp-b", "srv-b");
+    recordNoteSubmitSeq("tmp-c", "art-A");
+    transferNoteSubmitSeq("tmp-c", "srv-c");
+
+    const isolated = arrange(
+      [
+        note("srv-a", "2026-12-20T01:00:00.000Z", "2026-12-20T01:05:00.000Z"),
+        note("srv-b", "2026-12-20T01:01:00.000Z"),
+        note("external", "2026-12-20T01:03:00.000Z"),
+        note("srv-c", "2026-12-20T01:10:00.000Z"),
+      ],
+      new Map(),
+    );
+    expect(isolated.ordered.map((x) => x.id)).toEqual([
+      "srv-c",
+      "srv-a",
+      "external",
+      "srv-b",
+    ]);
+
+    // 2. Equal-timestamp independent C submitted after overlapping pair A/B stays [C, B, A].
+    resetNoteSubmitSeqs();
+    recordNoteSubmitSeq("tmp-1", "art-eq");
+    recordNoteSubmitSeq("tmp-2", "art-eq");
+    transferNoteSubmitSeq("tmp-2", "srv-2");
+    transferNoteSubmitSeq("tmp-1", "srv-1");
+    recordNoteSubmitSeq("tmp-3", "art-eq");
+    transferNoteSubmitSeq("tmp-3", "srv-3");
+
+    const eq = arrange(
+      [
+        note("srv-3", "2026-12-20T02:00:00.000Z"),
+        note("srv-2", "2026-12-20T02:00:00.000Z"),
+        note("srv-1", "2026-12-20T02:00:00.000Z"),
+      ],
+      new Map(),
+    );
+    expect(eq.ordered.map((x) => x.id)).toEqual(["srv-3", "srv-2", "srv-1"]);
+
+    // 3. Mixed valid and malformed timestamps remain strictly transitive across permutations.
+    resetNoteSubmitSeqs();
+    const valid = note("valid", "2026-12-20T01:00:00.000Z");
+    const badZ = note("bad-z", "zzz-not-a-date");
+    const badA = note("bad-a", "aaa-not-a-date");
+    for (const perm of [
+      [valid, badZ, badA],
+      [badZ, valid, badA],
+      [badA, badZ, valid],
+      [badA, valid, badZ],
+    ]) {
+      expect(arrange(perm, new Map()).ordered.map((x) => x.id)).toEqual([
+        "valid",
+        "bad-z",
+        "bad-a",
+      ]);
+    }
   });
 });
 

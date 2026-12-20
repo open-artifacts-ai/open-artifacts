@@ -71,13 +71,16 @@ export function EraseDialog({
       title={`Erase ${personInSentence(m)}?`}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>
+          <Button size="sm" variant="outline" onClick={onClose}>
             Cancel
           </Button>
           {owns ? (
-            <Button onClick={onTransfer}>Transfer…</Button>
+            <Button size="sm" onClick={onTransfer}>
+              Transfer…
+            </Button>
           ) : (
             <Button
+              size="sm"
               variant="destructive"
               disabled={!matches || erase.isPending}
               aria-busy={erase.isPending || undefined}

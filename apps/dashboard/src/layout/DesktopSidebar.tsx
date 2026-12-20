@@ -34,7 +34,8 @@ export function DesktopSidebar() {
         >
           <path d="M20 10V7a2 2 0 0 0-2-2h-7L9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h5M21 13a5 5 0 0 0-9 2m0 4a5 5 0 0 0 9-2M21 10v4h-4m-5 8v-4h4" />
         </svg>
-        Synced Folders<small aria-hidden="true">{expanded ? "⌃" : "⌄"}</small>
+        <span className="sync-root-label">Synced Folders</span>
+        <small aria-hidden="true">{expanded ? "⌃" : "⌄"}</small>
       </button>
       {expanded && (
         <>
@@ -46,7 +47,7 @@ export function DesktopSidebar() {
               className="sync-root child"
               onClick={() => open(id)}
             >
-              {name}
+              <span className="sync-root-label">{name}</span>
               <small>
                 {status === "synced"
                   ? syncedCount
@@ -59,7 +60,7 @@ export function DesktopSidebar() {
             className="sync-root child"
             onClick={() => open()}
           >
-            Manage folders
+            <span className="sync-root-label">Manage folders</span>
           </button>
         </>
       )}

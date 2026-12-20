@@ -284,14 +284,19 @@ export function SyncedFolderPanel({
             <h1
               style={{
                 margin: 0,
-                fontSize: 18,
-                fontWeight: 700,
+                fontSize: "var(--oa-text-xl)",
+                fontWeight: 600,
                 letterSpacing: "-0.02em",
               }}
             >
               {folder.name}
             </h1>
-            <div style={{ fontSize: 12, color: "var(--oa-text-muted)" }}>
+            <div
+              style={{
+                fontSize: "var(--oa-text-xs)",
+                color: "var(--oa-text-muted)",
+              }}
+            >
               <code>{folder.localPath}</code> · Edits merge automatically; other
               files keep Version History
             </div>
@@ -547,12 +552,17 @@ export function SyncedFolderPanel({
                 style={{ color: "var(--oa-accent-fg)" }}
               />
             </div>
-            <div style={{ fontSize: 16, fontWeight: 700 }}>
+            <div
+              style={{
+                fontSize: "var(--oa-text-lg)",
+                fontWeight: 600,
+              }}
+            >
               This synced folder is empty
             </div>
             <div
               style={{
-                fontSize: 13,
+                fontSize: "var(--oa-text-sm)",
                 color: "var(--oa-text-2)",
                 maxWidth: 400,
               }}

@@ -61,7 +61,7 @@ export function interruptionReason(prefs: NotificationPrefs, now: number) {
 }
 
 export const desktopNote =
-  "mt-0.5 text-[12.5px] leading-[1.5] text-[var(--oa-text-muted)]";
+  "mt-0.5 text-[length:var(--oa-text-xs)] leading-[1.45] text-[var(--oa-text-muted)]";
 
 export function DesktopNotifications({
   bridge,
@@ -207,7 +207,7 @@ export function DesktopNotifications({
       <p
         role={failed ? "alert" : "status"}
         aria-live={failed ? "assertive" : "polite"}
-        className="text-[12.5px] leading-[1.5] text-[var(--oa-text-2)] empty:mt-0.5 not-empty:mt-2 aria-[live=assertive]:text-[var(--oa-danger)]"
+        className="text-[length:var(--oa-text-sm)] leading-[1.45] text-[var(--oa-text-2)] empty:mt-0.5 not-empty:mt-2 aria-[live=assertive]:text-[var(--oa-danger)]"
       >
         {canTest &&
           (failed

@@ -50,6 +50,37 @@ function seedLiveAgent(
 }
 
 describe("#3363 Slice 2: 5-minute permission wait push notification", () => {
+  it.each([
+    { moved: false, global: 0, expected: "Product" },
+    { moved: true, global: 0, expected: "Builder" },
+    { moved: true, global: 1, expected: "Product" },
+  ])(
+    "resolves waiting roles after a namespace change (moved=$moved, global=$global)",
+    ({ moved, global, expected }) =>
+      inOwnerHub((state) => {
+        const sql = state.storage.sql;
+        const agent = seedLiveAgent(sql);
+        sql.exec(
+          "insert into roles (id, org_id, namespace, name, lname, agent_id, set_at, held_since) select ?, org_id, namespace, 'Product', 'product', id, 1, 1 from agents where id = ?",
+          newId(),
+          agent,
+        );
+        if (moved)
+          sql.exec(
+            "update agents set namespace = ?, global = ? where id = ?",
+            ns("reopened"),
+            global,
+            agent,
+          );
+        applyWaiting(sql, agent, { kind: "permission" }, 1000);
+        expect(
+          dueWaitingNotifications(sql, 1000 + WAITING_NOTIFY_MS, 50).find(
+            (r) => r.id === agent,
+          )?.name,
+        ).toBe(expected);
+      }),
+  );
+
   it("notifies once at 5 minutes, does not repeat, and resets on a new wait", () =>
     inOwnerHub((state) => {
       const sql = state.storage.sql;

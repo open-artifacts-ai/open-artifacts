@@ -27,7 +27,8 @@ export function SpaceMarker({ space }: { space?: SpaceRef }) {
   return (
     <span
       data-space-marker=""
-      className={`inline-flex max-w-[160px] items-center truncate rounded-sm bg-[var(--oa-surface-2)] px-[6px] py-[1px] ${META}`}
+      title={sharedSpaceName(space.name)}
+      className={`inline-flex h-[18px] max-w-[160px] items-center truncate rounded-sm bg-[var(--oa-surface-2)] px-[6px] font-medium ${META}`}
     >
       {sharedSpaceName(space.name)}
     </span>

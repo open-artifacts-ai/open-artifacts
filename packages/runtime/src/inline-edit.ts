@@ -89,6 +89,78 @@ const PROTECTED_ATTR = "data-oa-inline-protected";
 const OVERLAY_ATTR = "data-oa-inline-edit-overlay";
 const STYLE_FALLBACK_ATTR = "data-oa-inline-edit-style";
 const LOCAL_DEBOUNCE_MS = 180;
+const SLIDE_NAV_KEYS: ReadonlySet<string> = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  " ",
+  "Spacebar",
+  "Home",
+  "End",
+  "Backspace",
+  "PageUp",
+  "PageDown",
+]);
+const SLIDE_CHROME_IDS: ReadonlySet<string> = new Set([
+  "os-hud",
+  "os-cur",
+  "os-total",
+]);
+
+function isSlideChrome(el: Element): boolean {
+  return SLIDE_CHROME_IDS.has(el.id) || el.classList.contains("os-counter");
+}
+
+function findSlideStage(): {
+  stage: HTMLElement;
+  selector: string;
+  isOsFrame: boolean;
+} | null {
+  if (typeof document === "undefined" || !document.body) return null;
+  const candidate = document.querySelector<HTMLElement>(
+    "#os-frame.os-frame[data-osd-canvas], #os-frame",
+  );
+  if (candidate) {
+    const pages = candidate.querySelectorAll<HTMLElement>(":scope > .os-page");
+    if (pages.length > 0) {
+      return {
+        stage: candidate,
+        selector: ":scope > .os-page",
+        isOsFrame: true,
+      };
+    }
+  }
+  for (const selector of [
+    "[data-slide-id]",
+    "[data-slide]",
+    ".slide",
+  ] as const) {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(selector));
+    if (nodes.length === 0) continue;
+    const parent = nodes[0]?.parentElement;
+    if (!parent || !nodes.every((el) => el.parentElement === parent)) continue;
+    if (nodes.some((el) => el.hidden)) {
+      return {
+        stage: parent,
+        selector: `:scope > ${selector}`,
+        isOsFrame: false,
+      };
+    }
+  }
+  return null;
+}
+
+function getActiveSlidePage(info: {
+  stage: HTMLElement;
+  selector: string;
+}): HTMLElement | null {
+  const pages = Array.from(
+    info.stage.querySelectorAll<HTMLElement>(info.selector),
+  );
+  const visible = pages.filter((page) => !page.hidden);
+  return visible.length === 1 ? (visible[0] as HTMLElement) : null;
+}
 
 const normalizeNewlines = (text: string): string =>
   text.replace(/\r\n?/g, "\n");
@@ -115,7 +187,11 @@ function isProtectedMarker(el: Element): boolean {
   if (ce === "false") return true;
   const oe = el.getAttribute("data-oa-editable")?.trim().toLowerCase();
   if (oe === "false") return true;
-  if (el.classList.contains("oa-codeblock") || el.classList.contains("mermaid"))
+  if (
+    el.classList.contains("oa-codeblock") ||
+    el.classList.contains("mermaid") ||
+    isSlideChrome(el)
+  )
     return true;
   return false;
 }
@@ -376,6 +452,7 @@ export function collectProtectedElements(
         PROTECTED_WIDGET_TAGS.has(tag) ||
         el.classList.contains("oa-codeblock") ||
         el.classList.contains("mermaid") ||
+        isSlideChrome(el) ||
         el.hasAttribute("data-oa-readonly") ||
         el.getAttribute("data-oa-editable")?.trim().toLowerCase() === "false" ||
         scriptMutated?.has(el);
@@ -561,6 +638,14 @@ export function createInlineEdit(
   signal?: AbortSignal,
   theme?: ThemeSource,
 ): InlineEditRuntime {
+  if (signal?.aborted) {
+    return {
+      isActive: () => false,
+      setActive: () => {},
+      flush: () => {},
+      dispose: () => {},
+    };
+  }
   let active = false;
   let disposed = false;
   let plaintextSupported: boolean | null = null;
@@ -582,6 +667,13 @@ export function createInlineEdit(
   let activeEditable: HTMLElement | null = null;
   let internalDomWrite = false;
   let mobileMediaQuery: MediaQueryList | null = null;
+  let slideStage: {
+    stage: HTMLElement;
+    selector: string;
+    isOsFrame: boolean;
+  } | null = null;
+  let activeSlidePage: HTMLElement | null = null;
+  let slideObserver: MutationObserver | null = null;
   const scriptMutated = new WeakSet<Element>();
   let mutationObserver: MutationObserver | null = null;
 
@@ -1221,12 +1313,20 @@ export function createInlineEdit(
     if (!target || !state) return;
     if (ke.key === "Escape") {
       ke.preventDefault();
+      if (slideStage) ke.stopPropagation();
       target.blur();
+      return;
+    }
+    if (slideStage && SLIDE_NAV_KEYS.has(ke.key)) {
+      // Prevent Arrow / Space / Home / End / Backspace / Page keys from
+      // triggering slide deck navigation while editing text in place.
+      ke.stopPropagation();
       return;
     }
     if (ke.key === "Enter") {
       if (state.singleLine) {
         ke.preventDefault();
+        if (slideStage) ke.stopPropagation();
         dirty.add(target);
         emitDirty();
         target.blur();
@@ -1244,6 +1344,21 @@ export function createInlineEdit(
         scheduleEmit();
       }
     }
+  };
+
+  const onSlideWindowKeyDown = (e: Event) => {
+    if (!active || !slideStage || !activeEditable) return;
+    const ke = e as KeyboardEvent;
+    if (!SLIDE_NAV_KEYS.has(ke.key) && ke.key !== "Escape") return;
+    const t = ke.target;
+    if (!(t instanceof Node) || !activeEditable.contains(t)) return;
+    if (ke.key === "Escape") {
+      ke.preventDefault();
+      ke.stopPropagation();
+      activeEditable.blur();
+      return;
+    }
+    ke.stopPropagation();
   };
 
   const onProtectedEnter = (e: Event) => {
@@ -1278,6 +1393,164 @@ export function createInlineEdit(
     }
   };
 
+  const clearLeafBindings = () => {
+    clearRemoteFocusDom();
+    for (const state of leaves.values()) {
+      const { el, prevContentEditable } = state;
+      el.removeEventListener("input", onInput);
+      el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("blur", onBlur);
+      el.removeEventListener("beforeinput", onBeforeInput);
+      el.removeEventListener("paste", onPaste);
+      el.removeEventListener("drop", onDrop);
+      el.removeEventListener("keydown", onKeyDown);
+      el.removeAttribute(LEAF_ATTR);
+      el.removeAttribute(MOBILE_MIN_FONT_ATTR);
+      restoreInlineFontSize(state);
+      if (prevContentEditable === null) {
+        el.removeAttribute("contenteditable");
+      } else {
+        el.setAttribute("contenteditable", prevContentEditable);
+      }
+    }
+    leaves.clear();
+    leavesById.clear();
+    leavesByLocatorKey.clear();
+    for (const el of protectedEls) {
+      el.removeEventListener("mouseenter", onProtectedEnter);
+      el.removeEventListener("mouseleave", onProtectedLeave);
+      el.removeEventListener("click", onProtectedClick, true);
+      el.removeAttribute(PROTECTED_ATTR);
+    }
+    protectedEls.clear();
+  };
+
+  const bindScope = (root: HTMLElement) => {
+    const eligible = collectEditableLeaves(root, {
+      format,
+      scriptMutated,
+    });
+    const seenLeafIds = new Set<string>();
+    for (const el of eligible) {
+      const beforeText = normalizeNewlines(el.textContent ?? "");
+      const locator = buildInlineEditLocator(el, format, eligible, beforeText);
+      const locatorKey = inlineEditLocatorKey(locator);
+      const leafId = canonicalLeafId(el, locator, locatorKey, seenLeafIds);
+      const prevContentEditable = el.getAttribute("contenteditable");
+      if (plaintextSupported === null) {
+        plaintextSupported = supportsPlaintextOnly(el);
+      }
+      el.setAttribute(
+        "contenteditable",
+        plaintextSupported ? "plaintext-only" : "true",
+      );
+      el.setAttribute(LEAF_ATTR, "");
+      const singleLine =
+        format === "markdown" ||
+        SINGLE_LINE_HTML_TAGS.has(el.localName.toLowerCase());
+      const leafState: LeafState = {
+        el,
+        leafId,
+        locator,
+        locatorKey,
+        lastSentText: beforeText,
+        prevContentEditable,
+        singleLine,
+        mobileFontOverride: null,
+      };
+      leaves.set(el, leafState);
+      leavesById.set(leafState.leafId, leafState);
+      const bucket = leavesByLocatorKey.get(locatorKey);
+      if (bucket) {
+        bucket.push(leafState);
+      } else {
+        leavesByLocatorKey.set(locatorKey, [leafState]);
+      }
+      el.addEventListener("input", onInput);
+      el.addEventListener("focusin", onFocusIn);
+      el.addEventListener("blur", onBlur);
+      el.addEventListener("beforeinput", onBeforeInput);
+      el.addEventListener("paste", onPaste);
+      el.addEventListener("drop", onDrop);
+      el.addEventListener("keydown", onKeyDown);
+    }
+    // Measure computed fontSize AFTER contenteditable and LEAF_ATTR are set so
+    // edit-mode CSS rules (both sub-16px reductions and >=16px headings) are evaluated accurately.
+    syncMobileFontGuards();
+    const prot = collectProtectedElements(root, scriptMutated);
+    for (const el of prot) {
+      if (leaves.has(el as HTMLElement)) continue;
+      el.setAttribute(PROTECTED_ATTR, "");
+      el.addEventListener("mouseenter", onProtectedEnter);
+      el.addEventListener("mouseleave", onProtectedLeave);
+      el.addEventListener("click", onProtectedClick, true);
+      protectedEls.add(el);
+    }
+    if (remoteFocusEntries.length > 0) {
+      renderRemoteFocus();
+    }
+  };
+
+  const syncActiveSlidePage = () => {
+    if (!active || !slideStage || disposed) return;
+    const nextPage = getActiveSlidePage(slideStage);
+    if (nextPage === activeSlidePage) return;
+    // Flush any in-progress edit on the previous slide BEFORE detaching bindings.
+    const prevFocused =
+      activeEditable && leaves.has(activeEditable) ? activeEditable : null;
+    if (prevFocused) {
+      dirty.add(prevFocused);
+      activeEditable = null;
+      bridge.send({
+        oa: 1,
+        type: "inlineEdit.focus",
+        leafId: null,
+        locator: null,
+      });
+    }
+    emitDirty();
+    clearTimeout(localTimer);
+    localTimer = undefined;
+    const clearedOversizedIds: string[] = [];
+    for (const el of oversizedLeaves) {
+      const st = leaves.get(el);
+      if (st) clearedOversizedIds.push(st.leafId);
+    }
+    dirty.clear();
+    oversizedLeaves.clear();
+    for (const leafId of clearedOversizedIds) {
+      bridge.send({ oa: 1, type: "inlineEdit.errorCleared", leafId });
+    }
+    if (dirtySignaled) {
+      dirtySignaled = false;
+      bridge.send({ oa: 1, type: "inlineEdit.dirty", dirty: false });
+    }
+    hideHint();
+    internalDomWrite = true;
+    try {
+      clearLeafBindings();
+      activeSlidePage = nextPage;
+      if (activeSlidePage) {
+        bindScope(activeSlidePage);
+      }
+    } finally {
+      internalDomWrite = false;
+    }
+    if (prevFocused) {
+      try {
+        prevFocused.blur();
+      } catch {
+        // ignore
+      }
+    }
+    bridge.send({
+      oa: 1,
+      type: "inlineEdit.state",
+      active: true,
+      editableCount: leaves.size,
+    });
+  };
+
   const deactivate = (notify: boolean) => {
     if (!active) return;
     emitDirty();
@@ -1289,6 +1562,11 @@ export function createInlineEdit(
     oversizedLeaves.clear();
     dirtySignaled = false;
     remoteFocusEntries = [];
+    slideObserver?.disconnect();
+    slideObserver = null;
+    slideStage = null;
+    activeSlidePage = null;
+    window.removeEventListener("keydown", onSlideWindowKeyDown, true);
     document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     window.removeEventListener("scroll", onViewportChange, true);
     window.removeEventListener("resize", onResize);
@@ -1304,35 +1582,7 @@ export function createInlineEdit(
     }
     internalDomWrite = true;
     try {
-      clearRemoteFocusDom();
-      for (const state of leaves.values()) {
-        const { el, prevContentEditable } = state;
-        el.removeEventListener("input", onInput);
-        el.removeEventListener("focusin", onFocusIn);
-        el.removeEventListener("blur", onBlur);
-        el.removeEventListener("beforeinput", onBeforeInput);
-        el.removeEventListener("paste", onPaste);
-        el.removeEventListener("drop", onDrop);
-        el.removeEventListener("keydown", onKeyDown);
-        el.removeAttribute(LEAF_ATTR);
-        el.removeAttribute(MOBILE_MIN_FONT_ATTR);
-        restoreInlineFontSize(state);
-        if (prevContentEditable === null) {
-          el.removeAttribute("contenteditable");
-        } else {
-          el.setAttribute("contenteditable", prevContentEditable);
-        }
-      }
-      leaves.clear();
-      leavesById.clear();
-      leavesByLocatorKey.clear();
-      for (const el of protectedEls) {
-        el.removeEventListener("mouseenter", onProtectedEnter);
-        el.removeEventListener("mouseleave", onProtectedLeave);
-        el.removeEventListener("click", onProtectedClick, true);
-        el.removeAttribute(PROTECTED_ATTR);
-      }
-      protectedEls.clear();
+      clearLeafBindings();
       removeStyles();
       removeOverlay();
     } finally {
@@ -1353,74 +1603,31 @@ export function createInlineEdit(
     active = true;
     oversizedLeaves.clear();
     dirtySignaled = false;
+    const detectedStage = format === "html" ? findSlideStage() : null;
+    slideStage = detectedStage;
+    activeSlidePage = slideStage ? getActiveSlidePage(slideStage) : null;
+    const initialRoot = slideStage ? activeSlidePage : document.body;
     internalDomWrite = true;
     try {
-      const eligible = collectEditableLeaves(document.body, {
-        format,
-        scriptMutated,
-      });
       applyStyles();
       ensureOverlay();
-      const seenLeafIds = new Set<string>();
-      for (const el of eligible) {
-        const beforeText = normalizeNewlines(el.textContent ?? "");
-        const locator = buildInlineEditLocator(
-          el,
-          format,
-          eligible,
-          beforeText,
-        );
-        const locatorKey = inlineEditLocatorKey(locator);
-        const leafId = canonicalLeafId(el, locator, locatorKey, seenLeafIds);
-        const prevContentEditable = el.getAttribute("contenteditable");
-        if (plaintextSupported === null) {
-          plaintextSupported = supportsPlaintextOnly(el);
-        }
-        el.setAttribute(
-          "contenteditable",
-          plaintextSupported ? "plaintext-only" : "true",
-        );
-        el.setAttribute(LEAF_ATTR, "");
-        const singleLine =
-          format === "markdown" ||
-          SINGLE_LINE_HTML_TAGS.has(el.localName.toLowerCase());
-        const leafState: LeafState = {
-          el,
-          leafId,
-          locator,
-          locatorKey,
-          lastSentText: beforeText,
-          prevContentEditable,
-          singleLine,
-          mobileFontOverride: null,
-        };
-        leaves.set(el, leafState);
-        leavesById.set(leafState.leafId, leafState);
-        const bucket = leavesByLocatorKey.get(locatorKey);
-        if (bucket) {
-          bucket.push(leafState);
-        } else {
-          leavesByLocatorKey.set(locatorKey, [leafState]);
-        }
-        el.addEventListener("input", onInput);
-        el.addEventListener("focusin", onFocusIn);
-        el.addEventListener("blur", onBlur);
-        el.addEventListener("beforeinput", onBeforeInput);
-        el.addEventListener("paste", onPaste);
-        el.addEventListener("drop", onDrop);
-        el.addEventListener("keydown", onKeyDown);
+      if (initialRoot) {
+        bindScope(initialRoot);
       }
-      // Measure computed fontSize AFTER contenteditable and LEAF_ATTR are set so
-      // edit-mode CSS rules (both sub-16px reductions and >=16px headings) are evaluated accurately.
-      syncMobileFontGuards();
-      const prot = collectProtectedElements(document.body, scriptMutated);
-      for (const el of prot) {
-        if (leaves.has(el as HTMLElement)) continue;
-        el.setAttribute(PROTECTED_ATTR, "");
-        el.addEventListener("mouseenter", onProtectedEnter);
-        el.addEventListener("mouseleave", onProtectedLeave);
-        el.addEventListener("click", onProtectedClick, true);
-        protectedEls.add(el);
+      if (slideStage) {
+        window.addEventListener("keydown", onSlideWindowKeyDown, true);
+        if (typeof MutationObserver !== "undefined") {
+          slideObserver = new MutationObserver(() => {
+            if (internalDomWrite) return;
+            syncActiveSlidePage();
+          });
+          slideObserver.observe(slideStage.stage, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["hidden"],
+          });
+        }
       }
       document.addEventListener("pointerdown", onDocumentPointerDown, true);
       window.addEventListener("scroll", onViewportChange, {
@@ -1437,9 +1644,6 @@ export function createInlineEdit(
         } catch {
           mobileMediaQuery = null;
         }
-      }
-      if (remoteFocusEntries.length > 0) {
-        renderRemoteFocus();
       }
     } finally {
       internalDomWrite = false;

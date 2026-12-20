@@ -101,9 +101,8 @@ export const CODEX_REFUSALS = {
   dynamicLookup: `Call the bus tool by its exact name, for example tools.${CODEX_TOOL_NAMESPACE}__self(), not through a dynamic lookup.`,
   subagent:
     "only the main Codex thread can use Open Artifacts bus, not a subagent.",
-  /** DRAFT (C27), pending Design. */
   oneExec:
-    "this exec already made an Open Artifacts bus call. Make each Open Artifacts bus call in its own exec.",
+    "Only self, list_agents and following can share a Codex exec. Run each other bus call, including fetch, in its own exec.",
 } as const;
 
 /** Used by T3 Code token checks, daemon event keys, and adapter refusal handling. */

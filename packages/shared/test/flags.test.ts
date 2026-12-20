@@ -75,6 +75,7 @@ describe("runtime flag registry (#3947)", () => {
       "settings.theme_picker",
       "settings.directory",
       "agents.hosted_ai",
+      "ai.connectors",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

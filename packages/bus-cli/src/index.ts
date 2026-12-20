@@ -496,7 +496,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
     case "use":
       return {
         cmd,
-        ...(positionals[0] ? { name: positionals[0] } : {}),
+        ...(positionals[0] !== undefined ? { name: positionals[0] } : {}),
         none: values.none,
       };
     case "skill":

@@ -3,7 +3,7 @@
   display: grid;
   place-items: center;
   flex: 1;
-  background: light-dark(#f3f5f8, #0f1116);
+  background: var(--oa-bg);
   pointer-events: none;
 
   & svg {
@@ -36,15 +36,15 @@
   align-content: start;
 
   & .thread {
-    border: 1px solid light-dark(#e1e5ec, #303744);
-    background: light-dark(#fff, #1b1f27);
-    border-radius: 8px;
+    border: 1px solid var(--oa-divider);
+    background: var(--oa-surface);
+    border-radius: var(--oa-radius-lg);
     padding: 12px;
   }
   & i {
     display: block;
-    background: light-dark(#e7ebf1, #2c323d);
-    border-radius: 8px;
+    background: var(--oa-sunken);
+    border-radius: var(--oa-radius-lg);
     height: 9px;
   }
   & .context {
@@ -63,7 +63,7 @@
     }
     & i:nth-child(2) {
       height: 10px;
-      background: light-dark(#d5dce7, #3d4656);
+      background: var(--oa-divider);
     }
     & i:last-child {
       width: 37px;
@@ -81,5 +81,5 @@
 }
 
 .shelf-comments .oa-comments-skeleton {
-  background: light-dark(#edf0f4, #14171b);
+  background: var(--oa-bg);
 }
