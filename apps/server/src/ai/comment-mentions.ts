@@ -23,6 +23,13 @@ function requestedName(prompt: string) {
     : undefined;
 }
 
+// The comment projection canonicalizes the Assistant mention's display case.
+// Match only that prefix case-insensitively. Keep the requested action, target
+// and any additional instructions bound to the exact original wording.
+function canonicalTrigger(text: string) {
+  return text.trim().replace(/^@assistant(?=[,:]?\s)/i, "@Assistant");
+}
+
 type MentionRequest = { triggerId: string; prompt: string };
 export async function resolveRequestedMention(
   ctx: HostedAiToolContext,
@@ -76,7 +83,7 @@ export async function resolveRequestedMention(
     trigger.editedAt ||
     trigger.author.kind !== "user" ||
     trigger.author.id !== user.id ||
-    trigger.body.trim() !== request.prompt.trim()
+    canonicalTrigger(trigger.body) !== canonicalTrigger(request.prompt)
   )
     return;
   // A matching human handle or multiple namespaces require a direct user choice.

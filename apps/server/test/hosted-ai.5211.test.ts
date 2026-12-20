@@ -3202,21 +3202,45 @@ describe("Hosted built-in agent runtime (#5211)", () => {
 
     describe("explicit hosted mentions", () => {
       async function mentionFixture(prompt: string, alreadyMentioned = false) {
-        const id = alicePrivateId;
-        const user = aliceMember;
+        // Keep notification side effects and per-user comment limits local.
+        const actor = await login(
+          `mentions-${newId().toLowerCase()}@x.com`,
+          "member",
+        );
+        const user = await getUser(env, actor.userId);
+        if (!user) throw new Error("Missing mention fixture owner");
+        const page = await api(app as never, R.artifacts, actor.cookie, {
+          method: "POST",
+          body: {
+            title: "Review",
+            format: "html",
+            content: "<p>Ready</p>",
+            visibility: "private",
+            comments: "signed-in",
+          },
+        });
+        expect(page.status).toBe(201);
+        const { id } = (await page.json()) as { id: string };
         const address = { namespace: "review", name: "Product" };
         const key = await agentKey(id, user.id, address);
         await connectBusAgents(user.id, [
           { ...address, identityId: "product-mentions" },
         ]);
-        const root = await api(app as never, R.comments(id), alice.cookie, {
-          method: "POST",
-          body: {
-            anchor: { kind: "note" },
-            body: prompt,
-            ...(alreadyMentioned ? { mentions: [{ key }] } : {}),
+        const local = envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` });
+        const root = await api(
+          app as never,
+          R.comments(id),
+          actor.cookie,
+          {
+            method: "POST",
+            body: {
+              anchor: { kind: "note" },
+              body: prompt,
+              ...(alreadyMentioned ? { mentions: [{ key }] } : {}),
+            },
           },
-        });
+          local,
+        );
         expect(root.status).toBe(201);
         const { id: threadId, comments } = (await root.json()) as {
           id: string;
@@ -3224,7 +3248,6 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         };
         const triggerId = comments[0].id;
         const deliver = spyOnDelivery();
-        const local = envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` });
         const ctx: HostedAiToolContext = {
           user,
           env: local,
@@ -3250,6 +3273,12 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         ctx.mention = await resolveRequestedMention(ctx, request);
         return { ctx, input, deliver, key, request, address };
       }
+      it("permits a lowercase Assistant trigger with a canonical display name", async () => {
+        const { ctx, key } = await mentionFixture(
+          "@assistant, notify @Product",
+        );
+        expect(ctx.mention?.key).toBe(key);
+      });
       it("does not retag an agent the user already notified", async () => {
         const { ctx, input, deliver } = await mentionFixture(
           "Mention @Product",
@@ -3417,7 +3446,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       // could drain the job between the POST and the assertion on a slow runner.
       await runInDurableObject(
         env.ARTIFACT_RUNTIME.get(env.ARTIFACT_RUNTIME.idFromName(id)),
-        async (instance) => {
+        async (instance, state) => {
+          await state.storage.deleteAlarm();
           (
             instance as unknown as { armAt: (at: number) => Promise<void> }
           ).armAt = async () => {};
