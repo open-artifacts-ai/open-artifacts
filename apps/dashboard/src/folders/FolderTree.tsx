@@ -72,8 +72,9 @@ export function useActiveFolderPath(path: string) {
   };
 }
 
-/** 16px per depth level, 4px base padding. */
-const padLeft = (depth: number) => 4 + depth * 16;
+/** 16px per depth level, 4px base padding, capped so deep nesting stays readable inside the rail. */
+const MAX_INDENT_DEPTH = 6;
+const padLeft = (depth: number) => 4 + Math.min(depth, MAX_INDENT_DEPTH) * 16;
 
 function FolderBranch({
   folder,
