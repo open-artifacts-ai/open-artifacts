@@ -85,12 +85,6 @@
     margin-right: 1px;
   }
 }
-@media (max-width: 600px), (pointer: coarse) {
-  .vp-group > button {
-    min-width: 44px;
-    min-height: 44px;
-  }
-}
 .vp-face {
   display: inline-flex;
   align-items: center;

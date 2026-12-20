@@ -153,10 +153,9 @@
       padding: 0 10px;
       font-weight: 600;
     }
-    @media (max-width: 600px), (pointer: coarse) {
-      button,
-      .recall {
-        min-height: 44px;
+    @media (max-width: 480px) {
+      button {
+        min-height: 42px;
         padding: 0 5px;
       }
     }
