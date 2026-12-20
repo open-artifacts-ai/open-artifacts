@@ -22,6 +22,7 @@ import { canCtx, capOfCaller, suspendedMember } from "../auth/authz.js";
 import { can, capsReads, isGuestRole, orgCan } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { docToolInput } from "../mcp/doc-input.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
 import {
   authorizePage,
@@ -213,6 +214,10 @@ export function wrapUntrustedContent(source: string, text: string): string {
 }
 
 /** OpenAI-compatible JSON schemas for the allowlisted internal OA tools. */
+const { $schema: _docSchema, ...docParameters } = z.toJSONSchema(docToolInput, {
+  target: "draft-7",
+  io: "input",
+});
 export function hostedAiToolDefinitions(
   bus = true,
   mentionKey?: string,
@@ -389,20 +394,7 @@ export function hostedAiToolDefinitions(
         name: "edit_doc",
         description:
           "Read the Doc first. Use suggest:true for existing prose and direct edits for an empty Doc. Pass the version you read.",
-        parameters: {
-          type: "object",
-          properties: {
-            id: { type: "string", description: "Live Doc page ID." },
-            ops: hostedInputs.ops,
-            expectedVersion: { type: "integer", minimum: 1 },
-            suggest: {
-              type: "boolean",
-              description: "Propose changes as tracked suggestions.",
-            },
-          },
-          required: ["id", "ops"],
-          additionalProperties: false,
-        },
+        parameters: docParameters,
       },
     },
     {

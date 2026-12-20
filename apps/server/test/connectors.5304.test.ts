@@ -1303,6 +1303,76 @@ it("keeps attached connectors out of the original model path while the flag is o
   expect(calls).toEqual([]);
 });
 
+it("permits discovered edits after a connector read only on the current Doc (#5429)", async () => {
+  const { calls } = mockServer();
+  const c = await create("Doc search");
+  const e = {
+    ...on,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,docs.enabled=true`,
+    PLAN: "paid",
+    AI: { run: vi.fn() },
+  } as unknown as Env;
+  const make = async () => {
+    const r = await request(
+      R.artifacts,
+      "POST",
+      {
+        title: "Notes",
+        format: "doc",
+        content: "Pending",
+        visibility: "private",
+      },
+      alice.cookie,
+      e,
+    );
+    expect(r.status).toBe(201);
+    return (await r.json<{ id: string }>()).id;
+  };
+  const id = await make(),
+    other = await make();
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  const invoke = (
+    name: string,
+    source: string,
+    args: Record<string, unknown>,
+  ) => ({ name: "call_tool", id: newId(), arguments: { name, source, args } });
+  const edit = (id: string) =>
+    invoke("edit_doc", "oa", {
+      id,
+      ops: [{ op: "replace", quote: "Pending", with: "Ready" }],
+    });
+  const steps = [[invoke("find", c.slug, {})], [edit(other), edit(id)]];
+  let messages: string[] = [];
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
+    async (input) => {
+      const toolCalls = steps.shift() ?? [];
+      messages = input.messages
+        .filter((m) => m.role === "tool")
+        .map((m) => String(m.content));
+      return {
+        content: toolCalls.length ? "" : "Complete",
+        toolCalls,
+        usage: { inputTokens: 123, cachedInputTokens: 0, outputTokens: 20 },
+        finishReason: toolCalls.length ? "tool_calls" : "stop",
+      };
+    },
+  );
+  const result = await runHostedAiTurn({
+    env: e,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    prompt: "Update this Doc",
+    entryPoint: "doc_ask",
+    artifactId: id,
+    skipRateLimit: true,
+  });
+  expect(calls).toEqual(["find"]);
+  expect(messages[1]).toContain("A new user request is required");
+  expect(messages[2]).toContain('"ok":true');
+  expect(result.effects.editedDocs).toMatchObject([{ id }]);
+});
+
 it("discovers then runs allowed writes directly and confines edits after a remote read to the active Live Doc", async () => {
   const { calls } = mockServer();
   const c = await create("Planner", "allow_writes");

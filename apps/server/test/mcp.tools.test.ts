@@ -1505,6 +1505,21 @@ describe("MCP tool annotations (#4216)", () => {
     );
 
     const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get("edit_doc")?.inputSchema).toMatchObject({
+      properties: {
+        ops: {
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            anyOf: expect.arrayContaining([
+              expect.objectContaining({ required: ["op", "quote", "with"] }),
+              expect.objectContaining({ required: ["op", "markdown", "at"] }),
+              expect.objectContaining({ required: ["op", "quote", "mark"] }),
+            ]),
+          },
+        },
+      },
+    });
     const expectedDestructive = new Set([
       "delete_artifact",
       "trash_folder",
