@@ -57,6 +57,8 @@ const encoder = new TextEncoder();
 const size = (s: string) => encoder.encode(s).byteLength;
 const words = (s: string) =>
   s
+    .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2")
+    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
@@ -66,6 +68,7 @@ const text = (value: unknown) =>
 function score(tool: CatalogTool, query: string, terms: string[]) {
   if (tool.name === query) return 10000;
   if (tool.name.toLowerCase() === query.toLowerCase()) return 9000;
+  if (tool.source === query.toLowerCase()) return 8000;
   const name = words(tool.name);
   const description = new Set(words(`${tool.description} ${tool.summary}`));
   let result = 0;
@@ -107,6 +110,9 @@ function schemaPage(
   }
 }
 
+// Stable continuation order across locales and deployments.
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 export function searchTools(inventory: readonly CatalogTool[], input: Search) {
   const terms = [...new Set(words(input.query))];
   const ranked = inventory
@@ -118,8 +124,8 @@ export function searchTools(inventory: readonly CatalogTool[], input: Search) {
         b.score - a.score ||
         Number(a.tool.registry === "connector") -
           Number(b.tool.registry === "connector") ||
-        a.tool.source.localeCompare(b.tool.source) ||
-        a.tool.name.localeCompare(b.tool.name),
+        compare(a.tool.source, b.tool.source) ||
+        compare(a.tool.name, b.tool.name),
     );
   const tools = [];
   let i = input.offset ?? 0;
