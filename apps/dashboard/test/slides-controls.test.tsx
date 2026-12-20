@@ -33,7 +33,7 @@ it("reads version-specific text in manifest order and returns focus on Escape", 
         id="deck"
         version={2}
         loaded
-        state={{ index: 0, count: 2, step: 0, steps: 0 }}
+        state={{ index: 0, count: 2, step: 1, steps: 2 }}
         reading={reading}
         setReading={setReading}
         send={send}
@@ -52,7 +52,9 @@ it("reads version-specific text in manifest order and returns focus on Escape", 
   const readerButton = await screen.findByRole("button", {
     name: "Read slide text",
   });
-  expect(screen.getByRole("status")).toHaveTextContent("Slide 1 of 2");
+  expect(screen.getByRole("status")).toHaveAccessibleName(
+    "Slide 1 of 2, step 1 of 2",
+  );
   fireEvent.keyDown(screen.getByRole("button", { name: "Next" }), {
     key: "ArrowRight",
   });
@@ -244,4 +246,137 @@ it("reports a slide count mismatch when player state disagrees with slides.json"
     await screen.findByText("This deck’s slides don’t match slides.json."),
   ).toBeVisible();
   expect(screen.queryByText(/incompatible/i)).toBeNull();
+});
+
+function footerProps() {
+  return {
+    id: "deck",
+    version: 1,
+    loaded: true,
+    reading: false,
+    presenting: false,
+    setReading: vi.fn(),
+    send: vi.fn(),
+    onInteract: vi.fn(),
+    onPresent: vi.fn(),
+    state: { index: 11, count: 12, step: 0, steps: 0 },
+    deckOverride: {
+      schemaVersion: 1 as const,
+      assets: [],
+      slides: Array.from({ length: 12 }, (_, index) => ({
+        id: `slide-${index}`,
+        title: "Slide",
+        text: "",
+        alt: [],
+      })),
+    },
+  };
+}
+
+function idleLive() {
+  return {
+    active: null,
+    mine: false,
+    ready: true,
+    busy: null,
+    error: "",
+    start: vi.fn(),
+    end: vi.fn(),
+    retry: vi.fn(),
+  };
+}
+
+it("keeps the promised reader available after a player timeout with live enabled", () => {
+  vi.useFakeTimers();
+  render(
+    <SlidesControls {...footerProps()} state={undefined} live={idleLive()} />,
+  );
+  act(() => vi.advanceTimersByTime(3000));
+  expect(screen.getByText(/You can still read slide text/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Go live" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Read slide text" })).toBeVisible();
+});
+
+it("keeps the 12-slide reader label at 390px and a labeled way back when live becomes available", () => {
+  vi.stubGlobal("innerWidth", 390);
+  const props = footerProps();
+  const { rerender } = render(<SlidesControls {...props} />);
+  expect(screen.getByRole("button", { name: "Read slide text" })).toHaveClass(
+    "extra",
+  );
+  expect(screen.getByRole("button", { name: "Present" })).toBeVisible();
+  rerender(<SlidesControls {...props} reading />);
+  expect(
+    screen.getByRole("button", { name: "Back to slides" }),
+  ).not.toHaveAttribute("class");
+  rerender(<SlidesControls {...props} reading live={idleLive()} />);
+  expect(screen.queryByRole("button", { name: "Go live" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to slides" }));
+  expect(props.setReading).toHaveBeenCalledWith(false);
+});
+
+it("marks interaction before presenting and going live", () => {
+  const props = footerProps();
+  const live = idleLive();
+  render(<SlidesControls {...props} live={live} />);
+  fireEvent.click(screen.getByRole("button", { name: "Go live" }));
+  expect(props.onInteract).toHaveBeenCalledBefore(props.onPresent);
+  expect(props.onPresent).toHaveBeenCalledBefore(live.start);
+});
+
+it("observes row and label widths and collapses secondary labels before the primary action", () => {
+  vi.useFakeTimers();
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  let resize = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe = observe;
+      disconnect = disconnect;
+      constructor(callback: () => void) {
+        resize = callback;
+      }
+    },
+  );
+  const props = footerProps();
+  const { rerender } = render(<SlidesControls {...props} />);
+
+  const row = observe.mock.calls[0][0] as HTMLElement;
+  expect(row).toHaveClass("oa-slide-row");
+  const label = row.querySelector("button > span") as HTMLElement;
+  expect(observe).toHaveBeenCalledWith(label);
+  expect(observe).toHaveBeenCalledWith(row.querySelector("output"));
+  let width = 390;
+  let labelWidth = 100;
+  vi.spyOn(row, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, width),
+  );
+  vi.spyOn(label, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, row.dataset.tight ? 44 : labelWidth),
+  );
+  Object.defineProperties(row, {
+    clientWidth: { get: () => width },
+    scrollWidth: { get: () => (row.dataset.tight ? 360 : 280 + labelWidth) },
+  });
+  resize();
+  vi.advanceTimersToNextFrame();
+  expect(row.dataset.tight).toBeUndefined();
+  labelWidth = 120;
+  resize();
+  vi.advanceTimersToNextFrame();
+  expect(row.dataset.tight).toBe("secondary");
+  const frames = vi.getTimerCount();
+  resize();
+  expect(vi.getTimerCount()).toBe(frames);
+  rerender(<SlidesControls {...props} onInteract={vi.fn()} />);
+  expect(disconnect).not.toHaveBeenCalled();
+  width = 340;
+  resize();
+  vi.advanceTimersToNextFrame();
+  expect(row.dataset.tight).toBe("all");
+  width = 410;
+  resize();
+  vi.advanceTimersToNextFrame();
+  expect(row.dataset.tight).toBeUndefined();
 });

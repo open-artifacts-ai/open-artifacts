@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "Staging and template checks retain the v7 AssistantAgent migration without binding it. Connector tests cover unavailable routes, refused approvals and member erasure while unbound.",
+  "changes": ["remove bindings ASSISTANT_AGENT"]
+}

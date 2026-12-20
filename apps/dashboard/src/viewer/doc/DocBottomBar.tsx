@@ -84,6 +84,12 @@ import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
 import { usePaletteEnabled } from "../../layout/shortcuts";
 import { editorKeepsLinkKey } from "../../palette/shortcut";
+import {
+  type AskSelection,
+  liveAgentsOf,
+  resolveAskTarget,
+  useAskAgentChoice,
+} from "../askAgentSelection";
 import { HostedAiStatusesContext } from "../comments/CommentsBody";
 import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
 import {
@@ -259,43 +265,7 @@ export function extractAskAnchor(
   return { kind: "whole", label: "Whole doc" };
 }
 
-/** Filter artifact agents down to live, reachable oa-bus targets. */
-export function liveAgentsOf(
-  agents: readonly ArtifactAgent[] | undefined,
-): ArtifactAgent[] {
-  if (!agents?.length) return [];
-  return agents.filter(
-    (a) =>
-      a.online &&
-      a.state !== "away" &&
-      a.vacant !== true &&
-      a.askState !== "off",
-  );
-}
-
-/**
- * Pick the default Ask Agent target:
- * 1. The doc's listening `pageAgent` if it is live
- * 2. The first live agent with `askState === "listening"` or own agent (`askState === undefined`)
- * 3. Otherwise the first live agent
- */
-export function pickDefaultAgent(
-  liveAgents: readonly ArtifactAgent[],
-  pageAgentKey?: string | null,
-): ArtifactAgent | null {
-  if (liveAgents.length === 0) return null;
-  if (pageAgentKey) {
-    const match = liveAgents.find((a) => a.key === pageAgentKey);
-    if (match) return match;
-  }
-  const localAgents = liveAgents.filter((a) => !isHostedAiAgent(a));
-  const pool = localAgents.length > 0 ? localAgents : liveAgents;
-  const listening = pool.find(
-    (a) => a.askState === undefined || a.askState === "listening",
-  );
-  return listening ?? pool[0] ?? null;
-}
-
+export { liveAgentsOf, pickDefaultAgent } from "../askAgentSelection";
 /** Q1 framing suffix appended to agent-targeted Ask Agent comments. */
 export function askFramingFor(isEmptyDoc: boolean): string {
   return isEmptyDoc
@@ -526,13 +496,9 @@ function BottomLinkForm({
   );
 }
 
-type AgentChoice =
-  | { kind: "default" }
-  | { kind: "agent"; key: string; name: string }
-  | { kind: "teammates" };
-
 /** Comment-backed Ask Agent composer card mounted above the floating pill when open. */
 export function AskAgentComposer({
+  selection,
   artifactId,
   title,
   version,
@@ -551,6 +517,7 @@ export function AskAgentComposer({
   title: string;
   version?: number;
   isEmptyDoc: boolean;
+  selection: AskSelection;
   capturedAnchor: AskAnchorContext;
   canMention: boolean;
   synced: boolean;
@@ -562,9 +529,7 @@ export function AskAgentComposer({
   onAskPosted?: (threadId: string) => void;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [agentChoice, setAgentChoice] = useState<AgentChoice>({
-    kind: "default",
-  });
+  const { choice: agentChoice, setChoice: setAgentChoice } = selection;
   const [submitError, setSubmitError] = useState<{
     text: string;
     mayMentionAgent: boolean;
@@ -579,6 +544,7 @@ export function AskAgentComposer({
   const mentionAllowed = canMention && !guest;
   const mentionAllowedRef = useRef(mentionAllowed);
   mentionAllowedRef.current = mentionAllowed;
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
     livePollMs: BUS_POLL_MS,
     refetchOnMountAlways: true,
@@ -591,48 +557,29 @@ export function AskAgentComposer({
   const agentsError = mentionAllowed && agentsQ.isError;
   // Never expose cached agents once canMention is revoked or the latest roster fetch failed.
   const liveAgents = useMemo(
-    () => (mentionAllowed && !agentsError ? liveAgentsOf(agentsQ.data) : []),
-    [mentionAllowed, agentsError, agentsQ.data],
+    () =>
+      mentionAllowed && !agentsError
+        ? liveAgentsOf(agentsQ.data, hostedAiOn)
+        : [],
+    [mentionAllowed, agentsError, agentsQ.data, hostedAiOn],
   );
   const agentsSettled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
 
-  // Clear any selected target, agent-bearing notice, and submit error immediately when mention access is revoked.
+  // useAskAgentChoice resets the target on revocation. Clear the notice and error here.
   useEffect(() => {
     if (!mentionAllowed) {
-      setAgentChoice({ kind: "default" });
       setSubmitNotice((prev) => (prev?.mentionsAgent ? null : prev));
       setSubmitError(null);
     }
   }, [mentionAllowed]);
 
-  const { targetAgent, pickedOffline } = useMemo(() => {
-    if (!mentionAllowed || agentChoice.kind === "teammates" || agentsError) {
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: false,
-      };
-    }
-    if (agentChoice.kind === "agent") {
-      const picked = liveAgents.find((a) => a.key === agentChoice.key);
-      if (picked) return { targetAgent: picked, pickedOffline: false };
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: agentsSettled,
-      };
-    }
-    return {
-      targetAgent: pickDefaultAgent(liveAgents, pageAgent?.key ?? null),
-      pickedOffline: false,
-    };
-  }, [
-    mentionAllowed,
-    agentChoice,
-    agentsError,
+  const { targetAgent, pickedOffline } = resolveAskTarget(
+    selection,
     liveAgents,
-    agentsSettled,
     pageAgent?.key,
-  ]);
-
+    agentsSettled,
+    !mentionAllowed || agentsError,
+  );
   const rosterUnavailable = agentsError && agentChoice.kind !== "teammates";
   const rosterLoading =
     mentionAllowed &&
@@ -658,7 +605,6 @@ export function AskAgentComposer({
   const showCharCount =
     promptTooLong || trimmedPrompt.length >= Math.max(0, maxPromptLen - 200);
 
-  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const meQ = useMePassiveQuery();
   const me = meQ.data ?? null;
   const isHostedInstance = me?.instance.hosted === true;
@@ -915,11 +861,11 @@ export function AskAgentComposer({
                   type="button"
                   className="oa-ask-target oa-ask-target-offline"
                   data-ask-target=""
-                  aria-label={`Selected agent ${agentChoice.name} is offline`}
+                  aria-label={`Selected agent ${agentChoice.agent.name} is offline`}
                   title="Selected agent went offline — switch agent or send to teammates"
                 >
                   <span className="oa-ask-target-name">
-                    @{agentChoice.name} (offline)
+                    @{agentChoice.agent.name} (offline)
                   </span>
                   <ChevronDown
                     className="size-3 shrink-0 opacity-75"
@@ -970,11 +916,7 @@ export function AskAgentComposer({
                     data-ask-agent-opt={agent.key}
                     className="oa-fb-menu-item"
                     onSelect={() => {
-                      setAgentChoice({
-                        kind: "agent",
-                        key: agent.key,
-                        name: agent.name,
-                      });
+                      setAgentChoice({ kind: "agent", agent });
                       setSubmitError(null);
                     }}
                   >
@@ -1050,7 +992,7 @@ export function AskAgentComposer({
             className="oa-ask-pill oa-ask-pill-warn"
             data-ask-target-offline-pill=""
           >
-            @{agentChoice.name} offline
+            @{agentChoice.agent.name} offline
           </span>
         ) : (
           <span className="oa-ask-pill oa-ask-pill-warn" data-ask-no-target="">
@@ -1138,8 +1080,8 @@ export function AskAgentComposer({
 
       {pickedOffline && agentChoice.kind === "agent" && (
         <div className="oa-noagent-bar" data-ask-target-offline="" role="alert">
-          Selected agent <strong>@{agentChoice.name}</strong> went offline —
-          pick another agent or{" "}
+          Selected agent <strong>@{agentChoice.agent.name}</strong> went offline
+          — pick another agent or{" "}
           <button
             type="button"
             className="oa-noagent-btn"
@@ -1332,6 +1274,7 @@ export function DocBottomBar({
   onAskPosted,
 }: DocBottomBarProps) {
   const mac = useMemo(() => isMac(), []);
+  const selection = useAskAgentChoice(artifactId, canMention && !guest);
   const [askOpen, setAskOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [headingsOpen, setHeadingsOpen] = useState(false);
@@ -1559,6 +1502,7 @@ export function DocBottomBar({
         />
         {canAsk && askOpen && (
           <AskAgentComposer
+            selection={selection}
             artifactId={artifactId}
             title={title}
             version={version}

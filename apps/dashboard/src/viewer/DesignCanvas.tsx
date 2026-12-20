@@ -82,6 +82,7 @@ import { apiFetch } from "../api/dashboardBuild";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
+import { useAskAgentChoice } from "./askAgentSelection";
 import { type FramePosition, pinNumberOf } from "./comments/model";
 import type { CommentsApi } from "./comments/useComments";
 import {
@@ -541,6 +542,10 @@ export function DesignCanvas({
     )?.id;
   const askBoard =
     artboards.find(({ id }) => id === selectedArtboard) ?? artboards[0];
+  const askSelection = useAskAgentChoice(
+    artifactId,
+    comments.canMention && !comments.guest,
+  );
   const askAllowed =
     htmlEnabled &&
     editable &&
@@ -4184,6 +4189,7 @@ export function DesignCanvas({
         )}
         {askAllowed && askAnchor && (
           <DesignAskComposer
+            selection={askSelection}
             artifactId={artifactId}
             guest={comments.guest}
             canMention={comments.canMention}

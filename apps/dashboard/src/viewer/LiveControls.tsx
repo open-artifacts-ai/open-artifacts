@@ -3,9 +3,16 @@ import type { Broadcast, Room } from "./usePresentation";
 import { useTheme } from "./useTheme";
 import "./livePresentation.css";
 
-export function LiveStyle({ children }: { children: ReactNode }) {
+export function LiveStyle({
+  children,
+  presenting,
+}: {
+  children: ReactNode;
+  presenting?: boolean;
+}) {
+  const theme = useTheme();
   return (
-    <div className="oa-live" data-theme={useTheme()}>
+    <div className="oa-live" data-theme={presenting ? "dark" : theme}>
       {children}
     </div>
   );
@@ -90,23 +97,7 @@ export function LiveActions({
   id: string;
   meta?: ReactNode;
 }) {
-  const { active, mine, busy } = live;
-  const [feedback, set] = useState("");
-  useEffect(() => {
-    if (!feedback) return;
-    const timer = setTimeout(() => set(""), 2000);
-    return () => clearTimeout(timer);
-  }, [feedback]);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(
-        `${location.origin}/a/${encodeURIComponent(id)}?live=1`,
-      );
-      set("Copied ✓");
-    } catch {
-      set("Copy failed");
-    }
-  }
+  const { active, busy } = live;
   if ((!active && busy !== "start") || busy === "end")
     return (
       <>
@@ -129,27 +120,58 @@ export function LiveActions({
         {!meta && " watching"}
       </span>
       {meta}
-      <div className="sc-group">
+      <SessionActions live={live} id={id} compact={!!meta} />
+    </>
+  );
+}
+
+export function SessionActions({
+  live,
+  id,
+  compact = false,
+}: {
+  live: Broadcast;
+  id: string;
+  compact?: boolean;
+}) {
+  const { mine, busy } = live;
+  const [feedback, set] = useState("");
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => set(""), 2000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(
+        `${location.origin}/a/${encodeURIComponent(id)}?live=1`,
+      );
+      set("Copied ✓");
+    } catch {
+      set("Copy failed");
+    }
+  }
+  return (
+    <div className="sc-group">
+      <button
+        type="button"
+        className="oa-btn sm"
+        aria-label="Copy live link"
+        onClick={copy}
+      >
+        {feedback || (compact ? "Link" : "Copy live link")}
+      </button>
+      {(mine || busy === "start") && (
         <button
           type="button"
-          className="oa-btn sm"
-          aria-label="Copy live link"
-          onClick={copy}
+          className="oa-btn sm danger-outline"
+          aria-label="End live"
+          disabled={!!busy}
+          onClick={live.end}
         >
-          {feedback || (meta ? "Link" : "Copy live link")}
+          {compact ? "End" : "End live"}
         </button>
-        {(mine || busy === "start") && (
-          <button
-            type="button"
-            className="oa-btn sm danger-outline"
-            aria-label="End live"
-            disabled={!!busy}
-            onClick={live.end}
-          >
-            {meta ? "End" : "End live"}
-          </button>
-        )}
-      </div>
-    </>
+      )}
+    </div>
   );
 }
