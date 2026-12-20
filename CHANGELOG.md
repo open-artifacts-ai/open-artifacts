@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.548.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.1...v0.548.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus:** default unmapped folders to main in multi-instance setups ([#5293](https://github.com/open-artifacts-ai/open-artifacts/issues/5293)) ([6aa891d](https://github.com/open-artifacts-ai/open-artifacts/commit/6aa891d0d3521b36b9d37c4e90c9fde035c7d6be))
+* **comments:** keep newly submitted whole-page notes at top of comments list ([#5281](https://github.com/open-artifacts-ai/open-artifacts/issues/5281)) ([#5286](https://github.com/open-artifacts-ai/open-artifacts/issues/5286)) ([a83380d](https://github.com/open-artifacts-ai/open-artifacts/commit/a83380dd639164dfd56582091046387029cb9ca3))
+* **slides:** keep real slide iframe visible and enable in-place text editing ([#5250](https://github.com/open-artifacts-ai/open-artifacts/issues/5250)) ([#5254](https://github.com/open-artifacts-ai/open-artifacts/issues/5254)) ([56cd663](https://github.com/open-artifacts-ai/open-artifacts/commit/56cd663fb4e126fd7eafabc28011aa0950257eff))
+
 ## [0.548.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.0...v0.548.1) (2026-12-20)
 
 
