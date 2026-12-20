@@ -80,6 +80,8 @@ const RPC_ALLOWLIST = [
   "activeWaitingKeys",
   "agentByNativeRef",
   "agentByProof",
+  "assistantListAgents",
+  "assistantSendMessage",
   "assistantStatus",
   // #3290: sends proof_seen and waits event-driven for guest link_bind.
   "awaitProofLink",
