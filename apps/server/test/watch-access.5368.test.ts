@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { HOSTED_AI_AGENT_KEY, HOSTED_AI_FLAG, newId, R } from "@oa/shared";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { app } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import {
@@ -114,6 +114,20 @@ it("binds a watch to the typed request, owner and live thread and refuses cross-
     api(app as never, R.aiWatches, cookie, { method: "POST", body }, hosted);
   expect((await save(input, bob.cookie)).status).toBe(404);
   expect((await save({ ...input, credits: 0 })).status).toBe(400);
+  const off = {
+    ...hosted,
+    FLAG_OVERRIDES: "agents.hosted_ai=true,ai.assistant_watches=false",
+  };
+  for (const [path, method, body] of [
+    [R.aiWatches, "GET", undefined],
+    [R.aiWatches, "POST", input],
+    [R.aiWatchStop(newId()), "POST", {}],
+  ] as const) {
+    expect(
+      (await api(app as never, path, alice.cookie, { method, body }, off))
+        .status,
+    ).toBe(404);
+  }
   const start = await save(input);
   if (!start.ok) throw new Error(await start.text());
   const watch = (await start.json()) as { id: string };
@@ -223,4 +237,33 @@ it("binds a watch to the typed request, owner and live thread and refuses cross-
     agentKey: HOSTED_AI_AGENT_KEY,
   });
   expect(await watchTask(on, owner, task)).toBeNull();
+});
+
+it("rate limits repeated watch saves without locking out list or stop", async () => {
+  const member = await login(`limit-${newId().toLowerCase()}@x.com`, "owner");
+  const hosted = {
+    ...on,
+    HOSTED: "1",
+    FLAG_OVERRIDES: "agents.hosted_ai=true,ai.assistant_watches=true",
+  };
+  const post = (path: string) =>
+    api(
+      app as never,
+      path,
+      member.cookie,
+      { method: "POST", body: {} },
+      hosted,
+    );
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    for (let i = 0; i < 12; i++)
+      expect((await post(R.aiWatches)).status).toBe(400);
+    expect((await post(R.aiWatches)).status).toBe(429);
+    expect((await post(R.aiWatchStop(newId()))).status).toBe(404);
+    expect(
+      (await api(app as never, R.aiWatches, member.cookie, {}, hosted)).status,
+    ).toBe(200);
+  } finally {
+    clock.mockRestore();
+  }
 });
