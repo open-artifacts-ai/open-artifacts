@@ -196,15 +196,19 @@ describe("npm delivery, independent of the command exit and deploy", () => {
     ]);
   });
 
-  it.each([0, 0.5, 1])(
-    "verifies a version visible 157s after publish without recovery (jitter %s, #5442)",
-    async (random) => {
+  it.each(
+    [157_000, 309_000].flatMap((lag) =>
+      [0, 0.5, 1].map((random) => ({ lag, random })),
+    ),
+  )(
+    "verifies a version visible $lag ms after publish without recovery (jitter $random)",
+    async ({ lag, random }) => {
       vi.useFakeTimers({ now: GOLDEN_NOW });
       const r = registry();
       const read = r.fetch;
       r.random = () => random;
       r.fetch = async (input, init) => {
-        if (String(input) === `${url}/${g.version}` && r.now() < 157_000)
+        if (String(input) === `${url}/${g.version}` && r.now() < lag)
           return new Response(null, { status: 404 });
         return read(input, init);
       };
@@ -215,8 +219,8 @@ describe("npm delivery, independent of the command exit and deploy", () => {
         status: "verified",
         integrity,
       });
-      expect(r.now()).toBeGreaterThanOrEqual(157_000);
-      expect(r.now()).toBeLessThan(240_000);
+      expect(r.now()).toBeGreaterThanOrEqual(lag);
+      expect(r.now()).toBeLessThan(420_000);
       expect(r.hits).toEqual([
         `${url}/${g.version}`,
         attestationsUrl(g.version),
