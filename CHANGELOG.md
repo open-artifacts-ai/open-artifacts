@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.549.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.549.0...v0.549.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus,server:** sync shared skills on instance switches and match decision IDs exactly ([#5322](https://github.com/open-artifacts-ai/open-artifacts/issues/5322)) ([6399ea5](https://github.com/open-artifacts-ai/open-artifacts/commit/6399ea58064faae9509ab42605c62fdfd59b4e80))
+
 ## [0.549.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.3...v0.549.0) (2026-12-20)
 
 
