@@ -192,3 +192,67 @@ it("redacts a revoked task even when a stale label comes back", async () => {
   expect(document.body.innerHTML).not.toContain("Release");
   expect(screen.getByText("Stop watch")).toBeTruthy();
 });
+
+it("keeps revoked watches separate from other tasks through setup, stop and cancel", async () => {
+  let starts = 0,
+    stopped = false;
+  server.use(
+    http.get("*" + R.aiWatches, () =>
+      HttpResponse.json({
+        ...data,
+        tasks: [
+          {
+            ...task,
+            prompt: "Check release notes",
+            title: "Product launch",
+            destination: "other",
+            request: "next",
+          },
+        ],
+        watches: [
+          {
+            ...watch,
+            state: stopped ? "stopped" : "access",
+            source: undefined,
+            title: undefined,
+            prompt: undefined,
+            reserved: 0,
+          },
+        ],
+      }),
+    ),
+    http.post("*" + R.aiWatches, () => {
+      starts++;
+      return HttpResponse.error();
+    }),
+    http.post("*" + R.aiWatchStop("one"), () => {
+      stopped = true;
+      return HttpResponse.json({ id: "one", state: "stopped" });
+    }),
+  );
+  show();
+  await screen.findByText("Other tasks");
+  expect(screen.queryByText("Review setup")).toBeNull();
+  const row = screen.getByText("Unavailable task").closest(".watch");
+  expect(row?.querySelectorAll("button")).toHaveLength(1);
+  expect(row?.querySelector("button")?.textContent).toBe("Stop watch");
+  await click("New watch");
+  const field = await screen.findByRole("combobox", { name: "Task" });
+  expect(document.activeElement).toBe(field);
+  expect(field.textContent).toBe("Check release notes");
+  expect(
+    screen.getByText("Choose a task from your open conversations."),
+  ).toBeTruthy();
+  expect(screen.queryByText(/existing watch continues/)).toBeNull();
+  await click("Stop watch");
+  await screen.findByText("Stopped");
+  await click("Cancel");
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "New watch" }),
+    ),
+  );
+  expect(screen.getByText("Other tasks")).toBeTruthy();
+  expect(screen.getByText("Stopped")).toBeTruthy();
+  expect(starts).toBe(0);
+});

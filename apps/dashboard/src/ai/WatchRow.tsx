@@ -25,6 +25,14 @@ const messages = {
 };
 const number = (n: number) =>
   n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+export function unavailableWatch(row: AssistantWatch) {
+  return (
+    !row.source ||
+    !row.prompt ||
+    row.state === "access" ||
+    row.state === "unavailable"
+  );
+}
 export function WatchRow({
   row,
   stop,
@@ -45,12 +53,7 @@ export function WatchRow({
   const [confirmed, setConfirmed] = useState(false);
   const status = useRef<HTMLParagraphElement>(null);
   const { used, cap, reserved, event, expires, state } = row;
-  const hidden =
-    redact ||
-    !row.source ||
-    !row.prompt ||
-    state === "access" ||
-    state === "unavailable";
+  const hidden = redact || unavailableWatch(row);
   const repo = repoEvent(event);
   const title = hidden ? "Unavailable task" : row.prompt;
   const label = hidden

@@ -5,7 +5,7 @@ import {
   type WatchSettings,
 } from "../api/assistantWatches";
 import { ApiClientError } from "../api/client";
-import { WatchRow } from "./WatchRow";
+import { unavailableWatch, WatchRow } from "./WatchRow";
 import { events, expiry, pageTitle, repoEvent, WatchSetup } from "./WatchSetup";
 import "./assistantWatches.css";
 
@@ -167,6 +167,8 @@ export function AssistantWatches({
   const setup = editing || unknown || waiting;
   const eligible = !!data?.tasks.length && !isError;
   const multi = rows.length > 1 && !setup;
+  const mixed = rows.length === 1 && unavailableWatch(rows[0]) && eligible;
+  const active = rows.some((row) => row.state === "watching");
   const add =
     eligible && !setup ? (
       <button
@@ -225,11 +227,15 @@ export function AssistantWatches({
               row={row}
               key={row.id}
               stop={stop.mutateAsync}
-              compact={setup}
+              compact={setup && !mixed}
               multi={multi}
               redact={isError}
               review={
-                !multi && !setup && eligible && row.state !== "watching"
+                !multi &&
+                !mixed &&
+                !setup &&
+                eligible &&
+                row.state !== "watching"
                   ? create
                   : undefined
               }
@@ -252,7 +258,15 @@ export function AssistantWatches({
               </p>
             </>
           )}
-          {add && !multi && (!rows.length || rows[0].state === "watching") && (
+          {add && mixed && (
+            <div className="rule">
+              <div className="line spread choice">
+                <h3>Other tasks</h3>
+                {add}
+              </div>
+            </div>
+          )}
+          {add && !mixed && !multi && (!rows.length || active) && (
             <div className="actions">{add}</div>
           )}
           {data && setup && (
@@ -278,7 +292,7 @@ export function AssistantWatches({
                     save={save}
                     cancel={cancel}
                     failed={start.isError}
-                    another={!!rows.length}
+                    another={active}
                   />
                 </div>
               )}
