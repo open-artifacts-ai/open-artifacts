@@ -869,7 +869,7 @@ describe("personal connectors and watches require a browser session", () => {
   it.each(["PAT", "MCP OAuth"] as const)(
     "refuses %s on every connector, GitHub grant and watch route",
     async (kind) => {
-      expect(routes).toHaveLength(14);
+      expect(routes).toHaveLength(17);
       const email =
         kind === "PAT"
           ? "connectorpat@example.com"

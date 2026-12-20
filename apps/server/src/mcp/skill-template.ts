@@ -139,19 +139,28 @@ export const FOLDER_DISABLED_NOTE =
   "Requires Folders enabled on this instance (currently disabled).";
 /** Bus tools (#1372) are only registered in MCP tools/list while busOn(env). */
 export const BUS_GATED_TOOLS: readonly string[] = ["bus_role_propose"];
-/** Render setup counts for GitHub and bus variants. Resolve the docs switch at serve time. */
+/** Instance config tools (#5431) are only registered while mcp.instance_config is on. */
+export const INSTANCE_CONFIG_GATED_TOOLS: readonly string[] = [
+  "inspect_instance_config",
+  "manage_connectors",
+  "propose_instance_change",
+];
+/** Render setup counts for GitHub, bus, and instanceConfig variants. Resolve the docs switch at serve time. */
 const toolCount = (spaces: boolean) => {
-  const count = (github: boolean, bus: boolean) => {
+  const count = (github: boolean, bus: boolean, instanceConfig: boolean) => {
     const defs = toolDefs(spaces).filter(
       (t) =>
         (github || !t.name.startsWith("github_")) &&
-        (bus || !BUS_GATED_TOOLS.includes(t.name)),
+        (bus || !BUS_GATED_TOOLS.includes(t.name)) &&
+        (instanceConfig || !INSTANCE_CONFIG_GATED_TOOLS.includes(t.name)),
     );
     const withoutDocs = defs.filter((t) => !DOC_GATED_TOOLS.includes(t.name));
     return `@@tools:${defs.length}:${withoutDocs.length}@@`;
   };
+  const forConfig = (github: boolean, bus: boolean) =>
+    `<!--if:instanceConfig-->${count(github, bus, true)}<!--/if:instanceConfig--><!--if:!instanceConfig-->${count(github, bus, false)}<!--/if:!instanceConfig-->`;
   const forGithub = (github: boolean) =>
-    `<!--if:bus-->${count(github, true)}<!--/if:bus--><!--if:!bus-->${count(github, false)}<!--/if:!bus-->`;
+    `<!--if:bus-->${forConfig(github, true)}<!--/if:bus--><!--if:!bus-->${forConfig(github, false)}<!--/if:!bus-->`;
   return `<!--if:github-->${forGithub(true)}<!--/if:github--><!--if:!github-->${forGithub(false)}<!--/if:!github-->`;
 };
 export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/g;
@@ -309,6 +318,8 @@ ${JSON.stringify(t.example)}
         return `<!--if:github-->${sep}${section}<!--/if:github-->`;
       if (BUS_GATED_TOOLS.includes(t.name))
         return `<!--if:bus-->${sep}${section}<!--/if:bus-->`;
+      if (INSTANCE_CONFIG_GATED_TOOLS.includes(t.name))
+        return `<!--if:instanceConfig-->${sep}${section}<!--/if:instanceConfig-->`;
       if (DOC_GATED_TOOLS.includes(t.name))
         return `${sep}${DOC_TOOL_OPEN}${section}${DOC_TOOL_CLOSE}`;
       return `${sep}${section}`;

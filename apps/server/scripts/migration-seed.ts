@@ -51,6 +51,8 @@ export const SHAPE = {
   follows: 50_000,
   assistant_watches: 1_000,
   assistant_watch_events: 8_000,
+  assistant_prefs: 500,
+  connector_handoffs: 500,
   ask_follows: 10_000,
   share_notice_agents: 5_000,
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
@@ -1024,6 +1026,40 @@ export const RULES: Record<string, Rule> = {
         watch: `watch-${i % c.count("assistant_watches")}`,
         delivery: `event-${i}`,
         occurred: c.time(),
+      };
+    },
+  },
+  assistant_prefs: {
+    rows: (c) => Math.min(c.count("assistant_prefs"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        user_id: u.id,
+        model: null,
+        custom_instructions: "",
+        updated_at: c.time(),
+      };
+    },
+  },
+  connector_handoffs: {
+    rows: (c) => c.count("connector_handoffs"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      const created = c.time();
+      return {
+        token_hash: `handoff-hash-${i}`,
+        user_id: u.id,
+        name: `Connector ${i}`,
+        server_url: `https://mcp-${i}.example.com/mcp`,
+        auth_type: i % 2 === 0 ? "bearer" : "none",
+        write_policy: i % 2 === 0 ? "ask_to_write" : "read_only",
+        attach_to_assistants_json: '["hosted:assistant"]',
+        state: "pending",
+        expires_at: created + 900_000,
+        created_at: created,
+        completed_at: null,
       };
     },
   },

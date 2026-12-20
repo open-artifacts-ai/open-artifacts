@@ -10,6 +10,7 @@ import type { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
 import { busReadDefinition, isBusRead } from "./bus-reads.js";
+import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
 import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import {
@@ -47,6 +48,7 @@ export function localTools(
       flags,
     ),
     ...(flags ? workspaceReadTools(ctx.env, flags) : []),
+    ...instanceConfigToolDefinitions(flags),
   ];
 }
 

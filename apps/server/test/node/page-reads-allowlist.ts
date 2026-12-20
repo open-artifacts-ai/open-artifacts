@@ -58,8 +58,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [a145f31bb406] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
-      "TOOL_POLICY [9f068a8ac952] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
+      "ROUTE_POLICY [3fa4836c2925] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "TOOL_POLICY [b5f4e7f11bea] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
     },
   },
@@ -270,7 +270,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [1649416875ed] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [c1bb53883dc1] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [01d425496a8b] if (!cross && !slotted) threadPage = page;": 2,
       "memoryTargets [0ef897386f60] return [...ids];": 1,
@@ -331,8 +331,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [cd58338a6f43] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [d093ff1b4e2e] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [c229ffc2a6fe] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [ac4abb857887] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [3831e8c18db8] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [d2743563f296] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -346,7 +346,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "skillEtag [ef6efb6fcc32] export const skillEtag = ( env: EtagEnv, harness?: Ha...": 1,
       "renderSkillPart [137bfa02ff61] export async function renderSkillPart( part: SkillPar...": 1,
       "renderSkill [7b43838b2f8d] export async function renderSkill( env: SkillEnv, har...": 1,
-      "applyFeatureGates [72b3ea4ebb1c] const next = out.replace( FLAG_IF_RE, ( _, neg: strin...": 1,
+      "applyFeatureGates [28a8280ea41f] const next = out.replace( FLAG_IF_RE, ( _, neg: strin...": 1,
       "applyFeatureGates [8a9d9487ceb3] return out;": 1,
       "applyFeatureGates [b18d8def15bc] out = next;": 2,
       "applyFeatureGates [eb70cefd7a38] if (next === out) return out;": 2,
@@ -404,7 +404,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "toolConfig [fc0fd911b148] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [0816b4fa99ce] return { title: d.annotations.title, description: des...": 4,
-      'TOOL_DEFS [627f95c57c57] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
+      'TOOL_DEFS [ee259f59095d] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [94bc7a9f5e2c] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 8,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,

@@ -1272,6 +1272,8 @@ const ERASE_WIPES = [
   `delete from assistant_watch_events where watch in (select id from assistant_watches where owner = ?1)`,
   `delete from assistant_watches where owner = ?1`,
   `delete from assistant_github_grants where owner = ?1`,
+  `delete from connector_handoffs where user_id = ?1`,
+  `delete from assistant_prefs where user_id = ?1`,
   `delete from github_repo_access where user_id = ?1`,
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.

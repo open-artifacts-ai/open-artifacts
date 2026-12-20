@@ -40,6 +40,10 @@ import {
 import { assistantGithubRevision } from "./github-grant.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import { TurnImages } from "./images.js";
+import {
+  executeInstanceConfigTool,
+  isInstanceConfigTool,
+} from "./instance-config-tools.js";
 import { executeCommentTool, isCommentTool } from "./mcp-comment-tools.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
 import {
@@ -845,6 +849,17 @@ export async function runHostedAiTurn(
             // Discovery returns schemas. Only a tool call returns remote data.
             if (action.name === CALL && result.content) afterRead = true;
           }
+        } else if (isInstanceConfigTool(action.name)) {
+          content = serializeToolResult(
+            await executeInstanceConfigTool(
+              ctx,
+              action.name,
+              action.arguments,
+              {
+                afterRead,
+              },
+            ),
+          );
         } else if (route?.kind === "local" && usesMcpRead(action.name)) {
           const outcome = await executeMcpRead(
             ctx,

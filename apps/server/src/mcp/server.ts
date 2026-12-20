@@ -63,6 +63,7 @@ import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerEsigningTools } from "./tools/esigning.js";
 import { registerGithubTools } from "./tools/github.js";
+import { registerInstanceConfigTools } from "./tools/instance-config.js";
 import { registerMemoryTools } from "./tools/memory.js";
 import { registerStreamTools } from "./tools/streams.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
@@ -84,6 +85,8 @@ export type McpContext = {
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
   tokenScope?: TokenScope;
+  /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
+  oauthScopes?: readonly string[];
   /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
   credential?: MemoryCredential;
   /** Server-bound revision of the member's Assistant grant. Never from MCP arguments. */
@@ -261,6 +264,7 @@ export function createServer(ctx: McpContext): McpServer {
   registerGithubTools(server, t);
   registerMemoryTools(server, t);
   registerStreamTools(server, t);
+  registerInstanceConfigTools(server, t);
   // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
   if (ctx.tokenScope === "read") {
     const registered = (

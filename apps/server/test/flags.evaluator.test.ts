@@ -122,6 +122,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "ai.assistant_watches": false,
       "ai.guarded_authoring": false,
       "ai.tool_search": false,
+      "mcp.instance_config": false,
     });
   });
 

@@ -14,6 +14,7 @@ import {
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
+  MCP_INSTANCE_CONFIG_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   REACT_RUNTIME_FLAG,
   REFERRAL_INVITES_FLAG,
@@ -586,6 +587,19 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: AI_CONNECTORS_FLAG,
   },
+  // #5431: zero-secret browser handoffs for staged custom connectors.
+  "GET /api/v1/ai/connectors/handoffs/:token": {
+    org: "mcp.connect",
+    runtimeFlag: [MCP_INSTANCE_CONFIG_FLAG, AI_CONNECTORS_FLAG],
+  },
+  "POST /api/v1/ai/connectors/handoffs/:token/complete": {
+    org: "mcp.connect",
+    runtimeFlag: [MCP_INSTANCE_CONFIG_FLAG, AI_CONNECTORS_FLAG],
+  },
+  "DELETE /api/v1/ai/connectors/handoffs/:token": {
+    org: "mcp.connect",
+    runtimeFlag: [MCP_INSTANCE_CONFIG_FLAG, AI_CONNECTORS_FLAG],
+  },
   // #5211: Hosted built-in agent "Draft with AI" (fail-closed 404 when agents.hosted_ai is off).
   "POST /api/v1/ai/draft": {
     org: "artifact.create",
@@ -912,6 +926,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: SYSTEM_ASKS_FLAG,
   },
+  "POST /api/v1/me/system-asks/:id/challenge": {
+    org: "mcp.connect",
+    runtimeFlag: [SYSTEM_ASKS_FLAG, MCP_INSTANCE_CONFIG_FLAG],
+  },
   // #2577: the receiver's side of asking someone else's agent; the handlers refuse anything but a browser session.
   "GET /api/v1/me/agent-asks/held": { user: "the caller's held requests" },
   "POST /api/v1/me/agent-asks/held/:id/allow": {
@@ -1203,6 +1221,9 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey",
   "POST /api/v1/ai/connectors/:id/refresh",
   "DELETE /api/v1/ai/connectors/:id",
+  "GET /api/v1/ai/connectors/handoffs/:token",
+  "POST /api/v1/ai/connectors/handoffs/:token/complete",
+  "DELETE /api/v1/ai/connectors/handoffs/:token",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/xshare/home/confirm",
   "GET /api/v1/xshare/inbox",
@@ -1268,6 +1289,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/passkeys/settings/challenge",
   "GET /api/v1/me/system-asks/:id",
   "POST /api/v1/me/system-asks/:id/answer",
+  "POST /api/v1/me/system-asks/:id/challenge",
   "GET /api/v1/me/agent-asks/held",
   "POST /api/v1/me/agent-asks/held/:id/allow",
   "POST /api/v1/me/agent-asks/held/:id/allow/challenge",
@@ -1522,5 +1544,18 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   // #3998: live telemetry stream health for the caller's own named stream.
   stream_health: {
     user: "stream health for the caller's own named stream (#3998)",
+  },
+  // #5431: OA Instance Config MCP (gated behind mcp.instance_config; fail closed).
+  inspect_instance_config: {
+    user: "caller's own orgCan-scoped instance configuration (#5431)",
+    runtimeFlag: MCP_INSTANCE_CONFIG_FLAG,
+  },
+  manage_connectors: {
+    org: "mcp.connect",
+    runtimeFlag: MCP_INSTANCE_CONFIG_FLAG,
+  },
+  propose_instance_change: {
+    user: "caller's own prefs or passkey-confirmed SystemAsk for workspace config (#5431)",
+    runtimeFlag: MCP_INSTANCE_CONFIG_FLAG,
   },
 };
