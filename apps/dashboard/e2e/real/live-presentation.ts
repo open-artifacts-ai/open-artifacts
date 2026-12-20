@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { APP, expect, test } from "./fixtures";
 import { publishSlides } from "./publishSlides";
 
-for (const width of [1280, 390])
+for (const width of [1280, 390, 320, 430, 560, 1120])
   for (const colorScheme of ["light", "dark"] as const) {
     test(`Live slides ${width} ${colorScheme}`, async ({
       page,
@@ -27,18 +27,84 @@ for (const width of [1280, 390])
       await page.setViewportSize(viewport);
       await page.emulateMedia({ colorScheme });
       await page.goto(path);
+
+      const enabled = me.flags["slides.live_present"];
+      async function checkFooter(state: string) {
+        const row = page.locator(".oa-slide-row");
+        await expect(row.getByRole("button", { name: "Next" })).toBeEnabled();
+        const sizes = await row.evaluate((el) => ({
+          width: el.clientWidth,
+          scroll: el.scrollWidth,
+          height: el.getBoundingClientRect().height,
+          buttons: Array.from(el.querySelectorAll("button"), (button) => ({
+            top: button.getBoundingClientRect().top,
+            hit: button.offsetHeight,
+            face: button.firstElementChild?.getBoundingClientRect().height,
+          })),
+        }));
+        const compact =
+          sizes.width <= 850 ||
+          (await page.evaluate(() => matchMedia("(pointer:coarse)").matches));
+        expect(sizes.height).toBe(compact ? 45 : 39);
+        expect(sizes.scroll).toBeLessThanOrEqual(sizes.width);
+        expect(new Set(sizes.buttons.map((b) => b.top)).size).toBe(1);
+        for (const button of sizes.buttons) {
+          expect(button.face).toBe(28);
+          expect(button.hit).toBe(compact ? 44 : 28);
+        }
+        if (width === 390 && state === "viewer") {
+          for (const label of ["Read slide text", "Present"])
+            await expect(row.getByText(label, { exact: true })).toBeVisible();
+        }
+        await info.attach(state, {
+          body: JSON.stringify(sizes),
+          contentType: "application/json",
+        });
+        await shot(page, state);
+      }
+      await expect(
+        page.getByRole("button", { name: "Present", exact: true }),
+      ).toBeVisible();
+      if (enabled)
+        await expect(
+          page.getByRole("button", { name: "Go live" }),
+        ).toBeEnabled();
+      await checkFooter(enabled ? "enabled" : "viewer");
       await page.getByRole("button", { name: "Present", exact: true }).click();
-      if (!me.flags["slides.live_present"]) {
+      await expect(page.locator("[data-presenting]")).toBeVisible();
+      await checkFooter(enabled ? "pre" : "stage");
+      if (!enabled) {
         await expect(page.getByText(/Go live/)).toHaveCount(0);
         await page.goto(`${path}?live=1`);
         await expect(page.locator(".oa-slide-controls")).toBeVisible();
         await expect(page.locator(".live-stage")).toHaveCount(0);
         return;
       }
-      await shot(page, "pre");
+
       await page.getByText(/Go live/).click();
+      const session = page.getByRole("button", { name: /Live · .* watching/ });
+      await expect(session).toBeEnabled();
+      await checkFooter("present");
+      await session.click();
       await expect(page.getByLabel("End live")).toBeEnabled();
-      await shot(page, "present");
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          value: {
+            writeText: async (value: string) => {
+              document.body.dataset.copied = value;
+            },
+          },
+        });
+      });
+      await page.getByLabel("Copy live link").click();
+      await expect(page.locator("body")).toHaveAttribute(
+        "data-copied",
+        `${APP}${path}?live=1`,
+      );
+      await page.keyboard.press("Escape");
+      await expect(session).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator("[data-presenting]")).toBeVisible();
+      if (width !== 390 && width !== 1280) return;
       const audience = await browser.newPage({
         baseURL: APP,
         viewport,
@@ -94,7 +160,7 @@ for (const width of [1280, 390])
       await audience.getByText("Re-sync to presenter").click();
       await expect(slide("opportunity")).toBeVisible();
       const popup = page.waitForEvent("popup");
-      await page.getByText("Presenter view").click();
+      await page.getByRole("button", { name: "Presenter view" }).click();
       const remote = await popup;
       await remote.setViewportSize(viewport);
       await remote.emulateMedia({ colorScheme });
@@ -130,12 +196,13 @@ for (const width of [1280, 390])
       await expect(other.locator(".handoff-strip > span")).toHaveText(
         /^Presenting live from another device \(\d+ watching\)$/,
       );
-      const bar = other.locator(".slide-controls-bar .sc-group").nth(1);
-      await expect(bar.locator(".live-pill")).toBeVisible();
-      await expect(bar.getByRole("button")).toHaveText([
-        "Copy live link",
-        "Exit presentation",
-      ]);
+      await expect(
+        other.getByRole("button", { name: /Live · .* watching/ }),
+      ).toBeDisabled();
+      await expect(other.getByLabel("Copy live link")).toHaveCount(0);
+      await expect(
+        other.getByRole("button", { name: "Exit presentation" }),
+      ).toBeVisible();
       await shot(other, "handoff");
       await other.close();
       async function drive(label: string, key: string) {
@@ -178,12 +245,14 @@ test("late editor follows Slide 3 step 1 and the phone tracks control after full
   const deck = await publishSlides(member);
   const path = `/a/${deck.id}`;
   await page.goto(path);
-  await page.getByRole("button", { name: "Present", exact: true }).click();
-  await page.getByText(/Go live/).click();
+  await page.getByRole("button", { name: "Go live" }).click();
+  await expect(page.locator("[data-presenting]")).toBeVisible();
   const end = page.getByLabel("End live");
-  await expect(end).toBeEnabled();
+  const session = page.getByRole("button", { name: /Live · .* watching/ });
+  await expect(session).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-presenting]")).toHaveCount(0);
+  await session.click();
   await expect(end).toBeEnabled();
   await expect(page.getByLabel("Copy live link")).toBeVisible();
   await expect(page.locator(".live-banner")).toHaveCount(0);
@@ -262,7 +331,34 @@ test("late editor follows Slide 3 step 1 and the phone tracks control after full
   await page.getByText("Take control here").click();
   await expect(take).toBeEnabled();
   await page.keyboard.press("Escape");
+  await session.click();
   await end.click();
   await expect(phone.getByText(/Go live/)).toBeVisible();
   await expect(stage.getByText("Presentation ended")).toBeVisible();
+});
+
+test.describe("touch slide controls", () => {
+  test.use({ hasTouch: true, viewport: { width: 1280, height: 844 } });
+  test("keeps a compact face and fits the available column", async ({
+    page,
+    member,
+  }) => {
+    const deck = await publishSlides(member);
+    await page.goto(`/a/${deck.id}`);
+    const bar = page.locator(".oa-slide-controls");
+    const present = bar.getByRole("button", { name: "Present", exact: true });
+    await expect(present).toHaveCSS("height", "44px");
+    await expect(present.locator("span")).toHaveCSS("height", "28px");
+    await bar.evaluate((el) => {
+      el.style.width = "320px";
+    });
+    await expect(present.locator("i")).toBeHidden();
+    await expect(bar.getByRole("button", { name: "Next" })).toHaveCSS(
+      "width",
+      "44px",
+    );
+    expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+  });
 });

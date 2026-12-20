@@ -2550,8 +2550,15 @@ describe("Live session lifecycle (#5272)", () => {
     await act(async () => {
       fireEvent.click(start);
     });
+    const session = screen.getByLabelText("Live · 3 watching");
+    fireEvent.click(session);
     expect(screen.getByLabelText("End live")).toBeEnabled();
     fireEvent.keyDown(document, { key: "Escape" });
+    expect(session).toHaveAttribute("aria-expanded", "false");
+    expect(session).toHaveFocus();
+    expect(document.querySelector("[data-presenting]")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(session);
     expect(document.querySelector("[data-presenting],.live-banner")).toBeNull();
     expect(screen.getByLabelText("Copy live link")).toBeVisible();
     await act(() => vi.advanceTimersByTimeAsync(60000));

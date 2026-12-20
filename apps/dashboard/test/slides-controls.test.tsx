@@ -33,7 +33,7 @@ it("reads version-specific text in manifest order and returns focus on Escape", 
         id="deck"
         version={2}
         loaded
-        state={{ index: 0, count: 2, step: 0, steps: 0 }}
+        state={{ index: 0, count: 2, step: 1, steps: 2 }}
         reading={reading}
         setReading={setReading}
         send={send}
@@ -52,7 +52,9 @@ it("reads version-specific text in manifest order and returns focus on Escape", 
   const readerButton = await screen.findByRole("button", {
     name: "Read slide text",
   });
-  expect(screen.getByRole("status")).toHaveTextContent("Slide 1 of 2");
+  expect(screen.getByRole("status")).toHaveAccessibleName(
+    "Slide 1 of 2, step 1 of 2",
+  );
   fireEvent.keyDown(screen.getByRole("button", { name: "Next" }), {
     key: "ArrowRight",
   });
