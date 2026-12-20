@@ -82,7 +82,9 @@ test("agent publishes a designed Open Slide deck and presents it", async ({
     204,
   );
   await page.goto("/?format=slides");
-  await expect(page.locator('img[src*="/thumbnail"]')).toBeVisible();
+  await expect(
+    page.locator(`img[src*="${R.thumbnail(artifactId)}"]`),
+  ).toBeVisible();
   await expect(page.getByText("Ideas Into Action").first()).toBeVisible();
   if (process.env.OA_SLIDES_DEMO_LIBRARY_SHOT)
     await page.screenshot({
