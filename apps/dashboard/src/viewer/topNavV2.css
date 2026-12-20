@@ -1,5 +1,5 @@
-/* Viewer v9, Arch A (fmXdyj25g5bBdonm/v/9). Keep the prototype's
-   controls and tokens scoped to the flagged chrome and its two portals. */
+/* Viewer v9, Arch A (fmXdyj25g5bBdonm/v/9). Inherit canonical Studio tokens
+   from @oa/ui/tokens.css so contrast and parity match the styleguide. */
 :is(
   [data-topnav-bar1],
   [data-topnav-bar2],
@@ -8,29 +8,13 @@
   .oa-nav-share,
   .oa-nav-menu
 ) {
-  --oa-chrome: light-dark(#f7f8fa, #14171d);
-  --oa-surface: light-dark(#ffffff, #191d25);
-  --oa-surface-2: light-dark(#f4f6f9, #202530);
-  --oa-sunken: light-dark(#e9ecf1, #12151b);
-  --oa-divider: light-dark(#e1e5ec, #262c37);
-  --oa-border: light-dark(#ccd3de, #333b49);
-  --oa-border-strong: light-dark(#9aa3b2, #535e72);
-  --oa-text: light-dark(#15181c, #edf0f6);
-  --oa-text-2: light-dark(#464e59, #b4bdcc);
-  --oa-text-muted: light-dark(#66707d, #848f9f);
-  --oa-accent: light-dark(#2350d0, #7f9cff);
-  --oa-accent-fg: light-dark(#1d45b8, #a4b9ff);
-  --oa-accent-soft: light-dark(#e7eefc, rgba(127, 156, 255, 0.16));
-  --oa-accent-text: light-dark(#ffffff, #10131a);
   background-color: var(--oa-surface);
   &[data-topnav-bar1] {
     background-color: var(--oa-chrome);
   }
-  --oa-warning-bg: #eab308;
+  --oa-warning-bg: var(--oa-amber);
+  --oa-warning-ink: light-dark(#15181c, #131518);
   --oa-warning-border: color-mix(in srgb, var(--oa-warning) 34%, transparent);
-  --oa-shadow-2:
-    0 14px 36px light-dark(rgb(15 18 26 / 14%), rgb(0 0 0 / 60%)),
-    0 0 0 1px var(--oa-border);
   & .vsep {
     width: 1px;
     height: 18px;
@@ -45,19 +29,19 @@
     flex: 0 1 auto;
   }
   & [data-slot="badge"] {
-    height: 22px;
-    border-radius: 6px;
+    height: 18px;
+    border-radius: var(--oa-radius-sm);
     border: 1px solid var(--oa-divider);
     background: var(--oa-surface-2);
     color: var(--oa-text-muted);
-    font-size: 11px;
+    font-size: var(--oa-text-xs);
     max-width: 125px;
   }
-  /* Calm Header Controls (NO high-contrast solid white boxes!) */
+  /* Calm Header Controls (canonical Studio md: 28px / 13px / 10px / 6px) */
   .vbtn {
-    height: 30px;
-    padding: 0 9px;
-    border-radius: 7px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--oa-radius-md);
     border: 1px solid transparent;
     background: transparent;
     color: var(--oa-text-2);
@@ -65,7 +49,7 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
-    font: 500 12.5px / 1 var(--oa-font-sans);
+    font: 500 var(--oa-text-sm) / 1 var(--oa-font-sans);
     cursor: pointer;
     white-space: nowrap;
     flex: none;
@@ -81,12 +65,12 @@
     font-weight: 600;
   }
   .vbtn.icon {
-    width: 30px;
+    width: 28px;
     padding: 0;
   }
 
   .vbtn.share-calm {
-    width: 30px;
+    width: 28px;
     padding: 0;
     background: var(--oa-surface-2);
     border: 1px solid var(--oa-divider);
@@ -107,7 +91,7 @@
   .vbtn.ask-solid {
     background: var(--oa-warning-bg);
     border-color: transparent;
-    color: #15181c;
+    color: var(--oa-warning-ink);
     font-weight: 650;
   }
   .cnt {
@@ -155,7 +139,7 @@
     padding: 0 5px;
     border-radius: 999px;
     background: var(--oa-warning-bg);
-    color: #14171c;
+    color: var(--oa-warning-ink);
     font: 700 10.5px / 1 var(--oa-font-mono);
     display: inline-flex;
     align-items: center;
@@ -195,9 +179,9 @@
     white-space: nowrap;
     flex: none;
     transition:
-      background-color 140ms,
-      border-color 140ms,
-      color 140ms;
+      background-color var(--oa-duration-fast) var(--oa-ease),
+      border-color var(--oa-duration-fast) var(--oa-ease),
+      color var(--oa-duration-fast) var(--oa-ease);
   }
   @media (prefers-reduced-motion: reduce) {
     .vchip {
@@ -283,23 +267,23 @@
     border: 0;
     background: transparent;
     color: var(--oa-text-muted);
-    font: 500 12.5px / 1 var(--oa-font-sans);
+    font: 500 var(--oa-text-sm) / 1 var(--oa-font-sans);
     display: inline-flex;
     align-items: center;
     gap: 5px;
     cursor: pointer;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
     white-space: nowrap;
     flex: none;
   }
   .stab:hover {
     color: var(--oa-text);
   }
-  .stab[aria-selected="true"] {
+  .stab[aria-selected="true"],
+  &.oa-tray-shelf .stab:first-child {
     color: var(--oa-text);
     font-weight: 650;
-    border-bottom-color: var(--oa-accent);
+    /* Inset shadow avoids bottom clipping inside the overflow-x scroller. */
+    box-shadow: inset 0 -2px 0 var(--oa-text);
   }
   .stab .scnt {
     padding: 1px 5px;
@@ -562,8 +546,39 @@
   }
 }
 .oa-nav-share .compact-invite {
-  background: var(--oa-accent);
-  color: var(--oa-accent-text);
+  background: var(--oa-text);
+  color: var(--oa-surface);
+}
+.oa-nav-share .compact-invite:hover:not(:disabled) {
+  background: var(--oa-text-2);
+}
+
+/* Larger coarse-pointer devices keep 44px hit areas above the 600px mobile bar.
+   Allow bars and action groups to wrap cleanly so targets never overlap the
+   identity group or visibility badge on constrained 601px+ viewports. */
+@media (pointer: coarse) {
+  :is([data-topnav-bar1], [data-topnav-bar2]) {
+    flex-wrap: wrap;
+  }
+  [data-topnav-bar2] > div:first-child {
+    min-width: min(200px, 100%);
+  }
+  [data-topnav-bar2] [data-topnav-actions] {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn.icon,
+  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn.share-calm {
+    width: 44px;
+    height: 44px;
+  }
+  :is([data-topnav-bar1], [data-topnav-bar2]) .bell-pill {
+    min-height: 44px;
+  }
 }
 
 [data-topnav-mobile] {
@@ -613,6 +628,26 @@
   }
   & .mob-row.sub .vbtn.share-calm {
     width: 28px;
+  }
+  @media (max-width: 600px), (pointer: coarse) {
+    & .mob-row.sub {
+      flex-wrap: wrap;
+    }
+    & .mob-row .vbtn.icon {
+      min-width: 44px;
+      width: 44px;
+      height: 44px;
+    }
+    & .mob-row.sub .vbtn {
+      min-width: 44px;
+      min-height: 44px;
+    }
+    & .mob-row.sub .vbtn.icon,
+    & .mob-row.sub .vbtn.share-calm {
+      min-width: 44px;
+      width: 44px;
+      height: 44px;
+    }
   }
   & .vbtn.newVersion {
     height: 26px;
@@ -743,16 +778,22 @@
     color: var(--oa-text);
     font-weight: 600;
   }
+  @media (pointer: coarse) {
+    .fpill {
+      min-height: 44px;
+      font-size: var(--oa-text-xs);
+    }
+  }
   &:has(.filter-pills) .shelf-tabs-row {
-    height: 40px;
+    height: 35px;
     flex: none;
     padding: 0 7px;
     .stab {
-      height: 40px;
+      height: 34px;
     }
     > button.vbtn {
-      width: 32px;
-      height: 32px;
+      width: 28px;
+      height: 28px;
       margin: 0;
     }
   }
@@ -774,8 +815,8 @@
       border-bottom: 0;
       border-radius: 12px 12px 0 0;
       background: var(--oa-surface-2);
-      box-shadow: 0 -6px 24px #1218311c;
-      transition: height 190ms ease-out;
+      box-shadow: var(--oa-shadow-2);
+      transition: height var(--oa-duration) var(--oa-ease);
       &[data-sheet-height="full"] {
         height: 90dvh;
       }
@@ -852,8 +893,8 @@
         padding: 0 0 12px;
       }
       .fpill {
-        height: 30px;
-        font-size: 12px;
+        min-height: 44px;
+        font-size: var(--oa-text-xs);
       }
     }
     &[data-sheet-height][data-shelf-keyboard] {

@@ -129,7 +129,7 @@ async function wireSlidesMock(
       access,
     }) => {
       if (theme) {
-        localStorage.setItem("oa.theme", theme);
+        localStorage.setItem("oa:theme", theme);
       }
       const storageKey = `oa.e2e.slides.${id}`;
       const persisted = persistAcrossReload
@@ -2372,7 +2372,16 @@ test.describe("Slides Suggesting mode E2E (#4232 slice 3)", () => {
       const border = await subtitle.evaluate(
         (el) => getComputedStyle(el).borderTopColor,
       );
-      expect(border).toBe("rgb(91, 199, 127)");
+      const expectedSuccess = await subtitle.evaluate((el) => {
+        const probe = document.createElement("span");
+        probe.style.color =
+          getComputedStyle(el).getPropertyValue("--oa-success");
+        document.body.appendChild(probe);
+        const rgb = getComputedStyle(probe).color;
+        probe.remove();
+        return rgb;
+      });
+      expect(border).toBe(expectedSuccess);
       await noOverflow(page);
       if (SHOTS_DIR) {
         await page.screenshot({
