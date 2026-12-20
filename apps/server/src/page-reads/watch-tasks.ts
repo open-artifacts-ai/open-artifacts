@@ -100,7 +100,7 @@ export async function watchTask(env: Env, who: RequestCaller, ref: TaskRef) {
       a.visibility === "private" &&
       (await getSummary(env, who, id)).shareCount === 0;
     await recheck(env, id, who, "comments.enabled");
-    return { destination: id, thread, ...task, personal };
+    return { destination: id, title: a.title, thread, ...task, personal };
   } catch (e) {
     if (
       e instanceof ApiError &&

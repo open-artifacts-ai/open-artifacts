@@ -88,6 +88,7 @@ async function view(env: Env, who: Owner, row: Watch) {
   const { id, event, created, expires, cap, used, reserved, state } = row;
   return {
     id,
+    operation: row.operation,
     event,
     created,
     expires,
@@ -95,7 +96,7 @@ async function view(env: Env, who: Owner, row: Watch) {
     cap: cap / MICRO_USD_PER_AI_CREDIT,
     used: used / MICRO_USD_PER_AI_CREDIT,
     reserved: reserved / MICRO_USD_PER_AI_CREDIT,
-    ...(context && state !== "access"
+    ...(context && state !== "access" && state !== "unavailable"
       ? {
           source: row.source,
           title: context.title,
