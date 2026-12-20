@@ -30,7 +30,7 @@ function enabled(flags: RuntimeFlags) {
 
 export function authoringTools(
   definitions: AiToolDefinition[],
-  flags?: RuntimeFlags,
+  flags?: RuntimeFlags | null,
 ) {
   if (!flags || !enabled(flags)) return definitions;
   return definitions.map((tool) => {
