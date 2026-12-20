@@ -22,7 +22,7 @@ import {
 import type { AnswerTask, answerContext } from "../runtime/assistant-answer.js";
 import { addReply } from "../services/comments.js";
 import { mutedSet } from "../services/inbox-mutes.js";
-import { assistant } from "./assistant-agent.js";
+import { assistant } from "./assistant-stub.js";
 import { calculateTurnCostMicroUsd, createHostedAiMeter } from "./credits.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { HOSTED_AI_TURNS_PER_MIN } from "./loop.js";
