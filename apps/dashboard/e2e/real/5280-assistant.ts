@@ -7,7 +7,7 @@ import {
 } from "@oa/shared";
 import { expect, publishViaApi, test } from "./fixtures";
 
-test("Assistant gets only explicit mentions in the reply notification menu", async ({
+test("Assistant follows open threads without bus notices", async ({
   page,
   member,
 }) => {
@@ -64,17 +64,14 @@ test("Assistant gets only explicit mentions in the reply notification menu", asy
         await box.fill(
           explicit ? "@Assistant follow up" : "Thanks for the review",
         );
-        await expect(trigger).toHaveAccessibleName(
-          explicit ? "Who is notified" : "No one is notified",
-        );
+        await expect(trigger).toHaveAccessibleName("Who is notified");
         await trigger.press("ArrowDown");
         await expect(title).toBeVisible();
-        if (explicit) {
-          await expect(assistant).toContainText("mentioned");
-          await expect(
-            assistant.locator("[data-hosted-ai-mark]"),
-          ).toBeVisible();
-        } else await expect(assistant).toHaveCount(0);
+        await expect(assistant).toContainText(
+          explicit ? "mentioned" : "gets replies",
+        );
+        await expect(assistant).toHaveAttribute("aria-checked", "true");
+        await expect(assistant.locator("[data-hosted-ai-mark]")).toBeVisible();
         await page.screenshot({
           path: test
             .info()
@@ -94,6 +91,9 @@ test("Assistant gets only explicit mentions in the reply notification menu", asy
   await page.getByRole("button", { name: "Reply", exact: true }).click();
   const response = await posted;
   expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON().notify).toEqual([
+    { key: HOSTED_AI_AGENT_KEY },
+  ]);
   expect((await response.json()).notified ?? []).toEqual([]);
   // Mobile closes the sheet on reload. Reopen the persisted reply by permalink.
   await page.reload();
@@ -104,4 +104,17 @@ test("Assistant gets only explicit mentions in the reply notification menu", asy
   await expect(
     page.getByText(/Assistant didn't get this: it was offline too long/),
   ).toHaveCount(0);
+
+  // Keep the existing participant while the dashboard flag is disabled.
+  await page.route(`**${R.me}`, (route) =>
+    route.fulfill({
+      json: { ...me, flags: { ...me.flags, [HOSTED_AI_FLAG]: false } },
+    }),
+  );
+  await page.goto(`/a/${id}?thread=${thread.id}`);
+  await box.fill("Flag off");
+  await expect(trigger).toHaveAccessibleName("No one is notified");
+  await trigger.press("ArrowDown");
+  await expect(title).toBeVisible();
+  await expect(assistant).toHaveCount(0);
 });

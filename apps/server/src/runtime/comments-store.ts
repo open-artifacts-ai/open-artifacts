@@ -1560,6 +1560,7 @@ const participantOfRow = (r: ParticipantSql): ParticipantRow => ({
 export function participantsOf(
   sql: SqlStorage,
   threadIds: string[],
+  openOnly = false,
 ): Map<string, ParticipantRow[]> {
   const out = new Map<string, ParticipantRow[]>();
   if (threadIds.length === 0) return out;
@@ -1567,6 +1568,7 @@ export function participantsOf(
     `select p.thread_id, p.key, p.name, p.owner, p.namespace, p.page, p.removed, p.identity,
        coalesce(p.joined_at, (select min(c.created_at) from comments c where c.thread_id = p.thread_id)) as joinedAt
      from comment_participants p
+     ${openOnly ? "join comment_threads t on t.id = p.thread_id and t.status = 'open'" : ""}
      where p.thread_id in (select value from json_each(?)) order by p.key`,
     JSON.stringify(threadIds),
   )) {
@@ -1671,7 +1673,7 @@ export function takeThreadReply(
     const identity = r.identity
       ? (JSON.parse(r.identity) as StoredIdentity)
       : undefined;
-    // Mention-only participants spend no reply quota and need no hold.
+    // Assistant runs directly on the hosted runtime. Its replies spend no reply quota and need no hold.
     if (isHostedAiAgentKey(r.key) || isHostedAiIdentity(identity)) continue;
     sql.exec(
       `insert into comment_reply_notices (thread_id, key, last_at, prev_at, n) values (?, ?, ?, null, 1)
