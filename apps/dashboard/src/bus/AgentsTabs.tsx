@@ -26,7 +26,6 @@ import {
 } from "react";
 import { useBusAgents, useBusLinks, useBusRoles } from "../api/queries";
 import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
-import { LoadError } from "../layout/LoadError";
 import { Notice } from "../layout/Notice";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
@@ -386,8 +385,10 @@ export function AgentsTabs({
           role.name.toLowerCase().includes(q.toLowerCase()),
       )
     : [];
+  const failure =
+    roleTab && roles.isError ? roles : agents.isError ? agents : null;
   const add = () => edit(roleTab ? "new" : "link");
-  const connect = (
+  const connect = (heading = false) => (
     <button
       type="button"
       className="btn"
@@ -396,8 +397,7 @@ export function AgentsTabs({
         else void navigate({ to: "/settings/connections" });
       }}
     >
-      <Plus />
-      Connect AI apps
+      {heading && <span aria-hidden="true">＋</span>} Connect AI apps
     </button>
   );
   const back = new URLSearchParams(params);
@@ -408,7 +408,7 @@ export function AgentsTabs({
         className={`status ${r.status.status.toLowerCase().split(" ")[0]}`}
         title={r.status.title}
       >
-        {statusWords(r)}
+        <span>{statusWords(r)}</span>
       </span>
     );
     const report = r.says
@@ -419,6 +419,7 @@ export function AgentsTabs({
       <div className="item" key={role?.id ?? r.agent.id}>
         <AppLink
           className="row"
+          data-selected={position?.id === (role?.id ?? r.agent.id) || undefined}
           data-agent-row={role?.id ?? r.agent.id}
           onClick={openProfile}
           href={`/agents/${role ? "role" : "session"}/${encodeURIComponent(role?.id ?? r.agent.id)}?${back}`}
@@ -428,12 +429,11 @@ export function AgentsTabs({
             <span className="tile">
               <AgentTile
                 animal={r.agent.linked ? (r.agent.animal ?? null) : null}
-                size={38}
+                size={24}
               />
             </span>
             <span className="cell">
               <b className="name">{r.label}</b>
-              {status}
               <small>
                 {r.app}
                 {r.role && !roleTab && (
@@ -449,13 +449,12 @@ export function AgentsTabs({
           </span>
           <span className="meta">
             <span className="cell">
-              <span className="phoneApp">{r.app} · </span>
               <span>{grouped ? r.machineShort : r.project}</span>
               {!grouped && <small>{r.machineShort}</small>}
             </span>
           </span>
           {status}
-          <ChevronRight className="arrow" />
+          {!role && <ChevronRight className="arrow" />}
         </AppLink>
         {role && (
           <button
@@ -470,7 +469,7 @@ export function AgentsTabs({
       </div>
     );
   };
-  const Empty = q ? Search : roleTab ? Users : grouped ? Folder : Radio;
+  const Empty = q ? Search : Users;
   const target = params.get("edit");
   const dialog =
     editing ??
@@ -490,7 +489,7 @@ export function AgentsTabs({
             <h1>Agents</h1>
             <p>Your agents on every machine. Only you see this page.</p>
           </div>
-          {connect}
+          {connect(true)}
         </div>
         <nav className="tabs flex" aria-label="Agents sections">
           {(Object.keys(tabs) as AgentsTab[]).map((t) => (
@@ -515,23 +514,28 @@ export function AgentsTabs({
               change={(v) => update("q", v)}
               add={add}
             />
-            {roleTab && roles.isError ? (
-              <LoadError
-                title="Couldn’t load your roles."
-                error={roles.error}
-                busy={roles.isFetching}
-                onRetry={() => void roles.refetch()}
-              />
-            ) : agents.isError ? (
-              <LoadError
-                title="Couldn't load your agents."
-                error={agents.error}
-                busy={agents.isFetching}
-                onRetry={() => void agents.refetch()}
-              />
+            {failure ? (
+              <div className="table zero" role="alert">
+                <Radio />
+                <h2>Couldn’t load {tab}</h2>
+                <p>Check your connection and try again.</p>
+                <button
+                  type="button"
+                  className="btn"
+                  aria-disabled={failure.isFetching}
+                  aria-busy={failure.isFetching}
+                  onClick={() => {
+                    if (!failure.isFetching) void failure.refetch();
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
             ) : agents.isPending || (roleTab && roles.isPending) ? (
-              <p>Loading…</p>
-            ) : !agents.data.live || (roleTab && !roles.data?.live) ? (
+              <div className="table zero" role="status">
+                Loading…
+              </div>
+            ) : !agents.data?.live || (roleTab && !roles.data?.live) ? (
               <Notice tone="warning">{LIVE_DOWN}</Notice>
             ) : (
               <div className={`table ${tab}`}>
@@ -549,7 +553,7 @@ export function AgentsTabs({
                               >
                                 <b>{group[0]?.project}</b>
                               </AppLink>
-                              <small>{group.length}</small>
+                              <span className="num">{group.length}</span>
                             </span>
                             <AppLink
                               className="link"
@@ -608,7 +612,7 @@ export function AgentsTabs({
                     </>
                   )
                 ) : (
-                  <div className="zero">
+                  <div className="zero" role="status">
                     <Empty />
                     <h2>
                       {q
@@ -635,7 +639,7 @@ export function AgentsTabs({
                         Clear search
                       </button>
                     ) : tab === "sessions" ? (
-                      connect
+                      connect()
                     ) : (
                       <button type="button" className="btn" onClick={add}>
                         {roleTab ? "Add role" : "Link project"}

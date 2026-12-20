@@ -154,6 +154,9 @@ describe("the status is honest (#3192)", () => {
     );
     expect(away.status).toBe("Away");
     expect(away.text).toBe("Away 3 h");
+    expect(agentStatus(agent({ state: "away", since: null }), NOW).text).toBe(
+      "Away",
+    );
   });
 
   it("a permission wait wins over Live, with what it is waiting for", () => {
