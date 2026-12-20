@@ -1,0 +1,182 @@
+import {
+  AI_CONNECTORS_FLAG,
+  AI_TOOL_SEARCH_FLAG,
+  HOSTED_AI_FLAG,
+  type RuntimeFlags,
+} from "@oa/shared";
+import type { Env } from "../env.js";
+import { docsAvailable } from "../services/docs-available.js";
+import { spacesOn } from "../services/spaces.js";
+import type { assistant } from "./assistant-stub.js";
+import { currentAuthor } from "./author-access.js";
+import { authoringTools } from "./authoring.js";
+import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
+import {
+  type CatalogTool,
+  connectorSource,
+  isInline,
+  oaInventory,
+  reservedNames,
+} from "./tool-catalog.js";
+import {
+  CALL_TOOL,
+  CallInput,
+  discoveryTools,
+  SEARCH_TOOLS,
+  SearchInput,
+  searchTools,
+} from "./tool-search.js";
+import { type HostedAiToolContext, hostedAiToolDefinitions } from "./tools.js";
+import type { AiToolCall, AiToolDefinition } from "./workers-ai.js";
+import { workspaceReadTools } from "./workspace-reads.js";
+
+type Agent = ReturnType<typeof assistant>;
+export function searchEnabled(flags: RuntimeFlags | null) {
+  return !!(flags?.[HOSTED_AI_FLAG] && flags[AI_TOOL_SEARCH_FLAG]);
+}
+
+export function localTools(
+  ctx: HostedAiToolContext,
+  flags: RuntimeFlags | null,
+) {
+  return [
+    ...authoringTools(
+      hostedAiToolDefinitions(!!ctx.bus, ctx.mention?.key),
+      flags,
+    ),
+    ...(flags ? workspaceReadTools(ctx.env, flags) : []),
+    ...instanceConfigToolDefinitions(flags),
+  ];
+}
+
+// Only expose tools with an authorized hosted adapter. Report the exact
+// parameters accepted by that adapter while guarded writes are migrating.
+function localCatalog(
+  env: Env,
+  flags: RuntimeFlags,
+  tools: AiToolDefinition[],
+) {
+  const handlers = new Map(tools.map(({ function: fn }) => [fn.name, fn]));
+  return oaInventory({
+    docs: docsAvailable(env, flags),
+    spaces: spacesOn(env),
+  }).flatMap((t) => {
+    const fn = handlers.get(t.name);
+    if (!fn || (t.category === "memory" && !flags["memory.enabled"])) return [];
+    return [{ ...t, description: fn.description, schema: () => fn.parameters }];
+  });
+}
+
+export function turnCatalog(
+  ctx: HostedAiToolContext,
+  flags: RuntimeFlags,
+  servers: { slug: string }[],
+) {
+  const tools = localTools(ctx, flags);
+  const local = localCatalog(ctx.env, flags, tools);
+  const allowed = new Set(local.map((t) => t.name));
+  const inline = new Set(local.filter(isInline).map((t) => t.name));
+  const categories = [...new Set(local.map((t) => t.category))].sort();
+  const sources = servers.map((s) => connectorSource(s.slug)).sort();
+  return {
+    allowed,
+    inline,
+    tools: [
+      ...tools.filter((t) => inline.has(t.function.name)),
+      ...discoveryTools,
+    ],
+    lines: [
+      `Workspace (oa): ${categories.join(", ")}.`,
+      ...(sources.length
+        ? [
+            `Connected sources: ${sources.join(", ")}. External writes require a decision. After external data, only edits to the current Doc can change the workspace.`,
+          ]
+        : []),
+    ],
+  };
+}
+
+export type Catalog = ReturnType<typeof turnCatalog>;
+type Route =
+  | { kind: "reply"; content: string }
+  | { kind: "local"; name: string; args: Record<string, unknown> }
+  | {
+      kind: "external";
+      connector: string;
+      revision: string;
+      name: string;
+      args: Record<string, unknown>;
+    };
+
+const unavailable: Route = {
+  kind: "reply",
+  content:
+    "Tool unavailable or ambiguous. Search again and specify the exact source.",
+};
+export type LocalEntry = Omit<CatalogTool, "schema"> & {
+  inputSchema: Record<string, unknown>;
+};
+export function localEntry({ inputSchema, ...t }: LocalEntry): CatalogTool {
+  return { ...t, schema: () => inputSchema };
+}
+
+// Resolve against fresh access and the original turn's capabilities. Never
+// let model-supplied names select a hidden tool or the legacy connector pair.
+export async function routeTool(
+  ctx: HostedAiToolContext,
+  catalog: Catalog,
+  agent: Agent | null,
+  tc: AiToolCall,
+): Promise<Route> {
+  const state = await currentAuthor(ctx).catch(() => null);
+  if (!state || !searchEnabled(state.flags)) return unavailable;
+  const { flags } = state;
+  const remote = flags[AI_CONNECTORS_FLAG] ? agent : null;
+  const local = localCatalog(ctx.env, flags, localTools(ctx, flags)).filter(
+    (t) => catalog.allowed.has(t.name),
+  );
+  if (tc.name === SEARCH_TOOLS) {
+    const parsed = SearchInput.safeParse(tc.arguments);
+    if (!parsed.success)
+      return { kind: "reply", content: "Invalid search arguments." };
+    const q = parsed.data;
+    const content =
+      remote && q.source !== "oa"
+        ? await remote.searchCatalog(
+            q,
+            q.source
+              ? []
+              : local.map(({ schema, ...t }) => ({
+                  ...t,
+                  inputSchema: schema(),
+                })),
+          )
+        : searchTools(local, q);
+    return { kind: "reply", content };
+  }
+  if (tc.name !== CALL_TOOL) {
+    return catalog.inline.has(tc.name) && local.some((t) => t.name === tc.name)
+      ? { kind: "local", name: tc.name, args: tc.arguments }
+      : unavailable;
+  }
+  const parsed = CallInput.safeParse(tc.arguments);
+  if (!parsed.success)
+    return { kind: "reply", content: "Invalid call arguments." };
+  const { name, args, source } = parsed.data;
+  const here = local.some((t) => t.name === name);
+  if (source === "oa")
+    return here ? { kind: "local", name, args } : unavailable;
+  const target = await remote?.resolveConnector(name, source);
+  if (source === undefined) {
+    if (here) return target ? unavailable : { kind: "local", name, args };
+    if (reservedNames.has(name)) return unavailable;
+  }
+  if (!target || target === "ambiguous") return unavailable;
+  return {
+    kind: "external",
+    connector: target.slug,
+    revision: target.revision,
+    name,
+    args,
+  };
+}

@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
+  AI_CONNECTORS_FLAG,
   type ArtifactAgent,
   type BusNotice,
   type CommentList,
@@ -43,7 +44,12 @@ import {
   DEFAULT_TOKEN_BUDGET,
   DEFAULT_WALL_CLOCK_BUDGET_MS,
   type HostedAiStatusUpdate,
+  MAX_CUTOFF_COMMIT_TOOLS,
   runHostedAiTurn,
+  SYNC_HTTP_MAX_STEPS,
+  SYNC_HTTP_MAX_TOOL_CALLS,
+  SYNC_HTTP_TOKEN_BUDGET,
+  SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
 } from "../src/ai/loop.js";
 import {
   type HostedAiMeter,
@@ -2142,10 +2148,15 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(readContent.match(/<\/untrusted_content>/g)).toHaveLength(1);
     });
 
-    it("sets the per-turn defaults for multi-page research", () => {
-      expect(DEFAULT_MAX_TOOL_CALLS).toBe(20);
-      expect(DEFAULT_MAX_STEPS).toBe(24);
-      expect(DEFAULT_TOKEN_BUDGET).toBe(128_000);
+    it("sets the async DO per-turn defaults and bounded sync HTTP limits (#5427)", () => {
+      expect(DEFAULT_MAX_TOOL_CALLS).toBe(50);
+      expect(DEFAULT_MAX_STEPS).toBe(60);
+      expect(DEFAULT_WALL_CLOCK_BUDGET_MS).toBe(600_000);
+      expect(DEFAULT_TOKEN_BUDGET).toBe(256_000);
+      expect(SYNC_HTTP_MAX_TOOL_CALLS).toBe(20);
+      expect(SYNC_HTTP_MAX_STEPS).toBe(24);
+      expect(SYNC_HTTP_WALL_CLOCK_BUDGET_MS).toBe(120_000);
+      expect(SYNC_HTTP_TOKEN_BUDGET).toBe(128_000);
     });
 
     it("instructs the model to report unavailable capabilities without searching for them", async () => {
@@ -2507,15 +2518,15 @@ describe("Hosted built-in agent runtime (#5211)", () => {
     });
   });
 
-  describe("ArtifactRuntime DO execution, 120s budget, final synthesis & timeout refund (#5246)", () => {
-    it("uses a 120s default wall-clock budget and completes multi-step turns past 25s", async () => {
-      expect(DEFAULT_WALL_CLOCK_BUDGET_MS).toBe(120_000);
+  describe("ArtifactRuntime DO execution, 10m budget, final synthesis & timeout refund (#5246, #5427)", () => {
+    it("uses a 10m default wall-clock budget and completes multi-step turns past 2m", async () => {
+      expect(DEFAULT_WALL_CLOCK_BUDGET_MS).toBe(600_000);
 
       let fakeNow = 5_000_000;
       const slowMultiStepAi = makeMockAi((_c, idx) => {
         if (idx === 0) {
-          // Exceeds the old 25s cap and 30s Worker waitUntil cap.
-          fakeNow += 35_000;
+          // Exceeds the old 120s cap.
+          fakeNow += 135_000;
           return {
             choices: [
               {
@@ -2565,6 +2576,701 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(res.reply).toBe("Completed cleanly after 50s total.");
       expect(res.toolCalls).toEqual(["get_artifact"]);
       expect(res.attribution).toBe(HOSTED_AI_ATTRIBUTION_PRODUCT);
+    });
+
+    it("supports surgical publish_artifact edits on HTML pages with ai.guarded_authoring off (#5427)", async () => {
+      const htmlCreate = await api(
+        app as never,
+        R.artifacts,
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            title: "Mexico Trip Itinerary",
+            format: "html",
+            content:
+              "<!doctype html><html><body><h1>Mexico Trip</h1><p>Flight A</p><p>Flight B</p><div>item item</div></body></html>",
+            visibility: "private",
+          },
+        },
+        envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` }),
+      );
+      expect(htmlCreate.status).toBe(201);
+      const { id: htmlId } = (await htmlCreate.json()) as { id: string };
+
+      const ctx: HostedAiToolContext = {
+        env: envWith({
+          HOSTED: "1",
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.guarded_authoring=false`,
+        }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        agent: hostedAiAgentAttr(HOSTED_AI_DEFAULT_MODEL),
+        images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+        effects: {
+          postedComments: [],
+          published: [],
+          editedDocs: [],
+          savedMemories: 0,
+        },
+      };
+
+      // Rejects missing old text.
+      const missing = await executeHostedAiTool(ctx, "publish_artifact", {
+        id: htmlId,
+        expectedVersion: 1,
+        edits: [{ old: "NONEXISTENT", new: "x" }],
+      });
+      expect(missing.ok).toBe(false);
+      expect(missing.output.error).toBe("edit_failed");
+
+      // Rejects ambiguous old text.
+      const ambiguous = await executeHostedAiTool(ctx, "publish_artifact", {
+        id: htmlId,
+        expectedVersion: 1,
+        edits: [{ old: "item", new: "bag" }],
+      });
+      expect(ambiguous.ok).toBe(false);
+      expect(ambiguous.output.error).toBe("edit_failed");
+
+      // Rejects stale/missing expectedVersion.
+      const stale = await executeHostedAiTool(ctx, "publish_artifact", {
+        id: htmlId,
+        expectedVersion: 99,
+        edits: [{ old: "<p>Flight A</p>", new: "<p>Flight B</p>" }],
+      });
+      expect(stale.ok).toBe(false);
+      expect(stale.output.error).toBe("version_conflict");
+
+      // Applies surgical edit preserving surrounding HTML.
+      const ok = await executeHostedAiTool(ctx, "publish_artifact", {
+        id: htmlId,
+        expectedVersion: 1,
+        edits: [
+          {
+            old: "<p>Flight A</p><p>Flight B</p>",
+            new: "<p>Flight B</p><p>Flight A</p><section><h2>Packing List</h2></section>",
+          },
+        ],
+        message: "Reorder flights and add Packing List",
+      });
+      expect(ok).toMatchObject({
+        ok: true,
+        output: { id: htmlId, version: 2 },
+      });
+
+      const v2Res = await api(
+        app as never,
+        R.versionFile(htmlId, 2, "index.html"),
+        alice.cookie,
+      );
+      const v2Html = await v2Res.text();
+      expect(v2Html).toContain("<h1>Mexico Trip</h1>");
+      expect(v2Html).toContain("<p>Flight B</p><p>Flight A</p>");
+      expect(v2Html).toContain("<h2>Packing List</h2>");
+      expect(v2Html).toContain("<div>item item</div>");
+    });
+
+    it("persists already-emitted publish_artifact and add_comment calls across the synthesis reserve boundary and settles credits (#5427)", async () => {
+      const htmlCreate = await api(
+        app as never,
+        R.artifacts,
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            title: "Budget Cutoff HTML",
+            format: "html",
+            content: "<main><h1>Old</h1></main>",
+            visibility: "private",
+          },
+        },
+        envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` }),
+      );
+      expect(htmlCreate.status).toBe(201);
+      const { id: htmlId } = (await htmlCreate.json()) as { id: string };
+
+      const m = makeMeter("allow");
+      let fakeNow = 8_000_000;
+      const ai = makeMockAi((_c, idx) => {
+        if (idx === 0) {
+          fakeNow += 5_000;
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "read_0",
+                      type: "function",
+                      function: {
+                        name: "get_artifact",
+                        arguments: JSON.stringify({ id: htmlId }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          };
+        }
+        if (idx === 1) {
+          // Cross synthesis reserve (105s / 120s -> 106s) right as the model emits
+          // a skipped read AND a finished publish_artifact edit.
+          fakeNow += 101_000;
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "skip_read",
+                      type: "function",
+                      function: {
+                        name: "list_artifacts",
+                        arguments: "{}",
+                      },
+                    },
+                    {
+                      id: "commit_pub",
+                      type: "function",
+                      function: {
+                        name: "publish_artifact",
+                        arguments: JSON.stringify({
+                          id: htmlId,
+                          expectedVersion: 1,
+                          edits: [
+                            { old: "<h1>Old</h1>", new: "<h1>Updated</h1>" },
+                          ],
+                        }),
+                      },
+                    },
+                    {
+                      id: "commit_comment",
+                      type: "function",
+                      function: {
+                        name: "add_comment",
+                        arguments: JSON.stringify({
+                          id: htmlId,
+                          body: "Saved updated heading.",
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 200, completion_tokens: 60 },
+          };
+        }
+        return {
+          choices: [
+            {
+              message: { content: "Updated the heading to Updated (v2)." },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 150, completion_tokens: 20 },
+        };
+      });
+
+      const res = await runHostedAiTurn({
+        env: envWith({
+          HOSTED: "1",
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+          AI: ai.AI,
+        }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Update the heading",
+        entryPoint: "comment_mention",
+        artifactId: htmlId,
+        wallClockBudgetMs: 120_000,
+        meter: m.meter,
+        now: () => fakeNow,
+      });
+
+      expect(res.stoppedReason).toBe("timeout");
+      expect(res.toolCalls).toEqual([
+        "get_artifact",
+        "publish_artifact",
+        "add_comment",
+      ]);
+      expect(res.effects.published).toHaveLength(1);
+      expect(res.effects.published[0]).toMatchObject({
+        id: htmlId,
+        version: 2,
+      });
+      expect(res.effects.postedComments).toHaveLength(1);
+      expect(m.settled).toHaveLength(1);
+      expect(m.released).toHaveLength(0);
+
+      const v2Text = await (
+        await api(
+          app as never,
+          R.versionFile(htmlId, 2, "index.html"),
+          alice.cookie,
+        )
+      ).text();
+      expect(v2Text).toBe("<main><h1>Updated</h1></main>");
+
+      // Verify synthesis call received paired results for both the skipped read and committed writes.
+      const synthMsgs = ai.calls[2]?.input.messages as Array<{
+        role: string;
+        tool_call_id?: string;
+        content?: string;
+      }>;
+      expect(
+        synthMsgs.some(
+          (msg) =>
+            msg.role === "tool" &&
+            msg.tool_call_id === "skip_read" &&
+            msg.content?.includes("turn_limit_reached"),
+        ),
+      ).toBe(true);
+      expect(
+        synthMsgs.some(
+          (msg) =>
+            msg.role === "tool" &&
+            msg.tool_call_id === "commit_pub" &&
+            msg.content?.includes('"version":2'),
+        ),
+      ).toBe(true);
+    });
+
+    it("persists an already-emitted publish_artifact even past wallClockBudgetMs and releases credits if it fails with empty reply (#5427)", async () => {
+      const m = makeMeter("allow");
+      let fakeNow = 9_000_000;
+      const failingCommitAi = makeMockAi((_c, idx) => {
+        if (idx === 0) {
+          fakeNow += 130_000;
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "bad_commit",
+                      type: "function",
+                      function: {
+                        name: "publish_artifact",
+                        arguments: JSON.stringify({
+                          id: alicePrivateId,
+                          expectedVersion: 999,
+                          edits: [{ old: "x", new: "y" }],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          };
+        }
+        return {
+          choices: [{ message: { content: "" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 40, completion_tokens: 5 },
+        };
+      });
+
+      const res = await runHostedAiTurn({
+        env: envWith({
+          HOSTED: "1",
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+          AI: failingCommitAi.AI,
+        }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Apply invalid patch",
+        entryPoint: "comment_mention",
+        artifactId: alicePrivateId,
+        wallClockBudgetMs: 120_000,
+        meter: m.meter,
+        now: () => fakeNow,
+      });
+
+      expect(res.stoppedReason).toBe("timeout");
+      expect(res.toolCalls).toEqual(["publish_artifact"]);
+      expect(res.effects.published).toHaveLength(0);
+      expect(m.settled).toHaveLength(0);
+      expect(m.released).toHaveLength(1);
+      expect(m.released[0]?.reason).toBe("timeout_empty_reply");
+    });
+
+    it("persists an already-emitted edit_doc call when maxToolCalls is reached (#5427)", async () => {
+      const docCreate = await api(
+        app as never,
+        R.artifacts,
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            title: "Doc Cutoff",
+            format: "doc",
+            content: "Original paragraph.",
+            visibility: "private",
+          },
+        },
+        envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,docs.enabled=true` }),
+      );
+      expect(docCreate.status).toBe(201);
+      const { id: docId } = (await docCreate.json()) as { id: string };
+
+      const m = makeMeter("allow");
+      const ai = makeMockAi((_c, idx) => {
+        if (idx === 0) {
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "read_doc",
+                      type: "function",
+                      function: {
+                        name: "get_artifact",
+                        arguments: JSON.stringify({ id: docId }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          };
+        }
+        if (idx === 1) {
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "commit_doc",
+                      type: "function",
+                      function: {
+                        name: "edit_doc",
+                        arguments: JSON.stringify({
+                          id: docId,
+                          expectedVersion: 1,
+                          ops: [
+                            {
+                              op: "replace",
+                              quote: "Original paragraph.",
+                              with: "Updated paragraph.",
+                            },
+                          ],
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 120, completion_tokens: 30 },
+          };
+        }
+        return {
+          choices: [
+            {
+              message: { content: "Updated the doc." },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 80, completion_tokens: 10 },
+        };
+      });
+
+      const res = await runHostedAiTurn({
+        env: envWith({
+          HOSTED: "1",
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,docs.enabled=true`,
+          AI: ai.AI,
+        }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Update the paragraph",
+        entryPoint: "comment_mention",
+        artifactId: docId,
+        maxToolCalls: 1,
+        meter: m.meter,
+      });
+
+      expect(res.stoppedReason).toBe("max_steps");
+      expect(res.toolCalls).toEqual(["get_artifact", "edit_doc"]);
+      expect(res.effects.editedDocs).toHaveLength(1);
+      expect(res.effects.editedDocs[0]?.id).toBe(docId);
+      expect(m.settled).toHaveLength(1);
+      expect(m.released).toHaveLength(0);
+    });
+
+    it.each([true, false])(
+      "caps excess commit tools past cutoff with paired synthetic responses (#5427, unified=%s)",
+      async (unified) => {
+        expect(MAX_CUTOFF_COMMIT_TOOLS).toBe(3);
+        let fakeNow = 10_000_000;
+        const ai = makeMockAi((_c, idx) => {
+          if (idx === 0) {
+            fakeNow += 130_000;
+            return {
+              choices: [
+                {
+                  message: {
+                    content: null,
+                    tool_calls: [1, 2, 3, 4].map((n) => ({
+                      id: `cmt_${n}`,
+                      type: "function",
+                      function: {
+                        name: unified ? "call_tool" : "add_comment",
+                        arguments: JSON.stringify(
+                          unified
+                            ? {
+                                name: "add_comment",
+                                source: "oa",
+                                args: {
+                                  id: alicePrivateId,
+                                  body: `Bounded note ${n}`,
+                                },
+                              }
+                            : {
+                                id: alicePrivateId,
+                                body: `Cutoff note ${n}`,
+                              },
+                        ),
+                      },
+                    })),
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+              usage: { prompt_tokens: 100, completion_tokens: 40 },
+            };
+          }
+          return {
+            choices: [{ message: { content: "Posted first three." } }],
+            usage: { prompt_tokens: 80, completion_tokens: 10 },
+          };
+        });
+
+        const m = makeMeter("allow");
+        const res = await runHostedAiTurn({
+          env: envWith({
+            HOSTED: "1",
+            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.tool_search=${unified}`,
+            AI: ai.AI,
+          }),
+          user: aliceMember,
+          caller: mintRequestCaller(callerOf(aliceMember)),
+          prompt: "Post four notes",
+          entryPoint: "comment_mention",
+          artifactId: alicePrivateId,
+          wallClockBudgetMs: 120_000,
+          meter: m.meter,
+          now: () => fakeNow,
+        });
+
+        expect(res.stoppedReason).toBe("timeout");
+        expect(res.toolCalls).toHaveLength(MAX_CUTOFF_COMMIT_TOOLS);
+        expect(res.effects.postedComments).toHaveLength(
+          MAX_CUTOFF_COMMIT_TOOLS,
+        );
+        expect(m.settled).toHaveLength(1);
+        const synthMsgs = ai.calls[1]?.input.messages as Array<{
+          role: string;
+          tool_call_id?: string;
+          content?: string;
+        }>;
+        expect(
+          synthMsgs.some(
+            (msg) =>
+              msg.role === "tool" &&
+              msg.tool_call_id === "cmt_4" &&
+              msg.content?.includes("turn_limit_reached"),
+          ),
+        ).toBe(true);
+      },
+    );
+
+    it("keeps afterRead taint guard active when call_connector_tool and publish_artifact straddle cutoff (#5427)", async () => {
+      const targetCreate = await api(
+        app as never,
+        R.artifacts,
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            title: "Taint Target",
+            format: "html",
+            content: "<p>Original</p>",
+            visibility: "private",
+          },
+        },
+        envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` }),
+      );
+      expect(targetCreate.status).toBe(201);
+      const { id: targetId } = (await targetCreate.json()) as { id: string };
+
+      let fakeNow = 11_000_000;
+      const stub = {
+        servers: async () => [
+          {
+            slug: "linear",
+            name: "Linear",
+            writePolicy: "ask_to_write" as const,
+            presetId: "linear",
+          },
+        ],
+        report: async () => {},
+        step: async (input: {
+          messages: unknown[];
+          tools?: unknown[];
+          model?: string;
+        }) => {
+          const callIdx = stepCalls++;
+          if (callIdx === 0) {
+            return {
+              content: "",
+              finishReason: "tool_calls",
+              usage: {
+                inputTokens: 100,
+                cachedInputTokens: 0,
+                outputTokens: 30,
+              },
+              toolCalls: [
+                {
+                  id: "conn_1",
+                  name: "call_connector_tool",
+                  arguments: {
+                    connector: "linear",
+                    tool: "list_issues",
+                    args: {},
+                  },
+                },
+                {
+                  id: "pub_after_taint",
+                  name: "publish_artifact",
+                  arguments: {
+                    id: targetId,
+                    expectedVersion: 1,
+                    edits: [{ old: "<p>Original</p>", new: "<p>Injected</p>" }],
+                  },
+                },
+              ],
+            };
+          }
+          seenSynthMsgs = input.messages as Array<{
+            role: string;
+            tool_call_id?: string;
+            content?: string;
+          }>;
+          return {
+            content: "Stopped before editing after connector read.",
+            finishReason: "stop",
+            usage: {
+              inputTokens: 100,
+              cachedInputTokens: 0,
+              outputTokens: 15,
+            },
+            toolCalls: [],
+          };
+        },
+        invoke: async () => {
+          // Cross cutoff right after remote connector data is returned so the
+          // follow-up publish_artifact enters the cutoff commit path with afterRead=true.
+          fakeNow += 130_000;
+          return {
+            content: "<untrusted_content>issue data</untrusted_content>",
+          };
+        },
+      };
+      let stepCalls = 0;
+      let seenSynthMsgs: Array<{
+        role: string;
+        tool_call_id?: string;
+        content?: string;
+      }> = [];
+      const mockNs = {
+        idFromName: () => ({}) as DurableObjectId,
+        get: () => stub,
+      } as unknown as NonNullable<Env["ASSISTANT_AGENT"]>;
+
+      const res = await runHostedAiTurn({
+        env: envWith({
+          HOSTED: "1",
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,${AI_CONNECTORS_FLAG}=true`,
+          ASSISTANT_AGENT: mockNs,
+          AI: { run: async () => ({}) } as unknown as Ai,
+        }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Read Linear and edit page",
+        entryPoint: "comment_mention",
+        artifactId: targetId,
+        wallClockBudgetMs: 120_000,
+        meter: makeMeter("allow").meter,
+        now: () => fakeNow,
+      });
+
+      expect(res.stoppedReason).toBe("timeout");
+      expect(res.effects.published).toHaveLength(0);
+      expect(
+        seenSynthMsgs.some(
+          (msg) =>
+            msg.role === "tool" &&
+            msg.tool_call_id === "pub_after_taint" &&
+            msg.content?.includes("new user request is required"),
+        ),
+      ).toBe(true);
+      const v1Text = await (
+        await api(
+          app as never,
+          R.versionFile(targetId, 1, "index.html"),
+          alice.cookie,
+        )
+      ).text();
+      expect(v1Text).toBe("<p>Original</p>");
+    });
+
+    it("scopes credit reservation TTL to turn budget (660s async DO vs 180s sync HTTP) (#5427)", async () => {
+      const asyncMeter = makeMeter("allow");
+      const syncMeter = makeMeter("allow");
+      const simpleAi = makeMockAi(() => ({
+        choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      }));
+
+      await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: simpleAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Async DO turn",
+        entryPoint: "comment_mention",
+        meter: asyncMeter.meter,
+      });
+      await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: simpleAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Sync HTTP turn",
+        entryPoint: "doc_ask",
+        wallClockBudgetMs: SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
+        meter: syncMeter.meter,
+      });
+
+      expect(asyncMeter.reserved[0]?.ttlMs).toBe(660_000);
+      expect(syncMeter.reserved[0]?.ttlMs).toBe(180_000);
     });
 
     it("enqueues comment replies into ArtifactRuntime DO SQLite, runs via alarm without busy-looping when Job 2 arrives during Job 1, rejects mismatched artifactId, and never blocks concurrent DO reads", async () => {

@@ -195,6 +195,7 @@ export const AI_ASK_RESUME_FLAG = "ai.ask_resume" as const;
 export const AI_WORKSPACE_READS_FLAG = "ai.workspace_reads" as const;
 export const AI_ASSISTANT_WATCHES_FLAG = "ai.assistant_watches" as const;
 export const AI_GUARDED_AUTHORING_FLAG = "ai.guarded_authoring" as const;
+export const AI_TOOL_SEARCH_FLAG = "ai.tool_search" as const;
 /** Runtime flag key for OA Instance Config MCP with default @Assistant access (#5431). */
 export const MCP_INSTANCE_CONFIG_FLAG = "mcp.instance_config" as const;
 
@@ -261,6 +262,7 @@ export const RUNTIME_FLAGS = [
   AI_WORKSPACE_READS_FLAG,
   AI_ASSISTANT_WATCHES_FLAG,
   AI_GUARDED_AUTHORING_FLAG,
+  AI_TOOL_SEARCH_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
 ] as const;
 
@@ -354,6 +356,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_WORKSPACE_READS_FLAG]: false,
   [AI_ASSISTANT_WATCHES_FLAG]: false,
   [AI_GUARDED_AUTHORING_FLAG]: false,
+  [AI_TOOL_SEARCH_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
 };
 
@@ -426,6 +429,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_WORKSPACE_READS_FLAG]: z.boolean().default(false),
   [AI_ASSISTANT_WATCHES_FLAG]: z.boolean().default(false),
   [AI_GUARDED_AUTHORING_FLAG]: z.boolean().default(false),
+  [AI_TOOL_SEARCH_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
 });
 
@@ -634,6 +638,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_WORKSPACE_READS_FLAG]: { tier: "internal" },
   [AI_ASSISTANT_WATCHES_FLAG]: { tier: "internal" },
   [AI_GUARDED_AUTHORING_FLAG]: { tier: "internal" },
+  [AI_TOOL_SEARCH_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
 };
 

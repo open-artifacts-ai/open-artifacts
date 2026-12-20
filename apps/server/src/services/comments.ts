@@ -2716,7 +2716,12 @@ const announce = async (
       )
         return;
       const direct = new Set(
-        [...(comment.mentions ?? []), ...(comment.notified ?? [])]
+        [
+          ...(comment.mentions ?? []).filter(
+            (a) => a.key !== comment.pageAgentKey,
+          ),
+          ...(comment.notified ?? []),
+        ]
           .filter((a) => a.identity?.identityId === HOSTED_AI_IDENTITY_ID)
           .map((a) => a.owner),
       );
@@ -2794,6 +2799,8 @@ export type ExtrasOpts = {
   written?: (c: StoredComment) => void;
   /** #4142: called right after the thread row is persisted in the DO (before view/post-write reads), for caller rollback. */
   onThreadWritten?: (threadId: string, rootCommentId: string) => void;
+  /** #5424: called with the selected page agent when a new thread notifies it. */
+  onPageAgent?: (agent: RosterAgent) => void;
   /** #2511: the request's own caller, for a replacement on another artifact. */
   caller?: Caller;
   /** #3882: reply mirrors an own-words decision already indexed on the ask. */
@@ -2955,6 +2962,7 @@ export async function pageAgentFor(
       name: p.name,
       for: (owner && shownName(owner)) || "Member",
       me: p.userId === viewerId,
+      ...(p.hosted ? { hosted: p.hosted } : {}),
       ...(p.linked !== undefined ? { linked: p.linked } : {}),
       ...(p.product ? { product: p.product } : {}),
       ...(p.appKind ? { appKind: p.appKind } : {}),
@@ -2998,6 +3006,7 @@ export async function linkedAgentOverride(
       name: p.name,
       for: (owner && shownName(owner)) || "Member",
       me: p.userId === viewerId,
+      ...(p.hosted ? { hosted: p.hosted } : {}),
       ...(p.linked !== undefined ? { linked: p.linked } : {}),
       ...(p.product ? { product: p.product } : {}),
       ...(p.appKind ? { appKind: p.appKind } : {}),
@@ -3836,8 +3845,9 @@ async function addThreadInner(
   // #2559: an agent's or a token's note never wakes another person's page agent.
   let page: RosterAgent | null = null;
   if (page0 && who.kind === "user") {
-    if (page0.userId === who.id) page = page0;
-    else if (typedByPerson(who)) {
+    if (page0.userId === who.id) {
+      if (!isHostedAiAgentKey(page0.key) || typedByPerson(who)) page = page0;
+    } else if (typedByPerson(who)) {
       // Another person's page agent: not for an outside member, and under the mention limits.
       if (await isOutsideMember(env, who.id)) page = null;
       else {
@@ -3863,7 +3873,11 @@ async function addThreadInner(
     }
   }
   if (page) {
-    r0.extras = { ...r0.extras, mentions: [storedAgent(page)] };
+    r0.extras = {
+      ...r0.extras,
+      mentions: [storedAgent(page)],
+      pageAgentKey: page.key,
+    };
     r0.agents.push({ agent: page, kind: "mention" });
     r0.mentions.push(page.key);
   }
@@ -3962,6 +3976,7 @@ async function addThreadInner(
       else await releasePictures(env, claim.holder);
     }
     if (root) opts.written?.(root);
+    if (root && page) opts.onPageAgent?.(page);
     if (root && who.kind === "user" && r.held?.length)
       await recordHolds(env, who.id, a.id, t.id, root.id, r.held);
     if (root?.ask)

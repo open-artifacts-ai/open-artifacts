@@ -173,6 +173,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "ai.workspace_reads": false,
       "ai.assistant_watches": false,
       "ai.guarded_authoring": false,
+      "ai.tool_search": false,
       "mcp.instance_config": false,
     });
   });
@@ -762,6 +763,7 @@ describe("GET /api/v1/me flags payload", () => {
       "ai.workspace_reads": false,
       "ai.assistant_watches": false,
       "ai.guarded_authoring": false,
+      "ai.tool_search": false,
       "mcp.instance_config": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.

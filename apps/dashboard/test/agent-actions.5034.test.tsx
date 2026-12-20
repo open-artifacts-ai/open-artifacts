@@ -5,6 +5,7 @@ import {
   type AgentStatus,
   type ArtifactSummary,
   commentHref,
+  HOSTED_AI_AGENT_KEY,
   R,
   viewerPath,
 } from "@oa/shared";
@@ -27,7 +28,10 @@ import {
   agentBridge,
   mergeAgentRuns,
 } from "../src/viewer/agent-actions/AgentActionHost";
-import { AgentActionSheet } from "../src/viewer/agent-actions/AgentActionSheet";
+import {
+  AgentActionSheet,
+  linkedRecipient,
+} from "../src/viewer/agent-actions/AgentActionSheet";
 import {
   AgentRunPill,
   type CancelReview,
@@ -213,6 +217,78 @@ describe("trusted agent review", () => {
       "Jamie published this version.",
     );
     expect(screen.getByText(/Check the instructions and data/)).toBeVisible();
+  });
+  it("treats hosted @Assistant pageAgent/linkedAgent as unlinked for bus agent actions (#5424)", async () => {
+    const hostedPageAgent = {
+      key: HOSTED_AI_AGENT_KEY,
+      name: "Assistant",
+      me: true,
+      for: "Ada",
+      hosted: true as const,
+      linked: true,
+    };
+    expect(
+      linkedRecipient({
+        ...art,
+        linkedAgent: undefined,
+        pageAgent: hostedPageAgent,
+      }),
+    ).toBeUndefined();
+    expect(
+      linkedRecipient({
+        ...art,
+        linkedAgent: hostedPageAgent,
+        pageAgent: undefined,
+      }),
+    ).toBeUndefined();
+    expect(
+      linkedRecipient({
+        ...art,
+        linkedAgent: { ...hostedPageAgent, hosted: undefined },
+        pageAgent: undefined,
+      }),
+    ).toBeUndefined();
+
+    const posted: unknown[] = [];
+    server.use(
+      http.post(`*${R.agentActions(art.id)}`, async ({ request }) => {
+        posted.push(await request.json());
+        return HttpResponse.json(run, { status: 201 });
+      }),
+    );
+    const { sent } = sheet(
+      {
+        state: "unlinked",
+        available: false,
+      },
+      { ...art, linkedAgent: hostedPageAgent, pageAgent: hostedPageAgent },
+    );
+    const select = screen.getByRole("combobox", { name: "Choose agent" });
+    expect(select).toHaveValue("");
+    const option = (await within(select).findByRole("option", {
+      name: "@Design",
+    })) as HTMLOptionElement;
+    fireEvent.change(select, {
+      target: { value: option.value },
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("to Design.");
+    const sendBtn = screen.getByRole("button", { name: "Send" });
+    const reactPropsKey = Object.keys(sendBtn).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    if (!reactPropsKey) throw new Error("Missing React props on Send button");
+    const onClick = (
+      sendBtn as unknown as Record<string, { onClick: (e: unknown) => void }>
+    )[reactPropsKey]?.onClick;
+    act(() => {
+      onClick?.({ nativeEvent: { isTrusted: true }, currentTarget: sendBtn });
+    });
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(posted[0]).toMatchObject({
+      selectedAgent: { key: option.value },
+    });
+    expect(posted[0]).not.toHaveProperty("agentKey", HOSTED_AI_AGENT_KEY);
   });
   it("prefers the verified publisher if there is no override and warns if the author is unknown", () => {
     const { linkedAgent: _, ...natural } = art;

@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.567.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.566.1...v0.567.0) (2026-12-20)
+
+
+### Features
+
+* **ai,viewer:** allow linking @Assistant and default unlinked pages when hosted AI is enabled ([#5428](https://github.com/open-artifacts-ai/open-artifacts/issues/5428)) ([08322e4](https://github.com/open-artifacts-ai/open-artifacts/commit/08322e40bcbf003b209507d13f49dfcc4e9c1ff5))
+
+## [0.566.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.566.0...v0.566.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ai:** add publish_artifact edits, persist writes at cap, raise async DO budget ([#5427](https://github.com/open-artifacts-ai/open-artifacts/issues/5427)) ([#5430](https://github.com/open-artifacts-ai/open-artifacts/issues/5430)) ([2bf6942](https://github.com/open-artifacts-ai/open-artifacts/commit/2bf694278be5d535669a5c2e097c7e091c047e75))
+
+## [0.566.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.565.0...v0.566.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** require a current live record and writer access for scalar updates ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5403](https://github.com/open-artifacts-ai/open-artifacts/issues/5403)) ([d30704f](https://github.com/open-artifacts-ai/open-artifacts/commit/d30704f557e097e2962f193ddcb07cb71ced762a))
+
 ## [0.565.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.564.0...v0.565.0) (2026-12-20)
 
 

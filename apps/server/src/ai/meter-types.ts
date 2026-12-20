@@ -13,6 +13,8 @@ export type HostedAiMeterReserveInput = {
   estimatedMaxTokens: number;
   entryPoint: HostedAiEntryPoint;
   artifactId?: string;
+  /** Optional bounded reservation TTL in ms (clamped by the credit ledger). */
+  ttlMs?: number;
 };
 
 export type HostedAiMeterReservation =

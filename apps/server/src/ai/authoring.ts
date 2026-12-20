@@ -11,6 +11,7 @@ import { ApiError } from "../http/errors.js";
 import { authorizePage } from "../page-reads/index.js";
 import { listVersions } from "../services/artifacts.js";
 import { currentAuthor, unavailable } from "./author-access.js";
+import { dataAuthoringTools } from "./data-authoring.js";
 import { designTools } from "./design-tools.js";
 import { folderTools } from "./folder-tools.js";
 import { slideDescription, slideFields, slidesOn } from "./slide-authoring.js";
@@ -45,33 +46,24 @@ export function authoringTools(
         ...fn,
         description:
           fn.description +
-          " For any existing page, read the current version and supply expectedVersion. For HTML, Markdown or code, prefer edits to preserve all other files. Each old string must match exactly once in order. With edits send only id, expectedVersion and an optional message. Never retry a conflict without reading the new version." +
+          " For any existing page, read the current version and supply expectedVersion. Never retry a conflict without reading the new version." +
           (slidesOn(flags) ? slideDescription : ""),
         parameters: {
           ...fn.parameters,
           properties: {
             ...props,
             ...(slidesOn(flags) ? slideFields : {}),
-            edits: {
-              type: "array",
-              minItems: 1,
-              maxItems: MAX_EDITS,
-              items: {
-                type: "object",
-                properties: {
-                  old: { type: "string", minLength: 1 },
-                  new: { type: "string" },
-                },
-                required: ["old", "new"],
-                additionalProperties: false,
-              },
-            },
           },
         },
       },
     };
   });
-  return [...revised, ...folderTools(flags), ...designTools(flags)];
+  return [
+    ...revised,
+    ...folderTools(flags),
+    ...designTools(flags),
+    ...dataAuthoringTools(flags),
+  ];
 }
 
 export async function revisionAuthor(
@@ -86,9 +78,15 @@ export async function revisionAuthor(
   if (input.id === undefined) return ctx.user;
   const { env, caller, user } = ctx;
   const { fresh, flags } = await currentAuthor(ctx);
-  if (!enabled(flags)) {
-    if (input.edits !== undefined) throw unavailable();
+  const isPatch = input.edits !== undefined;
+  // Surgical edits patches (`publish_artifact({ id, edits, expectedVersion })`)
+  // are available whenever hosted AI is enabled (#5427), keeping other guarded
+  // authoring behaviors behind `ai.guarded_authoring`.
+  if (!enabled(flags) && !isPatch) {
     return user;
+  }
+  if (isPatch && !flags[HOSTED_AI_FLAG]) {
+    throw unavailable();
   }
   if (!input.expectedVersion)
     throw new ApiError(
@@ -106,7 +104,7 @@ export async function revisionAuthor(
       "Read the current version before applying edits.",
       { currentVersion: current },
     );
-  if (input.edits === undefined) {
+  if (!isPatch) {
     const [version] = await listVersions(
       env,
       fresh.caller,

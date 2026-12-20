@@ -80,6 +80,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.workspace_reads",
       "ai.assistant_watches",
       "ai.guarded_authoring",
+      "ai.tool_search",
       "mcp.instance_config",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
@@ -117,6 +118,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.workspace_reads",
     "ai.assistant_watches",
     "ai.guarded_authoring",
+    "ai.tool_search",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",
     (key) => {

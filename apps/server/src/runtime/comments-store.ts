@@ -298,6 +298,8 @@ export type StoredComment = {
   held?: { key: string; owner: string; state: string; way: string }[];
   /** #2577: the request this reply answers, as verified when it was written (comment_targets kind "askedby"): `commentId` the asking comment in the same thread, `userId` its author. */
   askedBy?: { commentId: string; userId: string };
+  /** #5424/#5368: roster key notified implicitly as the page agent (comment_targets kind "page"). Internal only: never on the wire. */
+  pageAgentKey?: string;
   /** #3999: emoji reactions on this comment; absent when empty. */
   reactions?: StoredReactionRow[];
 };
@@ -335,6 +337,8 @@ export type NewExtras = {
   held?: { agent: HeldAgent; way: string }[];
   /** #2577: verified by the service before the write; never from a client. */
   askedBy?: { commentId: string; userId: string };
+  /** #5424/#5368: roster key notified implicitly as the page agent (stored as comment_targets kind "page"). */
+  pageAgentKey?: string;
 };
 
 /**
@@ -770,7 +774,7 @@ function attachExtras(
   for (const r of sql.exec<TargetRow>(
     `select g.comment_id, g.kind, g.key, g.name, g.state, g.owner, g.identity
      from comment_targets g
-     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked', 'answer') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
+     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked', 'answer', 'page') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
     ids,
   )) {
     const c = byId.get(r.comment_id);
@@ -797,6 +801,10 @@ function attachExtras(
     }
     if (r.kind === "away") {
       away.add(`${r.comment_id}\n${r.key}`);
+      continue;
+    }
+    if (r.kind === "page") {
+      c.pageAgentKey = r.key;
       continue;
     }
     if (r.kind === "held") {
@@ -1115,6 +1123,14 @@ export function insertExtras(
       threadId,
       x.askedBy.commentId,
       x.askedBy.userId,
+    );
+  if (x.pageAgentKey)
+    sql.exec(
+      `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
+       values (?, ?, 'page', ?, '', 'noted', null, null)`,
+      commentId,
+      threadId,
+      x.pageAgentKey,
     );
 }
 
@@ -1968,7 +1984,7 @@ export function refundAskerIfAllGone(sql: SqlStorage, commentId: string): void {
   if (!c) return;
   const open = sql
     .exec(
-      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked', 'answer') and state not in ('gone', 'withdrawn') limit 1",
+      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked', 'answer', 'page') and state not in ('gone', 'withdrawn') limit 1",
       commentId,
     )
     .toArray();

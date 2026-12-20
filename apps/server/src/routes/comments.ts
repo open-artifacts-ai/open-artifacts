@@ -880,6 +880,7 @@ export function mountComments(app: AppType): void {
     const bodyHostedMention =
       !explicitHostedMention &&
       eligibleForHostedAi &&
+      raw.data.notifyPageAgent !== false &&
       bodyMentionsHostedAi(raw.data.body);
     const hostedAiOn =
       eligibleForHostedAi &&
@@ -900,6 +901,7 @@ export function mountComments(app: AppType): void {
           }
         : raw.data;
     let written = false;
+    let pageAgentHosted = false;
     const t = await addThread(
       c.env,
       artifact,
@@ -913,6 +915,9 @@ export function mountComments(app: AppType): void {
         written: () => {
           written = true;
         },
+        onPageAgent: (agent) => {
+          if (isHostedAiAgentKey(agent.key)) pageAgentHosted = true;
+        },
         allowUnsharedPeople: interactiveSession(c),
         after: {
           version: artifact.currentVersion,
@@ -921,7 +926,12 @@ export function mountComments(app: AppType): void {
         },
       },
     );
-    if (written && hostedAiOn && user) {
+    if (
+      written &&
+      user &&
+      eligibleForHostedAi &&
+      (hostedAiOn || pageAgentHosted)
+    ) {
       scheduleHostedAiCommentReply({
         env: c.env,
         user,
