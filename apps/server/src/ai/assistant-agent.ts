@@ -41,6 +41,9 @@ import {
   type RemoteTool,
 } from "./remote.js";
 import { connectorUrl, guardedFetch } from "./ssrf.js";
+import { connectorInventory, connectorSource } from "./tool-catalog.js";
+import { type LocalEntry, localEntry } from "./tool-routing.js";
+import { searchTools } from "./tool-search.js";
 import type { WorkersAiChatInput } from "./workers-ai.js";
 
 export type ConnectorAction =
@@ -397,6 +400,44 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     });
   }
 
+  #connectedTools() {
+    return this.#all()
+      .filter((c) => attached(c) && c.status === "connected")
+      .map((c) => ({
+        slug: c.slug,
+        revision: c.revision,
+        tools: c.tools.filter(
+          (t) =>
+            enabled(c, t) &&
+            (t.access === "read" ||
+              (c.authType !== "none" && c.writePolicy !== "read_only")),
+        ),
+      }));
+  }
+
+  // Search where remote definitions are held. Neither credentials nor the
+  // entire catalog of every server crosses this object boundary.
+  async searchCatalog(
+    input: Parameters<typeof searchTools>[1],
+    local: LocalEntry[],
+  ) {
+    const external = this.#connectedTools().flatMap((c) =>
+      connectorInventory(c.slug, c.tools),
+    );
+    return searchTools([...local.map(localEntry), ...external], input);
+  }
+
+  async resolveConnector(name: string, source?: string) {
+    const matches = this.#connectedTools().filter(
+      (c) =>
+        (source === undefined || connectorSource(c.slug) === source) &&
+        c.tools.some((t) => t.name === name),
+    );
+    if (matches.length > 1) return "ambiguous" as const;
+    const match = matches[0];
+    return match ? { slug: match.slug, revision: match.revision } : null;
+  }
+
   async servers() {
     return this.#all()
       .filter((c) => attached(c) && c.status === "connected")
@@ -720,6 +761,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       args: Record<string, unknown>;
       thread?: Thread;
       afterRead: boolean;
+      revision?: string;
     },
   ): Promise<ToolReply> {
     const c = this.#all().find((c) => c.slug === slug && attached(c));
@@ -737,13 +779,19 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     }
     if (!request)
       return { content: untrusted(c.tools.filter((t) => enabled(c, t))) };
+    if (request.revision !== undefined && request.revision !== c.revision)
+      return { error: "Connector changed. Search again." };
     const t = c.tools.find((t) => t.name === request.tool && enabled(c, t));
     if (!t) return { error: "Tool unavailable." };
     const call = { tool: t.name, args: request.args, access: t.access };
     if (t.access === "write") {
       if (c.authType === "none" || c.writePolicy === "read_only")
         return { error: "Writes are disabled." };
-      if (c.writePolicy === "ask_to_write" || request.afterRead) {
+      if (
+        c.writePolicy === "ask_to_write" ||
+        request.afterRead ||
+        request.revision !== undefined
+      ) {
         if (!request.thread)
           return { error: "Request this write in a page thread." };
         const approvalId = newId();

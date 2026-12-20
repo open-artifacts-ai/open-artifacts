@@ -2611,6 +2611,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "ai.tool_search": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "ai.workspace_reads": {
       "defaultEnabled": false,
       "tier": "internal"

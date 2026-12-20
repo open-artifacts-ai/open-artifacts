@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Older flag snapshots default to false. Hosted turn tests cover the existing tools when off and unified workspace and connector lookup when on, including revocation, source collisions and read restrictions.",
+  "changes": ["add runtimeFlags ai.tool_search"]
+}
