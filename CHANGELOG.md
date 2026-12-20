@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.552.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.0...v0.552.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **viewer:** restore golden ask color and compact mobile toolbar and filter pills ([#5339](https://github.com/open-artifacts-ai/open-artifacts/issues/5339)) ([5eebfc2](https://github.com/open-artifacts-ai/open-artifacts/commit/5eebfc29afee76749ecf1f8c10a994ad8ba97ac1))
+
 ## [0.552.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.551.0...v0.552.0) (2026-12-20)
 
 
