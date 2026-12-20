@@ -402,6 +402,7 @@ it("reconciles repo access, OAuth labels and the selected agent without inventin
   );
   expect(client.getQueryData(key)).toMatchObject({
     linkedAgent: { key: "agent", name: "Reviewer" },
+    pageAgent: { key: "agent", name: "Reviewer" },
   });
   await d.fail(refused);
   expect(client.getQueryData(key)).toEqual(page);

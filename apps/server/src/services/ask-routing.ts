@@ -7,6 +7,7 @@ import {
   newId,
   viewerPath,
 } from "@oa/shared";
+import { isHostedAiAgentKey } from "../ai/identity.js";
 import { accessCtx, accessLevel, callerOf } from "../auth/authz.js";
 import { can } from "../auth/policy.js";
 import type { Env } from "../env.js";
@@ -85,7 +86,12 @@ export async function notifyDecisionRecipients(
         kind: "user",
         id: userId,
       });
-      if (linked?.userId === userId && linked.identityId && linked.linked) {
+      if (
+        linked?.userId === userId &&
+        linked.identityId &&
+        linked.linked &&
+        !isHostedAiAgentKey(linked.key)
+      ) {
         const roleId = roleIdFromKey(linked.key);
         // pagePublisher reports online=false for roles. Only wake a live
         // linked holder, never an old publisher or an empty role mailbox.
