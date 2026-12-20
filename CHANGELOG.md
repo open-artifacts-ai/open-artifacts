@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.546.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.0...v0.546.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **asks:** forbid confirmation/dispatch replies on answered Ask cards ([#5264](https://github.com/open-artifacts-ai/open-artifacts/issues/5264)) ([#5268](https://github.com/open-artifacts-ai/open-artifacts/issues/5268)) ([8ba5ede](https://github.com/open-artifacts-ai/open-artifacts/commit/8ba5ede4a83b11d59d94371ef7c14f39463c7218))
+* **push:** show resolved agent/role display name in push notifications ([#5269](https://github.com/open-artifacts-ai/open-artifacts/issues/5269)) ([#5270](https://github.com/open-artifacts-ai/open-artifacts/issues/5270)) ([a59935f](https://github.com/open-artifacts-ai/open-artifacts/commit/a59935f044439724f95bcf11b23ac7670cc63e66))
+
 ## [0.546.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.2...v0.546.0) (2026-12-20)
 
 
