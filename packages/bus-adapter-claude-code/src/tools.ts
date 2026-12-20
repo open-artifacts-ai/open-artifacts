@@ -237,6 +237,7 @@ export function registerBusTools(
   server: Server,
   connect: (
     meta: Record<string, unknown> | undefined,
+    name: string,
   ) => Promise<DaemonClient | string>,
   home?: () => string | undefined,
 ): void {
@@ -245,7 +246,7 @@ export function registerBusTools(
   }));
   server.setRequestHandler(CallToolRequestSchema, (req, extra) =>
     callWithDaemon(
-      () => connect(req.params._meta),
+      () => connect(req.params._meta, req.params.name),
       req.params.name,
       req.params.arguments ?? {},
       extra.signal,
