@@ -813,7 +813,7 @@
   }
   .oa-ai-cap-select {
     height: auto;
-    min-height: 44px;
+    min-height: 32px;
     max-width: 100%;
     flex: 1 1 220px;
     font-size: max(16px, 1rem);

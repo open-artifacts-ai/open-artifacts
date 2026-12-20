@@ -920,14 +920,6 @@
   .oa-mem-folder-card {
     padding: 14px var(--oa-space-3);
   }
-  .oa-mem-seg button {
-    min-height: 36px;
-    padding: 0 var(--oa-space-3);
-    font-size: var(--oa-text-sm);
-  }
-  .oa-mem-btn {
-    min-height: 36px;
-  }
   .oa-mem-more-btn {
     width: 32px;
     height: 32px;

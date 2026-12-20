@@ -69,10 +69,4 @@
       flex-wrap: wrap;
     }
   }
-  @media (pointer: coarse) {
-    a,
-    .vp-nav {
-      min-height: 44px;
-    }
-  }
 }
