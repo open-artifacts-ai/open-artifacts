@@ -79,11 +79,17 @@ export function FolderNameDialog(props: Props) {
       sheetOnPhone
       footer={
         <>
-          <Button type="button" variant="outline" onClick={props.onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={props.onClose}
+          >
             Cancel
           </Button>
           <Button
             type="submit"
+            size="sm"
             form="oa-folder-name-form"
             disabled={disabled}
             aria-busy={busy}

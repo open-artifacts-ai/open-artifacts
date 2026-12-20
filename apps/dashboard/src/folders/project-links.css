@@ -72,7 +72,7 @@
 .project-links .btn {
   height: 32px;
   padding: 0 12px;
-  border-radius: 7px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text);
@@ -135,7 +135,7 @@
   gap: 6px;
   height: 28px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-divider);
   background: var(--oa-surface-2);
   color: var(--oa-text);
@@ -171,7 +171,7 @@
   padding: 0;
   gap: 0;
   overflow-y: auto;
-  border-radius: 13px;
+  border-radius: var(--oa-radius-lg);
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
   box-shadow: var(--oa-shadow-2);
@@ -217,7 +217,7 @@
   width: 100%;
   height: 34px;
   padding: 0 11px;
-  border-radius: 7px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text);
@@ -230,7 +230,7 @@
 
 .project-links .proj-list {
   border: 1px solid var(--oa-divider);
-  border-radius: 9px;
+  border-radius: var(--oa-radius-lg);
   overflow: hidden;
 }
 .project-links .proj-row {
@@ -280,7 +280,7 @@
 /* Inline Callouts (Backfill Prompt + Reassign Warning + Success Toast) */
 .project-links .callout {
   padding: 11px 13px;
-  border-radius: 9px;
+  border-radius: var(--oa-radius-lg);
   font-size: 12.5px;
   line-height: 1.45;
   display: flex;
@@ -347,7 +347,7 @@
 .project-links .empty-box {
   padding: 26px 18px;
   text-align: center;
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   border: 1px dashed var(--oa-border);
   background: var(--oa-surface-2);
   display: flex;
@@ -727,7 +727,7 @@
 .project-menu[data-slot="dropdown-menu-content"] {
   min-width: 196px;
   padding: 5px;
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
   box-shadow: var(--oa-shadow-2);

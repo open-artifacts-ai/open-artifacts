@@ -80,7 +80,7 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button variant="outline" size="sm">
           <FormatIcon format="design" decorative />
           New Design
         </Button>
@@ -135,7 +135,7 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
             </p>
           )}
           <DialogFooter>
-            <Button type="submit" disabled={!title.trim() || busy}>
+            <Button type="submit" size="sm" disabled={!title.trim() || busy}>
               {busy ? "Creating…" : "Create Design"}
             </Button>
           </DialogFooter>

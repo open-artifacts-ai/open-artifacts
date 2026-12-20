@@ -1399,6 +1399,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
               <Button
                 type="button"
                 variant="outline"
+                size="sm"
                 disabled={confirmBusy}
                 onClick={() => {
                   setPendingAccess(null);
@@ -1410,6 +1411,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
               {confirmError?.stale ? (
                 <Button
                   type="button"
+                  size="sm"
                   disabled={confirmBusy}
                   aria-busy={confirmBusy}
                   onClick={() => void handleRefreshPreview()}
@@ -1419,6 +1421,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
               ) : (
                 <Button
                   type="button"
+                  size="sm"
                   disabled={confirmBusy}
                   aria-busy={confirmBusy}
                   onClick={() => void handleConfirmAccessMove()}

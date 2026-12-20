@@ -164,10 +164,14 @@ export function DisplayNamePrompt({ me }: { me: Me }) {
           </div>
           <HandleField field={field} onChange={setHandleDraft} />
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={notNow}>
+            <Button type="button" variant="ghost" size="sm" onClick={notNow}>
               Not now
             </Button>
-            <Button type="submit" disabled={!valid || update.isPending}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!valid || update.isPending}
+            >
               Save
             </Button>
           </DialogFooter>

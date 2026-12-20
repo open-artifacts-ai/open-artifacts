@@ -406,6 +406,7 @@ export function FolderMoveDialog({
             <Button
               type="button"
               variant="outline"
+              size="sm"
               disabled={busy}
               onClick={() => {
                 setPreview(null);
@@ -417,6 +418,7 @@ export function FolderMoveDialog({
             {error?.stale ? (
               <Button
                 type="button"
+                size="sm"
                 disabled={busy}
                 onClick={() =>
                   void runPreview(preview.destId, preview.destName)
@@ -427,6 +429,7 @@ export function FolderMoveDialog({
             ) : (
               <Button
                 type="button"
+                size="sm"
                 disabled={
                   busy ||
                   (target.kind === "artifacts"
@@ -444,11 +447,12 @@ export function FolderMoveDialog({
           </>
         ) : (
           <>
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
               Cancel
             </Button>
             <Button
               type="button"
+              size="sm"
               disabled={busy || sameAsCurrent || Boolean(current.sealed)}
               aria-busy={busy}
               onClick={() => void runPreview(current.id, current.name)}
