@@ -38,6 +38,7 @@ import {
 } from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import { TurnImages } from "./images.js";
+import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
 import {
   getHostedAiMeter,
   type HostedAiEntryPoint,
@@ -836,6 +837,14 @@ export async function runHostedAiTurn(
             // Discovery returns schemas. Only a tool call returns remote data.
             if (action.name === CALL && result.content) afterRead = true;
           }
+        } else if (route?.kind === "local" && usesMcpRead(action.name)) {
+          const outcome = await executeMcpRead(
+            ctx,
+            action.name,
+            action.arguments,
+          );
+          if (outcome.ok && action.name.startsWith("github_")) afterRead = true;
+          content = serializeToolResult(outcome);
         } else if (
           afterRead &&
           !isLocalRead(action.name) &&

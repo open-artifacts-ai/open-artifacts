@@ -262,7 +262,11 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   };
 
   // #4447: the caller's verified bus session namespace (auto-default for project key).
-  const busNamespace = ctx.agent?.identity?.namespace;
+  // Hosted attribution is not a verified project namespace.
+  const busNamespace =
+    ctx.credential.kind === "assistant_read"
+      ? undefined
+      : ctx.agent?.identity?.namespace;
   const resolvedFlags = ctx.flags ?? offlineFlags(ctx.env);
 
   server.registerTool(

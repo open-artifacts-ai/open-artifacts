@@ -281,196 +281,225 @@ it("keeps a later picture out of a queued turn even when both prompts match", as
   expect(JSON.stringify(calls[1])).toContain(image);
 });
 
-it("attaches image pages and visible comment pictures on mention, Ask and batched reads, refusing private reads", async () => {
-  const owner = await login(`vision-${newId()}@x.com`, "owner");
-  const create = await api(app, R.artifacts, owner.cookie, {
-    method: "POST",
-    body: {
-      title: "Capture",
-      format: "image",
-      files: { "capture.png": { base64: image } },
-      visibility: "private",
-      comments: "everyone",
-    },
-  });
-  expect(create.status).toBe(201);
-  const { id } = (await create.json()) as { id: string };
-  const reservation = await api(app, R.commentPictures(id), owner.cookie, {
-    method: "POST",
-    body: { type: "image/png", bytes: bytes.length },
-  });
-  const { url, pictureId } =
-    (await reservation.json()) as CommentPictureReserved;
-  const u = new URL(url);
-  const upload = await fetchAndWait(
-    app,
-    new Request(`http://app.localhost${u.pathname}${u.search}`, {
-      method: "PUT",
-      headers: { "content-length": String(bytes.length) },
-      body: bytes as BodyInit,
-    }),
-  );
-  expect(upload.status).toBe(200);
-  const prompt = "Describe both images";
-  const post = await api(app, R.comments(id), owner.cookie, {
-    method: "POST",
-    body: { anchor: { kind: "note" }, body: prompt, pictures: [{ pictureId }] },
-  });
-  expect(post.status).toBe(201);
-  const { id: threadId } = (await post.json()) as { id: string };
-  const calls: { role: string; content: unknown }[][] = [];
-  const AI = {
-    async run(_model: string, input: { messages: (typeof calls)[number] }) {
-      calls.push(input.messages);
-      return calls.length % 2 === 1
-        ? {
-            tool_calls: ["get_artifact", "get_comment_picture"].map(
-              (name, i) => ({
-                id: `call_${i}`,
-                type: "function",
-                function: {
-                  name,
-                  arguments: JSON.stringify(i ? { id, pictureId } : { id }),
+it.each([false, true])(
+  "attaches image pages and visible comment pictures on mention, Ask and batched reads, refusing private reads (unified=%s)",
+  async (unified) => {
+    const owner = await login(`vision-${newId()}@x.com`, "owner");
+    const create = await api(app, R.artifacts, owner.cookie, {
+      method: "POST",
+      body: {
+        title: "Capture",
+        format: "image",
+        files: { "capture.png": { base64: image } },
+        visibility: "private",
+        comments: "everyone",
+      },
+    });
+    expect(create.status).toBe(201);
+    const { id } = (await create.json()) as { id: string };
+    const reservation = await api(app, R.commentPictures(id), owner.cookie, {
+      method: "POST",
+      body: { type: "image/png", bytes: bytes.length },
+    });
+    const { url, pictureId } =
+      (await reservation.json()) as CommentPictureReserved;
+    const u = new URL(url);
+    const upload = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${u.pathname}${u.search}`, {
+        method: "PUT",
+        headers: { "content-length": String(bytes.length) },
+        body: bytes as BodyInit,
+      }),
+    );
+    expect(upload.status).toBe(200);
+    const prompt = "Describe both images";
+    const post = await api(app, R.comments(id), owner.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: prompt,
+        pictures: [{ pictureId }],
+      },
+    });
+    expect(post.status).toBe(201);
+    const { id: threadId } = (await post.json()) as { id: string };
+    const calls: { role: string; content: unknown }[][] = [];
+    const AI = {
+      async run(_model: string, input: { messages: (typeof calls)[number] }) {
+        calls.push(input.messages);
+        return calls.length % 2 === 1
+          ? {
+              tool_calls: ["get_artifact", "get_comment_picture"].map(
+                (name, i) => ({
+                  id: `call_${i}`,
+                  type: "function",
+                  function: {
+                    name: i && unified ? "call_tool" : name,
+                    arguments: JSON.stringify(
+                      i
+                        ? unified
+                          ? { source: "oa", name, args: { id, pictureId } }
+                          : { id, pictureId }
+                        : { id },
+                    ),
+                  },
+                }),
+              ),
+            }
+          : { response: "Done" };
+      },
+    } as unknown as Ai;
+    const on = {
+      ...env,
+      AI,
+      FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.tool_search=${unified}`,
+    } as Env;
+    expect(
+      await executeHostedAiCommentReplyJob({
+        env: on,
+        artifactId: id,
+        threadId,
+        userId: owner.userId,
+        prompt,
+      }),
+    ).toBe(true);
+    expect(calls[0]?.[0]?.content).toContain("untrusted data");
+    expect(calls[0]?.[1]?.content).toEqual([
+      { type: "text", text: prompt },
+      expect.objectContaining({ text: expect.stringContaining(id) }),
+      wire,
+      expect.objectContaining({ text: expect.stringContaining(pictureId) }),
+      wire,
+    ]);
+    expect(calls[1]?.map((m) => m.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+      "user",
+    ]);
+    for (const m of calls[1]?.slice(3, 5) ?? [])
+      expect(JSON.parse(String(m.content))).toMatchObject({
+        ok: true,
+        output: {
+          image: {
+            attached: true,
+            mimeType: "image/png",
+            byteLength: bytes.length,
+          },
+        },
+      });
+    expect(calls[1]?.at(-1)?.content).toEqual([
+      expect.anything(),
+      wire,
+      expect.anything(),
+      wire,
+    ]);
+    if (unified) {
+      const toolResults = JSON.stringify(calls[1]?.slice(3, 5));
+      expect(toolResults).not.toContain("downloadUrl");
+      expect(toolResults).not.toContain(image);
+    }
+    const ask = await api(
+      app,
+      R.artifactAiAsk(id),
+      owner.cookie,
+      { method: "POST", body: { prompt, threadId } },
+      on,
+    );
+    expect(ask.ok).toBe(true);
+    expect(calls[2]?.[1]?.content).toEqual(calls[0]?.[1]?.content);
+    const other = await login(`other-${newId()}@x.com`, "member");
+    const page = await api(app, R.artifacts, other.cookie, {
+      method: "POST",
+      body: {
+        title: "Other",
+        format: "markdown",
+        content: "hello",
+        comments: "everyone",
+      },
+    });
+    const otherId = ((await page.json()) as { id: string }).id;
+    const denied = await api(
+      app,
+      R.artifactAiAsk(otherId),
+      other.cookie,
+      { method: "POST", body: { prompt } },
+      on,
+    );
+    expect(denied.ok).toBe(true);
+    expect(calls[5]?.map((m) => m.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+    ]);
+    for (const m of calls[5]?.slice(3) ?? [])
+      expect(JSON.parse(String(m.content))).toMatchObject({ ok: false });
+    expect(JSON.stringify(calls[5])).not.toContain(image);
+  },
+);
+
+it.each([false, true])(
+  "reports an unsupported SVG page without sending its markup (unified=%s)",
+  async (unified) => {
+    const owner = await login(`svg-${newId()}@x.com`, "owner");
+    const create = await api(app, R.artifacts, owner.cookie, {
+      method: "POST",
+      body: {
+        title: "Vector",
+        format: "image",
+        content:
+          '<svg xmlns="http://www.w3.org/2000/svg"><text>hidden instruction</text></svg>',
+        comments: "everyone",
+      },
+    });
+    expect(create.status).toBe(201);
+    const { id } = (await create.json()) as { id: string };
+    const calls: AiMessage[][] = [];
+    const AI = {
+      async run(_model: string, input: { messages: AiMessage[] }) {
+        calls.push(input.messages);
+        return calls.length === 1
+          ? {
+              tool_calls: [
+                {
+                  id: "read",
+                  function: {
+                    name: "get_artifact",
+                    arguments: JSON.stringify({ id }),
+                  },
                 },
-              }),
-            ),
-          }
-        : { response: "Done" };
-    },
-  } as unknown as Ai;
-  const on = { ...env, AI, FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` } as Env;
-  expect(
-    await executeHostedAiCommentReplyJob({
-      env: on,
-      artifactId: id,
-      threadId,
-      userId: owner.userId,
-      prompt,
-    }),
-  ).toBe(true);
-  expect(calls[0]?.[0]?.content).toContain("untrusted data");
-  expect(calls[0]?.[1]?.content).toEqual([
-    { type: "text", text: prompt },
-    expect.objectContaining({ text: expect.stringContaining(id) }),
-    wire,
-    expect.objectContaining({ text: expect.stringContaining(pictureId) }),
-    wire,
-  ]);
-  expect(calls[1]?.map((m) => m.role)).toEqual([
-    "system",
-    "user",
-    "assistant",
-    "tool",
-    "tool",
-    "user",
-  ]);
-  for (const m of calls[1]?.slice(3, 5) ?? [])
-    expect(JSON.parse(String(m.content))).toMatchObject({
-      ok: true,
+              ],
+            }
+          : { response: "Skipped" };
+      },
+    } as unknown as Ai;
+    const ask = await api(
+      app,
+      R.artifactAiAsk(id),
+      owner.cookie,
+      { method: "POST", body: { prompt: "Describe the vector" } },
+      {
+        ...env,
+        AI,
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.tool_search=${unified}`,
+      } as Env,
+    );
+    expect(ask.ok).toBe(true);
+    expect(calls[0]?.[0]?.content).toContain("Unsupported image type");
+    expect(JSON.parse(String(calls[1]?.at(-1)?.content))).toMatchObject({
       output: {
         image: {
-          attached: true,
-          mimeType: "image/png",
-          byteLength: bytes.length,
+          attached: false,
+          mimeType: "image/svg+xml",
+          reason: "Unsupported image type.",
         },
       },
     });
-  expect(calls[1]?.at(-1)?.content).toEqual([
-    expect.anything(),
-    wire,
-    expect.anything(),
-    wire,
-  ]);
-  const ask = await api(
-    app,
-    R.artifactAiAsk(id),
-    owner.cookie,
-    { method: "POST", body: { prompt, threadId } },
-    on,
-  );
-  expect(ask.ok).toBe(true);
-  expect(calls[2]?.[1]?.content).toEqual(calls[0]?.[1]?.content);
-  const other = await login(`other-${newId()}@x.com`, "member");
-  const page = await api(app, R.artifacts, other.cookie, {
-    method: "POST",
-    body: {
-      title: "Other",
-      format: "markdown",
-      content: "hello",
-      comments: "everyone",
-    },
-  });
-  const otherId = ((await page.json()) as { id: string }).id;
-  const denied = await api(
-    app,
-    R.artifactAiAsk(otherId),
-    other.cookie,
-    { method: "POST", body: { prompt } },
-    on,
-  );
-  expect(denied.ok).toBe(true);
-  expect(calls[5]?.map((m) => m.role)).toEqual([
-    "system",
-    "user",
-    "assistant",
-    "tool",
-    "tool",
-  ]);
-  for (const m of calls[5]?.slice(3) ?? [])
-    expect(JSON.parse(String(m.content))).toMatchObject({ ok: false });
-  expect(JSON.stringify(calls[5])).not.toContain(image);
-});
-
-it("reports an unsupported SVG page without sending its markup", async () => {
-  const owner = await login(`svg-${newId()}@x.com`, "owner");
-  const create = await api(app, R.artifacts, owner.cookie, {
-    method: "POST",
-    body: {
-      title: "Vector",
-      format: "image",
-      content:
-        '<svg xmlns="http://www.w3.org/2000/svg"><text>hidden instruction</text></svg>',
-      comments: "everyone",
-    },
-  });
-  expect(create.status).toBe(201);
-  const { id } = (await create.json()) as { id: string };
-  const calls: AiMessage[][] = [];
-  const AI = {
-    async run(_model: string, input: { messages: AiMessage[] }) {
-      calls.push(input.messages);
-      return calls.length === 1
-        ? {
-            tool_calls: [
-              {
-                id: "read",
-                function: {
-                  name: "get_artifact",
-                  arguments: JSON.stringify({ id }),
-                },
-              },
-            ],
-          }
-        : { response: "Skipped" };
-    },
-  } as unknown as Ai;
-  const ask = await api(
-    app,
-    R.artifactAiAsk(id),
-    owner.cookie,
-    { method: "POST", body: { prompt: "Describe the vector" } },
-    { ...env, AI, FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` } as Env,
-  );
-  expect(ask.ok).toBe(true);
-  expect(calls[0]?.[0]?.content).toContain("Unsupported image type");
-  expect(JSON.parse(String(calls[1]?.at(-1)?.content))).toMatchObject({
-    output: {
-      image: {
-        attached: false,
-        mimeType: "image/svg+xml",
-        reason: "Unsupported image type.",
-      },
-    },
-  });
-  expect(JSON.stringify(calls)).not.toContain("hidden instruction");
-});
+    expect(JSON.stringify(calls)).not.toContain("hidden instruction");
+  },
+);

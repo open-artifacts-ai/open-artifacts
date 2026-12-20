@@ -10,9 +10,11 @@ import { spacesOn } from "../services/spaces.js";
 import type { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
+import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import {
   type CatalogTool,
   connectorSource,
+  inlineParameters,
   isInline,
   oaInventory,
   reservedNames,
@@ -58,10 +60,19 @@ function localCatalog(
   return oaInventory({
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
-  }).flatMap((t) => {
+  }).flatMap((t): CatalogTool[] => {
+    if (usesMcpRead(t.name))
+      return localReadAvailable(env, flags, t) ? [t] : [];
     const fn = handlers.get(t.name);
     if (!fn || (t.category === "memory" && !flags["memory.enabled"])) return [];
-    return [{ ...t, description: fn.description, schema: () => fn.parameters }];
+    return [
+      {
+        ...t,
+        summary: fn.description,
+        description: fn.description,
+        schema: () => fn.parameters,
+      },
+    ];
   });
 }
 
@@ -80,7 +91,18 @@ export function turnCatalog(
     allowed,
     inline,
     tools: [
-      ...tools.filter((t) => inline.has(t.function.name)),
+      ...local.filter(isInline).map(
+        (t): AiToolDefinition => ({
+          type: "function",
+          function: {
+            name: t.name,
+            description: t.summary,
+            parameters: usesMcpRead(t.name)
+              ? inlineParameters(t.schema())
+              : t.schema(),
+          },
+        }),
+      ),
       ...discoveryTools,
     ],
     lines: [

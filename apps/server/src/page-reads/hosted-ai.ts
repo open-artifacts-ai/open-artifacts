@@ -23,7 +23,7 @@ import { runtimeStub } from "../runtime/do.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { mutedSet } from "../services/inbox-mutes.js";
 import { isOutsideUser } from "../services/mention-guards.js";
-import { getUser } from "../services/users.js";
+import { getUserWithEpoch } from "../services/users.js";
 import { mintRequestCaller, type RequestCaller } from "./caller.js";
 import { type PageProof, pageOf } from "./proof.js";
 
@@ -52,9 +52,15 @@ export async function mintHostedAiJobCaller(
   env: Env,
   userId: string,
   now = Date.now(),
-): Promise<{ user: Member; caller: RequestCaller } | null> {
-  const loaded = await getUser(env, userId);
-  if (!loaded || isGuestRole(loaded.role) || isOutsideUser(env, loaded)) {
+): Promise<{
+  user: Member;
+  caller: RequestCaller;
+  sessionEpoch: number;
+} | null> {
+  const row = await getUserWithEpoch(env, userId);
+  if (!row) return null;
+  const loaded = row.user;
+  if (isGuestRole(loaded.role) || isOutsideUser(env, loaded)) {
     return null;
   }
   let user = loaded;
@@ -98,7 +104,11 @@ export async function mintHostedAiJobCaller(
       return null;
     }
   }
-  return { user, caller: mintRequestCaller(callerOf(user)) };
+  return {
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    sessionEpoch: row.sessionEpoch,
+  };
 }
 
 /** Check membership independently of bus quotas, holds and delivery (#5360). */
