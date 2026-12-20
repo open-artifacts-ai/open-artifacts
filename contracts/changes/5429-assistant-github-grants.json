@@ -1,0 +1,9 @@
+{
+  "compatibility": "additive",
+  "tests": "GitHub read tests cover explicit per-member activation, stale revisions, access checks, agent attribution and revocation. The authorization matrix checks both browser-only routes and hosted denial. Dashboard tests cover pending and uncertain outcomes.",
+  "changes": [
+    "add migrations 0126_assistant_github_grants.sql",
+    "add routes GET /api/v1/ai/github-reads",
+    "add routes PATCH /api/v1/ai/github-reads"
+  ]
+}

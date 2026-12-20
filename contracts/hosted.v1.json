@@ -307,7 +307,8 @@
     "0122_user_words_held_owners.sql": "additive-reviewed",
     "0123_hosted_ai_credits.sql": "additive-reviewed",
     "0124_assistant_watches.sql": "additive-reviewed",
-    "0125_offer_v2_ai_credit_packs.sql": "non-additive"
+    "0125_offer_v2_ai_credit_packs.sql": "non-additive",
+    "0126_assistant_github_grants.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -924,6 +925,16 @@
       "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
+      ]
+    },
+    "GET /api/v1/ai/github-reads": {
+      "action": "github.read",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.tool_search",
+        "ai.workspace_reads"
       ]
     },
     "GET /api/v1/ai/watches": {
@@ -1575,6 +1586,16 @@
       "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
+      ]
+    },
+    "PATCH /api/v1/ai/github-reads": {
+      "action": "github.read",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.tool_search",
+        "ai.workspace_reads"
       ]
     },
     "PATCH /api/v1/artifacts/:id": {

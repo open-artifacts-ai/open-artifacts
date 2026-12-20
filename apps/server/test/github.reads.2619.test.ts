@@ -12,12 +12,14 @@ import {
   R,
 } from "@oa/shared";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { withCred } from "../src/auth/cred.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { appOrigin } from "../src/http/errors.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   deleteGithubRepo,
   handleGithubWebhook,
@@ -1211,6 +1213,182 @@ describe("#2619 Step 2: GitHub App manifest, token minting, repo CRUD & cached s
     expect((mcpDiff.structuredContent as { diff: string }).diff).toContain(
       "diff --git",
     );
+
+    // The Assistant must neither inherit the active session nor borrow an
+    // opted-in PAT. Exercise all five registered tools in an actual turn.
+    if (!mAUser || !mBUser) throw Error("Missing member");
+    const enabled = {
+      ...appEnv,
+      FLAG_OVERRIDES:
+        "agents.hosted_ai=true,ai.tool_search=true,ai.workspace_reads=true,ai.connectors=false",
+    };
+    const readSettings = (cookie: string, installation: Env = enabled) =>
+      api(app as never, R.aiGithubReads, cookie, {}, installation);
+    const change = (
+      cookie: string,
+      body: Record<string, unknown>,
+      installation: Env = enabled,
+    ) =>
+      api(
+        app as never,
+        R.aiGithubReads,
+        cookie,
+        { method: "PATCH", body },
+        installation,
+      );
+    const activate = { enabled: true, revision: null };
+    for (const installation of [
+      appEnv,
+      { ...enabled, HOSTED: "1" },
+      {
+        ...enabled,
+        FLAG_OVERRIDES:
+          "agents.hosted_ai=true,ai.tool_search=false,ai.workspace_reads=true",
+      },
+    ]) {
+      expect((await readSettings(memberA.cookie, installation)).status).toBe(
+        404,
+      );
+      expect(
+        (await change(memberA.cookie, activate, installation)).status,
+      ).toBe(404);
+    }
+    const status = async (cookie: string) =>
+      (await readSettings(cookie)).json<{
+        revision: string | null;
+        enabled: boolean;
+        available: boolean;
+      }>();
+    expect(await status(memberA.cookie)).toEqual({
+      revision: null,
+      enabled: false,
+      available: true,
+    });
+    expect(
+      (await change(memberA.cookie, { ...activate, owner: memberB.userId }))
+        .status,
+    ).toBe(400);
+    const grant = await change(memberA.cookie, activate);
+    expect(grant.status).toBe(200);
+    const granted = await grant.json<{ revision: string }>();
+    expect(granted).toMatchObject({
+      enabled: true,
+      available: true,
+      revision: expect.any(String),
+    });
+    expect((await change(memberA.cookie, activate)).status).toBe(409);
+    expect(await status(memberB.cookie)).toMatchObject({ enabled: false });
+    const invoke = (name: string, args: Record<string, unknown>) => ({
+      name: "call_tool",
+      arguments: { name, args, source: "oa" },
+    });
+    const operations = [
+      invoke("github_get_pr", { repo: pubRepo, prNumber: 2597 }),
+      invoke("github_get_checks", { repo: pubRepo, runId: 7001 }),
+      invoke("github_list_releases", { repo: pubRepo, kind: "releases" }),
+      invoke("github_get_file", {
+        repo: pubRepo,
+        sha: SHA_1,
+        path: "README.md",
+      }),
+      invoke("github_get_diff", { repo: pubRepo, sha: SHA_1 }),
+    ];
+    const runTools = async (
+      user: NonNullable<typeof mAUser>,
+      calls: typeof operations,
+      onStep?: () => Promise<void>,
+    ) => {
+      const run = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await onStep?.();
+          return { tool_calls: calls };
+        })
+        .mockResolvedValue({ response: "Done." });
+      await runHostedAiTurn({
+        env: { ...enabled, AI: { run } as unknown as Ai },
+        user,
+        caller: mintRequestCaller(callerOf(user)),
+        entryPoint: "doc_ask",
+        prompt: "Read the repository",
+        skipRateLimit: true,
+      });
+      const messages = run.mock.calls[1][1].messages as Array<{
+        role: string;
+        content: string;
+      }>;
+      return messages.filter((m) => m.role === "tool").map((m) => m.content);
+    };
+    const asSession = () =>
+      withCred({ kind: "session", id: "browser" }, () =>
+        runTools(mBUser, operations.slice(0, 1)),
+      );
+    expect((await asSession())[0]).toContain("unavailable");
+    const replies = await runTools(mAUser, [
+      ...operations.slice(0, 2),
+      invoke("publish_artifact", {}),
+    ]);
+    expect(replies[0]).toContain("github_get_pr");
+    expect(replies[1]).toContain("github_get_checks");
+    expect(replies[2]).toContain("A new user request is required");
+    const more = await runTools(mAUser, operations.slice(2));
+    expect(more[0]).toContain("github_list_releases");
+    expect(more[1]).toContain("Hello README");
+    expect(more[2]).toContain("diff --git");
+    expect(JSON.stringify(more)).not.toContain(SECRET_INST_TOKEN);
+    const audit = await E.DB.prepare(
+      "select actor_cred_kind as kind,actor_cred_id as id from audit_events where action='github.read' and actor_id=? and json_extract(detail,'$.via')='assistant'",
+    )
+      .bind(memberA.userId)
+      .all();
+    expect(audit.results).toHaveLength(5);
+    for (const row of audit.results)
+      expect(row).toEqual({ kind: "system", id: "assistant" });
+    expect((await change(memberB.cookie, activate)).status).toBe(200);
+    const denied = await runTools(mBUser, [
+      invoke("github_get_pr", { repo: privRepo, prNumber: 99 }),
+    ]);
+    expect(denied[0]).toContain("unavailable");
+    const revoked = await runTools(mAUser, operations.slice(0, 1), async () => {
+      const stop = { revision: granted.revision, enabled: false };
+      expect((await change(memberA.cookie, stop)).status).toBe(200);
+      const off = await status(memberA.cookie);
+      expect(off.enabled).toBe(false);
+      expect(
+        (await change(memberA.cookie, { ...activate, revision: off.revision }))
+          .status,
+      ).toBe(200);
+      expect((await change(memberA.cookie, stop)).status).toBe(409);
+    });
+    expect(revoked[0]).toContain("unavailable");
+    const active = await status(memberA.cookie);
+    expect(active.enabled).toBe(true);
+    // Losing the App cannot strand a member with an irrevocable grant.
+    const disconnected = {
+      ...enabled,
+      GITHUB_APP_ID: undefined,
+      GITHUB_APP_PRIVATE_KEY: undefined,
+      GITHUB_APP_PRIVATE_KEY_NEXT: undefined,
+    };
+    expect(
+      await (await readSettings(memberA.cookie, disconnected)).json(),
+    ).toMatchObject({ available: false, enabled: true });
+    const revoke = await change(
+      memberA.cookie,
+      { enabled: false, revision: active.revision },
+      disconnected,
+    );
+    expect(revoke.status).toBe(200);
+    expect((await status(memberA.cookie)).enabled).toBe(false);
+    expect(
+      (
+        await change(
+          memberA.cookie,
+          { enabled: true, revision: (await status(memberA.cookie)).revision },
+          disconnected,
+        )
+      ).status,
+    ).toBe(409);
 
     // memberB's opted-in PAT calling MCP against privRepo -> still not_found (ACL denies)!
     const createdPatB = await createPat(E, memberB.userId, "mcp-gh-b");

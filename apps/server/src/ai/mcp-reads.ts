@@ -6,6 +6,7 @@ import {
   ESIGNING_FLAG,
   GetArtifactResultSchema,
   HOSTED_AI_FLAG,
+  parseGithubRepoFullName,
   type RuntimeFlags,
   STREAMS_FLAG,
 } from "@oa/shared";
@@ -15,9 +16,12 @@ import { createServer } from "../mcp/server.js";
 import { READ_TOOLS } from "../mcp/write-tools.js";
 import { authorizePage, recheck } from "../page-reads/index.js";
 import { readVersionFile } from "../services/artifacts.js";
+import { canAccessGithubRepo, getGithubRepo } from "../services/github.js";
+import { githubReadsConfigured } from "../services/github-app.js";
 import { spacesOn } from "../services/spaces.js";
 import { currentAuthor } from "./author-access.js";
 import { rememberRecord } from "./data-authoring.js";
+import { assistantGithubRevision } from "./github-grant.js";
 import type { ImageResult } from "./images.js";
 import { callRegisteredTool } from "./mcp-handler.js";
 import type { CatalogTool } from "./tool-catalog.js";
@@ -47,13 +51,19 @@ const core = new Set([
   "list_artifacts",
   "search_artifacts",
 ]);
-// GitHub reads need a distinct per-agent opt-in. The member's browser
-// session and an unrelated connector grant cannot stand in for it.
+const githubReads = new Set([
+  "github_get_pr",
+  "github_get_file",
+  "github_get_checks",
+  "github_list_releases",
+  "github_get_diff",
+]);
 export function usesMcpRead(name: string) {
   return (
     name === "load_memory" ||
     (READ_TOOLS.has(name) &&
-      (pageReads.has(name) ||
+      (githubReads.has(name) ||
+        pageReads.has(name) ||
         core.has(name) ||
         [
           "list_spaces",
@@ -67,7 +77,12 @@ export function usesMcpRead(name: string) {
   );
 }
 
-function available(env: Env, flags: RuntimeFlags, name: string) {
+function available(
+  env: Env,
+  flags: RuntimeFlags,
+  name: string,
+  grant?: string,
+) {
   if (
     !flags[HOSTED_AI_FLAG] ||
     !flags[AI_TOOL_SEARCH_FLAG] ||
@@ -82,6 +97,7 @@ function available(env: Env, flags: RuntimeFlags, name: string) {
     return flags["memory.enabled"];
   if (core.has(name)) return true;
   if (!flags[AI_WORKSPACE_READS_FLAG]) return false;
+  if (githubReads.has(name)) return !!grant && githubReadsConfigured(env);
   switch (name) {
     case "list_spaces":
       return spacesOn(env);
@@ -102,10 +118,11 @@ export function localReadAvailable(
   env: Env,
   flags: RuntimeFlags,
   t: CatalogTool,
+  grant?: string,
 ) {
   return (
     (t.registry === "mcp" || t.registry === "memory") &&
-    available(env, flags, t.name)
+    available(env, flags, t.name, grant)
   );
 }
 
@@ -166,7 +183,14 @@ export async function executeMcpRead(
   try {
     const { env, agent, exec } = ctx;
     const { fresh, flags } = await currentAuthor(ctx);
-    if (!available(env, flags, name)) return denied;
+    const grant = ctx.githubGrant;
+    if (!available(env, flags, name, grant)) return denied;
+    const external = githubReads.has(name);
+    const repo =
+      external && typeof args.repo === "string"
+        ? parseGithubRepoFullName(args.repo)
+        : null;
+    if (external && !repo) return denied;
     const user = fresh.user;
 
     const id = typeof args.id === "string" ? args.id : "";
@@ -195,7 +219,11 @@ export async function executeMcpRead(
             caller: fresh.caller,
             tokenScope: "read",
           })
-        : createServer({ ...options, sessionEpoch: fresh.sessionEpoch });
+        : createServer({
+            ...options,
+            assistantGithubGrant: external ? grant : undefined,
+            sessionEpoch: fresh.sessionEpoch,
+          });
     const result = await callRegisteredTool(server, name, args);
     if (!result) return denied;
     const comments =
@@ -206,10 +234,24 @@ export async function executeMcpRead(
     const reauthorize = async () => {
       const current = await currentAuthor(ctx);
       if (
-        !available(env, current.flags, name) ||
+        !available(env, current.flags, name, grant) ||
         current.fresh.sessionEpoch !== fresh.sessionEpoch
       )
         throw new Error("Read no longer authorized.");
+      if (
+        repo &&
+        (!(await canAccessGithubRepo(
+          env,
+          current.fresh.user,
+          await getGithubRepo(env, repo),
+        )) ||
+          (await assistantGithubRevision(
+            env,
+            current.fresh.user,
+            current.flags,
+          )) !== grant)
+      )
+        throw new Error("Repository access changed.");
       if (page)
         await recheck(
           env,

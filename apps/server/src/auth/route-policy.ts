@@ -2,6 +2,7 @@ import {
   AGENT_ACTIONS_FLAG,
   AI_ASSISTANT_WATCHES_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_TOOL_SEARCH_FLAG,
   AnswerBodySchema,
   HOSTED_AI_FLAG,
   isId,
@@ -314,6 +315,7 @@ export const enforcePolicy = (
     }
     if (
       (reqFlags.includes(AI_CONNECTORS_FLAG) ||
+        reqFlags.includes(AI_TOOL_SEARCH_FLAG) ||
         reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)) &&
       (isEmbedRequest(c.req.raw) ||
         c.req.header("x-oa-embed") === "1" ||
