@@ -121,6 +121,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "ai.workspace_reads": false,
       "ai.assistant_watches": false,
       "ai.guarded_authoring": false,
+      "ai.tool_search": false,
     });
   });
 
