@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.566.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.566.0...v0.566.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ai:** add publish_artifact edits, persist writes at cap, raise async DO budget ([#5427](https://github.com/open-artifacts-ai/open-artifacts/issues/5427)) ([#5430](https://github.com/open-artifacts-ai/open-artifacts/issues/5430)) ([2bf6942](https://github.com/open-artifacts-ai/open-artifacts/commit/2bf694278be5d535669a5c2e097c7e091c047e75))
+
 ## [0.566.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.565.0...v0.566.0) (2026-12-20)
 
 
