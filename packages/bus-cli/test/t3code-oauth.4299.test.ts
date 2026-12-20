@@ -434,7 +434,9 @@ describe("#4991 T3 Code pairing and delivery", () => {
       },
     });
     await launched;
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(1);
     expect((await result).notes.join("\n")).toMatch(/Timed out.*fresh code/);
     expect(readT3CodeToken(w.busHome)).toBeNull();
   });

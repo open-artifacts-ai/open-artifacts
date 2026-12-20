@@ -14,6 +14,10 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./connector-detection": {
+      "types": "./dist/connector-detection.d.ts",
+      "import": "./dist/connector-detection.js"
+    },
     "./harness-skills": {
       "types": "./dist/harness-skills.d.ts",
       "import": "./dist/harness-skills.js"

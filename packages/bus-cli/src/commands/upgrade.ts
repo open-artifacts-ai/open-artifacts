@@ -13,6 +13,7 @@ import {
   compareVersions,
   type FetchedRelease,
   fetchRelease,
+  LauncherInUseError,
   loginActive,
   parseVersion,
   ReleaseError,
@@ -183,22 +184,33 @@ export async function upgrade(
     );
     return 1;
   }
-  const launcher = join(ctx.home, "bin", "node");
+  const binary = ctx.platform.startsWith("win32") ? "node.exe" : "node";
+  const launcher = join(ctx.home, "bin", binary);
   let dest: string;
   try {
-    dest = stage(ctx.home, target, (dir) => {
-      unpackTo(verified.entries, dir);
-      if (!existsSync(join(dir, "dist", "index.js")))
-        throw new Error("the release has no dist/index.js");
-      // The launcher the service and the harness entries run; the installer
-      // replaces it with one for this node.
-      if (existsSync(launcher)) {
-        copyFileSync(launcher, join(dir, "node"));
-        chmodSync(join(dir, "node"), 0o700);
-      }
-    });
-  } catch {
-    sayErr(ctx, c.upgradeRefused(target, "bad_tar"));
+    dest = stage(
+      ctx.home,
+      target,
+      (dir) => {
+        unpackTo(verified.entries, dir);
+        if (!existsSync(join(dir, "dist", "index.js")))
+          throw new Error("the release has no dist/index.js");
+        // The launcher the service and the harness entries run; the installer
+        // replaces it with one for this node.
+        if (existsSync(launcher)) {
+          copyFileSync(launcher, join(dir, binary));
+          chmodSync(join(dir, binary), 0o700);
+        }
+      },
+      ctx.platform,
+    );
+  } catch (error) {
+    sayErr(
+      ctx,
+      error instanceof LauncherInUseError
+        ? error.message
+        : c.upgradeRefused(target, "bad_tar"),
+    );
     return 1;
   }
   // A daemon prune must not take the unpacked copy before its installer runs:

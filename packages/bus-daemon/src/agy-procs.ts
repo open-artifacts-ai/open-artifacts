@@ -4,7 +4,12 @@ import { readFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { busHome } from "@oa/bus-adapter-claude-code";
-import { systemTool, winBasename, winProcessListAsync } from "@oa/bus-ipc";
+import {
+  splitWindowsCommandLine,
+  systemTool,
+  winBasename,
+  winProcessListAsync,
+} from "@oa/bus-ipc";
 
 /**
  * agy S2b: the reads the daemon makes to list an agy (Antigravity CLI)
@@ -175,7 +180,18 @@ export function parseAgyPluginHome(text: string): AgyPluginRoute | null {
     .find((c): c is string => typeof c === "string" && c.includes("agy-hello"));
   if (command === undefined) return null;
   const m = /^export OA_BUS_HOME='((?:[^']|'\\'')*)'; /.exec(command);
-  if (!m) return { home: busHome({}), pinned: false };
+  if (!m) {
+    const words = splitWindowsCommandLine(command);
+    const home = words.at(-2);
+    if (
+      words.length >= 4 &&
+      words.at(-3) === "--home" &&
+      home &&
+      words.at(-1) === "agy-hello"
+    )
+      return { home: busHome({ OA_BUS_HOME: home }), pinned: true };
+    return { home: busHome({}), pinned: false };
+  }
   return {
     home: busHome({ OA_BUS_HOME: (m[1] as string).replaceAll("'\\''", "'") }),
     pinned: true,

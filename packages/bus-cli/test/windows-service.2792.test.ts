@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -6,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +15,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { guardServiceManager } from "../src/deps.ts";
 import {
+  installCli,
   isOurDaemon,
   REVOKED_EXIT,
   renderWindowsRunner,
@@ -396,9 +399,12 @@ describe("systemService on win32 (Task Scheduler lifecycle)", () => {
 
     // Missing node is reported by doctor problems().
     rmSync(t.fakeNode);
+    const node = join(t.home, "bin", "node.exe");
+    expect(existsSync(node)).toBe(true);
+    rmSync(node);
     expect(t.svc.problems?.()).toContainEqual({
       kind: "node-missing",
-      node: t.fakeNode,
+      node,
     });
 
     // others() lists other hashed task XML files in the same tasks dir.
@@ -475,3 +481,46 @@ describe("systemService on win32 (Task Scheduler lifecycle)", () => {
     expect(t.calls).toEqual([]);
   });
 });
+
+it("refreshes the same version while the installed Node child is running", async () => {
+  const root = mkTmp();
+  const home = join(root, "bus");
+  const file = join(root, "dist", "index.js");
+  mkdirSync(join(root, "dist"), { mode: 0o700 });
+  mkdirSync(join(root, "assets"), { mode: 0o700 });
+  writeFileSync(
+    join(root, "package.json"),
+    JSON.stringify({ version: "1.2.3" }),
+  );
+  writeFileSync(file, "old");
+  writeFileSync(join(root, "assets", "test"), "old");
+  const source = { kind: "bundle" as const, file };
+  const entry = installCli(home, source, process.execPath, "win32");
+  const node = join(home, "bin", "node.exe");
+  const identity = statSync(node, { bigint: true }).ino;
+  const child = spawn(node, [
+    "-e",
+    "process.stdin.resume(); process.stdout.write('ready')",
+  ]);
+  const exit = once(child, "exit");
+  try {
+    await once(child.stdout, "data");
+    const live = join(home, "bin", ".live");
+    mkdirSync(live);
+    const marker = join(live, String(child.pid));
+    writeFileSync(marker, "running");
+    writeFileSync(file, "new");
+    writeFileSync(join(root, "assets", "test"), "new");
+    expect(installCli(home, source, node, "win32")).toBe(entry);
+    expect(statSync(node, { bigint: true }).ino).toBe(identity);
+    expect(readFileSync(marker, "utf8")).toBe("running");
+    expect(readFileSync(entry, "utf8")).toBe("new");
+    expect(readFileSync(join(home, "bin", "assets", "test"), "utf8")).toBe(
+      "new",
+    );
+    expect(child.exitCode).toBeNull();
+  } finally {
+    child.stdin.end();
+    await exit;
+  }
+}, 30000);

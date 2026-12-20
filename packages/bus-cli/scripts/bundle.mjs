@@ -50,6 +50,9 @@ await build({
   // The shared leaf is bundled from source: a clean checkout has no
   // packages/shared/dist, and the release job only runs `pnpm install`.
   alias: {
+    "@oa/shared/connector-detection": at(
+      "../shared/src/connector-detection.ts",
+    ),
     "@oa/shared/harness-skills": at("../shared/src/harness-skills.ts"),
     "@oa/shared/secrets": at("../shared/src/secrets.ts"),
     "@oa/shared/streams": at("../shared/src/streams.ts"),

@@ -1414,3 +1414,69 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
     }
   });
 });
+
+it.each([
+  ["claude-desktop", "Local\\Packages\\Claude_123"],
+  ["claude-desktop", "Local\\AnthropicClaude"],
+  ["cursor", "Local\\Programs\\cursor\\Cursor.exe"],
+  ["codex", "tools\\codex.cmd"],
+  ["claude-code", "tools\\claude.bat"],
+  ["antigravity", "tools\\agy.exe"],
+  ["antigravity", ".gemini\\config"],
+])("discovers %s from %s before first launch", (id, file) => {
+  const homeDir = "C:\\Jo Doe";
+  const rows = detectConnectors({
+    platform: "win32",
+    env: {
+      homeDir,
+      appData: homeDir + "\\Roaming",
+      localAppData: homeDir + "\\Local",
+      path: "C:\\other;" + homeDir + "\\tools",
+    },
+    installedAppPaths: new Set([homeDir + "\\" + file]),
+    mcpUrl: "https://example.com/mcp",
+  });
+  expect(rows.find((row) => row.id === id)?.detected).toBe(true);
+});
+
+it("ignores ambient PATH and LOCALAPPDATA when probing an isolated home", () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "oa-isolated-"));
+  const windows = process.platform === "win32";
+  const host = join(homeDir, "host");
+  mkdirSync(join(host, "AnthropicClaude"), { recursive: true });
+  writeFileSync(join(host, windows ? "agy.exe" : "agy"), "");
+  vi.stubEnv("PATH", host);
+  vi.stubEnv("LOCALAPPDATA", host);
+  try {
+    const env = { homeDir, appData: join(homeDir, "Roaming") };
+    const options: DetectConnectorsOptions = {
+      platform: windows ? "win32" : "linux",
+      env,
+      applicationsDir: homeDir,
+      mcpUrl: "https://example.com/mcp",
+    };
+    const isolated = detectConnectors(options);
+    const injected = detectConnectors({
+      ...options,
+      env: { ...env, path: host, localAppData: host },
+    });
+    for (const id of windows
+      ? ["antigravity", "claude-desktop"]
+      : ["antigravity"]) {
+      expect(isolated.find((row) => row.id === id)?.detected).toBe(false);
+      expect(injected.find((row) => row.id === id)?.detected).toBe(true);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+it("requires a Cursor bundle on macOS despite leftover commands and profiles", () => {
+  const rows = detectConnectors({
+    platform: "darwin",
+    env: { homeDir: "/user", path: "/tools" },
+    installedAppPaths: new Set(["/tools/cursor", "/user/.cursor"]),
+    mcpUrl: "https://example.com/mcp",
+  });
+  expect(rows.find((r) => r.id === "cursor")?.detected).toBe(false);
+});

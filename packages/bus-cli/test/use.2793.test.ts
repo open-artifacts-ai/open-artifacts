@@ -125,6 +125,7 @@ describe("oa-bus use (#2793 S2)", () => {
     expect(await use({ name: "nope", none: false }, ctx)).toBe(1);
     expect(existsSync(foldersFile(ctx.home))).toBe(false);
     expect(await use({ name: "work", none: false }, ctx)).toBe(0);
+    expect(ctx.out().join(" ")).toContain("Restart sessions");
   });
 
   it("a single-instance home says so and writes nothing, but honors --none and restores with use main (#5288 H2)", async () => {

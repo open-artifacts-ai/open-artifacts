@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { daemonSocketPath, isNamedPipePath } from "@oa/bus-adapter-claude-code";
 import {
@@ -10,7 +11,9 @@ import {
   setJsoncValue,
 } from "@oa/bus-adapter-mcp-json";
 import { canonicalAddress, MAIN_INSTANCE } from "@oa/bus-daemon";
+import { splitWindowsCommandLine } from "@oa/bus-ipc";
 import { isProxy, proxyCommand } from "./machine-proxy.ts";
+import { windowsCommand } from "./windows-command.ts";
 
 /**
  * #1822: Claude Code runs a `headersHelper` command when it connects to an
@@ -41,9 +44,35 @@ const quote = (s: string) =>
 /** The helper command line for an entry; `tokenFile` keeps a token entry's Authorization. */
 export function proofHelper(
   busBin: string[],
-  // `tokenFile` is shell text taken from the old helper, so it stays as it was.
-  opts: { tokenFile?: string; busHome?: string; instance?: string },
+  // The old helper supplies shell text. Expand a leading tilde for Windows.
+  opts: {
+    tokenFile?: string;
+    busHome?: string;
+    instance?: string;
+    platform?: string;
+    userHome?: string;
+  },
 ): string {
+  if ((opts.platform ?? process.platform) === "win32") {
+    let file = opts.tokenFile;
+    if (file && file.length >= 2) {
+      if (file.startsWith("'") && file.endsWith("'"))
+        file = file.slice(1, -1).replaceAll("'\\''", "'");
+      else if (file.startsWith('"') && file.endsWith('"'))
+        file = file.slice(1, -1);
+    }
+    const token =
+      file && /^~[\\/]/.test(file)
+        ? win32.join(opts.userHome ?? homedir(), file.slice(2))
+        : file;
+    return windowsCommand([
+      ...busBin,
+      ...(opts.busHome ? ["--home", opts.busHome] : []),
+      PROOF_COMMAND,
+      ...(opts.instance ? [PROOF_INSTANCE_FLAG, opts.instance] : []),
+      ...(token ? ["--token-file", token] : []),
+    ]);
+  }
   const run = [
     ...(opts.busHome ? [`OA_BUS_HOME=${quote(opts.busHome)}`] : []),
     ...busBin.map(quote),
@@ -75,6 +104,10 @@ export function helperInstance(helper: string): string | undefined {
  * only ever adopted, refreshed or undone by the bus whose home it names.
  */
 export function helperHome(helper: string): string | undefined {
+  const args = splitWindowsCommandLine(helper);
+  const proof = args.indexOf(PROOF_COMMAND);
+  const home = args[proof - 1];
+  if (proof >= 3 && args[proof - 2] === "--home" && home) return resolve(home);
   const m = /(?:^|[ {])OA_BUS_HOME=('(?:[^']|'\\'')*'|\S+)/.exec(helper)?.[1];
   if (m === undefined) return undefined;
   return resolve(
@@ -321,8 +354,11 @@ const recordOf = (
 /** The token form's original, rebuilt from our own helper's `--token-file` (an adopted entry). */
 const adoptedOriginal = (helper: string): string | null => {
   const f = /^T=\$\(cat (.+?)\) && \{ /.exec(helper)?.[1];
-  return f
-    ? `T=$(cat ${f}) && printf '{"Authorization":"Bearer %s"}' "$T"`
+  const args = splitWindowsCommandLine(helper);
+  const file = args.at(-2) === "--token-file" ? args.at(-1) : undefined;
+  const token = f ?? (file ? quote(file) : undefined);
+  return token
+    ? `T=$(cat ${token}) && printf '{"Authorization":"Bearer %s"}' "$T"`
     : null;
 };
 
@@ -353,6 +389,7 @@ export function installProof(
   busHome?: string,
   opts: {
     guard?: boolean;
+    platform?: string;
     machine?: boolean;
     defaultName?: string | false;
     configDir?: string;
@@ -453,6 +490,7 @@ export function installProof(
     }
     const tokenFile = original?.match(TOKEN_HELPER)?.[1];
     const helper = proofHelper(busBin, {
+      ...(opts.platform ? { platform: opts.platform } : {}),
       ...(tokenFile ? { tokenFile } : {}),
       ...(busHome ? { busHome } : {}),
       ...(opts.instance ? { instance: opts.instance.name } : {}),

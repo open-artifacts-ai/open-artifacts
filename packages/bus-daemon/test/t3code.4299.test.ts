@@ -326,6 +326,9 @@ describe("#4299 project-root T3 Code threads", () => {
         reason: T3CODE_REFUSALS.t3code_no_workspace,
       });
     }
+    expect(t3codeRefusalKey(T3CODE_REFUSALS.t3code_windows_listener)).toBe(
+      "t3code_windows_listener",
+    );
     expect(t3codeRefusalKey(T3CODE_REFUSALS.t3code_no_workspace)).toBe(
       "t3code_no_workspace",
     );

@@ -623,6 +623,7 @@ async function launchDesktopForTest(opts: {
   env.CFFIXED_USER_HOME = homeDir;
   env.USERPROFILE = homeDir;
   env.APPDATA = join(homeDir, "AppData", "Roaming");
+  env.LOCALAPPDATA = join(homeDir, "AppData", "Local");
 
   return test.step("Launch isolated Electron", () =>
     electron.launch({

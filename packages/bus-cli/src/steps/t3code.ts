@@ -26,6 +26,7 @@ import {
   verifyT3CodeTokenHome,
   writeT3CodeToken,
 } from "@oa/bus-daemon";
+import { T3CODE_REFUSALS } from "@oa/bus-ipc";
 import { T3CODE_OAUTH_STEPS } from "../copy.ts";
 import type { Env } from "../term.ts";
 import type { Exec } from "./adapters.ts";
@@ -74,7 +75,7 @@ export type T3CodeInstallDeps = Pick<
   fetch?: typeof fetch;
   /** Opens the loopback OAuth authorization URL in a browser for PKCE auth_code fallback. */
   openBrowser?: (url: string) => Promise<boolean>;
-  /** Timeout for waiting on the loopback OAuth callback (ms); default 60_000. */
+  /** Timeout for waiting on the loopback OAuth callback (ms); default 300_000. */
   oauthTimeoutMs?: number;
   /** Skip CLI token issuance and explicitly authorize via interactive T3 Code MCP OAuth. */
   preferOAuth?: boolean;
@@ -460,7 +461,7 @@ async function tryMcpOAuthFallback(opts: {
     resolveCallback({ code });
   });
 
-  const timeoutMs = opts.oauthTimeoutMs ?? 60_000;
+  const timeoutMs = opts.oauthTimeoutMs ?? 300_000;
   let cbTimer: ReturnType<typeof setTimeout> | undefined;
 
   try {
@@ -626,6 +627,17 @@ async function tryMcpOAuthFallback(opts: {
 export async function installT3Code(
   deps: T3CodeInstallDeps,
 ): Promise<T3CodeInstallResult> {
+  if (
+    (deps.platform ?? process.platform) === "win32" &&
+    !deps.listeningFamilies &&
+    !deps.isListeningOnPort
+  ) {
+    return {
+      ok: false,
+      changed: false,
+      notes: [T3CODE_REFUSALS.t3code_windows_listener],
+    };
+  }
   const busDir = deps.busHome ?? join(deps.home, ".oa-bus");
   const t3Home = t3codeHome(deps.home, deps.env ?? {});
   const runtimeDeps: T3CodeLivenessDeps = {

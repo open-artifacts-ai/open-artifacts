@@ -301,6 +301,12 @@ export async function agyWatch(
   over: Partial<AgyWatchDeps> = {},
 ): Promise<number> {
   const deps = { ...defaults(ctx), ...over };
+  if (ctx.platform.startsWith("win32")) {
+    deps.log(
+      "Antigravity background delivery needs a POSIX shell. Run agy and oa-bus together on Linux or macOS.",
+    );
+    return 1;
+  }
   const agy = findAgy(deps.ppid, deps.proc);
   const agyStart = agy === undefined ? null : deps.procStart(agy);
   if (agy === undefined || agyStart === null) {

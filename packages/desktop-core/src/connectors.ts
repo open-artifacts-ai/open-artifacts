@@ -184,6 +184,8 @@ export class SymlinkRefusedError extends Error {
 export interface ConnectorPathEnv {
   homeDir: string;
   appData?: string;
+  localAppData?: string;
+  path?: string;
 }
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects NUL/control characters in paths

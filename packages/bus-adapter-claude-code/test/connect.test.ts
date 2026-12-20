@@ -306,6 +306,20 @@ describe("no-session reasons (#2364)", () => {
 });
 
 describe("daemonFailure T3 Code refusals", () => {
+  it("keeps the Windows listener remedy", () => {
+    const message = T3CODE_REFUSALS.t3code_windows_listener;
+    expect(
+      daemonFailure(
+        new HelloRefused({
+          v: 1,
+          id: "0",
+          type: "error",
+          code: "unauthorized",
+          message,
+        }),
+      ),
+    ).toContain("Run T3 Code and oa-bus together on Linux or macOS.");
+  });
   it("surfaces actionable T3CODE_REFUSALS and T3CODE_EXTRA_REFUSALS without swallowing --t3code-oauth", () => {
     for (const reason of [
       ...Object.values(T3CODE_REFUSALS),

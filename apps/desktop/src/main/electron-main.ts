@@ -1271,7 +1271,12 @@ export async function bootElectronDesktop(
   );
   const connectors = createConnectorEngine({
     ensureMemory: memory.ensure,
-    env: { homeDir, appData: process.env.APPDATA },
+    env: {
+      homeDir,
+      appData: process.env.APPDATA,
+      localAppData: process.env.LOCALAPPDATA,
+      path: process.env.PATH,
+    },
     platform,
     resources: resourcesDir,
     bus: busSupervisor,

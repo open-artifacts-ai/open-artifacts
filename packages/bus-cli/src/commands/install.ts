@@ -1,4 +1,5 @@
-import { dirname, join } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { dirname, join, win32 } from "node:path";
 import {
   canonicalHome,
   daemonSocketPath,
@@ -7,6 +8,7 @@ import {
 import { codexBinFile } from "@oa/bus-daemon";
 import { BUS_CMD, type StatusReply } from "@oa/bus-ipc";
 import { verifiedInstallHint } from "@oa/bus-protocol";
+import { installedConnector } from "@oa/shared/connector-detection";
 import { copyFor, installedForm, useBusCmd } from "../bus-cmd.ts";
 import {
   askDaemon,
@@ -179,7 +181,7 @@ export async function loginStep(
       const parsed = parseAddress(hub);
       sayErr(ctx, c.loginMismatch("hub" in parsed ? parsed.hub : undefined));
     } else if (e instanceof LoginFailed) {
-      // On Windows (where path-shim.ts skips creating an `oa-bus` PATH shim),
+      // On Windows before the launcher and PATH shim exist,
       // never tell a first-run user to run bare `oa-bus`: point to the
       // verified install command from `/llms.txt` instead (#4260).
       const retryOrigin =
@@ -235,7 +237,52 @@ async function harnessesStep(
   if (out.t3codeAuthFailed) t3codeFailure.set(ctx, out.t3codeAuthFailed);
   else t3codeFailure.delete(ctx);
   if (out.installed.length > 0) say(ctx, c.configured(out.installed));
-  else if (out.skipped.length === 0) say(ctx, c.noHarness());
+  else if (out.skipped.length === 0) {
+    const windows = ctx.platform.startsWith("win32");
+    const pathJoin = windows ? win32.join : join;
+    const desktop =
+      (!ctx.platform.startsWith("darwin") &&
+        (ctx.which("cursor") ||
+          existsSync(pathJoin(ctx.userHome, ".cursor")))) ||
+      existsSync(join(ctx.userHome, ".config", "Claude")) ||
+      existsSync(
+        join(ctx.userHome, "Library", "Application Support", "Claude"),
+      ) ||
+      existsSync(
+        join(
+          ctx.env.APPDATA ?? join(ctx.userHome, "AppData", "Roaming"),
+          "Claude",
+        ),
+      ) ||
+      (ctx.platform.startsWith("darwin") &&
+        ["Cursor.app", "Claude.app"].some((app) =>
+          existsSync(join("/Applications", app)),
+        )) ||
+      ["cursor", "claude-desktop"].some((id) =>
+        installedConnector(id, {
+          platform: windows ? "win32" : (ctx.platform.split(" ")[0] ?? ""),
+          home: ctx.userHome,
+          local:
+            ctx.env.LOCALAPPDATA ?? pathJoin(ctx.userHome, "AppData", "Local"),
+          path: ctx.env.PATH ?? ctx.env.Path,
+          join: pathJoin,
+          exists: existsSync,
+          entries: (dir) => {
+            try {
+              return readdirSync(dir);
+            } catch {
+              return [];
+            }
+          },
+        }),
+      );
+    if (desktop)
+      say(
+        ctx,
+        "Open Connectors in Open Artifacts Desktop to set up Cursor or Claude Desktop.",
+      );
+    else say(ctx, c.noHarness());
+  }
   if (out.sharedPiFile) say(ctx, c.sharedPiFile());
   if (out.codexNoWake) say(ctx, c.codexNoWake());
   if (out.hermesRestart) say(ctx, c.hermesRestart());
