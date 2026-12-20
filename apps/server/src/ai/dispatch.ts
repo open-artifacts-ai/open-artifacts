@@ -1,6 +1,7 @@
 import {
   type AnchorInput,
   COMMENT_BODY_MAX,
+  COMMENT_DELETED_BODY,
   HOSTED_AI_DEFAULT_MODEL,
   type HostedAiAskInput,
   type HostedAiAskResult,
@@ -116,7 +117,11 @@ async function threadContext(args: {
   let end = comments.length;
   if (commentId) {
     end = comments.findIndex((c) => c.id === commentId);
-    if (end < 0) throw new ApiError("not_found", "Comment unavailable.");
+    if (
+      end < 0 ||
+      (comments[end].body === COMMENT_DELETED_BODY && !comments[end].typed)
+    )
+      throw new ApiError("not_found", "Comment unavailable.");
   } else {
     // Older queued jobs did not store their triggering comment ID.
     for (let i = comments.length - 1; i >= 0; i--) {
@@ -493,7 +498,10 @@ export async function executeHostedAiCommentReplyJob(args: {
         err.code === "hosted_ai_credits_exhausted" ||
         err.code === "ai_unavailable")
     ) {
-      replyText = err.message;
+      replyText =
+        err.code === "ai_unavailable"
+          ? "Assistant is temporarily unavailable. Try again in a moment."
+          : "There are not enough AI credits for this request. Check the workspace balance before trying again.";
     } else if (err instanceof ApiError && err.code === "rate_limited") {
       replyText = "Too many requests. Wait a minute and try again.";
     } else {

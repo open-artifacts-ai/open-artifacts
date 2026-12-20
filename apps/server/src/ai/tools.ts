@@ -1,5 +1,4 @@
 import {
-  AskInputSchema,
   anchorInputSchema,
   DOC_ENTRY,
   EditDocBodySchema,
@@ -54,7 +53,7 @@ import {
 } from "../services/memory.js";
 import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
-import { hostedInputs } from "./tool-inputs.js";
+import { hostedAsk, hostedInputs } from "./tool-inputs.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
 /**
@@ -486,7 +485,7 @@ const AddCommentArgs = z.strictObject({
   threadId: IdSchema.optional(),
   body: z.string().trim().min(1).max(2000),
   anchor: anchorInputSchema.optional(),
-  ask: AskInputSchema.optional(),
+  ask: hostedAsk.optional(),
 });
 
 export function commentAccessContext(
@@ -539,7 +538,7 @@ function formatError(e: unknown): HostedAiToolOutcome {
     ok: false,
     output: {
       error: "tool_failed",
-      message: e instanceof Error ? e.message : "Tool execution failed.",
+      message: "Tool execution failed.",
     },
   };
 }
