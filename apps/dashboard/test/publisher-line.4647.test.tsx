@@ -1,5 +1,8 @@
 import {
   type ArtifactAgent,
+  HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_AGENT_NAME,
+  HOSTED_AI_ATTRIBUTION_PRODUCT,
   type PageAgent,
   R,
   VersionInfoSchema,
@@ -302,4 +305,90 @@ it("renders HostedAiMark (zero animal tiles) when the publisher agent is hosted 
   ).toBeGreaterThan(0);
   expect(sheet.querySelectorAll("[data-animal]")).toHaveLength(0);
   expect(sheet.querySelectorAll('[data-avatar="agent"]')).toHaveLength(0);
+});
+
+it("shows @Assistant as the linked agent with HostedAiMark and allows switching or unlinking (#5424)", async () => {
+  const assistantPageAgent: PageAgent = {
+    key: HOSTED_AI_AGENT_KEY,
+    name: HOSTED_AI_AGENT_NAME,
+    me: true,
+    for: "Ada",
+    hosted: true,
+    linked: true,
+    product: HOSTED_AI_ATTRIBUTION_PRODUCT,
+  };
+  const assistantRoster: ArtifactAgent = {
+    ...assistantPageAgent,
+    online: true,
+    state: "online",
+    owner: null,
+    machine: null,
+  };
+  const sent: unknown[] = [];
+  const page = arts[0];
+  if (!page) throw Error("missing page");
+  server.use(
+    http.put(`*${R.artifactLinkedAgent(page.id)}`, async ({ request }) => {
+      sent.push(await request.json());
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  const { sheet } = show({
+    pageAgent: assistantPageAgent,
+    override: assistantPageAgent,
+    roster: [assistantRoster, current],
+    p: { ...publisher, agent: null },
+  });
+  const ui = within(sheet);
+  expect(await ui.findByText("Online")).toBeVisible();
+  expect(ui.getByText(HOSTED_AI_ATTRIBUTION_PRODUCT)).toBeVisible();
+  expect(
+    sheet.querySelectorAll("[data-hosted-ai-mark]").length,
+  ).toBeGreaterThan(0);
+  expect(sheet.querySelectorAll("[data-animal]")).toHaveLength(0);
+  expect(sheet.querySelectorAll("[data-app-mark]")).toHaveLength(0);
+
+  fireEvent.click(ui.getByRole("button", { name: "Change" }));
+  expect(await ui.findByText("Choose agent")).toBeVisible();
+  fireEvent.click(ui.getByRole("button", { name: "Unlink agent" }));
+  await vi.waitFor(() => {
+    expect(sent).toEqual([{ agentKey: null }]);
+  });
+});
+
+it("picks @Assistant in the Relink picker and sends HOSTED_AI_AGENT_KEY (#5424)", async () => {
+  const assistantRoster: ArtifactAgent = {
+    key: HOSTED_AI_AGENT_KEY,
+    name: HOSTED_AI_AGENT_NAME,
+    hosted: true,
+    linked: true,
+    product: HOSTED_AI_ATTRIBUTION_PRODUCT,
+    online: true,
+    state: "online",
+    owner: null,
+    machine: null,
+  };
+  const sent: unknown[] = [];
+  const page = arts[0];
+  if (!page) throw Error("missing page");
+  server.use(
+    http.put(`*${R.artifactLinkedAgent(page.id)}`, async ({ request }) => {
+      sent.push(await request.json());
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  const { sheet } = show({
+    pageAgent: undefined,
+    override: null,
+    roster: [assistantRoster],
+    p: { ...publisher, agent: null },
+  });
+  const ui = within(sheet);
+  fireEvent.click(ui.getByRole("button", { name: "Link agent" }));
+  const row = await ui.findByRole("button", { name: /Assistant/ });
+  expect(row.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
+  fireEvent.click(row);
+  await vi.waitFor(() => {
+    expect(sent).toEqual([{ agentKey: HOSTED_AI_AGENT_KEY }]);
+  });
 });

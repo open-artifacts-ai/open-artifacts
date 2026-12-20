@@ -1593,6 +1593,7 @@ export const useRelinkAgent = (artifactId: string) => {
               name: agent.name,
               me: true,
               for: qc.getQueryData<Me>(qk.me)?.user.name ?? "Member",
+              ...(agent.hosted ? { hosted: true } : {}),
               linked: agent.linked,
               product: agent.product,
               appKind: agent.appKind,

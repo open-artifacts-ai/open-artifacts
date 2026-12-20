@@ -9,6 +9,7 @@ import {
   NOTICE_SENDER,
   viewerPath,
 } from "@oa/shared";
+import { isHostedAiAgentKey } from "../ai/identity.js";
 import { canConnect } from "../auth/agents.js";
 import {
   type ArtifactRow,
@@ -81,7 +82,12 @@ async function targetFor(
   const target = await pagePublisher(env, a, { kind: "user", id: actor });
   // A relink by another editor, a recycled name or an unverified publisher
   // must never redirect user data to a different person or session.
-  if (!target?.identityId || target.userId !== a.ownerId || !target.linked)
+  if (
+    !target?.identityId ||
+    target.userId !== a.ownerId ||
+    !target.linked ||
+    isHostedAiAgentKey(target.key)
+  )
     return null;
   return { ...target, identityId: target.identityId };
 }

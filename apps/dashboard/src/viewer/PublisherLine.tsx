@@ -7,7 +7,12 @@
  * #4286: when the relink flag is on and the user is an editor, the popover
  * shows relink controls instead of the read-only version info.
  */
-import type { ArtifactAgent, ArtifactSummary, PageAgent } from "@oa/shared";
+import {
+  type ArtifactAgent,
+  type ArtifactSummary,
+  HOSTED_AI_AGENT_KEY,
+  type PageAgent,
+} from "@oa/shared";
 import {
   Popover,
   PopoverAnchor,
@@ -25,6 +30,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { HostedAiMark } from "../ai/HostedAiBits";
 import { useArtifactAgents } from "../api/comments";
 import { useRelinkAgent } from "../api/queries";
 import { AppMark, tidyToken } from "../bus/AgentApp";
@@ -274,15 +280,22 @@ function AgentIdentity({
   online?: boolean;
   published?: boolean;
 }) {
+  const isHosted =
+    agent.hosted === true ||
+    ("key" in agent && agent.key === HOSTED_AI_AGENT_KEY);
   const harness = agent.product || tidyToken(agent.appKind ?? "");
   const host = machine?.trim();
   return (
     <div className="flex min-w-0 flex-1 items-start gap-[9px]">
       <span className="relative shrink-0 [&>[data-avatar]]:rounded-lg">
-        <AgentTile
-          size={28}
-          animal={agent.linked && agent.animal ? agent.animal : null}
-        />
+        {isHosted ? (
+          <HostedAiMark size="lg" />
+        ) : (
+          <AgentTile
+            size={28}
+            animal={agent.linked && agent.animal ? agent.animal : null}
+          />
+        )}
         {online && (
           <span
             aria-hidden="true"
@@ -305,14 +318,16 @@ function AgentIdentity({
         </div>
         {harness && (
           <div className="flex items-start gap-1 text-[12px] leading-4 text-[var(--oa-text-muted)]">
-            <span aria-hidden="true" className="mt-0.5 flex shrink-0">
-              <AppMark
-                product={agent.product}
-                kind={agent.appKind}
-                name={harness}
-                className="size-3"
-              />
-            </span>
+            {!isHosted && (
+              <span aria-hidden="true" className="mt-0.5 flex shrink-0">
+                <AppMark
+                  product={agent.product}
+                  kind={agent.appKind}
+                  name={harness}
+                  className="size-3"
+                />
+              </span>
+            )}
             <span>
               {harness}
               {host ? ` · ${host}` : ""}
@@ -491,6 +506,7 @@ function RelinkPopoverContent({
                 liveMatch?.product || liveMatch?.appKind
                   ? {
                       ...pageAgent,
+                      ...(liveMatch.hosted ? { hosted: true } : {}),
                       product: liveMatch.product,
                       appKind: liveMatch.appKind,
                     }
@@ -582,6 +598,10 @@ export function PublisherLine({
             agent: {
               name: artifact.linkedAgent.name,
               version: null,
+              ...(artifact.linkedAgent.hosted ||
+              artifact.linkedAgent.key === HOSTED_AI_AGENT_KEY
+                ? { hosted: true }
+                : {}),
               linked: artifact.linkedAgent.linked,
               product: artifact.linkedAgent.product,
               appKind: artifact.linkedAgent.appKind,
