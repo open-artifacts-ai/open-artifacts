@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.565.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.564.0...v0.565.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** bind Design changes to single-use previews and exact versions ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5401](https://github.com/open-artifacts-ai/open-artifacts/issues/5401)) ([5f73d38](https://github.com/open-artifacts-ai/open-artifacts/commit/5f73d38d046935a22b62bc0a00d87c8d16cbc7dd))
+
+
+### Bug Fixes
+
+* **billing,ai:** fail closed on legacy $5/$20 auto-reload packs ([#5420](https://github.com/open-artifacts-ai/open-artifacts/issues/5420)) ([#5422](https://github.com/open-artifacts-ai/open-artifacts/issues/5422)) ([58cf48b](https://github.com/open-artifacts-ai/open-artifacts/commit/58cf48b6e0e35c194ef9dc927deaeb21bd91b6ea))
+
 ## [0.564.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.563.0...v0.564.0) (2026-12-20)
 
 
