@@ -441,7 +441,9 @@ export async function runHostedAiTurn(
 
     // Draft creation cannot use a remote result for a write in this turn.
     const draft = entryPoint === "draft" ? opts.draftTarget : undefined;
-    const remote = connectorTools(agent && !draft ? await agent.servers() : []);
+    const remote = connectorTools(
+      agent && entryPoint !== "draft" ? await agent.servers() : [],
+    );
     const bus =
       flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
         ? { attempts: 0, sent: 0 }
@@ -581,6 +583,23 @@ export async function runHostedAiTurn(
         finalReply = res.toolCalls.length
           ? "SKIP"
           : res.content.trim() || "SKIP";
+        break;
+      }
+      // Never publish a provider's partial text or preamble. Adapters may
+      // discard invalid calls even when the reported finish reason is stop.
+      if (
+        entryPoint === "draft" &&
+        (res.rejectedToolCall ||
+          !(
+            res.finishReason === null ||
+            res.finishReason === "stop" ||
+            res.finishReason === "end_turn" ||
+            (res.toolCalls.length > 0 &&
+              (res.finishReason === "tool-calls" ||
+                res.finishReason === "tool_calls"))
+          ))
+      ) {
+        stoppedReason = "unavailable";
         break;
       }
       if (res.toolCalls.length === 0) {

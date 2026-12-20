@@ -9,8 +9,16 @@ import {
   type HostedAiDraftResult,
   type Member,
 } from "@oa/shared";
-import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
+import {
+  callerOf,
+  canCtx,
+  capOfCaller,
+  meetsLevel,
+  planOfMember,
+  publishTarget,
+} from "../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
@@ -18,6 +26,7 @@ import {
   authorizePage,
   broadcastAiStatus,
   enqueueHostedAiCommentReply,
+  folderTarget,
   mintHostedAiJobCaller,
   type PageProof,
   type RequestCaller,
@@ -30,7 +39,9 @@ import {
   type CommentWho,
   listThread,
 } from "../services/comments.js";
+import { isFoldersEnabled } from "../services/folders.js";
 import { isOutsideUser } from "../services/mention-guards.js";
+import { requireSpaces } from "../services/spaces.js";
 import { BUS_ACK, type BusPeerMessage, busCaller } from "./bus.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import { type HostedAiStatusUpdate, runHostedAiTurn } from "./loop.js";
@@ -346,6 +357,19 @@ export async function runHostedAiDraft(args: {
       "Only team members can draft with @Assistant.",
     );
   }
+  // Check explicit destinations before spending credits. Publish still
+  // checks the live rights and destination at the actual write.
+  let spaceId = input.spaceId;
+  if (input.folderId) {
+    if (!(await isFoldersEnabled(env, callerOf(user), exec)))
+      throw new ApiError("not_found", "Not found");
+    spaceId = (await folderTarget(env, user, input.folderId, spaceId)).spaceId;
+  }
+  if (spaceId && spaceId !== user.id) {
+    requireSpaces(env);
+    requireTeamPlan(planOfMember(user));
+    await publishTarget(env, callerOf(user), spaceId, "create");
+  }
   const requestedFormat = input.format ?? "markdown";
   const requestedVisibility = input.visibility ?? "private";
   const titleHint = input.title ?? deriveDraftTitle(input.prompt);
@@ -354,7 +378,7 @@ export async function runHostedAiDraft(args: {
     title: titleHint,
     format: requestedFormat,
     visibility: requestedVisibility,
-    ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+    ...(spaceId ? { spaceId } : {}),
     ...(input.folderId ? { folderId: input.folderId } : {}),
     message: "Drafted with @Assistant",
   };

@@ -831,6 +831,70 @@ it.each([
   },
 );
 
+it("preserves an invalid provider call even with a stop reason and nonempty preamble", async () => {
+  const { generateStep } = await import("../src/ai/provider.js");
+  const run = vi.fn(async () =>
+    Response.json({
+      id: "test",
+      object: "chat.completion",
+      created: 123,
+      model: "gpt-6.1-terra",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "Let me check first.",
+            tool_calls: [
+              {
+                id: "bad",
+                type: "function",
+                function: { name: "unknown_tool", arguments: "{}" },
+              },
+            ],
+          },
+          finish_reason: "stop",
+        },
+      ],
+      usage: { prompt_tokens: 120, completion_tokens: 10, total_tokens: 130 },
+    }),
+  );
+  const gateway = vi.fn(() => ({ run }));
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockImplementation(async (input) =>
+      generateStep(
+        {
+          ...env,
+          AI: { gateway } as unknown as Ai,
+          AI_GATEWAY_ID: "billing",
+        } as Env,
+        { ...input, model: "gpt-6.1-terra" },
+      ),
+    );
+  const pages = () =>
+    env.DB.prepare("SELECT id FROM artifacts WHERE owner_id=? ORDER BY id")
+      .bind(alice.userId)
+      .all()
+      .then((r) => r.results);
+  const before = await pages();
+  const result = await request(
+    R.aiDraft,
+    "POST",
+    { prompt: "Draft my plan" },
+    alice.cookie,
+    { ...on, AI: { run: vi.fn() } as unknown as Ai },
+  );
+  expect(result.status).toBe(503);
+  expect(step).toHaveBeenCalledOnce();
+  expect(await step.mock.results[0].value).toMatchObject({
+    content: "Let me check first.",
+    rejectedToolCall: true,
+    toolCalls: [],
+  });
+  expect(await pages()).toEqual(before);
+});
+
 it("keeps remote tools out of draft creation and refuses a forged call", async () => {
   const { calls } = mockServer();
   const c = await create("Draft server");
