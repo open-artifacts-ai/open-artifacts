@@ -774,6 +774,7 @@ export async function commitDesign(
   command: Apply | Undo,
   agent: AgentAttr | null,
   ctx?: Ctx,
+  options?: { exactBase: boolean },
 ) {
   await requireDesignEnabled(env, who, ctx);
   const htmlEnabled = await isDesignHtmlArtboardsEnabled(env, who, ctx);
@@ -802,6 +803,14 @@ export async function commitDesign(
     if (!state.current || !state.base || !state.authority)
       throw new Error("native command state missing");
     const current = state.current;
+    // A hosted preview describes one version. A retry may never rebase
+    // the preview, even if a concurrent edit touched a disjoint field.
+    if (
+      options?.exactBase &&
+      "baseVersion" in command &&
+      current.version !== command.baseVersion
+    )
+      throw conflict(current, []);
     let changes: Change[];
     let dependencies: Guard[] = [];
     let component: ReturnType<typeof compileDesignComponent> | undefined;

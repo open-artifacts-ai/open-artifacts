@@ -59,6 +59,7 @@ import { search } from "../services/search.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BUS_TEXT_LIMIT, BusSend, MAX_BUS_SENDS } from "./bus.js";
+import { designWrite } from "./design-tools.js";
 import { folderWrite, isFolderWrite } from "./folder-tools.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
 import { publishSlides } from "./slide-authoring.js";
@@ -735,6 +736,26 @@ export async function executeHostedAiTool(
         end = Math.floor(end * 0.75);
       }
     } catch (error) {
+      return formatError(error);
+    }
+  }
+  if (toolName === "design_apply") {
+    try {
+      const result = await designWrite(ctx, rawArgs);
+      return {
+        ok: true,
+        output: {
+          content: wrapUntrustedContent(toolName, JSON.stringify(result)),
+        },
+      };
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "version_conflict")
+        return formatError(
+          new ApiError(
+            "version_conflict",
+            "Inspect the current Design before previewing again.",
+          ),
+        );
       return formatError(error);
     }
   }

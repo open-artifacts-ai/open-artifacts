@@ -21,6 +21,11 @@ import { callerOf, withCap } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
+import {
+  commitDesign,
+  createDesign,
+  inspectDesign,
+} from "../src/services/design.js";
 import { createSealedFolder } from "../src/services/folders.js";
 import { saveMemory } from "../src/services/memory.js";
 import { createSpace, putSpaceMember } from "../src/services/spaces.js";
@@ -372,6 +377,180 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const { id } = (await other.json()) as { id: string };
     expect((await run(ctx, { ...d, id, expectedVersion: 1 })).ok).toBe(false);
     expect(ctx.effects.published).toHaveLength(1);
+  });
+  const designFlags = `${on},design.enabled=true,ai.workspace_reads=true`;
+  async function board(native = false) {
+    const ctx = context(actor, hosted, designFlags);
+    const layer = crypto.randomUUID();
+    const { id } = await createDesign(
+      ctx.env,
+      ctx.caller,
+      {
+        requestId: crypto.randomUUID(),
+        title: "Board",
+        ...(native
+          ? {
+              pages: [
+                {
+                  id: crypto.randomUUID(),
+                  name: "Home",
+                  boards: [
+                    {
+                      id: crypto.randomUUID(),
+                      name: "Welcome",
+                      device: "mobile" as const,
+                      elements: [
+                        {
+                          id: layer,
+                          kind: "text" as const,
+                          label: "Hello",
+                          appearance: { color: "#ffff00", fontSize: 18 },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }
+          : { template: "sample" as const }),
+      },
+      ctx.agent,
+    );
+    const read = () => inspectDesign(ctx.env, ctx.caller, id);
+    const initial = await read();
+    const change = {
+      field: "token.spacing",
+      revision: initial.fields["token.spacing"].revision,
+      value: 31,
+    };
+    const preview = { id, mode: "preview", baseVersion: 1, changes: [change] };
+    const call = (input: Record<string, unknown>, target = ctx) =>
+      executeHostedAiTool(target, "design_apply", input);
+    const prepare = async (input: Record<string, unknown> = preview) => {
+      const result = await call(input);
+      expect(result).toMatchObject({ ok: true });
+      const raw = String(result.output.content).split("\n")[1] ?? "";
+      const plan = JSON.parse(raw);
+      expect(plan.applied).toBe(false);
+      return { id, mode: "apply", previewId: plan.previewId };
+    };
+    return { ctx, id, layer, read, initial, change, preview, prepare, call };
+  }
+  it("binds a single-use preview to one caller, page, turn and version", async () => {
+    const b = await board();
+    const receipt = await b.prepare();
+    expect((await b.read()).version).toBe(1);
+    expect(b.ctx.effects.published).toEqual([]);
+    expect(
+      (await b.call(receipt, context(actor, hosted, designFlags))).ok,
+    ).toBe(false);
+    expect((await b.call({ ...receipt, changes: [b.change] })).ok).toBe(false);
+    const results = await Promise.all([b.call(receipt), b.call(receipt)]);
+    expect(results.filter((x) => x.ok)).toHaveLength(1);
+    expect((await b.read()).fields["token.spacing"].value).toBe(31);
+    expect(b.ctx.effects.published).toHaveLength(1);
+    expect((await b.call(receipt)).ok).toBe(false);
+    expect((await b.call(b.preview)).ok).toBe(false);
+  });
+  it("checks permissions and flags again and refuses to rebase after an unrelated edit", async () => {
+    const b = await board();
+    const { ctx } = b;
+    expect(
+      (await b.call(b.preview, context(other, hosted, designFlags))).ok,
+    ).toBe(false);
+    for (const flags of [
+      on,
+      designFlags.replace("design.enabled=true", "design.enabled=false"),
+      designFlags.replace(
+        "ai.workspace_reads=true",
+        "ai.workspace_reads=false",
+      ),
+      designFlags.replace(
+        "ai.guarded_authoring=true",
+        "ai.guarded_authoring=false",
+      ),
+    ]) {
+      const receipt = await b.prepare();
+      ctx.env.FLAG_OVERRIDES = flags;
+      expect(
+        authoringTools([], await runtimeFlags(ctx.env, actor)).some(
+          (t) => t.function.name === "design_apply",
+        ),
+      ).toBe(false);
+      expect((await b.call(receipt)).ok).toBe(false);
+      ctx.env.FLAG_OVERRIDES = designFlags;
+    }
+    const receipt = await b.prepare();
+    await commitDesign(
+      ctx.env,
+      ctx.caller,
+      b.id,
+      {
+        requestId: crypto.randomUUID(),
+        baseVersion: 1,
+        changes: [
+          {
+            field: "welcome.action.label",
+            revision: b.initial.fields["welcome.action.label"].revision,
+            value: "Unrelated",
+          },
+        ],
+      },
+      ctx.agent,
+    );
+    expect((await b.call(receipt)).ok).toBe(false);
+    expect((await b.read()).version).toBe(2);
+    await expect(
+      commitDesign(
+        ctx.env,
+        ctx.caller,
+        b.id,
+        {
+          requestId: crypto.randomUUID(),
+          baseVersion: 1,
+          changes: [
+            { field: "token.spacing", revision: b.change.revision, value: 31 },
+          ],
+        },
+        ctx.agent,
+        undefined,
+        { exactBase: true },
+      ),
+    ).rejects.toMatchObject({ code: "version_conflict" });
+    expect((await b.read()).version).toBe(2);
+    expect(ctx.effects.published).toEqual([]);
+  });
+  it("rejects stale revisions and destructive fields and merges only selected native style properties", async () => {
+    const b = await board(true);
+    const state = b.initial.native;
+    if (!state) throw new Error("Missing native board");
+    const label = {
+      field: `element.${b.layer}`,
+      revision: state.elements[b.layer]?.revision,
+      value: "Revised",
+    };
+    const style = {
+      field: `appearance.${b.layer}`,
+      revision: state.appearance?.[b.layer]?.revision,
+      value: { color: "#ff00ff" },
+    };
+    for (const changes of [
+      [{ ...label, revision: crypto.randomUUID() }],
+      [label, label],
+      [{ ...label, value: null }],
+      [{ ...label, field: "layout" }],
+      [{ ...style, value: { image: "bad" } }],
+    ]) {
+      expect((await b.call({ ...b.preview, changes })).ok).toBe(false);
+    }
+    const receipt = await b.prepare({ ...b.preview, changes: [label, style] });
+    expect((await b.call(receipt)).ok).toBe(true);
+    const next = (await b.read()).native;
+    expect(next?.elements[b.layer]?.value).toBe("Revised");
+    expect(next?.appearance?.[b.layer]?.value).toMatchObject({
+      color: "#ff00ff",
+      fontSize: 18,
+    });
   });
   async function page() {
     const res = await api(app as never, R.artifacts, cookie, {

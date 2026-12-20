@@ -11,6 +11,7 @@ import { ApiError } from "../http/errors.js";
 import { authorizePage } from "../page-reads/index.js";
 import { listVersions } from "../services/artifacts.js";
 import { currentAuthor, unavailable } from "./author-access.js";
+import { designTools } from "./design-tools.js";
 import { folderTools } from "./folder-tools.js";
 import { slideDescription, slideFields, slidesOn } from "./slide-authoring.js";
 import type { HostedAiToolContext } from "./tools.js";
@@ -70,7 +71,7 @@ export function authoringTools(
       },
     };
   });
-  return [...revised, ...folderTools(flags)];
+  return [...revised, ...folderTools(flags), ...designTools(flags)];
 }
 
 export async function revisionAuthor(
