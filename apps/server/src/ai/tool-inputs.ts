@@ -1,4 +1,3 @@
-import { BLOCK_FORMATS, INLINE_MARKS, MAX_OPS } from "@oa/doc-ops";
 import {
   ANCHOR_LIMITS,
   ASK_DETAIL_MAX,
@@ -15,37 +14,6 @@ import { z } from "zod";
 // Compact model-facing shapes. Keep enforcement in the shared input validators
 // and Doc service. Do not advertise action approval or cross-user routing here.
 const text = z.string();
-const quoteContext = { prefix: text.optional(), suffix: text.optional() };
-const insert = { op: z.enum(["insert"]), markdown: text };
-const ops = z
-  .array(
-    z.union([
-      z.strictObject({
-        op: z.enum(["replace"]),
-        quote: text,
-        with: text,
-        ...quoteContext,
-      }),
-      z.strictObject({ ...insert, before: text, ...quoteContext }),
-      z.strictObject({ ...insert, after: text, ...quoteContext }),
-      z.strictObject({ ...insert, at: z.enum(["start", "end"]) }),
-      z.strictObject({ op: z.enum(["delete"]), quote: text, ...quoteContext }),
-      z.strictObject({
-        op: z.enum(["format"]),
-        quote: text,
-        ...quoteContext,
-        mark: z.enum([...INLINE_MARKS, ...BLOCK_FORMATS]),
-        href: text.optional().describe("Required to add a link."),
-        remove: z.boolean().optional().describe("Remove an inline mark."),
-      }),
-    ]),
-  )
-  .min(1)
-  .max(MAX_OPS)
-  .describe(
-    "Use a unique visible quote from the Doc. Disambiguate with prefix and suffix. Format is unavailable in suggestion mode.",
-  );
-
 const version = z.int().min(1).optional();
 const fraction = z.number().min(0).max(1);
 const anchor = z
@@ -105,7 +73,6 @@ function schema(input: z.ZodType) {
 }
 
 export const hostedInputs = {
-  ops: schema(ops),
   anchor: schema(anchor),
   ask: schema(ask),
 };
