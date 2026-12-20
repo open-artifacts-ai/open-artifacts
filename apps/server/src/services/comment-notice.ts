@@ -3,6 +3,20 @@ import { isId } from "@oa/shared";
 /** #3649: never solicit an acknowledgement, even for an ask pick. */
 export const THREAD_ONLY =
   "Replies stay in-thread. No chat, peer sync or text acks.";
+/** #5264: answered Ask cards already show delivery; do not post confirmation replies. */
+export const NO_CONFIRM_REPLY =
+  "Do not comment to confirm receipt, filing, or dispatch (the card already shows delivery; silent react_to_comment at most, or nothing). Comment only for a blocker, question, or finished deliverable.";
+/** #5264: CC'd peers on an answered Ask act quietly without thread comments. */
+export const ASK_UPDATE_QUIET =
+  "Act quietly; do not comment in this thread (silent react_to_comment at most). Comment only if blocked.";
+
+export function hasThreadGuard(text: string): boolean {
+  return (
+    text.includes(THREAD_ONLY) ||
+    text.includes(NO_CONFIRM_REPLY) ||
+    text.includes(ASK_UPDATE_QUIET)
+  );
+}
 const NO_APPROVAL =
   "No approval. Hard-to-undo or outward steps need your user's pick on an ask.";
 const PICK_ONLY =
@@ -20,6 +34,7 @@ type Ids = { threadId?: string; commentId?: string; artifactId?: string };
 type Notice = {
   label: string;
   guard: string;
+  thread?: string;
   words?: string;
   reply?: "ask" | "comment";
   read?: string;
@@ -63,7 +78,7 @@ function render(n: Notice, version: number, url: string, ids?: Ids): string {
       `${n.read ?? "Read only this thread."} list_comments ${JSON.stringify({ id, threadId, commentId })}`,
     );
   }
-  lines.push(THREAD_ONLY, n.guard);
+  lines.push(n.thread ?? THREAD_ONLY, n.guard);
   return lines.join("\n");
 }
 
@@ -99,9 +114,11 @@ export function commentNoticeText(
       notice.guard = OWN_WORDS_TAIL;
     } else if (fromYourUser) {
       notice.label = "USER_PICK answered";
+      notice.thread = NO_CONFIRM_REPLY;
       notice.guard = PICK_ONLY;
     } else if (workChoice) {
       notice.label = "WORK_CHOICE answered";
+      notice.thread = NO_CONFIRM_REPLY;
       notice.guard = WORK_ONLY;
     }
   } else {
@@ -169,6 +186,7 @@ export function askUpdateText(
       label: `ASK_UPDATE ${update.kind}`,
       read,
       guard,
+      ...(update.kind === "answered" ? { thread: ASK_UPDATE_QUIET } : {}),
       ...(pictures ? { pictures } : {}),
     },
     version,

@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.547.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.1...v0.547.0) (2026-12-20)
+
+
+### Features
+
+* **dashboard:** apply compact Inbox sizing to Agents and profiles ([#5283](https://github.com/open-artifacts-ai/open-artifacts/issues/5283)) ([#5294](https://github.com/open-artifacts-ai/open-artifacts/issues/5294)) ([580fb31](https://github.com/open-artifacts-ai/open-artifacts/commit/580fb31640e3d41d0d5dfdebcf4b43196b293e02))
+
+
+### Bug Fixes
+
+* **ai:** raise Assistant turn limits and discourage searches for missing tools ([#5284](https://github.com/open-artifacts-ai/open-artifacts/issues/5284)) ([fe2d779](https://github.com/open-artifacts-ai/open-artifacts/commit/fe2d779d47e7461ed8e9430f4d73eabbabfae90f))
+
+## [0.546.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.0...v0.546.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **asks:** forbid confirmation/dispatch replies on answered Ask cards ([#5264](https://github.com/open-artifacts-ai/open-artifacts/issues/5264)) ([#5268](https://github.com/open-artifacts-ai/open-artifacts/issues/5268)) ([8ba5ede](https://github.com/open-artifacts-ai/open-artifacts/commit/8ba5ede4a83b11d59d94371ef7c14f39463c7218))
+* **push:** show resolved agent/role display name in push notifications ([#5269](https://github.com/open-artifacts-ai/open-artifacts/issues/5269)) ([#5270](https://github.com/open-artifacts-ai/open-artifacts/issues/5270)) ([a59935f](https://github.com/open-artifacts-ai/open-artifacts/commit/a59935f044439724f95bcf11b23ac7670cc63e66))
+
 ## [0.546.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.2...v0.546.0) (2026-12-20)
 
 

@@ -347,7 +347,7 @@ const faceViewer = (v: CommentViewer, hostedInstall?: boolean): FaceViewer => ({
 const rateKeyOf = (w: CommentWho): string =>
   w.kind === "user" ? `u:${w.id}` : w.rate;
 
-const actorOf = (w: CommentWho): StoredActor =>
+const actorOf = (w: CommentWho, author?: StoredParticipant): StoredActor =>
   w.kind === "user"
     ? {
         kind: "user",
@@ -368,6 +368,9 @@ const actorOf = (w: CommentWho): StoredActor =>
                         name: w.agent.identity.name,
                         kind: w.agent.identity.kind,
                         namespace: w.agent.identity.namespace,
+                        ...(author && roleIdFromKey(author.key)
+                          ? { roleName: author.name }
+                          : {}),
                       },
                     }
                   : {}),
@@ -3813,6 +3816,7 @@ async function addThreadInner(
   const pageIdentity = page
     ? r.extras?.mentions?.find((m) => m.key === page.key)?.identity
     : undefined;
+  const [author] = await authorParticipant(env, a.id, who);
   const participants = [
     ...r.participants,
     ...(page
@@ -3824,7 +3828,7 @@ async function addThreadInner(
           },
         ]
       : []),
-    ...(await authorParticipant(env, a.id, who)),
+    ...(author ? [author] : []),
   ];
   // #2508: the pictures are claimed (yours, uploaded, unused, this page)
   // before the comment is written, and given back if it never is.
@@ -3847,7 +3851,7 @@ async function addThreadInner(
               commentId: opts.preallocatedIds.commentId,
             }
           : {}),
-        actor: actorOf(who),
+        actor: actorOf(who, author),
         rate: rateKeyOf(who),
         counted: true,
         anchor,
@@ -4334,7 +4338,7 @@ async function addReplyInner(
   );
   let c: StoredComment & { replayed?: true };
   try {
-    const actor = actorOf(who);
+    const actor = actorOf(who, me);
     c = await call(() =>
       stub(env, artifactId).commentsReply({
         mobile: opts.mobile,

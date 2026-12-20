@@ -109,6 +109,8 @@ export type StoredActor = {
       identityId: string;
       name: string;
       kind: string;
+      /** Verified role held at posting, retained for deferred notifications. */
+      roleName?: string;
       /** #4600: proved project at write time. Absent on older comments. */
       namespace?: string;
     };
