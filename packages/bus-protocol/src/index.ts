@@ -16,3 +16,4 @@ export * from "./refs.ts";
 export * from "./rename.ts";
 export * from "./semver.ts";
 export * from "./status.ts";
+export * from "./tool-defs.ts";

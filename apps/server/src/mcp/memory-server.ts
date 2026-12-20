@@ -1,15 +1,10 @@
 import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
-  ForgetMemoryInputSchema,
-  LoadMemoryInputSchema,
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
   MEMORY_MCP_PATH,
   type Member,
-  MemoryOnlySearchInputSchema,
-  MemoryReadInputSchema,
   QUOTA_MESSAGE,
   type RuntimeFlags,
-  SaveMemoryInputSchema,
   type TokenScope,
 } from "@oa/shared";
 import { withAccessCache } from "../auth/authz.js";
@@ -46,6 +41,7 @@ import {
   renderAlwaysOn,
   selectHotAlwaysOn,
 } from "./memory-instructions.js";
+import { MEMORY_TOOL_DEFS } from "./memory-tool-defs.js";
 import { isMemoryEnabled } from "./oauth-api.js";
 import { MEMORY_READONLY_TOOLS, notLinkedWriteRefusal, ok } from "./server.js";
 import { MEMORY_TOOL_NAMES } from "./tool-defs.js";
@@ -271,20 +267,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   server.registerTool(
     "load_memory",
-    {
-      title: "Load Memory",
-      description:
-        "At session start, call once for the active project. Load your owner's private sealed notes on /memory/mcp: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory (including the project's own always-on rules, which also load into session instructions when your verified bus namespace exactly matches the project key). When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace (e.g. `github.com/org/repo`). Pass `project` explicitly to override or to query a different project. A short name like `open-artifacts` resolves to the full key when unambiguous.",
-      inputSchema: LoadMemoryInputSchema,
-      annotations: {
-        title: "Load Memory",
-        // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
+    MEMORY_TOOL_DEFS.load_memory,
     (input, extra) =>
       runTool("load_memory", async () => {
         const started = Date.now();
@@ -345,19 +328,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   server.registerTool(
     "save_memory",
-    {
-      title: "Save Memory",
-      description:
-        "From the first durable decision, preference or convention, offer to save a concise private sealed markdown note on /memory/mcp. On `similar_exists`, update the matching note instead of duplicating it. Save in global or project scope. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace; pass `project` explicitly to override. A short name like `open-artifacts` resolves to the full key when unambiguous. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (disables project auto-default: pass `project` to put the rule in a project, where it loads only in that project's sessions) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
-      inputSchema: SaveMemoryInputSchema,
-      annotations: {
-        title: "Save Memory",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
-    },
+    MEMORY_TOOL_DEFS.save_memory,
     (input, extra) =>
       runTool("save_memory", async () => {
         // #3895: verify the caller's grant/token and canConnect are still live
@@ -443,19 +414,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   server.registerTool(
     "forget_memory",
-    {
-      title: "Forget Memory",
-      description:
-        "Move a memory item to Trash (restorable for 30 days). Requires `expectedVersion` to prevent deleting an item updated elsewhere.",
-      inputSchema: ForgetMemoryInputSchema,
-      annotations: {
-        title: "Forget Memory",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    MEMORY_TOOL_DEFS.forget_memory,
     (input) =>
       runTool("forget_memory", async () => {
         // #3895: verify the caller's grant/token and canConnect are still live
@@ -487,19 +446,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   server.registerTool(
     "memory_search",
-    {
-      title: "Search Memory",
-      description:
-        "Before asking the user, starting work or creating resources, ask a natural-language question. /memory/mcp searches only your owner's private sealed Memory folder (global and project memory notes) by meaning and keywords. Only the `memory` scope is available on this connection; it never reaches shared pages, team workspaces, threads or decisions (use /mcp for those, even without /memory/mcp). `recall` is `hybrid` when meaning search worked and `keyword` when it fell back to keywords. Returns ranked snippets and exact pointers to pass to `memory_read`.",
-      inputSchema: MemoryOnlySearchInputSchema,
-      annotations: {
-        title: "Search Memory",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
+    MEMORY_TOOL_DEFS.memory_search,
     (input, extra) =>
       runTool("memory_search", async () => {
         const started = Date.now();
@@ -551,37 +498,21 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       }),
   );
 
-  server.registerTool(
-    "memory_read",
-    {
-      title: "Read Memory",
-      description:
-        "Read verbatim content of a private memory item from your owner's sealed Memory folder (global or project scope). Strictly private to Memory; never reaches shared pages or team workspaces.",
-      inputSchema: MemoryReadInputSchema,
-      annotations: {
-        title: "Read Memory",
-        // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    (input) =>
-      runTool("memory_read", async () => {
-        const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec, {
-          agent: agentNow(),
-          credential: ctx.credential,
-          allowWorkspace: false,
-        });
-        const summary =
-          res.kind === "memory"
-            ? `Read memory ${res.id} v${res.version} (${res.scope}, lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
-            : res.kind === "artifact"
-              ? `Read artifact ${res.id} v${res.version} (lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
-              : `Read ${res.kind} thread ${res.threadId} on ${res.artifactId} (${res.comments.length} comment(s)).`;
-        return memoryResult(summary, res as unknown as Record<string, unknown>);
-      }),
+  server.registerTool("memory_read", MEMORY_TOOL_DEFS.memory_read, (input) =>
+    runTool("memory_read", async () => {
+      const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec, {
+        agent: agentNow(),
+        credential: ctx.credential,
+        allowWorkspace: false,
+      });
+      const summary =
+        res.kind === "memory"
+          ? `Read memory ${res.id} v${res.version} (${res.scope}, lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
+          : res.kind === "artifact"
+            ? `Read artifact ${res.id} v${res.version} (lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
+            : `Read ${res.kind} thread ${res.threadId} on ${res.artifactId} (${res.comments.length} comment(s)).`;
+      return memoryResult(summary, res as unknown as Record<string, unknown>);
+    }),
   );
 
   // #3997: omit write tools from tools/list for read-only PATs.
