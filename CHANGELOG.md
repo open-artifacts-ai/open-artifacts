@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.570.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.570.0...v0.570.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ai:** recheck connector revisions and expiry before execution ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5445](https://github.com/open-artifacts-ai/open-artifacts/issues/5445)) ([1742c75](https://github.com/open-artifacts-ai/open-artifacts/commit/1742c7550db4b2a3029c11a7c4e02bdbc65e5dae))
+
 ## [0.570.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.569.0...v0.570.0) (2026-12-20)
 
 
