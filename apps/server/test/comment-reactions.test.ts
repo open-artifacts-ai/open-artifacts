@@ -558,6 +558,38 @@ describe("comment reactions (#3999 Slice 2A)", () => {
         },
       );
       expect(picked.status).toBe(200);
+      // 1. Answered-but-open Ask: react and confirm reaction was stored with zero Inbox noise.
+      const unreadBeforeOpen = await env.DB.prepare(
+        "select count(*) as n from inbox_items where user_id = ? and read_at is null",
+      )
+        .bind(owner.userId)
+        .first<{ n: number }>();
+
+      const reactedOpen = await tool(c, "react_to_comment", {
+        id,
+        threadId: ids.threadId,
+        commentId: ids.commentId,
+        emoji: "👍",
+      });
+      expect(reactedOpen.isError).toBeFalsy();
+      expect(
+        (reactedOpen.structuredContent as { reacted?: boolean })?.reacted,
+      ).toBe(true);
+
+      const unreadAfterOpen = await env.DB.prepare(
+        "select count(*) as n from inbox_items where user_id = ? and read_at is null",
+      )
+        .bind(owner.userId)
+        .first<{ n: number }>();
+      expect(unreadAfterOpen?.n ?? 0).toBe(unreadBeforeOpen?.n ?? 0);
+      const totalAfterOpen = await env.DB.prepare(
+        "select count(*) as n from inbox_items where user_id = ? and artifact_id = ?",
+      )
+        .bind(owner.userId, id)
+        .first<{ n: number }>();
+      expect(totalAfterOpen?.n ?? 0).toBe(0);
+
+      // 2. Resolved Ask: react again and confirm reaction was stored with zero Inbox noise.
       const resolved = await tool(c, "resolve_comment", {
         id,
         threadId: ids.threadId,
@@ -575,9 +607,12 @@ describe("comment reactions (#3999 Slice 2A)", () => {
         id,
         threadId: ids.threadId,
         commentId: ids.commentId,
-        emoji: "👍",
+        emoji: "👀",
       });
       expect(reacted.isError).toBeFalsy();
+      expect(
+        (reacted.structuredContent as { reacted?: boolean })?.reacted,
+      ).toBe(true);
 
       const unreadAfter = await env.DB.prepare(
         "select count(*) as n from inbox_items where user_id = ? and read_at is null",
