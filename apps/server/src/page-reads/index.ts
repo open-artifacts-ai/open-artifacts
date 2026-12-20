@@ -461,6 +461,7 @@ export { applyLivePresentationAction } from "./live-presentation.js";
 export {
   broadcastAiStatus,
   enqueueHostedAiCommentReply,
+  pauseHostedAi,
   type HostedAiStatusFrame,
   mintHostedAiJobCaller,
   readLiveDocText,

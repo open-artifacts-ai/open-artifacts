@@ -89,6 +89,7 @@ const HTML_TYPE = /^text\/html\b/i;
 
 export type HostedAiToolSideEffects = {
   postedComments: Array<{
+    ask?: true;
     artifactId: string;
     threadId: string;
     commentId: string;
@@ -883,6 +884,7 @@ export async function executeHostedAiTool(
             { moderator, after },
           );
           ctx.effects.postedComments.push({
+            ...(reply.ask ? { ask: true as const } : {}),
             artifactId: input.id,
             threadId: input.threadId,
             commentId: reply.id,

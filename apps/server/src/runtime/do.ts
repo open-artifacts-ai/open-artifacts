@@ -91,6 +91,7 @@ import {
   type AgentRunInput,
   AgentRuns,
 } from "./agent-runs.js";
+import { type AnswerTask, answerContext } from "./assistant-answer.js";
 import {
   ANSWER_LOCK_TTL_MS,
   acquireAnswerLock,
@@ -576,7 +577,11 @@ create table if not exists hosted_ai_jobs (
 );
 ${AGENT_RUN_SCHEMA}
 ${VIEWER_SCHEMA}
-${COMMENTS_SCHEMA}`;
+${COMMENTS_SCHEMA}
+create table if not exists assistant_asks (
+  comment_id text primary key references comments(id) on delete cascade,
+  task text not null, consumed integer not null default 0
+);`;
 
 /** presence_unbound is logged once per isolate on the accept path. */
 let unboundLogged = false;
@@ -3232,6 +3237,52 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
   }
 
+  // Persist only the IDs, model and remaining limits. The row lives with its
+  // Ask so a late answer can get an expiry notice without keeping an alarm.
+  async pauseHostedAi(task: AnswerTask, prompt: string): Promise<void> {
+    this.ensureSchema();
+    const context = answerContext(this.sql, task);
+    if (!context || task.requestId || context.prompt.trim() !== prompt.trim())
+      return;
+    const queued = this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        "insert or ignore into assistant_asks(comment_id,task) values (?,?)",
+        task.commentId,
+        JSON.stringify({ ...task, requestId: context.requestId }),
+      );
+      // An answer can arrive before the first turn finishes settling.
+      return (
+        !!context.answer && this.queueAnswer(task.commentId, context.answer.at)
+      );
+    });
+    if (queued) await this.armAt(this.now());
+  }
+
+  /** Called inside the pick transaction. Never store a second copy of the
+   * answer or send its text to the general-purpose mention job runner. */
+  private queueAnswer(commentId: string, at: string) {
+    const row = this.sql
+      .exec<{ task: string }>(
+        "update assistant_asks set consumed=1 where comment_id=? and consumed=0 returning task",
+        commentId,
+      )
+      .toArray()[0];
+    if (!row) return false;
+    const task = JSON.parse(row.task) as AnswerTask;
+    const now = this.now();
+    this.sql.exec(
+      "insert into hosted_ai_jobs (id,artifact_id,thread_id,user_id,prompt,created_at,state,due) values (?,?,?,?,?,?,'answer_ready',?)",
+      `answer:${commentId}`,
+      this.artifactId(),
+      task.threadId,
+      task.userId,
+      JSON.stringify({ task, at }),
+      now,
+      now,
+    );
+    return true;
+  }
+
   private hostedAiDraining = false;
 
   /**
@@ -3289,7 +3340,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.ensureSchema();
     const pendingRow = this.sql
       .exec<{ due: number | null }>(
-        "select min(due) as due from hosted_ai_jobs where state = 'pending'",
+        "select min(due) as due from hosted_ai_jobs where state in ('pending','answer_ready')",
       )
       .toArray()[0];
     const runningRow = this.sql
@@ -3320,7 +3371,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.ensureSchema();
     const row = this.sql
       .exec<{ n: number }>(
-        "select count(*) as n from hosted_ai_jobs where (state = 'pending' and due <= ?) or (state = 'running' and due <= ?)",
+        "select count(*) as n from hosted_ai_jobs where (state in ('pending','answer_ready') and due <= ?) or (state = 'running' and due <= ?)",
         now,
         now,
       )
@@ -3349,7 +3400,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         user_id: string;
         prompt: string;
       }>(
-        "select id, artifact_id, thread_id, user_id, prompt from hosted_ai_jobs where state = 'pending' and due <= ? order by created_at asc limit 1",
+        "select id, artifact_id, thread_id, user_id, prompt from hosted_ai_jobs where state in ('pending','answer_ready') and due <= ? order by created_at asc limit 1",
         now,
       )
       .toArray()[0];
@@ -3376,17 +3427,37 @@ export class ArtifactRuntime extends DurableObject<Env> {
         }
         if (!job) break;
         try {
-          await this.hostedAiJobRunner(
-            this.env,
-            {
-              artifactId: job.artifact_id,
-              threadId: job.thread_id,
-              userId: job.user_id,
-              prompt: job.prompt,
-            },
-            (status) => this.broadcastAiStatus(status),
-            this.ctx,
-          );
+          if (job.id.startsWith("answer:")) {
+            const { executeAnswer } = await import("../ai/answer.js");
+            const { task, at } = JSON.parse(job.prompt) as {
+              task: AnswerTask;
+              at: string;
+            };
+            const live = () => {
+              const context = answerContext(this.sql, task);
+              return context?.answer && context.answer.at === at
+                ? context
+                : null;
+            };
+            await executeAnswer(
+              this.env,
+              job.artifact_id,
+              task,
+              live,
+              this.ctx,
+            );
+          } else
+            await this.hostedAiJobRunner(
+              this.env,
+              {
+                artifactId: job.artifact_id,
+                threadId: job.thread_id,
+                userId: job.user_id,
+                prompt: job.prompt,
+              },
+              (status) => this.broadcastAiStatus(status),
+              this.ctx,
+            );
         } catch (err) {
           logWarn("hosted_ai_do_job_failed", err, {
             artifactId: job.artifact_id,
@@ -3912,6 +3983,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     unchanged: boolean;
     decided: boolean;
   }> {
+    let queued = false;
     const out = await this.wordMutation(() => {
       if (!a.counted) this.countComment(a.rate, false);
       const nowMs = this.now();
@@ -4177,13 +4249,33 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       if (a.lockId && !lockExpired)
         releaseAnswerLock(this.sql, a.commentId, a.lockId);
-      return {
-        comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
-        unchanged,
-        decided: isDecider && !keepTyped,
-      };
+      const comment = getComment(
+        this.sql,
+        a.threadId,
+        a.commentId,
+      ) as StoredComment;
+      const decided = isDecider && !keepTyped;
+      if (
+        decided &&
+        !unchanged &&
+        typedNow &&
+        !a.guest &&
+        !a.notificationApproval &&
+        !a.lockId &&
+        !a.addToAnswer &&
+        comment.author.agent?.hosted &&
+        comment.author.ref === a.by.ref &&
+        comment.ask?.answer &&
+        !r.ask.answer
+      )
+        queued = this.queueAnswer(a.commentId, comment.ask.answer.at);
+      return { comment, unchanged, decided };
     });
     if (!a.mobile || !out.unchanged) this.broadcastComments();
+    if (queued)
+      await this.armAt(this.now()).catch(() =>
+        logWarn("hosted_ai_resume_failed", "queue"),
+      );
     return this.indexedWords(out);
   }
 
@@ -5306,6 +5398,7 @@ type RpcMethods =
   | "commentsImport"
   | "broadcastAiStatus"
   | "livePresentationAction"
+  | "pauseHostedAi"
   | "enqueueHostedAiCommentReply"
   | "destroy";
 

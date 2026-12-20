@@ -1,10 +1,12 @@
 import {
+  AI_ASK_RESUME_FLAG,
   AI_CONNECTORS_FLAG,
   type ConnectorPrompt,
   type ConnectorTrace,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_DEFAULT_REASONING_EFFORT,
+  HOSTED_AI_FLAG,
   type HostedAiStatusPhase,
   type HostedAiStoppedReason,
   type HostedAiTokenUsage,
@@ -18,12 +20,19 @@ import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
-import type { RequestCaller } from "../page-reads/index.js";
+import {
+  authorizePage,
+  pauseHostedAi,
+  type RequestCaller,
+} from "../page-reads/index.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
 import { assistant } from "./assistant-agent.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
-import { createHostedAiMeter as createD1CreditsMeter } from "./credits.js";
+import {
+  calculateTurnCostMicroUsd,
+  createHostedAiMeter as createD1CreditsMeter,
+} from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import {
   getHostedAiMeter,
@@ -174,7 +183,11 @@ export function createDefaultCreditsMeter(
       if (res.unmetered || !res.reservationId) {
         return { allowed: true, reservationId: UNMETERED_RESERVATION_ID };
       }
-      return { allowed: true, reservationId: res.reservationId };
+      return {
+        allowed: true,
+        reservationId: res.reservationId,
+        reservedMicroUsd: res.reservedMicroUsd,
+      };
     },
     async settleTurn(input) {
       if (input.reservationId === UNMETERED_RESERVATION_ID) return;
@@ -294,6 +307,7 @@ export async function runHostedAiTurn(
   const turnId = newId();
   let meter: HostedAiMeter | null = null;
   let reservationId: string | null = null;
+  let originalReserve = 0;
 
   if (hosted) {
     meter =
@@ -326,6 +340,7 @@ export async function runHostedAiTurn(
       );
     }
     reservationId = reserved.reservationId;
+    originalReserve = reserved.reservedMicroUsd ?? 0;
   }
 
   const emitStatus = async (
@@ -706,6 +721,61 @@ export async function runHostedAiTurn(
       settled = true;
     }
 
+    // Only the last ordinary Ask in the initiating thread can resume a turn.
+    // Wait for settlement so the follow-up cannot get a new time or credit budget.
+    const pending = [...effects.postedComments]
+      .reverse()
+      .find(
+        (c) => c.ask && c.artifactId === artifactId && c.threadId === threadId,
+      );
+    if (
+      pending &&
+      artifactId &&
+      threadId &&
+      stoppedReason === "completed" &&
+      (entryPoint === "doc_ask" || entryPoint === "comment_mention") &&
+      canConnect(user)
+    ) {
+      try {
+        const flags = await runtimeFlags(env, user, exec, {
+          allowStale: false,
+        });
+        if (
+          flags[HOSTED_AI_FLAG] &&
+          flags[AI_ASK_RESUME_FLAG] &&
+          isModel(model)
+        ) {
+          const proof = await authorizePage(
+            env,
+            caller,
+            artifactId,
+            "comments.write",
+          );
+          const cost = calculateTurnCostMicroUsd(model, {
+            ...usage,
+            inputTokens: usage.inputTokens - usage.cachedInputTokens,
+          }).costMicroUsd;
+          await pauseHostedAi(
+            env,
+            proof,
+            {
+              threadId,
+              userId: user.id,
+              commentId: pending.commentId,
+              requestId: "",
+              model,
+              expiresAt: startedAt + wallClockBudgetMs,
+              tokensLeft: tokenBudget - usage.inputTokens - usage.outputTokens,
+              microUsdLeft:
+                hosted && cost > 0 ? Math.max(0, originalReserve - cost) : 0,
+            },
+            prompt,
+          );
+        }
+      } catch {
+        logWarn("assistant_pause_unavailable", "queue");
+      }
+    }
     await emitStatus("done", "Done", false);
 
     return {

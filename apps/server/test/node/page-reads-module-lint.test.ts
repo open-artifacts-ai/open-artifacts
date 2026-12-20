@@ -140,6 +140,7 @@ const API = [
   "backfillProjectLink",
   "broadcastAiStatus",
   "enqueueHostedAiCommentReply",
+  "pauseHostedAi",
   "buildSignatureRequestCreateStmts",
   "callerOfProof",
   "cancelFolderMoveConfirm",
