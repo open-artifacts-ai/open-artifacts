@@ -31,9 +31,10 @@ const settings = new Set([
   "observability",
 ]);
 
-// Only vN tags encode an order. Other Wrangler tags are opaque.
 export function tagVersion(tag: string) {
-  return /^v[0-9]+$/.test(tag) ? BigInt(tag.slice(1)) : null;
+  if (!/^v[1-9][0-9]*$/.test(tag))
+    throw new Error(`invalid Durable Object migration tag: ${tag}`);
+  return BigInt(tag.slice(1));
 }
 
 /** Keep only a binding's name and kind. Fail on unfamiliar template sections
@@ -87,13 +88,9 @@ export function hostedTemplate(jsonc: string) {
         // Wrangler executes these in template order. Check before the
         // contract is canonicalized by class name and loses that order.
         const version = tagVersion(tag);
-        if (version !== null) {
-          if (version <= previous)
-            throw new Error(
-              `non-monotonic Durable Object migration tag: ${tag}`,
-            );
-          previous = version;
-        }
+        if (version <= previous)
+          throw new Error(`non-monotonic Durable Object migration tag: ${tag}`);
+        previous = version;
         tags.add(tag);
         for (const [op, classes] of Object.entries(operations)) {
           if (

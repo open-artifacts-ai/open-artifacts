@@ -22,14 +22,15 @@ function tokenize(sql: string): string[] | null {
   // Quoted values cannot supply keywords or statement boundaries. A lone
   // opening delimiter reaching the fallback means the input was truncated.
   const lex =
-    /--[^\n]*|\/\*[\s\S]*?\*\/|\/\*|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\w$]+|\s+|./gs;
+    /--[^\n]*|\/\*[\s\S]*?\*\/|\/\*|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|0[xX][\da-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[\w$]+|\s+|./gs;
   for (const [part] of sql.matchAll(lex)) {
     if (part === "/*") return null;
     if (part.startsWith("--") || part.startsWith("/*") || !part.trim())
       continue;
     if ("'\"`[".includes(part[0])) {
       if (part.length === 1) return null;
-      tokens.push("?");
+      // Retain the delimiter so a quoted name never acts as a keyword.
+      tokens.push(part[0] === "'" ? "'" : part);
     } else {
       tokens.push(part.toUpperCase());
     }
@@ -38,14 +39,113 @@ function tokenize(sql: string): string[] | null {
 }
 
 const identifier = (word: string) =>
-  !!word && /^(?:[A-Z_][\w$]*|\?)$/.test(word);
+  !!word && (/^[A-Z_][\w$]*$/.test(word) || '"`['.includes(word[0]));
+
+function nameOf(word: string) {
+  if (!'"`['.includes(word[0])) return word;
+  const inner = word.slice(1, -1);
+  const name =
+    word[0] === "[" ? inner : inner.replaceAll(word[0].repeat(2), word[0]);
+  // SQLite folds ASCII case only.
+  return name.replace(/[a-z]/g, (c) => c.toUpperCase());
+}
+
 function afterName(words: string[], start: number) {
   if (!identifier(words[start])) return -1;
   if (words[start + 1] !== ".") return start + 1;
   return identifier(words[start + 2]) ? start + 3 : -1;
 }
 
-function classify(words: string[]): string | null {
+// SQLite qualifies the index name, not the table after ON. Keep schemas
+// distinct even when a quoted identifier itself contains a dot.
+function tableKey(words: string[], end: number, table = words[end - 1]) {
+  const schema = words[end - 2] === "." ? nameOf(words[end - 3]) : "MAIN";
+  return JSON.stringify([schema, nameOf(table)]);
+}
+
+type Migration = {
+  created: Set<string>;
+  nullable: Map<string, Set<string>>;
+};
+
+// Replace each parenthesized expression with one token. Keep its position
+// so DEFAULT (expr) and functions in an index never look like bare values.
+function topLevel(words: string[], start: number) {
+  const result: string[] = [];
+  let depth = 0;
+  for (const word of words.slice(start)) {
+    if (word === ")" && depth === 0) break;
+    if (depth === 0) result.push(word);
+    if (word === "(") depth++;
+    if (word === ")") depth--;
+  }
+  return result;
+}
+
+function addColumn(words: string[], op: number, migration: Migration) {
+  const column = op + (words[op + 1] === "COLUMN" ? 2 : 1);
+  if (!identifier(words[column])) return "unreadable";
+  const terms = topLevel(words, column + 1);
+  let required = false;
+  let nonNullDefault = false;
+  let hasDefault = false;
+  for (const [i, term] of terms.entries()) {
+    const next = terms[i + 1];
+    if (
+      term === "UNIQUE" ||
+      term === "STORED" ||
+      (term === "PRIMARY" && next === "KEY")
+    )
+      return "column_constraint";
+    if (term === "ON" && next === "CONFLICT" && terms[i + 2] === "REPLACE")
+      return "replace";
+    if (term === "NOT" && next === "NULL" && terms[i - 1] !== "IS")
+      required = true;
+    if (term !== "DEFAULT") continue;
+    if (hasDefault) return "column_default";
+    hasDefault = true;
+    if (next === "NULL") continue;
+    const number = next === "+" || next === "-" ? terms[i + 2] : next;
+    if (
+      next !== "'" &&
+      !/^(?:0X[0-9A-F]+|(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?)$/.test(number)
+    )
+      return "column_default";
+    nonNullDefault = true;
+  }
+  if (required && !nonNullDefault) return "not_null";
+  if (terms.includes("REFERENCES") && nonNullDefault) return "references";
+  // A virtual generated value can be non-NULL even without a DEFAULT.
+  if (!nonNullDefault && !terms.includes("AS")) {
+    const table = tableKey(words, op);
+    const columns = migration.nullable.get(table) ?? new Set<string>();
+    columns.add(nameOf(words[column]));
+    migration.nullable.set(table, columns);
+  }
+  return null;
+}
+
+function uniqueIndex(words: string[], on: number, migration: Migration) {
+  if (!identifier(words[on + 1]) || words[on + 2] !== "(") return "unknown";
+  const table = tableKey(words, on, words[on + 1]);
+  if (migration.created.has(table)) return null;
+  const columns = migration.nullable.get(table);
+  if (columns) {
+    const terms = topLevel(words, on + 3);
+    for (const [i, term] of terms.entries()) {
+      if (
+        (i === 0 || terms[i - 1] === ",") &&
+        (i === terms.length - 1 || terms[i + 1] === ",") &&
+        identifier(term) &&
+        columns.has(nameOf(term))
+      )
+        return null;
+    }
+  }
+  return "unique_index";
+}
+
+function classify(words: string[], migration: Migration): string | null {
   const [verb, kind, third] = words;
   switch (verb) {
     case "SELECT":
@@ -69,17 +169,19 @@ function classify(words: string[]): string | null {
       if (end < 0 || !words[end]) return "unreadable";
       switch (compound ? third : kind) {
         case "INDEX":
-          return words[end] === "ON" && words.includes("(") ? null : "unknown";
+          if (words[end] !== "ON" || !words.includes("(")) return "unknown";
+          return kind === "UNIQUE" ? uniqueIndex(words, end, migration) : null;
         case "VIEW":
           return words.includes("AS") ? null : "unknown";
         default:
-          return (
+          if (
             kind === "VIRTUAL"
-              ? words[end] === "USING"
-              : ["(", "AS"].includes(words[end])
+              ? words[end] !== "USING"
+              : !["(", "AS"].includes(words[end])
           )
-            ? null
-            : "unknown";
+            return "unknown";
+          migration.created.add(tableKey(words, end));
+          return null;
       }
     }
     case "DROP":
@@ -97,9 +199,7 @@ function classify(words: string[]): string | null {
       if (words[op] === "RENAME") return "rename";
       if (words[op] === "DROP") return "drop_column";
       if (words[op] !== "ADD") return "unknown";
-      return identifier(words[op + (words[op + 1] === "COLUMN" ? 2 : 1)])
-        ? null
-        : "unreadable";
+      return addColumn(words, op, migration);
     }
     case "INSERT": {
       if (kind === "OR" && third === "REPLACE") return "replace";
@@ -126,6 +226,7 @@ export function nonAdditiveReason(sql: string): string | null {
   if (migrationMarker(sql) === NON_ADDITIVE_MARK) return "marker";
   const tokens = tokenize(sql);
   if (!tokens?.length) return "unreadable";
+  const migration: Migration = { created: new Set(), nullable: new Map() };
   let start = 0;
   let depth = 0;
   let trigger = false;
@@ -159,7 +260,7 @@ export function nonAdditiveReason(sql: string): string | null {
     if (trigger || (body && (!word || i === start || tokens[start] === "END")))
       return "unreadable";
     if (i > start) {
-      const reason = classify(tokens.slice(start, i));
+      const reason = classify(tokens.slice(start, i), migration);
       if (reason) return reason;
       seen = true;
     }

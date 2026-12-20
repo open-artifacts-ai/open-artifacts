@@ -342,6 +342,21 @@ describe("the public hosted contract", () => {
         ci.jobs.test.steps[0].run = "exit 0";
       },
       (ci) => {
+        ci.jobs.test.steps[0].run = `exit 0\n${ci.jobs.test.steps[0].run}`;
+      },
+      (ci) => {
+        ci.jobs.test.steps[0].run = `${ci.jobs.test.steps[0].run.trimEnd()} || true`;
+      },
+      (ci) => {
+        ci.jobs.test.steps[0].run = `${ci.jobs.test.steps[0].run.trimEnd()} && exit 0`;
+      },
+      (ci) => {
+        ci.jobs["authz-matrix-shard"].needs = ["setup"];
+      },
+      (ci) => {
+        ci.jobs["migrations-additive"].needs = ["setup"];
+      },
+      (ci) => {
         ci.jobs["authz-matrix-shard"].steps.pop();
       },
       (ci) => {
@@ -369,6 +384,30 @@ describe("the public hosted contract", () => {
   });
 
   it.each([
+    'for (const n of [1]) it.only("focused", () => n)',
+    'it.only.each([1])("focused", () => {})',
+    'function helper() { if (true) fit("focused", () => {}) }',
+    'if (true) { fdescribe("focused", () => {}) }',
+  ])("rejects nested focus: %s", (focus) => {
+    expect(() =>
+      verifyHostedInvariants(
+        (path) =>
+          read(path) + (path.endsWith("/skeleton.test.ts") ? `\n${focus}` : ""),
+      ),
+    ).toThrow("focused tests");
+  });
+
+  it.each([
+    [
+      "authz.surface-matrix",
+      'it("every mounted app route',
+      "authz.surface_matrix_coverage",
+    ],
+    [
+      "authz.surface-matrix",
+      'it("every content-host route',
+      "authz.surface_matrix_coverage",
+    ],
     [
       "authz.surface-matrix",
       'describe("coverage',
@@ -455,10 +494,21 @@ describe("the public hosted contract", () => {
         { ...note, changes: changes(base, next) },
       ]);
     expect(() => run(current)).toThrow("cannot reuse shipped migration tag v6");
-    next.durableObjects.NextRoom.tag = "v0";
-    expect(() => run(current)).toThrow(
-      "must follow all shipped migration tags",
-    );
+    for (const tag of ["v0", "v08", "v8-beta"]) {
+      next.durableObjects.NextRoom.tag = tag;
+      expect(() => run(current)).toThrow(
+        "invalid Durable Object migration tag",
+      );
+      expect(() =>
+        hostedTemplate(
+          JSON.stringify({ migrations: [{ tag, new_classes: ["NextRoom"] }] }),
+        ),
+      ).toThrow("invalid Durable Object migration tag");
+    }
+    next.durableObjects.NextRoom.tag = "v1";
+    const older = structuredClone(current);
+    delete older.durableObjects.ArtifactRuntime;
+    expect(() => run(older)).toThrow("must follow all shipped migration tags");
     next.durableObjects.NextRoom.tag = "v999";
     run(current);
     const unbound = structuredClone(next);

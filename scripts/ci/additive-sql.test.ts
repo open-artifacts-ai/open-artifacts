@@ -9,7 +9,15 @@ describe("structurally additive SQLite migrations", () => {
     "CREATE TABLE a AS SELECT 1",
     "CREATE VIRTUAL TABLE docs USING fts5(title, body)",
     "CREATE INDEX idx ON a(x)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx ON a(lower(name)) WHERE y IS NULL",
+    "CREATE TABLE a(name, y); CREATE UNIQUE INDEX IF NOT EXISTS idx ON a(lower(name)) WHERE y IS NULL",
+    'CREATE VIRTUAL TABLE "Docs" USING fts5(title); CREATE UNIQUE INDEX idx ON docs(title)',
+    'ALTER TABLE [A] ADD "drop" TEXT DEFAULT NULL; CREATE UNIQUE INDEX idx ON a(x, `DROP`, y)',
+    "ALTER TABLE a ADD b; CREATE UNIQUE INDEX idx ON a(lower(x), b) WHERE b IS NOT NULL",
+    "ALTER TABLE a ADD b TEXT CHECK ((b IS NOT NULL) OR x > 0)",
+    "ALTER TABLE a ADD b REFERENCES t(id) DEFAULT NULL",
+    "ALTER TABLE a ADD b REAL NOT NULL DEFAULT -1.5e+2",
+    "ALTER TABLE a ADD b INTEGER DEFAULT +42 NOT NULL",
+    "ALTER TABLE a ADD b TEXT NOT NULL DEFAULT 'UNIQUE'",
     "CREATE VIEW v AS SELECT * FROM a",
     "DROP INDEX IF EXISTS main.idx; DROP INDEX idx;",
     "ALTER TABLE [a] ADD b; ALTER/**/TABLE main.`a` ADD COLUMN \"DROP\" TEXT DEFAULT ';DELETE'",
@@ -25,6 +33,46 @@ describe("structurally additive SQLite migrations", () => {
     END; SELECT 1;`,
     ),
   ])("accepts %s", (sql) => expect(nonAdditiveReason(sql)).toBeNull());
+
+  it.each([
+    "NOT NULL",
+    "NOT NULL DEFAULT NULL",
+    "DEFAULT NULL NOT NULL",
+    "UNIQUE",
+    "PRIMARY KEY",
+    "GENERATED ALWAYS AS (x + 1) STORED",
+    "NOT NULL ON CONFLICT REPLACE DEFAULT 1",
+    "DEFAULT CURRENT_TIME",
+    "DEFAULT CURRENT_DATE",
+    "DEFAULT CURRENT_TIMESTAMP",
+    "DEFAULT (1)",
+    "DEFAULT (abs(1))",
+    'DEFAULT "quoted"',
+    "DEFAULT +NULL",
+    "REFERENCES t(id) DEFAULT 1",
+    "DEFAULT 'a' REFERENCES t(id)",
+  ])("rejects unsafe added column: %s", (constraints) => {
+    expect(
+      nonAdditiveReason(`ALTER TABLE a ADD COLUMN b TEXT ${constraints}`),
+    ).not.toBeNull();
+  });
+
+  it.each([
+    "CREATE UNIQUE INDEX idx ON a(x)",
+    "CREATE UNIQUE INDEX idx ON a(x); CREATE TABLE a(x)",
+    "CREATE TABLE b(x); CREATE UNIQUE INDEX idx ON a(x)",
+    "CREATE TABLE other.a(x); CREATE UNIQUE INDEX main.idx ON a(x)",
+    "ALTER TABLE main.a ADD x; CREATE UNIQUE INDEX other.idx ON a(x)",
+    "ALTER TABLE b ADD x; CREATE UNIQUE INDEX idx ON a(x)",
+    "ALTER TABLE a ADD y; CREATE UNIQUE INDEX idx ON a(x) WHERE y IS NULL",
+    "ALTER TABLE a ADD x; CREATE UNIQUE INDEX idx ON a(coalesce(x, 'x'))",
+    "ALTER TABLE a ADD x; CREATE UNIQUE INDEX idx ON a((x))",
+    "ALTER TABLE a ADD x; CREATE UNIQUE INDEX idx ON a('x')",
+    "ALTER TABLE a ADD x DEFAULT 0; CREATE UNIQUE INDEX idx ON a(x)",
+    "ALTER TABLE a ADD x AS (1); CREATE UNIQUE INDEX idx ON a(x)",
+  ])("rejects unproven uniqueness: %s", (sql) => {
+    expect(nonAdditiveReason(sql)).toBe("unique_index");
+  });
 
   it.each([
     ["-- oa:non-additive  \r\n SELECT 1", "marker"],
@@ -95,6 +143,14 @@ describe("structurally additive SQLite migrations", () => {
   });
 
   it.each([
+    ["0026_comments_setting", null],
+    ["0034_doc_format", null],
+    ["0055_person_handles", null],
+    ["0057_push_subscription_diagnostics", null],
+    ["0065_notification_interrupt", null],
+    ["0076_token_scope", null],
+    ["0077_artifact_slugs", null],
+    ["0099_import_key_upload_chunks", null],
     ["0112_inbox_done", "marker"],
     ["0118_recall_vectors", null],
     ["0119_ask_follows", null],

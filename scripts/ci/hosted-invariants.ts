@@ -19,6 +19,30 @@ const blocking = (step: Step) => (step["continue-on-error"] ?? false) === false;
 const authzId = "authz.hosted_matrix_required";
 const contractId = "contract.pr_check_required";
 
+function assertsSuccess(run: string | undefined, key: string) {
+  const lines = (run ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const last = lines.pop();
+  if (
+    !last ||
+    lines.some(
+      (line) =>
+        !line.startsWith("#") && !/^echo "(?:[^"$`\\]|\$\w+)*"$/.test(line),
+    )
+  )
+    return false;
+  const keys = last.split("&&").map((clause) => {
+    const match =
+      /^(?:\[ "\$(\w+)" = success \]|test "\$(\w+)" = success)$/.exec(
+        clause.trim(),
+      );
+    return match?.[1] ?? match?.[2];
+  });
+  return !keys.includes(undefined) && keys.includes(key);
+}
+
 function verifyWorkflow(source: string) {
   const ci = parse(source);
   for (const event of ["pull_request", "merge_group"]) {
@@ -50,18 +74,13 @@ function verifyWorkflow(source: string) {
         Object.entries(s.env ?? {}).some(
           ([key, value]) =>
             normalize(value) === `\${{ needs.${name}.result }}` &&
-            s.run
-              ?.trim()
-              .split("\n")
-              .at(-1)
-              ?.trim()
-              .split(" && ")
-              .includes(`[ "$${key}" = success ]`),
+            assertsSuccess(s.run, key),
         ),
     );
     if (
       !step ||
       job.if !== undefined ||
+      job.needs !== undefined ||
       !blocking(job) ||
       !aggregate?.needs?.includes(name) ||
       !blocking(aggregate) ||
@@ -100,6 +119,8 @@ const evidence = {
   "authz.surface_matrix_coverage": [
     "authz.surface-matrix",
     ["uncovered:empty", "SURFACES", "ROUTE_POLICY", "TOOL_POLICY"],
+    ["unlisted:empty", "ROUTE_POLICY"],
+    ["contentUnlisted:empty", "CONTENT_POLICY"],
   ],
   "authz.foreign_pat_refused": [
     "authz.surface-matrix",
@@ -183,12 +204,24 @@ function caseEvidence(body: ts.Node) {
 
 function activeCases(path: string, source: string) {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+  // Focus anywhere in the file can suppress otherwise active cases.
+  function rejectFocus(node: ts.Node) {
+    if (
+      (ts.isPropertyAccessExpression(node) && node.name.text === "only") ||
+      (ts.isElementAccessExpression(node) &&
+        ts.isStringLiteralLike(node.argumentExpression) &&
+        node.argumentExpression.text === "only") ||
+      (ts.isIdentifier(node) &&
+        (node.text === "fit" || node.text === "fdescribe"))
+    )
+      throw new Error(`${path}: focused tests`);
+    ts.forEachChild(node, rejectFocus);
+  }
+  rejectFocus(file);
   const cases: Set<string>[] = [];
   function register(node: ts.Node) {
     if (ts.isCallExpression(node)) {
       const fn = node.expression;
-      if (ts.isPropertyAccessExpression(fn) && fn.name.text === "only")
-        throw new Error(`${path}: focused tests`);
       const callback = node.arguments[1];
       if (
         !ts.isIdentifier(fn) ||

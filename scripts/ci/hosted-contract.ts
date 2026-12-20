@@ -219,10 +219,7 @@ function checkIntroductions(
         `add durableObjects ${cls}: cannot reuse shipped migration tag ${tag}`,
       );
     const version = tagVersion(tag);
-    if (
-      version !== null &&
-      [...shipped].some((old) => (tagVersion(old) ?? 0n) >= version)
-    )
+    if ([...shipped].some((old) => tagVersion(old) >= version))
       throw new Error(
         `add durableObjects ${cls}: ${tag} must follow all shipped migration tags`,
       );
