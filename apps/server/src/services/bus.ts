@@ -36,6 +36,7 @@ import {
   type BusRoleProposalDecided,
   type BusRoleProposeInput,
   type BusRoles,
+  HOSTED_AI_IDENTITY_ID,
   parseFeatures,
   type RoleCard,
   type RoleTransferCounts,
@@ -995,15 +996,16 @@ export async function agentFacesOf(
 ): Promise<Map<string, AgentFaceRow>> {
   const out = new Map<string, AgentFaceRow>();
   try {
-    if (!busOn(env) || identityIds.length === 0) return out;
+    const busIds = identityIds.filter((id) => id !== HOSTED_AI_IDENTITY_ID);
+    if (!busOn(env) || busIds.length === 0) return out;
     const rows = await within(
       (async () => {
         if (!(await hasConnectedMachine(env, userId))) return null;
         const hub = busHub(env, userId);
         if (!hub) return null;
         const chunks: string[][] = [];
-        for (let i = 0; i < identityIds.length; i += NAMES_OF_MAX)
-          chunks.push(identityIds.slice(i, i + NAMES_OF_MAX));
+        for (let i = 0; i < busIds.length; i += NAMES_OF_MAX)
+          chunks.push(busIds.slice(i, i + NAMES_OF_MAX));
         return (
           await Promise.all(chunks.map((ids) => hub.namesOf(ids)))
         ).flat();
@@ -1123,15 +1125,16 @@ export async function agentsWaitingOn(
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   try {
-    if (!busOn(env) || identityIds.length === 0) return out;
+    const busIds = identityIds.filter((id) => id !== HOSTED_AI_IDENTITY_ID);
+    if (!busOn(env) || busIds.length === 0) return out;
     const rows = await within(
       (async () => {
         if (!(await hasConnectedMachine(env, userId))) return null;
         const hub = busHub(env, userId);
         if (!hub) return null;
         const chunks: string[][] = [];
-        for (let i = 0; i < identityIds.length; i += NAMES_OF_MAX)
-          chunks.push(identityIds.slice(i, i + NAMES_OF_MAX));
+        for (let i = 0; i < busIds.length; i += NAMES_OF_MAX)
+          chunks.push(busIds.slice(i, i + NAMES_OF_MAX));
         return (
           await Promise.all(chunks.map((ids) => hub.waitingOf(ids)))
         ).flat();
