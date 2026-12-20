@@ -30,14 +30,25 @@ export async function postConnectorApproval(
     threadId,
     who,
     viewer,
-    "A connector write needs your approval.",
+    approval.once
+      ? "Private request"
+      : "A connector write needs your approval.",
     {
       ask: {
-        question: "Allow this connector write?",
+        question: approval.once
+          ? "Allow one connector write?"
+          : "Allow this connector write?",
         to: [{ key: "me" }],
         options: [
           { id: approveOnce, label: "Approve once" },
-          { id: approveAndAllow, label: "Approve and allow future writes" },
+          ...(!approval.once && approveAndAllow
+            ? [
+                {
+                  id: approveAndAllow,
+                  label: "Approve and allow future writes",
+                },
+              ]
+            : []),
           { id: cancel, label: "Cancel" },
         ],
       },

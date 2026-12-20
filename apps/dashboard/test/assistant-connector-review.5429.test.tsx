@@ -1,0 +1,163 @@
+import type { Comment, CommentThread, ConnectorReview } from "@oa/shared";
+import { R } from "@oa/shared";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { expect, it, vi } from "vitest";
+import { qk } from "../src/api/queries";
+import { AskBlock } from "../src/viewer/comments/asks";
+import {
+  installHarness,
+  lastClient,
+  mountHosted,
+  server,
+  wrapper,
+} from "./harness";
+
+installHarness();
+
+const payload = JSON.stringify(
+  {
+    name: "</pre><b>hello</b>",
+    enabled: false,
+    rows: [{ data: null, index: 7 }],
+  },
+  null,
+  2,
+);
+function renderCard(
+  state: ConnectorReview["state"] = "proposal",
+  flag = true,
+  input = payload,
+) {
+  const createdAt = new Date().toISOString();
+  if (!lastClient.getQueryData(qk.me))
+    lastClient.setQueryData(qk.me, {
+      instance: { name: "Research" },
+      user: { id: "owner", role: "member" },
+      flags: {
+        "agents.hosted_ai": true,
+        "ai.connectors": true,
+        "ai.tool_search": flag,
+      },
+    });
+  const c: Comment = {
+    id: "c",
+    createdAt,
+    editedAt: null,
+    body: "Private request",
+    author: { kind: "agent", me: false, name: "Assistant", hosted: true },
+    typed: false,
+    can: { edit: false, delete: false },
+    ask: {
+      closed: false,
+      question: "Allow one connector write?",
+      role: "decide",
+      to: [{ kind: "user", me: true, name: "Leo" }],
+      options: [
+        { id: "approve_once", label: "Approve once" },
+        { id: "cancel", label: "Cancel" },
+      ],
+      connectorApproval: {
+        kind: "connector_write",
+        once: true,
+        approvalId: "1234",
+        connectorId: "tasks",
+        connectorName: "Personal",
+        toolName: "send",
+        callCount: 1,
+        argsSummary: {},
+        options: { approveOnce: "approve_once", cancel: "cancel" },
+        review: {
+          host: "example.org:9000",
+          state,
+          input,
+          expiresAt: Date.now() + 60000,
+        },
+      },
+    },
+  };
+  const thread: CommentThread = {
+    id: "th",
+    status: "open",
+    anchor: { kind: "note" },
+    version: 1,
+    createdAt,
+    resolvedAt: null,
+    resolvedBy: null,
+    comments: [c],
+  };
+  return render(<AskBlock thread={thread} c={c} artifactId="art" />, {
+    wrapper,
+  });
+}
+it("presents the exact JSON as inert text and offers one decision", () => {
+  const view = renderCard();
+  expect(view.container.querySelector("pre")?.textContent).toBe(payload);
+  expect(view.container.querySelector("pre b")).toBeNull();
+  screen.getByText("example.org:9000");
+  expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+    "Cancel",
+    "Approve once",
+  ]);
+});
+it("shows an empty request explicitly", () => {
+  renderCard("proposal", true, "{}");
+  screen.getByText("No input fields");
+  screen.getByText("{}");
+});
+it("redacts even a cached proposal when search is off", () => {
+  renderCard("proposal", false);
+  screen.getByText("Private request");
+  expect(screen.queryByText("example.org:9000")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+it.each([
+  "changed",
+  "expired",
+  "completed",
+  "cancelled",
+  "failed",
+  "applying",
+  "unknown",
+] as const)("never resubmits a %s call", (state) => {
+  renderCard(state);
+  expect(screen.queryByText("Approve once")).toBeNull();
+  expect(screen.queryByText("Cancel")).toBeNull();
+  screen.getByRole("status");
+  expect(!!screen.queryByText("Check status")).toBe(state === "unknown");
+});
+it("keeps a lost receipt unknown and rechecks without posting twice", async () => {
+  mountHosted("/settings/agents", true, (m) => ({
+    ...m,
+    flags: {
+      ...m.flags,
+      "agents.hosted_ai": true,
+      "ai.connectors": true,
+      "ai.tool_search": true,
+    },
+  }));
+  await screen.findByText("Your built-in assistant");
+  const writes: unknown[] = [];
+  server.use(
+    http.post(`*${R.commentAnswer("art", "th", "c")}`, async ({ request }) => {
+      writes.push(await request.json());
+      return HttpResponse.error();
+    }),
+  );
+  renderCard();
+  const once = screen.getByText("Approve once");
+  fireEvent.click(once);
+  fireEvent.click(once);
+  const button = await screen.findByText("Check status");
+  const read = vi.spyOn(lastClient, "invalidateQueries");
+  fireEvent.click(button);
+  await waitFor(() =>
+    expect(read).toHaveBeenCalledWith(
+      { queryKey: ["comments", "art"] },
+      { throwOnError: true },
+    ),
+  );
+  expect(writes).toEqual([{ optionId: "approve_once" }]);
+  expect(screen.queryByText("Approve once")).toBeNull();
+  read.mockRestore();
+});

@@ -60,6 +60,7 @@ import {
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
+import { PrivateRequest } from "../../connectors/ConnectorWriteReview";
 import { ConnectorActivity } from "../../connectors/Thread";
 import { isEmbed } from "../../embed";
 import { firstName } from "../../foryou/held";
@@ -2264,6 +2265,14 @@ function CommentRowContent({
           who={{ name: c.author.name, when: versionDate(c.createdAt) }}
         />
       </>
+    );
+  // Private proposals carry their own header. Keep the comment anchor
+  // without drawing a second author line or exposing generic Ask controls.
+  if (c.privateRequest || c.ask?.connectorApproval?.once)
+    return (
+      <li data-comment={c.id} data-comment-id={c.id}>
+        {c.privateRequest ? <PrivateRequest /> : commentBody}
+      </li>
     );
   return (
     <li

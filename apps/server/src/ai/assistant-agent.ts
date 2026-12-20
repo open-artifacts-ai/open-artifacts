@@ -3,6 +3,7 @@ import {
   type ConnectorOAuthStart,
   type ConnectorPatch,
   type ConnectorPrompt,
+  type ConnectorReview,
   type ConnectorSummary,
   type ConnectorTestInput,
   type ConnectorTrace,
@@ -69,7 +70,34 @@ type BusStart = { sender: string; at: number };
 const BUS_ORIGINS = "bus:origins";
 const BUS_STARTS = "bus:starts";
 
-type Pending = Thread & { call: Invocation; revision: string; expires: number };
+type Pending = Thread & {
+  call: Invocation;
+  revision: string;
+  expires: number;
+  // A proposal is spent as soon as it leaves "proposal", even on transport
+  // failure. Original arguments and status stay in the personal object.
+  once?: { host: string; state: ConnectorReview["state"]; started?: number };
+};
+
+function safePreview(args: Record<string, unknown>) {
+  // Never offer a clipped preview, or render credential-bearing inputs. Only
+  // protocol JSON crosses this boundary. JSON strings are displayed as text.
+  try {
+    const json = JSON.stringify(args, null, 2);
+    if (
+      new TextEncoder().encode(json).length > 8192 ||
+      /[\u202a-\u202e\u2066-\u2069]/u.test(json) ||
+      /"(?:[a-z0-9_-]*[_-])?(?:authorization|password|token|key|secret|apiKey|accessToken|refreshToken|cookie|credential|privateKey)"\s*:|bearer\s+|[?&](?:token|signature|x-amz-signature|access_token|key|sig)=/i.test(
+        json,
+      )
+    )
+      return;
+    return json;
+  } catch {
+    return;
+  }
+}
+
 export type Decision = Thread & {
   connectorId: string;
   approvalId: string;
@@ -797,16 +825,30 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       ) {
         if (!request.thread)
           return { error: "Request this write in a page thread." };
+        const once = request.revision !== undefined;
+        if (once && !safePreview(call.args))
+          return {
+            error: "Cannot safely show this entire request for review.",
+          };
         const approvalId = newId();
         const pending: Pending = {
           ...request.thread,
           revision: c.revision,
           call,
-          expires: Date.now() + 86400000,
+          expires: Date.now() + (once ? 15 * 60000 : 86400000),
+          ...(once
+            ? {
+                once: {
+                  host: connectorUrl(c.serverUrl).host,
+                  state: "proposal" as const,
+                },
+              }
+            : {}),
         };
         const prefix = `pending:${c.id}:`;
         for (const [k, v] of this.#kv.list<Pending>({ prefix }))
-          if (v.expires < Date.now()) this.#kv.delete(k);
+          if (v.expires + (v.once ? 86400000 : 0) < Date.now())
+            this.#kv.delete(k);
         this.#kv.put(prefix + approvalId, pending);
         return {
           approval: {
@@ -817,10 +859,11 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             accountLabel: c.accountLabel,
             toolName: t.name,
             callCount: 1,
-            argsSummary: argsSummary(request.args),
+            ...(once ? { once: true as const } : {}),
+            argsSummary: once ? {} : argsSummary(request.args),
             options: {
               approveOnce: "approve_once",
-              approveAndAllow: "approve_and_allow",
+              ...(once ? {} : { approveAndAllow: "approve_and_allow" }),
               cancel: "cancel",
             },
           },
@@ -829,11 +872,53 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     }
     return this.#execute(c, call);
   }
+  // One lookup per comments page. Only the user's personal object holds
+  // the input and definitive result. Status reads never contact a connector.
+  async connectorReviews(
+    userId: string,
+    refs: { approvalId: string; connectorId: string }[],
+  ): Promise<Record<string, ConnectorReview>> {
+    if (!this.#isMember(userId)) return {};
+    const out: Record<string, ConnectorReview> = {};
+    for (const { connectorId, approvalId } of refs) {
+      const row = this.#kv.get<Pending>(`pending:${connectorId}:${approvalId}`);
+      if (!row?.once || row.expires + 86400000 <= Date.now()) continue;
+      const c = this.#kv.get<Stored>(key(connectorId));
+      if (!c) continue;
+      const input = safePreview(row.call.args);
+      if (!input) continue;
+      let state = row.once.state;
+      if (state === "proposal") {
+        if (row.expires <= Date.now()) state = "expired";
+        else if (
+          c.revision !== row.revision ||
+          !attached(c) ||
+          c.status !== "connected"
+        )
+          state = "changed";
+      } else if (
+        state === "applying" &&
+        Date.now() - (row.once.started ?? 0) > 60000
+      )
+        state = "unknown";
+      out[approvalId] = {
+        host: row.once.host,
+        input,
+        state,
+        expiresAt: row.expires,
+      };
+    }
+    return out;
+  }
+
   async decide(d: Decision): Promise<string> {
     const k = `pending:${d.connectorId}:${d.approvalId}`;
     const pending = this.#kv.get<Pending>(k);
     if (
       !pending ||
+      (pending.once &&
+        (pending.once.state !== "proposal" ||
+          d.optionId === "approve_and_allow")) ||
       pending.artifactId !== d.artifactId ||
       pending.threadId !== d.threadId ||
       !d.yes
@@ -842,8 +927,16 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     if (!["approve_once", "approve_and_allow", "cancel"].includes(d.optionId))
       return "Approval unavailable.";
     // Consume before external I/O. A retry must never repeat an external write.
-    this.#kv.delete(k);
-    if (d.optionId === "cancel") return "Write cancelled.";
+    const record = (state: ConnectorReview["state"], text: string) => {
+      // Never recreate an erased connector's receipt after remote I/O.
+      if (pending.once && this.#kv.get(k)) {
+        pending.once.state = state;
+        this.#kv.put(k, pending);
+      }
+      return text;
+    };
+    if (!pending.once) this.#kv.delete(k);
+    if (d.optionId === "cancel") return record("cancelled", "Write cancelled.");
     const c = this.#kv.get<Stored>(key(d.connectorId));
     if (
       !c ||
@@ -858,17 +951,42 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           t.name === pending.call.tool && t.access === "write" && enabled(c, t),
       )
     )
-      return "Approval expired. Request the write again.";
+      return record(
+        pending.expires <= Date.now() ? "expired" : "changed",
+        "Approval expired. Request the write again.",
+      );
+    if (pending.once) {
+      pending.once.started = Date.now();
+      record("applying", "");
+    }
+    let dispatched = false;
     const result = await this.#execute(c, pending.call, {
+      beforeCall: () => {
+        dispatched = true;
+      },
       expires: pending.expires,
       allowFuture: d.optionId === "approve_and_allow",
     });
-    return result.error ?? "Write completed.";
+    // A lost response cannot establish whether a connector completed its write.
+    return record(
+      !result.error
+        ? "completed"
+        : dispatched
+          ? "unknown"
+          : pending.expires <= Date.now()
+            ? "expired"
+            : "failed",
+      result.error ?? "Write completed.",
+    );
   }
   async #execute(
     c: Stored,
     call: Invocation,
-    approval?: { expires: number; allowFuture: boolean },
+    approval?: {
+      expires: number;
+      allowFuture: boolean;
+      beforeCall: () => void;
+    },
   ): Promise<ToolReply> {
     try {
       return await this.#exclusive(c.id, async () => {
@@ -894,6 +1012,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             tool,
             expires: approval?.expires,
             beforeCall: () => {
+              approval?.beforeCall();
               if (!approval?.allowFuture) return;
               current.writePolicy = "allow_writes";
               current.revision = newId();

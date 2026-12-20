@@ -441,17 +441,42 @@ it.each([
       `[turn meter: step 1/${SYNC_HTTP_MAX_STEPS} | tools 1`,
     );
     expect(calls).toEqual([]);
-    const comments = await (await request(R.comments(id))).text();
+    const routing = {
+      ...on,
+      FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=${unified}`,
+    };
+    const readComments = async (cookie: string) =>
+      (await request(R.comments(id), "GET", undefined, cookie, routing)).text();
+    const comments = await readComments(alice.cookie);
     expect(comments).toContain('"irreversible":true');
     expect(comments).toContain('"connectorApproval"');
     const cid = data.commentId ?? "";
     const answer = R.commentAnswer(id, data.threadId, cid);
     expect(comments).not.toContain('"canPass":true');
-    expect(
-      await (
-        await request(R.comments(id), "GET", undefined, bob.cookie)
-      ).text(),
-    ).not.toContain('"connectorApproval"');
+    const other = await readComments(bob.cookie);
+    expect(other).not.toContain('"connectorApproval"');
+    if (unified) {
+      expect(comments).toContain('"once":true');
+      expect(comments).toContain('"host":"tasks.example.org"');
+      expect(comments).toContain('"state":"proposal"');
+      expect(comments).not.toContain("approve_and_allow");
+      expect(other).toContain('"privateRequest":true');
+      expect(other).not.toContain("approve_once");
+      expect(
+        (
+          await request(
+            answer,
+            "POST",
+            { optionId: "approve_and_allow" },
+            alice.cookie,
+            routing,
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (await request(answer, "POST", { optionId }, alice.cookie, on)).status,
+      ).toBe(404);
+    }
     expect(
       (await request(answer, "POST", { optionId }, bob.cookie)).status,
     ).toBe(403);
@@ -483,7 +508,13 @@ it.each([
         .status,
     ).toBe(404);
     expect(calls).toEqual([]);
-    const picked = await request(answer, "POST", { optionId });
+    const picked = await request(
+      answer,
+      "POST",
+      { optionId },
+      alice.cookie,
+      routing,
+    );
     const decision = await picked.json();
     expect(picked.status, JSON.stringify(decision)).toBe(200);
     expect(decision).toMatchObject({
@@ -494,11 +525,28 @@ it.each([
       FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},asks.undo_send=true`,
     });
     expect(retract.status, await retract.text()).toBe(409);
-    await request(answer, "POST", { optionId });
+    await request(answer, "POST", { optionId }, alice.cookie, routing);
     expect(calls).toEqual(optionId === "cancel" ? [] : ["send"]);
-    expect(await (await request(R.comments(id))).text()).toContain(
-      optionId === "cancel" ? "Write cancelled." : "Write completed.",
-    );
+    if (unified) {
+      expect(decision).toMatchObject({
+        ask: {
+          connectorApproval: {
+            review: {
+              state: optionId === "cancel" ? "cancelled" : "completed",
+              input: JSON.stringify({ title: "Hello" }, null, 2),
+            },
+          },
+        },
+      });
+      const reread = await readComments(bob.cookie);
+      expect(reread).not.toContain("approve_once");
+      expect(reread).not.toContain("Write completed.");
+      expect(reread).not.toContain("Write cancelled.");
+      expect(reread).not.toContain("tasks.example.org");
+    } else
+      expect(await (await request(R.comments(id))).text()).toContain(
+        optionId === "cancel" ? "Write cancelled." : "Write completed.",
+      );
     const current = ConnectorsListResponseSchema.parse(
       await (await request(base)).json(),
     ).connectors.find((x) => x.id === c.id);
@@ -857,6 +905,74 @@ it("requires a fresh personal decision after external output or a settings chang
   });
   expect(await agent.decide(pick)).toContain("expired");
   expect(calls).toEqual(["send"]);
+});
+
+it("keeps the original call private, never clips input and never replays an uncertain write", async () => {
+  const { calls, fetch: send } = mockServer();
+  const c = await create("Private reviews");
+  const agent = assistant(env, alice.userId);
+  const target = await agent.resolveConnector("send", c.slug);
+  if (!target || target === "ambiguous") throw Error("Missing tool");
+  const thread = { artifactId: newId(), threadId: newId() };
+  const propose = (args: Record<string, unknown>) =>
+    agent.invoke(c.slug, {
+      thread,
+      args,
+      tool: "send",
+      revision: target.revision,
+      afterRead: false,
+    });
+  for (const args of [
+    { title: "z".repeat(8193) },
+    { headers: { authorization: "hidden" } },
+    { access_token: "private" },
+    { text: "X\u202e" },
+  ]) {
+    expect((await propose(args)).approval).toBeUndefined();
+  }
+  const args = {
+    target: "board",
+    fields: [{ value: null, notify: false, order: 1 }],
+    body: "x".repeat(530),
+  };
+  const { approval } = await propose(args);
+  if (!approval) throw Error("Missing approval");
+  const ref = { approvalId: approval.approvalId, connectorId: c.id };
+  expect(approval.options.approveAndAllow).toBeUndefined();
+  expect(approval.argsSummary).toEqual({});
+  const review = async () =>
+    (await agent.connectorReviews(alice.userId, [ref]))[ref.approvalId];
+  expect(await agent.connectorReviews(bob.userId, [ref])).toEqual({});
+  expect(
+    await assistant(env, bob.userId).connectorReviews(bob.userId, [ref]),
+  ).toEqual({});
+  expect(await review()).toMatchObject({
+    state: "proposal",
+    input: JSON.stringify(args, null, 2),
+  });
+  const pick = { ...ref, ...thread, optionId: "approve_once", yes: true };
+  expect(
+    await agent.decide({ ...pick, optionId: "approve_and_allow" }),
+  ).toContain("unavailable");
+  expect(calls).toEqual([]);
+  vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    const response = await send(url, init);
+    if (
+      init.method === "POST" &&
+      JSON.parse(String(init.body)).method === "tools/call"
+    )
+      throw Error("Response lost");
+    return response;
+  });
+  const results = await Promise.all([agent.decide(pick), agent.decide(pick)]);
+  expect(results).toContain("Approval unavailable.");
+  expect((await review())?.state).toBe("unknown");
+  expect((await review())?.state).toBe("unknown");
+  expect(await agent.decide(pick)).toContain("unavailable");
+  expect(calls).toEqual(["send"]);
+  expect(
+    (await agent.servers()).find((x) => x.slug === c.slug)?.writePolicy,
+  ).toBe("ask_to_write");
 });
 
 it("invalidates both search and approval when discovery refreshes the same tool", async () => {
