@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.552.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.3...v0.552.4) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ui:** compact ask undo pill and remove mobile button height inflation ([#5352](https://github.com/open-artifacts-ai/open-artifacts/issues/5352)) ([8bc645d](https://github.com/open-artifacts-ai/open-artifacts/commit/8bc645d55787b22d3d4774c96d657097a69a6114))
+
 ## [0.552.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.2...v0.552.3) (2026-12-20)
 
 
