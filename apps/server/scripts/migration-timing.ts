@@ -46,7 +46,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { closeDb, missingRules, SHAPE, seed } from "./migration-seed.ts";
+import { closeDb, missingRules, RULES, SHAPE, seed } from "./migration-seed.ts";
 
 export const BUDGET_MS = 3_000;
 export const STOP_MS = 30_000;
@@ -109,6 +109,50 @@ function plan() {
 const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(0)} MB`;
 const secs = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 
+// The timing fixture starts at the released schema. Populate the historical
+// tables when present so 0124 also pays the cost of dropping their rows.
+export function seedRelease(db: DatabaseSync, scale = 1) {
+  return seed(db, {
+    scale,
+    rules: {
+      ...RULES,
+      chat_messages: {
+        rows: () => Math.ceil(4000 * scale),
+        row(i, c) {
+          const page = c.artifacts[i % c.artifacts.length];
+          if (!page) return null;
+          return {
+            id: `msg${i}`,
+            artifact_id: page.id,
+            seq: i + 1,
+            author_kind: "user",
+            author_name: "Seed",
+            text: "Message",
+            created_at: 1,
+          };
+        },
+      },
+      chat_pictures: {
+        rows: () => Math.ceil(800 * scale),
+        row(i, c) {
+          const page = c.artifacts[i % c.artifacts.length];
+          if (!page) return null;
+          return {
+            id: `pic${i}`,
+            artifact_id: page.id,
+            message_id: `msg${i}`,
+            user_id: page.owner,
+            type: "image/png",
+            r2_key: `key${i}`,
+            bytes: 1,
+            created_at: 1,
+          };
+        },
+      },
+    },
+  });
+}
+
 function buildSeed(base: string, released: string[], file: string) {
   const tmp = `${file}.tmp`;
   rmSync(tmp, { force: true });
@@ -119,7 +163,7 @@ function buildSeed(base: string, released: string[], file: string) {
   for (const name of released) {
     applyMigration(db, name, git(["show", `${base}:${MIGRATIONS}/${name}`]));
   }
-  const r = seed(db);
+  const r = seedRelease(db);
   closeDb(db);
   renameSync(tmp, file);
   return r;

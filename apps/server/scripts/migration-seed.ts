@@ -84,8 +84,6 @@ export const SHAPE = {
   confirm_effect_members: 50,
   folder_move_confirms: 50, // #1499: MCP move confirmation Ask card bindings
   inline_edit_superseded_keys: 200, // #4143: deferred R2 GC keys from coalesced inline edits
-  chat_pictures: 800, // #3625: a photo on roughly one in five messages
-  chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
   stream_key_requests: 500, // #3998 Slice 3b: short-lived, swept after an hour
@@ -156,7 +154,6 @@ export interface Ctx {
   users: { id: string; email: string; status: string; reason: string }[];
   /** The users that aren't active (filled on first use). */
   changed?: Ctx["users"];
-  photoMessages: { id: string; artifactId: string; userId: string }[];
   sharedSpaces: string[];
   artifacts: { id: string; owner: string; deleted: boolean }[];
   groups: { id: string; email: string }[];
@@ -925,34 +922,6 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
-  // #3624: a page's chat with its agent. One conversation per page, each row
-  // naming its sender; seq is per page and never repeats.
-  chat_messages: {
-    rows: (c) => c.count("chat_messages"),
-    row(i, c) {
-      const a = c.artifacts[(i * 31) % c.artifacts.length];
-      const u = c.users[(i * 13) % c.users.length];
-      if (!a || !u) return null;
-      const kind = i === 0 ? "user" : c.pick(["user", "agent", "page"]);
-      const id = c.id("chm");
-      if (kind === "user")
-        c.photoMessages.push({ id, artifactId: a.id, userId: u.id });
-      return {
-        id,
-        artifact_id: a.id,
-        seq: Math.floor(i / Math.max(1, c.artifacts.length)) + 1,
-        author_kind: kind,
-        author_ref: kind === "page" ? null : u.id,
-        author_name: kind === "agent" ? "Scout" : "Seed",
-        text: `seed message ${i}`,
-        data: null,
-        in_reply_to: null,
-        done: 0,
-        suggested_by_page: c.rand() < 0.1 ? 1 : 0,
-        created_at: Date.now() - c.int(7 * 86_400_000),
-      };
-    },
-  },
   // #1499: folders come in chains of 4 (depth 1 to 4), each chain in one
   // personal space. Ids are derived from i so folder_paths and share_rows
   // can name them without a lookup.
@@ -1197,28 +1166,6 @@ export const RULES: Record<string, Rule> = {
         reason: "folder_unshare",
         created_at: c.time(),
         attempts: 0,
-      };
-    },
-  },
-  chat_pictures: {
-    rows: (c) => c.count("chat_pictures"),
-    row(i, c) {
-      const m = c.photoMessages[i % c.photoMessages.length];
-      if (!m) return null;
-      const id = c.id("photo");
-      return {
-        id,
-        artifact_id: m.artifactId,
-        user_id: m.userId,
-        message_id: m.id,
-        position: Math.floor(i / c.photoMessages.length),
-        type: "image/jpeg",
-        r2_key: `files/${m.artifactId}/${id}`,
-        bytes: 10_000 + c.int(2_000_000),
-        w: 1_280,
-        h: 960,
-        created_at: c.time(),
-        received_at: c.time(),
       };
     },
   },
@@ -2283,7 +2230,6 @@ function context(scale: number, nativeDesign: boolean): Ctx {
     nativeDesign,
     count: (t) => Math.max(1, Math.round(SHAPE[t] * scale)),
     users: [],
-    photoMessages: [],
     sharedSpaces: [],
     openUploads: [],
     artifacts: [],

@@ -1,0 +1,5 @@
+{
+  "compatibility": "breaking",
+  "tests": "Release the Drizzle removal before applying 0124. apps/server/test/node/migration-0124.test.ts checks empty and seeded upgrades, artifact rows and rowids, indexes, FTS matches, foreign keys and integrity. migration-0088.test.ts covers fresh installs and upgrades through 0124 on local D1.",
+  "changes": ["add migrations 0124_drop_page_chat.sql"]
+}
