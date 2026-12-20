@@ -143,8 +143,19 @@ export const SystemAskSchema = z.object({
     "bus_role_handover",
     "bus_reach_link",
     "held_agent_request",
+    "instance_config_change",
   ]),
   createdAt: Iso,
+  diff: z
+    .object({
+      section: z.string(),
+      operation: z.string(),
+      targetId: z.string().nullable(),
+      before: z.record(z.string(), z.unknown()),
+      after: z.record(z.string(), z.unknown()),
+      reason: z.string(),
+    })
+    .optional(),
   ask: CommentAskSchema.safeExtend({
     irreversible: z.literal(true),
     decider: CommentAuthorSchema,
@@ -159,6 +170,8 @@ export const SystemAskAnswerBodySchema = z.strictObject({
   optionId: AnswerBodySchema.shape.optionId.unwrap(),
   allow: AllowBodySchema.optional(),
   label: TokenLabelSchema.optional(),
+  /** WebAuthn assertion (PublicKeyCredential.toJSON()), required when confirm === "passkey". */
+  assertion: AnswerBodySchema.shape.assertion,
 });
 export type SystemAskAnswerBody = z.infer<typeof SystemAskAnswerBodySchema>;
 

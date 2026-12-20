@@ -7,6 +7,7 @@ import {
   dataLimits,
   type Harness,
   harnessSkills,
+  MCP_INSTANCE_CONFIG_FLAG,
   MEMORY_FLAG,
   parseFeatures,
   parseHarness,
@@ -122,12 +123,13 @@ export function formatFeaturesOf(
     folders: flags["folders.enabled"] === true,
     reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
     memory: flags[MEMORY_FLAG] === true,
+    instanceConfig: flags[MCP_INSTANCE_CONFIG_FLAG] === true,
   };
 }
 
 /** Internal isolate memo key for runtime flags (never exposed in HTTP headers). */
 const flagMemoKey = (f: FormatFeatures): string =>
-  `${f.docCreation ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
+  `${f.docCreation ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}${f.instanceConfig ? 1 : 0}`;
 
 const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
   Boolean(
@@ -135,7 +137,8 @@ const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
       f.docCreation ||
       f.docSuggest ||
       f.slides ||
-      f.folders,
+      f.folders ||
+      f.instanceConfig,
   );
 
 /** Parts whose rendered output and ETag depend on runtime feature flags. */
@@ -162,7 +165,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|docCreation|slides|folders|docSuggest|reactRuntime|github|bus|memory)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|slides|folders|docSuggest|reactRuntime|github|bus|memory|instanceConfig)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -195,7 +198,8 @@ export const applyFeatureGates = (
           | "reactRuntime"
           | "memory"
           | "github"
-          | "bus",
+          | "bus"
+          | "instanceConfig",
         inner: string,
       ) => {
         const on =

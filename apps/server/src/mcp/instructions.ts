@@ -75,6 +75,8 @@ export type FormatFeatures = {
   reactRuntime?: boolean;
   /** Private Memory is a separate MCP connection. */
   memory?: boolean;
+  /** Instance configuration tools via `mcp.instance_config`. */
+  instanceConfig?: boolean;
 };
 
 /** Formats section bullet for Collaborative Docs; empty when docs are disabled. */
