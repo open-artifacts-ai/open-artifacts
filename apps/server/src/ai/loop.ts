@@ -42,6 +42,7 @@ import {
   executeInstanceConfigTool,
   isInstanceConfigTool,
 } from "./instance-config-tools.js";
+import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
 import {
   getHostedAiMeter,
   type HostedAiEntryPoint,
@@ -851,6 +852,14 @@ export async function runHostedAiTurn(
               },
             ),
           );
+        } else if (route?.kind === "local" && usesMcpRead(action.name)) {
+          const outcome = await executeMcpRead(
+            ctx,
+            action.name,
+            action.arguments,
+          );
+          if (outcome.ok && action.name.startsWith("github_")) afterRead = true;
+          content = serializeToolResult(outcome);
         } else if (
           afterRead &&
           !isLocalRead(action.name) &&
