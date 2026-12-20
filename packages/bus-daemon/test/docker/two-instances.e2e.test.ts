@@ -15,7 +15,7 @@ import { daemonLinkProof, daemonStatus } from "@oa/bus-ipc";
 import { BUS_CAPS, PING, PONG } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
-import { writeFolders } from "../../src/folders.ts";
+import { NO_INSTANCE, readFolders, writeFolders } from "../../src/folders.ts";
 import { daemonHarness, deliverFrame, stopAll, wsServer } from "../helpers.ts";
 
 const TOKEN_A = "oa_machine_SECRETSECRETSECRET";
@@ -251,9 +251,36 @@ describe("two instances, one bus (#2793)", () => {
     expect(hubB.raw.join("\n")).not.toContain(HASH_A);
   });
 
-  it("an unmapped folder registers on no hub and its session is told how to answer", async () => {
+  it("an unmapped folder defaults to main and binds Claude link proof seamlessly (#5288)", async () => {
     const { h, hubB, sessions } = await setup();
+    const dirDefault = scratch("oa-e2e-default-");
+    sessionFile(sessions, 4444, "sdef", dirDefault);
+    await vi.waitFor(() => expect(h.daemon.agents.byRef("sdef")).toBeDefined());
+    expect(h.daemon.agents.byRef("sdef")?.instance).toBe("main");
+    expect(
+      await daemonLinkProof({
+        path: h.socketPath,
+        pid: 4444,
+        hash: HASH_A,
+      }),
+    ).toBe(true);
+    await h.next("link_bind");
+    const st = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    expect(st.claude_sessions?.find((s) => s.cwd === dirDefault)).toMatchObject(
+      { state: "linked" },
+    );
+    await settled(hubB, "sb");
+    expect(hubB.raw.join("\n")).not.toContain('"sdef"');
+  });
+
+  it("an opted-out folder (--none) registers on no hub and its session is told how to answer", async () => {
+    const { h, hubB, sessions, home } = await setup();
     const dirU = scratch("oa-e2e-U-");
+    const existing = readFolders(home);
+    writeFolders(
+      { ...existing, map: { ...existing.map, [dirU]: NO_INSTANCE } },
+      home,
+    );
     sessionFile(sessions, 4444, "su", dirU);
     await vi.waitFor(() => expect(h.daemon.agents.byRef("su")).toBeDefined());
     expect(h.daemon.agents.byRef("su")?.instance).toBeUndefined();

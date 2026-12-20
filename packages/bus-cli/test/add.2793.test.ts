@@ -231,7 +231,7 @@ describe("oa-bus add (#2793 S1)", () => {
     },
   );
 
-  it("warns that unmapped folders leave main after the next restart, and suggests use main", async () => {
+  it("explains that unmapped folders default to main and shows use <name> and use --none (#5288)", async () => {
     const ctx = term(approvalServer("https://a.example.com"));
     writeMain(ctx.home);
     await add(
@@ -240,12 +240,10 @@ describe("oa-bus add (#2793 S1)", () => {
     );
     const out = ctx.all().join("\n");
     expect(out).toContain(
-      "every folder that is not mapped stops going to your main instance",
+      "Folders without a mapping continue to use your main instance by default.",
     );
-    expect(out).toContain("automatic update");
-    expect(out).toContain(
-      `${ctx.busCmd} use main in a parent folder such as ~`,
-    );
+    expect(out).toContain(`${ctx.busCmd} use work`);
+    expect(out).toContain(`${ctx.busCmd} use --none`);
   });
 
   it("credentialsFor never returns another file's address or key", async () => {

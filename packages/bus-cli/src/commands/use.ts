@@ -7,6 +7,7 @@ import {
   inspectFolders,
   instanceAt,
   listInstances,
+  NO_INSTANCE,
   readSuggestion,
   writeFolders,
 } from "@oa/bus-daemon";
@@ -85,14 +86,19 @@ export async function use(
       : undefined;
 
   if (opts.none) {
-    if (open === undefined) {
-      say(ctx, "This repo has no suggestion waiting. Nothing changed.");
+    f.map[key] = NO_INSTANCE;
+    if (open !== undefined) {
+      f.no[key] = open;
+      f.seen[key] = open;
+      save(f);
+      say(
+        ctx,
+        `Done. ${clean(key)} will not use any instance. This repo's suggestion will not be offered here again.`,
+      );
       return 0;
     }
-    f.no[key] = open;
-    f.seen[key] = open;
     save(f);
-    say(ctx, "Noted. This repo's suggestion will not be offered here again.");
+    say(ctx, `Done. ${clean(key)} will not use any instance.`);
     return 0;
   }
 

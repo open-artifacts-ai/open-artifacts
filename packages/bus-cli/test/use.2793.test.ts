@@ -8,8 +8,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  folderHomeLookup,
   foldersFile,
+  NO_INSTANCE,
   readFolders,
+  resolveFolderHome,
   saveInstance,
   writeFolders,
 } from "@oa/bus-daemon";
@@ -206,15 +209,57 @@ describe("oa-bus use (#2793 S2)", () => {
     expect(readFolders(s.ctx.home).map).toEqual({ [s.dir]: "work" });
   });
 
-  it("use --none remembers a no, and the hint is not offered again", async () => {
+  it("use --none remembers a no, records explicit opt-out, and the hint is not offered again", async () => {
     const s = setup({ suggest: "https://work.example.com", answers: ["", ""] });
     expect(await use({ none: true }, s.ctx)).toBe(0);
     expect(readFolders(s.ctx.home).no).toEqual({
       [s.dir]: "https://work.example.com",
     });
-    expect(readFolders(s.ctx.home).map).toEqual({});
+    expect(readFolders(s.ctx.home).map).toEqual({ [s.dir]: NO_INSTANCE });
+    expect(folderHomeLookup(s.ctx.home)(s.dir)).toEqual({ unmapped: true });
     await use({ none: false }, s.ctx);
     expect(s.ctx.out().join("\n")).not.toMatch(/suggested by this repo/);
+  });
+
+  it("use --none without a suggestion opts the folder out, and use <name> replaces or overrides it (#5288)", async () => {
+    const s = setup();
+    const child = join(s.dir, "sub");
+    mkdirSync(child);
+    // Default before opt-out is main.
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "default",
+    });
+    // Opt out the parent folder.
+    expect(await use({ none: true }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [s.dir]: NO_INSTANCE });
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(resolveFolderHome(child, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    // Deeper explicit mapping overrides the parent --none opt-out.
+    (s.ctx as { cwd: string }).cwd = child;
+    expect(await use({ name: "work", none: false }, s.ctx)).toBe(0);
+    expect(resolveFolderHome(child, s.ctx.home)).toEqual({
+      instance: "work",
+      source: "explicit",
+    });
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    // Running use <name> on the opted-out folder replaces --none cleanly.
+    (s.ctx as { cwd: string }).cwd = s.dir;
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map[s.dir]).toBe("main");
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
   });
 
   it("refuses to cut an address over 120 characters", async () => {

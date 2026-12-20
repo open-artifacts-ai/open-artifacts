@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import type { FolderBinding } from "@oa/bus-daemon";
 import { displayKind, stripTerminalControls } from "@oa/bus-ipc";
 import type { Ctx } from "../context.ts";
 import { ago, cols, cutCols, cutMiddle } from "../copy.ts";
@@ -98,6 +99,51 @@ export function unmappedFolderHint(
   const short = cutMiddle(dir, room, more);
   const name = cols(short) <= room ? short : cutCols(basename(dir), room, more);
   return `  ${name}${fix}`;
+}
+
+function formatFolderLine(
+  style: Style,
+  folder: string,
+  suffix: string,
+  width: number,
+): string {
+  const more = glyph(style, "more");
+  const dir = cleanText(folder);
+  const room = width - cols(suffix) - 2;
+  if (room >= 4) {
+    const short = cutMiddle(dir, room, more);
+    const name =
+      cols(short) <= room ? short : cutCols(basename(dir), room, more);
+    return `  ${name}${suffix}`;
+  }
+  return `  ${cutCols(`${basename(dir)}${suffix}`, Math.max(4, width - 2), more)}`;
+}
+
+/**
+ * Multi-instance folder binding line (#5288). Returns undefined for single-instance
+ * homes so their output stays unchanged. Always sanitizes via `cleanText` and fits
+ * within `width` columns.
+ */
+export function folderBindingHint(
+  style: Style,
+  folder: string,
+  binding: FolderBinding,
+  busCmd: string,
+  width: number,
+): string | undefined {
+  if ("instance" in binding) {
+    if (binding.source === "single") return undefined;
+    const suffix =
+      binding.source === "default"
+        ? ` uses ${cleanText(binding.instance)} (default).`
+        : ` uses ${cleanText(binding.instance)}.`;
+    return formatFolderLine(style, folder, suffix, width);
+  }
+  if (binding.reason === "none") {
+    const suffix = ` is opted out (--none). Run ${cleanText(busCmd)} use.`;
+    return formatFolderLine(style, folder, suffix, width);
+  }
+  return unmappedFolderHint(style, folder, busCmd, width);
 }
 
 /** Compact machine label for the verdict line and agent rows. */

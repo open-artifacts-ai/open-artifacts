@@ -16,8 +16,10 @@ import {
   coveringEntry,
   folderHomeLookup,
   foldersFile,
+  NO_INSTANCE,
   readFolders,
   readSuggestion,
+  resolveFolderHome,
   unmappedFolderNote,
   writeFolders,
 } from "../src/folders.ts";
@@ -70,9 +72,25 @@ describe("folderHomeLookup (#2793 S2)", () => {
     expect(existsSync(foldersFile(h))).toBe(false);
   });
 
-  it("two instances and no mapping: unmapped", () => {
+  it("two instances and no mapping: defaults to main when main is enrolled (#5288)", () => {
     const h = multi();
-    expect(folderHomeLookup(h)(scratch())).toEqual({ unmapped: true });
+    const dir = scratch();
+    expect(folderHomeLookup(h)(dir)).toEqual({ instance: "main" });
+    expect(resolveFolderHome(dir, h)).toEqual({
+      instance: "main",
+      source: "default",
+    });
+  });
+
+  it("two instances with no main enrolled: unmapped (#5288)", () => {
+    const h = scratch();
+    addInst(h, "work", "https://w.example.com");
+    const dir = scratch();
+    expect(folderHomeLookup(h)(dir)).toEqual({ unmapped: true });
+    expect(resolveFolderHome(dir, h)).toEqual({
+      unmapped: true,
+      reason: "no_main",
+    });
   });
 
   it("a mapped folder covers everything below it; the longest prefix wins", () => {
@@ -85,7 +103,38 @@ describe("folderHomeLookup (#2793 S2)", () => {
     const look = folderHomeLookup(h);
     expect(look(a)).toEqual({ instance: "work" });
     expect(look(c)).toEqual({ instance: "main" });
-    expect(look(`${a}-sibling`)).toEqual({ unmapped: true });
+    expect(resolveFolderHome(c, h)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+    expect(look(`${a}-sibling`)).toEqual({ instance: "main" });
+    expect(resolveFolderHome(`${a}-sibling`, h)).toEqual({
+      instance: "main",
+      source: "default",
+    });
+  });
+
+  it("explicit --none opt-out keeps folder and subfolders unmapped, while deeper mapping overrides (#5288)", () => {
+    const h = multi();
+    const parent = scratch();
+    const child = join(parent, "child");
+    const deep = join(child, "nested");
+    const sibling = join(parent, "other");
+    mkdirSync(deep, { recursive: true });
+    mkdirSync(sibling, { recursive: true });
+    writeFolders(
+      { map: { [parent]: NO_INSTANCE, [child]: "work" }, no: {}, seen: {} },
+      h,
+    );
+    const look = folderHomeLookup(h);
+    expect(look(parent)).toEqual({ unmapped: true });
+    expect(resolveFolderHome(parent, h)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(look(sibling)).toEqual({ unmapped: true });
+    expect(look(child)).toEqual({ instance: "work" });
+    expect(look(deep)).toEqual({ instance: "work" });
   });
 
   it("routes a registered worktree through its primary checkout unless mapped directly", () => {
@@ -116,14 +165,24 @@ describe("folderHomeLookup (#2793 S2)", () => {
     expect(look(nested)).toEqual({ instance: "work" });
     // A pod or copy with the same files (even the same .git pointer) is
     // not the registered worktree. A sibling clone has no backlink either.
+    // Neither inherits primary's "work" mapping; they fall back to main (default).
     const copy = scratch();
     writeFileSync(join(copy, ".git"), readFileSync(join(checkout, ".git")), {
       mode: 0o600,
     });
-    expect(look(copy)).toEqual({ unmapped: true });
+    expect(look(copy)).toEqual({ instance: "main" });
     const clone = join(scratch(), "another clone");
     git("clone", "-q", "--local", primary, clone);
-    expect(look(clone)).toEqual({ unmapped: true });
+    expect(look(clone)).toEqual({ instance: "main" });
+    // A primary opted out with --none keeps its registered worktree unmapped
+    // unless the worktree itself has an explicit mapping.
+    writeFolders({ map: { [primary]: NO_INSTANCE }, no: {}, seen: {} }, h);
+    expect(look(nested)).toEqual({ unmapped: true });
+    writeFolders(
+      { map: { [primary]: NO_INSTANCE, [checkout]: "work" }, no: {}, seen: {} },
+      h,
+    );
+    expect(look(nested)).toEqual({ instance: "work" });
     writeFolders({ map: { ...map, [checkout]: "main" }, no: {}, seen: {} }, h);
     expect(look(nested)).toEqual({ instance: "main" });
   });
@@ -133,6 +192,11 @@ describe("folderHomeLookup (#2793 S2)", () => {
     const a = scratch();
     writeFolders({ map: { [a]: "gone" }, no: {}, seen: {} }, h);
     expect(folderHomeLookup(h)(a)).toEqual({ unmapped: true });
+    expect(resolveFolderHome(a, h)).toEqual({
+      unmapped: true,
+      reason: "stale",
+      staleName: "gone",
+    });
   });
 
   it("folders.json is 0600 and an unsafe or broken file maps nothing", () => {
@@ -142,6 +206,10 @@ describe("folderHomeLookup (#2793 S2)", () => {
     expect(statSync(foldersFile(h)).mode & 0o777).toBe(0o600);
     writeFileSync(foldersFile(h), "{not json", { mode: 0o600 });
     expect(folderHomeLookup(h)(a)).toEqual({ unmapped: true });
+    expect(resolveFolderHome(a, h)).toEqual({
+      unmapped: true,
+      reason: "unusable",
+    });
     expect(readFolders(h)).toEqual({ map: {}, no: {}, seen: {} });
   });
 
@@ -151,16 +219,21 @@ describe("folderHomeLookup (#2793 S2)", () => {
     expect(coveringEntry(f, "/a/b/c")?.name).toBe("x");
   });
 
-  it("the unmapped note is said once per folder, never for a mapped one", () => {
+  it("the unmapped note is said once per opted-out folder, never for mapped or default-main ones", () => {
     const h = multi();
     const a = scratch();
     const b = scratch();
-    writeFolders({ map: { [b]: "work" }, no: {}, seen: {} }, h);
+    const c = scratch();
+    writeFolders(
+      { map: { [a]: NO_INSTANCE, [b]: "work" }, no: {}, seen: {} },
+      h,
+    );
     expect(unmappedFolderNote(a, h)).toBe(
       "This folder is not connected to a bus instance. Run oa-bus use in this folder.",
     );
     expect(unmappedFolderNote(a, h)).toBeUndefined();
     expect(unmappedFolderNote(b, h)).toBeUndefined();
+    expect(unmappedFolderNote(c, h)).toBeUndefined();
   });
 });
 

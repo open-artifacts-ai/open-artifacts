@@ -9,7 +9,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { foldersFile, saveInstance, writeFolders } from "@oa/bus-daemon";
+import {
+  foldersFile,
+  NO_INSTANCE,
+  saveInstance,
+  writeFolders,
+} from "@oa/bus-daemon";
 import { describe, expect, it, vi } from "vitest";
 import { instanceBlocks, status as statusCmd } from "../src/commands/status.ts";
 import { cols } from "../src/copy.ts";
@@ -149,21 +154,41 @@ describe("status from a Codex folder (#3714)", () => {
   };
 
   it.each([{}, { instances: true }])(
-    "names the folder and the fix once even with both hubs up (%j)",
+    "shows main (default) for an unmapped folder when main is enrolled (%j)",
     async (opts) => {
       const ctx = ctxWith(connected, true);
       ctx.cwd = join(ctx.userHome, "new project");
       mkdirSync(ctx.cwd);
       const before = readFileSync(foldersFile(ctx.home), "utf8");
       expect(await statusCmd(ctx, opts)).toBe(0);
-      expect(ctx.out().filter((l) => l.includes("oa-bus use"))).toEqual([
-        `  ${join("~", "new project")} has no instance. Run oa-bus use.`,
-      ]);
+      expect(
+        ctx.out().filter((l) => l.includes("uses main (default)")),
+      ).toEqual([`  ${join("~", "new project")} uses main (default).`]);
       expect(readFileSync(foldersFile(ctx.home), "utf8")).toBe(before);
     },
   );
 
-  it("shows a first-time folder even when the daemon is down, without creating the map", async () => {
+  it.each([{}, { instances: true }])(
+    "shows --none opt-out and the fix once when opted out (%j)",
+    async (opts) => {
+      const ctx = ctxWith(connected, true);
+      ctx.cwd = join(ctx.userHome, "opted out");
+      mkdirSync(ctx.cwd);
+      writeFolders(
+        { map: { [ctx.cwd]: NO_INSTANCE }, no: {}, seen: {} },
+        ctx.home,
+      );
+      expect(await statusCmd(ctx, opts)).toBe(0);
+      expect(ctx.out().filter((l) => l.includes("oa-bus use"))).toEqual([
+        `  ${join("~", "opted out")} is opted out (--none). Run oa-bus use.`,
+      ]);
+      if (opts.instances) {
+        expect(ctx.out().join("\n")).toContain("none (--none)");
+      }
+    },
+  );
+
+  it("shows a first-time folder defaulting to main even when the daemon is down, without creating the map", async () => {
     const ctx = ctxWith({}, true);
     ctx.status = async () => {
       throw new Error("ECONNREFUSED");
@@ -172,20 +197,58 @@ describe("status from a Codex folder (#3714)", () => {
     ctx.cwd = join(ctx.userHome, "scratch");
     expect(await statusCmd(ctx)).toBe(1);
     expect(ctx.out()).toContain(
-      `  ${join("~", "scratch")} has no instance. Run oa-bus use.`,
+      `  ${join("~", "scratch")} uses main (default).`,
     );
     expect(existsSync(foldersFile(ctx.home))).toBe(false);
   });
 
-  it("keeps the command and folder name visible on narrow terminals with wide characters", async () => {
-    const ctx = ctxWith(connected, true);
-    ctx.env.COLUMNS = "40";
-    ctx.cwd = join(ctx.userHome, "a long path", "作業");
-    expect(await statusCmd(ctx)).toBe(0);
-    const lines = ctx.out().filter((l) => l.includes("oa-bus use"));
-    expect(lines).toEqual(["  作業 has no instance. Run oa-bus use."]);
-    expect(cols(lines[0] ?? "")).toBeLessThanOrEqual(40);
-  });
+  it.each(["40", "80", "120"])(
+    "keeps folder binding lines within %s columns with wide characters and strips terminal controls",
+    async (width) => {
+      const maxCols = Number(width);
+      // default main
+      const ctxDefault = ctxWith(connected, true);
+      const longDefault = join(
+        ctxDefault.userHome,
+        "a-very-long-workspace-folder-name\u001b[31m\u202e\n",
+        "nested-subproject-directory",
+        "作業",
+      );
+      ctxDefault.env.COLUMNS = width;
+      ctxDefault.cwd = longDefault;
+      expect(await statusCmd(ctxDefault)).toBe(0);
+      const defLine = ctxDefault
+        .out()
+        .find((l) => l.includes("uses main (default)."));
+      expect(defLine).toBeDefined();
+      expect(cols(defLine ?? "")).toBeLessThanOrEqual(maxCols);
+      for (const ch of ["\u001b", "\u202e", "\n"])
+        expect(defLine).not.toContain(ch);
+
+      // explicit opt-out (--none)
+      const ctxNone = ctxWith(connected, true);
+      const longNone = join(
+        ctxNone.userHome,
+        "a-very-long-workspace-folder-name\u001b[31m\u202e\n",
+        "nested-subproject-directory",
+        "作業",
+      );
+      ctxNone.env.COLUMNS = width;
+      ctxNone.cwd = longNone;
+      writeFolders(
+        { map: { [longNone]: NO_INSTANCE }, no: {}, seen: {} },
+        ctxNone.home,
+      );
+      expect(await statusCmd(ctxNone)).toBe(0);
+      const noneLine = ctxNone
+        .out()
+        .find((l) => l.includes("is opted out (--none)"));
+      expect(noneLine).toBeDefined();
+      expect(cols(noneLine ?? "")).toBeLessThanOrEqual(maxCols);
+      for (const ch of ["\u001b", "\u202e", "\n"])
+        expect(noneLine).not.toContain(ch);
+    },
+  );
 
   it("uses the nearest mapping, including a stale override, and strips terminal controls", async () => {
     const ctx = ctxWith(connected, true);
@@ -253,5 +316,53 @@ describe("doctor: a repo's instance key (#2840)", () => {
     plain.cwd = realpathSync(mkdtempSync(join(tmpdir(), "ob-doc2-")));
     await doctor(plain);
     expect(plain.all().join("\n")).not.toContain("instance key");
+  });
+
+  it("reports main (default), explicit mapping, and --none opt-out with width wrapping and cleanText (#5288)", async () => {
+    const { doctor } = await import("../src/commands/doctor.ts");
+    const { mkdtempSync, realpathSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+
+    // 1. Default main
+    const ctxDef = ctxWith({}, true);
+    const dirDef = realpathSync(mkdtempSync(join(tmpdir(), "ob-doc-def-")));
+    ctxDef.cwd = dirDef;
+    ctxDef.env.COLUMNS = "80";
+    await doctor(ctxDef);
+    const defLine = ctxDef
+      .all()
+      .find((l) => l.includes("uses main (default)."));
+    expect(defLine).toBeDefined();
+    expect(cols(defLine ?? "")).toBeLessThanOrEqual(80);
+
+    // 2. Explicit mapping
+    const ctxExp = ctxWith({}, true);
+    const dirExp = realpathSync(mkdtempSync(join(tmpdir(), "ob-doc-exp-")));
+    writeFolders({ map: { [dirExp]: "work" }, no: {}, seen: {} }, ctxExp.home);
+    ctxExp.cwd = dirExp;
+    ctxExp.env.COLUMNS = "120";
+    await doctor(ctxExp);
+    const expLine = ctxExp.all().find((l) => l.includes("uses work."));
+    expect(expLine).toBeDefined();
+    expect(cols(expLine ?? "")).toBeLessThanOrEqual(120);
+
+    // 3. Explicit --none opt-out with control characters in path
+    const ctxNone = ctxWith({}, true);
+    const dirtyCwd = join(ctxNone.userHome, "secret\u001b[31m\u202e\nproj");
+    writeFolders(
+      { map: { [dirtyCwd]: NO_INSTANCE }, no: {}, seen: {} },
+      ctxNone.home,
+    );
+    ctxNone.cwd = dirtyCwd;
+    ctxNone.env.COLUMNS = "80";
+    await doctor(ctxNone);
+    const noneLine = ctxNone
+      .all()
+      .find((l) => l.includes("is opted out (--none)"));
+    expect(noneLine).toBeDefined();
+    expect(cols(noneLine ?? "")).toBeLessThanOrEqual(80);
+    for (const ch of ["\u001b", "\u202e", "\n"])
+      expect(noneLine).not.toContain(ch);
+    expect(noneLine).toContain("secretproj");
   });
 });

@@ -27,14 +27,29 @@ import { writePrivate } from "./namespaces.ts";
 import { readOwnFile } from "./own-file.ts";
 
 /**
- * Which instance each folder uses (#2793), `<home>/folders.json`:
+ * Which instance each folder uses (#2793, #5288), `<home>/folders.json`:
  * `{"map": {"/real/path": "name"}, "no": {...}, "seen": {...}}`.
- * `map` names an instance by its local name, never by address. `no` is the
- * suggestion the user turned down for a folder; `seen` the last suggestion
- * shown for it. Keys are real paths, at the git repo root inside a repo.
+ * `map` names an instance by its local name, never by address, or `NO_INSTANCE`
+ * (`:none`) when the user explicitly opted the folder out with `oa-bus use --none`.
+ * `no` is the suggestion the user turned down for a folder; `seen` the last
+ * suggestion shown for it. Keys are real paths, at the git repo root inside a repo.
  */
 export const foldersFile = (h: string = home()): string =>
   join(h, "folders.json");
+
+/**
+ * Explicit opt-out sentinel stored in `folders.json` `map` for `oa-bus use --none`.
+ * Uses a leading colon so it can never collide with a valid instance name (`[a-z0-9-]`).
+ */
+export const NO_INSTANCE = ":none";
+
+export type FolderBinding =
+  | { instance: string; source: "single" | "explicit" | "default" }
+  | {
+      unmapped: true;
+      reason: "none" | "stale" | "no_main" | "unusable";
+      staleName?: string;
+    };
 
 export type Folders = {
   map: Record<string, string>;
@@ -171,30 +186,62 @@ function worktreeEntry(folders: Folders, checkout: string) {
 }
 
 /**
+ * Resolves where a folder's agents connect and why (#2793, #5288):
+ * - Single-instance (only `main`): every folder uses `main` without reading `folders.json`.
+ * - Multi-instance:
+ *   - An unusable `folders.json` fails closed (`unmapped`, `reason: "unusable"`).
+ *   - Explicit mapping (longest prefix, including registered git worktree primary):
+ *     - `NO_INSTANCE` (`:none`) -> explicit opt-out (`unmapped`, `reason: "none"`).
+ *     - Existing instance -> `{ instance, source: "explicit" }`.
+ *     - Deleted/gone instance -> fails closed (`unmapped`, `reason: "stale"`).
+ *   - No explicit mapping:
+ *     - When `main` is enrolled (`list.some((i) => i.main && i.hub)`), defaults to
+ *       `{ instance: MAIN_INSTANCE, source: "default" }`.
+ *     - Otherwise (`main` is not enrolled), returns `{ unmapped: true, reason: "no_main" }`.
+ */
+export function resolveFolderHome(
+  cwd: string,
+  h: string = home(),
+  keyOf = folderKey,
+): FolderBinding {
+  const list = listInstances(h);
+  if (list.length === 1 && list[0]?.main)
+    return { instance: MAIN_INSTANCE, source: "single" };
+  const { folders, unusable } = inspectFolders(h);
+  if (unusable) return { unmapped: true, reason: "unusable" };
+  let real: string;
+  try {
+    real = realpathSync(cwd);
+  } catch {
+    real = resolve(cwd);
+  }
+  const hit =
+    coveringEntry(folders, real) ?? worktreeEntry(folders, keyOf(cwd));
+  if (hit) {
+    if (hit.name === NO_INSTANCE) return { unmapped: true, reason: "none" };
+    if (list.some((i) => i.name === hit.name))
+      return { instance: hit.name, source: "explicit" };
+    return { unmapped: true, reason: "stale", staleName: hit.name };
+  }
+  if (list.some((i) => i.main && i.hub))
+    return { instance: MAIN_INSTANCE, source: "default" };
+  return { unmapped: true, reason: "no_main" };
+}
+
+/**
  * Where a folder's agents connect. With only main set up every folder is
  * main, and nothing is read or written. With several instances a mapped
- * folder covers everything below it (longest prefix wins); an unmapped one,
- * or one naming an instance that is gone, is unmapped: no guess.
+ * folder covers everything below it (longest prefix wins); an explicit
+ * `--none` opt-out or a stale mapping to a gone instance stays unmapped;
+ * otherwise unmapped folders default to `main` when `main` is enrolled.
  */
 export function folderHomeLookup(
   h: string = home(),
   keyOf = folderKey,
 ): HomeLookup {
   return (cwd) => {
-    const list = listInstances(h);
-    if (list.length === 1 && list[0]?.main) return { instance: MAIN_INSTANCE };
-    let real: string;
-    try {
-      real = realpathSync(cwd);
-    } catch {
-      real = resolve(cwd);
-    }
-    const folders = readFolders(h);
-    const hit =
-      coveringEntry(folders, real) ?? worktreeEntry(folders, keyOf(cwd));
-    if (hit && list.some((i) => i.name === hit.name))
-      return { instance: hit.name };
-    return { unmapped: true };
+    const r = resolveFolderHome(cwd, h, keyOf);
+    return "instance" in r ? { instance: r.instance } : { unmapped: true };
   };
 }
 

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { callTool, TOOLS } from "@oa/bus-adapter-claude-code";
 import { ADAPTER_CAPS } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { writeFolders } from "../src/folders.ts";
+import { NO_INSTANCE, writeFolders } from "../src/folders.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
 afterEach(stopAll);
@@ -58,7 +58,11 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
     const home = twoInstanceHome();
     const dir = scratch("ob-s6-u-");
     writeFolders(
-      { map: { "/unrelated/project": "b" }, no: {}, seen: {} },
+      {
+        map: { "/unrelated/project": "b", [dir]: NO_INSTANCE },
+        no: {},
+        seen: {},
+      },
       home,
     );
     const h = await daemonHarness({
@@ -131,6 +135,7 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
       JSON.stringify({ hub: "https://private.example.test" }),
       { mode: 0o600 },
     );
+    writeFolders({ map: { "/work": NO_INSTANCE }, no: {}, seen: {} }, home);
     const h = await daemonHarness({ instancesHome: home });
     const client = await h.adapter("u2", {
       cwd: `/work/${TOKEN_B}/oa_pat_SECRET/subfolder`,
@@ -207,7 +212,7 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
     await h.adapter("early", { cwd: dir });
     expect(h.daemon.agents.byRef("early")?.instance).toBe("main");
     await h.next("agent_up");
-    // `oa-bus add` completes: a second instance, the folder is unmapped.
+    // `oa-bus add` completes: a second instance; unmapped folders default to main (#5288).
     mkdirSync(join(home, "instances"), { recursive: true, mode: 0o700 });
     writeFileSync(
       join(home, "instances", "b.json"),
@@ -220,11 +225,16 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
       }),
       { mode: 0o600 },
     );
-    const late = await h.adapter("late", { cwd: dir });
+    await h.adapter("late", { cwd: dir });
     expect(h.daemon.agents.byRef("early")?.instance).toBe("main");
     expect(h.daemon.agents.byRef("early")?.live).toBe(true);
-    expect(h.daemon.agents.byRef("late")?.instance).toBeUndefined();
-    expect(await late.request({ type: "self", row: true })).toMatchObject({
+    expect(h.daemon.agents.byRef("late")?.instance).toBe("main");
+    // Explicit opt-out applies to new sessions without moving live ones.
+    writeFolders({ map: { [dir]: NO_INSTANCE }, no: {}, seen: {} }, home);
+    const optedOut = await h.adapter("opted-out", { cwd: dir });
+    expect(h.daemon.agents.byRef("early")?.instance).toBe("main");
+    expect(h.daemon.agents.byRef("opted-out")?.instance).toBeUndefined();
+    expect(await optedOut.request({ type: "self", row: true })).toMatchObject({
       type: "error",
       code: "hub_unavailable",
     });

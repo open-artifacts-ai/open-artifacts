@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { saveInstance, writeFolders } from "@oa/bus-daemon";
+import { NO_INSTANCE, saveInstance, writeFolders } from "@oa/bus-daemon";
 import {
   BRIEF_RULES,
   BRIEF_RULES_MAX_BYTES,
@@ -158,7 +158,7 @@ it.each(["SessionStart", "BeforeModel"])(
   },
 );
 
-it("uses the mapped instance, never guessing main for an unmapped folder", async () => {
+it("defaults unmapped folders to main, respects --none opt-out, and uses the mapped instance", async () => {
   const { ctx, p } = fixture();
   const work = "https://work.example.com";
   saveInstance(
@@ -172,6 +172,10 @@ it("uses the mapped instance, never guessing main for an unmapped folder", async
     ctx.home,
   );
   write(p.claude, { mcpServers: { memory } });
+  // Unmapped folder defaults to main (#5288), so main's memory endpoint applies.
+  expect(sessionRules(ctx, "claude", BRIEF_RULES)).toBe(MEMORY_RULES);
+  // Opting out with --none keeps it unmapped so no instance's memory applies.
+  writeFolders({ map: { [ctx.cwd]: NO_INSTANCE }, no: {}, seen: {} }, ctx.home);
   expect(sessionRules(ctx, "claude", BRIEF_RULES)).toBe(BRIEF_RULES);
   writeFolders({ map: { [ctx.cwd]: "work" }, no: {}, seen: {} }, ctx.home);
   expect(sessionRules(ctx, "claude", BRIEF_RULES)).toBe(BRIEF_RULES);
