@@ -101,7 +101,12 @@ export function useAssistantWatches(owner: string) {
   };
   const start = useMutation({
     mutationFn: (input: WatchRequest) =>
-      api.send("POST", R.aiWatches, input, watch),
+      api.send(
+        "POST",
+        R.aiWatches,
+        input,
+        watch.extend({ operation: z.literal(input.operation) }),
+      ),
     retry: false,
     onSuccess: (created) =>
       reconcile((rows) => [
