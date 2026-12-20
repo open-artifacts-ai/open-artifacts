@@ -1,4 +1,47 @@
-/* #5007, H3SFMmsjWNxnSvJm. */
+/* #5007, H3SFMmsjWNxnSvJm. Studio token alignment scoped under [data-memory-onboarding] (folderTree.css stays untouched). */
+[data-memory-onboarding] .oa-mem-ob-h1 {
+  font-size: var(--oa-text-xl);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+[data-memory-onboarding] .oa-mem-ob-lead {
+  font-size: var(--oa-text-sm);
+  line-height: 1.45;
+}
+[data-memory-onboarding] .oa-mem-ob-card {
+  border-radius: var(--oa-radius-lg);
+}
+[data-memory-onboarding] .oa-mem-ob-card-title {
+  font-size: var(--oa-text-md);
+  font-weight: 600;
+}
+[data-memory-onboarding] .oa-mem-ob-card-sub {
+  font-size: var(--oa-text-sm);
+}
+[data-memory-onboarding] .oa-mem-ob-prompt-box,
+[data-memory-onboarding] .oa-mem-ob-mini-box,
+[data-memory-onboarding] .oa-mem-ob-mcp-row,
+[data-memory-onboarding] .oa-mem-ob-privacy {
+  border-radius: var(--oa-radius-md);
+}
+[data-memory-onboarding] .oa-mem-ob-btn-copy {
+  height: 28px;
+  border-radius: var(--oa-radius-md);
+  font-size: var(--oa-text-sm);
+  font-weight: 500;
+}
+[data-memory-onboarding] .oa-mem-ob-btn-copy:focus-visible,
+[data-memory-onboarding] details summary:focus-visible,
+[data-memory-onboarding] .oa-mem-connect:focus-visible,
+[data-memory-onboarding] .oa-mem-ob-link:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+  border-radius: var(--oa-radius-sm);
+}
+[data-memory-onboarding] .oa-mem-ob-link {
+  color: var(--oa-accent-fg);
+  font-weight: 500;
+}
 [data-memory-web="true"] .oa-mem-ob-btn-copy.primary:not(.is-copied) {
   background: var(--oa-accent);
   color: var(--oa-accent-text);
@@ -8,7 +51,7 @@
   filter: brightness(0.93);
 }
 [data-memory-web="true"] .oa-mem-ob-btn-copy {
-  height: 32px;
+  height: 28px;
 }
 [data-memory-web="true"] .oa-mem-ob-prompt-text {
   user-select: all;
@@ -29,9 +72,9 @@
   margin-top: 9px;
 }
 [data-memory-web="true"] .manual summary {
-  font-weight: 550;
+  font-weight: 500;
   color: var(--oa-accent-fg);
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   width: fit-content;
 }
 [data-memory-web="true"] .starter summary {
@@ -54,10 +97,10 @@
   display: inline-flex;
   align-items: center;
   color: var(--oa-accent-fg);
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--oa-text-sm);
+  font-weight: 500;
   cursor: pointer;
-  min-height: 30px;
+  min-height: 28px;
 }
 [data-memory-web="true"] .oa-mcp-message:not(:empty) {
   margin-top: 6px;
@@ -68,18 +111,18 @@
   }
   [data-memory-web="true"] .oa-mem-ob-btn-copy,
   [data-memory-web="true"] details summary {
-    min-height: 38px;
+    min-height: 36px;
   }
   [data-memory-web="true"] .oa-mem-ob-card-title {
-    font-size: 14px;
+    font-size: var(--oa-text-md);
   }
   [data-memory-web="true"] .oa-mem-ob-card-sub {
-    font-size: 13px;
+    font-size: var(--oa-text-sm);
   }
   [data-memory-web="true"] .oa-mem-ob-hero {
     margin-bottom: 15px;
   }
   [data-memory-web="true"] .oa-mem-connect {
-    min-height: 40px;
+    min-height: 36px;
   }
 }

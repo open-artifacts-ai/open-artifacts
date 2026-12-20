@@ -289,7 +289,7 @@ function AccessSignIn({
 
 /** A button that reads as a link inside a sentence. */
 const INLINE_LINK = {
-  color: "var(--oa-accent)",
+  color: "var(--oa-accent-fg)",
   textDecoration: "underline",
 } as const;
 
@@ -510,7 +510,7 @@ function HostedSignIn({
               </div>
             )}
             {accessButton}
-            <p style={{ margin: "16px 0 0", fontSize: 13 }}>
+            <p style={{ margin: "16px 0 0", fontSize: "var(--oa-text-sm)" }}>
               <Link to={SIGN_IN_PAGE as string} search={{ next }}>
                 <span aria-hidden="true">‹ </span>Back to sign in
               </Link>
@@ -615,7 +615,7 @@ function HostedSignIn({
     return (
       <>
         {step === "email" && (
-          <p style={{ margin: "0 0 12px", fontSize: 13 }}>
+          <p style={{ margin: "0 0 12px", fontSize: "var(--oa-text-sm)" }}>
             <Link to={SIGN_IN_PAGE as string} search={{ next }}>
               <span aria-hidden="true">‹ </span>Back
             </Link>
@@ -702,7 +702,7 @@ function HostedSignIn({
           data-invited-help=""
           style={{
             margin: "12px 0 0",
-            fontSize: 13,
+            fontSize: "var(--oa-text-sm)",
             color: "var(--oa-text-muted)",
           }}
         >
@@ -718,7 +718,7 @@ function HostedSignIn({
             borderTop: "1px solid var(--oa-divider)",
           }}
         >
-          <p style={{ margin: "0 0 12px", fontSize: 13 }}>
+          <p style={{ margin: "0 0 12px", fontSize: "var(--oa-text-sm)" }}>
             {google && extraOAuth.length === 0
               ? "No Google account? We'll email you a login code."
               : "Prefer an email code? We'll email you a login code."}

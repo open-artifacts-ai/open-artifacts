@@ -21,39 +21,50 @@ dialog.oa-mem-connector {
   width: 560px;
   max-height: calc(100dvh - 28px);
   border: 1px solid var(--oa-border);
-  border-radius: 14px;
+  border-radius: var(--oa-radius-lg);
   color: var(--oa-text);
   background: var(--oa-surface);
   overflow: auto;
-  box-shadow: 0 12px 40px #0002;
-  padding: 20px;
+  box-shadow: var(--oa-shadow-2);
+  padding: var(--oa-space-5);
 }
 
 .oa-mem-connector::backdrop {
-  background: #12192366;
+  background: var(--oa-scrim);
 }
 
 .oa-mem-close {
   position: absolute;
-  right: 13px;
-  top: 13px;
-  width: 32px;
-  height: 32px;
-  border-radius: 7px;
+  right: 12px;
+  top: 12px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--oa-radius-sm);
   cursor: pointer;
-  font-size: 20px;
+  font-size: var(--oa-text-lg);
   color: var(--oa-text-muted);
+  display: inline-grid;
+  place-items: center;
 }
 
 .oa-mem-close:hover {
-  background: var(--oa-surface-2);
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+
+.oa-mem-close:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 
 .oa-mem-connector h2 {
-  font-size: 18px;
+  font-size: var(--oa-text-lg);
   line-height: 24px;
   font-weight: 600;
-  padding-right: 24px;
+  letter-spacing: -0.015em;
+  padding-right: 28px;
 }
 
 #oa-mem-connect-lead {
@@ -71,9 +82,15 @@ dialog.oa-mem-connector {
 }
 
 .oa-mem-connect-footer a {
-  font-weight: 550;
-  color: var(--oa-accent);
+  font-weight: 500;
+  color: var(--oa-accent-fg);
   cursor: pointer;
+}
+
+.oa-mem-connect-footer a:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+  border-radius: var(--oa-radius-sm);
 }
 
 @media (max-width: 600px) {
@@ -101,10 +118,10 @@ dialog.oa-mem-connector {
   }
 
   .oa-mem-btn.oa-mem-connect {
-    min-height: 38px;
+    min-height: 36px;
   }
 
   dialog.oa-mem-connector {
-    padding: 16px;
+    padding: var(--oa-space-4);
   }
 }

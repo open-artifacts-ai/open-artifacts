@@ -366,7 +366,10 @@ export function CodeSignIn({
         <Turnstile ref={widget} siteKey={turnstileSiteKey} onToken={setToken} />
       )}
       {slotError && (
-        <p role="alert" style={{ margin: "8px 0 0", fontSize: 13 }}>
+        <p
+          role="alert"
+          style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
+        >
           {slotError}
         </p>
       )}
@@ -380,7 +383,7 @@ export function CodeSignIn({
         <h2
           style={{
             margin: "24px 0 8px",
-            fontSize: 20,
+            fontSize: "var(--oa-text-xl)",
             fontWeight: 600,
             letterSpacing: "-0.01em",
           }}
@@ -393,7 +396,7 @@ export function CodeSignIn({
         <p
           style={{
             margin: "0 0 20px",
-            fontSize: 13,
+            fontSize: "var(--oa-text-sm)",
             color: "var(--oa-text-muted)",
           }}
         >
@@ -420,7 +423,10 @@ export function CodeSignIn({
             }}
           />
           {error && (
-            <p role="alert" style={{ margin: "8px 0 0", fontSize: 13 }}>
+            <p
+              role="alert"
+              style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
+            >
               {error}
             </p>
           )}
@@ -476,7 +482,10 @@ export function CodeSignIn({
         aria-busy={busy || undefined}
       >
         {error && (
-          <p role="alert" style={{ margin: "8px 0 0", fontSize: 13 }}>
+          <p
+            role="alert"
+            style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
+          >
             {error}
           </p>
         )}
@@ -500,7 +509,10 @@ export function CodeSignIn({
         {variant === "guest" ? "Email" : "Work email"}
       </Label>
       {variant === "trial" && (
-        <p id="signin-email-hint" style={{ margin: "4px 0 8px", fontSize: 13 }}>
+        <p
+          id="signin-email-hint"
+          style={{ margin: "4px 0 8px", fontSize: "var(--oa-text-sm)" }}
+        >
           Or the email you were invited with.
         </p>
       )}
@@ -518,7 +530,10 @@ export function CodeSignIn({
         spellCheck={false}
       />
       {error && (
-        <p role="alert" style={{ margin: "8px 0 0", fontSize: 13 }}>
+        <p
+          role="alert"
+          style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
+        >
           {error}
         </p>
       )}
@@ -566,8 +581,8 @@ function HeldNotice({ children }: { children: string }) {
         alignItems: "flex-start",
         margin: "8px 0 0",
         padding: "8px 10px",
-        borderRadius: 6,
-        fontSize: 13,
+        borderRadius: "var(--oa-radius-md)",
+        fontSize: "var(--oa-text-sm)",
         color: "var(--oa-warning)",
         background: "var(--oa-warning-soft)",
       }}

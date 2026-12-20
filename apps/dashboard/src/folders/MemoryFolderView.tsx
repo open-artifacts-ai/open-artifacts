@@ -6,7 +6,7 @@ import {
   MemoryAlwaysOnToggleOutputSchema,
   R,
 } from "@oa/shared";
-import { Button, Skeleton } from "@oa/ui/shadcn";
+import { Skeleton } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -934,19 +934,7 @@ export function MemoryFolderView({
                         </div>
                       </div>
                       {dropTargetId === sub.id ? (
-                        <span
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 6,
-                            padding: "3px 9px",
-                            borderRadius: 999,
-                            background: "var(--oa-accent)",
-                            color: "var(--oa-accent-text)",
-                            fontSize: "11.5px",
-                            fontWeight: 600,
-                          }}
-                        >
+                        <span className="oa-mem-drop-pill">
                           Drop to move to {sub.name}
                         </span>
                       ) : (
@@ -1040,16 +1028,7 @@ export function MemoryFolderView({
             </span>
             <button
               type="button"
-              style={{
-                border: "1px solid var(--oa-border)",
-                background: "var(--oa-sunken)",
-                color: "var(--oa-text)",
-                borderRadius: 6,
-                height: 26,
-                padding: "0 9px",
-                fontSize: 12,
-                cursor: "pointer",
-              }}
+              className="oa-mem-btn oa-mem-btn-sm"
               onClick={() => setToast(null)}
             >
               Dismiss
@@ -1066,16 +1045,7 @@ export function MemoryFolderView({
             <span>{notice.text}</span>
             <button
               type="button"
-              style={{
-                border: "1px solid var(--oa-border)",
-                background: "var(--oa-sunken)",
-                color: "var(--oa-text)",
-                borderRadius: 6,
-                height: 26,
-                padding: "0 9px",
-                fontSize: 12,
-                cursor: "pointer",
-              }}
+              className="oa-mem-btn oa-mem-btn-sm"
               onClick={() => setNotice(null)}
             >
               Dismiss
@@ -1084,16 +1054,14 @@ export function MemoryFolderView({
         )}
 
         {hasNextPage && (
-          <Button
+          <button
             type="button"
-            variant="outline"
-            size="sm"
-            className="justify-self-start"
+            className="oa-mem-btn justify-self-start"
             disabled={isFetchingNextPage}
             onClick={onLoadMore}
           >
             {isFetchingNextPage ? "Loading…" : "Load more"}
-          </Button>
+          </button>
         )}
       </div>
     </section>
