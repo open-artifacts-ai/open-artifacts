@@ -152,7 +152,6 @@ export async function workspaceRead(
     !canConnect(user) ||
     !fresh ||
     !canConnect(fresh.user) ||
-    fresh.user.role !== user.role ||
     ctx.caller.kind !== "user" ||
     ctx.caller.user.id !== user.id ||
     !available(
