@@ -312,14 +312,14 @@
 }
 .oa-ai-draft-top h3 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--oa-text-md);
+  font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--oa-text);
 }
 .oa-ai-draft-top p {
   margin: 2px 0 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-2);
 }
 .oa-ai-draft-form {
@@ -392,10 +392,14 @@
   min-width: 0;
   height: 28px;
   border: 0;
+  border-radius: var(--oa-radius-sm);
   background: transparent;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text);
-  outline: none;
+}
+.oa-ai-quiet-prompt input:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 .oa-ai-quiet-prompt input::placeholder {
   color: var(--oa-text-muted);
@@ -624,8 +628,8 @@
 }
 .oa-ai-meter-val {
   font-family: var(--oa-font-mono);
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--oa-text-lg);
+  font-weight: 600;
   color: var(--oa-text);
   font-variant-numeric: tabular-nums;
 }
@@ -679,16 +683,17 @@
   background: var(--oa-accent-soft);
 }
 .oa-ai-tier-tile b {
-  font-size: 12.5px;
-  font-weight: 650;
+  font-size: var(--oa-text-sm);
+  font-weight: 600;
   color: var(--oa-text);
 }
 .oa-ai-tier-tile span {
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-2);
 }
 .oa-ai-tier-tile strong {
-  font: 650 13px / 1.3 var(--oa-font-mono);
+  font: 600 var(--oa-text-sm) / 1.3 var(--oa-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--oa-text);
   margin-top: 3px;
 }
@@ -724,6 +729,7 @@
   gap: 10px;
 }
 .oa-ai-switch {
+  position: relative;
   display: inline-flex;
   justify-content: flex-start;
   align-items: center;
@@ -736,6 +742,10 @@
   flex: none;
   cursor: pointer;
   transition: background-color var(--oa-duration-fast) var(--oa-ease);
+}
+.oa-ai-switch:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 .oa-ai-switch[aria-checked="true"] {
   justify-content: flex-end;
@@ -763,6 +773,21 @@
 }
 .oa-ai-cap-select:disabled {
   opacity: 0.45;
+}
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-ai-draft-form input,
+  .oa-ai-inst-field input,
+  .oa-ai-quiet-prompt input,
+  .oa-ai-cap-select {
+    height: auto;
+    min-height: 36px;
+    font-size: max(16px, 1rem);
+  }
+  .oa-ai-switch::before {
+    content: "";
+    position: absolute;
+    inset: -13px -5px;
+  }
 }
 
 .oa-ai-usage-wrap {

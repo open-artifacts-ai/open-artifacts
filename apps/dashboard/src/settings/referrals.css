@@ -56,6 +56,11 @@
   border-color: var(--oa-accent);
   color: var(--oa-accent-text);
 }
+.oa-ref-btn[data-variant="primary"]:hover:not(:disabled) {
+  background: var(--oa-accent-fg);
+  border-color: var(--oa-accent-fg);
+  color: var(--oa-accent-text);
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .oa-ref-btn[data-variant="primary"] {
     font-weight: 600;
@@ -74,6 +79,10 @@
   color: var(--oa-danger);
   border-color: color-mix(in srgb, var(--oa-danger) 45%, transparent);
   background: var(--oa-danger-soft);
+}
+.oa-ref-btn[data-variant="danger"]:hover:not(:disabled) {
+  background: var(--oa-danger-soft);
+  border-color: var(--oa-danger);
 }
 
 /* The 6-dot tracker */
@@ -350,9 +359,17 @@
   }
 }
 
-/* Touch screens: 16px so iOS Safari never zooms into the field (#3438). */
+/* Touch screens: 16px inputs so iOS Safari never zooms (#3438), and touch-sized buttons. */
 @media (pointer: coarse), (hover: none), (max-width: 767px) {
   .oa-ref-input {
-    font-size: 16px;
+    height: auto;
+    min-height: 36px;
+    font-size: max(16px, 1rem);
+  }
+  .oa-ref-btn,
+  .oa-ref-btn[data-size="xs"] {
+    height: auto;
+    min-height: 36px;
+    padding-block: 6px;
   }
 }

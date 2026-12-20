@@ -429,7 +429,9 @@ export function PlanCompare({
               <p className={`m-0 ${muted}`}>{WHO[c]}</p>
               <div>
                 <p className="m-0">
-                  <b className="text-[length:var(--oa-text-xl)]">{p.amount}</b>{" "}
+                  <b className="text-[length:var(--oa-text-xl)] tabular-nums">
+                    {p.amount}
+                  </b>{" "}
                   <span className={muted}>{p.unit}</span>
                 </p>
                 {p.lines.map((l) => (
@@ -537,7 +539,7 @@ export function PlanCompare({
                           className={`text-center ${c === "team" ? TINT : ""}`}
                         >
                           {text ? (
-                            <span className="font-medium text-[var(--oa-success)]">
+                            <span className="font-medium text-[var(--oa-success)] tabular-nums">
                               {text}
                             </span>
                           ) : r.on?.includes(c) ? (

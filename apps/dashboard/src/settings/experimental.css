@@ -657,3 +657,15 @@
     justify-content: flex-end;
   }
 }
+
+/* Keep numeric control touch-sized and >= 16px so iOS Safari never zooms (#3438). */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .xp-num {
+    height: auto;
+    min-height: 36px;
+  }
+  .xp-num input {
+    min-height: 36px;
+    font-size: max(16px, 1rem);
+  }
+}

@@ -64,7 +64,10 @@ export function ConfirmDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel className="h-8 px-3 text-[length:var(--oa-text-sm)]">
+          <AlertDialogCancel
+            size="sm"
+            className="text-[length:var(--oa-text-sm)]"
+          >
             Cancel
           </AlertDialogCancel>
           <Button
