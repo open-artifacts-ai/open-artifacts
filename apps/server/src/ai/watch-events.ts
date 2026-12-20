@@ -53,10 +53,14 @@ export async function collectWatchEvent(
   if (!allow) return;
   const { results } = await stmt(
     env.DB,
-    `select * from assistant_watches where source=? and event=? and state='watching'
- and created<? and expires>? order by created,id`,
+    // A replay must not consume another mention slot for a recorded delivery.
+    // The unique receipt still serializes competing first deliveries.
+    `select w.* from assistant_watches w where source=? and event=? and state='watching'
+      and created<? and expires>? and not exists
+      (select 1 from assistant_watch_events where watch=w.id and delivery=?)
+      order by created,id`,
   )
-    .bind(source, event, occurred, now)
+    .bind(source, event, occurred, now, delivery)
     .all<Watch>();
   for (const row of results) {
     try {

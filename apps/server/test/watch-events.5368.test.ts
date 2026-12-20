@@ -126,6 +126,25 @@ async function setup(event: Watch["event"], response = "Event reviewed.") {
     },
   };
 }
+it("skips the sender gate on a recorded comment replay", async () => {
+  const f = await setup("comment");
+  const trigger = {
+    source: f.id,
+    event: "comment" as const,
+    occurred: Date.now(),
+    delivery: `${newId()}:${newId()}`,
+  };
+  let gates = 0;
+  const allow = async () => {
+    gates++;
+    return true;
+  };
+  await collectWatchEvent(f.hosted, trigger, allow);
+  await collectWatchEvent(f.hosted, trigger, allow);
+  expect(gates).toBe(1);
+  await f.stop();
+});
+
 it("runs a typed comment once under concurrent drains, with no tool loop", async () => {
   const f = await setup("comment");
   const c = await f.comment();
