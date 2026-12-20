@@ -1,4 +1,5 @@
-import type { Member } from "@oa/shared";
+import { HOSTED_AI_IDENTITY_ID, type Member } from "@oa/shared";
+import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
 import {
   callerOf,
   capOfCaller,
@@ -20,6 +21,7 @@ import type { Env } from "../env.js";
 import type { AnswerTask } from "../runtime/assistant-answer.js";
 import { runtimeStub } from "../runtime/do.js";
 import { docsAvailable } from "../services/docs-available.js";
+import { mutedSet } from "../services/inbox-mutes.js";
 import { isOutsideUser } from "../services/mention-guards.js";
 import { getUser } from "../services/users.js";
 import { mintRequestCaller, type RequestCaller } from "./caller.js";
@@ -97,6 +99,32 @@ export async function mintHostedAiJobCaller(
     }
   }
   return { user, caller: mintRequestCaller(callerOf(user)) };
+}
+
+/** Check membership independently of bus quotas, holds and delivery (#5360). */
+export async function assistantFollowsThread(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  threadId: string,
+  userId: string,
+): Promise<boolean> {
+  const artifactId = pageOf(proof, "comments.write");
+  const rows = await runtimeStub(env, artifactId).commentsParticipants({
+    threadIds: [threadId],
+    openOnly: true,
+  });
+  const participants = new Map(rows).get(threadId) ?? [];
+  const active = participants.filter(
+    (p) =>
+      !p.removed &&
+      (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)),
+  );
+  if (!active.length) return false;
+  const { agents } = await mutedSet(env, userId);
+  return (
+    !agents.has(HOSTED_AI_IDENTITY_ID) &&
+    !active.some((p) => p.identity && agents.has(p.identity.identityId))
+  );
 }
 
 /**
