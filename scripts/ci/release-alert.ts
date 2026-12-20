@@ -8,6 +8,7 @@ import { cmpSemver, SEMVER } from "./release-versions.ts";
 const TITLE = "release-please failed";
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
 const NPM = new Set([
+  "bus-scope",
   "pack-npm",
   "publish-npm",
   "plan-npm-recovery",
@@ -213,7 +214,17 @@ export function report(
         s.name === "Record stable release destinations" &&
         s.conclusion === "success",
     );
+  // An intentional skip is evidence for this run only. It can never
+  // resolve a missing publication on another SHA.
+  const scope = jobs.get("bus-scope");
+  const unchanged =
+    scope?.conclusion === "success" &&
+    scope.steps?.some(
+      (s) => s.name === "Record unchanged bus" && s.conclusion === "success",
+    ) &&
+    jobs.get("pack-npm")?.conclusion === "skipped";
   if (
+    !unchanged &&
     (stable || jobs.get("pack-npm")?.conclusion === "success") &&
     !proven(jobs, "npm", true)
   )

@@ -45,7 +45,14 @@ if (process.argv.includes("--pin")) {
   // self-built server keeps the no-pin text.
   const required = process.env.BUS_PIN_REQUIRED === "1";
   const r = required
-    ? await resolvePinWithFallback(v, {}, { log: console.log })
+    ? await resolvePinWithFallback(
+        v,
+        {},
+        {
+          log: console.log,
+          tries: process.env.BUS_PUBLISH_EXPECTED === "false" ? 1 : undefined,
+        },
+      )
     : await resolvePin(v);
   console.log(r.log);
   if (required && r.pin === null) {

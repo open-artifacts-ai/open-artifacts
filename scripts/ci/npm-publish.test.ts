@@ -34,10 +34,17 @@ const publishStep = (pub.steps as Step[]).find((s) =>
 
 describe("pack-npm", () => {
   it("runs exactly for a stable release created by a push to main", () => {
-    expect(pack.needs).toEqual(["release-please"]);
+    const scope = jobs["bus-scope"];
+    expect(scope.needs).toEqual(["release-please"]);
+    expect(scope.permissions).toEqual({ contents: "read" });
+    expect(scope.steps[0].with["fetch-depth"]).toBe(0);
+    expect(pack.needs).toEqual(["release-please", "bus-scope"]);
+    expect(scope.if).toBe(
+      pack.if.split(" && needs.bus-scope.result")[0] + " }}",
+    );
     expect(pack.if).toBe(
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
-      "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.tag_name, '-') }}",
+      "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.tag_name, '-') && needs.bus-scope.result == 'success' && needs.bus-scope.outputs.changed == 'true' }}",
     );
     expect(stepById(pack.steps, "pack").run).toContain(
       "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
