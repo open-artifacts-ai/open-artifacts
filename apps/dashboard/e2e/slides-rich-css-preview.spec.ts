@@ -693,7 +693,15 @@ async function wireRichDeckInlineEditMock(page: Page) {
               { status: 409, headers: { "content-type": "application/json" } },
             );
           }
-          const nextVer = cur + 1;
+          const wSlides = w as unknown as {
+            __lastSlidesEditSessionId?: string;
+          };
+          const sameSession =
+            typeof body.editSessionId === "string" &&
+            wSlides.__lastSlidesEditSessionId === body.editSessionId;
+          const nextVer = sameSession ? cur : cur + 1;
+          wSlides.__lastSlidesEditSessionId = body.editSessionId;
+          const coalesced = sameSession;
           const updatedFiles: string[] = [];
           const fileDigests: Record<string, string> = {};
           let nextHtml = w.__ieHtml ?? initialHtml;
@@ -726,8 +734,8 @@ async function wireRichDeckInlineEditMock(page: Page) {
             JSON.stringify({
               id,
               version: nextVer,
-              previousVersion: cur,
-              coalesced: false,
+              previousVersion: coalesced ? Math.max(1, cur - 1) : cur,
+              coalesced,
               editSessionId: body.editSessionId,
               contentHash: `hash-rich-v${nextVer}`,
               updatedFiles,
@@ -1123,7 +1131,7 @@ test("pause-autosave keeps iframe focus, caret, and slide 1 intact so resumed ty
   expect(setStateWarnings).toEqual([]);
 });
 
-test("inline edit -> Add slide twice -> immediate inline edit on each added slide has zero double-reload and zero stale frame (#5250 r2)", async ({
+test("inline edit -> Add slide twice (coalesced same-version) -> immediate inline edit reloads once per click with zero stale frame (#5250 r3)", async ({
   page,
 }) => {
   await wireRichDeckInlineEditMock(page);
@@ -1162,7 +1170,7 @@ test("inline edit -> Add slide twice -> immediate inline edit on each added slid
   );
   expect(verAfterEdit1).toBeGreaterThanOrEqual(3);
 
-  // 2) Click Add slide (1st time) -> advances iframe URL once (zero double-reload).
+  // 2) Click Add slide (1st time, v3 -> v4) -> advances iframe URL once (zero double-reload).
   const loadsBeforeAdd1 = frameLoads.length;
   await page.getByRole("button", { name: "Add slide" }).click();
   await expect(
@@ -1173,6 +1181,7 @@ test("inline edit -> Add slide twice -> immediate inline edit on each added slid
     "src",
     new RegExp(`/v${verAfterAdd1}/__view(?:#|$)`),
   );
+  await expect(frame.locator("#os-total")).toHaveText("4");
   await expect(frame.locator("#os-cur")).toHaveText("4");
   const slide4Heading = frame
     .locator(".os-page[data-idx='3'] h1, .os-page[data-idx='3'] h2")
@@ -1181,38 +1190,27 @@ test("inline edit -> Add slide twice -> immediate inline edit on each added slid
   expect(frameLoads.slice(loadsBeforeAdd1)).toHaveLength(1);
   expect(frameLoads[loadsBeforeAdd1]).toContain(`/v${verAfterAdd1}/__view#oa=`);
 
-  // 3) Immediate inline edit on newly added Slide 4.
-  await slide4Heading.click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.type("Added slide one");
-  await expect(
-    page.getByRole("button", { name: /Select slide 4.*Added slide one/i }),
-  ).toBeVisible();
-  const verAfterEdit2 = await page.evaluate(
-    () => (window as unknown as { __ieVer?: number }).__ieVer ?? 0,
-  );
-  expect(verAfterEdit2).toBeGreaterThan(verAfterAdd1);
-
-  // 4) Click Add slide (2nd time) -> advances iframe URL once (zero double-reload, zero stale frame).
+  // 3) Click Add slide (2nd time immediately, coalesced into SAME version v4, coalesced: true!)
+  // -> must STILL reload iframe exactly once and show 5 slides (zero stale frame).
   const loadsBeforeAdd2 = frameLoads.length;
   await page.getByRole("button", { name: "Add slide" }).click();
   await expect(
     page.getByRole("button", { name: /Select slide 5/i }),
   ).toBeVisible();
-  const verAfterAdd2 = verAfterEdit2 + 1;
-  await expect(iframeEl).toHaveAttribute(
-    "src",
-    new RegExp(`/v${verAfterAdd2}/__view(?:#|$)`),
+  const verAfterAdd2 = await page.evaluate(
+    () => (window as unknown as { __ieVer?: number }).__ieVer ?? 0,
   );
+  expect(verAfterAdd2).toBe(verAfterAdd1);
+  await expect.poll(() => frameLoads.length).toBe(loadsBeforeAdd2 + 1);
+  expect(frameLoads[loadsBeforeAdd2]).toContain(`/v${verAfterAdd2}/__view#oa=`);
+  await expect(frame.locator("#os-total")).toHaveText("5");
   await expect(frame.locator("#os-cur")).toHaveText("5");
   const slide5Heading = frame
     .locator(".os-page[data-idx='4'] h1, .os-page[data-idx='4'] h2")
     .first();
   await expect(slide5Heading).toHaveAttribute("data-oa-inline-leaf", "");
-  expect(frameLoads.slice(loadsBeforeAdd2)).toHaveLength(1);
-  expect(frameLoads[loadsBeforeAdd2]).toContain(`/v${verAfterAdd2}/__view#oa=`);
 
-  // 5) Immediate inline edit on newly added Slide 5 and confirm persistence across reload.
+  // 4) Immediate inline edit on newly added Slide 5 and confirm persistence across reload.
   await slide5Heading.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Added slide two");
@@ -1224,9 +1222,6 @@ test("inline edit -> Add slide twice -> immediate inline edit on each added slid
   await expect(iframeEl).toBeVisible();
   await expect(
     page.getByRole("button", { name: /Select slide 1.*First edit/i }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: /Select slide 4.*Added slide one/i }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: /Select slide 5.*Added slide two/i }),

@@ -535,8 +535,13 @@ function Viewer({
   // Tracks only bundle-changing Slides saves (add/duplicate/reorder/delete/Source)
   // that intentionally reload the iframe; local inline-edit text autosaves NEVER
   // advance contentVersion or navigate the active iframe (#5250 design review).
-  const [slidesFrameVer, setSlidesFrameVer] = useState<number | null>(null);
-  const lastLoadedSlidesFrameVerRef = useRef<number | null>(null);
+  // `rev` increments on every bundle-changing save so session-coalesced saves
+  // that keep the same `version` still mint a fresh URL and reload once (#5250 r3).
+  const [slidesFrameTarget, setSlidesFrameTarget] = useState<{
+    version: number;
+    rev: number;
+  } | null>(null);
+  const lastLoadedSlidesFrameRevRef = useRef(0);
   const slidesOn = useFlag("slides.enabled");
   const slidesManualEditFlag = useFlag(SLIDES_MANUAL_EDIT_FLAG);
   const effectiveSessionVer = Math.max(version, inlineSessionVer ?? version);
@@ -577,10 +582,19 @@ function Viewer({
   // frame version catches up. Mint the immutable URL for that exact source.
   const contentVersion = source?.native
     ? source.version
-    : slidesManualEditOn && slidesFrameVer !== null
-      ? Math.max(version, slidesFrameVer)
+    : slidesManualEditOn && slidesFrameTarget !== null
+      ? Math.max(version, slidesFrameTarget.version)
       : version;
-  const content = useContentUrl(artifact.id, contentVersion, gone !== null);
+  const contentRev =
+    slidesManualEditOn && slidesFrameTarget !== null
+      ? slidesFrameTarget.rev
+      : 0;
+  const content = useContentUrl(
+    artifact.id,
+    contentVersion,
+    gone !== null,
+    contentRev,
+  );
   const exactBase =
     source?.native && content.currentVersion === source.version
       ? safeContentUrl(content.current)
@@ -604,12 +618,13 @@ function Viewer({
   const imageBase = retainedDesignView?.imageBase ?? exactBase ?? undefined;
   const lastSlideUrlRef = useRef<string | null>(null);
   const freshUrl = safeContentUrl(content.url);
-  if (freshUrl) lastSlideUrlRef.current = freshUrl;
+  if (freshUrl && slidesFrameTarget === null) {
+    lastSlideUrlRef.current = freshUrl;
+  }
   const url =
-    freshUrl ??
-    (slidesManualEditOn && slidesFrameVer !== null
-      ? lastSlideUrlRef.current
-      : null);
+    slidesManualEditOn && slidesFrameTarget !== null
+      ? (lastSlideUrlRef.current ?? freshUrl)
+      : freshUrl;
   if (url) artifactNav.contentOrigin = new URL(url).origin;
   const signedOut =
     content.error instanceof ApiClientError && content.error.status === 401;
@@ -1202,9 +1217,10 @@ function Viewer({
       void slidesQc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
       void slidesQc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
       if (meta.bundleChanged) {
-        setSlidesFrameVer((prev) =>
-          prev === null ? res.version : Math.max(prev, res.version),
-        );
+        setSlidesFrameTarget((prev) => ({
+          version: Math.max(prev?.version ?? 0, res.version),
+          rev: (prev?.rev ?? 0) + 1,
+        }));
         if (meta.targetSlideIndex !== undefined) {
           pendingGotoSlideRef.current = meta.targetSlideIndex;
         }
@@ -2463,20 +2479,21 @@ function Viewer({
     });
   };
   const reload = () => reloadWith(false);
-  // Advance the active slide iframe strictly once per bundle-changing version
-  // after useContentUrl has minted the signed URL for that exact version,
+  // Advance the active slide iframe strictly once per bundle-changing save
+  // (keyed by monotonic `rev` so session-coalesced same-version saves reload too)
+  // after useContentUrl has minted the signed URL for that exact target,
   // avoiding a cancelled refresh() on the old contentVersion and 3s retry race.
   useEffect(() => {
     if (
       !slidesManualEditOn ||
-      slidesFrameVer === null ||
-      lastLoadedSlidesFrameVerRef.current === slidesFrameVer ||
-      content.currentVersion !== slidesFrameVer ||
+      slidesFrameTarget === null ||
+      lastLoadedSlidesFrameRevRef.current === slidesFrameTarget.rev ||
+      content.currentVersion !== contentVersion ||
       !freshUrl
     ) {
       return;
     }
-    lastLoadedSlidesFrameVerRef.current = slidesFrameVer;
+    lastLoadedSlidesFrameRevRef.current = slidesFrameTarget.rev;
     reloading.current = true;
     helloSeen.current = false;
     fs.current.hello = false;
@@ -2491,11 +2508,17 @@ function Viewer({
     setRenav(false);
     setReloads((r) => r + 1);
     setFrame((f) => ({ key: f.key + 1, src: freshUrl }));
-  }, [slidesManualEditOn, slidesFrameVer, content.currentVersion, freshUrl]);
+  }, [
+    slidesManualEditOn,
+    slidesFrameTarget,
+    contentVersion,
+    content.currentVersion,
+    freshUrl,
+  ]);
   inlineReloadRef.current = (targetVersion?: number) => {
     setInlineSessionVer(null);
-    setSlidesFrameVer(null);
-    lastLoadedSlidesFrameVerRef.current = null;
+    setSlidesFrameTarget(null);
+    lastLoadedSlidesFrameRevRef.current = 0;
     if (
       targetVersion !== undefined &&
       targetVersion > version &&
