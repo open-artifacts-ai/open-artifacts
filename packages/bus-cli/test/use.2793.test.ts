@@ -140,7 +140,45 @@ describe("oa-bus use (#2793 S2)", () => {
       instance: "main",
       source: "single",
     });
+
+    // Inherited worktree opt-out: bare `use` does not falsely claim every folder uses main,
+    // and `use main` overrides the inherited opt-out cleanly.
+    const primary = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-wt-p-")));
+    const wt = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-wt-c-")));
+    const admin = join(primary, ".git", "worktrees", "c");
+    mkdirSync(admin, { recursive: true });
+    writeFileSync(join(wt, ".git"), `gitdir: ${admin}\n`, { mode: 0o600 });
+    writeFileSync(join(admin, "gitdir"), `${join(wt, ".git")}\n`, {
+      mode: 0o600,
+    });
+    writeFolders(
+      { map: { [primary]: NO_INSTANCE }, no: {}, seen: {} },
+      solo.home,
+    );
+    (solo as { cwd: string }).cwd = wt;
+    solo.readLine = vi.fn(async () => "");
+    expect(await use({ none: false }, solo)).toBe(0);
+    expect(solo.out().join("\n")).toContain("1. main");
+    expect(await use({ name: "main", none: false }, solo)).toBe(0);
+    expect(resolveFolderHome(wt, solo.home)).toEqual({
+      instance: "main",
+      source: "single",
+    });
     expect(ctx).toBeTruthy();
+  });
+
+  it("replaces equivalent normalized keys atomically when saving (#5288 R2)", async () => {
+    const s = setup();
+    writeFolders(
+      { map: { [`${s.dir}/`]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [s.dir]: "main" });
+    expect(resolveFolderHome(s.dir, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
   });
 
   it("marks the suggested instance only on an exact canonical address", async () => {

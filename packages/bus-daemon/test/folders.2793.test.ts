@@ -162,6 +162,24 @@ describe("folderHomeLookup (#2793 S2)", () => {
       unmapped: true,
       reason: "none",
     });
+
+    // ELOOP fails closed even when folders.json is empty (both single- and multi-instance).
+    const loopDir = scratch();
+    const loopA = join(loopDir, "a");
+    const loopB = join(loopDir, "b");
+    symlinkSync(loopB, loopA);
+    symlinkSync(loopA, loopB);
+    const emptyMulti = multi();
+    const emptySingle = scratch();
+    withMain(emptySingle);
+    expect(resolveFolderHome(loopA, emptyMulti)).toEqual({
+      unmapped: true,
+      reason: "unusable",
+    });
+    expect(resolveFolderHome(loopA, emptySingle)).toEqual({
+      unmapped: true,
+      reason: "unusable",
+    });
   });
 
   it("ranks prefixes by normalized segment depth and fails closed on ambiguous conflicting keys (#5288 M1)", () => {
@@ -333,6 +351,34 @@ describe("folderHomeLookup (#2793 S2)", () => {
         unmapped: true,
         reason: "none",
       });
+      // Missing child inside opted-out worktree still inherits opt-out.
+      expect(resolveFolderHome(join(checkout, "missing", "child"), h)).toEqual({
+        unmapped: true,
+        reason: "none",
+      });
+      // Unreadable registry directory (EACCES) fails closed.
+      if (process.getuid?.() !== 0) {
+        chmodSync(admin, 0o000);
+        try {
+          expect(resolveFolderHome(nested, h)).toEqual({
+            unmapped: true,
+            reason: "unusable",
+          });
+        } finally {
+          chmodSync(admin, 0o700);
+        }
+      }
+      // Missing registry backlink fails closed instead of defaulting to main.
+      const savedBacklink = readFileSync(backlink, "utf8");
+      rmSync(backlink);
+      try {
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+      } finally {
+        writeFileSync(backlink, savedBacklink, { mode: 0o600 });
+      }
     }
   });
 

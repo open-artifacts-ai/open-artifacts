@@ -307,6 +307,38 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
     expect(st.unbound_proofs).toContainEqual(
       expect.objectContaining({ pid: 4545, cause: "unmapped_folder" }),
     );
+
+    // Explicit mapping to the newly added secondary before restart also must not link on main.
+    const dirB = scratch("ob-s6-sec-");
+    writeFolders(
+      { map: { [dir]: NO_INSTANCE, [dirB]: "b" }, no: {}, seen: {} },
+      home,
+    );
+    writeFileSync(
+      join(sessions, "4646.json"),
+      JSON.stringify({
+        pid: 4646,
+        sessionId: "sb-pre",
+        procStart: "t0",
+        name: "name-sb-pre",
+        messagingSocketPath: "",
+        cwd: dirB,
+      }),
+      { mode: 0o600 },
+    );
+    await vi.waitFor(() =>
+      expect(h.daemon.agents.byRef("sb-pre")).toBeDefined(),
+    );
+    expect(h.daemon.agents.byRef("sb-pre")?.instance).toBeUndefined();
+    expect(
+      await daemonLinkProof({ path: h.socketPath, pid: 4646, hash: HASH_A }),
+    ).toBe(true);
+    await h.barrier();
+    expect(h.of("link_bind")).toEqual([]);
+    const st2 = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
+    expect(st2.claude_sessions?.find((s) => s.cwd === dirB)?.state).not.toBe(
+      "linked",
+    );
   });
 
   it("namespace approval is read from the home instance's own file", async () => {

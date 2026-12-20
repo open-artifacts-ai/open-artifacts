@@ -275,6 +275,55 @@ describe("status from a Codex folder (#3714)", () => {
     expect(ctx.out().join("\n")).toContain("none (--none)");
   });
 
+  it.each(["20", "25", "32"])(
+    "wraps 32-char instance names and wide CJK folder rows without truncation or overflow at %s cols (#5288 M2 R2)",
+    async (width) => {
+      const maxCols = Number(width);
+      const longInst = "a".repeat(32);
+      const ctx = ctxWith(
+        {
+          ...connected,
+          instances: [
+            ...connected.instances,
+            {
+              name: longInst,
+              link: "connected" as const,
+              revoked: false,
+              agents: 0,
+            },
+          ],
+        },
+        true,
+      );
+      saveInstance(
+        {
+          name: longInst,
+          hub: "https://long.example.com",
+          machine_id: "",
+          label: "l",
+          machine_token: OTHER,
+        },
+        ctx.home,
+      );
+      const cjkDir = join(ctx.userHome, "日本語の長いフォルダ名".repeat(3));
+      writeFolders({ map: { [cjkDir]: longInst }, no: {}, seen: {} }, ctx.home);
+      ctx.cwd = cjkDir;
+      ctx.env.COLUMNS = width;
+      expect(await statusCmd(ctx, { instances: true })).toBe(0);
+      const foldersIdx = ctx.out().indexOf("Folders");
+      expect(foldersIdx).toBeGreaterThan(-1);
+      for (const line of ctx.out().slice(foldersIdx + 1)) {
+        expect(cols(line)).toBeLessThanOrEqual(maxCols);
+      }
+      // Full 32-char instance name is preserved across wrapped lines (no ellipsis truncation).
+      const joined = ctx
+        .out()
+        .map((l) => l.trim())
+        .join("");
+      expect(joined).toContain(longInst);
+    },
+  );
+
   it("renders configured secondary instances and folder bindings even when main is unregistered (#5288 M3)", async () => {
     const ctx = fakeCtx({
       style: { color: "none", dark: true, utf8: true },

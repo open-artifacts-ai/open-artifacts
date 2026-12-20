@@ -214,6 +214,19 @@ function coveringEntryResult(f: Folders, real: string): CoveringResult {
     : { state: "none" };
 }
 
+/**
+ * Sets `f.map[key] = value` while removing any existing keys that normalize to
+ * the same directory (e.g. `/tmp/` vs `/tmp`, or Windows casing/separator
+ * variants), so an explicit choice never leaves conflicting unusable keys behind.
+ */
+export function setFolderMapping(f: Folders, key: string, value: string): void {
+  const norm = normalizeDirKey(key);
+  for (const existing of Object.keys(f.map)) {
+    if (normalizeDirKey(existing) === norm) delete f.map[existing];
+  }
+  f.map[key] = value;
+}
+
 /** The map entry that covers `real` (deepest normalized prefix wins), or undefined. */
 export function coveringEntry(
   f: Folders,
@@ -229,47 +242,99 @@ type WorktreeLookup =
   | { state: "untrusted" };
 
 /**
+ * Walks up from the nearest existing ancestor of `target` to locate a `.git`
+ * worktree pointer without depending on `git` subprocess discovery.
+ * Returns `none` for normal `.git` directories or folders outside any repo,
+ * `untrusted` if `.git` is a symlink/special file or cannot be stat'd safely,
+ * or `pointer` with the checkout root when a regular `.git` file is found.
+ */
+function findWorktreeCheckout(
+  target: string,
+):
+  | { state: "none" }
+  | { state: "untrusted" }
+  | { state: "pointer"; checkout: string } {
+  let cur = resolve(target);
+  while (true) {
+    try {
+      const st = lstatSync(cur);
+      if (st.isDirectory()) break;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR")
+        return { state: "untrusted" };
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return { state: "none" };
+    cur = parent;
+  }
+  for (let d = cur; ; d = dirname(d)) {
+    const pointer = join(d, ".git");
+    try {
+      const st = lstatSync(pointer);
+      if (st.isDirectory()) return { state: "none" };
+      if (st.isSymbolicLink() || !st.isFile()) return { state: "untrusted" };
+      return { state: "pointer", checkout: d };
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR")
+        return { state: "untrusted" };
+    }
+    if (dirname(d) === d) return { state: "none" };
+  }
+}
+
+/**
  * Check the backlink in Git's worktree registry before inheriting a mapping.
  * Distinguishes absent inheritance (`none`) from untrusted/unverifiable
  * worktree metadata (`untrusted`, e.g. group-writable `.git` pointer or
- * registry backlink) so callers fail closed instead of defaulting to `main`.
+ * registry backlink, missing backlink, or unreadable registry directory) so
+ * callers fail closed instead of defaulting to `main`. Preserves the
+ * deliberately supported copied-pointer case where a valid registry backlink
+ * points to a different checkout.
  */
-function worktreeEntry(folders: Folders, checkout: string): WorktreeLookup {
+function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
+  const found = findWorktreeCheckout(target);
+  if (found.state !== "pointer") return found;
+  const checkout = found.checkout;
   const pointer = join(checkout, ".git");
-  try {
-    const st = lstatSync(pointer);
-    if (st.isDirectory()) return { state: "none" };
-    if (st.isSymbolicLink() || !st.isFile()) return { state: "untrusted" };
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return { state: "none" };
-    return { state: "untrusted" };
-  }
   const file = readOwnFile(pointer, undefined, { maxBytes: 8192 });
   if (file.state === "none") return { state: "none" };
   if (file.state === "unsafe") return { state: "untrusted" };
   if (!file.text.startsWith("gitdir: ")) return { state: "none" };
+  const adminPath = resolve(checkout, file.text.slice(8).trimEnd());
+  let admin: string;
   try {
-    const admin = realpathSync(resolve(checkout, file.text.slice(8).trimEnd()));
-    const registry = dirname(admin);
-    const common = dirname(registry);
-    if (basename(registry) !== "worktrees") return { state: "none" };
-    const primary = basename(common) === ".git" ? dirname(common) : common;
-    const mapped = coveringEntryResult(folders, primary);
-    if (mapped.state === "ambiguous") return { state: "untrusted" };
-    if (mapped.state === "none") return { state: "none" };
-    const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
-      maxBytes: 8192,
-    });
-    if (backlink.state === "unsafe") return { state: "untrusted" };
-    if (
-      backlink.state === "ok" &&
-      realpathSync(resolve(admin, backlink.text.trimEnd())) ===
-        realpathSync(pointer)
-    )
+    admin = realpathSync(adminPath);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") return { state: "untrusted" };
+    if (basename(dirname(adminPath)) === "worktrees")
+      return { state: "untrusted" };
+    return { state: "none" };
+  }
+  const registry = dirname(admin);
+  const common = dirname(registry);
+  if (basename(registry) !== "worktrees") return { state: "none" };
+  const primary = basename(common) === ".git" ? dirname(common) : common;
+  const mapped = coveringEntryResult(folders, primary);
+  if (mapped.state === "ambiguous") return { state: "untrusted" };
+  if (mapped.state === "none") return { state: "none" };
+  const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
+    maxBytes: 8192,
+  });
+  if (backlink.state !== "ok") return { state: "untrusted" };
+  try {
+    const backlinkTarget = realpathSync(
+      resolve(admin, backlink.text.trimEnd()),
+    );
+    const realPointer = realpathSync(pointer);
+    if (backlinkTarget === realPointer)
       return { state: "hit", entry: mapped.entry };
-  } catch {}
-  return { state: "none" };
+    return { state: "none" };
+  } catch {
+    return { state: "untrusted" };
+  }
 }
 
 /** Whether the main instance in `h` has valid, non-revoked credentials. */
@@ -284,8 +349,8 @@ export function isMainEnrolled(h: string = home()): boolean {
 
 /**
  * Resolves where a folder's agents connect and why (#2793, #5288):
- * - Always validates real `main` enrollment via `readConfig()` (not just a hub
- *   URL or empty placeholder).
+ * - Always validates path identity and real `main` enrollment via `readConfig()`
+ *   (not just a hub URL or empty placeholder).
  * - Honors recorded `folders.json` opt-outs (`:none`) and stale mappings even
  *   when only `main` remains; an unusable `folders.json`, ambiguous conflicting
  *   keys, uncanonicalizable path, or untrusted worktree metadata fails closed.
@@ -299,7 +364,7 @@ export function isMainEnrolled(h: string = home()): boolean {
 export function resolveFolderHome(
   cwd: string,
   h: string = home(),
-  keyOf = folderKey,
+  _keyOf = folderKey,
 ): FolderBinding {
   const list = listInstances(h);
   const mainEnrolled = isMainEnrolled(h);
@@ -308,15 +373,16 @@ export function resolveFolderHome(
   const { folders, unusable } = inspectFolders(h);
   if (unusable) return { unmapped: true, reason: "unusable" };
 
+  const real = canonicalizePath(cwd);
+  if (real === undefined) return { unmapped: true, reason: "unusable" };
+
   if (Object.keys(folders.map).length > 0) {
-    const real = canonicalizePath(cwd);
-    if (real === undefined) return { unmapped: true, reason: "unusable" };
     const cov = coveringEntryResult(folders, real);
     if (cov.state === "ambiguous")
       return { unmapped: true, reason: "unusable" };
     let hit = cov.state === "hit" ? cov.entry : undefined;
     if (!hit) {
-      const wt = worktreeEntry(folders, keyOf(cwd));
+      const wt = worktreeEntry(folders, real);
       if (wt.state === "untrusted")
         return { unmapped: true, reason: "unusable" };
       if (wt.state === "hit") hit = wt.entry;
@@ -343,11 +409,10 @@ export function resolveFolderHome(
 }
 
 /**
- * Where a folder's agents connect. With only main set up every folder is
- * main, and nothing is read or written. With several instances a mapped
- * folder covers everything below it (longest prefix wins); an explicit
- * `--none` opt-out or a stale mapping to a gone instance stays unmapped;
- * otherwise unmapped folders default to `main` when `main` is enrolled.
+ * Where a folder's agents connect. Honors explicit mappings (deepest normalized
+ * prefix wins, including trusted registered git worktrees), explicit `--none`
+ * opt-outs, and stale mappings (even when only `main` remains). Unmapped folders
+ * default to `main` when `main` has valid, non-revoked credentials.
  */
 export function folderHomeLookup(
   h: string = home(),

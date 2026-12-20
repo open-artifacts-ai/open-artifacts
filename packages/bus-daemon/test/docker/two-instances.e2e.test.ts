@@ -172,12 +172,15 @@ describe("two instances, one bus (#2793)", () => {
   it("key A never appears toward B, and key B never toward A", async () => {
     const { h, hubB } = await setup();
     await settled(hubB, "sb");
+    const mainAuth = h.upgrades[0]?.auth ?? "";
+    const mainToken = mainAuth.replace(/^Bearer /, "");
     expect(h.upgrades.map((u) => u.auth)).toEqual([
       "Bearer oa_machine_SECRETSECRETSECRET",
     ]);
     expect(hubB.upgrades).toEqual([`Bearer ${TOKEN_B}`]);
     expect(h.raw.join("\n")).not.toContain(TOKEN_B);
     expect(hubB.everything()).not.toContain(TOKEN_A);
+    expect(hubB.everything()).not.toContain(mainToken);
   });
 
   it("a B-folder session is absent from A's roster, and the other way round", async () => {

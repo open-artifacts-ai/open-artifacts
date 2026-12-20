@@ -86,11 +86,73 @@ export function terminalWidth(ctx: Pick<Ctx, "stdout" | "env">): number {
 }
 
 /**
+ * Splits a single token across multiple lines on grapheme boundaries so no
+ * characters of a binding label (e.g. a 32-char instance name) are dropped.
+ */
+function splitLongToken(token: string, room: number): string[] {
+  const segs = [
+    ...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(
+      token,
+    ),
+  ].map((s) => s.segment);
+  const parts: string[] = [];
+  let cur = "";
+  for (const seg of segs) {
+    if (cur && cols(cur) + cols(seg) > room) {
+      parts.push(cur);
+      cur = seg;
+    } else {
+      cur += seg;
+    }
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+
+/** Wraps `text` onto lines of at most `width` display columns without truncating. */
+function wrapNoTruncate(prefix: string, text: string, width: number): string[] {
+  const cleaned = cleanText(text);
+  const room = Math.max(4, width - cols(prefix));
+  if (cols(cleaned) <= room) return [`${prefix}${cleaned}`];
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    if (cols(w) > room) {
+      if (cur) {
+        out.push(`${prefix}${cur}`);
+        cur = "";
+      }
+      const chunks = splitLongToken(w, room);
+      for (let i = 0; i < chunks.length - 1; i++)
+        out.push(`${prefix}${chunks[i]}`);
+      cur = chunks.at(-1) ?? "";
+    } else if (!cur) {
+      cur = w;
+    } else if (cols(cur) + 1 + cols(w) <= room) {
+      cur = `${cur} ${w}`;
+    } else {
+      out.push(`${prefix}${cur}`);
+      cur = w;
+    }
+  }
+  if (cur) out.push(`${prefix}${cur}`);
+  return out;
+}
+
+/** Clips a directory path to at most `room` display columns (CJK-safe). */
+function fitDir(dir: string, room: number, more: string): string {
+  const short = cutMiddle(dir, room, more);
+  if (cols(short) <= room) return short;
+  return cutCols(basename(dir), room, more);
+}
+
+/**
  * Fits a `  <dir><suffix>` line within `width` columns while reserving space for
  * `suffix` first so the binding label is never dropped. If `dir` + `suffix`
- * cannot share one line, puts the shortened `dir` on line 1 and `suffix` on
- * line 2. When an optional `fix` command is provided and cannot fit on the same
- * line, wraps `fix` onto its own indented line without truncating the binding.
+ * cannot share one line, puts the clipped `dir` on line 1 and wraps `suffix`
+ * without truncation on subsequent lines. When an optional `fix` command is
+ * provided and cannot fit on the same line, wraps `fix` separately.
  */
 function formatFolderBinding(
   style: Style,
@@ -104,32 +166,19 @@ function formatFolderBinding(
   const combined = fix ? `${suffix} ${fix}` : suffix;
   const combinedRoom = width - cols(combined) - 2;
   if (combinedRoom >= 4) {
-    const short = cutMiddle(dir, combinedRoom, more);
-    const name =
-      cols(short) <= combinedRoom
-        ? short
-        : cutCols(basename(dir), combinedRoom, more);
-    return `  ${name}${combined}`;
+    return `  ${fitDir(dir, combinedRoom, more)}${combined}`;
   }
   const suffixRoom = width - cols(suffix) - 2;
   const lines: string[] = [];
   if (suffixRoom >= 4) {
-    const short = cutMiddle(dir, suffixRoom, more);
-    const name =
-      cols(short) <= suffixRoom
-        ? short
-        : cutCols(basename(dir), suffixRoom, more);
-    lines.push(`  ${name}${suffix}`);
+    lines.push(`  ${fitDir(dir, suffixRoom, more)}${suffix}`);
   } else {
     const maxLine = Math.max(4, width - 2);
-    const shortDir = cutMiddle(dir, maxLine, more);
-    lines.push(
-      `  ${cols(shortDir) <= maxLine ? shortDir : cutCols(basename(dir), maxLine, more)}`,
-    );
-    lines.push(`  ${cutCols(suffix.trimStart(), maxLine, more)}`);
+    lines.push(`  ${fitDir(dir, maxLine, more)}`);
+    lines.push(...wrapNoTruncate("  ", suffix.trimStart(), width));
   }
   if (fix) {
-    lines.push(...wrapWithPrefix("  ", 2, "  ", 2, fix, width, more));
+    lines.push(...wrapNoTruncate("  ", fix, width));
   }
   return lines.join("\n");
 }
@@ -791,16 +840,11 @@ export function renderInstancesDetail(
       } else {
         const room = width - cols(suffix) - 2;
         if (room >= 4) {
-          const short = cutMiddle(cleanDir, room, more);
-          const name =
-            cols(short) <= room
-              ? short
-              : cutCols(basename(cleanDir), room, more);
-          lines.push(`  ${name}${suffix}`);
+          lines.push(`  ${fitDir(cleanDir, room, more)}${suffix}`);
         } else {
           const maxLine = Math.max(4, width - 2);
-          lines.push(`  ${cutMiddle(cleanDir, maxLine, more)}`);
-          lines.push(`  ${cutCols(suffix.trimStart(), maxLine, more)}`);
+          lines.push(`  ${fitDir(cleanDir, maxLine, more)}`);
+          lines.push(...wrapNoTruncate("  ", suffix.trimStart(), width));
         }
       }
     }

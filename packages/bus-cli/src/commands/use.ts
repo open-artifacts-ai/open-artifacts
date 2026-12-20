@@ -10,6 +10,8 @@ import {
   MAIN_INSTANCE,
   NO_INSTANCE,
   readSuggestion,
+  resolveFolderHome,
+  setFolderMapping,
   writeFolders,
 } from "@oa/bus-daemon";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
@@ -51,15 +53,10 @@ export async function use(
     return 1;
   }
   const covering = coveringEntry(f, key);
-  if (
-    singleMain &&
-    !opts.none &&
-    !(
-      opts.name === MAIN_INSTANCE &&
-      covering !== undefined &&
-      covering.name !== MAIN_INSTANCE
-    )
-  ) {
+  const resolved = resolveFolderHome(ctx.cwd, ctx.home);
+  const alreadyUsingMain =
+    "instance" in resolved && resolved.instance === MAIN_INSTANCE;
+  if (singleMain && !opts.none && alreadyUsingMain) {
     say(
       ctx,
       `Only the main instance is set up on this computer, so every folder uses it. Add another with ${ctx.busCmd} add <address>.`,
@@ -97,7 +94,7 @@ export async function use(
       : undefined;
 
   if (opts.none) {
-    f.map[key] = NO_INSTANCE;
+    setFolderMapping(f, key, NO_INSTANCE);
     if (open !== undefined) {
       f.no[key] = open;
       f.seen[key] = open;
@@ -121,7 +118,7 @@ export async function use(
     );
 
   const pick = (name: string): number => {
-    f.map[key] = name;
+    setFolderMapping(f, key, name);
     if (open !== undefined) f.seen[key] = open;
     delete f.no[key];
     save(f);
