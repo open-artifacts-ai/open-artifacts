@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.555.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.555.0...v0.555.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ci:** verify hosted library exports in native Node ([#5377](https://github.com/open-artifacts-ai/open-artifacts/issues/5377)) ([00b719e](https://github.com/open-artifacts-ai/open-artifacts/commit/00b719e60f0c86fee09ea222a578f373580ccdfd))
+
 ## [0.555.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.554.0...v0.555.0) (2026-12-20)
 
 
