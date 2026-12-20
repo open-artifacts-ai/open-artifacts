@@ -934,6 +934,178 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         expect(mock.calls).toHaveLength(0);
       });
 
+      async function draftCalls(
+        calls: { name: string; arguments: Record<string, unknown> }[],
+      ) {
+        const mock = makeMockAi((_, index) =>
+          index === 0
+            ? { tool_calls: calls }
+            : { response: "Sorry, I was unable to create your page." },
+        );
+        const result = await api(
+          app as never,
+          R.aiDraft,
+          reader.cookie,
+          {
+            method: "POST",
+            body: { title: "User title", prompt: "Create my page" },
+          },
+          envWith({ AI: mock.AI, FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` }),
+        );
+        return { result, mock };
+      }
+
+      const pages = () =>
+        env.DB.prepare(
+          "SELECT id, current_version, title, visibility FROM artifacts WHERE owner_id = ? ORDER BY id",
+        )
+          .bind(reader.userId)
+          .all()
+          .then((r) => r.results);
+
+      it("never turns a failed tool's closing message into a draft or revises an existing page", async () => {
+        const before = await pages();
+        const { result, mock } = await draftCalls([
+          {
+            name: "publish_artifact",
+            arguments: {
+              id: pageId,
+              content: "Existing page changed",
+              expectedVersion: 1,
+            },
+          },
+          {
+            name: "publish_artifact",
+            arguments: { content: "Audience changed", visibility: "team" },
+          },
+          { name: "publish_artifact", arguments: { content: "   " } },
+          {
+            name: "call_connector_tool",
+            arguments: { connector: "example", tool: "find", args: {} },
+          },
+        ]);
+        expect(result.status).toBe(503);
+        expect(mock.calls).toHaveLength(2);
+        expect(JSON.stringify(mock.calls[0].input.tools)).not.toMatch(
+          /"(edit_doc|add_comment|send_message|save_memory|call_connector_tool)"/,
+        );
+        expect(await pages()).toEqual(before);
+      });
+
+      it("uses the requested draft target and stops on a single successful create", async () => {
+        const before = await pages();
+        const { result, mock } = await draftCalls([
+          { name: "get_artifact", arguments: { id: pageId } },
+          { name: "publish_artifact", arguments: { content: "# User draft" } },
+          { name: "publish_artifact", arguments: { content: "# Duplicate" } },
+        ]);
+        expect(result.status).toBe(201);
+        const data = await result.json<HostedAiDraftResult>();
+        expect(data.artifact).toMatchObject({
+          title: "User title",
+          visibility: "private",
+          format: "markdown",
+        });
+        expect(data.version).toBe(1);
+        expect(data.toolCalls).toEqual(["get_artifact", "publish_artifact"]);
+        expect(mock.calls).toHaveLength(1);
+        expect(await pages()).toHaveLength(before.length + 1);
+      });
+
+      it("rejects preambles and incomplete drafts without creating any pages", async () => {
+        const account = await login(`incomplete-${tag}@x.com`, "member");
+        const content = "Let me check the source first.";
+        for (const raw of [
+          ...[
+            "tool_calls",
+            "tool-calls",
+            "length",
+            "error",
+            "content-filter",
+          ].map((finish_reason) => ({
+            choices: [{ message: { content }, finish_reason }],
+          })),
+          { response: content, finish_reason: "length" },
+          { response: content, tool_calls: [{}] },
+          {
+            choices: [
+              {
+                message: {
+                  content,
+                  tool_calls: [{ function: { arguments: "{}" } }],
+                },
+                finish_reason: "stop",
+              },
+            ],
+          },
+          {
+            response: content,
+            finish_reason: "length",
+            tool_calls: [
+              { name: "publish_artifact", arguments: { content: "Partial" } },
+            ],
+          },
+        ]) {
+          const mock = makeMockAi(() => raw);
+          const r = await api(
+            app as never,
+            R.aiDraft,
+            account.cookie,
+            { method: "POST", body: { prompt: "Draft my report" } },
+            envWith({ AI: mock.AI, FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` }),
+          );
+          expect(r.status, JSON.stringify(raw)).toBe(503);
+          expect(mock.calls).toHaveLength(1);
+        }
+        expect(
+          await env.DB.prepare("SELECT id FROM artifacts WHERE owner_id=?")
+            .bind(account.userId)
+            .first(),
+        ).toBeNull();
+      });
+
+      it("checks a draft folder before spending and publishes to the requested folder and space", async () => {
+        const { makeFolder } = await import("../src/services/folders.js");
+        const mock = makeMockAi(() => ({
+          tool_calls: [
+            { name: "publish_artifact", arguments: { content: "# Folder" } },
+          ],
+        }));
+        const e = envWith({
+          AI: mock.AI,
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,folders.enabled=true`,
+        });
+        const folder = await makeFolder(e, bobMember, { name: "Drafts" });
+        const draft = (cookie: string) =>
+          api(
+            app as never,
+            R.aiDraft,
+            cookie,
+            {
+              method: "POST",
+              body: {
+                title: "In folder",
+                prompt: "Create one draft",
+                folderId: folder.id,
+                spaceId: bob.userId,
+              },
+            },
+            e,
+          );
+        expect((await draft(reader.cookie)).status).toBe(404);
+        expect(mock.calls).toHaveLength(0);
+        const result = await draft(bob.cookie);
+        expect(result.status).toBe(201);
+        const { artifact } = await result.json<HostedAiDraftResult>();
+        expect(
+          await env.DB.prepare(
+            "SELECT folder_id,space_id FROM artifacts WHERE id=?",
+          )
+            .bind(artifact.id)
+            .first(),
+        ).toEqual({ folder_id: folder.id, space_id: bob.userId });
+      });
+
       it("does not publish an empty model reply as a successful draft", async () => {
         const mock = makeMockAi(() => ({
           choices: [{ message: { content: "" } }],
