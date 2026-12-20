@@ -733,7 +733,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   color: var(--oa-text);
 }
 .oa-doc-pill {
-  --ink: #15181c;
   position: relative;
   z-index: 40;
   display: inline-flex;
@@ -744,15 +743,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   padding: 0 12px;
   border-radius: 9px;
   border: 0;
-  background: var(--ink);
-  color: #fff;
-  font:
-    600 13.5px / 1.55 Geist,
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    sans-serif;
+  background: var(--oa-text);
+  color: var(--oa-surface);
+  font: 600 13.5px / 1.55 var(--oa-font-sans);
   cursor: pointer;
   pointer-events: auto;
   box-shadow:
@@ -766,7 +759,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   bottom: -5px;
   width: 10px;
   height: 10px;
-  background: var(--ink);
+  background: var(--oa-text);
   transform: translateX(-50%) rotate(45deg);
   border-radius: 2px;
 }
@@ -775,19 +768,15 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   top: -5px;
 }
 :root[data-theme="dark"] .oa-doc-pill {
-  --ink: #e9ebee;
-  color: #1c1f23;
   box-shadow:
     0 10px 32px rgba(0, 0, 0, 0.55),
-    0 0 0 1px #3b414a;
+    0 0 0 1px var(--oa-border);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .oa-doc-pill {
-    --ink: #e9ebee;
-    color: #1c1f23;
     box-shadow:
       0 10px 32px rgba(0, 0, 0, 0.55),
-      0 0 0 1px #3b414a;
+      0 0 0 1px var(--oa-border);
   }
 }
 .oa-doc-scroll {
@@ -1345,18 +1334,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 /* #4276: Docs loading state — skeleton, hairline, timeout, and dimming. */
 .oa-doc {
-  --oa-skel-a: #dde1e7;
-  --oa-skel-b: #eaedf1;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .oa-doc {
-    --oa-skel-a: #24282e;
-    --oa-skel-b: #2d323a;
-  }
-}
-:root[data-theme="dark"] .oa-doc {
-  --oa-skel-a: #24282e;
-  --oa-skel-b: #2d323a;
+  --oa-skel-a: var(--oa-sunken);
+  --oa-skel-b: var(--oa-divider);
 }
 .oa-doc[data-loading] .oa-doc-toolbar {
   opacity: 0.42;
@@ -1875,9 +1854,11 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--oa-space-2);
-  padding: var(--oa-space-2) var(--oa-space-3);
-  padding-bottom: max(var(--oa-space-2), env(safe-area-inset-bottom));
+  padding: 6px var(--oa-space-3);
+  padding-bottom: max(6px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--oa-divider);
+  background: var(--oa-chrome);
+  font-size: var(--oa-text-sm);
 }
 
 .oa-slide-controls [aria-disabled="true"] {
@@ -1887,12 +1868,15 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 .oa-slide-position {
   color: var(--oa-text-muted);
+  font-size: var(--oa-text-xs);
   font-variant-numeric: tabular-nums;
 }
 
 .oa-slide-problem {
   flex-basis: 100%;
   margin: 0;
+  color: var(--oa-text-2);
+  font-size: var(--oa-text-xs);
 }
 
 .oa-slide-reader {
@@ -4497,8 +4481,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   width: 8px;
   height: 8px;
   border-radius: 2px;
-  background: #ffffff;
-  border: 1.5px solid #2350d0;
+  background: var(--oa-surface);
+  border: 1.5px solid var(--oa-accent);
   display: none;
   z-index: 12;
   box-sizing: border-box;
@@ -4541,9 +4525,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   font-weight: 600;
   line-height: 1;
   padding: 2px 6px;
-  border-radius: 4px;
-  background: #2350d0;
-  color: #ffffff;
+  border-radius: var(--oa-radius-sm);
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
   white-space: nowrap;
   display: none;
   pointer-events: none;
@@ -4561,16 +4545,16 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 /* #4232 Slice 3: Suggesting mode selection (DoR Bms6qWKRAGGem2U9 v3 `.canvas-suggesting`). */
 .canvas-suggesting .oa-slides-cv-el.selected {
-  border-color: #5bc77f;
-  background: rgba(91, 199, 127, 0.08);
+  border-color: var(--oa-success);
+  background: color-mix(in srgb, var(--oa-success) 8%, transparent);
 }
 
 .canvas-suggesting .oa-slides-cv-el.selected .oa-slides-h-dot {
-  border-color: #157a3a;
+  border-color: var(--oa-success-fg);
 }
 
 .canvas-suggesting .oa-slides-cv-el.selected .oa-slides-cv-dim-pill {
-  background: #157a3a;
+  background: var(--oa-success-fg);
 }
 
 .oa-slides-fb-t {

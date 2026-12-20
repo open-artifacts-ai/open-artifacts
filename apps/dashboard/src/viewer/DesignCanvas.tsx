@@ -3469,7 +3469,7 @@ export function DesignCanvas({
                       </label>
                       <select
                         id={`${propertyIds}-align`}
-                        className="h-10 rounded-md border border-input bg-background px-2 text-sm"
+                        className="h-[30px] rounded-md border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 text-[length:var(--oa-text-sm)] max-[767px]:min-h-9"
                         value=""
                         onChange={(event) => {
                           const [axis, edge] = event.currentTarget.value.split(

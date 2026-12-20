@@ -935,7 +935,7 @@ export function DesignProperties({
           <label className="col-span-2 grid gap-1 text-sm">
             Mode
             <select
-              className="h-10 rounded-md border border-input bg-background px-2"
+              className="h-[30px] rounded-md border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 text-[length:var(--oa-text-sm)] max-[767px]:min-h-9"
               aria-label="Mode"
               value={readPosition("mode")}
               onChange={(event) =>

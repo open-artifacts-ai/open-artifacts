@@ -1,5 +1,5 @@
-/* Viewer v9, Arch A (fmXdyj25g5bBdonm/v/9). Keep the prototype's
-   controls and tokens scoped to the flagged chrome and its two portals. */
+/* Viewer v9, Arch A (fmXdyj25g5bBdonm/v/9). Inherit canonical Studio tokens
+   from @oa/ui/tokens.css so contrast and parity match the styleguide. */
 :is(
   [data-topnav-bar1],
   [data-topnav-bar2],
@@ -8,29 +8,12 @@
   .oa-nav-share,
   .oa-nav-menu
 ) {
-  --oa-chrome: light-dark(#f7f8fa, #14171d);
-  --oa-surface: light-dark(#ffffff, #191d25);
-  --oa-surface-2: light-dark(#f4f6f9, #202530);
-  --oa-sunken: light-dark(#e9ecf1, #12151b);
-  --oa-divider: light-dark(#e1e5ec, #262c37);
-  --oa-border: light-dark(#ccd3de, #333b49);
-  --oa-border-strong: light-dark(#9aa3b2, #535e72);
-  --oa-text: light-dark(#15181c, #edf0f6);
-  --oa-text-2: light-dark(#464e59, #b4bdcc);
-  --oa-text-muted: light-dark(#66707d, #848f9f);
-  --oa-accent: light-dark(#2350d0, #7f9cff);
-  --oa-accent-fg: light-dark(#1d45b8, #a4b9ff);
-  --oa-accent-soft: light-dark(#e7eefc, rgba(127, 156, 255, 0.16));
-  --oa-accent-text: light-dark(#ffffff, #10131a);
   background-color: var(--oa-surface);
   &[data-topnav-bar1] {
     background-color: var(--oa-chrome);
   }
-  --oa-warning-bg: #eab308;
+  --oa-warning-bg: var(--oa-amber);
   --oa-warning-border: color-mix(in srgb, var(--oa-warning) 34%, transparent);
-  --oa-shadow-2:
-    0 14px 36px light-dark(rgb(15 18 26 / 14%), rgb(0 0 0 / 60%)),
-    0 0 0 1px var(--oa-border);
   & .vsep {
     width: 1px;
     height: 18px;
@@ -107,7 +90,7 @@
   .vbtn.ask-solid {
     background: var(--oa-warning-bg);
     border-color: transparent;
-    color: #15181c;
+    color: light-dark(#15181c, #131518);
     font-weight: 650;
   }
   .cnt {
@@ -155,7 +138,7 @@
     padding: 0 5px;
     border-radius: 999px;
     background: var(--oa-warning-bg);
-    color: #14171c;
+    color: light-dark(#15181c, #131518);
     font: 700 10.5px / 1 var(--oa-font-mono);
     display: inline-flex;
     align-items: center;
@@ -195,9 +178,9 @@
     white-space: nowrap;
     flex: none;
     transition:
-      background-color 140ms,
-      border-color 140ms,
-      color 140ms;
+      background-color var(--oa-duration-fast) var(--oa-ease),
+      border-color var(--oa-duration-fast) var(--oa-ease),
+      color var(--oa-duration-fast) var(--oa-ease);
   }
   @media (prefers-reduced-motion: reduce) {
     .vchip {
@@ -283,7 +266,7 @@
     border: 0;
     background: transparent;
     color: var(--oa-text-muted);
-    font: 500 12.5px / 1 var(--oa-font-sans);
+    font: 500 var(--oa-text-sm) / 1 var(--oa-font-sans);
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -744,15 +727,15 @@
     font-weight: 600;
   }
   &:has(.filter-pills) .shelf-tabs-row {
-    height: 40px;
+    height: 35px;
     flex: none;
     padding: 0 7px;
     .stab {
-      height: 40px;
+      height: 34px;
     }
     > button.vbtn {
-      width: 32px;
-      height: 32px;
+      width: 28px;
+      height: 28px;
       margin: 0;
     }
   }
@@ -774,8 +757,8 @@
       border-bottom: 0;
       border-radius: 12px 12px 0 0;
       background: var(--oa-surface-2);
-      box-shadow: 0 -6px 24px #1218311c;
-      transition: height 190ms ease-out;
+      box-shadow: var(--oa-shadow-2);
+      transition: height var(--oa-duration) var(--oa-ease);
       &[data-sheet-height="full"] {
         height: 90dvh;
       }

@@ -1,19 +1,15 @@
-/* Agent actions v1 (LZevijdJL7Jc3jx3). Keep the review and run chrome
-   independent of the page's styles and the classic and current nav palettes. */
+/* Agent actions v1 (LZevijdJL7Jc3jx3). Use canonical Studio tokens from
+   @oa/ui/tokens.css so contrast and theme parity stay aligned. */
 :is(.oa-action-sheet, .oa-action-pill) {
-  --bg: light-dark(#f5f7fa, #12151b);
-  --paper: light-dark(#fff, #191d25);
-  --ink: light-dark(#15181c, #edf0f6);
-  --sub: light-dark(#606978, #a3adbd);
-  --rule: light-dark(#e1e5ec, #303743);
-  --link: light-dark(#1d45b8, #a4b9ff);
-  --wash: light-dark(#e7eefc, #273454);
-  --ok: light-dark(#177452, #62d9aa);
-  --oa-border: light-dark(#ccd3de, #333b49);
-  --oa-accent: light-dark(#2350d0, #7f9cff);
-  --oa-warning: light-dark(#895300, #f4c252);
-  --oa-warning-soft: light-dark(#fff9df, #352a19);
-  font: 13px / 1.48 var(--oa-font-sans);
+  --bg: var(--oa-bg);
+  --paper: var(--oa-surface);
+  --ink: var(--oa-text);
+  --sub: var(--oa-text-muted);
+  --rule: var(--oa-divider);
+  --link: var(--oa-accent-fg);
+  --wash: var(--oa-accent-soft);
+  --ok: var(--oa-success-fg);
+  font: var(--oa-text-sm) / 1.45 var(--oa-font-sans);
   background: var(--paper);
   color: var(--ink);
   svg {
@@ -48,7 +44,7 @@
     outline-offset: 2px;
   }
   .error {
-    color: light-dark(#ae3420, #ff9980);
+    color: var(--oa-danger);
   }
 }
 
@@ -62,9 +58,7 @@
   bottom: max(16px, env(safe-area-inset-bottom));
   border-radius: 22px;
   border: 1px solid var(--oa-border);
-  box-shadow:
-    0 6px 24px #101a2d1f,
-    0 1px 5px #101a2d0e;
+  box-shadow: var(--oa-shadow-2);
   padding: 4px 9px 4px 12px;
   white-space: nowrap;
   font-size: 12px;
@@ -117,7 +111,7 @@
     flex-direction: column;
   }
   &::backdrop {
-    background: light-dark(#10192750, #0008);
+    background: var(--oa-scrim);
   }
   header,
   footer,
@@ -170,7 +164,7 @@
       border-radius: 8px;
     }
     .primary {
-      color: light-dark(white, #10131a);
+      color: var(--oa-accent-text);
       background: var(--oa-accent);
       border-color: transparent;
     }
@@ -241,14 +235,11 @@
   }
   textarea,
   pre {
-    font:
-      400 14px / 1.53 Geist,
-      system-ui,
-      sans-serif;
+    font: 400 var(--oa-text-md) / 1.53 var(--oa-font-sans);
     background: var(--paper);
     color: var(--ink);
     border: 1px solid var(--oa-border);
-    border-radius: 8px;
+    border-radius: var(--oa-radius-lg);
     display: block;
     width: 100%;
     padding: 11px 12px;
@@ -258,7 +249,7 @@
     overflow-wrap: anywhere;
   }
   pre {
-    font: 12px / 1.5 monospace;
+    font: var(--oa-text-xs) / 1.5 var(--oa-font-mono);
     background: var(--bg);
     white-space: pre-wrap;
   }

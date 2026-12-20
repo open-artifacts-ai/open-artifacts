@@ -248,7 +248,7 @@ export function DesignZoom({
               type="button"
               key={name}
               variant="ghost"
-              className="h-10 justify-between"
+              className="h-7 justify-between text-[length:var(--oa-text-sm)]"
               onClick={() => apply(action)}
             >
               {name}

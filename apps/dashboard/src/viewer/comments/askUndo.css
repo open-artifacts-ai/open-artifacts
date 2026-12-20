@@ -116,15 +116,20 @@
   }
   .snack button {
     color: inherit;
-    min-height: 40px;
+    min-height: 28px;
     padding: 0 6px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--oa-radius-md);
     background: transparent;
     cursor: pointer;
-    font-size: 13px;
+    font-size: var(--oa-text-sm);
     white-space: nowrap;
     font-weight: 550;
+  }
+  @media (max-width: 850px), (pointer: coarse) {
+    .snack button {
+      min-height: 40px;
+    }
   }
   .snack .recall {
     color: var(--oa-accent-fg);
@@ -137,7 +142,7 @@
   .snack:not(.sent) {
     flex-wrap: wrap;
     gap: 4px;
-    min-height: 40px;
+    min-height: 32px;
     line-height: 1.35;
     button:hover {
       background: var(--oa-accent-soft);

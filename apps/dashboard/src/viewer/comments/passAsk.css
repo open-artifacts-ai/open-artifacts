@@ -16,10 +16,7 @@
   box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
   margin-top: 8px;
   min-width: 0;
-  font:
-    14px / 1.5 ui-sans-serif,
-    system-ui,
-    sans-serif;
+  font: var(--oa-text-md) / 1.5 var(--oa-font-sans);
   color: var(--oa-text);
 }
 .pass-label {
@@ -89,9 +86,7 @@
   display: inline-grid;
   place-items: center;
   border-radius: 50%;
-  font:
-    600 10px ui-sans-serif,
-    system-ui;
+  font: 600 10px / 1 var(--oa-font-sans);
   color: white;
   flex: none;
 }
@@ -171,10 +166,7 @@
 .pass-who,
 .pass-event,
 .pass-history {
-  font:
-    13px / 1.5 ui-sans-serif,
-    system-ui,
-    sans-serif;
+  font: var(--oa-text-sm) / 1.45 var(--oa-font-sans);
   color: var(--oa-text-2);
 }
 .pass-event {

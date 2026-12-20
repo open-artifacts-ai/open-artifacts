@@ -79,8 +79,8 @@
 
 .decision-row,
 .decision-filters {
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  line-height: 1.5;
+  font-family: var(--oa-font-sans);
+  line-height: 1.45;
 }
 .decision-row [data-decision-meta] > span {
   display: inline-flex;

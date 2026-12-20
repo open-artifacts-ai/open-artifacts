@@ -1,14 +1,14 @@
-/* m48SttQkhpFZPYth v2. Scoped to the enabled chrome, cards and detail. */
+/* m48SttQkhpFZPYth v2. Mapped to canonical Studio tokens from @oa/ui/tokens.css. */
 .oa-presence {
-  --vp-bg: light-dark(#f5f7fa, #12151b);
-  --vp-paper: light-dark(#fff, #191d25);
-  --vp-ink: light-dark(#15181c, #edf0f6);
-  --vp-sub: light-dark(#606978, #a3adbd);
-  --vp-rule: light-dark(#e1e5ec, #303743);
-  --vp-link: light-dark(#1d45b8, #a4b9ff);
-  --vp-wash: light-dark(#e7eefc, #273454);
-  --vp-ok: light-dark(#177452, #62d9aa);
-  font: 13px / 1.48 var(--oa-font-sans);
+  --vp-bg: var(--oa-bg);
+  --vp-paper: var(--oa-surface);
+  --vp-ink: var(--oa-text);
+  --vp-sub: var(--oa-text-muted);
+  --vp-rule: var(--oa-divider);
+  --vp-link: var(--oa-accent-fg);
+  --vp-wash: var(--oa-accent-soft);
+  --vp-ok: var(--oa-success-fg);
+  font: var(--oa-text-sm) / 1.45 var(--oa-font-sans);
   color: var(--vp-ink);
 }
 .oa-presence :is(button, a) {
@@ -110,9 +110,7 @@
   width: 276px;
   padding: 12px;
   border: 1px solid var(--vp-rule);
-  box-shadow:
-    0 6px 24px #101a2d1f,
-    0 1px 5px #101a2d0e;
+  box-shadow: var(--oa-shadow-2);
   background: var(--vp-paper);
   border-radius: 10px;
   overflow: auto;
@@ -259,10 +257,10 @@
 /* The mirror must keep the textarea's advance widths for caret alignment. */
 [data-presence-mentions] [data-oa-pill],
 [data-presence-mentions][data-mention-chip] {
-  --vp-link: light-dark(#1d45b8, #a4b9ff);
+  --vp-link: var(--oa-accent-fg);
   color: var(--vp-link);
-  background: light-dark(#e7eefc, #273454);
-  border-radius: 4px;
+  background: var(--oa-accent-soft);
+  border-radius: var(--oa-radius-sm);
   overflow-wrap: anywhere;
 }
 [data-presence-mentions][data-mention-chip] {
@@ -273,9 +271,9 @@
 }
 [data-presence-mentions] [data-oa-pill="me"],
 [data-presence-mentions][data-me] {
-  background: #ffdf79;
-  box-shadow: inset 0 0 0 1px #ffdf79;
-  color: #523d02;
+  background: var(--oa-me-soft);
+  box-shadow: inset 0 0 0 1px var(--oa-me-soft);
+  color: var(--oa-me);
 }
 [data-presence-mentions]
   :is([data-oa-pill="invited"], [data-oa-pill="unmatched"]),
@@ -286,20 +284,18 @@
 }
 [data-presence-picker] {
   padding: 5px;
-  font: 13px / 1.48 var(--oa-font-sans);
-  color: light-dark(#15181c, #edf0f6);
-  background: light-dark(white, #191d25);
-  border: 1px solid light-dark(#e1e5ec, #303743);
-  box-shadow:
-    0 6px 24px #101a2d1f,
-    0 1px 5px #101a2d0e;
-  border-radius: 10px;
+  font: var(--oa-text-sm) / 1.45 var(--oa-font-sans);
+  color: var(--oa-text);
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  box-shadow: var(--oa-shadow-2);
+  border-radius: var(--oa-radius-lg);
 }
 [data-presence-picker] fieldset > p {
   padding: 0 6px;
   text-transform: none;
-  font: 12px / 1.48 var(--oa-font-sans);
-  color: light-dark(#606978, #a3adbd);
+  font: var(--oa-text-xs) / 1.45 var(--oa-font-sans);
+  color: var(--oa-text-muted);
   letter-spacing: normal;
 }
 [data-presence-picker] [role="option"] {
@@ -318,6 +314,6 @@
   font-size: 12px;
 }
 [data-presence-picker] [aria-selected="true"] {
-  background: light-dark(#e7eefc, #273454);
-  box-shadow: inset 3px 0 light-dark(#1d45b8, #a4b9ff);
+  background: var(--oa-accent-soft);
+  box-shadow: inset 3px 0 var(--oa-accent-fg);
 }
