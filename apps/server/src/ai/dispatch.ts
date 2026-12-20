@@ -31,6 +31,7 @@ import {
   listThread,
 } from "../services/comments.js";
 import { isOutsideUser } from "../services/mention-guards.js";
+import { BUS_ACK, type BusPeerMessage, busCaller } from "./bus.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import { type HostedAiStatusUpdate, runHostedAiTurn } from "./loop.js";
 import type { HostedAiMeter } from "./meter-types.js";
@@ -654,4 +655,70 @@ export function scheduleHostedAiCommentReply(args: {
     exec,
   });
   trackHostedAiTask(fallback, exec);
+}
+
+/** One terminal hop. Only server-held correlation can select a destination.
+ * No peer-supplied argument (including an apparent Ask answer) is dispatched. */
+export async function runBusPeerTurn(
+  env: Env,
+  auth: NonNullable<Awaited<ReturnType<typeof mintHostedAiJobCaller>>>,
+  message: BusPeerMessage,
+  origin: { artifactId: string; threadId: string },
+  onAdmitted: () => void,
+) {
+  const { user, caller } = auth;
+  const turn = await runHostedAiTurn({
+    env,
+    user,
+    caller,
+    entryPoint: "bus_peer",
+    prompt: wrapUntrustedContent(`bus_peer:${message.from}`, message.text),
+    artifactId: origin.artifactId,
+    threadId: origin.threadId,
+    reasoningEffort: "low",
+    maxSteps: 1,
+    tokenBudget: 4096,
+    wallClockBudgetMs: 20000,
+    onAdmitted,
+  });
+  if (
+    turn.stoppedReason !== "completed" ||
+    /^SKIP[.! ]*$/i.test(turn.reply) ||
+    BUS_ACK.test(turn.reply)
+  )
+    return;
+  const fresh = await busCaller(env, user.id);
+  if (!fresh) return;
+  const { artifactId, threadId } = origin;
+  const proof = await authorizePage(
+    env,
+    fresh.caller,
+    artifactId,
+    "comments.write",
+  );
+  if (proof.artifact.comments !== 1) return;
+  const moderator = can(
+    proof.level,
+    "comments.moderate",
+    canCtx(fresh.caller, proof.artifact),
+  );
+  const agent = hostedAiAgentAttr(turn.model);
+  await addReply(
+    env,
+    artifactId,
+    threadId,
+    { kind: "user", id: user.id, agent },
+    {
+      userId: user.id,
+      short: null,
+      guest: false,
+      capped: capsReads(capOfCaller(fresh.caller)),
+      moderator,
+      caller: fresh.caller,
+      agent,
+    },
+    clipCommentBody(`Update from ${message.from}: ${turn.reply}`),
+    {},
+    { moderator, after: { version: proof.artifact.currentVersion } },
+  );
 }

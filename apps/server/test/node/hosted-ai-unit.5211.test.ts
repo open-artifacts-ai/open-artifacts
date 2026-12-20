@@ -4,6 +4,7 @@ import {
   HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { assistant } from "../../src/ai/assistant-stub.js";
 import {
   bodyMentionsHostedAi,
   hostedAiAttributionLabel,
@@ -13,6 +14,7 @@ import {
   extractTokenUsage,
   parseWorkersAiResponse,
 } from "../../src/ai/workers-ai.js";
+import type { Env } from "../../src/env.js";
 
 describe("Hosted AI unit helpers (#5211)", () => {
   it("extracts normalized token usage from OpenAI and native envelopes", () => {
@@ -100,4 +102,10 @@ describe("Hosted AI unit helpers (#5211)", () => {
       HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
     );
   });
+});
+
+it("loads the Assistant stub in Node and fails closed when unbound", () => {
+  expect(() =>
+    assistant({ ASSISTANT_AGENT: undefined } as Env, "member"),
+  ).toThrow(expect.objectContaining({ code: "ai_unavailable" }));
 });

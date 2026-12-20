@@ -9,5 +9,5 @@
     "outDir": "dist",
     "types": []
   },
-  "files": ["src/domains.ts"]
+  "include": ["src"]
 }

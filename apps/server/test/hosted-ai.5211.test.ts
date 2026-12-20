@@ -3345,6 +3345,25 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         ]);
         expect(JSON.stringify(mock.calls[1].input.messages)).toContain("gone");
       });
+      it("cannot send a second notification through the bus on a mention turn", async () => {
+        const { ctx, key } = await mentionFixture(
+          "Please mention @Product about this review.",
+        );
+        expect(ctx.mention?.key).toBe(key);
+        const names = hostedAiToolDefinitions(true, key).map(
+          (tool) => tool.function.name,
+        );
+        expect(names).toContain("add_comment");
+        expect(names).not.toContain("send_message");
+        const bus = { attempts: 0, sent: 0 };
+        expect(
+          await executeHostedAiTool({ ...ctx, bus }, "send_message", {
+            to: "Product",
+            text: "again",
+          }),
+        ).toMatchObject({ ok: false, output: { error: "bus_unavailable" } });
+        expect(bus.attempts).toBe(0);
+      });
       it("refuses forged targets, unrequested tags, a different thread, stale prompts and disabled flags", async () => {
         const { ctx, input, deliver, request } = await mentionFixture(
           "@Assistant, notify @Product",
