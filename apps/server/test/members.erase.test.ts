@@ -240,6 +240,9 @@ async function fullyLoaded() {
   ]);
   await env.DB.batch([
     env.DB.prepare(
+      "insert into assistant_github_grants(owner,revision,app_id,updated_at) values(?1,?2,'100',1)",
+    ).bind(id, newId()),
+    env.DB.prepare(
       "insert into assistant_watches(id,owner,operation,destination,thread,request,source,event,created,expires,cap) values(?1,?1,'save',?2,'t','c',?2,'comment',1,2,100)",
     ).bind(id, mine),
     env.DB.prepare(
@@ -253,6 +256,10 @@ async function fullyLoaded() {
 
 /** Per-table counts of everything that points at `id` (or its old address). */
 const leftovers = async (id: string, email: string) => ({
+  githubGrants: await count(
+    "select count(*) n from assistant_github_grants where owner=?",
+    id,
+  ),
   watches: await count(
     "select count(*) n from assistant_watches where owner=?",
     id,
@@ -309,6 +316,7 @@ const leftovers = async (id: string, email: string) => ({
   ),
 });
 const NONE = {
+  githubGrants: 0,
   watches: 0,
   watchEvents: 0,
   sharesTo: 0,
@@ -326,6 +334,7 @@ const NONE = {
   googleIdentity: 1,
 };
 const ALL = {
+  githubGrants: 1,
   watches: 1,
   watchEvents: 1,
   sharesTo: 1,

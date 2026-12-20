@@ -37,6 +37,7 @@ import {
   calculateTurnCostMicroUsd,
   createHostedAiMeter as createD1CreditsMeter,
 } from "./credits.js";
+import { assistantGithubRevision } from "./github-grant.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import { TurnImages } from "./images.js";
 import {
@@ -526,6 +527,11 @@ export async function runHostedAiTurn(
       }).catch(() => undefined);
     }
     if (ctx.mention) ctx.bus = undefined;
+    if (!peer && entryPoint !== "draft" && flags && searchEnabled(flags)) {
+      ctx.githubGrant =
+        (await assistantGithubRevision(env, user, flags).catch(() => null)) ??
+        undefined;
+    }
     const catalog =
       entryPoint !== "draft" && flags && searchEnabled(flags)
         ? turnCatalog(ctx, flags, servers)

@@ -102,7 +102,7 @@ function localCatalog(
       ];
     if (t.registry === "mcp" && commentToolAvailable(flags, t.name)) return [t];
     if (usesMcpRead(t.name))
-      return localReadAvailable(env, flags, t) ? [t] : [];
+      return localReadAvailable(env, flags, t, ctx.githubGrant) ? [t] : [];
     const fn = handlers.get(t.name);
     if (!fn || (t.category === "memory" && !flags["memory.enabled"])) return [];
     return [

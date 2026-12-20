@@ -752,6 +752,8 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
  * route while the bus is off (BUS_OFF_ROUTES).
  */
 const switchedOff = (route: string) => {
+  // GitHub Apps are self-hosted only. Exercise the deny for every hosted caller.
+  if (HOSTED_RUN && route.endsWith(" /api/v1/ai/github-reads")) return true;
   if (!HAS_SHARING_GATE && route.includes(" /api/v1/xshare/")) return true;
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
   if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
@@ -861,12 +863,13 @@ describe("personal connectors and watches require a browser session", () => {
   const routes = Object.keys(ROUTE_POLICY).filter(
     (route) =>
       route.includes(" /api/v1/ai/connectors") ||
+      route.includes(" /api/v1/ai/github-reads") ||
       route.includes(" /api/v1/ai/watches"),
   );
   it.each(["PAT", "MCP OAuth"] as const)(
-    "refuses %s on every connector and watch route",
+    "refuses %s on every connector, GitHub grant and watch route",
     async (kind) => {
-      expect(routes).toHaveLength(15);
+      expect(routes).toHaveLength(17);
       const email =
         kind === "PAT"
           ? "connectorpat@example.com"

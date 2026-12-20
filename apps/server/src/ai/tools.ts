@@ -131,6 +131,8 @@ export type HostedAiToolContext = {
   user: Member;
   caller: RequestCaller;
   agent: AgentAttr;
+  /** Only the server can pin a member's opt-in to a turn. Never part of model input. */
+  githubGrant?: string;
   exec?: Pick<ExecutionContext, "waitUntil">;
   /** Optional default page id (e.g. the page the user is asking on). */
   artifactId?: string;
