@@ -54,6 +54,7 @@ import {
 } from "../services/memory.js";
 import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
+import { hostedInputs } from "./tool-inputs.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
 /**
@@ -130,6 +131,13 @@ export function statusForTool(toolName: string): {
   label: string;
 } {
   switch (toolName) {
+    case "list_connector_tools":
+      return {
+        phase: "searching_workspace",
+        label: "Checking connected tools...",
+      };
+    case "call_connector_tool":
+      return { phase: "thinking", label: "Using a connected tool..." };
     case "load_memory":
     case "memory_search":
     case "memory_read":
@@ -276,16 +284,12 @@ export function hostedAiToolDefinitions(): AiToolDefinition[] {
       function: {
         name: "edit_doc",
         description:
-          "Apply structured edits or tracked suggestions to a collaborative Live Doc.",
+          "Read the Doc first. Use suggest:true for existing prose and direct edits for an empty Doc. Pass the version you read.",
         parameters: {
           type: "object",
           properties: {
             id: { type: "string", description: "Live Doc page ID." },
-            ops: {
-              type: "array",
-              items: { type: "object" },
-              description: "Doc edit operations.",
-            },
+            ops: hostedInputs.ops,
             expectedVersion: { type: "integer", minimum: 1 },
             suggest: {
               type: "boolean",
@@ -335,16 +339,8 @@ export function hostedAiToolDefinitions(): AiToolDefinition[] {
               description: "Thread ID to reply to (omit for a new thread).",
             },
             body: { type: "string", description: "Comment text." },
-            anchor: {
-              type: "object",
-              description:
-                "Anchor when starting a new thread (default { kind: 'note' }).",
-            },
-            ask: {
-              type: "object",
-              description:
-                "Optional Ask card payload ({ question, options, to, recommended }).",
-            },
+            anchor: hostedInputs.anchor,
+            ask: hostedInputs.ask,
           },
           required: ["id", "body"],
           additionalProperties: false,
@@ -562,7 +558,7 @@ export async function executeHostedAiTool(
       ok: false,
       output: {
         error: "tool_forbidden",
-        message: `Tool "${toolName}" is not permitted for autonomous execution. Ask the user with an Ask card for destructive or outward-sharing actions.`,
+        message: `Tool "${toolName}" is unavailable. An Ask cannot enable it.`,
       },
     };
   }
@@ -616,6 +612,15 @@ export async function executeHostedAiTool(
             title: wrapUntrustedContent(`page_title:${page.id}`, page.title),
             format: page.format,
             version: v,
+            entry: wrapUntrustedContent("entry", ver.entry),
+            files: ver.files
+              .slice(0, 20)
+              .map(({ path, size, contentType }) => ({
+                path: wrapUntrustedContent("file_path", path),
+                size,
+                contentType: wrapUntrustedContent("file_type", contentType),
+              })),
+            filesTruncated: ver.files.length > 20,
             visibility: page.visibility,
             url: appOrigin(ctx.env) + viewerPath(page.id),
             ...(content !== undefined ? { content } : {}),
@@ -686,7 +691,7 @@ export async function executeHostedAiTool(
             output: {
               error: "tool_forbidden",
               message:
-                "Autonomous public publishing is forbidden. Publish as 'private' or 'team' and post an Ask card if the user should make it public.",
+                "Only the user can make a page public in Open Artifacts.",
             },
           };
         }
@@ -702,7 +707,7 @@ export async function executeHostedAiTool(
             output: {
               error: "tool_forbidden",
               message:
-                "Changing visibility on an existing page is not permitted autonomously. Post an Ask card for the user to approve.",
+                "The user must change visibility directly in Open Artifacts.",
             },
           };
         }
@@ -799,13 +804,34 @@ export async function executeHostedAiTool(
           ok: true,
           output: {
             open: rawList.open,
-            truncated: rawList.truncated,
+            truncated:
+              rawList.truncated ||
+              rawList.threads.length > 20 ||
+              rawList.threads.some((t) => t.comments.length > 25),
             threads: rawList.threads.slice(0, 20).map((t) => ({
               id: t.id,
               status: t.status,
-              comments: t.comments.slice(0, 25).map((c) => ({
+              anchor: wrapUntrustedContent(
+                "thread_anchor",
+                JSON.stringify(t.anchor),
+              ),
+              comments: t.comments.slice(-25).map((c) => ({
                 id: c.id,
-                author: c.author.name,
+                author: wrapUntrustedContent("author", c.author.name),
+                typed: c.typed,
+                me: c.author.me,
+                mentions: c.mentions?.map(({ name, delivery }) => ({
+                  name: wrapUntrustedContent("mention", name),
+                  delivery,
+                })),
+                pictures: c.pictures?.map(({ id, type, w, h, bytes, alt }) => ({
+                  id,
+                  type,
+                  w,
+                  h,
+                  bytes,
+                  alt: alt && wrapUntrustedContent("picture_alt", alt),
+                })),
                 authorKind: c.author.kind,
                 createdAt: c.createdAt,
                 body: wrapUntrustedContent(`comment:${c.id}`, c.body),
@@ -816,6 +842,13 @@ export async function executeHostedAiTool(
                           `ask:${c.id}`,
                           c.ask.question,
                         ),
+                        options: c.ask.options.map(({ id, label, detail }) => ({
+                          id,
+                          label: wrapUntrustedContent("option", label),
+                          detail:
+                            detail &&
+                            wrapUntrustedContent("option_detail", detail),
+                        })),
                         closed: c.ask.closed,
                         answer: c.ask.answer
                           ? {
@@ -937,7 +970,29 @@ export async function executeHostedAiTool(
         const res = await loadMemory(ctx.env, ctx.user, input, ctx.exec);
         return {
           ok: true,
-          output: res as unknown as Record<string, unknown>,
+          output: {
+            ...res,
+            project: res.project && {
+              ...res.project,
+              items: res.project.items.map((item) => ({
+                ...item,
+                title: wrapUntrustedContent("memory_title", item.title),
+                body: wrapUntrustedContent("memory_body", item.body),
+                summary: wrapUntrustedContent("memory_summary", item.summary),
+              })),
+            },
+            global: {
+              alwaysOn: res.global.alwaysOn.map((item) => ({
+                ...item,
+                title: wrapUntrustedContent("memory_title", item.title),
+              })),
+              index: res.global.index.map((item) => ({
+                ...item,
+                title: wrapUntrustedContent("memory_title", item.title),
+                summary: wrapUntrustedContent("memory_summary", item.summary),
+              })),
+            },
+          },
         };
       }
 

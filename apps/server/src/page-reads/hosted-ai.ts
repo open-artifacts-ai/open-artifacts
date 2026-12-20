@@ -109,6 +109,7 @@ export function enqueueHostedAiCommentReply(
   input: {
     artifactId: string;
     threadId: string;
+    commentId?: string;
     userId: string;
     prompt: string;
   },
