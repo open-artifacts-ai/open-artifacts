@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.547.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.1...v0.547.0) (2026-12-20)
+
+
+### Features
+
+* **dashboard:** apply compact Inbox sizing to Agents and profiles ([#5283](https://github.com/open-artifacts-ai/open-artifacts/issues/5283)) ([#5294](https://github.com/open-artifacts-ai/open-artifacts/issues/5294)) ([580fb31](https://github.com/open-artifacts-ai/open-artifacts/commit/580fb31640e3d41d0d5dfdebcf4b43196b293e02))
+
+
+### Bug Fixes
+
+* **ai:** raise Assistant turn limits and discourage searches for missing tools ([#5284](https://github.com/open-artifacts-ai/open-artifacts/issues/5284)) ([fe2d779](https://github.com/open-artifacts-ai/open-artifacts/commit/fe2d779d47e7461ed8e9430f4d73eabbabfae90f))
+
 ## [0.546.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.0...v0.546.1) (2026-12-20)
 
 
