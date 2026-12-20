@@ -1,8 +1,20 @@
 import { env } from "cloudflare:workers";
-import { HOSTED_AI_AGENT_KEY, HOSTED_AI_FLAG, newId, R } from "@oa/shared";
+import {
+  HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
+  newId,
+  R,
+} from "@oa/shared";
 import { expect, it, vi } from "vitest";
+import { executeBusRead } from "../src/ai/bus-reads.js";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
+import { threadWatches } from "../src/ai/watch-access.js";
 import { app } from "../src/app.js";
 import type { Env } from "../src/env.js";
+import { runtimeFlags } from "../src/flags/index.js";
 import {
   mintHostedAiJobCaller,
   watchTask,
@@ -139,6 +151,62 @@ it("binds a watch to the typed request, owner and live thread and refuses cross-
     used: 0,
     reserved: 0,
   });
+  if (owner.kind !== "user" || other.kind !== "user")
+    throw Error("Missing caller");
+  const reads = {
+    ...hosted,
+    FLAG_OVERRIDES: `${hosted.FLAG_OVERRIDES},ai.tool_search=true`,
+  };
+  const ctx = {
+    env: reads,
+    user: owner.user,
+    caller: owner,
+    agent: hostedAiAgentAttr(),
+    images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+    artifactId: id,
+    threadId,
+    effects: {
+      postedComments: [],
+      published: [],
+      editedDocs: [],
+      savedMemories: 0,
+    },
+  };
+  const flags = await runtimeFlags(reads, owner.user);
+  expect(turnCatalog(ctx, flags, []).allowed.has("following")).toBe(true);
+  expect(
+    turnCatalog({ ...ctx, threadId: undefined }, flags, []).allowed.has(
+      "following",
+    ),
+  ).toBe(false);
+  const current = () => threadWatches(reads, owner, id, threadId);
+  const rows = await current();
+  expect(rows).toEqual([
+    {
+      event: "comment",
+      source: id,
+      expires: expect.any(String),
+      creditCap: 20,
+    },
+  ]);
+  expect(await threadWatches(reads, other, id, threadId)).toEqual([]);
+  expect(await threadWatches(reads, owner, id, newId())).toEqual([]);
+  const result = await executeBusRead(ctx, "following", {});
+  expect(result.output.content).toContain(
+    '<untrusted_content source="following">',
+  );
+  expect(result.output.content).toContain(JSON.stringify(rows));
+  for (const disabled of [
+    hosted,
+    { ...off, FLAG_OVERRIDES: `${off.FLAG_OVERRIDES},ai.tool_search=true` },
+    { ...reads, HOSTED: undefined },
+  ])
+    expect(
+      (await executeBusRead({ ...ctx, env: disabled }, "following", {})).ok,
+    ).toBe(false);
+  expect(
+    (await executeBusRead(ctx, "following", { threadId: newId() })).ok,
+  ).toBe(false);
   // Reload after an ambiguous response can reconcile the operation with a GET.
   expect(await (await settings()).json()).toMatchObject({
     watches: [{ id: watch.id, operation: input.operation }],
@@ -164,6 +232,7 @@ it("binds a watch to the typed request, owner and live thread and refuses cross-
       state: "stopped",
     });
   expect(await (await save(input)).json()).toMatchObject({ state: "stopped" });
+  expect(await current()).toEqual([]);
   const source = (
     (await (
       await post(R.artifacts, {
@@ -214,6 +283,7 @@ it("binds a watch to the typed request, owner and live thread and refuses cross-
   });
   expect(await (await save(next)).json()).toMatchObject({ state: "access" });
   await post(R.shares(id), { email, role: "editor" }, "PUT");
+  expect(await current()).toEqual([]);
   const afterShare = (await (await settings()).json()) as {
     watches: { id: string }[];
   };

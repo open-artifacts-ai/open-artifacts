@@ -1,10 +1,11 @@
 import { BusNameSchema, WireNamespaceSchema } from "@oa/bus-protocol";
+import { AI_TOOL_SEARCH_FLAG, HOSTED_AI_FLAG } from "@oa/shared";
 import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { mintHostedAiJobCaller } from "../page-reads/index.js";
 import { busOn } from "../services/bus.js";
-import { isHostedAiEnabled } from "./identity.js";
 
 export const MAX_BUS_SENDS = 3;
 export const MAX_BUS_HOPS = 2;
@@ -55,12 +56,14 @@ export type BusAdmission =
   | "insufficient_credits"
   | "hop_limit";
 
-export async function busCaller(env: Env, userId: string) {
+export async function busCaller(env: Env, userId: string, extended = false) {
   if (!env.ASSISTANT_AGENT || !busOn(env) || !env.AI?.run) return null;
   const auth = await mintHostedAiJobCaller(env, userId);
-  return auth &&
-    canConnect(auth.user) &&
-    (await isHostedAiEnabled(env, auth.user))
+  if (!auth || !canConnect(auth.user)) return null;
+  const flags = await runtimeFlags(env, auth.user, undefined, {
+    allowStale: false,
+  });
+  return flags[HOSTED_AI_FLAG] && (!extended || flags[AI_TOOL_SEARCH_FLAG])
     ? auth
     : null;
 }

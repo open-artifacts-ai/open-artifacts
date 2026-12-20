@@ -5279,9 +5279,10 @@ export class BusHub extends DurableObject<Env> {
   async #assistantIdentity(
     userId: string | null,
     artifactId?: string,
+    extended = false,
   ): Promise<AgentRow | null> {
     if (!userId || userId !== this.#userId()) return null;
-    const auth = await busCaller(this.env, userId);
+    const auth = await busCaller(this.env, userId, extended);
     if (auth?.caller.kind !== "user") return null;
     // A project page narrows outbound reach to that project, direct links
     // and globals. Neither the model nor the peer chooses the source scope.
@@ -5344,8 +5345,28 @@ export class BusHub extends DurableObject<Env> {
     };
   }
 
-  async assistantListAgents(userId: string, artifactId?: string) {
-    const sender = await this.#assistantIdentity(userId, artifactId);
+  async assistantSelf(userId: string, artifactId?: string) {
+    const sender = await this.#assistantIdentity(
+      userId,
+      artifactId,
+      true,
+    ).catch(() => null);
+    if (!sender) return null;
+    // The address for replies is stable. A project can narrow outbound
+    // reach, but never changes the address or grants a role.
+    return {
+      name: sender.name,
+      namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+      role: null,
+      global: sender.global === 1,
+      scope: sender.namespace,
+    };
+  }
+
+  async assistantListAgents(userId: string, artifactId?: string, all = false) {
+    const sender = await this.#assistantIdentity(userId, artifactId, all).catch(
+      () => null,
+    );
     if (!sender) return null;
     const frame = roster(
       this.ctx,
@@ -5353,7 +5374,7 @@ export class BusHub extends DurableObject<Env> {
       frameId(),
       false,
       this.#now(),
-      false,
+      all,
       true,
     );
     const scope = new Set([

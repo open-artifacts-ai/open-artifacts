@@ -4,12 +4,12 @@ import {
   HOSTED_AI_FLAG,
   type RuntimeFlags,
 } from "@oa/shared";
-import type { Env } from "../env.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { spacesOn } from "../services/spaces.js";
 import type { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
+import { busReadDefinition, isBusRead } from "./bus-reads.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import {
   type CatalogTool,
@@ -52,15 +52,17 @@ export function localTools(
 // Only expose tools with an authorized hosted adapter. Report the exact
 // parameters accepted by that adapter while guarded writes are migrating.
 function localCatalog(
-  env: Env,
+  ctx: HostedAiToolContext,
   flags: RuntimeFlags,
   tools: AiToolDefinition[],
 ) {
+  const { env } = ctx;
   const handlers = new Map(tools.map(({ function: fn }) => [fn.name, fn]));
   return oaInventory({
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
     if (usesMcpRead(t.name))
       return localReadAvailable(env, flags, t) ? [t] : [];
     const fn = handlers.get(t.name);
@@ -82,7 +84,7 @@ export function turnCatalog(
   servers: { slug: string }[],
 ) {
   const tools = localTools(ctx, flags);
-  const local = localCatalog(ctx.env, flags, tools);
+  const local = localCatalog(ctx, flags, tools);
   const allowed = new Set(local.map((t) => t.name));
   const inline = new Set(local.filter(isInline).map((t) => t.name));
   const categories = [...new Set(local.map((t) => t.category))].sort();
@@ -152,8 +154,8 @@ export async function routeTool(
   if (!state || !searchEnabled(state.flags)) return unavailable;
   const { flags } = state;
   const remote = flags[AI_CONNECTORS_FLAG] ? agent : null;
-  const local = localCatalog(ctx.env, flags, localTools(ctx, flags)).filter(
-    (t) => catalog.allowed.has(t.name),
+  const local = localCatalog(ctx, flags, localTools(ctx, flags)).filter((t) =>
+    catalog.allowed.has(t.name),
   );
   if (tc.name === SEARCH_TOOLS) {
     const parsed = SearchInput.safeParse(tc.arguments);

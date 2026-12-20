@@ -19,6 +19,7 @@ import {
 import { list } from "../services/artifacts.js";
 import { canAccessGithubRepo, getGithubRepo } from "../services/github.js";
 import {
+  activeThreadWatches,
   endWatch,
   insertWatch,
   ownerWatches,
@@ -176,4 +177,36 @@ export async function watchSettings(env: Env, who: Owner, operation?: string) {
     repos: repos.results.map((r) => r.repo),
     watches,
   };
+}
+
+// Scope model reads to the current private thread. Never return another
+// task's prompt, activation key, permissions or credit ledger.
+export async function threadWatches(
+  env: Env,
+  who: Owner,
+  destination: string,
+  thread: string,
+) {
+  if (!(await watchEnabled(env, who)))
+    throw new ApiError("not_found", "Watches unavailable.");
+  const rows = await activeThreadWatches(
+    env.DB,
+    who.user.id,
+    destination,
+    thread,
+    Date.now(),
+  );
+  const read = contextReader(env, who);
+  const result = [];
+  for (const row of rows) {
+    const context = await read(row);
+    if (!context?.task.personal || row.expires <= Date.now()) continue;
+    result.push({
+      event: row.event,
+      source: row.source,
+      expires: new Date(row.expires).toISOString(),
+      creditCap: row.cap / MICRO_USD_PER_AI_CREDIT,
+    });
+  }
+  return result;
 }

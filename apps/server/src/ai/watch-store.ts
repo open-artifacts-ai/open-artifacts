@@ -157,6 +157,23 @@ export async function endWatch(
     .first<Watch>();
 }
 
+// Unlike opening settings, a model read cannot change watch state.
+export async function activeThreadWatches(
+  db: D1Database,
+  owner: string,
+  destination: string,
+  thread: string,
+  now: number,
+) {
+  const rows = await stmt(
+    db,
+    `select * from assistant_watches where owner=?1 and destination=?2 and thread=?3 and state='watching' and expires>?4 and (started is null or started>?5) order by created desc,id limit ?6`,
+  )
+    .bind(owner, destination, thread, now, now - 120000, MAX_ACTIVE_WATCHES)
+    .all<Watch>();
+  return rows.results;
+}
+
 export async function ownerWatches(
   db: D1Database,
   owner: string,

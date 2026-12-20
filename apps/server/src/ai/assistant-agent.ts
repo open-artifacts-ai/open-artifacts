@@ -270,13 +270,21 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     return ns.get(ns.idFromName(`bus:${userId}`));
   }
 
+  async busSelf(userId: string, artifactId?: string) {
+    const hub = this.#memberBus(userId);
+    if (!hub) return null;
+    const self = await hub.assistantSelf(userId, artifactId);
+    return self ? { ...self } : null;
+  }
+
   async listBusAgents(
     userId: string,
     artifactId?: string,
+    all = false,
   ): Promise<BusRoster | null> {
     const hub = this.#memberBus(userId);
     if (!hub) return null;
-    const res = await hub.assistantListAgents(userId, artifactId);
+    const res = await hub.assistantListAgents(userId, artifactId, all);
     if (!res) return null;
     return {
       ok: true,
