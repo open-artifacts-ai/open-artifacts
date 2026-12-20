@@ -60,6 +60,20 @@ describe("ArtifactRuntime docs", () => {
     expect(await s.get("other", "b")).toBeNull();
   });
 
+  it("rejects a stale guarded patch even at the same timestamp and never revives a deleted record", async () => {
+    const s = stubFor();
+    const current = await s.set("votes", "one", { n: 2 }, "u:1");
+    const patch = (expected: DataDoc) =>
+      s.update("votes", "one", { n: 3 }, "u:1", false, undefined, expected);
+    expect(await codeOf(patch({ ...current, data: { n: 1 } }))).toBe(
+      "conflict",
+    );
+    expect(await s.get("votes", "one")).toEqual(current);
+    await s.delete("votes", "one", "u:1");
+    expect(await codeOf(patch(current))).toBe("conflict");
+    expect(await s.get("votes", "one")).toBeNull();
+  });
+
   it("query where returns only matching docs, typed equality", async () => {
     const s = stubFor();
     await s.set("v", "1", { choice: "A" }, "u:1");

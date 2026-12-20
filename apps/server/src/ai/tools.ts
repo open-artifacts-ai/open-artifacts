@@ -60,6 +60,7 @@ import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BUS_TEXT_LIMIT, BusSend, MAX_BUS_SENDS } from "./bus.js";
 import { mentionReceipt, resolveRequestedMention } from "./comment-mentions.js";
+import { updateRecord } from "./data-authoring.js";
 import { designWrite } from "./design-tools.js";
 import { folderWrite, isFolderWrite } from "./folder-tools.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
@@ -761,6 +762,13 @@ export async function executeHostedAiTool(
         if (!end) throw new ApiError("bad_request", "Result too large.");
         end = Math.floor(end * 0.75);
       }
+    } catch (error) {
+      return formatError(error);
+    }
+  }
+  if (toolName === "artifact_data_update") {
+    try {
+      return { ok: true, output: await updateRecord(ctx, rawArgs) };
     } catch (error) {
       return formatError(error);
     }

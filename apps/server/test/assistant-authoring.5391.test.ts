@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { authoringTools } from "../src/ai/authoring.js";
+import { rememberRecord } from "../src/ai/data-authoring.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
@@ -121,6 +122,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     ctx: HostedAiToolContext,
     call: { name: string; arguments: Record<string, unknown> },
     followUp?: (result: string) => Record<string, unknown>,
+    lastTool = call.name,
   ) {
     let clock = 0;
     let lastToolRequested = false;
@@ -134,7 +136,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
           : call.arguments;
         lastToolRequested = true;
         return {
-          tool_calls: [{ name: call.name, arguments: args }],
+          tool_calls: [{ name: lastTool, arguments: args }],
           usage: { prompt_tokens: 80, completion_tokens: 10 },
         };
       },
@@ -164,7 +166,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     });
     expect(turn.stoppedReason).toBe("timeout");
     expect(turn.toolCalls).toEqual(
-      followUp ? [call.name, call.name] : [call.name],
+      followUp ? [call.name, lastTool] : [call.name],
     );
     return { turn, settleTurn, releaseTurn };
   }
@@ -956,6 +958,299 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       color: "#ff00ff",
       fontSize: 18,
     });
+  });
+  it("uses supported provider schema keywords for artifact_data_update", async () => {
+    const ctx = context(actor, hosted, designFlags);
+    const tool = authoringTools([], await runtimeFlags(ctx.env, actor)).find(
+      (t) => t.function.name === "artifact_data_update",
+    );
+    expect(tool).toBeDefined();
+    expect(JSON.stringify(tool?.function.parameters)).not.toMatch(
+      /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+    );
+  });
+  async function live(dataWriters: "viewers" | "editors" = "editors") {
+    const flags = `${on},ai.workspace_reads=true`;
+    const ctx = context(actor, hosted, flags);
+    const viewer = context(other, hosted, flags);
+    const route = async (path: string, method: string, body: unknown) => {
+      const r = await api(
+        app as never,
+        path,
+        cookie,
+        { method, body },
+        ctx.env,
+      );
+      if (!r.ok) throw Error(await r.text());
+      return r.json() as Promise<{ id: string }>;
+    };
+    const { id } = await route(R.artifacts, "POST", {
+      title: "Notes",
+      format: "html",
+      content: "<p>Notes</p>",
+      visibility: "private",
+      capabilities: { db: true },
+      dataWriters,
+    });
+    const target = { id, collection: "tasks", docId: "first" };
+    const path = R.dataDoc(id, target.collection, target.docId);
+    const put = (data: unknown) => route(path, "PUT", data);
+    const base = {
+      name: "First",
+      status: "new",
+      tags: ["a"],
+      details: { author: "Alice" },
+    };
+    await put(base);
+    const read = async (who = ctx) => {
+      const result = await executeHostedAiTool(
+        who,
+        "artifact_data_get",
+        target,
+      );
+      expect(result.ok).toBe(true);
+      const data = JSON.parse(
+        String(result.output.content).split("\n")[1] ?? "",
+      );
+      return {
+        ...target,
+        expectedVersion: data.pageVersion,
+        expectedUpdatedAt: data.doc?.updatedAt,
+        patch: { status: "done" },
+      };
+    };
+    const update = (input: Record<string, unknown>, who = ctx) =>
+      executeHostedAiTool(who, "artifact_data_update", input);
+    const current = async () =>
+      (await (await api(app as never, path, cookie, {}, ctx.env)).json()) as {
+        data: unknown;
+      };
+    const share = () =>
+      route(R.shares(id), "PUT", { email: other.email, role: "viewer" });
+    return {
+      read,
+      update,
+      current,
+      ctx,
+      viewer,
+      base,
+      put,
+      share,
+      id,
+      route,
+      target,
+    };
+  }
+  if (hosted) {
+    it.each(["read", "stale", "saved"])(
+      "settles a live data timeout only after a committed patch (%s)",
+      async (outcome) => {
+        const l = await live();
+        const saved = outcome === "saved";
+        const { settleTurn, releaseTurn } = await timeoutAfter(
+          l.ctx,
+          { name: "artifact_data_get", arguments: l.target },
+          outcome === "read"
+            ? undefined
+            : (result) => {
+                const { output } = JSON.parse(result);
+                const { doc, pageVersion } = JSON.parse(
+                  output.content.split("\n")[1],
+                );
+                return {
+                  ...l.target,
+                  expectedVersion: pageVersion,
+                  expectedUpdatedAt: saved ? doc.updatedAt : "stale",
+                  patch: { status: "done" },
+                };
+              },
+          outcome === "read" ? "artifact_data_get" : "artifact_data_update",
+        );
+        expect((await l.current()).data).toEqual(
+          saved ? { ...l.base, status: "done" } : l.base,
+        );
+        expect(settleTurn).toHaveBeenCalledTimes(saved ? 1 : 0);
+        expect(releaseTurn).toHaveBeenCalledTimes(saved ? 0 : 1);
+      },
+    );
+  }
+  it("refuses sealed Memory before asking the owner to read a record", async () => {
+    const ctx = context(actor, hosted, designFlags);
+    const saved = await saveMemory(
+      ctx.env,
+      actor,
+      {
+        title: "Private record",
+        summary: "Check access",
+        body: "Private",
+        alwaysOn: false,
+        confirmNew: true,
+      },
+      ctx.agent,
+    );
+    const target = { id: saved.id, collection: "tasks", docId: "first" };
+    expect(
+      await executeHostedAiTool(ctx, "artifact_data_get", target),
+    ).toMatchObject({ ok: false, output: { error: "not_found" } });
+    const input = {
+      ...target,
+      expectedUpdatedAt: "unread",
+      expectedVersion: 1,
+      patch: { status: "done" },
+    };
+    expect(
+      await executeHostedAiTool(ctx, "artifact_data_update", input),
+    ).toMatchObject({ ok: false, output: { error: "memory_folder" } });
+    const stranger = context(other, hosted, designFlags);
+    const asOther = async (id: string) =>
+      executeHostedAiTool(stranger, "artifact_data_update", { ...input, id });
+    expect(await asOther(saved.id)).toEqual(await asOther(newId()));
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+    expect(stranger.effects.workspaceWrites).toBeUndefined();
+  });
+  it("checks all three live write gates before argument validation", async () => {
+    for (const flag of [
+      "agents.hosted_ai",
+      "ai.guarded_authoring",
+      "ai.workspace_reads",
+    ]) {
+      const ctx = context(
+        actor,
+        hosted,
+        designFlags.replace(`${flag}=true`, `${flag}=false`),
+      );
+      const tools = authoringTools([], await runtimeFlags(ctx.env, actor));
+      expect(
+        tools.some((t) => t.function.name === "artifact_data_update"),
+      ).toBe(false);
+      expect(
+        await executeHostedAiTool(ctx, "artifact_data_update", {}),
+      ).toMatchObject({ ok: false, output: { error: "not_found" } });
+      expect(ctx.effects.workspaceWrites).toBeUndefined();
+    }
+  });
+  it("does not grant a write from an outsider, oversized or non-object record", async () => {
+    const l = await live();
+    const flags = await runtimeFlags(l.ctx.env, actor);
+    const { id, collection, docId } = l.target;
+    for (const row of [
+      { data: l.base, outsider: true as const },
+      { data: { text: "x".repeat(4097) } },
+      { data: { text: "界".repeat(1500) } },
+      { data: [] },
+    ]) {
+      const input = await l.read();
+      const doc = {
+        id: docId,
+        updatedAt: input.expectedUpdatedAt,
+        updatedBy: null,
+        ...row,
+      };
+      expect(
+        rememberRecord(l.ctx, id, collection, 1, doc, flags),
+      ).not.toHaveProperty("pageVersion");
+      expect(await l.update(input)).toMatchObject({
+        ok: false,
+        output: { error: "conflict" },
+      });
+    }
+    expect(l.ctx.effects.workspaceWrites).toBeUndefined();
+    expect((await l.current()).data).toEqual(l.base);
+  });
+  it("rechecks the writer policy, editor access and db capability after reading", async () => {
+    const l = await live("viewers");
+    await l.share();
+    const before = await l.read(l.viewer);
+    await l.route(R.artifact(l.id), "PATCH", { dataWriters: "editors" });
+    expect((await l.update(before, l.viewer)).ok).toBe(false);
+    await l.route(R.shares(l.id), "PUT", {
+      email: other.email,
+      role: "editor",
+    });
+    const editorRead = await l.read(l.viewer);
+    await l.share();
+    expect((await l.update(editorRead, l.viewer)).ok).toBe(false);
+    const ownerRead = await l.read();
+    await l.route(R.artifact(l.id), "PATCH", { capabilities: { db: false } });
+    expect((await l.update(ownerRead)).ok).toBe(false);
+    expect(l.ctx.effects.workspaceWrites).toBeUndefined();
+    expect(l.viewer.effects.workspaceWrites).toBeUndefined();
+    // Re-enable reads before checking that no rejected edit was persisted.
+    await l.route(R.artifact(l.id), "PATCH", { capabilities: { db: true } });
+    expect((await l.current()).data).toEqual(l.base);
+  });
+  it("only patches a previously read record in the same turn and preserves unrelated fields", async () => {
+    const l = await live();
+    const input = await l.read();
+    expect(input.expectedVersion).toBe(1);
+    expect((await l.update(input, { ...l.ctx })).ok).toBe(false);
+    const results = await Promise.all([l.update(input), l.update(input)]);
+    expect(results.filter((x) => x.ok)).toHaveLength(1);
+    expect(results.find((x) => x.ok)?.output.updated).toBe(true);
+    expect(l.ctx.effects.workspaceWrites).toBe(1);
+    expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
+    for (const patch of [
+      { tags: false },
+      { details: "x" },
+      { foo: null },
+      { "bad.key": "x" },
+      { "1key": true },
+      { ["a".repeat(65)]: 3 },
+      { status: [] },
+      {},
+      { constructor: "x" },
+      JSON.parse('{"__proto__":"bad","status":"wrong"}'),
+      Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`key${i}`, i])),
+    ]) {
+      expect((await l.update({ ...(await l.read()), patch })).ok).toBe(false);
+    }
+    expect(l.ctx.effects.workspaceWrites).toBe(1);
+    expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
+  });
+  it("refuses a stale record, a stale page and a missing record", async () => {
+    const l = await live();
+    const input = await l.read();
+    await l.put({ ...l.base, status: "later" });
+    expect((await l.update(input)).ok).toBe(false);
+    expect(l.ctx.effects.workspaceWrites).toBeUndefined();
+    expect((await l.current()).data).toEqual({ ...l.base, status: "later" });
+    const second = await l.read();
+    await l.route(R.versions(l.id), "POST", {
+      format: "html",
+      content: "<p>Second</p>",
+      expectedVersion: 1,
+    });
+    expect((await l.update(second)).ok).toBe(false);
+    const missing = await executeHostedAiTool(l.ctx, "artifact_data_get", {
+      ...l.target,
+      docId: "absent",
+    });
+    expect(missing.ok).toBe(true);
+    expect(
+      (await l.update({ ...second, expectedVersion: 2, docId: "absent" })).ok,
+    ).toBe(false);
+  });
+  it("checks data writer policy and flags at use", async () => {
+    const l = await live();
+    await l.share();
+    expect((await l.update(await l.read(l.viewer), l.viewer)).ok).toBe(false);
+    const input = await l.read();
+    l.ctx.env.FLAG_OVERRIDES = `${on},ai.workspace_reads=false`;
+    expect(
+      authoringTools([], await runtimeFlags(l.ctx.env, actor)).some(
+        (t) => t.function.name === "artifact_data_update",
+      ),
+    ).toBe(false);
+    expect((await l.update(input)).ok).toBe(false);
+    expect((await l.current()).data).toEqual(l.base);
+    const writable = await live("viewers");
+    await writable.share();
+    expect(
+      await writable.update(
+        await writable.read(writable.viewer),
+        writable.viewer,
+      ),
+    ).toMatchObject({ ok: true });
   });
   async function page() {
     const res = await api(app as never, R.artifacts, cookie, {
