@@ -20,10 +20,19 @@ import { oauthEnv } from "../../src/mcp/oauth-store.js";
 import { migrate } from "../../src/multitenant/database.js";
 import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
 import shared, {
+  DirectorySync,
   type DoSnapshotPayload,
   handleDoMigration,
+  StreamHub,
+  UserPresence,
 } from "../../src/multitenant/index.js";
 import migrations from "../../src/multitenant/migrations.gen.json";
+import {
+  CLOSE_FANOUT,
+  INSTALL_INDEX,
+  LATER_PASSES_MS,
+} from "../../src/runtime/presence.js";
+import { REVOKE_DRAINER } from "../../src/runtime/revoke-outbox.js";
 import {
   getCachedAskSlots,
   setCachedAskSlots,
@@ -397,7 +406,7 @@ it("sends a hosted mention after a test and flushes the real bundle on cold wake
 });
 
 it("takes identity only from dispatch props and rejects foreign hosts", async () => {
-  async function health(host: string, config?: typeof A) {
+  async function health(host: string, config?: unknown) {
     const ctx = createTrackedExecutionContext({ TENANT: config });
     const res = await shared.fetch(
       new Request(`https://${host}/healthz`, {
@@ -411,6 +420,12 @@ it("takes identity only from dispatch props and rejects foreign hosts", async ()
   }
   expect((await health(A.vars.APP_HOST)).status).toBe(404);
   expect((await health(B.vars.APP_HOST, A)).status).toBe(404);
+  for (const serving of [false, null, 0, "true", "false"]) {
+    expect((await health(A.vars.APP_HOST, { ...A, serving })).status).toBe(404);
+  }
+  expect((await health(A.vars.APP_HOST, { ...A, serving: true })).status).toBe(
+    200,
+  );
   const [a, b] = await Promise.all(
     [A, B].map((c) => health(c.vars.APP_HOST, c)),
   );
@@ -796,7 +811,6 @@ it("renews warm alarm leases, rotates config and stops directory sync on suspens
   const stub = base.DIRECTORY_SYNC?.getByName(`${A.installId}:sync`);
   if (!stub) throw new Error("Missing binding");
   await runInDurableObject(stub, async (_, ctx) => {
-    const { DirectorySync } = await import("../../src/multitenant/index.js");
     const { SyncEngine } = await import("../../src/directory/sync.js");
     const start = Date.UTC(2099, 0, 1);
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -837,9 +851,113 @@ it("renews warm alarm leases, rotates config and stops directory sync on suspens
       expect(state.box.tok).toBeNull();
       expect(state.box.fault).toBeNull();
       expect(await ctx.storage.getAlarm()).toBeNull();
+
+      // The first alarm after restore must not reuse a negative result.
+      config = { ...config, serving: true, configVersion: 4 };
+      clock.mockReturnValue(start + 121_000);
+      await sync.alarm();
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(alarm).toHaveBeenCalledTimes(3);
+
+      // Stop during a live lease. Simulate a late handoff rearming the DO.
+      config = { ...config, serving: false, configVersion: 5 };
+      await sync.stop();
+      state.box.tok = { token: "late" };
+      await ctx.storage.setAlarm(start + 600_000);
+      clock.mockReturnValue(start + 122_000);
+      await sync.alarm();
+      expect(fetch).toHaveBeenCalledTimes(5);
+      expect(alarm).toHaveBeenCalledTimes(3);
+      expect(state.box.tok).toBeNull();
+      expect(await ctx.storage.getAlarm()).toBeNull();
     } finally {
       clock.mockRestore();
       alarm.mockRestore();
+    }
+  });
+});
+
+function pausedWorkspace(): SharedEnv {
+  return {
+    ...base,
+    TENANT_CONFIG: {
+      fetch: async () => Response.json({ ...A, serving: false }),
+    } as unknown as Fetcher,
+  };
+}
+
+it("drains queued install closes and both follow-up sweeps while paused", async () => {
+  const stub = base.USER_PRESENCE?.getByName(`${A.installId}:${INSTALL_INDEX}`);
+  if (!stub) throw new Error("Missing binding");
+  await runInDurableObject(stub, async (_, ctx) => {
+    const presence = new UserPresence(ctx, pausedWorkspace());
+    await ctx.blockConcurrencyWhile(async () => {});
+    const start = Date.UTC(2099, 0, 1);
+    presence.now = () => start;
+    const closed: string[] = [];
+    presence.closer = async (_env, id, actor, reason) => {
+      if (actor === null && reason === "suspended") closed.push(id);
+      return 1;
+    };
+    const ids = Array.from({ length: CLOSE_FANOUT + 1 }, (_, i) => `art${i}`);
+    for (const id of ids) presence.seen(id);
+    expect(await presence.closeInstall("suspended")).toMatchObject({
+      closed: CLOSE_FANOUT,
+      queued: 1,
+    });
+    await presence.alarm();
+    expect(new Set(closed)).toEqual(new Set(ids));
+    for (const delay of LATER_PASSES_MS) {
+      expect(presence.pendingSweep()).toBe(start + delay);
+      presence.now = () => start + delay;
+      closed.length = 0;
+      await presence.alarm();
+      await presence.alarm();
+      expect(new Set(closed)).toEqual(new Set(ids));
+    }
+    expect(presence.pendingSweep()).toBeNull();
+  });
+});
+
+it("skips the revoke outbox while paused and drains on the first resumed alarm", async () => {
+  const stub = base.USER_PRESENCE?.getByName(
+    `${A.installId}:${REVOKE_DRAINER}`,
+  );
+  if (!stub) throw new Error("Missing binding");
+  await runInDurableObject(stub, async (_, ctx) => {
+    const workspace = pausedWorkspace();
+    const presence = new UserPresence(ctx, workspace);
+    await ctx.blockConcurrencyWhile(async () => {});
+    const drain = vi.fn(async () => ({ remaining: false }));
+    presence.drainer = drain;
+    await presence.alarm();
+    expect(drain).not.toHaveBeenCalled();
+    workspace.TENANT_CONFIG = base.TENANT_CONFIG;
+    await presence.alarm();
+    expect(drain).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("closes every live stream socket on a paused alarm", async () => {
+  const stub = base.STREAM_HUB?.getByName(`${A.installId}:owner:demo`);
+  if (!stub) throw new Error("Missing binding");
+  await runInDurableObject(stub, async (_, ctx) => {
+    const hub = new StreamHub(ctx, pausedWorkspace());
+    await ctx.blockConcurrencyWhile(async () => {});
+    const closed = ["producer", "viewer"].map((role) => {
+      const pair = new WebSocketPair();
+      ctx.acceptWebSocket(pair[1], [`role:${role}`]);
+      pair[1].serializeAttachment({ t: Date.now(), role });
+      pair[0].accept();
+      return new Promise<CloseEvent>((resolve) =>
+        pair[0].addEventListener("close", resolve, { once: true }),
+      );
+    });
+    expect(ctx.getWebSockets()).toHaveLength(2);
+    await hub.alarm();
+    for (const event of await Promise.all(closed)) {
+      expect(event.code).toBe(4403);
+      expect(event.reason).toBe("suspended");
     }
   });
 });

@@ -1,5 +1,11 @@
-import { type Env, LOGICAL_NAME, WORKSPACE_NAME_KEY } from "../env.js";
+import {
+  type Env,
+  LOGICAL_NAME,
+  objectName,
+  WORKSPACE_NAME_KEY,
+} from "../env.js";
 import app, * as single from "../index.js";
+import { REVOKE_DRAINER } from "../runtime/revoke-outbox.js";
 import { type SharedEnv, type TenantConfig, withTenantEnv } from "./env.js";
 import { validInstall } from "./namespace.js";
 
@@ -10,6 +16,11 @@ export {
 export { WorkspaceDbDO } from "./database.js";
 export { type DoSnapshotPayload, handleDoMigration } from "./do-snapshot.js";
 
+// Older provisioners omit serving. Reject malformed values on both paths.
+function isServing(config: TenantConfig) {
+  return config.serving === undefined || config.serving === true;
+}
+
 // Only this entry is bound in a shared deployment. Dispatch passes TENANT
 // beside its invocation-only broker, billing and login gates, never in HTTP.
 export default {
@@ -17,7 +28,7 @@ export default {
     let env: Env;
     try {
       const config = (ctx.props as { TENANT?: TenantConfig })?.TENANT;
-      if (!config || config.serving === false)
+      if (!config || !isServing(config))
         return new Response("Not found", { status: 404 });
       env = withTenantEnv(base, config);
     } catch {
@@ -29,12 +40,18 @@ export default {
 
 // Only alarm work needs a serving lease. Paused workspaces must still
 // accept trusted teardown RPCs (including stop and migration snapshots).
-const leases = new WeakMap<DurableObjectState, () => Promise<boolean>>();
+const leases = new WeakMap<
+  DurableObjectState,
+  {
+    check(): Promise<boolean>;
+    invalidate(): void;
+  }
+>();
 
-async function serving(ctx: DurableObjectState) {
-  const check = leases.get(ctx);
-  if (!check) throw new Error("Missing workspace lease");
-  return check();
+function leaseFor(ctx: DurableObjectState) {
+  const lease = leases.get(ctx);
+  if (!lease) throw new Error("Missing workspace lease");
+  return lease;
 }
 
 // Namespace names may be absent on alarm/hibernation wake. Persist only the
@@ -78,13 +95,22 @@ function tenantEnv(
       if (!Object.hasOwn(next, key)) Reflect.deleteProperty(env, key);
     }
     Object.assign(env, next);
-    active = config.serving === undefined || config.serving === true;
-    expires = now + 60_000;
+    // A resumed workspace must run its very first alarm.
+    active = isServing(config);
+    expires = active ? now + 60_000 : 0;
     return active;
   };
-  leases.set(ctx, async () =>
-    Date.now() < expires ? active : ctx.blockConcurrencyWhile(refresh),
-  );
+  leases.set(ctx, {
+    async check() {
+      return active && Date.now() < expires
+        ? true
+        : ctx.blockConcurrencyWhile(refresh);
+    },
+    invalidate() {
+      active = false;
+      expires = 0;
+    },
+  });
   void ctx.blockConcurrencyWhile(refresh);
   return [ctx, env];
 }
@@ -94,7 +120,7 @@ export class ArtifactRuntime extends single.ArtifactRuntime {
   }
 
   override async alarm(): Promise<void> {
-    if (await serving(this.ctx)) await super.alarm();
+    if (await leaseFor(this.ctx).check()) await super.alarm();
   }
 }
 export class UserPresence extends single.UserPresence {
@@ -103,7 +129,11 @@ export class UserPresence extends single.UserPresence {
   }
 
   override async alarm(): Promise<void> {
-    if (await serving(this.ctx)) await super.alarm();
+    // The install and user queues still need to close sockets while paused.
+    // Only the outbox drainer writes to the workspace database.
+    const active = await leaseFor(this.ctx).check();
+    if (active || objectName(this.ctx, this.env) !== REVOKE_DRAINER)
+      await super.alarm();
   }
 }
 export class DirectorySync extends single.DirectorySync {
@@ -111,8 +141,13 @@ export class DirectorySync extends single.DirectorySync {
     super(...tenantEnv(ctx, env));
   }
 
+  override async stop(): Promise<void> {
+    leaseFor(this.ctx).invalidate();
+    await super.stop();
+  }
+
   override async alarm(): Promise<void> {
-    if (await serving(this.ctx)) await super.alarm();
+    if (await leaseFor(this.ctx).check()) await super.alarm();
     else await this.stop();
   }
 }
@@ -122,7 +157,7 @@ export class AssistantAgent extends single.AssistantAgent {
   }
 
   override async alarm(): Promise<void> {
-    if (await serving(this.ctx)) await super.alarm();
+    if (await leaseFor(this.ctx).check()) await super.alarm();
   }
 }
 export class BusHub extends single.BusHub {
@@ -131,7 +166,7 @@ export class BusHub extends single.BusHub {
   }
 
   override async alarm(): Promise<void> {
-    if (await serving(this.ctx)) await super.alarm();
+    if (await leaseFor(this.ctx).check()) await super.alarm();
   }
 }
 export class DocRoom extends single.DocRoom {
@@ -140,7 +175,7 @@ export class DocRoom extends single.DocRoom {
   }
 
   override async alarm(): Promise<void> {
-    if (await serving(this.ctx)) await super.alarm();
+    if (await leaseFor(this.ctx).check()) await super.alarm();
   }
 }
 export class StreamHub extends single.StreamHub {
@@ -149,6 +184,7 @@ export class StreamHub extends single.StreamHub {
   }
 
   override async alarm(): Promise<void> {
-    if (await serving(this.ctx)) await super.alarm();
+    if (await leaseFor(this.ctx).check()) await super.alarm();
+    else this.closeAllSockets("suspended");
   }
 }
