@@ -301,7 +301,8 @@
     "0120_agent_comment_activity.sql": "additive-reviewed",
     "0121_artifacts_connection.sql": "additive-reviewed",
     "0122_user_words_held_owners.sql": "additive-reviewed",
-    "0123_hosted_ai_credits.sql": "additive-reviewed"
+    "0123_hosted_ai_credits.sql": "additive-reviewed",
+    "0124_assistant_watches.sql": "additive-reviewed"
   },
   "rateLimits": {
     "anonId": {

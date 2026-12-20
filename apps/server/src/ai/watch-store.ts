@@ -1,0 +1,227 @@
+import { MICRO_USD_PER_AI_CREDIT, newId } from "@oa/shared";
+import { z } from "zod";
+import { stmt } from "../db/stmt.js";
+import { ApiError } from "../http/errors.js";
+
+const key = z.string().min(1).max(128);
+export const NewWatch = z.strictObject({
+  operation: key,
+  destination: key,
+  thread: key,
+  request: key,
+  source: z.string().min(1).max(256),
+  event: z.enum(["comment", "version", "pr_opened", "pr_merged"]),
+  hours: z.union([z.literal(1), z.literal(24), z.literal(168)]),
+  credits: z
+    .number()
+    .int()
+    .positive()
+    .max(Math.floor(Number.MAX_SAFE_INTEGER / MICRO_USD_PER_AI_CREDIT)),
+});
+export type WatchInput = z.infer<typeof NewWatch>;
+export type WatchState =
+  | "watching"
+  | "stopped"
+  | "expired"
+  | "cap"
+  | "access"
+  | "failed"
+  | "unavailable";
+export type Watch = Omit<WatchInput, "hours" | "credits"> & {
+  id: string;
+  owner: string;
+  created: number;
+  expires: number;
+  state: WatchState;
+  cap: number;
+  used: number;
+  reserved: number;
+  running: string | null;
+  started: number | null;
+};
+
+// Caller verifies source, task and destination before inserting. Never store
+// page titles, comment bodies, PR text, model output or permission snapshots.
+export async function insertWatch(
+  db: D1Database,
+  owner: string,
+  raw: WatchInput,
+  now: number,
+) {
+  const input = NewWatch.parse(raw);
+  const {
+    operation,
+    destination,
+    thread,
+    request,
+    source,
+    event,
+    hours,
+    credits,
+  } = input;
+  const cap = credits * MICRO_USD_PER_AI_CREDIT;
+  const duration = hours * 3600000;
+  const created = await stmt(
+    db,
+    `insert into assistant_watches
+    (id,owner,operation,destination,thread,request,source,event,created,expires,cap)
+    values (?,?,?,?,?,?,?,?,?,?,?) on conflict(owner,operation) do nothing returning *`,
+  )
+    .bind(
+      newId(),
+      owner,
+      operation,
+      destination,
+      thread,
+      request,
+      source,
+      event,
+      now,
+      now + duration,
+      cap,
+    )
+    .first<Watch>();
+  if (created) return created;
+  const prior = await stmt(
+    db,
+    "select * from assistant_watches where owner=? and operation=?",
+  )
+    .bind(owner, operation)
+    .first<Watch>();
+  if (
+    !prior ||
+    prior.destination !== destination ||
+    prior.thread !== thread ||
+    prior.request !== request ||
+    prior.source !== source ||
+    prior.event !== event ||
+    prior.expires - prior.created !== duration ||
+    prior.cap !== cap
+  )
+    throw new ApiError(
+      "conflict",
+      "This save was already used for a different watch.",
+    );
+  return prior;
+}
+
+export async function endWatch(
+  db: D1Database,
+  owner: string,
+  id: string,
+  state: Exclude<WatchState, "watching" | "cap">,
+) {
+  // Stop is terminal, even during a run. Keep the reservation so an already
+  // incurred charge can still settle. No transition can reactivate this id.
+  return stmt(
+    db,
+    `update assistant_watches set state=?1 where id=?2 and owner=?3
+    and (state='watching' or ?1='stopped') returning *`,
+  )
+    .bind(state, id, owner)
+    .first<Watch>();
+}
+
+export async function ownerWatches(db: D1Database, owner: string, now: number) {
+  const [, rows] = await db.batch<Watch>([
+    stmt(
+      db,
+      `update assistant_watches set state=case when expires<=?1 then 'expired' else 'failed' end
+      where owner=?2 and state='watching' and (expires<=?1 or started<=?3)`,
+    ).bind(now, owner, now - 120000),
+    stmt(
+      db,
+      `select * from assistant_watches where owner=? order by created desc,id`,
+    ).bind(owner),
+  ]);
+  return rows.results;
+}
+
+export async function enqueueWatchEvent(
+  db: D1Database,
+  id: string,
+  delivery: string,
+  occurred: number,
+  now: number,
+) {
+  return !!(await stmt(
+    db,
+    `insert into assistant_watch_events (watch,delivery,occurred)
+    select id,?2,?3 from assistant_watches where id=?1 and state='watching'
+      and created<?3 and ?3<=?4 and expires>?4
+    on conflict(watch,delivery) do nothing returning watch`,
+  )
+    .bind(id, delivery, occurred, now)
+    .first());
+}
+
+// Both updates share one transaction. Competing drainers cannot reserve the
+// same event or mark a waiting event as spent. Fail closed if a runner dies.
+export async function claimWatchEvent(
+  db: D1Database,
+  id: string,
+  bound: number,
+  now: number,
+) {
+  if (!Number.isSafeInteger(bound) || bound <= 0)
+    throw new RangeError("Missing watch cost bound");
+  const [, result] = await db.batch<Watch>([
+    stmt(
+      db,
+      `update assistant_watches set state=case
+      when expires<=?2 then 'expired' when started<=?3 then 'failed' else 'cap' end
+      where id=?1 and state='watching' and (expires<=?2 or started<=?3 or
+      (running is null and used+?4>cap and exists
+        (select 1 from assistant_watch_events where watch=?1 and claimed is null)))`,
+    ).bind(id, now, now - 120000, bound),
+    stmt(
+      db,
+      `update assistant_watches set reserved=?2,started=?3,running=(
+        select delivery from assistant_watch_events where watch=?1 and claimed is null order by occurred,delivery limit 1
+      ) where id=?1 and state='watching' and running is null and expires>?3 and used+?2<=cap
+      and exists (select 1 from assistant_watch_events where watch=?1 and claimed is null) returning *`,
+    ).bind(id, bound, now),
+    stmt(
+      db,
+      `update assistant_watch_events set claimed=?2 where watch=?1 and claimed is null
+      and delivery=(select running from assistant_watches where id=?1)`,
+    ).bind(id, now),
+  ]);
+  return result.results[0] ?? null;
+}
+
+export function runningWatch(
+  db: D1Database,
+  id: string,
+  delivery: string,
+  now: number,
+) {
+  return stmt(
+    db,
+    `select * from assistant_watches where id=?1 and running=?2 and state='watching'
+    and expires>?3 and started>?4`,
+  )
+    .bind(id, delivery, now, now - 120000)
+    .first<Watch>();
+}
+
+export async function settleWatch(
+  db: D1Database,
+  id: string,
+  delivery: string,
+  spent: number,
+  reason: "failed" | "access" | "unavailable" | null,
+  now: number,
+) {
+  if (!Number.isSafeInteger(spent) || spent < 0)
+    throw new RangeError("Invalid watch cost");
+  return stmt(
+    db,
+    `update assistant_watches set used=used+?3,reserved=0,running=null,started=null,
+    state=case when state!='watching' then state when ?4 is not null then ?4
+      when expires<=?5 then 'expired' when used+?3>=cap then 'cap' else 'watching' end
+    where id=?1 and running=?2 and ?3<=reserved returning *`,
+  )
+    .bind(id, delivery, spent, reason, now)
+    .first<Watch>();
+}

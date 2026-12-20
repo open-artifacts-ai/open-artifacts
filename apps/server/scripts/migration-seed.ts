@@ -49,6 +49,8 @@ export const SHAPE = {
   xshare_policy: 5_000,
   xshare_seen: 50_000,
   follows: 50_000,
+  assistant_watches: 1_000,
+  assistant_watch_events: 8_000,
   ask_follows: 10_000,
   share_notice_agents: 5_000,
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
@@ -980,6 +982,38 @@ export const RULES: Record<string, Rule> = {
     },
   },
   // #5062. Seed one scope per subscriber, including personal spaces.
+  assistant_watches: {
+    rows: (c) => c.count("assistant_watches"),
+    row(i, c) {
+      const owner = c.users[i % c.users.length];
+      const page = c.artifacts[i % c.artifacts.length];
+      if (!owner || !page) return null;
+      const created = c.time();
+      return {
+        id: `watch-${i}`,
+        owner: owner.id,
+        operation: `op-${i}`,
+        destination: page.id,
+        thread: `thread-${i}`,
+        request: `request-${i}`,
+        source: page.id,
+        event: "version",
+        created,
+        expires: created + 3600000,
+        cap: 100000,
+      };
+    },
+  },
+  assistant_watch_events: {
+    rows: (c) => c.count("assistant_watch_events"),
+    row(i, c) {
+      return {
+        watch: `watch-${i % c.count("assistant_watches")}`,
+        delivery: `event-${i}`,
+        occurred: c.time(),
+      };
+    },
+  },
   ask_follows: {
     rows: (c) => c.count("ask_follows"),
     row(i, c) {
