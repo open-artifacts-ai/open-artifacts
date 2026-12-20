@@ -167,6 +167,8 @@ export async function updateRecord(
       read.doc,
     ),
   );
+  // The record is durable even if follow-up accounting fails.
+  ctx.effects.workspaceWrites = (ctx.effects.workspaceWrites ?? 0) + 1;
   if (creator) await recordDataCreator(env, user.id, Date.now());
   return { updated: true, updatedAt: result.updatedAt };
 }

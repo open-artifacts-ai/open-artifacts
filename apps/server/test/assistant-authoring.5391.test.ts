@@ -703,6 +703,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const results = await Promise.all([l.update(input), l.update(input)]);
     expect(results.filter((x) => x.ok)).toHaveLength(1);
     expect(results.find((x) => x.ok)?.output.updated).toBe(true);
+    expect(l.ctx.effects.workspaceWrites).toBe(1);
     expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
     for (const patch of [
       { tags: false },
@@ -714,6 +715,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     ]) {
       expect((await l.update({ ...(await l.read()), patch })).ok).toBe(false);
     }
+    expect(l.ctx.effects.workspaceWrites).toBe(1);
     expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
   });
   it("refuses a stale record, a stale page and a missing record", async () => {
@@ -721,6 +723,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const input = await l.read();
     await l.put({ ...l.base, status: "later" });
     expect((await l.update(input)).ok).toBe(false);
+    expect(l.ctx.effects.workspaceWrites).toBeUndefined();
     expect((await l.current()).data).toEqual({ ...l.base, status: "later" });
     const second = await l.read();
     await l.route(R.versions(l.id), "POST", {
