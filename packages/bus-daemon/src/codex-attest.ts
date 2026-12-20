@@ -18,6 +18,7 @@ import {
   CODEX_REFUSALS,
   CODEX_TOOL_NAMESPACE,
   type Hello,
+  isValidPid as isValidWinPid,
   SPAWNED_SOURCES,
   systemTool,
   winProcessSnapshot,
@@ -572,7 +573,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const ids = validPids([
       ...pids,
       ...Array.from(writers?.values() ?? []).flat(),
-    ]);
+    ]).filter(isValidWinPid);
     const snapshot = observedProcesses(
       ids,
       ids.length ? await reader.processes(ids) : new Map<number, Proc>(),
@@ -1246,13 +1247,13 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       priorPid !== undefined
         ? [hello.pid, cx.ppid, priorPid]
         : [hello.pid, cx.ppid],
-    );
+    ).filter(isValidWinPid);
     // Refuse bad identities before starting a lock probe. check() verifies
     // pins and replay state again after the await, against the same rows.
     const before = new Map(pinned);
     const snapshot = observedProcesses(
       ids,
-      await reader.processes(ids),
+      ids.length ? await reader.processes(ids) : new Map<number, Proc>(),
       before,
     );
     const parent = parentOf(snapshot([hello.pid, cx.ppid]), hello.pid, cx.ppid);

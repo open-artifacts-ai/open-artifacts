@@ -9,6 +9,7 @@ import type { Hello } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAnnounced } from "../src/announced.ts";
 import { codexAttestor, type Proc } from "../src/codex-attest.ts";
+import { windowsProbes } from "../src/process-inspection.ts";
 import { daemonHarness, hello, stopAll } from "./helpers.ts";
 
 const FAKE_TIMERS = [
@@ -303,5 +304,36 @@ describe("Codex relockTick with offline announced.json records (#5276)", () => {
     writers.mockResolvedValueOnce(new Map([[lockPath, [0, -3]]]));
     await attestor.inspectWindows?.([LIVE_THREAD], [0, -1, Number.NaN]);
     expect(processes).not.toHaveBeenCalled();
+  });
+
+  it("inspectWindows() filters Windows-oversized PIDs (> 0xffffffff) so valid PIDs still observe processes", async () => {
+    const home = codexFixture();
+    const lockPath = join(home, "thread-writer-locks", `${LIVE_THREAD}.lock`);
+    const processes = vi.fn(
+      async (pids: number[]) =>
+        new Map(
+          pids.map((pid) => [
+            pid,
+            { ppid: 1, start: START, comm: "C:\\codex\\codex.exe" },
+          ]),
+        ),
+    );
+    const writers = vi.fn(
+      async () => new Map<string, number[]>([[lockPath, [P, 4294967296]]]),
+    );
+    // Use real windowsProbes() so process-inspection.ts's isValidPid gate runs.
+    const attestor = codexAttestor({
+      home,
+      platform: "win32",
+      windows: windowsProbes({ processes, writers }),
+      retryMs: 0,
+    });
+    const io = await attestor.inspectWindows?.([LIVE_THREAD], [P, 4294967296]);
+    expect(processes).toHaveBeenCalledExactlyOnceWith([P]);
+    expect(io?.procs([P])?.get(P)).toEqual({
+      ppid: 1,
+      start: START,
+      comm: "C:\\codex\\codex.exe",
+    });
   });
 });
