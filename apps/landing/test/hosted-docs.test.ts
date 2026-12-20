@@ -14,7 +14,7 @@ describe("hosted docs", () => {
         "Sign up with Google to get an instance at your own address right away.",
       );
       expect(doc).toContain(
-        "Solo starts with a 30-day free trial, no card needed. After that, it costs $1/month or $10/year.",
+        "Solo starts with a 30-day free trial, no card needed. After that, it costs $5/month or $50/year.",
       );
       expect(doc).not.toMatch(/invite-only|waitlist/i);
     },

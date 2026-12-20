@@ -4,8 +4,8 @@ import {
   AI_MODEL_CREDIT_WEIGHTS as weights,
 } from "@oa/shared";
 
-// H4NzGjBNY5aJ1Rk4: reconcile Brainstorm v5 (1/1/4/8) and DoR v8
-// (1/8/10/10) before the global flip. Use the existing billing display weights.
+// Offer v2 (H4NzGjBNY5aJ1Rk4 / #5413): lock canonical credit weights at
+// 1 / 1 / 4 / 8 across server metering and UI badges.
 export const models = {
   [HOSTED_AI_DEFAULT_MODEL]: {
     vision: true,

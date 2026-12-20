@@ -53,13 +53,11 @@ export function answerContext(sql: SqlStorage, task: AnswerTask) {
     c.author.agent?.model !== task.model
   )
     return null;
-  const active = participantsOf(sql, [t.id])
-    .get(t.id)
-    ?.some(
-      (p) =>
-        !p.removed &&
-        (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)),
-    );
+  const participants = participantsOf(sql, [t.id]).get(t.id) ?? [];
+  const canonical = participants.find((p) => isHostedAiAgentKey(p.key));
+  const active = canonical
+    ? !canonical.removed
+    : participants.some((p) => !p.removed && isHostedAiIdentity(p.identity));
   if (!active) return null;
   const prompt = t.comments
     .slice(0, i)

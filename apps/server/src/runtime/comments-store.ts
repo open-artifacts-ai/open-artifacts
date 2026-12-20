@@ -1495,6 +1495,16 @@ export function refundEmail(
   );
 }
 
+function isHostedAiRow(r: { key: string; identity: string | null }): boolean {
+  if (isHostedAiAgentKey(r.key)) return true;
+  if (!r.identity) return false;
+  try {
+    return isHostedAiIdentity(JSON.parse(r.identity) as StoredIdentity);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Records the agents that joined a thread (#1900); one already there stays as
  * it was. #2035: one a person removed stays removed, unless this comment
@@ -1506,9 +1516,30 @@ export function addParticipants(
   ps: StoredParticipant[],
 ): void {
   for (const p of ps) {
+    // Never resurrect a removed legacy-only @Assistant on a non-readd write (e.g. an in-flight error reply) (#5415).
+    let initialRemoved = 0;
+    if (!p.readd && isHostedAiAgentKey(p.key)) {
+      const existingHosted = sql
+        .exec<{ key: string; removed: number; identity: string | null }>(
+          "select key, removed, identity from comment_participants where thread_id = ?",
+          threadId,
+        )
+        .toArray()
+        .filter((r) => isHostedAiRow(r));
+      const hasCanonical = existingHosted.some((r) =>
+        isHostedAiAgentKey(r.key),
+      );
+      if (
+        !hasCanonical &&
+        existingHosted.length > 0 &&
+        existingHosted.every((r) => r.removed === 1)
+      ) {
+        initialRemoved = 1;
+      }
+    }
     sql.exec(
-      `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?)
+      `insert into comment_participants (thread_id, key, name, owner, namespace, page, removed, identity, joined_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict (thread_id, key) do update set page = 0 where excluded.page = 0`,
       threadId,
       p.key,
@@ -1516,6 +1547,7 @@ export function addParticipants(
       p.owner,
       p.namespace,
       p.page ? 1 : 0,
+      initialRemoved,
       p.identity ? JSON.stringify(p.identity) : null,
       new Date().toISOString(),
     );
@@ -1585,6 +1617,17 @@ export function participantsOf(
   return out;
 }
 
+function hostedAiKeysOf(sql: SqlStorage, threadId: string): string[] {
+  return sql
+    .exec<{ key: string; identity: string | null }>(
+      "select key, identity from comment_participants where thread_id = ?",
+      threadId,
+    )
+    .toArray()
+    .filter((r) => isHostedAiRow(r))
+    .map((r) => r.key);
+}
+
 /** Removes (or puts back) one participant (#2035). False when the thread has no such agent. */
 export function setParticipantRemoved(
   sql: SqlStorage,
@@ -1592,22 +1635,43 @@ export function setParticipantRemoved(
   key: string,
   removed: boolean,
 ): boolean {
-  const there =
-    sql
-      .exec(
-        "select 1 from comment_participants where thread_id = ? and key = ?",
-        threadId,
-        key,
-      )
-      .toArray().length > 0;
-  if (there)
+  // Removing or restoring @Assistant updates every hosted-AI row in the thread atomically (#5415).
+  if (isHostedAiAgentKey(key)) {
+    const hostedKeys = hostedAiKeysOf(sql, threadId);
+    if (hostedKeys.length === 0) return false;
     sql.exec(
-      "update comment_participants set removed = ? where thread_id = ? and key = ?",
+      "update comment_participants set removed = ? where thread_id = ? and key in (select value from json_each(?))",
       removed ? 1 : 0,
       threadId,
-      key,
+      JSON.stringify(hostedKeys),
     );
-  return there;
+    return true;
+  }
+  const row = sql
+    .exec<{ key: string; identity: string | null }>(
+      "select key, identity from comment_participants where thread_id = ? and key = ?",
+      threadId,
+      key,
+    )
+    .toArray()[0];
+  if (!row) return false;
+  if (isHostedAiRow(row)) {
+    const hostedKeys = hostedAiKeysOf(sql, threadId);
+    sql.exec(
+      "update comment_participants set removed = ? where thread_id = ? and key in (select value from json_each(?))",
+      removed ? 1 : 0,
+      threadId,
+      JSON.stringify(hostedKeys),
+    );
+    return true;
+  }
+  sql.exec(
+    "update comment_participants set removed = ? where thread_id = ? and key = ?",
+    removed ? 1 : 0,
+    threadId,
+    key,
+  );
+  return true;
 }
 
 /** Records who a person's reply also told, with how it went (#2035). */

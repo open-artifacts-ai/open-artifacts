@@ -259,6 +259,13 @@
 .pp-no {
   color: var(--t3);
 }
+.pp-credits-note {
+  margin: 18px 0 0;
+  color: var(--t2);
+  font-size: 13px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
 @media (max-width: 1110px) {
   .pp-card {
     padding: 22px;
@@ -705,11 +712,12 @@ html[data-theme="dark"] .pp-plans {
   .pp-compare .pp-compact tbody td {
     font-size: 13px;
     letter-spacing: -0.017em;
-    line-height: 20px;
+    line-height: 1.35;
     vertical-align: middle;
-    padding: 6px 0 12px;
+    padding: 6px 4px 12px;
     color: var(--t2);
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: break-word;
   }
   .pp-compare .pp-compact tbody [data-plan="1"] {
     background: transparent;
