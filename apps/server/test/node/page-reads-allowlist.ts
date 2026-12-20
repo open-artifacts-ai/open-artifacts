@@ -123,7 +123,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "getDb [d880c6f97bf1] if (!db) { db = drizzle(env.DB, { schema: outsideSche...": 1,
       "getDb [e8c8dc38739f] return db;": 1,
       "outsideSchema [3807b763e009] const outsideSchema = Object.fromEntries( Object.entr...": 3,
-      'PAGE_LINKED [ab99596ef3e7] const PAGE_LINKED = [ "artifacts", "versions", "desig...': 6,
+      'PAGE_LINKED [1385e5321b63] const PAGE_LINKED = [ "artifacts", "versions", "desig...': 6,
     },
   },
   "db/retry.ts": {
