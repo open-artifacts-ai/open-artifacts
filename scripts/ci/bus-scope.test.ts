@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { root, sandbox } from "./stubs.ts";
@@ -46,6 +46,23 @@ it("compares the whole release, including renames out, and refuses an unknown ba
   commit();
   release(2);
   expect(scope()).toMatchObject({ code: 0, out: "changed=true\n" });
-  release(3);
+  const bundle = readFileSync(
+    join(root, "packages/bus-cli/scripts/bundle.mjs"),
+    "utf8",
+  );
+  const shared = [...bundle.matchAll(/["']\.\.\/(shared\/[^"']+)["']/g)].map(
+    (m) => "packages/" + m[1],
+  );
+  expect(shared.length).toBeGreaterThanOrEqual(4);
+  mkdirSync(join(s.dir, "packages/shared/src"), { recursive: true });
+  let n = 2;
+  for (const file of [...shared, "LICENSE"]) {
+    git("tag", "v1.0." + n);
+    writeFileSync(join(s.dir, file), "changed");
+    commit();
+    release(++n);
+    expect(scope(), file).toMatchObject({ code: 0, out: "changed=true\n" });
+  }
+  release(++n);
   expect(scope().code).not.toBe(0);
 });

@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { dashboardBuildId } from "../../../scripts/ci/dashboard-build.ts";
-import { resolvePin, resolvePinWithFallback } from "./bus-pin.ts";
+import { resolveBuildPin } from "./bus-pin.ts";
 import { firstReleaseCiting } from "./skill-min-bus.ts";
 import { instanceVersion } from "./version-rule.ts";
 
@@ -44,16 +44,7 @@ if (process.argv.includes("--pin")) {
   // The release run (BUS_PIN_REQUIRED=1) cannot ship without a pin; a dev or
   // self-built server keeps the no-pin text.
   const required = process.env.BUS_PIN_REQUIRED === "1";
-  const r = required
-    ? await resolvePinWithFallback(
-        v,
-        {},
-        {
-          log: console.log,
-          tries: process.env.BUS_PUBLISH_EXPECTED === "false" ? 1 : undefined,
-        },
-      )
-    : await resolvePin(v);
+  const r = await resolveBuildPin(v, process.env);
   console.log(r.log);
   if (required && r.pin === null) {
     console.error(`bus pin required but missing: ${r.why}`);

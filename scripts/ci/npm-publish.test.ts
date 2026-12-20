@@ -37,7 +37,13 @@ describe("pack-npm", () => {
     const scope = jobs["bus-scope"];
     expect(scope.needs).toEqual(["release-please"]);
     expect(scope.permissions).toEqual({ contents: "read" });
-    expect(scope.steps[0].with["fetch-depth"]).toBe(0);
+    expect(scope["timeout-minutes"]).toBe(5);
+    expect(scope.steps[0].with).toEqual({
+      "fetch-depth": 0,
+      "persist-credentials": false,
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      ref: "${{ github.sha }}",
+    });
     expect(pack.needs).toEqual(["release-please", "bus-scope"]);
     expect(scope.if).toBe(
       pack.if.split(" && needs.bus-scope.result")[0] + " }}",
@@ -201,6 +207,7 @@ describe("publish-npm", () => {
 describe("both jobs", () => {
   it("pin every action by SHA, and no run block interpolates an expression", () => {
     for (const job of [
+      jobs["bus-scope"],
       pack,
       pub,
       recovery,
@@ -461,6 +468,15 @@ describe("the bus pin in the server build (#2543)", () => {
       expect(jobs[name].needs, name).toContain("publish-npm");
   });
 
+  it("passes the release scope to both builds", () => {
+    for (const name of ["deploy-prod", "deploy-demo"]) {
+      expect(jobs[name].needs).toContain("bus-scope");
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(jobs[name].env.BUS_PUBLISH_EXPECTED).toBe(
+        "${{ needs.bus-scope.outputs.changed }}",
+      );
+    }
+  });
   it("only the release deploys require the pin; no other job or script sets it", () => {
     for (const name of ["deploy-prod", "deploy-demo"])
       expect(jobs[name].env.BUS_PIN_REQUIRED, name).toBe("1");
