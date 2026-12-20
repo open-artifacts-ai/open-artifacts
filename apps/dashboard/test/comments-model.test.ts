@@ -165,6 +165,49 @@ describe("arrange", () => {
     expect(r.ordered.map((x) => x.id)).toEqual(["block-mid", "exact-low"]);
     expect(r.orphans.map((x) => x.id)).toEqual(["gone"]);
   });
+
+  it("keeps pending whole-page notes first even under clock skew and sorts fractional ms accurately, while preserving document order for inline and pin threads (#5281)", () => {
+    const note = (id: string, at: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      return first ? { ...t, comments: [{ ...first, createdAt: at }] } : t;
+    };
+    const pin = {
+      kind: "pin",
+      version: 1,
+      x: 0.4,
+      y: 0.2,
+      contentHash: "h1",
+    } as const;
+    const t = [
+      // Existing note with server timestamp ahead of the client clock (skew).
+      note("server-ahead", "2026-12-20T01:55:35.000Z"),
+      // Note without ms vs note with fractional ms in the same second.
+      note("no-ms", "2026-12-20T01:55:33Z"),
+      note("with-ms", "2026-12-20T01:55:33.914Z"),
+      // Newly submitted optimistic note whose local clock is behind the server.
+      note("tmp-new-note", "2026-12-20T01:55:30.000Z"),
+      // Inline text and pin threads that must keep document order.
+      thread("pin-low", pin),
+      thread("text-top", text),
+      thread("pin-mid", pin),
+    ];
+    const pos = new Map([
+      ["pin-low", { state: "pin" as const, top: 600 }],
+      ["text-top", { state: "exact" as const, top: 80 }],
+      ["pin-mid", { state: "pin" as const, top: 240 }],
+    ]);
+    const r = arrange(t, pos);
+    expect(r.ordered.map((x) => x.id)).toEqual([
+      "tmp-new-note",
+      "server-ahead",
+      "with-ms",
+      "no-ms",
+      "text-top",
+      "pin-mid",
+      "pin-low",
+    ]);
+  });
 });
 
 describe("createGate", () => {

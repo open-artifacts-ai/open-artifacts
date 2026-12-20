@@ -5,6 +5,7 @@ import {
   type PinBadge,
   type ShellToArtifact,
 } from "@oa/shared";
+import { isSending } from "../../api/comments";
 
 /** Where the frame says a thread sits (a hint from page code, never trusted for anything but order). */
 export type FramePosition = {
@@ -112,10 +113,23 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
   /** A thread's newest activity: its last comment (a thread's comments are oldest first). */
   const activity = (t: CommentThread) =>
     t.comments[t.comments.length - 1]?.createdAt ?? t.createdAt;
-  // Equal activity keeps the server's order (the sort is stable): two notes
-  // posted in the same second do not swap places between renders.
-  const byActivityNewest = (a: CommentThread, b: CommentThread) =>
-    activity(b).localeCompare(activity(a));
+  // #3032 / #5281: newly submitted optimistic notes stay at the top even under
+  // client/server clock skew, and ISO timestamps compare numerically so formats
+  // with/without milliseconds (e.g. `.914Z` vs `Z`) never mis-sort. Equal
+  // activity keeps input order (stable sort; pending/landed notes prepend).
+  const byActivityNewest = (a: CommentThread, b: CommentThread) => {
+    const aSending = isSending(a.id);
+    const bSending = isSending(b.id);
+    if (aSending !== bSending) return aSending ? -1 : 1;
+    const aAt = activity(a);
+    const bAt = activity(b);
+    const aMs = Date.parse(aAt);
+    const bMs = Date.parse(bAt);
+    if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) {
+      return bMs - aMs;
+    }
+    return bAt.localeCompare(aAt);
+  };
   const orphans: CommentThread[] = [];
   const notes: CommentThread[] = [];
   const placed: CommentThread[] = [];

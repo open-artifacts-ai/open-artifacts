@@ -197,7 +197,10 @@ export function overlayPending(
         continue;
       }
       if (p.tmpThread) {
-        threads = [...threads, p.tmpThread];
+        threads =
+          p.tmpThread.anchor.kind === "note"
+            ? [p.tmpThread, ...threads]
+            : [...threads, p.tmpThread];
         opened++;
       }
     } else {
@@ -422,7 +425,10 @@ function landed(
       if (list.threads.some((x) => x.id === t.id)) return list;
       return {
         ...list,
-        threads: [...list.threads, t],
+        threads:
+          t.anchor.kind === "note"
+            ? [t, ...list.threads]
+            : [...list.threads, t],
         open: list.open + (t.status === "open" ? 1 : 0),
       };
     }

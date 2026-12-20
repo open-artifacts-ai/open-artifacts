@@ -261,6 +261,77 @@ describe("posting shows at once (user request)", () => {
     await within(c).findByText("Comments are off for this page.");
     expect(box).toHaveValue("nope");
   });
+
+  it("renders a newly submitted whole-page note at the top immediately and after reconciliation, ahead of older notes and inline threads (#5281)", async () => {
+    const existingNote: CommentThread = {
+      ...note("n-existing", [
+        {
+          ...mine("c-existing", "Older page note"),
+          createdAt: "2099-01-01T00:00:00.000Z",
+        },
+      ]),
+      createdAt: "2099-01-01T00:00:00.000Z",
+    };
+    const inlineThread: CommentThread = {
+      id: "t-inline",
+      anchor: {
+        kind: "text",
+        version: 1,
+        exact: "hero headline",
+        prefix: "",
+        suffix: "",
+      },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-11-12T09:00:00Z",
+      comments: [mine("c-inline", "Inline comment")],
+    };
+    let threads: CommentThread[] = [existingNote, inlineThread];
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () => HttpResponse.json(list(threads))),
+      http.post(`*${R.comments(OWNED)}`, async () => {
+        await delay(300);
+        const created: CommentThread = {
+          ...note("srv-top", [
+            {
+              ...mine("srv-top-c", "Brand new page note"),
+              createdAt: "2099-01-01T00:00:00.000Z",
+            },
+          ]),
+          createdAt: "2099-01-01T00:00:00.000Z",
+        };
+        threads = [created, existingNote, inlineThread];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Older page note");
+    await send(c, "Brand new page note");
+
+    // Immediately on submit (while in flight), the optimistic note is first,
+    // even when an existing server note has a future-skewed timestamp.
+    const row = await within(c).findByText("Brand new page note");
+    expect(row.closest("[data-comment]")).toHaveAttribute("data-sending");
+    const cardsBefore = [...c.querySelectorAll("[data-thread]")];
+    expect(cardsBefore[0]?.textContent).toContain("Brand new page note");
+    expect(cardsBefore[1]?.textContent).toContain("Older page note");
+    expect(cardsBefore[2]?.textContent).toContain("Inline comment");
+
+    // After server reconciliation (even on an equal timestamp), it stays first
+    // with no jump or duplicate.
+    await waitFor(() =>
+      expect(c.querySelector("[data-comment='srv-top-c']")).not.toBeNull(),
+    );
+    const cardsAfter = [...c.querySelectorAll("[data-thread]")];
+    expect(cardsAfter.map((el) => el.getAttribute("data-thread"))).toEqual([
+      "srv-top",
+      "n-existing",
+      "t-inline",
+    ]);
+  });
 });
 
 describe("overlayPending", () => {
@@ -296,6 +367,19 @@ describe("overlayPending", () => {
     const out = overlayPending(list([]), [pend(null, "new", [])]);
     expect(out.threads).toHaveLength(1);
     expect(out.open).toBe(1);
+  });
+  it("prepends a new pending whole-page note thread ahead of existing threads (#5281)", () => {
+    const existing = note("t-old", [mine("c-old", "older")]);
+    const out = overlayPending(list([existing]), [
+      pend(null, "first-new", ["t-old", "c-old"]),
+      pend(null, "second-new", ["t-old", "c-old"]),
+    ]);
+    expect(out.threads.map((t) => t.id)).toEqual([
+      "tmp-t-second-new",
+      "tmp-t-first-new",
+      "t-old",
+    ]);
+    expect(out.open).toBe(3);
   });
 });
 

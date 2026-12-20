@@ -3059,10 +3059,11 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
     [quote, api.artifactId],
   );
   const compact = useContext(Compact);
+  const wrap = useRef<HTMLDivElement>(null);
   // #2610: the page's agent this thread will notify, removable.
   const notify = usePageAgentChip(api);
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={wrap} className="flex flex-col gap-2">
       {api.guest && <GuestName api={api} />}
       <CommentComposer
         label="Comment on the whole page"
@@ -3098,6 +3099,11 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
           const optOut = notify.bodyFor(x);
           const pageAgent = notify.pendingFor(body, x);
           if (!flat) reset();
+          // #5281: reset scroll before inserting the optimistic note so
+          // useKeepScroll does not anchor on older threads and push the new
+          // note above the fold while the request is in flight.
+          const box = scrollerOf(wrap.current);
+          if (box && box.scrollTop > 0) box.scrollTop = 0;
 
           return create
             .mutateAsync({
