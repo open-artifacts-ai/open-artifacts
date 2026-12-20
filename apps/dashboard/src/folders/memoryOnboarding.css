@@ -43,12 +43,13 @@
   font-weight: 500;
 }
 [data-memory-web="true"] .oa-mem-ob-btn-copy.primary:not(.is-copied) {
-  background: var(--oa-accent);
-  color: var(--oa-accent-text);
-  border-color: transparent;
+  background: var(--oa-text);
+  color: var(--oa-surface);
+  border-color: var(--oa-text);
 }
-[data-memory-web="true"] .primary:hover {
-  filter: brightness(0.93);
+[data-memory-web="true"] .oa-mem-ob-btn-copy.primary:not(.is-copied):hover {
+  background: color-mix(in srgb, var(--oa-text) 88%, var(--oa-surface));
+  border-color: color-mix(in srgb, var(--oa-text) 88%, var(--oa-surface));
 }
 [data-memory-web="true"] .oa-mem-ob-btn-copy {
   height: 28px;

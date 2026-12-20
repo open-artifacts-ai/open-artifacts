@@ -292,6 +292,8 @@ const INLINE_LINK = {
   color: "var(--oa-accent-fg)",
   textDecoration: "underline",
 } as const;
+const LINK_FOCUS =
+  "rounded-[var(--oa-radius-sm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]";
 
 /**
  * Google signs the company in; emailed codes cover the trial and invited
@@ -511,7 +513,11 @@ function HostedSignIn({
             )}
             {accessButton}
             <p style={{ margin: "16px 0 0", fontSize: "var(--oa-text-sm)" }}>
-              <Link to={SIGN_IN_PAGE as string} search={{ next }}>
+              <Link
+                to={SIGN_IN_PAGE as string}
+                search={{ next }}
+                className={LINK_FOCUS}
+              >
                 <span aria-hidden="true">‹ </span>Back to sign in
               </Link>
             </p>
@@ -616,7 +622,11 @@ function HostedSignIn({
       <>
         {step === "email" && (
           <p style={{ margin: "0 0 12px", fontSize: "var(--oa-text-sm)" }}>
-            <Link to={SIGN_IN_PAGE as string} search={{ next }}>
+            <Link
+              to={SIGN_IN_PAGE as string}
+              search={{ next }}
+              className={LINK_FOCUS}
+            >
               <span aria-hidden="true">‹ </span>Back
             </Link>
           </p>
@@ -640,7 +650,7 @@ function HostedSignIn({
             {domain
               ? `Have ${/^[aeiou]/i.test(domain) ? "an" : "a"} ${domain} account?`
               : "Have a work Google account?"}{" "}
-            <a href={googleHref} style={INLINE_LINK}>
+            <a href={googleHref} style={INLINE_LINK} className={LINK_FOCUS}>
               Continue with Google
             </a>
             .{domain ? ` Codes don't go to ${domain} addresses.` : ""}

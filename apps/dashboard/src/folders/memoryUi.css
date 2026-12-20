@@ -1,25 +1,5 @@
 /* #3846 Shared Memory UI styles — ported from DoR K1HXhLzgqsb4pV48 (Studio tokens). */
 
-:root {
-  --oa-mem-danger-bg: #be2f1c;
-  --oa-mem-danger-hover-bg: #a32515;
-  --oa-mem-danger-fg: #ffffff;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --oa-mem-danger-bg: #b91c1c;
-    --oa-mem-danger-hover-bg: #991b1b;
-    --oa-mem-danger-fg: #ffffff;
-  }
-}
-
-:root[data-theme="dark"] {
-  --oa-mem-danger-bg: #b91c1c;
-  --oa-mem-danger-hover-bg: #991b1b;
-  --oa-mem-danger-fg: #ffffff;
-}
-
 .oa-mem-badge {
   display: inline-flex;
   align-items: center;
@@ -157,7 +137,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: var(--oa-radius-md);
-  border: 1px solid var(--oa-border);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   color: var(--oa-text);
   font-size: var(--oa-text-sm);
@@ -175,7 +155,8 @@
 }
 
 .oa-mem-btn:hover:not(:disabled) {
-  border-color: var(--oa-border-strong);
+  background: var(--oa-surface-2);
+  border-color: var(--oa-text-muted);
 }
 
 .oa-mem-btn:focus-visible {
@@ -184,20 +165,29 @@
 }
 
 .oa-mem-btn:disabled {
-  opacity: 0.55;
+  background: var(--oa-sunken);
+  border-color: var(--oa-text-muted);
+  color: var(--oa-text-muted);
   cursor: default;
 }
 
 .oa-mem-btn-danger {
-  border-color: var(--oa-mem-danger-bg);
-  background: var(--oa-mem-danger-bg);
-  color: var(--oa-mem-danger-fg);
+  border-color: var(--oa-danger);
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
 }
 
 .oa-mem-btn-danger:hover:not(:disabled) {
-  border-color: var(--oa-mem-danger-hover-bg);
-  background: var(--oa-mem-danger-hover-bg);
-  color: var(--oa-mem-danger-fg);
+  border-color: var(--oa-danger);
+  background: var(--oa-danger-soft);
+  box-shadow: inset 0 0 0 1px var(--oa-danger);
+  color: var(--oa-danger);
+}
+
+.oa-mem-btn-danger:disabled {
+  background: var(--oa-sunken);
+  border-color: var(--oa-text-muted);
+  color: var(--oa-text-muted);
 }
 
 /* Inline revoke confirmation banner inside Connected apps (DoR K1HXhLzgqsb4pV48) */
@@ -280,7 +270,7 @@
 
 .oa-mem-share-lock-pop p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text-2);
 }
 
@@ -300,7 +290,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 4px 10px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
 }
 
 .oa-mem-meter-top b {
@@ -345,18 +335,18 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 4px 12px;
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
 
 /* Scope cap warning strip */
 .oa-mem-warn-strip {
-  border-radius: 8px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-warning);
   background: var(--oa-warning-soft);
   color: var(--oa-text);
   padding: 9px 11px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   display: grid;
   gap: 2px;
 }
@@ -367,7 +357,7 @@
 
 /* First-run empty state */
 .oa-mem-empty-box {
-  border-radius: 8px;
+  border-radius: var(--oa-radius-lg);
   border: 1px solid var(--oa-divider);
   background: var(--oa-surface);
   padding: 18px 14px;
@@ -377,20 +367,20 @@
 }
 
 .oa-mem-empty-box b {
-  font-size: 13.5px;
+  font-size: var(--oa-text-md);
   color: var(--oa-text);
 }
 
 .oa-mem-empty-box p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text-muted);
 }
 
 /* Projects & memory item lists */
 .oa-mem-sub-label {
   font-family: var(--oa-font-mono);
-  font-size: 11px;
+  font-size: var(--oa-text-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -482,7 +472,7 @@
 
 .oa-mem-item-right {
   font-family: var(--oa-font-mono);
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
   white-space: nowrap;
   flex: none;
@@ -511,7 +501,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text-muted);
 }
 
@@ -522,26 +512,26 @@
 
 .oa-mem-ask-q {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--oa-text-md);
   font-weight: 600;
   color: var(--oa-text);
   line-height: 1.35;
 }
 
 .oa-mem-rule-quote {
-  border-radius: 6px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-divider);
   background: var(--oa-sunken);
   padding: 9px 11px;
   display: grid;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text);
 }
 
 .oa-mem-rule-quote small {
   font-family: var(--oa-font-mono);
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
 
@@ -566,7 +556,7 @@
 .oa-mem-ask-opt {
   width: 100%;
   border-radius: var(--oa-radius-md);
-  border: 1px solid var(--oa-border);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   padding: 9px 11px;
   display: grid;
@@ -576,19 +566,8 @@
 }
 
 .oa-mem-ask-opt:hover:not(:disabled) {
-  border-color: var(--oa-border-strong);
+  border-color: var(--oa-text-muted);
   background: var(--oa-surface-2);
-}
-
-.oa-mem-ask-opt:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.oa-mem-ask-opt.picked {
-  border-color: var(--oa-success-fg);
-  background: var(--oa-success-soft);
-  box-shadow: inset 0 0 0 1px var(--oa-success-fg);
 }
 
 .oa-mem-ask-opt-top {
@@ -606,6 +585,40 @@
   font-size: 12px;
   color: var(--oa-text-2);
   font-weight: 400;
+}
+
+.oa-mem-ask-opt:disabled {
+  background: var(--oa-sunken);
+  border-color: var(--oa-text-muted);
+  color: var(--oa-text-muted);
+  cursor: not-allowed;
+}
+
+.oa-mem-ask-opt:disabled .oa-mem-ask-opt-top,
+.oa-mem-ask-opt:disabled small {
+  color: var(--oa-text-muted);
+}
+
+.oa-mem-ask-opt.picked {
+  border-color: var(--oa-success-fg);
+  background: var(--oa-success-soft);
+  box-shadow: inset 0 0 0 1px var(--oa-success-fg);
+}
+
+.oa-mem-ask-opt.picked:disabled {
+  background: var(--oa-success-soft);
+  border-color: var(--oa-success-fg);
+  color: var(--oa-text);
+}
+
+.oa-mem-ask-opt.picked:disabled .oa-mem-ask-opt-top,
+.oa-mem-ask-opt.picked:disabled small {
+  color: var(--oa-text);
+}
+
+.oa-mem-ask-opt.picked:disabled .oa-mem-badge-decided {
+  background: var(--oa-success-soft);
+  color: var(--oa-success-fg);
 }
 
 .oa-mem-ask-foot {
@@ -685,16 +698,20 @@
 
 /* #4383 Drag grip handle */
 .oa-mem-drag-grip {
+  border: 0;
+  background: transparent;
+  padding: 0;
   color: var(--oa-text-muted);
-  opacity: 0.45;
   cursor: grab;
   margin-top: 2px;
   display: grid;
   place-items: center;
+  border-radius: var(--oa-radius-sm);
 }
 
-.oa-mem-item-row-grid:hover .oa-mem-drag-grip {
-  opacity: 0.9;
+.oa-mem-item-row-grid:hover .oa-mem-drag-grip,
+.oa-mem-drag-grip:hover {
+  color: var(--oa-text);
 }
 
 /* #4383 ••• more button */
@@ -719,7 +736,7 @@
 
 .oa-mem-item-row-grid:hover .oa-mem-more-btn,
 .oa-mem-more-btn.is-open {
-  border-color: var(--oa-border);
+  border-color: var(--oa-border-strong);
   background: var(--oa-surface);
   color: var(--oa-text);
 }
@@ -820,7 +837,7 @@
 
 .oa-mem-rm-sub {
   font-family: var(--oa-font-mono);
-  font-size: 11px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
 
@@ -851,7 +868,7 @@
   gap: var(--oa-space-2);
   padding: var(--oa-space-2) var(--oa-space-3);
   border-radius: var(--oa-radius-md);
-  border: 1px solid var(--oa-accent-border, var(--oa-accent));
+  border: 1px solid var(--oa-accent);
   background: var(--oa-accent-soft);
   font-size: var(--oa-text-sm);
   color: var(--oa-text);
@@ -862,13 +879,19 @@
   margin-top: 14px;
   padding: var(--oa-space-2) var(--oa-space-3);
   border-radius: var(--oa-radius-md);
-  border: 1px solid var(--oa-accent-border, var(--oa-accent));
+  border: 1px solid var(--oa-accent);
   background: var(--oa-surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   font-size: var(--oa-text-sm);
+}
+
+.oa-mem-toast[data-memory-notice="error"] {
+  border-color: var(--oa-danger);
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
 }
 
 /* #4383 Pending meta note */
@@ -889,12 +912,21 @@
   .oa-mem-folder-card {
     padding: 14px var(--oa-space-3);
   }
+  .oa-mem-seg button {
+    min-height: 36px;
+    padding: 0 var(--oa-space-3);
+    font-size: var(--oa-text-sm);
+  }
   .oa-mem-btn {
     min-height: 36px;
   }
   .oa-mem-more-btn {
     width: 32px;
     height: 32px;
+  }
+  .oa-mem-row-menu {
+    top: 48px;
+    right: 6px;
   }
   .oa-mem-review-btn {
     height: 32px;
@@ -921,10 +953,10 @@
   }
 }
 
-/* #4441: source row dims while its memory is dragged (matches Library dragging source). */
+/* #4441: highlight the source row while dragging without dimming text contrast. */
 .oa-mem-row-dragging {
-  opacity: 0.42;
   background: var(--oa-sunken);
+  box-shadow: inset 0 0 0 1px var(--oa-border-strong);
 }
 
 /* #4441: the left-rail Memory item is the Global drop target (ring + tint, like a project row). */
@@ -936,8 +968,11 @@
 .oa-mem-badge:focus-visible,
 .oa-mem-badge-ondemand:focus-visible,
 .oa-mem-item-link:focus-visible,
+.oa-mem-item-title-line:focus-visible,
+.oa-mem-crumb:focus-visible,
 .oa-mem-drag-grip:focus-visible,
 .oa-mem-ask-opt:focus-visible {
   outline: 2px solid var(--oa-focus);
   outline-offset: 2px;
+  border-radius: var(--oa-radius-sm);
 }

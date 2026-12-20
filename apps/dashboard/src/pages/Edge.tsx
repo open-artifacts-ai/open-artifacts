@@ -18,7 +18,7 @@ export function SignedInAs() {
   return (
     <div className="oa-who">
       <UserAvatar name={name ?? undefined} email={email} size={32} />
-      <div>
+      <div className="min-w-0 [overflow-wrap:anywhere]">
         <small>Logged in as</small>
         <b>{email}</b>
       </div>

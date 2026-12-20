@@ -90,7 +90,7 @@
     height: 28px;
     padding: 0 10px;
     border-radius: var(--oa-radius-md);
-    border: 1px solid var(--oa-border);
+    border: 1px solid var(--oa-border-strong);
     background: var(--oa-surface);
     color: var(--oa-text);
     display: inline-flex;
@@ -103,21 +103,21 @@
     transition: border-color var(--oa-duration-fast) var(--oa-ease);
   }
   .btn:hover:not(:disabled) {
-    border-color: var(--oa-border-strong);
+    border-color: var(--oa-text-muted);
   }
   .btn:focus-visible {
     outline: 2px solid var(--oa-focus);
     outline-offset: 2px;
   }
   .btn.accent {
-    background: var(--oa-accent);
-    border-color: var(--oa-accent);
-    color: var(--oa-accent-text);
+    background: var(--oa-text);
+    border-color: var(--oa-text);
+    color: var(--oa-surface);
     font-weight: 500;
   }
   .btn.accent:hover:not(:disabled) {
-    background: var(--oa-accent-hover);
-    border-color: var(--oa-accent-hover);
+    background: color-mix(in srgb, var(--oa-text) 88%, var(--oa-surface));
+    border-color: color-mix(in srgb, var(--oa-text) 88%, var(--oa-surface));
   }
   .btn.dark {
     background: var(--oa-btn-dark);
@@ -125,13 +125,19 @@
     color: var(--oa-btn-dark-text);
     font-weight: 500;
   }
+  .btn.dark:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--oa-text) 88%, var(--oa-surface));
+    border-color: color-mix(in srgb, var(--oa-text) 88%, var(--oa-surface));
+  }
   .btn.danger {
     color: var(--oa-danger);
-    border-color: transparent;
+    border-color: var(--oa-danger);
     background: var(--oa-danger-soft);
   }
   .btn.danger:hover:not(:disabled) {
     border-color: var(--oa-danger);
+    background: var(--oa-danger-soft);
+    box-shadow: inset 0 0 0 1px var(--oa-danger);
   }
   .btn.ghost {
     background: transparent;
@@ -421,7 +427,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    font-size: 12.5px;
+    font-size: var(--oa-text-sm);
     color: var(--oa-text-2);
   }
   .net-banner.allowed {
@@ -620,7 +626,7 @@
     margin-left: 4px;
   }
   .row-meta > code {
-    font-size: 11.5px;
+    font-size: var(--oa-text-xs);
   }
   .row-actions,
   .vb-right,
@@ -758,10 +764,9 @@
   .x-bar {
     display: block;
     background: var(--oa-divider);
-    width: var(--size);
     height: 11px;
     max-width: 100%;
-    border-radius: 4px;
+    border-radius: var(--oa-radius-sm);
   }
   .x-skel {
     display: flex;
@@ -800,11 +805,27 @@
     color: var(--oa-warning);
   }
   button:disabled {
-    opacity: 0.55;
+    background: var(--oa-sunken);
+    border-color: var(--oa-text-muted);
+    color: var(--oa-text-muted);
     cursor: default;
   }
-  button[aria-busy="true"] {
-    opacity: 1;
+  .btn.danger:disabled {
+    background: var(--oa-sunken);
+    border-color: var(--oa-text-muted);
+    color: var(--oa-text-muted);
+  }
+  button[aria-busy="true"],
+  .btn.accent[aria-busy="true"],
+  .btn.dark[aria-busy="true"] {
+    background: var(--oa-text);
+    border-color: var(--oa-text);
+    color: var(--oa-surface);
+  }
+  .btn.danger[aria-busy="true"] {
+    background: var(--oa-danger-soft);
+    border-color: var(--oa-danger);
+    color: var(--oa-danger);
   }
   .s-card-ft {
     flex-wrap: wrap;

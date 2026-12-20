@@ -109,9 +109,25 @@ function MemoryItemRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusRef = useRef(false);
+
+  const closeMenu = useCallback((restoreFocus = false) => {
+    restoreFocusRef.current = restoreFocus;
+    setMenuOpen(false);
+  }, []);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) {
+      if (restoreFocusRef.current) {
+        restoreFocusRef.current = false;
+        moreBtnRef.current?.focus();
+      }
+      return;
+    }
+    const items = menuRef.current?.querySelectorAll<HTMLElement>(
+      '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])',
+    );
+    items?.[0]?.focus();
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (
@@ -119,10 +135,41 @@ function MemoryItemRow({
         moreBtnRef.current?.contains(target)
       )
         return;
-      setMenuOpen(false);
+      closeMenu(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu(true);
+        return;
+      }
+      if (!menuRef.current?.contains(document.activeElement)) return;
+      const menuItems = Array.from(
+        menuRef.current.querySelectorAll<HTMLElement>(
+          '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])',
+        ),
+      );
+      if (menuItems.length === 0) return;
+      const currentIdx = menuItems.indexOf(
+        document.activeElement as HTMLElement,
+      );
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const nextIdx =
+          currentIdx < 0 ? 0 : (currentIdx + 1) % menuItems.length;
+        menuItems[nextIdx]?.focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const prevIdx = currentIdx <= 0 ? menuItems.length - 1 : currentIdx - 1;
+        menuItems[prevIdx]?.focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        menuItems[0]?.focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        menuItems[menuItems.length - 1]?.focus();
+      }
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -130,7 +177,7 @@ function MemoryItemRow({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [menuOpen]);
+  }, [menuOpen, closeMenu]);
   // #4446: Always-on is a property of the memory in either scope.
   const isAlwaysOn = Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
   const isPending = Boolean(p.alwaysOnPending ?? itemMeta?.alwaysOnPending);
@@ -153,6 +200,14 @@ function MemoryItemRow({
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
     },
+    onError: (error) =>
+      onNotice({
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : `Couldn't move "${p.title}". Try again.`,
+        error: true,
+      }),
   });
 
   // #4478: Make Always-on opens the same Ask card agents' proposals use (the
@@ -194,6 +249,14 @@ function MemoryItemRow({
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       onDeleted(p);
     },
+    onError: (error) =>
+      onNotice({
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : `Couldn't delete "${p.title}". Try again.`,
+        error: true,
+      }),
   });
 
   const handleDragStart = useCallback(
@@ -378,7 +441,7 @@ function MemoryItemRow({
                 role="menuitem"
                 data-memory-menu-move={sub.id}
                 onClick={() => {
-                  setMenuOpen(false);
+                  closeMenu(true);
                   moveMut.mutate(sub.id, {
                     onSuccess: () => onMoved(p, sub.id, sub.name),
                   });
@@ -395,7 +458,7 @@ function MemoryItemRow({
               role="menuitem"
               data-memory-menu-move-global=""
               onClick={() => {
-                setMenuOpen(false);
+                closeMenu(true);
                 moveMut.mutate(parentFolderId, {
                   onSuccess: () =>
                     onMoved(p, parentFolderId, "Global memories"),
@@ -414,7 +477,7 @@ function MemoryItemRow({
               data-memory-menu-always-on={isAlwaysOn ? "off" : "on"}
               disabled={alwaysOnMut.isPending}
               onClick={() => {
-                setMenuOpen(false);
+                closeMenu(true);
                 alwaysOnMut.mutate(!isAlwaysOn);
               }}
             >
@@ -430,7 +493,7 @@ function MemoryItemRow({
             role="menuitem"
             data-memory-menu-delete=""
             onClick={() => {
-              setMenuOpen(false);
+              closeMenu(true);
               deleteMut.mutate();
             }}
           >
@@ -606,6 +669,14 @@ export function MemoryFolderView({
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
     },
+    onError: (error) =>
+      setNotice({
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : "Couldn't move memory. Try again.",
+        error: true,
+      }),
   });
 
   // Clear the drag here (after the drop is dispatched), never from a document
@@ -682,7 +753,7 @@ export function MemoryFolderView({
         >
           <AppLink
             href={spaceRootHref}
-            className="rounded-[4px] px-[5px] py-[2px] text-[var(--oa-text-muted)] no-underline hover:bg-[var(--oa-surface-2)] hover:text-[var(--oa-text)]"
+            className="oa-mem-crumb rounded-[4px] px-[5px] py-[2px] text-[var(--oa-text-muted)] no-underline hover:bg-[var(--oa-surface-2)] hover:text-[var(--oa-text)]"
           >
             {spaceLabel}
           </AppLink>
@@ -707,7 +778,7 @@ export function MemoryFolderView({
                 ) : (
                   <AppLink
                     href={`/f/${encodeURIComponent(crumb.id)}`}
-                    className="truncate rounded-[4px] px-[5px] py-[2px] text-[var(--oa-text-muted)] no-underline hover:bg-[var(--oa-surface-2)] hover:text-[var(--oa-text)]"
+                    className="oa-mem-crumb truncate rounded-[4px] px-[5px] py-[2px] text-[var(--oa-text-muted)] no-underline hover:bg-[var(--oa-surface-2)] hover:text-[var(--oa-text)]"
                   >
                     {crumb.name}
                   </AppLink>

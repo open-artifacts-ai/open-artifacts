@@ -63,10 +63,12 @@ const LINK = {
   border: 0,
   padding: 0,
   font: "inherit",
-  color: "var(--oa-accent)",
+  color: "var(--oa-accent-fg)",
   textDecoration: "underline",
   cursor: "pointer",
 } as const;
+const LINK_FOCUS =
+  "rounded-[var(--oa-radius-sm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]";
 
 const PENDING_FALLBACK = "Couldn't send the code. Try again.";
 const CODE_FALLBACK = "That code didn't work. Check it and try again.";
@@ -351,12 +353,20 @@ export function CodeSignIn({
     void send(pending.email);
   };
 
+  const focusEmailRef = useRef(false);
+  useEffect(() => {
+    if (!pending && focusEmailRef.current) {
+      focusEmailRef.current = false;
+      emailField.current?.focus();
+    }
+  }, [pending]);
+
   const startOver = () => {
     if (onStartOver) return onStartOver();
+    focusEmailRef.current = true;
     backToEmail();
     setError(null);
     setSlotError(null);
-    emailField.current?.focus();
   };
 
   // One slot per request step (the widget remounts with each step, a fresh token each time).
@@ -414,6 +424,8 @@ export function CodeSignIn({
             placeholder={picture(pending.codeLength)}
             autoFocus
             spellCheck={false}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "signin-code-error" : undefined}
             style={{
               marginTop: 6,
               textAlign: "center",
@@ -424,6 +436,7 @@ export function CodeSignIn({
           />
           {error && (
             <p
+              id="signin-code-error"
               role="alert"
               style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
             >
@@ -453,6 +466,7 @@ export function CodeSignIn({
             <button
               type="button"
               style={LINK}
+              className={LINK_FOCUS}
               onClick={resend}
               disabled={busy || held}
             >
@@ -460,7 +474,12 @@ export function CodeSignIn({
             </button>
           )}
           <span aria-hidden="true"> · </span>
-          <button type="button" style={LINK} onClick={startOver}>
+          <button
+            type="button"
+            style={LINK}
+            className={LINK_FOCUS}
+            onClick={startOver}
+          >
             Use a different email
           </button>
         </p>
@@ -525,12 +544,21 @@ export function CodeSignIn({
         onChange={(e) => setEmail(e.target.value)}
         autoComplete="email"
         placeholder="you@company.com"
-        aria-describedby={variant === "trial" ? "signin-email-hint" : undefined}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={
+          [
+            variant === "trial" ? "signin-email-hint" : null,
+            error ? "signin-email-error" : null,
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         style={variant === "guest" ? { marginTop: 6 } : undefined}
         spellCheck={false}
       />
       {error && (
         <p
+          id="signin-email-error"
           role="alert"
           style={{ margin: "8px 0 0", fontSize: "var(--oa-text-sm)" }}
         >
