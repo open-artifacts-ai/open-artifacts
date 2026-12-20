@@ -5,7 +5,7 @@ import {
   HOSTED_AI_AGENT_KEY,
 } from "@oa/shared";
 import { Skeleton } from "@oa/ui/shadcn";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import {
   useConnectorChange,
@@ -152,7 +152,9 @@ function ConnectorRow({ connector }: { connector: ConnectorSummary }) {
                 aria-pressed={policy === c.writePolicy}
                 className={policy === c.writePolicy ? "active" : ""}
                 disabled={c.authType === "none" && policy !== "read_only"}
-                onClick={() => change({ writePolicy: policy })}
+                onClick={() => {
+                  if (policy !== c.writePolicy) change({ writePolicy: policy });
+                }}
               >
                 {text}
               </button>
@@ -186,7 +188,10 @@ function ConnectorRow({ connector }: { connector: ConnectorSummary }) {
             className="btn sm"
             type="button"
             disabled={busy}
-            onClick={() => change("refresh")}
+            onClick={() => {
+              setMore(false);
+              change("refresh");
+            }}
           >
             Refresh
           </button>
@@ -270,11 +275,18 @@ function PersonalConnectors() {
   const oauth = useConnectorOAuth();
   const [tab, setTab] = useState<"custom" | "directory" | null>(null);
   const navigate = useNavigate();
+  const search = useRouterState({
+    select: (state) => state.location.searchStr,
+  });
   const handled = useRef(false);
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
+    const params = new URLSearchParams(search);
     const failed = params.has("oauth_error");
-    if (handled.current || (!failed && !params.has("connected"))) return;
+    if (!failed && !params.has("connected")) {
+      handled.current = false;
+      return;
+    }
+    if (handled.current) return;
     handled.current = true;
     toast(
       failed
@@ -293,8 +305,9 @@ function PersonalConnectors() {
       to: "/settings/connectors",
       replace: true,
       search: Object.fromEntries(params),
+      hash: true,
     });
-  }, [navigate]);
+  }, [navigate, search]);
   const empty = q.data?.connectors.length === 0;
   return (
     <div className="connectors mx-auto max-w-[740px]">

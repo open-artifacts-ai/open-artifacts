@@ -7,7 +7,12 @@ import {
   type ConnectorTestInput,
   R,
 } from "@oa/shared";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { z } from "zod";
 import { toast } from "../layout/toast";
 import { api } from "./client";
@@ -83,7 +88,7 @@ function project(c: ConnectorSummary, change?: Change) {
     return {
       ...c,
       attachedAssistants: change.enabled
-        ? [...c.attachedAssistants, change.assistantKey]
+        ? [...new Set([...c.attachedAssistants, change.assistantKey])]
         : c.attachedAssistants.filter((k) => k !== change.assistantKey),
     };
   return {
@@ -113,8 +118,14 @@ export function useConnectorChange(connector: ConnectorSummary) {
           },
       );
     },
-    onError: () =>
-      toast({ title: "Couldn't update connector. Try again.", tone: "danger" }),
+    onError: (_, change) =>
+      toast({
+        title:
+          change === "disconnect"
+            ? "Couldn't disconnect connector. Try again."
+            : "Couldn't update connector. Try again.",
+        tone: "danger",
+      }),
   });
   return {
     current: project(
@@ -135,12 +146,14 @@ function authorize(url: string) {
 export function useConnectorOAuth() {
   return useMutation({
     mutationFn: async (
-      input: { presetId: string } | { connectorId: string },
+      input: ({ presetId: string } | { connectorId: string }) & {
+        returnTo?: string;
+      },
     ) => {
       const response = await api.send(
         "POST",
         R.aiConnectorsOAuthStart,
-        { ...input, returnTo: "/settings/connectors" },
+        input,
         z.object({ authorizeUrl: z.string() }),
       );
       authorize(response.authorizeUrl);
@@ -197,6 +210,6 @@ export function useTurnActivity(artifactId: string, commentId: string) {
   const user = useMePassiveQuery().data?.user;
   return useQuery<Pick<Comment, "connectorTrace" | "connectorPrompt">>({
     queryKey: activityKey(user?.id, artifactId, commentId),
-    enabled: false,
+    queryFn: skipToken,
   }).data;
 }

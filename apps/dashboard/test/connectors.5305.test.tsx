@@ -180,8 +180,29 @@ it("shows empty presets and starts authorization without claiming success", asyn
   await screen.findByText("Couldn't start authorization. Try again.");
   expect(
     requests.find((c) => c.path === R.aiConnectorsOAuthStart)?.body,
-  ).toEqual({ presetId: "slack", returnTo: "/settings/connectors" });
+  ).toEqual({ presetId: "slack" });
   expect(screen.queryByText("Connected")).toBeNull();
+});
+
+it.each([
+  ["connected=linear", "Authorization returned. Check your connector status."],
+  ["oauth_error=invalid_state", "Authorization failed. Try connecting again."],
+])(
+  "handles OAuth %s and removes only callback parameters",
+  async (query, message) => {
+    const router = settings(`connectors?keep=yes&${query}#details`, true);
+    await screen.findByText(message);
+    await waitFor(() =>
+      expect(router.state.location.href).toBe(
+        "/settings/connectors?keep=yes#details",
+      ),
+    );
+  },
+);
+
+it("shows a muted empty assistant list", async () => {
+  settings("agents", true, [], []);
+  await screen.findByText("No connectors connected yet.");
 });
 
 it("validates before discovery and invalidates the preview when credentials change", async () => {
@@ -299,6 +320,7 @@ it.each([false, true])(
     render(
       <>
         <ConnectorActivity
+          threadId="th"
           artifactId="art"
           comment={{
             ...comment,
@@ -308,8 +330,11 @@ it.each([false, true])(
               connectorId: "notion",
             },
           }}
-        />
+        >
+          <p>Assistant prose</p>
+        </ConnectorActivity>
         <ConnectorActivity
+          threadId="th"
           artifactId="art"
           comment={{
             ...comment,
@@ -320,8 +345,16 @@ it.each([false, true])(
               presetId: "sentry",
             },
           }}
+        >
+          <p>Connect first</p>
+        </ConnectorActivity>
+        <AskBlock
+          body={<p>Approval context</p>}
+          from={false}
+          artifactId="art"
+          thread={thread}
+          c={comment}
         />
-        <AskBlock from={false} artifactId="art" thread={thread} c={comment} />
       </>,
       { wrapper },
     );
@@ -332,10 +365,36 @@ it.each([false, true])(
       "Approval needed",
     ])
       expect(!!screen.queryByText(label)).toBe(on);
-    if (!on) return;
+    screen.getByText("Approval context");
+    if (!on) {
+      expect(screen.queryByText("Approve once")).toBeNull();
+      return;
+    }
+    const prose = screen.getByText("Assistant prose");
+    expect(
+      screen
+        .getByText("Read Linear · One project")
+        .compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      prose.compareDocumentPosition(screen.getByText("Reconnect Notion")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByText(/Tool:.*create_issue/).textContent).toContain(
+      "project: Launch",
+    );
     expect(screen.getByText(/Tool:.*create_issue/).textContent).toContain(
       "2. Second",
     );
+    const posts = calls("POST");
+    server.use(
+      http.post(`*${R.aiConnectorsOAuthStart}`, () => HttpResponse.error()),
+    );
+    fireEvent.click(screen.getByText("Reconnect Notion"));
+    await screen.findByText("Couldn't start authorization. Try again.");
+    expect(
+      posts.find((p) => p.path === R.aiConnectorsOAuthStart)?.body,
+    ).toEqual({ connectorId: "notion", returnTo: "/a/art?thread=th" });
     fireEvent.click(screen.getByText("Approve once"));
     await screen.findByText("Submitting decision…");
     expect(document.querySelector(".ask-opt.picked")).toBeNull();
@@ -391,6 +450,28 @@ it("retries a failed list, refreshes health, and requires confirmation to discon
   expect(deletes).toHaveLength(1);
 });
 
+it("closes the menu on refresh and keeps a connector on failed disconnect", async () => {
+  settings("connectors", true, [
+    http.post(`*${R.aiConnectorRefresh("linear")}`, () =>
+      HttpResponse.json({ ok: true, connector }),
+    ),
+    http.delete(`*${R.aiConnector("linear")}`, () => HttpResponse.error()),
+  ]);
+  const more = await screen.findByLabelText("More options for Linear");
+  fireEvent.click(more);
+  fireEvent.click(screen.getByText("Refresh"));
+  expect(more.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(more);
+  await waitFor(() =>
+    expect(screen.getByText("Disconnect").hasAttribute("disabled")).toBe(false),
+  );
+  fireEvent.click(screen.getByText("Disconnect"));
+  fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+  await screen.findByText("Couldn't disconnect connector. Try again.");
+  fireEvent.click(screen.getByText("Cancel"));
+  await screen.findByText("Connected");
+});
+
 it("keeps discovery failures safe and saves public servers as read only", async () => {
   let attempts = 0;
   const posts = calls("POST");
@@ -401,7 +482,9 @@ it("keeps discovery failures safe and saves public servers as read only", async 
       http.post(`*${R.aiConnectorsTest}`, () =>
         ++attempts === 1
           ? HttpResponse.json(
-              { error: "ssrf_blocked", message: "private diagnostics" },
+              {
+                error: { code: "ssrf_blocked", message: "private diagnostics" },
+              },
               { status: 400 },
             )
           : HttpResponse.json({
@@ -428,9 +511,10 @@ it("keeps discovery failures safe and saves public servers as read only", async 
     target: { value: "none" },
   });
   fireEvent.click(screen.getByText("Test & discover tools"));
-  await screen.findByText(/Couldn't reach this server/);
+  await screen.findByText("This server is blocked. Use a public HTTPS URL.");
   expect(document.body.textContent).not.toContain("private diagnostics");
   fireEvent.click(screen.getByText("Test & discover tools"));
+  await screen.findByText("Write (0): None");
   fireEvent.click(await screen.findByText("Save connector"));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(posts.find((p) => p.path === R.aiConnectors)?.body).toEqual({
@@ -471,10 +555,13 @@ it("retains a turn-only trace on the matching hosted reply across comment refetc
         </button>
         {["c", "different"].map((id) => (
           <ConnectorActivity
+            threadId="th"
             key={id}
             artifactId="art"
             comment={{ ...comment, id, connectorTrace: undefined }}
-          />
+          >
+            Reply
+          </ConnectorActivity>
         ))}
       </>
     );

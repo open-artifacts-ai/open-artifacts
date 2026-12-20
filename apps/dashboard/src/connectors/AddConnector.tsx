@@ -5,6 +5,7 @@ import {
 } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { ApiClientError } from "../api/client";
 import {
   connectorsKey,
   createConnector,
@@ -13,6 +14,22 @@ import {
 } from "../api/connectors";
 import { Modal } from "../layout/Modal";
 import "./connectors.css";
+
+function connectorError(error: unknown, saving: boolean) {
+  if (error instanceof ApiClientError) {
+    switch (error.code) {
+      case "connector_exists":
+        return "This connector already exists.";
+      case "ssrf_blocked":
+        return "This server is blocked. Use a public HTTPS URL.";
+      case "invalid_connector_url":
+        return "Enter a valid HTTPS server URL.";
+    }
+  }
+  return saving
+    ? "Couldn't save connector. Check your credentials and try again."
+    : "Couldn't reach this server. Check that the URL is public and the credentials are valid.";
+}
 
 // Immediate feedback only. The server verifies DNS and redirects.
 export function publicHttps(value: string) {
@@ -156,12 +173,8 @@ function CustomConnector({ close }: { close: () => void }) {
       await createConnector({ ...input.data, name: name.trim() });
       void client.invalidateQueries({ queryKey: connectorsKey });
       close();
-    } catch {
-      setError(
-        preview
-          ? "Couldn't save connector. Check your credentials and try again."
-          : "Couldn't reach this server. Check that the URL is public and the credentials are valid.",
-      );
+    } catch (error) {
+      setError(connectorError(error, !!preview));
     } finally {
       setBusy(false);
     }
@@ -259,14 +272,26 @@ function CustomConnector({ close }: { close: () => void }) {
               <strong>{preview.totalTools} tools discovered</strong>
               <div>
                 Read ({preview.readTools.length}):{" "}
-                <code>{preview.readTools.map((t) => t.name).join(", ")}</code>
+                {preview.readTools.length ? (
+                  <code>{preview.readTools.map((t) => t.name).join(", ")}</code>
+                ) : (
+                  "None"
+                )}
               </div>
               <div>
                 Write ({preview.writeTools.length}):{" "}
-                <code>{preview.writeTools.map((t) => t.name).join(", ")}</code>{" "}
-                {authType === "none"
-                  ? "(blocked)"
-                  : "(requires Ask approval by default)"}
+                {preview.writeTools.length ? (
+                  <>
+                    <code>
+                      {preview.writeTools.map((t) => t.name).join(", ")}
+                    </code>{" "}
+                    {authType === "none"
+                      ? "(blocked)"
+                      : "(requires Ask approval by default)"}
+                  </>
+                ) : (
+                  "None"
+                )}
               </div>
             </div>
           )

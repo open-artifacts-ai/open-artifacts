@@ -1473,7 +1473,8 @@ export function AskBlock({
         !ask.replacedBy,
     ),
   );
-  if (!ask || (ask.connectorApproval && !connectorsOn)) return null;
+  if (!ask) return null;
+  if (ask.connectorApproval && !connectorsOn) return body ?? null;
   // #2511: a withdrawn card (or one a newer card replaced) has no buttons and takes no picks.
   if (ask.withdrawn || ask.replacedBy) {
     const to = ask.withdrawn?.replacedBy;

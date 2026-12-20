@@ -42,6 +42,7 @@ export function AssistantConnectors({
   assistantKey?: string;
 }) {
   const q = useConnectors();
+  const connected = q.data?.connectors.filter((c) => c.status === "connected");
   return (
     <div className="connectors">
       <div className="assist-row">
@@ -58,11 +59,14 @@ export function AssistantConnectors({
                 Couldn't load connectors. Retry
               </button>
             )}
-            {q.data?.connectors
-              .filter((c) => c.status === "connected")
-              .map((c) => (
-                <Toggle key={c.id} connector={c} assistantKey={assistantKey} />
-              ))}
+            {connected?.length === 0 && (
+              <span className="text-[var(--oa-text-muted)]">
+                No connectors connected yet.
+              </span>
+            )}
+            {connected?.map((c) => (
+              <Toggle key={c.id} connector={c} assistantKey={assistantKey} />
+            ))}
           </div>
           <AppLink href="/settings/connectors" className="link-btn">
             Manage connectors in Settings →

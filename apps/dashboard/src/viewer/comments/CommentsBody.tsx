@@ -2126,6 +2126,76 @@ function CommentRowContent({
   );
   const roving = useRoving<HTMLParagraphElement>();
   const askHead = !!c.ask && mode !== "edit";
+  const commentBody =
+    mode === "edit" ? (
+      <CommentComposer
+        label="Edit comment"
+        actions={ACTIONS_PLAIN}
+        placeholder="Edit comment"
+        submit="Save"
+        initial={c.body}
+        autoFocus
+        onCancel={() => setMode("view")}
+        onSubmit={async (body) => {
+          await edit.mutateAsync({
+            thread: thread.id,
+            comment: c.id,
+            body,
+          });
+          setMode("view");
+        }}
+      />
+    ) : c.ask ? (
+      <AskBlock
+        artifactId={api.artifactId}
+        thread={thread}
+        c={c}
+        next={nextAsk ? () => api.reveal(nextAsk) : undefined}
+        reply={api.canComment ? replyHere : undefined}
+        openCard={(id) => {
+          const to = api.threads.find((x) =>
+            x.comments.some((k) => k.id === id),
+          );
+          if (to) api.reveal(to.id);
+        }}
+        guest={api.guest}
+        outsider={api.outsider && !api.guest}
+        from={false}
+        boxed={false}
+        body={
+          <div className="break-words" {...roving}>
+            <MentionedText
+              body={c.body}
+              mentions={mentionsWithPeople(c)}
+              requestFacts={c.requestFacts}
+              guest={api.guest}
+              marks={marks}
+              createdAt={c.createdAt}
+            />
+          </div>
+        }
+      />
+    ) : (
+      <>
+        {c.body !== "" && (
+          <div className={`break-words ${CTXT}`} {...roving}>
+            <MentionedText
+              body={c.body}
+              mentions={mentionsWithPeople(c)}
+              requestFacts={c.requestFacts}
+              guest={api.guest}
+              marks={marks}
+              createdAt={c.createdAt}
+            />
+          </div>
+        )}
+        <CommentPictures
+          artifactId={api.artifactId}
+          c={c}
+          who={{ name: c.author.name, when: versionDate(c.createdAt) }}
+        />
+      </>
+    );
   return (
     <li
       className={`group/comment relative flex flex-col gap-1 transition-opacity${
@@ -2263,77 +2333,16 @@ function CommentRowContent({
             </div>
           </div>
         )}
-        {!api.guest && !api.outsider && isHostedAiAuthor(c.author) && (
-          <ConnectorActivity artifactId={api.artifactId} comment={c} />
-        )}
-        {mode === "edit" ? (
-          <CommentComposer
-            label="Edit comment"
-            actions={ACTIONS_PLAIN}
-            placeholder="Edit comment"
-            submit="Save"
-            initial={c.body}
-            autoFocus
-            onCancel={() => setMode("view")}
-            onSubmit={async (body) => {
-              await edit.mutateAsync({
-                thread: thread.id,
-                comment: c.id,
-                body,
-              });
-              setMode("view");
-            }}
-          />
-        ) : c.ask ? (
-          <AskBlock
+        {!api.guest && !api.outsider && isHostedAiAuthor(c.author) ? (
+          <ConnectorActivity
             artifactId={api.artifactId}
-            thread={thread}
-            c={c}
-            next={nextAsk ? () => api.reveal(nextAsk) : undefined}
-            reply={api.canComment ? replyHere : undefined}
-            openCard={(id) => {
-              const to = api.threads.find((x) =>
-                x.comments.some((k) => k.id === id),
-              );
-              if (to) api.reveal(to.id);
-            }}
-            guest={api.guest}
-            outsider={api.outsider && !api.guest}
-            from={false}
-            boxed={false}
-            body={
-              <div className="break-words" {...roving}>
-                <MentionedText
-                  body={c.body}
-                  mentions={mentionsWithPeople(c)}
-                  requestFacts={c.requestFacts}
-                  guest={api.guest}
-                  marks={marks}
-                  createdAt={c.createdAt}
-                />
-              </div>
-            }
-          />
+            threadId={thread.id}
+            comment={c}
+          >
+            {commentBody}
+          </ConnectorActivity>
         ) : (
-          <>
-            {c.body !== "" && (
-              <div className={`break-words ${CTXT}`} {...roving}>
-                <MentionedText
-                  body={c.body}
-                  mentions={mentionsWithPeople(c)}
-                  requestFacts={c.requestFacts}
-                  guest={api.guest}
-                  marks={marks}
-                  createdAt={c.createdAt}
-                />
-              </div>
-            )}
-            <CommentPictures
-              artifactId={api.artifactId}
-              c={c}
-              who={{ name: c.author.name, when: versionDate(c.createdAt) }}
-            />
-          </>
+          commentBody
         )}
         <ReactionPills
           reactions={c.reactions}

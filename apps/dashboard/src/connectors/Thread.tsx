@@ -4,12 +4,19 @@ import type {
   ConnectorPrompt,
   ConnectorWriteApprovalMeta,
 } from "@oa/shared";
+import type { ReactNode } from "react";
 import { useConnectorOAuth, useTurnActivity } from "../api/connectors";
 import { useFlag } from "../api/useFlag";
 import { AppLink } from "../library/AppLink";
 import "./connectors.css";
 
-function Recovery({ prompt }: { prompt: ConnectorPrompt }) {
+function ConnectorRecovery({
+  prompt,
+  returnTo,
+}: {
+  prompt: ConnectorPrompt;
+  returnTo: string;
+}) {
   const oauth = useConnectorOAuth();
   const expired = prompt.kind === "expired";
   const target =
@@ -19,13 +26,13 @@ function Recovery({ prompt }: { prompt: ConnectorPrompt }) {
         ? { presetId: prompt.presetId }
         : null;
   return (
-    <div className="my-2 flex flex-wrap gap-2">
+    <div className="connectors my-2 flex flex-wrap gap-2">
       {target && (
         <button
           type="button"
           className="btn primary sm"
           disabled={oauth.isPending}
-          onClick={() => oauth.mutate(target)}
+          onClick={() => oauth.mutate({ ...target, returnTo })}
         >
           {expired ? "Reconnect" : "Connect"} {prompt.connectorName}
         </button>
@@ -39,33 +46,51 @@ function Recovery({ prompt }: { prompt: ConnectorPrompt }) {
   );
 }
 
-export function ConnectorActivity({
-  artifactId,
-  comment,
-}: {
-  artifactId: string;
-  comment: Comment;
-}) {
-  const enabled = useFlag("ai.connectors");
-  const activity = useTurnActivity(artifactId, comment.id);
-  if (!enabled) return null;
-  const prompt = comment.connectorPrompt ?? activity?.connectorPrompt;
-  const trace = (comment.connectorTrace ?? activity?.connectorTrace)
+function ConnectorTrace({ entries }: { entries: Comment["connectorTrace"] }) {
+  const trace = entries
     ?.map(
       (t) =>
         `${t.action === "read" ? "Read" : "Write"} ${t.connectorName} · ${t.summary}`,
     )
     .join(" · ");
-  if (!trace && !prompt) return null;
-  return (
+  return trace ? (
     <div className="connectors">
-      {trace && (
-        <div className="trace-pill" title={trace}>
-          <span className="truncate">{trace}</span>
-        </div>
-      )}
-      {prompt && <Recovery prompt={prompt} />}
+      <div className="trace-pill" title={trace}>
+        <span className="truncate">{trace}</span>
+      </div>
     </div>
+  ) : null;
+}
+
+export function ConnectorActivity({
+  artifactId,
+  threadId,
+  comment,
+  children,
+}: {
+  artifactId: string;
+  threadId: string;
+  comment: Comment;
+  children: ReactNode;
+}) {
+  const enabled = useFlag("ai.connectors");
+  const activity = useTurnActivity(artifactId, comment.id);
+  const prompt = comment.connectorPrompt ?? activity?.connectorPrompt;
+  return (
+    <>
+      {enabled && (
+        <ConnectorTrace
+          entries={comment.connectorTrace ?? activity?.connectorTrace}
+        />
+      )}
+      {children}
+      {enabled && prompt && (
+        <ConnectorRecovery
+          prompt={prompt}
+          returnTo={`/a/${encodeURIComponent(artifactId)}?thread=${encodeURIComponent(threadId)}`}
+        />
+      )}
+    </>
   );
 }
 
@@ -74,7 +99,7 @@ function summary(meta: ConnectorWriteApprovalMeta) {
     `Connector: ${meta.connectorName} (Personal${meta.accountLabel ? ` · ${meta.accountLabel}` : ""})`,
     `Tool:      ${meta.toolName} (${meta.callCount} ${meta.callCount === 1 ? "call" : "calls"})`,
     ...Object.entries(meta.argsSummary).map(
-      ([k, v]) => `${k}: ${JSON.stringify(v)}`,
+      ([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`,
     ),
     ...(meta.items ?? []).map((text, i) => `${i + 1}. ${text}`),
   ].join("\n");
