@@ -35,6 +35,10 @@ create table if not exists comments (
   author text not null, created_at text not null, edited_at text, recorded_at text, deleted_at text
 );
 create index if not exists comments_thread on comments (thread_id, created_at);
+create table if not exists assistant_asks (
+  comment_id text primary key references comments(id) on delete cascade,
+  task text not null, consumed integer not null default 0
+);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
@@ -189,6 +193,8 @@ export type StoredAsk = {
   /** Immutable same-member roster entries. Never addressees or participants. */
   notify?: StoredAgent[];
   answer?: {
+    /** A notification pick cannot start a continuation, even if it races settlement. */
+    notificationApproval?: true;
     /** IDs the bus accepted for this decision, for unsend and work choices. */
     recipients?: string[];
     optionId: string;
@@ -2009,6 +2015,10 @@ export function deleteExtras(
     "threadId" in by
       ? (["thread_id", by.threadId] as const)
       : (["comment_id", by.commentId] as const);
+  sql.exec(
+    `delete from assistant_asks where comment_id in (select comment_id from comment_asks where ${col} = ?)`,
+    v,
+  );
   sql.exec(
     `delete from comment_ask_picks where comment_id in (select comment_id from comment_asks where ${col} = ?)`,
     v,

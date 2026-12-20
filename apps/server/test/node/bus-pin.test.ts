@@ -6,6 +6,7 @@ import {
   BUS_PIN_MIN,
   integrityOf,
   pinVersionFor,
+  resolveBuildPin,
   resolvePin,
   resolvePinRequired,
   resolvePinWithFallback,
@@ -282,6 +283,46 @@ describe("resolvePinWithFallback (the release run, #2543)", () => {
     },
   });
 
+  it("emit-version skips an intentionally absent version without a warning", async () => {
+    const asked: string[] = [];
+    const r = await resolveBuildPin(
+      "0.189.0",
+      { BUS_PIN_REQUIRED: "1", BUS_PUBLISH_EXPECTED: "false" },
+      only(["0.188.0"], asked),
+    );
+    expect(asked).toEqual(["0.188.0"]);
+    expect(r.pin?.version).toBe("0.188.0");
+    expect(r.log).not.toContain("::warning::");
+    expect(
+      (
+        await resolveBuildPin(
+          "0.189.0",
+          { BUS_PUBLISH_EXPECTED: "false" },
+          only(["0.187.0"]),
+        )
+      ).pin,
+    ).toBeNull();
+  });
+  it("optional emit-version builds verify the latest previous bus on a missing stable tag", async () => {
+    const asked: string[] = [];
+    const deps = only(["0.188.0"], asked);
+    const r = await resolveBuildPin(
+      "0.189.0",
+      {},
+      {
+        ...deps,
+        fetchRelease: async (v) => {
+          if (v === "0.189.0") {
+            asked.push(v);
+            throw new Error("404");
+          }
+          return deps.fetchRelease(v);
+        },
+      },
+    );
+    expect(asked).toEqual(["0.189.0", "0.188.0"]);
+    expect(r.pin?.version).toBe("0.188.0");
+  });
   it("its own release verifies: no fallback", async () => {
     const r = await resolvePinWithFallback("0.188.0", only(["0.188.0"]), o());
     expect(r.pin?.version).toBe("0.188.0");

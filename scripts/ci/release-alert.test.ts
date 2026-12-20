@@ -158,6 +158,21 @@ describe("release alerts by destination", () => {
     expect(run([], [...npm, pin], { stable: true })).toEqual([]);
   });
 
+  it("only accepts explicit no-change evidence and leaves old npm gaps open", () => {
+    const skipped = job("pack-npm", "skipped");
+    const scope = job("bus-scope", "success", "Record unchanged bus");
+    expect(
+      run([issue(4, "npm")], [scope, skipped, pin], { stable: true }),
+    ).toEqual([]);
+    for (const jobs of [
+      [job("bus-scope"), skipped],
+      [scope, job("pack-npm")],
+    ]) {
+      expect(run([], [...jobs, pin], { stable: true })).toEqual([
+        expect.stringContaining("(npm)"),
+      ]);
+    }
+  });
   it("holds mixed and ambiguous legacy alerts including #3258", () => {
     expect(
       run(
