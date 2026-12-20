@@ -36,7 +36,6 @@ import {
   type HelloResult,
   habitsOff,
   isNamedPipePath,
-  isValidPid,
   isWellFormed,
   lateDeliveredText,
   probeLivePipe,
