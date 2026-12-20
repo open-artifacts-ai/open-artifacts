@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.563.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.562.0...v0.563.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** publish native Slides with private presenter notes ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5400](https://github.com/open-artifacts-ai/open-artifacts/issues/5400)) ([dcc68ab](https://github.com/open-artifacts-ai/open-artifacts/commit/dcc68abec6cac106c87fee85b0e5817c3df28b0d))
+
 ## [0.562.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.561.0...v0.562.0) (2026-12-20)
 
 
