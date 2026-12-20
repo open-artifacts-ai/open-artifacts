@@ -44,6 +44,7 @@ import {
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
 import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
+import { desktopUpdater, signedUpdater } from "./desktop-updater.ts";
 import { createFindBar } from "./find-bar.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
@@ -165,6 +166,7 @@ export interface ElectronTrayLike {
 }
 
 export interface ElectronModuleLike {
+  autoUpdater?: Parameters<typeof desktopUpdater>[2];
   screen?: {
     getPrimaryDisplay(): { workArea: Rect };
     getAllDisplays?(): { workArea: Rect }[];
@@ -1335,9 +1337,31 @@ export async function bootElectronDesktop(
       .showMessageBox({ type: "info", message, detail: "", buttons: ["OK"] })
       .catch(() => {});
   };
-  // Use the same complete, stable promotion as the download page. This
-  // command checks availability only and never downloads or executes code.
-  function checkUpdates() {
+  // Keep the manual release dialog available while checking signing eligibility.
+  let updates = desktopUpdater(undefined, () => {});
+  const initialized = signedUpdater(isPackaged, platform, resourcesDir).then(
+    (native) => {
+      if (!native) return;
+      updates = desktopUpdater(
+        native,
+        () =>
+          mainWindow.webContents.send("app:state-changed", {
+            update: updates.state(),
+          }),
+        platform === "darwin" ? electron.autoUpdater : undefined,
+      );
+    },
+  );
+  async function checkUpdates() {
+    await initialized;
+    if (updates.state().automatic) {
+      await updates.check();
+      const state = updates.state();
+      if (state.status === "up-to-date") notice("Open Artifacts is up to date");
+      if (state.status === "error")
+        notice("Unable to update. Please try again later.");
+      return state;
+    }
     return showUpdates().catch((error) => {
       logDesktop(busHome, "update failed");
       throw error;
@@ -1360,7 +1384,7 @@ export async function bootElectronDesktop(
           ? "Open Artifacts is up to date"
           : "Open Artifacts Desktop",
       detail: `Installed ${version} · Latest stable ${release.version}`,
-      buttons: ["OK", "Release Notes"],
+      buttons: ["OK", "Downloads and Release Notes"],
     });
     if (
       choice &&
@@ -1871,14 +1895,14 @@ export async function bootElectronDesktop(
     },
     appHost: {
       checkUpdates,
+      updateState: () => updates.state(),
       quitNow: () => {
         quitting = true;
         app.quit();
       },
       restartToUpdate: async () => {
         quitting = true;
-        app.quit();
-        return { ok: true };
+        return { ok: updates.install() };
       },
     },
     trayHost,
@@ -2190,7 +2214,9 @@ export async function bootElectronDesktop(
     (e as { preventDefault?: () => void } | undefined)?.preventDefault?.();
     void runtime.handleCloseAttempt();
   });
+  let stopUpdates: (() => void) | undefined;
   app.on("will-quit", () => {
+    stopUpdates?.();
     connectors.reset();
     signInRunSeq += 1;
     if (activeSignInSession) {
@@ -2217,5 +2243,12 @@ export async function bootElectronDesktop(
     startupLink = undefined;
   }
   runtime.start();
+  void initialized.then(() => {
+    if (quitting || !updates.state().automatic) return;
+    mainWindow.webContents.send("app:state-changed", {
+      update: updates.state(),
+    });
+    stopUpdates = updates.start();
+  });
   return { runtime };
 }

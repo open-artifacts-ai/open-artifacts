@@ -631,8 +631,16 @@ describe("Electron main-process DesktopRuntime orchestrator", {
     expect(blockedRestart.blockedByDirtyTabs).toBe(true);
     expect(first.restartToUpdate).not.toHaveBeenCalled();
 
-    first.runtime.tabManager.markTabDirty(tab.id, false);
+    await first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+      decision: "cancel",
+    });
+    expect(first.restartToUpdate).not.toHaveBeenCalled();
     await first.ipcHandlers.get("app:restart-to-update")?.(VALID_EVENT, {});
+    expect(first.restartToUpdate).not.toHaveBeenCalled();
+    first.runtime.tabManager.markTabDirty(tab.id, false);
+    await first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+      decision: "wait-and-save",
+    });
     expect(first.busStop).toHaveBeenCalledTimes(1);
     expect(first.restartToUpdate).toHaveBeenCalledTimes(1);
 

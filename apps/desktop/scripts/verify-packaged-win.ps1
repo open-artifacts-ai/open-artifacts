@@ -63,6 +63,12 @@ $previousExe = $env:OA_DESKTOP_WIN_EXE
 try {
   Invoke-Silent $setup.FullName
   if ($env:WIN_SIGN_MODE -in 'azure', 'pfx') {
+    $config = Get-Content -Raw -LiteralPath (Join-Path $appDir 'resources/app-update.yml') | ConvertFrom-Json
+    $publisher = (Get-AuthenticodeSignature -LiteralPath $exe).SignerCertificate.Subject
+    if (!$publisher -or $config.publisherName -ne $publisher -or
+        (Get-AuthenticodeSignature -LiteralPath $setup.FullName).SignerCertificate.Subject -ne $publisher) {
+      throw 'Updater publisher does not match signed Windows binaries'
+    }
     $files = @($uninstaller)
     $payload = @('Open Artifacts.exe')
     if ($env:WIN_SIGN_MODE -eq 'azure') { $payload += 'resources\runtime\node.exe' }

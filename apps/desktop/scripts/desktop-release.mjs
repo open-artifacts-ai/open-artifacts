@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   installers,
@@ -48,75 +48,138 @@ export function verifyRelease(release, files, version) {
     parseDesktopRelease({ ...release, assets })?.version !== version
   )
     throw new Error("Desktop release does not match the verified installers");
+}
 
-  // The download parser rejects mixed versions. Only prune older managed
-  // installers and their sidecars, and only after checking the new uploads.
-  return release.assets
-    .map((a) => a.name)
-    .filter((name) => {
-      const match = /^Open-Artifacts-\d+\.\d+\.\d+-(.+)$/.exec(name);
-      return (
-        match &&
-        !expected.has(name) &&
-        installers.some(
-          ({ suffix }) =>
-            match[1] === suffix || match[1] === `${suffix}.sha256`,
-        )
-      );
+export async function releaseFiles(dir, version) {
+  const files = installers.flatMap(({ id }) =>
+    checkInstaller(join(dir, id), id, version),
+  );
+  const { buildBlockMap } = await import(
+    "app-builder-lib/out/targets/blockmap/blockmap.js"
+  );
+  function add(path, bytes) {
+    const name = basename(path);
+    files.push({ name, path, digest: hash(bytes) });
+  }
+  function entry(path, bytes) {
+    return {
+      url: basename(path),
+      size: bytes.length,
+      sha512: createHash("sha512").update(bytes).digest("base64"),
+    };
+  }
+  function manifest(name, entries) {
+    const path = join(dir, name);
+    const bytes = JSON.stringify({
+      version,
+      files: entries,
+      path: entries[0].url,
+      sha512: entries[0].sha512,
     });
+    writeFileSync(path, bytes);
+    add(path, bytes);
+  }
+  const mac = ["mac-arm64", "mac-x64"].map((id) => {
+    const path = join(dir, id, `Open-Artifacts-${version}-${id}.zip`);
+    const bytes = readFileSync(path);
+    if (
+      !bytes.length ||
+      readFileSync(`${path}.sha256`, "utf8") !==
+        `${hash(bytes)}  ${basename(path)}\n`
+    )
+      throw new Error("Invalid ZIP checksum");
+    add(path, bytes);
+    return entry(path, bytes);
+  });
+  const setup = files.find((f) => f.name.endsWith(".exe")).path;
+  const blockmap = `${setup}.blockmap`;
+  await buildBlockMap(setup, "gzip", blockmap);
+  add(blockmap, readFileSync(blockmap));
+  manifest("latest.yml", [entry(setup, readFileSync(setup))]);
+  manifest("latest-mac.yml", mac);
+  return files;
 }
 
 function gh(...args) {
   return execFileSync("gh", args, { encoding: "utf8" });
 }
 
-export function publishRelease(dir, version, sha, run = gh) {
-  const files = installers.flatMap(({ id }) =>
-    checkInstaller(join(dir, id), id, version),
-  );
-  const paths = files.map(({ path }) => path);
-  const title = `Open Artifacts Desktop ${version}`;
-  const metadata = [
-    "--title",
-    title,
-    "--notes",
-    `Desktop build from ${sha}.`,
-    "--latest=false",
-  ];
-  let exists = false;
+export async function publishRelease(dir, version, sha, run = gh) {
+  const files = await releaseFiles(dir, version);
+  const api = "repos/{owner}/{repo}/releases/";
+  const idFor = (name) =>
+    JSON.parse(run("release", "view", name, "--json", "databaseId")).databaseId;
+  let previous;
   try {
-    run("release", "view", tag, "--json", "tagName");
-    exists = true;
+    previous = idFor(tag);
   } catch (error) {
     if (!/release not found/i.test(error.stderr?.toString() ?? "")) throw error;
   }
-  if (exists) {
-    run("release", "upload", tag, ...paths, "--clobber");
-    run(
-      "release",
-      "edit",
-      tag,
-      "--draft=false",
-      "--prerelease=false",
-      ...metadata,
-    );
-  } else {
-    run("release", "create", tag, ...paths, "--target", sha, ...metadata);
-  }
-
-  const readRelease = () =>
-    JSON.parse(run("api", `repos/{owner}/{repo}/releases/tags/${tag}`));
-  const obsolete = verifyRelease(readRelease(), files, version);
-  for (const name of obsolete)
-    run("release", "delete-asset", tag, name, "--yes");
-  const release = readRelease();
+  // Upload every asset off-channel. A failed upload leaves stable untouched.
+  const runId = process.env.GITHUB_RUN_ID ?? sha;
+  const attempt = process.env.GITHUB_RUN_ATTEMPT ?? 1;
+  const candidate = `desktop-candidate-${version}-${runId}-${attempt}`;
+  run(
+    "release",
+    "create",
+    candidate,
+    ...files.map((f) => f.path),
+    "--draft",
+    "--target",
+    sha,
+    "--title",
+    `Open Artifacts Desktop ${version}`,
+    "--notes",
+    `Desktop build from ${sha}.`,
+  );
+  const id = idFor(candidate);
+  const draft = JSON.parse(run("api", api + id));
   if (
-    parseDesktopRelease(release)?.version !== version ||
-    verifyRelease(release, files, version).length
+    !draft.draft ||
+    draft.tag_name !== candidate ||
+    draft.assets.length !== files.length ||
+    files.some(
+      (file) =>
+        !draft.assets.some(
+          (asset) =>
+            asset.name === file.name &&
+            asset.state === "uploaded" &&
+            asset.digest === `sha256:${file.digest}`,
+        ),
+    )
   )
-    throw new Error(
-      "Published desktop-stable release failed the download check",
+    throw new Error("Incomplete desktop draft");
+  // GitHub has no multi-asset swap. Move the old release aside as a
+  // recoverable draft, then expose the complete set in one publish request.
+  function edit(id, name, draft) {
+    run(
+      "api",
+      "--method",
+      "PATCH",
+      api + id,
+      "-f",
+      `tag_name=${name}`,
+      "-F",
+      `draft=${draft}`,
+      ...(draft ? [] : ["-f", "make_latest=false"]),
     );
+  }
+  if (previous) edit(previous, `desktop-previous-${previous}`, true);
+  try {
+    edit(id, tag, false);
+    const live = JSON.parse(run("api", `${api}tags/${tag}`));
+    if (live.id !== id || parseDesktopRelease(live)?.version !== version)
+      throw new Error(
+        "Published desktop-stable release failed the download check",
+      );
+    verifyRelease(live, files, version);
+  } catch (error) {
+    if (previous) {
+      edit(id, candidate, true);
+      edit(previous, tag, false);
+    }
+    throw error;
+  }
 }
 
 if (
@@ -134,7 +197,7 @@ if (
       throw new Error(
         "Expected the desktop release repository and a source commit",
       );
-    publishRelease(releaseDir, version, SOURCE_SHA);
+    await publishRelease(releaseDir, version, SOURCE_SHA);
   } else {
     checkInstaller(join(releaseDir, target), target, version);
   }

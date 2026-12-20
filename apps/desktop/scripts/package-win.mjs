@@ -24,6 +24,7 @@ import {
   resolveDesktopVersion,
 } from "./package-mac.mjs";
 import { stageBusRuntime } from "./stage-bus.mjs";
+import { writeUpdateConfig } from "./update-config.mjs";
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(SCRIPTS_DIR);
@@ -393,6 +394,20 @@ export async function packageWinApp(opts = {}) {
   } else {
     await stageWindowsApp(desktopRoot, version);
     sign?.(exePath);
+  }
+  if (opts.preSignedApp || sign || opts.azure) {
+    const publisher = (opts.runPublisherCheck ?? execFileSync)(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$s=Get-AuthenticodeSignature -LiteralPath $env:OA_EXE; if ($s.Status -eq 'Valid') { $s.SignerCertificate.Subject }",
+      ],
+      { encoding: "utf8", env: { ...process.env, OA_EXE: exePath } },
+    ).trim();
+    if (!publisher) throw new Error("Missing verified Windows publisher");
+    writeUpdateConfig(join(appOutDir, "resources"), publisher);
   }
   const installer = opts.installer
     ? await buildWindowsInstaller(

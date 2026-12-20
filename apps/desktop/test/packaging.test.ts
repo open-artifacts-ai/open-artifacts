@@ -498,8 +498,14 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
         desktopRoot,
         version: "1.2.3",
         installer: true,
+        runPublisherCheck: () => "CN=Fixture",
         azure: true,
       });
+      expect(
+        JSON.parse(
+          readFileSync(join(staged, "resources/app-update.yml"), "utf8"),
+        ).publisherName,
+      ).toBe("CN=Fixture");
       expect(build).toHaveBeenCalledOnce();
       expect(existsSync(`${setup}.sha256`)).toBe(false);
       for (const file of files) {
