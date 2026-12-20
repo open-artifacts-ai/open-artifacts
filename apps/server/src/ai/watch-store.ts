@@ -4,6 +4,8 @@ import { stmt } from "../db/stmt.js";
 import { ApiError } from "../http/errors.js";
 
 export const MAX_ACTIVE_WATCHES = 5;
+export const MAX_PENDING_EVENTS = 3;
+export const WATCH_COOLDOWN_MS = 120000;
 const key = z.string().min(1).max(128);
 export const NewWatch = z.strictObject({
   operation: key,
@@ -189,9 +191,10 @@ export async function enqueueWatchEvent(
     `insert into assistant_watch_events (watch,delivery,occurred)
     select id,?2,?3 from assistant_watches where id=?1 and state='watching'
       and created<?3 and ?3<=?4 and expires>?4
+      and (select count(*) from assistant_watch_events where watch=?1 and claimed is null)<?5
     on conflict(watch,delivery) do nothing returning watch`,
   )
-    .bind(id, delivery, occurred, now)
+    .bind(id, delivery, occurred, now, MAX_PENDING_EVENTS)
     .first());
 }
 
@@ -219,8 +222,9 @@ export async function claimWatchEvent(
       `update assistant_watches set reserved=?2,started=?3,running=(
         select delivery from assistant_watch_events where watch=?1 and claimed is null order by occurred,delivery limit 1
       ) where id=?1 and state='watching' and running is null and expires>?3 and used+?2<=cap
+      and not exists (select 1 from assistant_watch_events where watch=?1 and claimed>?4)
       and exists (select 1 from assistant_watch_events where watch=?1 and claimed is null) returning *`,
-    ).bind(id, bound, now),
+    ).bind(id, bound, now, now - WATCH_COOLDOWN_MS),
     stmt(
       db,
       `update assistant_watch_events set claimed=?2 where watch=?1 and claimed is null
@@ -243,6 +247,23 @@ export function runningWatch(
   )
     .bind(id, delivery, now, now - 120000)
     .first<Watch>();
+}
+
+// Only before inference, and only while the same claim is still held.
+// Leave the receipt queued for the next tick without increasing its cost.
+export async function deferWatch(db: D1Database, id: string, delivery: string) {
+  await db.batch([
+    stmt(
+      db,
+      `update assistant_watch_events set claimed=null where watch=?1 and delivery=?2
+      and exists(select 1 from assistant_watches where id=?1 and running=?2 and state='watching')
+      and (select count(*) from assistant_watch_events where watch=?1 and claimed is null)<?3`,
+    ).bind(id, delivery, MAX_PENDING_EVENTS),
+    stmt(
+      db,
+      `update assistant_watches set running=null,started=null,reserved=0 where id=?1 and running=?2`,
+    ).bind(id, delivery),
+  ]);
 }
 
 export async function settleWatch(

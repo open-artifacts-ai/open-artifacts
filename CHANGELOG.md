@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.562.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.561.0...v0.562.0) (2026-12-20)
+
+
+### Features
+
+* **billing,pricing,ai:** adopt Offer v2 pricing, credits, packs, multipliers, and DPA + $0-overage caps ([#5416](https://github.com/open-artifacts-ai/open-artifacts/issues/5416)) ([e5a5e67](https://github.com/open-artifacts-ai/open-artifacts/commit/e5a5e672cbf15dba43d69deab979e8b97c6a7aee))
+
+
+### Bug Fixes
+
+* **ai,comments:** stop @Assistant from bouncing back after removal ([#5415](https://github.com/open-artifacts-ai/open-artifacts/issues/5415)) ([#5417](https://github.com/open-artifacts-ai/open-artifacts/issues/5417)) ([c4c4695](https://github.com/open-artifacts-ai/open-artifacts/commit/c4c469544adabe3d69bcd5385c2a028b627dbf92))
+
+## [0.561.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.560.0...v0.561.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** create folders and guard renames against concurrent changes ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5399](https://github.com/open-artifacts-ai/open-artifacts/issues/5399)) ([9cfe60c](https://github.com/open-artifacts-ai/open-artifacts/commit/9cfe60c56ab2b6d45617834ced3caa001ede6660))
+* **ai:** deliver bounded event updates for explicit watches ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5397](https://github.com/open-artifacts-ai/open-artifacts/issues/5397)) ([4abe987](https://github.com/open-artifacts-ai/open-artifacts/commit/4abe987f5c70ac32ab5f2b6126f61e9fd4f4ba99))
+
+
+### Bug Fixes
+
+* **ai:** bind Draft with AI to one requested new page ([#5366](https://github.com/open-artifacts-ai/open-artifacts/issues/5366)) ([#5406](https://github.com/open-artifacts-ai/open-artifacts/issues/5406)) ([987e2db](https://github.com/open-artifacts-ai/open-artifacts/commit/987e2db6dfdea7b5a2719c01dc54821345731f58))
+
 ## [0.560.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.559.0...v0.560.0) (2026-12-20)
 
 

@@ -190,7 +190,7 @@ export function useAiCredits(enabled: boolean, limit = 20) {
   });
 }
 
-/** Create a Stripe Checkout session for a prepaid AI credit pack ($5 or $20). */
+/** Create a Stripe Checkout session for a prepaid AI credit pack ($10 or $24). */
 export function useAiCreditsCheckout() {
   return useMutation({
     mutationFn: (input: AiCreditsCheckoutInput) =>

@@ -1,7 +1,9 @@
 import {
+  AI_CREDIT_PACK_USD_VALUES,
   type AiCreditPackUsd,
   type AiCreditsLedgerEntry,
   type BillingTier,
+  getAiCreditPack,
   MICRO_USD_PER_AI_CREDIT,
   MICRO_USD_PER_USD,
   microUsdToCredits,
@@ -30,6 +32,7 @@ const PLAN_TILES: readonly {
   name: string;
   price: string;
   allowance: string;
+  includedNote?: string;
 }[] = [
   {
     tier: "free",
@@ -40,27 +43,30 @@ const PLAN_TILES: readonly {
   {
     tier: "solo",
     name: "Solo",
-    price: "$1 / mo",
-    allowance: "40 credits / mo",
+    price: "$5 / mo",
+    allowance: "200 credits / mo",
+    includedNote: "GDPR DPA · $0 overage cap",
   },
   {
     tier: "team",
     name: "Team",
-    price: "$10 / member / mo",
-    allowance: "400 credits / mo",
+    price: "$10 / creator / mo",
+    allowance: "400 credits / creator / mo",
+    includedNote: "GDPR DPA · $0 overage cap",
   },
   {
     tier: "business",
     name: "Business",
-    price: "$25 / member / mo",
-    allowance: "1,000 credits / mo",
+    price: "$25 / creator / mo",
+    allowance: "1,000 credits / creator / mo",
+    includedNote: "GDPR DPA · $0 overage cap",
   },
 ] as const;
 
 const CAP_OPTIONS: readonly { microUsd: number; label: string }[] = [
-  { microUsd: 20 * MICRO_USD_PER_USD, label: "4,000 credits ($20/mo)" },
-  { microUsd: 50 * MICRO_USD_PER_USD, label: "10,000 credits ($50/mo)" },
-  { microUsd: 100 * MICRO_USD_PER_USD, label: "20,000 credits ($100/mo)" },
+  { microUsd: 24 * MICRO_USD_PER_USD, label: "$24/mo" },
+  { microUsd: 48 * MICRO_USD_PER_USD, label: "$48/mo" },
+  { microUsd: 100 * MICRO_USD_PER_USD, label: "$100/mo" },
 ] as const;
 
 const PLAN_DISPLAY_NAME: Record<BillingTier, string> = {
@@ -263,7 +269,9 @@ export function AiCreditsCard() {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
             1 credit = 1 DeepSeek v4.1 Flash response. Frontier models use more
-            credits per response. Connected local harnesses are always free.
+            credits per response. All paid plans include a Standard GDPR DPA and
+            a default $0-overage hard spend cap. Connected local harnesses are
+            always free.
           </p>
           <HostedAiModelBadge hosted model="deepseek" />
         </div>
@@ -365,6 +373,7 @@ export function AiCreditsCard() {
                         {isCurrent ? " · Current" : ""}
                       </span>
                       <strong>{tile.allowance}</strong>
+                      {tile.includedNote && <span>{tile.includedNote}</span>}
                     </div>
                   );
                 })}
@@ -385,7 +394,11 @@ export function AiCreditsCard() {
                   <Button
                     key={pack.packUsd}
                     size="sm"
-                    variant={pack.packUsd === 5 ? "default" : "outline"}
+                    variant={
+                      pack.packUsd === AI_CREDIT_PACK_USD_VALUES[0]
+                        ? "default"
+                        : "outline"
+                    }
                     disabled={checkout.isPending}
                     onClick={() => buyPack(pack.packUsd)}
                   >
@@ -416,8 +429,10 @@ export function AiCreditsCard() {
                     className={`block text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)] ${autoReload.isPending ? "cursor-default" : "cursor-pointer"}`}
                   >
                     Auto-reload{" "}
-                    {data.autoReload.packUsd === 20 ? "4,000" : "1,000"} credits
-                    (${data.autoReload.packUsd}) below{" "}
+                    {getAiCreditPack(
+                      data.autoReload.packUsd,
+                    ).packCredits.toLocaleString("en-US")}{" "}
+                    credits (${data.autoReload.packUsd}) below{" "}
                     {microUsdToCredits(
                       data.autoReload.thresholdMicroUsd,
                     ).toLocaleString("en-US")}{" "}
@@ -425,13 +440,13 @@ export function AiCreditsCard() {
                   </label>
                   <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
                     {data.autoReload.enabled
-                      ? `On. Automatically adds ${data.autoReload.packUsd === 20 ? "4,000" : "1,000"} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits (up to ${microUsdToCredits(data.autoReload.monthlyCapMicroUsd).toLocaleString("en-US")} credits / $${Math.round(data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD)}/mo).`
-                      : "Off. You will see an inline prompt if credits run out."}
+                      ? `On. Automatically adds ${getAiCreditPack(data.autoReload.packUsd).packCredits.toLocaleString("en-US")} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits (up to $${Math.round(data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD)}/mo purchase cap).`
+                      : "Off ($0 overage cap by default). You will only spend included credits and purchased packs unless you turn this on."}
                   </div>
                 </div>
               </div>
               <label className="oa-ai-cap-label text-[length:var(--oa-text-xs)] text-[var(--oa-text-2)]">
-                <span>Monthly cap</span>
+                <span>Monthly purchase cap</span>
                 <select
                   className="oa-ai-cap-select"
                   aria-label="Monthly auto-reload cap"
@@ -448,14 +463,11 @@ export function AiCreditsCard() {
                     (o) => o.microUsd === data.autoReload.monthlyCapMicroUsd,
                   ) && (
                     <option value={String(data.autoReload.monthlyCapMicroUsd)}>
-                      {microUsdToCredits(
-                        data.autoReload.monthlyCapMicroUsd,
-                      ).toLocaleString("en-US")}{" "}
-                      credits ($
+                      $
                       {Math.round(
                         data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD,
                       )}
-                      /mo)
+                      /mo
                     </option>
                   )}
                 </select>

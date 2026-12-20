@@ -18,6 +18,7 @@ import {
   AI_CREDIT_AUTO_RELOAD_DEFAULTS,
   AI_CREDIT_PACKS,
   AI_MODEL_CREDIT_WEIGHTS,
+  type AiConfirmedTopupPackUsd,
   type AiCreditLedgerKind,
   type AiCreditPackUsd,
   type AiCreditsAutoReloadPatch,
@@ -27,6 +28,8 @@ import {
   type BillingStatus,
   type BillingTier,
   BillingTierSchema,
+  expectedCreditMicroUsdForPackUsd,
+  getAiCreditPack,
   HOSTED_AI_DEFAULT_MODEL,
   type HostedAiCreditsExhaustedDetails,
   MICRO_USD_PER_AI_CREDIT,
@@ -103,17 +106,17 @@ export const MODEL_TARIFFS: Readonly<Record<string, ModelTariff>> =
 
 /**
  * Per-plan monthly included allowances in integer micro-USD (non-rollover):
- * - Free / Trial: $0.05 (50_000 micro-USD)
- * - Personal / Solo ($1/mo): $0.20 (200_000 micro-USD)
- * - Team ($10/member/mo): $2.00 / member (2_000_000 micro-USD per seat)
- * - Business ($25/member/mo): $5.00 / member (5_000_000 micro-USD per seat)
+ * - Free / Trial: $0.05 (50_000 micro-USD, 10 cr)
+ * - Personal / Solo ($5/mo): $1.00 (1_000_000 micro-USD, 200 cr)
+ * - Team ($10/creator/mo): $2.00 / creator (2_000_000 micro-USD, 400 cr per seat)
+ * - Business ($25/creator/mo): $5.00 / creator (5_000_000 micro-USD, 1,000 cr per seat)
  */
 export const PLAN_MONTHLY_ALLOWANCE_MICRO_USD: Readonly<
   Record<BillingTier, { microUsd: number; perMember: boolean }>
 > = {
   free: { microUsd: 50_000, perMember: false },
   trial: { microUsd: 50_000, perMember: false },
-  solo: { microUsd: 200_000, perMember: false },
+  solo: { microUsd: 1_000_000, perMember: false },
   team: { microUsd: 2_000_000, perMember: true },
   business: { microUsd: 5_000_000, perMember: true },
 };
@@ -547,7 +550,7 @@ function toAutoReloadView(
   ledgerMonthlySpentMicroUsd: number,
 ): AiCreditsAutoReloadView {
   const packUsd = (
-    row?.auto_reload_pack_usd === 20 ? 20 : 5
+    row?.auto_reload_pack_usd === 24 ? 24 : 10
   ) as AiCreditPackUsd;
   return {
     enabled: row ? row.auto_reload_enabled === 1 : false,
@@ -563,14 +566,16 @@ function toAutoReloadView(
   };
 }
 
-/** Read authoritative monthly auto-reload spend directly from immutable ai_credit_ledger. */
+/** Read authoritative monthly auto-reload purchase spend (billed USD micro-USD) from immutable ai_credit_ledger. */
 async function readMonthlyAutoReloadSpent(
   env: Env,
   scopeId: string,
   periodKey: string,
 ): Promise<number> {
   const row = await env.DB.prepare(
-    `SELECT COALESCE(SUM(amount_micro_usd), 0) AS total
+    `SELECT COALESCE(SUM(
+       COALESCE(CAST(json_extract(metadata_json, '$.packUsd') AS INTEGER) * 1000000, amount_micro_usd)
+     ), 0) AS total
      FROM ai_credit_ledger
      WHERE scope_id = ?1 AND kind = 'auto_reload' AND period_key = ?2`,
   )
@@ -790,7 +795,8 @@ export function evaluateAutoReload(
   snap: Pick<AiCreditBalanceSnapshot, "prepaidBalanceMicroUsd" | "autoReload">,
 ): AutoReloadRecommendation {
   const ar = snap.autoReload;
-  const creditMicroUsd = ar.packUsd * MICRO_USD_PER_USD;
+  const chargeMicroUsd = ar.packUsd * MICRO_USD_PER_USD;
+  const creditMicroUsd = getAiCreditPack(ar.packUsd).creditMicroUsd;
   if (!ar.enabled) {
     return {
       shouldReload: false,
@@ -811,7 +817,7 @@ export function evaluateAutoReload(
       reason: "above_threshold",
     };
   }
-  if (ar.monthlySpentMicroUsd + creditMicroUsd > ar.monthlyCapMicroUsd) {
+  if (ar.monthlySpentMicroUsd + chargeMicroUsd > ar.monthlyCapMicroUsd) {
     return {
       shouldReload: false,
       packUsd: ar.packUsd,
@@ -1379,7 +1385,7 @@ export async function updateAutoReloadConfig(
     .first<AccountRow>();
 
   const nextPackUsd = (patch.packUsd ??
-    (current?.auto_reload_pack_usd === 20 ? 20 : 5)) as AiCreditPackUsd;
+    (current?.auto_reload_pack_usd === 24 ? 24 : 10)) as AiCreditPackUsd;
   const nextThreshold =
     patch.thresholdMicroUsd ??
     current?.auto_reload_threshold_micro_usd ??
@@ -1429,7 +1435,7 @@ export async function updateAutoReloadConfig(
 export interface CreditPrepaidTopUpInput {
   scopeId?: string;
   userId?: string | null;
-  packUsd: AiCreditPackUsd;
+  packUsd: AiConfirmedTopupPackUsd;
   creditMicroUsd?: number;
   /** Unique idempotency key (e.g. `billing:session:<cs_id>`). */
   idempotencyKey: string;
@@ -1454,12 +1460,12 @@ export interface CreditPrepaidTopUpResult {
 }
 
 /**
- * Atomically and idempotently credit a `$5` or `$20` prepaid top-up (or
+ * Atomically and idempotently credit a `$10` or `$24` prepaid top-up (or
  * auto-reload) into `ai_credit_accounts` and append an immutable ledger row.
  *
  * Replays with the same `idempotencyKey` NEVER double-credit, even under
  * concurrent webhook deliveries. For `kind === "auto_reload"`, atomically
- * enforces `auto_reload_enabled = 1` and the monthly auto-reload cap!
+ * enforces `auto_reload_enabled = 1` and the monthly purchase cap in billed USD.
  */
 export async function creditPrepaidTopUp(
   env: Env,
@@ -1469,8 +1475,9 @@ export async function creditPrepaidTopUp(
   const now = input.now ?? Date.now();
   const periodKey = utcPeriodKey(now);
   const kind = input.kind ?? "prepaid_topup";
+  const chargeMicroUsd = input.packUsd * MICRO_USD_PER_USD;
   const creditMicroUsd =
-    input.creditMicroUsd ?? input.packUsd * MICRO_USD_PER_USD;
+    input.creditMicroUsd ?? expectedCreditMicroUsdForPackUsd(input.packUsd);
 
   if (!Number.isSafeInteger(creditMicroUsd) || creditMicroUsd <= 0) {
     throw new ApiError(
@@ -1490,8 +1497,9 @@ export async function creditPrepaidTopUp(
 
   if (kind === "auto_reload") {
     const enforceCap = input.enforceAutoReloadCap !== false;
-    // Monthly auto-reload spend is derived atomically from immutable
-    // `ai_credit_ledger`, and `auto_reload_month` never rolls backwards.
+    // Monthly auto-reload purchase spend is derived atomically from immutable
+    // `ai_credit_ledger` (billed packUsd * $1, never discounted credit value),
+    // and `auto_reload_month` never rolls backwards.
     const insertLedgerStmt = enforceCap
       ? env.DB.prepare(
           `INSERT OR IGNORE INTO ai_credit_ledger (
@@ -1508,12 +1516,14 @@ export async function creditPrepaidTopUp(
             AND ac.auto_reload_enabled = 1
             AND (
               COALESCE((
-                SELECT SUM(l.amount_micro_usd)
+                SELECT SUM(
+                  COALESCE(CAST(json_extract(l.metadata_json, '$.packUsd') AS INTEGER) * 1000000, l.amount_micro_usd)
+                )
                 FROM ai_credit_ledger l
                 WHERE l.scope_id = ac.scope_id
                   AND l.kind = 'auto_reload'
                   AND l.period_key = ?3
-              ), 0) + ?4
+              ), 0) + ?9
             ) <= ac.auto_reload_monthly_cap_micro_usd
           RETURNING id`,
         ).bind(
@@ -1525,6 +1535,7 @@ export async function creditPrepaidTopUp(
           metaJson,
           now,
           scopeId,
+          chargeMicroUsd,
         )
       : env.DB.prepare(
           `INSERT OR IGNORE INTO ai_credit_ledger (
@@ -1569,7 +1580,9 @@ export async function creditPrepaidTopUp(
                ELSE auto_reload_month
              END,
              auto_reload_month_spent_micro_usd = COALESCE((
-               SELECT SUM(l.amount_micro_usd)
+               SELECT SUM(
+                 COALESCE(CAST(json_extract(l.metadata_json, '$.packUsd') AS INTEGER) * 1000000, l.amount_micro_usd)
+               )
                FROM ai_credit_ledger l
                WHERE l.scope_id = ai_credit_accounts.scope_id
                  AND l.kind = 'auto_reload'

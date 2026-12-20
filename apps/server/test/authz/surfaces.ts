@@ -3534,7 +3534,7 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   },
   "POST /api/v1/billing/ai-credits/checkout": {
     real: {
-      req: () => ({ path: "", body: { packUsd: 5 } }),
+      req: () => ({ path: "", body: { packUsd: 10 } }),
       allow: hostedOnlyAllow,
     },
   },

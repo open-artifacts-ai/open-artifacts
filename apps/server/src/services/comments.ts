@@ -59,6 +59,7 @@ import {
   callerOf,
   meetsLevel,
 } from "../auth/authz.js";
+import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
@@ -1006,11 +1007,13 @@ function dedupeHostedAiParticipants<
   T extends StoredParticipant & { removed?: boolean },
 >(ps: readonly T[]): T[] {
   const canonical = ps.find((p) => isHostedAiAgentKey(p.key));
-  const anyHostedActive = ps.some(
-    (p) =>
-      (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) &&
-      !p.removed,
-  );
+  const anyHostedActive = canonical
+    ? !canonical.removed
+    : ps.some(
+        (p) =>
+          (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) &&
+          !p.removed,
+      );
   let emittedHosted = false;
   const out: T[] = [];
   for (const p of ps) {
@@ -1026,8 +1029,11 @@ function dedupeHostedAiParticipants<
     const next = isHostedAiAgentKey(p.key)
       ? p
       : { ...p, key: HOSTED_AI_AGENT_KEY };
+    // Never resurrect a canonical removed row from a stale legacy duplicate (#5415).
     out.push(
-      anyHostedActive && next.removed ? { ...next, removed: false } : next,
+      !canonical && anyHostedActive && next.removed
+        ? { ...next, removed: false }
+        : next,
     );
   }
   return out;
@@ -2673,7 +2679,9 @@ const announce = async (
   who: CommentWho,
   after: Announce | undefined,
   /** The comment's mentions and ask: those agents already heard of it. */
-  r?: Resolved,
+  r: Resolved | undefined,
+  thread: string,
+  comment?: StoredComment,
 ) => {
   // #2559: only a person typing tells other people's follower agents (the
   // author's own agents never hear it), not an outside member, and each one
@@ -2681,20 +2689,52 @@ const announce = async (
   if (!after || !typedByPerson(who) || who.kind !== "user") return;
   if (await isOutsideMember(env, who.id)) return;
   const gate = (r && gateOf(env, who, r)) ?? new MentionGate(env, who.id);
+  // One background task owns this gate. Followers take one receiver slot
+  // per agent as before. The watch collector groups by owner and takes one
+  // more slot for that owner's Assistant, irrespective of the watch count.
+  const permit = async (receiver: string) =>
+    (await decide(env, who.id, receiver, artifactId)) === "deliver" &&
+    (await gate.take(receiver));
   return inBackground(
     after.ctx,
-    notifyCommented(
-      env,
-      artifactId,
-      after.version,
-      who.id,
-      Date.now(),
-      new Set((r?.agents ?? []).map((x) => addressKey(x.agent.address))),
-      // #2577: a sender not on the receiver's list tells their agents nothing (no hold: it carries no request).
-      async (receiverId) =>
-        (await decide(env, who.id, receiverId, artifactId)) === "deliver" &&
-        (await gate.take(receiverId)),
-    ),
+    (async () => {
+      await notifyCommented(
+        env,
+        artifactId,
+        after.version,
+        who.id,
+        Date.now(),
+        new Set((r?.agents ?? []).map((x) => addressKey(x.agent.address))),
+        permit,
+      );
+      if (
+        !comment ||
+        comment.ask ||
+        comment.held?.length ||
+        comment.author.ownWordsMirror ||
+        !billingOn(env)
+      )
+        return;
+      const direct = new Set(
+        [...(comment.mentions ?? []), ...(comment.notified ?? [])]
+          .filter((a) => a.identity?.identityId === HOSTED_AI_IDENTITY_ID)
+          .map((a) => a.owner),
+      );
+      const { collectWatchEvent } = await import("../ai/watch-events.js");
+      await collectWatchEvent(
+        env,
+        {
+          event: "comment",
+          source: artifactId,
+          delivery: `${thread}:${comment.id}`,
+          occurred: Date.parse(comment.createdAt),
+        },
+        async (row) => row.owner === who.id || permit(row.owner),
+        (row) =>
+          !(row.destination === artifactId && row.thread === thread) &&
+          !direct.has(row.owner),
+      );
+    })(),
   );
 };
 
@@ -3950,7 +3990,7 @@ async function addThreadInner(
       const sent = await deliver(env, a, t.id, root, r);
       t.comments[0] = sent;
     }
-    await announce(env, a.id, who, opts.after, r);
+    await announce(env, a.id, who, opts.after, r, t.id, t.comments[0]);
     await emailPeople(env, a.id, t.id, root, false, opts.after);
   }
   const view = (await threadViews(env, a.id, [t], viewer))[0] as Thread;
@@ -4452,7 +4492,7 @@ async function addReplyInner(
     r.agents.length === 0 && r.mentions.length === 0
       ? c
       : await deliver(env, a, threadId, c, r);
-  await announce(env, artifactId, who, opts.after, r);
+  await announce(env, artifactId, who, opts.after, r, threadId, sent);
   await emailPeople(env, artifactId, threadId, sent, true, opts.after);
   return withNotice(await commentView(env, sent, viewer));
 }
@@ -5632,7 +5672,13 @@ export async function setThreadAgent(
       ? threadRows.find((x) => isHostedAiIdentity(x.identity))
       : undefined);
   if (!p) throw new ApiError("not_found", "Not found");
-  if (!(viewer.owner === true || viewer.userId === p.owner))
+  const isHosted = isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity);
+  const authRow = isHosted
+    ? (threadRows.find((x) => isHostedAiAgentKey(x.key)) ??
+      threadRows.find((x) => isHostedAiIdentity(x.identity)) ??
+      p)
+    : p;
+  if (!(viewer.owner === true || viewer.userId === authRow.owner))
     throw new ApiError(
       "forbidden",
       "Only the person whose agent it is, or the artifact's owner, can change this",
@@ -5643,14 +5689,13 @@ export async function setThreadAgent(
     for (const s of threadRows)
       if (s.key !== p.key && shadowedByRole(s, [p], lctx)) targets.push(s);
   }
-  if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
-    for (const s of threadRows)
-      if (
-        s.key !== p.key &&
-        (isHostedAiAgentKey(s.key) || isHostedAiIdentity(s.identity)) &&
-        (viewer.owner === true || viewer.userId === s.owner)
-      )
-        targets.push(s);
+  if (isHosted) {
+    // setParticipantRemoved updates all canonical and legacy hosted-AI rows atomically in one RPC (#5415).
+    targets.length = 0;
+    targets.push({
+      ...p,
+      key: isHostedAiAgentKey(key) ? HOSTED_AI_AGENT_KEY : p.key,
+    });
   }
   for (const t of targets)
     await call(() =>

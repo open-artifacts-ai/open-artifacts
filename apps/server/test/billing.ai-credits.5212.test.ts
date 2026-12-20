@@ -1,8 +1,8 @@
 // Hosted Built-in Agents credit ledger, per-plan monthly allowances, atomic
 // reservations/settlement, burst rate limits, BillingGate prepaid top-ups
-// ($5/$20) + confirmed-grant sync idempotency, auto-reload monthly caps,
+// ($10/$24) + confirmed-grant sync idempotency, auto-reload monthly caps,
 // flag-off fail-closed 404, self-hosted bypass, and zero infra names in
-// user-facing copy (#5212, #5216).
+// user-facing copy (#5212, #5216, #5413).
 import { env } from "cloudflare:workers";
 import { publicFromPkcs8, verifyRequest } from "@oa/auth-core";
 import {
@@ -345,29 +345,31 @@ describe("tariff table and integer micro-USD arithmetic", () => {
     ).toThrow(ApiError);
   });
 
-  it("maps per-plan monthly included allowances and integer AI credits accurately (kKXGob6sk1rSPgAh)", () => {
+  it("maps per-plan monthly included allowances and integer AI credits accurately (Offer v2 #5413)", () => {
     expect(MICRO_USD_PER_AI_CREDIT).toBe(5_000);
     expect(monthlyAllowanceForPlan("free")).toBe(50_000);
     expect(monthlyAllowanceForPlan("trial")).toBe(50_000);
-    expect(monthlyAllowanceForPlan("solo")).toBe(200_000);
+    expect(monthlyAllowanceForPlan("solo")).toBe(1_000_000);
     expect(monthlyAllowanceForPlan("team", 1)).toBe(2_000_000);
     expect(monthlyAllowanceForPlan("team", 3)).toBe(6_000_000);
     expect(monthlyAllowanceForPlan("business", 1)).toBe(5_000_000);
     expect(monthlyAllowanceForPlan("business", 4)).toBe(20_000_000);
 
-    // Locked integer credit mapping: 10 Free / 40 Solo / 400 Team / 1,000 Business
+    // Locked integer credit mapping: 10 Free / 200 Solo / 400 Team / 1,000 Business
     expect(monthlyCreditsForPlan("free")).toBe(10);
     expect(monthlyCreditsForPlan("trial")).toBe(10);
-    expect(monthlyCreditsForPlan("solo")).toBe(40);
+    expect(monthlyCreditsForPlan("solo")).toBe(200);
     expect(monthlyCreditsForPlan("team", 1)).toBe(400);
     expect(monthlyCreditsForPlan("team", 3)).toBe(1_200);
     expect(monthlyCreditsForPlan("business", 1)).toBe(1_000);
     expect(monthlyCreditsForPlan("business", 4)).toBe(4_000);
 
-    // Prepaid packs: 1,000 credits ($5) / 4,000 credits ($20); model weights
-    expect(AI_CREDIT_PACKS.map((p) => [p.packUsd, p.packCredits])).toEqual([
-      [5, 1_000],
-      [20, 4_000],
+    // Prepaid packs: 1,500 credits ($10) / 4,000 credits ($24); model weights 1/1/4/8
+    expect(
+      AI_CREDIT_PACKS.map((p) => [p.packUsd, p.packCredits, p.creditMicroUsd]),
+    ).toEqual([
+      [10, 1_500, 7_500_000],
+      [24, 4_000, 20_000_000],
     ]);
     expect(AI_MODEL_CREDIT_WEIGHTS).toEqual({
       deepseek: 1,
@@ -377,7 +379,7 @@ describe("tariff table and integer micro-USD arithmetic", () => {
     });
     expect(microUsdToCredits(4_999)).toBe(0);
     expect(microUsdToCredits(5_000)).toBe(1);
-    expect(microUsdToCredits(5_000_000)).toBe(1_000);
+    expect(microUsdToCredits(7_500_000)).toBe(1_500);
   });
 
   it("never mentions internal infrastructure names in user-facing copy (#5216)", () => {
@@ -395,13 +397,13 @@ describe("meter consumption, cycle reset, concurrency, and burst limits", () => 
     const meter = createHostedAiMeter(E);
 
     const topup = await creditPrepaidTopUp(E, {
-      packUsd: 5,
+      packUsd: 10,
       idempotencyKey: "billing:session:cs_cycle_test_1",
       userId: owner.userId,
       now: DEC_2026,
     });
     expect(topup.credited).toBe(true);
-    expect(topup.prepaidBalanceMicroUsd).toBe(5_000_000);
+    expect(topup.prepaidBalanceMicroUsd).toBe(7_500_000);
 
     // Turn 1: 100k input tokens = 30_000 micro-USD (entirely from $0.05 included)
     const r1 = await meter.reserveTurn({
@@ -460,10 +462,10 @@ describe("meter consumption, cycle reset, concurrency, and burst limits", () => 
     });
     expect(decSnap.periodKey).toBe("2026-12");
     expect(decSnap.includedRemainingMicroUsd).toBe(0);
-    expect(decSnap.prepaidBalanceMicroUsd).toBe(4_960_000);
+    expect(decSnap.prepaidBalanceMicroUsd).toBe(7_460_000);
 
     // Next billing month (2027-01): included resets to 50_000 (non-rollover),
-    // prepaid stays 4_960_000 untouched!
+    // prepaid stays 7_460_000 untouched!
     const janSnap = await meter.getBalance({
       now: JAN_2027,
       tierOverride: "free",
@@ -472,19 +474,19 @@ describe("meter consumption, cycle reset, concurrency, and burst limits", () => 
     expect(janSnap.monthlyAllowanceMicroUsd).toBe(50_000);
     expect(janSnap.includedUsedMicroUsd).toBe(0);
     expect(janSnap.includedRemainingMicroUsd).toBe(50_000);
-    expect(janSnap.prepaidBalanceMicroUsd).toBe(4_960_000);
-    expect(janSnap.availableMicroUsd).toBe(5_010_000);
+    expect(janSnap.prepaidBalanceMicroUsd).toBe(7_460_000);
+    expect(janSnap.availableMicroUsd).toBe(7_510_000);
   });
 
   it("does not roll over unused included allowance into the next month", async () => {
     const E = hostedEnv({ TIER: "solo" });
     const meter = createHostedAiMeter(E);
     const dec = await meter.getBalance({ now: DEC_2026, tierOverride: "solo" });
-    expect(dec.includedRemainingMicroUsd).toBe(200_000);
+    expect(dec.includedRemainingMicroUsd).toBe(1_000_000);
 
     const jan = await meter.getBalance({ now: JAN_2027, tierOverride: "solo" });
-    expect(jan.monthlyAllowanceMicroUsd).toBe(200_000);
-    expect(jan.includedRemainingMicroUsd).toBe(200_000);
+    expect(jan.monthlyAllowanceMicroUsd).toBe(1_000_000);
+    expect(jan.includedRemainingMicroUsd).toBe(1_000_000);
     expect(jan.prepaidBalanceMicroUsd).toBe(0);
   });
 
@@ -807,7 +809,7 @@ describe("meter consumption, cycle reset, concurrency, and burst limits", () => 
 
     // 1. Suspended Team plan: 0 monthly allowance, and reserveTurn refused even WITH prepaid credits!
     await creditPrepaidTopUp(E, {
-      packUsd: 5,
+      packUsd: 10,
       idempotencyKey: "billing:session:cs_suspended_prepaid",
       now: DEC_2026,
     });
@@ -847,7 +849,7 @@ describe("meter consumption, cycle reset, concurrency, and burst limits", () => 
     const lapsedSnap = await meter.getBalance({ now: DEC_2026 + 1_000 });
     expect(lapsedSnap.monthlyAllowanceMicroUsd).toBe(0);
     expect(lapsedSnap.includedRemainingMicroUsd).toBe(0);
-    expect(lapsedSnap.prepaidBalanceMicroUsd).toBe(5_000_000);
+    expect(lapsedSnap.prepaidBalanceMicroUsd).toBe(7_500_000);
     const lapsedRes = await meter.reserveTurn({
       userId: owner.userId,
       now: DEC_2026 + 1_000,
@@ -905,7 +907,7 @@ describe("meter consumption, cycle reset, concurrency, and burst limits", () => 
         .monthlyAllowanceMicroUsd,
     ).toBe(0);
 
-    // 6. Returning to active Solo restores the 40-credit ($0.20) monthly allowance
+    // 6. Returning to active Solo restores the 200-credit ($1.00) monthly allowance
     await cachePlan(
       {
         tier: "solo",
@@ -918,8 +920,36 @@ describe("meter consumption, cycle reset, concurrency, and burst limits", () => 
       E,
     );
     const restored = await meter.getBalance({ now: DEC_2026 + 5_000 });
-    expect(restored.monthlyAllowanceMicroUsd).toBe(200_000);
-    expect(restored.includedCredits).toBe(40);
+    expect(restored.monthlyAllowanceMicroUsd).toBe(1_000_000);
+    expect(restored.includedCredits).toBe(200);
+  });
+
+  it("enforces default $0-overage hard spend cap on all paid tiers (solo, team, business)", async () => {
+    const E = hostedEnv();
+    const meter = createHostedAiMeter(E);
+    for (const tier of ["solo", "team", "business"] as const) {
+      await clearAiCredits();
+      const snap = await meter.getBalance({
+        now: DEC_2026,
+        tierOverride: tier,
+      });
+      expect(snap.autoReload.enabled).toBe(false);
+      expect(snap.prepaidBalanceMicroUsd).toBe(0);
+
+      // Exhaust the exact monthly included allowance
+      await env.DB.prepare(
+        "UPDATE ai_credit_allowances SET used_micro_usd = granted_micro_usd WHERE scope_id = 'workspace'",
+      ).run();
+
+      // Next turn fails closed with 402 hosted_ai_credits_exhausted ($0 overage)
+      await expect(
+        meter.reserveTurn({
+          userId: owner.userId,
+          now: DEC_2026 + 1_000,
+          tierOverride: tier,
+        }),
+      ).rejects.toMatchObject({ code: "hosted_ai_credits_exhausted" });
+    }
   });
 });
 
@@ -936,7 +966,7 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       (
         await send(g.props, R.billingAiCreditsCheckout, owner.cookie, {
           method: "POST",
-          body: { packUsd: 5 },
+          body: { packUsd: 10 },
           e: offEnv,
         })
       ).status,
@@ -973,7 +1003,7 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       (
         await send(g.props, R.billingAiCreditsCheckout, owner.cookie, {
           method: "POST",
-          body: { packUsd: 5 },
+          body: { packUsd: 10 },
           e: self,
         })
       ).status,
@@ -1019,19 +1049,19 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     expect(ownerRes.status).toBe(200);
     const view = AiCreditsViewSchema.parse(await ownerRes.json());
     expect(view.planTier).toBe("solo");
-    expect(view.monthlyAllowanceMicroUsd).toBe(200_000);
+    expect(view.monthlyAllowanceMicroUsd).toBe(1_000_000);
     expect(view.prepaidBalanceMicroUsd).toBe(0);
-    expect(view.includedCredits).toBe(40);
-    expect(view.includedRemainingCredits).toBe(40);
+    expect(view.includedCredits).toBe(200);
+    expect(view.includedRemainingCredits).toBe(200);
     expect(view.prepaidCredits).toBe(0);
-    expect(view.totalRemainingCredits).toBe(40);
+    expect(view.totalRemainingCredits).toBe(200);
     expect(view.modelCreditWeights).toEqual({
       deepseek: 1,
       luna: 1,
       terra: 4,
       sonnet: 8,
     });
-    expect(view.packs.map((p) => p.packCredits)).toEqual([1_000, 4_000]);
+    expect(view.packs.map((p) => p.packCredits)).toEqual([1_500, 4_000]);
 
     const adminRes = await send(g.props, R.billingAiCredits, admin.cookie, {
       e: E,
@@ -1049,7 +1079,7 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     ).toBe(401);
   });
 
-  it("routes $5 and $20 prepaid top-up checkout through real BillingGate with appHost and fails closed on 404/unavailable", async () => {
+  it("routes $10 and $24 prepaid top-up checkout through real BillingGate with appHost and fails closed on 404/unavailable", async () => {
     expect(BILLING_GATE_ROUTES.GET).toContain("/ai/topups");
     expect(BILLING_GATE_ROUTES.POST).toContain("/ai/topup-checkout");
     expect(BILLING_GATE_ROUTES.POST).toContain("/ai/auto-reload");
@@ -1060,19 +1090,19 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     // No BillingGate bound -> fail closed 503 billing_unavailable
     const noGate = await send({}, R.billingAiCreditsCheckout, owner.cookie, {
       method: "POST",
-      body: { packUsd: 5 },
+      body: { packUsd: 10 },
       e: E,
     });
     expect(noGate.status).toBe(503);
 
-    // Invalid pack -> 400 bad_request
+    // Invalid (retired $5) pack -> 400 bad_request
     const badPack = await send(
       g.props,
       R.billingAiCreditsCheckout,
       owner.cookie,
       {
         method: "POST",
-        body: { packUsd: 10 },
+        body: { packUsd: 5 },
         e: E,
       },
     );
@@ -1086,44 +1116,49 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       owner.cookie,
       {
         method: "POST",
-        body: { packUsd: 5 },
+        body: { packUsd: 10 },
         e: E,
       },
     );
     expect(unready.status).toBe(503);
     g.state.notFoundRoutes.delete("/ai/topup-checkout");
 
-    // $5 and $20 checkout pass real BillingGate with x-oa-gate-install + x-oa-gate-app-host
-    const res5 = await send(g.props, R.billingAiCreditsCheckout, owner.cookie, {
-      method: "POST",
-      body: { packUsd: 5 },
-      e: E,
-    });
-    expect(res5.status).toBe(200);
-    expect(await res5.json()).toEqual({
-      url: "https://checkout.stripe.com/c/pay/cs_gate_pack_5",
-      sessionId: "cs_gate_pack_5",
-      packUsd: 5,
-      creditMicroUsd: 5 * MICRO_USD_PER_USD,
-      packCredits: 1_000,
-    });
-
-    const res20 = await send(
+    // $10 and $24 checkout pass real BillingGate with x-oa-gate-install + x-oa-gate-app-host
+    const res10 = await send(
       g.props,
       R.billingAiCreditsCheckout,
       owner.cookie,
       {
         method: "POST",
-        body: { packUsd: 20 },
+        body: { packUsd: 10 },
         e: E,
       },
     );
-    expect(res20.status).toBe(200);
-    expect(await res20.json()).toEqual({
-      url: "https://checkout.stripe.com/c/pay/cs_gate_pack_20",
-      sessionId: "cs_gate_pack_20",
-      packUsd: 20,
-      creditMicroUsd: 20 * MICRO_USD_PER_USD,
+    expect(res10.status).toBe(200);
+    expect(await res10.json()).toEqual({
+      url: "https://checkout.stripe.com/c/pay/cs_gate_pack_10",
+      sessionId: "cs_gate_pack_10",
+      packUsd: 10,
+      creditMicroUsd: 7_500_000,
+      packCredits: 1_500,
+    });
+
+    const res24 = await send(
+      g.props,
+      R.billingAiCreditsCheckout,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { packUsd: 24 },
+        e: E,
+      },
+    );
+    expect(res24.status).toBe(200);
+    expect(await res24.json()).toEqual({
+      url: "https://checkout.stripe.com/c/pay/cs_gate_pack_24",
+      sessionId: "cs_gate_pack_24",
+      packUsd: 24,
+      creditMicroUsd: 20_000_000,
       packCredits: 4_000,
     });
 
@@ -1135,19 +1170,19 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     expect(checkoutCalls[0]?.appHostHeader).toBe(APP_HOST);
     expect(checkoutCalls[0]?.body).toMatchObject({
       install: INSTALL,
-      packUsd: 5,
-      amountCents: 500,
-      creditMicroUsd: 5_000_000,
+      packUsd: 10,
+      amountCents: 1000,
+      creditMicroUsd: 7_500_000,
     });
     expect(checkoutCalls[1]?.body).toMatchObject({
       install: INSTALL,
-      packUsd: 20,
-      amountCents: 2000,
+      packUsd: 24,
+      amountCents: 2400,
       creditMicroUsd: 20_000_000,
     });
   });
 
-  it("idempotently syncs confirmed $5 and $20 top-up grants from BillingGate GET /ai/topups without double-crediting and fails closed on 404/down", async () => {
+  it("idempotently syncs confirmed $10 and $24 top-up grants from BillingGate GET /ai/topups without double-crediting and fails closed on 404/down", async () => {
     const E = hostedEnv();
     const g = realAiBillingGate();
 
@@ -1172,23 +1207,23 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     expect(viewDuring404.status).toBe(200);
     g.state.notFoundRoutes.delete("/ai/topups");
 
-    // Billing confirms a $5 pack and a $20 pack
+    // Billing confirms a $10 pack (7.5M micro-USD) and a $24 pack (20M micro-USD)
     g.state.grants = [
       {
-        grantId: "gr_5_1",
-        packUsd: 5,
-        creditMicroUsd: 5_000_000,
-        sessionId: "cs_confirmed_5_1",
-        eventId: "evt_confirmed_5_1",
+        grantId: "gr_10_1",
+        packUsd: 10,
+        creditMicroUsd: 7_500_000,
+        sessionId: "cs_confirmed_10_1",
+        eventId: "evt_confirmed_10_1",
         userId: owner.userId,
         createdAt: DEC_2026,
       },
       {
-        grantId: "gr_20_1",
-        packUsd: 20,
+        grantId: "gr_24_1",
+        packUsd: 24,
         creditMicroUsd: 20_000_000,
-        sessionId: "cs_confirmed_20_1",
-        eventId: "evt_confirmed_20_1",
+        sessionId: "cs_confirmed_24_1",
+        eventId: "evt_confirmed_24_1",
         userId: owner.userId,
         createdAt: DEC_2026 + 1_000,
       },
@@ -1209,17 +1244,17 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       synced: true,
       appliedCount: 2,
       duplicateCount: 0,
-      creditedMicroUsd: 25_000_000,
-      prepaidBalanceMicroUsd: 25_000_000,
+      creditedMicroUsd: 27_500_000,
+      prepaidBalanceMicroUsd: 27_500_000,
     });
 
     // Replaying sync (even with a different grantId referencing the same sessionId) NEVER double-credits!
     g.state.grants.push({
-      grantId: "gr_5_duplicate_event",
-      packUsd: 5,
-      creditMicroUsd: 5_000_000,
-      sessionId: "cs_confirmed_5_1",
-      eventId: "evt_confirmed_5_replay",
+      grantId: "gr_10_duplicate_event",
+      packUsd: 10,
+      creditMicroUsd: 7_500_000,
+      sessionId: "cs_confirmed_10_1",
+      eventId: "evt_confirmed_10_replay",
       userId: owner.userId,
       createdAt: DEC_2026 + 2_000,
     });
@@ -1239,7 +1274,7 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       appliedCount: 0,
       duplicateCount: 3,
       creditedMicroUsd: 0,
-      prepaidBalanceMicroUsd: 25_000_000,
+      prepaidBalanceMicroUsd: 27_500_000,
     });
 
     // Mismatched creditMicroUsd vs packUsd is rejected/ignored (never over-credits)
@@ -1248,17 +1283,91 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       [
         {
           grantId: "gr_tampered",
-          packUsd: 5,
-          creditMicroUsd: 99_000_000,
+          packUsd: 10,
+          creditMicroUsd: 10_000_000,
         },
       ],
       { now: DEC_2026 + 3_000 },
     );
     expect(badGrant.appliedCount).toBe(0);
-    expect(badGrant.prepaidBalanceMicroUsd).toBe(25_000_000);
+    expect(badGrant.prepaidBalanceMicroUsd).toBe(27_500_000);
   });
 
-  it("syncs auto-reload preferences through BillingGate, enforces mandatory monthly cap, and fails closed on 404/unavailable", async () => {
+  it("accepts mixed grandfathered legacy ($5/$20) and Offer v2 ($10/$24) confirmed grants in one GET /ai/topups sync while checkout stays $10/$24 only", async () => {
+    const E = hostedEnv();
+    const g = realAiBillingGate();
+
+    // Checkout still rejects retired $5 and $20 packs
+    for (const retired of [5, 20]) {
+      const res = await send(
+        g.props,
+        R.billingAiCreditsCheckout,
+        owner.cookie,
+        {
+          method: "POST",
+          body: { packUsd: retired },
+          e: E,
+        },
+      );
+      expect(res.status).toBe(400);
+    }
+
+    // Confirmed grant sync accepts legacy $5/$20 alongside Offer v2 $10/$24
+    g.state.grants = [
+      {
+        grantId: "gr_legacy_5",
+        packUsd: 5,
+        creditMicroUsd: 5_000_000,
+        sessionId: "cs_legacy_5",
+        userId: owner.userId,
+        createdAt: DEC_2026,
+      },
+      {
+        grantId: "gr_legacy_20",
+        packUsd: 20,
+        creditMicroUsd: 20_000_000,
+        sessionId: "cs_legacy_20",
+        userId: owner.userId,
+        createdAt: DEC_2026 + 1_000,
+      },
+      {
+        grantId: "gr_v2_10",
+        packUsd: 10,
+        creditMicroUsd: 7_500_000,
+        sessionId: "cs_v2_10",
+        userId: owner.userId,
+        createdAt: DEC_2026 + 2_000,
+      },
+      {
+        grantId: "gr_v2_24",
+        packUsd: 24,
+        creditMicroUsd: 20_000_000,
+        sessionId: "cs_v2_24",
+        userId: owner.userId,
+        createdAt: DEC_2026 + 3_000,
+      },
+    ];
+    const mixedSync = await send(
+      g.props,
+      R.billingAiCreditsSync,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {},
+        e: E,
+      },
+    );
+    expect(mixedSync.status).toBe(200);
+    expect(AiCreditsSyncResponseSchema.parse(await mixedSync.json())).toEqual({
+      synced: true,
+      appliedCount: 4,
+      duplicateCount: 0,
+      creditedMicroUsd: 52_500_000,
+      prepaidBalanceMicroUsd: 52_500_000,
+    });
+  });
+
+  it("syncs auto-reload preferences through BillingGate, enforces mandatory monthly purchase cap in billed USD, and fails closed on 404/unavailable", async () => {
     const E = hostedEnv();
     const g = realAiBillingGate();
 
@@ -1269,13 +1378,13 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       owner.cookie,
       {
         method: "PATCH",
-        body: { enabled: true, packUsd: 5, thresholdMicroUsd: 1_000_000 },
+        body: { enabled: true, packUsd: 10, thresholdMicroUsd: 1_000_000 },
         e: E,
       },
     );
     expect(noCap.status).toBe(400);
 
-    // Cap smaller than pack ($10 cap for $20 pack) -> 400
+    // Cap smaller than pack ($20 cap for $24 pack) -> 400
     const smallCap = await send(
       g.props,
       R.billingAiCreditsAutoReload,
@@ -1284,9 +1393,9 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
         method: "PATCH",
         body: {
           enabled: true,
-          packUsd: 20,
+          packUsd: 24,
           thresholdMicroUsd: 1_000_000,
-          monthlyCapMicroUsd: 10_000_000,
+          monthlyCapMicroUsd: 20_000_000,
         },
         e: E,
       },
@@ -1303,9 +1412,9 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
         method: "PATCH",
         body: {
           enabled: true,
-          packUsd: 5,
+          packUsd: 10,
           thresholdMicroUsd: 1_000_000,
-          monthlyCapMicroUsd: 10_000_000,
+          monthlyCapMicroUsd: 24_000_000,
         },
         e: E,
       },
@@ -1322,9 +1431,9 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
         method: "PATCH",
         body: {
           enabled: true,
-          packUsd: 5,
+          packUsd: 10,
           thresholdMicroUsd: 1_000_000,
-          monthlyCapMicroUsd: 10_000_000,
+          monthlyCapMicroUsd: 24_000_000,
         },
         e: E,
       },
@@ -1333,40 +1442,41 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     expect(await okCfg.json()).toEqual({
       enabled: true,
       thresholdMicroUsd: 1_000_000,
-      packUsd: 5,
-      monthlyCapMicroUsd: 10_000_000,
+      packUsd: 10,
+      monthlyCapMicroUsd: 24_000_000,
       monthlySpentMicroUsd: 0,
       monthlyPeriodKey: "2026-12",
     });
     expect(g.state.lastAutoReload).toMatchObject({
       install: INSTALL,
       enabled: true,
-      packUsd: 5,
+      packUsd: 10,
       thresholdMicroUsd: 1_000_000,
-      monthlyCapMicroUsd: 10_000_000,
+      monthlyCapMicroUsd: 24_000_000,
     });
 
-    // Two $5 auto-reloads succeed ($10 spent = cap)
+    // Two $10 auto-reloads succeed ($20 billed <= $24 cap, 15M creditMicroUsd granted)
     const ar1 = await creditPrepaidTopUp(E, {
-      packUsd: 5,
+      packUsd: 10,
       kind: "auto_reload",
       idempotencyKey: "billing:grant:ar_1",
       now: DEC_2026,
     });
     expect(ar1.credited).toBe(true);
     const ar2 = await creditPrepaidTopUp(E, {
-      packUsd: 5,
+      packUsd: 10,
       kind: "auto_reload",
       idempotencyKey: "billing:grant:ar_2",
       now: DEC_2026 + 1_000,
     });
     expect(ar2.credited).toBe(true);
-    expect(ar2.prepaidBalanceMicroUsd).toBe(10_000_000);
+    expect(ar2.prepaidBalanceMicroUsd).toBe(15_000_000);
 
-    // Third $5 auto-reload in the same month is REFUSED (cap reached!)
+    // Third $10 auto-reload in the same month is REFUSED ($30 billed > $24 cap,
+    // even though credit value 22.5M < 24M!)
     await expect(
       creditPrepaidTopUp(E, {
-        packUsd: 5,
+        packUsd: 10,
         kind: "auto_reload",
         idempotencyKey: "billing:grant:ar_3",
         now: DEC_2026 + 2_000,
@@ -1381,24 +1491,25 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       autoReload: {
         enabled: true,
         thresholdMicroUsd: 1_000_000,
-        packUsd: 5,
-        monthlyCapMicroUsd: 10_000_000,
-        monthlySpentMicroUsd: 10_000_000,
+        packUsd: 10,
+        monthlyCapMicroUsd: 24_000_000,
+        monthlySpentMicroUsd: 20_000_000,
         monthlyPeriodKey: "2026-12",
       },
     });
     expect(rec.shouldReload).toBe(false);
     expect(rec.reason).toBe("monthly_cap_reached");
+    expect(rec.creditMicroUsd).toBe(7_500_000);
 
     // Next UTC month (2027-01): monthly cap resets and auto-reload works again
     const arJan = await creditPrepaidTopUp(E, {
-      packUsd: 5,
+      packUsd: 10,
       kind: "auto_reload",
       idempotencyKey: "billing:grant:ar_jan_1",
       now: JAN_2027,
     });
     expect(arJan.credited).toBe(true);
-    expect(arJan.prepaidBalanceMicroUsd).toBe(15_000_000);
+    expect(arJan.prepaidBalanceMicroUsd).toBe(22_500_000);
 
     // Disabling auto-reload blocks further initiated auto-reloads
     await updateAutoReloadConfig(
@@ -1408,7 +1519,7 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     );
     await expect(
       creditPrepaidTopUp(E, {
-        packUsd: 5,
+        packUsd: 10,
         kind: "auto_reload",
         idempotencyKey: "billing:grant:ar_jan_2",
         now: JAN_2027 + 2_000,
@@ -1424,16 +1535,16 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     g.state.grants = [
       {
         grantId: "gr_paid_ar_backdated_dec",
-        packUsd: 5,
-        creditMicroUsd: 5_000_000,
+        packUsd: 10,
+        creditMicroUsd: 7_500_000,
         kind: "auto_reload",
         sessionId: "cs_paid_ar_dec_backdated",
         createdAt: DEC_2026 + 5_000,
       },
       {
         grantId: "gr_paid_topup_after_ar",
-        packUsd: 5,
-        creditMicroUsd: 5_000_000,
+        packUsd: 10,
+        creditMicroUsd: 7_500_000,
         kind: "prepaid_topup",
         sessionId: "cs_paid_topup_after_ar",
         createdAt: JAN_2027 + 3_000,
@@ -1456,8 +1567,8 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       synced: true,
       appliedCount: 2,
       duplicateCount: 0,
-      creditedMicroUsd: 10_000_000,
-      prepaidBalanceMicroUsd: 25_000_000,
+      creditedMicroUsd: 15_000_000,
+      prepaidBalanceMicroUsd: 37_500_000,
     });
 
     // auto_reload_month MUST NOT have rolled backwards to 2026-12!
@@ -1468,17 +1579,17 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
       auto_reload_month_spent_micro_usd: number;
     }>();
     expect(accRow?.auto_reload_month).toBe("2027-01");
-    expect(accRow?.auto_reload_month_spent_micro_usd).toBe(5_000_000);
+    expect(accRow?.auto_reload_month_spent_micro_usd).toBe(10_000_000);
 
-    // Re-enabling auto-reload in Jan with $10 cap still sees the $5 already spent in Jan from ledger
+    // Re-enabling auto-reload in Jan with $24 cap still sees the $10 already spent in Jan from ledger
     // (cannot bypass monthly cap by interleaving a backdated Dec grant!).
     await updateAutoReloadConfig(
       E,
-      { enabled: true, packUsd: 5, monthlyCapMicroUsd: 10_000_000 },
+      { enabled: true, packUsd: 10, monthlyCapMicroUsd: 24_000_000 },
       { now: JAN_2027 + 4_000 },
     );
     const arJan2 = await creditPrepaidTopUp(E, {
-      packUsd: 5,
+      packUsd: 10,
       kind: "auto_reload",
       idempotencyKey: "billing:grant:ar_jan_cap_2",
       now: JAN_2027 + 5_000,
@@ -1486,7 +1597,7 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     expect(arJan2.credited).toBe(true);
     await expect(
       creditPrepaidTopUp(E, {
-        packUsd: 5,
+        packUsd: 10,
         kind: "auto_reload",
         idempotencyKey: "billing:grant:ar_jan_cap_3",
         now: JAN_2027 + 6_000,

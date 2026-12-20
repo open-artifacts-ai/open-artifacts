@@ -468,7 +468,7 @@ pill and a warning, and keeps Manage billing so the plan can be resumed.
 `interval` ("month" | "year" | null) and `renewsAt` (ISO string or null), optional:
 the interval a paying subscription bills on and when the current period ends and
 the next charge is due; from billing's `interval` and `renewsAt` (ms), `renewsAt`
-null while a cancel is scheduled. The Price row shows "$10 a year, renews Dec 1,
+null while a cancel is scheduled. The Price row shows "$50 a year, renews Dec 1,
 2027" for a paid plan, or a Solo with `soloCheckedOut`, when both are set. Owner
 and admins only.
 `overageDue` (`{ amountCents, months }`, optional): the extra-creator charges
@@ -478,7 +478,7 @@ present, owner and admins only. A notice only: it never moves tier or access.
 
 | State | What it does | `reason` |
 |---|---|---|
-| solo or free, active, or past_due within `graceUntil` | one person and their agents ($1/month or $10/year after a 30-day no-card trial). Team features answer `plan_required`; the first invite passes while the Team trial never ran and starts the 30-day trial. Billing MUST report a Solo whose 30-day trial ended with no card as status `lapsed` | `solo` |
+| solo or free, active, or past_due within `graceUntil` | one person and their agents ($5/month or $50/year after a 30-day no-card trial). Team features answer `plan_required`; the first invite passes while the Team trial never ran and starts the 30-day trial. Billing MUST report a Solo whose 30-day trial ended with no card as status `lapsed` | `solo` |
 | solo lapsed, or solo past_due past grace | **view-only** for everyone, the org owner included (lock mode `viewOnly`, `readOnly: true`): publishing (a new artifact or version, REST and MCP) and live-data writes (artifact data set, update, delete, anonymous visitors too), uploads for a new artifact, restoring a version, and runtime storage writes (PUT and DELETE) answer 403 `plan_read_only`; team features answer `plan_read_only` too, and the Team trial does not start. Every read, sharing and visibility, the owner's and admins' billing POSTs, revoking tokens and machines, and profile edits keep working. Non-owners carry the `plan` cap as under solo (so a member's other writes, comments included, are refused); the owner has no cap, and the lock binds them for publishing and live-data writes | `solo_unpaid` |
 | trial (until `trialEndsAt`), team, business, past_due within `graceUntil` | today's behaviour | none |
 | trial ended, lapsed, past_due past grace, suspended | read-only (`readOnly: true`): team features answer `plan_read_only` | `trial_ended`, `lapsed`, `payment_failed`, `suspended` |

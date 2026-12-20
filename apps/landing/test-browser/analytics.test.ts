@@ -329,7 +329,7 @@ it.each(["unset", "dnt", "gpc"] as const)(
     await page.keyboard.press("Escape");
     await page.goto(new URL("/pricing/", site).href);
     await page.locator("#year-offer").click();
-    expect(await page.locator(".pp-rate b").first().innerText()).toBe("$10/yr");
+    expect(await page.locator(".pp-rate b").first().innerText()).toBe("$50/yr");
     await page.goto(new URL("/docs/connectors/codex/", site).href);
     await copy(page, ".prose pre");
     await page.locator(".prose a").first().click();

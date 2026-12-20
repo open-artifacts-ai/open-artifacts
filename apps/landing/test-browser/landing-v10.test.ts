@@ -158,10 +158,10 @@ for (const width of [1440, 390]) {
         "#compare",
       );
       expect(await page.locator(".pp-2 .pp-trial").innerText()).toBe(
-        "View and export 400 days of audit history.",
+        "View and export 400 days of audit history. 1,000 AI credits/creator/mo, Standard GDPR DPA, $0 overage cap.",
       );
       const prices = page.locator(".pp-rate b");
-      const monthly = ["$1/mo", "$10/mo", "$25/mo", "Free"];
+      const monthly = ["$5/mo", "$10/mo", "$25/mo", "Free"];
       expect(await prices.allTextContents()).toEqual(monthly);
       expect(await page.locator("#self-host a").getAttribute("href")).toBe(
         "/docs/setup/",
@@ -174,13 +174,13 @@ for (const width of [1440, 390]) {
       );
       await page.locator("#year-offer").click();
       expect(await prices.allTextContents()).toEqual([
-        "$10/yr",
+        "$50/yr",
         "$100/yr",
         "$250/yr",
         "Free",
       ]);
       expect(await page.locator(".pp-bill").allTextContents()).toEqual([
-        "Save $2 a year",
+        "Save $10 a year",
         "Save $20 a year",
         "Save $50 a year",
       ]);
@@ -190,13 +190,19 @@ for (const width of [1440, 390]) {
       expect(await page.locator("#pp-live").textContent()).toContain(
         "Team $100/yr per creator",
       );
+      expect(await page.locator(".pp-credits-note").innerText()).toContain(
+        "$10 for 1,500 credits or $24 for 4,000 credits",
+      );
+      expect(await page.locator(".pp-credits-note").innerText()).toContain(
+        "DeepSeek v4.1 Flash 1214 = 1, GPT-6 Luna = 1, GPT-6.1 Terra = 4, Claude Sonnet 5.5 = 8",
+      );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBe(width);
       await page.locator("[data-p=m]").click();
       expect(await prices.allTextContents()).toEqual(monthly);
       await page.locator("[data-p=y]").click();
-      expect(await prices.first().textContent()).toBe("$10/yr");
+      expect(await prices.first().textContent()).toBe("$50/yr");
       expect(await page.locator("select, details, #studio").count()).toBe(0);
       expect(await page.locator(".pp-wide").isVisible()).toBe(width > 390);
       expect(await page.locator(".pp-compact").isVisible()).toBe(width === 390);
@@ -212,7 +218,7 @@ for (const width of [1440, 390]) {
           .allTextContents(),
       ).toEqual(["Soon", "Soon"]);
       if (width === 390) {
-        expect(await table.locator("tbody").count()).toBe(7);
+        expect(await table.locator("tbody").count()).toBe(10);
         expect(await page.locator(".pp-all li").count()).toBe(8);
         await table
           .locator("tbody")
