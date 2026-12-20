@@ -7,10 +7,11 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { authoringTools } from "../src/ai/authoring.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import {
   executeHostedAiTool,
   type HostedAiToolContext,
@@ -69,7 +70,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
   });
   const folderContext = (
     user = actor,
-    flags = on + ",folders.enabled=true",
+    flags = `${on},folders.enabled=true`,
   ) => {
     const ctx = context(user, hosted, flags);
     ctx.env.FEATURES = "spaces";
@@ -81,7 +82,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     executeHostedAiTool(ctx, "rename_folder", data);
   it("checks all three gates at discovery and use", async () => {
     for (const flags of [
-      on + ",folders.enabled=false",
+      `${on},folders.enabled=false`,
       "folders.enabled=true,agents.hosted_ai=true",
       "folders.enabled=true,ai.guarded_authoring=true",
     ]) {
@@ -101,9 +102,79 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       "create_folder",
       "rename_folder",
     ]);
+    for (const tool of tools)
+      expect(
+        JSON.stringify(tool.function.parameters),
+        tool.function.name,
+      ).not.toMatch(
+        /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+      );
     expect(tools[1]?.function.parameters.required).toContain("expectedName");
     expect((await make(ctx, { name: "Closed" })).ok).toBe(true);
   });
+  if (hosted) {
+    it.each(["create", "rename", "unchanged", "stale"])(
+      "meters an empty timeout only after a committed folder write (%s)",
+      async (kind) => {
+        const ctx = folderContext();
+        const original = newId();
+        const id =
+          kind === "create"
+            ? undefined
+            : (await make(ctx, { name: original })).output.id;
+        const name = kind === "unchanged" ? original : newId();
+        const call =
+          kind === "create"
+            ? { name: "create_folder", arguments: { name } }
+            : {
+                name: "rename_folder",
+                arguments: {
+                  id,
+                  name,
+                  expectedName: kind === "stale" ? newId() : original,
+                },
+              };
+        let clock = 0;
+        const run = vi.fn(async () => {
+          if (clock) return { response: "" };
+          // Spend the normal tool budget, leaving only the synthesis window.
+          clock = 108000;
+          return {
+            tool_calls: [call],
+            usage: { prompt_tokens: 80, completion_tokens: 10 },
+          };
+        });
+        const settleTurn = vi.fn(async () => {});
+        const releaseTurn = vi.fn(async () => {});
+        const turn = await runHostedAiTurn({
+          env: { ...ctx.env, AI: { run } as unknown as Ai },
+          user: actor,
+          caller: ctx.caller,
+          prompt: "Organize my folders",
+          entryPoint: "comment_mention",
+          wallClockBudgetMs: 120000,
+          now: () => clock,
+          meter: {
+            reserveTurn: async () => ({
+              allowed: true,
+              reservationId: newId(),
+            }),
+            settleTurn,
+            releaseTurn,
+          },
+        });
+        expect(turn.stoppedReason).toBe("timeout");
+        expect(turn.toolCalls).toEqual([call.name]);
+        const committed = kind === "create" || kind === "rename";
+        const row = await env.DB.prepare("select id from folders where name=?")
+          .bind(name)
+          .first();
+        expect(!!row).toBe(kind !== "stale");
+        expect(settleTurn).toHaveBeenCalledTimes(committed ? 1 : 0);
+        expect(releaseTurn).toHaveBeenCalledTimes(committed ? 0 : 1);
+      },
+    );
+  }
   it("preserves the parent and allows a single winner on competing renames", async () => {
     const ctx = folderContext();
     const parent = await make(ctx, { name: "Projects" });
