@@ -2568,8 +2568,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * #2793 S4: the instance a session's proofs are for: the one it is homed on.
    * A record on no hub yet counts as main only while main is the one link.
    */
-  const homedOf = (rec: AgentRecord): string | undefined =>
-    rec.instance ?? (lanes.multi ? undefined : MAIN_INSTANCE);
+  const homedOf = (rec: AgentRecord): string | undefined => {
+    if (rec.instance !== undefined) return rec.instance;
+    if (lanes.multi) return undefined;
+    const r = lookup(rec.cwd);
+    return "instance" in r && r.instance === MAIN_INSTANCE
+      ? MAIN_INSTANCE
+      : undefined;
+  };
   /**
    * A proof for a session that is homed nowhere yet (its folder is unmapped) is
    * held, keyed by pid, start time and instance, and sent on that instance's

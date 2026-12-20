@@ -668,7 +668,7 @@ export function copy(
       "  login        --instance <url>, --no-open",
       "  add          --name <name>      the local name for the instance (default: from its address)",
       "               --no-open          do not open a browser for approval",
-      "  use          --none             turn down the instance this repo suggests",
+      "  use          --none             leave this folder unmapped (do not default to main)",
       "  status       --agents           all agents, full status text",
       "               --messages         today's late deliveries",
       "               --instances        instances and folder mappings",
