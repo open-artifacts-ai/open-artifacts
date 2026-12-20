@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.552.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.4...v0.552.5) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus,desktop:** detect Windows connectors and install native bus hooks and launcher ([#5335](https://github.com/open-artifacts-ai/open-artifacts/issues/5335)) ([3e83c51](https://github.com/open-artifacts-ai/open-artifacts/commit/3e83c5137d42e9abbc4e72964a3be2752fb4321e))
+
 ## [0.552.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.3...v0.552.4) (2026-12-20)
 
 
