@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.552.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.1...v0.552.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **chat:** retire Page Chat Drizzle declarations before the D1 drop ([#4651](https://github.com/open-artifacts-ai/open-artifacts/issues/4651)) ([#5341](https://github.com/open-artifacts-ai/open-artifacts/issues/5341)) ([36db7c1](https://github.com/open-artifacts-ai/open-artifacts/commit/36db7c18e314957b89f97a8383a534e416a50558))
+
 ## [0.552.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.0...v0.552.1) (2026-12-20)
 
 
