@@ -37,11 +37,11 @@
     font-size: var(--oa-text-xs);
     max-width: 125px;
   }
-  /* Calm Header Controls (NO high-contrast solid white boxes!) */
+  /* Calm Header Controls (canonical Studio md: 28px / 13px / 10px / 6px) */
   .vbtn {
-    height: 30px;
-    padding: 0 9px;
-    border-radius: 7px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--oa-radius-md);
     border: 1px solid transparent;
     background: transparent;
     color: var(--oa-text-2);
@@ -49,7 +49,7 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
-    font: 500 12.5px / 1 var(--oa-font-sans);
+    font: 500 var(--oa-text-sm) / 1 var(--oa-font-sans);
     cursor: pointer;
     white-space: nowrap;
     flex: none;
@@ -65,12 +65,12 @@
     font-weight: 600;
   }
   .vbtn.icon {
-    width: 30px;
+    width: 28px;
     padding: 0;
   }
 
   .vbtn.share-calm {
-    width: 30px;
+    width: 28px;
     padding: 0;
     background: var(--oa-surface-2);
     border: 1px solid var(--oa-divider);
@@ -545,8 +545,27 @@
   }
 }
 .oa-nav-share .compact-invite {
-  background: var(--oa-accent);
-  color: var(--oa-accent-text);
+  background: var(--oa-text);
+  color: var(--oa-surface);
+}
+.oa-nav-share .compact-invite:hover:not(:disabled) {
+  background: var(--oa-text-2);
+}
+
+/* Larger coarse-pointer devices keep 44px hit areas above the 600px mobile bar. */
+@media (pointer: coarse) {
+  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn.icon,
+  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn.share-calm {
+    width: 44px;
+    height: 44px;
+  }
+  :is([data-topnav-bar1], [data-topnav-bar2]) .bell-pill {
+    min-height: 44px;
+  }
 }
 
 [data-topnav-mobile] {

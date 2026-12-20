@@ -240,5 +240,17 @@ for (const shelf of [320, 360]) {
       });
       expect(hitSelf, `${label} intercepted on hover at ${shelf}px`).toBe(true);
     }
+    // After sending (during the 5-minute post-send Unsend window), Quick
+    // reactions must stay available again when hovering the comment.
+    await page.clock.resume();
+    await bar.getByRole("button", { name: "Send now" }).click();
+    await expect(panel.locator(".snack.sent")).toBeVisible();
+    await comment.hover();
+    const quickReact = comment.locator('button[data-reaction-quick="👍"]');
+    await expect(quickReact).toBeVisible();
+    await expect(comment.locator("[data-reaction-bar]")).not.toHaveCSS(
+      "visibility",
+      "hidden",
+    );
   });
 }

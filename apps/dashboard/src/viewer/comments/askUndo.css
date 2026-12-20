@@ -262,9 +262,11 @@
   }
 }
 
-/* Keep floating quick reactions from intercepting countdown controls on narrow
-   shelves (320px/360px) when hovering a comment while Undo send / Send now is active. */
-[data-comment]:has(.ask-undo .snack) [data-reaction-bar]:not(.self-start) {
+/* Keep floating quick reactions from intercepting active countdown controls on
+   narrow shelves (320px/360px). Restrict to :not(.sent) so reactions stay
+   available during the 5-minute post-send Unsend window. */
+[data-comment]:has(.ask-undo .snack:not(.sent))
+[data-reaction-bar]:not(.self-start) {
   visibility: hidden;
   pointer-events: none;
 }

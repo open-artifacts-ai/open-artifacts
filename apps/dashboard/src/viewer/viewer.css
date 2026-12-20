@@ -4475,11 +4475,12 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 .oa-slides-h-dot {
   position: absolute;
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
   border-radius: 2px;
   background: var(--oa-surface);
-  border: 1.5px solid var(--oa-accent);
+  border: 2px solid var(--oa-accent);
+  box-shadow: 0 0 0 1px #ffffff;
   display: none;
   z-index: 12;
   box-sizing: border-box;
@@ -4489,27 +4490,29 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   display: block;
 }
 
+/* Keep corner handles fully inside the rounded overflow:hidden canvas even on
+   full-canvas or edge-aligned elements so every handle stays hit-testable. */
 .oa-slides-h-dot.h-tl {
-  top: -5px;
-  left: -5px;
+  top: 2px;
+  left: 2px;
   cursor: nwse-resize;
 }
 
 .oa-slides-h-dot.h-tr {
-  top: -5px;
-  right: -5px;
+  top: 2px;
+  right: 2px;
   cursor: nesw-resize;
 }
 
 .oa-slides-h-dot.h-bl {
-  bottom: -5px;
-  left: -5px;
+  bottom: 2px;
+  left: 2px;
   cursor: nesw-resize;
 }
 
 .oa-slides-h-dot.h-br {
-  bottom: -5px;
-  right: -5px;
+  bottom: 2px;
+  right: 2px;
   cursor: nwse-resize;
 }
 

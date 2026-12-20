@@ -101,7 +101,7 @@ for (const width of [390, 1280]) {
           name: "Invite",
           exact: true,
         });
-        await expect(invite).toHaveCSS("background-color", "rgb(35, 80, 208)");
+        await expect(invite).toHaveCSS("background-color", "rgb(21, 24, 28)");
         const copy = dialog.getByRole("button", { name: "Copy link" });
         const access = dialog.getByRole("button", { name: /Manage access/ });
         // Measure in one frame, even while the dialog is sliding into view.
