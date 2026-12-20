@@ -18,6 +18,7 @@ import {
   ReceiptReasonSchema,
   RefusalReasonSchema,
   ReplaceKeySchema,
+  SelfRoleSchema,
   StatusLabelSchema,
   StatusStateSchema,
   WireNamespaceSchema,
@@ -127,6 +128,9 @@ export const AGY_WATCHER_RUNNING =
 export const AGY_NO_SESSION =
   "no conversation of this agy process is on the bus yet";
 
+/** Only these Codex tools can share an exec. Fetch consumes mail. */
+export const CodexReadTool = z.enum(["self", "list_agents", "following"]);
+
 export const Hello = z.object({
   ...base,
   ...clientVersion,
@@ -189,6 +193,8 @@ export const Hello = z.object({
        * then a fresh `exec-<uuid>` that it never has. Older daemons strip it.
        */
       item_id: z.string().min(1).max(256).optional(),
+      /** Restricts this connection to the matching IPC request. */
+      read_tool: CodexReadTool.optional(),
       /** The turn metadata's `turn_id`: a code-mode call must be in it. */
       turn_id: z.string().min(1).max(256).optional(),
     })
@@ -528,6 +534,7 @@ export const AgentInfo = z.object({
   namespace: z.string(),
   /** `self` only (#1570). */
   namespace_source: NamespaceSource.optional(),
+  role: SelfRoleSchema,
   /** Codex self: local delivery attempts awaiting a turn; excludes mail still at the hub. */
   codex_pending_local: z.number().int().nonnegative().optional(),
   kind: KIND_TOKEN,
@@ -603,6 +610,7 @@ export const Roster = z.object({
   ...base,
   type: z.literal("roster"),
   agents: z.array(AgentInfo),
+  self_role: SelfRoleSchema,
   ...late,
 });
 export const Agent = z.object({
@@ -760,6 +768,8 @@ export const StatusReply = z.object({
       ),
     }),
   ),
+  /** Local live Codex writers outside the managed daemon. */
+  codex_in_process: z.array(z.string()).optional(),
   /** Config files refused or noted (#1527). Absent from older daemons, and when there are none. */
   config_files: z.array(ConfigFile).optional(),
   /**

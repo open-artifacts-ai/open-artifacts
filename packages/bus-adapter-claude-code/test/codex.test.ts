@@ -184,6 +184,39 @@ describe("the codex MCP adapter", () => {
     ]);
   });
 
+  it("claims shared reads only for the three allowed code-mode tools", async () => {
+    const d = await fakeDaemon();
+    const { call } = await codex(d.path);
+    const reads = ["self", "list_agents", "following"];
+    const exclusive = [
+      "send_message",
+      "set_status",
+      "follow",
+      "unfollow",
+      "propose_reach",
+      "fetch",
+    ];
+    const tools = [...reads, ...exclusive];
+    await Promise.all(
+      tools.map((name) =>
+        call(
+          {
+            ...meta({ call: `exec-${crypto.randomUUID()}` }),
+            itemId: "ctc_batch",
+          },
+          name,
+        ),
+      ),
+    );
+    expect(d.hellos).toHaveLength(tools.length);
+    expect(
+      d.hellos
+        .map((h) => h.codex?.read_tool)
+        .filter(Boolean)
+        .sort(),
+    ).toEqual(reads.sort());
+  });
+
   it("a code-mode call sends its exec item id and turn; none when Codex sent none (C27)", async () => {
     const d = await fakeDaemon();
     const { call } = await codex(d.path);
@@ -198,6 +231,7 @@ describe("the codex MCP adapter", () => {
         ppid: 4000,
         thread_source: "user",
         item_id: "ctc_synthetic01",
+        read_tool: "list_agents",
         turn_id: "01a184f2-1569-79a2-8399-f0ac163ff023",
       },
       {

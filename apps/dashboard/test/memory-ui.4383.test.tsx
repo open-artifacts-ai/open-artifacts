@@ -802,6 +802,117 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
     dragUiGone(row);
   });
 
+  it("maps raw HTTP 502 move failure to friendly retry copy and clears it on next move success", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serve(makeSealedRoot(), [dragPage]);
+    let attempt = 0;
+    server.use(
+      http.post(`*/api/v1/artifacts/${dragPage.id}/folder`, () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new HttpResponse("<html>502 Bad Gateway</html>", {
+            status: 502,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        return HttpResponse.json({
+          ...dragPage,
+          folderId: MEMORY_PROJ_ID,
+        });
+      }),
+    );
+    mount(`/f/${MEMORY_ROOT_ID}`);
+    const first = await startRootDrag();
+    fireEvent.dragOver(first.projRow, { dataTransfer: first.dataTransfer });
+    fireEvent.drop(first.projRow, { dataTransfer: first.dataTransfer });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      `Couldn't move "${dragPage.title}". Check your connection and try again.`,
+    );
+    expect(alert.textContent).not.toMatch(/Unexpected response|HTTP 502/i);
+
+    const second = await startRootDrag();
+    fireEvent.dragOver(second.projRow, { dataTransfer: second.dataTransfer });
+    fireEvent.drop(second.projRow, { dataTransfer: second.dataTransfer });
+    await waitFor(() =>
+      expect(document.querySelector("[data-memory-toast]")).not.toBeNull(),
+    );
+    expect(document.querySelector("[data-memory-notice]")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("maps transport errors (status 0 / Failed to fetch) to friendly retry copy", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serve(makeSealedRoot(), [dragPage]);
+    server.use(
+      http.post(`*/api/v1/artifacts/${dragPage.id}/folder`, () =>
+        HttpResponse.error(),
+      ),
+    );
+    mount(`/f/${MEMORY_ROOT_ID}`);
+    const drag = await startRootDrag();
+    fireEvent.dragOver(drag.projRow, { dataTransfer: drag.dataTransfer });
+    fireEvent.drop(drag.projRow, { dataTransfer: drag.dataTransfer });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      `Couldn't move "${dragPage.title}". Check your connection and try again.`,
+    );
+    expect(alert.textContent).not.toMatch(
+      /Failed to fetch|Load failed|Network error/i,
+    );
+  });
+
+  it("keeps the latest action notice when an older overlapping move settles late", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serve(makeSealedRoot(), [dragPage]);
+    const resolvers: Array<(res: Response) => void> = [];
+    server.use(
+      http.post(
+        `*/api/v1/artifacts/${dragPage.id}/folder`,
+        () =>
+          new Promise<Response>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      ),
+    );
+    mount(`/f/${MEMORY_ROOT_ID}`);
+
+    const first = await startRootDrag();
+    fireEvent.dragOver(first.projRow, { dataTransfer: first.dataTransfer });
+    fireEvent.drop(first.projRow, { dataTransfer: first.dataTransfer });
+    await waitFor(() => expect(resolvers).toHaveLength(1));
+
+    const second = await startRootDrag();
+    fireEvent.dragOver(second.projRow, { dataTransfer: second.dataTransfer });
+    fireEvent.drop(second.projRow, { dataTransfer: second.dataTransfer });
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+
+    // Newer action (#2) fails first -> its friendly error notice is shown.
+    resolvers[1]?.(
+      new HttpResponse("<html>502 Bad Gateway</html>", {
+        status: 502,
+        headers: { "content-type": "text/html" },
+      }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      `Couldn't move "${dragPage.title}". Check your connection and try again.`,
+    );
+
+    // Older action (#1) succeeds later -> must NOT clear the newer error or show a toast.
+    resolvers[0]?.(
+      HttpResponse.json({
+        ...dragPage,
+        folderId: MEMORY_PROJ_ID,
+      }),
+    );
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      `Couldn't move "${dragPage.title}". Check your connection and try again.`,
+    );
+    expect(document.querySelector("[data-memory-toast]")).toBeNull();
+  });
+
   it("dropping on the left-rail Memory item moves the memory to Global, then clears the drag UI", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     serveProject();

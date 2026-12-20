@@ -143,6 +143,7 @@ function face(p: Publisher, small: boolean) {
       a={{
         kind: "agent",
         name: p.agent.name,
+        hosted: p.agent.hosted,
         linked: p.agent.linked,
         animal: p.agent.animal,
         me: false,

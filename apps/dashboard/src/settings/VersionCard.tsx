@@ -140,7 +140,7 @@ export function VersionCard({ update }: { update: InstanceUpdate | null }) {
               are kept.
             </p>
           </div>
-          <p className="m-0 select-text whitespace-pre-wrap rounded-[var(--oa-radius-md)] bg-[var(--oa-sunken)] px-[var(--oa-space-3)] py-[10px] font-mono text-[12.5px] leading-[1.55] text-[var(--oa-text-2)]">
+          <p className="m-0 select-text whitespace-pre-wrap rounded-[var(--oa-radius-md)] bg-[var(--oa-sunken)] px-[var(--oa-space-3)] py-[10px] font-mono text-[length:var(--oa-text-xs)] leading-[1.55] text-[var(--oa-text-2)]">
             {upgradePrompt()}
           </p>
           <BreakingNote update={update} />

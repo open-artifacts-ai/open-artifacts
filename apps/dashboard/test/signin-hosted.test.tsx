@@ -1108,3 +1108,55 @@ it("wrong Google account on the plain page offers Try another account", async ()
     screen.queryByRole("link", { name: "Continue with Google" }),
   ).toBeNull();
 });
+
+it("marks aria-invalid/aria-describedby only for field validation errors, not service errors", async () => {
+  mountHosted("/sign-in?method=code", true, undefined, [
+    codeUnavailable("*/auth/code/request"),
+  ]);
+  const email = await screen.findByRole("textbox", { name: EMAIL_FIELD });
+
+  // Client-side invalid email -> associated field error.
+  fireEvent.change(email, { target: { value: "not-an-email" } });
+  fireEvent.click(screen.getByRole("button", { name: SEND }));
+  await screen.findByRole("alert");
+  expect(email).toHaveAttribute("aria-invalid", "true");
+  expect(email).toHaveAttribute("aria-describedby", "signin-email-error");
+
+  // Service error on a valid email -> unassociated role="alert".
+  fireEvent.change(email, { target: { value: "bob@example.com" } });
+  fireEvent.click(screen.getByRole("button", { name: SEND }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(CODES_OFF_GOOGLE);
+  expect(email).not.toHaveAttribute("aria-invalid");
+  expect(email).not.toHaveAttribute("aria-describedby");
+});
+
+it("marks code aria-invalid/aria-describedby on invalid code and restores email focus on no_pending", async () => {
+  mountHosted("/sign-in?method=code", true, undefined, [
+    http.post("*/auth/code/verify", () =>
+      HttpResponse.json(
+        {
+          error: {
+            code: "unauthorized",
+            message: "Start over",
+            details: { reason: "no_pending" },
+          },
+        },
+        { status: 401 },
+      ),
+    ),
+  ]);
+  await requestThroughUi("bob@example.com");
+  const code = await screen.findByRole("textbox", { name: "Code" });
+  fireEvent.change(code, { target: { value: "123" } });
+  fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+  await screen.findByRole("alert");
+  expect(code).toHaveAttribute("aria-invalid", "true");
+  expect(code).toHaveAttribute("aria-describedby", "signin-code-error");
+
+  fireEvent.change(code, { target: { value: "24681357" } });
+  fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+  const email = await screen.findByRole("textbox", { name: EMAIL_FIELD });
+  expect(email).toHaveFocus();
+  expect(email).not.toHaveAttribute("aria-invalid");
+  expect(email).not.toHaveAttribute("aria-describedby");
+});

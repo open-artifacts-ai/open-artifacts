@@ -72,6 +72,11 @@ export class DirectorySync extends single.DirectorySync {
     super(...tenantEnv(ctx, env));
   }
 }
+export class AssistantAgent extends single.AssistantAgent {
+  constructor(ctx: DurableObjectState, env: SharedEnv) {
+    super(...tenantEnv(ctx, env));
+  }
+}
 export class BusHub extends single.BusHub {
   constructor(ctx: DurableObjectState, env: SharedEnv) {
     super(...tenantEnv(ctx, env));

@@ -1,10 +1,17 @@
 import { BRIEF_RULES } from "@oa/bus-protocol";
+import { type Harness, harnessSkills } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import {
+  MCP_DEFAULT_JSON_BUDGET_BYTES,
+  utf8Bytes,
+} from "../src/mcp/size-budget.js";
+import { renderSkill, renderSkillPart } from "../src/mcp/skill.js";
 import {
   renderSkillPartTemplate,
   renderSkillTemplate,
   SKILL_PARTS,
 } from "../src/mcp/skill-template.js";
+import { E } from "./mcp-helpers.js";
 
 /**
  * #3043: frozen copy of the six old HABITS_LINES that used to be written into
@@ -177,3 +184,63 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
     );
   });
 });
+
+// Match the staging host and flag profiles in the core skill budget test.
+const formats =
+  "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar";
+const parentAskRule =
+  "Ephemeral subagents never post Asks. The linked parent session posts them so answers route back.";
+it.each([
+  ["1", "bus,spaces"],
+  ["1", ""],
+  ["", "bus,spaces"],
+  ["", ""],
+])(
+  "routes subagent drafts and Asks through the linked parent (HOSTED=%s, FEATURES=%s, #5302)",
+  async (HOSTED, FEATURES) => {
+    for (const [profile, DOCS_PREVIEW, FLAG_OVERRIDES] of [
+      [
+        "off",
+        "",
+        "folders.enabled=false,docs.suggesting_and_ask_bar=false,memory.enabled=false",
+      ],
+      ["formats", "1", `${formats},memory.enabled=false`],
+      ["all", "1", `${formats},memory.enabled`],
+    ] as const) {
+      const env = E({
+        APP_HOST: "t-3167-live.open-artifacts-staging.app",
+        PLAN: "paid",
+        HOSTED,
+        FEATURES,
+        DOCS_PREVIEW,
+        FLAG_OVERRIDES,
+      });
+      const guide = await renderSkillPart("asks", env);
+      expect(guide, profile).toContain(parentAskRule);
+      expect(utf8Bytes(guide), profile).toBeLessThan(
+        MCP_DEFAULT_JSON_BUDGET_BYTES,
+      );
+      expect(guide, profile).not.toContain("\u2014");
+      for (const harness of [
+        undefined,
+        ...(Object.keys(harnessSkills) as Harness[]),
+      ]) {
+        const md = await renderSkill(env, harness);
+        const label = `${profile}:${harness ?? "plain"}`;
+        const publishing = md.split("\n## Publishing\n")[1]?.split("\n## ")[0];
+        const asks = md.split("\n## Asks\n")[1]?.split("\n## ")[0];
+        expect(publishing, label).toContain(
+          "Ephemeral subagents must not call `publish_artifact` (unlinked pages).",
+        );
+        expect(publishing, label).toContain(
+          "Return drafts or save files to disk for the linked parent to publish.",
+        );
+        expect(asks, label).toContain(parentAskRule);
+        expect(utf8Bytes(md), label).toBeLessThan(
+          MCP_DEFAULT_JSON_BUDGET_BYTES,
+        );
+        expect(md, label).not.toContain("\u2014");
+      }
+    }
+  },
+);

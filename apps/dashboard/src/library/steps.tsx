@@ -21,7 +21,7 @@ export function Step({
     <li
       data-state={state}
       aria-current={state === "cur" ? "step" : undefined}
-      className="grid grid-cols-[20px_1fr] gap-x-[var(--oa-space-3)] gap-y-[var(--oa-space-1)] border-t border-border py-[var(--oa-space-3)]"
+      className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-[var(--oa-space-3)] gap-y-[var(--oa-space-1)] border-t border-border py-[var(--oa-space-3)]"
     >
       <span
         className={`${dot} ${
@@ -36,13 +36,13 @@ export function Step({
         {state === "done" ? "✓" : n}
       </span>
       <div
-        className={`font-semibold ${state === "done" ? "text-muted-foreground line-through" : ""}`}
+        className={`min-w-0 font-semibold [overflow-wrap:anywhere] ${state === "done" ? "text-muted-foreground line-through" : ""}`}
       >
         {title}
         {state === "done" && <span className="sr-only"> (done)</span>}
         {state === "cur" && <span className="sr-only"> (current step)</span>}
       </div>
-      <div className="col-start-2 grid gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
+      <div className="col-start-2 grid min-w-0 gap-[var(--oa-space-2)] [overflow-wrap:anywhere] text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
         {children}
       </div>
     </li>

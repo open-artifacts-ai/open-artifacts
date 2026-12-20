@@ -164,6 +164,7 @@ import {
   codexProxyNamespaces,
   type DiscoveredCodex,
   instanceOrigin,
+  isValidPid,
   lockEveryFor,
   psRowsAsync,
 } from "./codex-attest.ts";
@@ -174,7 +175,11 @@ import {
   trimAway,
   writeCodexAway,
 } from "./codex-away.ts";
-import { MAX_CONTROL_READS, readCodexControlThreads } from "./codex-control.ts";
+import {
+  MAX_CONTROL_READS,
+  managedCodexPid,
+  readCodexControlThreads,
+} from "./codex-control.ts";
 import { type CodexThreadName, codexThreadNames } from "./codex-names.ts";
 import { codexPaneStarts } from "./codex-pane.ts";
 import { AckTracker, replayAcks, TakenWatch } from "./codex-taken.ts";
@@ -2568,8 +2573,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * #2793 S4: the instance a session's proofs are for: the one it is homed on.
    * A record on no hub yet counts as main only while main is the one link.
    */
-  const homedOf = (rec: AgentRecord): string | undefined =>
-    rec.instance ?? (lanes.multi ? undefined : MAIN_INSTANCE);
+  const homedOf = (rec: AgentRecord): string | undefined => {
+    if (rec.instance !== undefined) return rec.instance;
+    if (lanes.multi) return undefined;
+    const r = lookup(rec.cwd);
+    return "instance" in r && r.instance === MAIN_INSTANCE
+      ? MAIN_INSTANCE
+      : undefined;
+  };
   /**
    * A proof for a session that is homed nowhere yet (its folder is unmapped) is
    * held, keyed by pid, start time and instance, and sent on that instance's
@@ -4961,6 +4972,22 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           };
         }),
       );
+      const writers = live.filter(
+        (a) =>
+          a.kind === "codex" &&
+          isValidPid(a.pid) &&
+          (!req.cwd || a.namespace === only),
+      );
+      const managed = writers.length
+        ? await managedCodexPid(cxHome)
+        : undefined;
+      const inProcess = [
+        ...new Set(
+          writers
+            .filter((a) => managed !== undefined && a.pid !== managed)
+            .map((a) => stripTerminalControls(a.busName)),
+        ),
+      ];
       const config_files = configFiles(
         undefined,
         req.caps?.includes(ADAPTER_CAPS.pending),
@@ -4995,6 +5022,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? {}
           : { hub_since: main.droppedAt }),
         link: true,
+        ...(inProcess.length ? { codex_in_process: inProcess } : {}),
         claude_sessions: live
           .filter((a) => a.kind === "claude-code")
           .map((a) => {
@@ -5791,6 +5819,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           code: "bad_frame",
           message: "agy_failed is for a watcher connection",
         };
+      // A shared exec hello cannot authorize a different request, even if
+      // the adapter lied about its tool. Also covers Codex under T3 Code.
+      const read = hello.codex?.read_tool;
+      if (read && frame.type !== (read === "list_agents" ? "list" : read))
+        return {
+          type: "error",
+          id: frame.id,
+          code: "unauthorized",
+          message: `this connection may only call ${read}`,
+        };
       // #1856: a proxied Open Artifacts call proves the thread's link and nothing else.
       if (linkOnly.has(hello) && frame.type !== "link_proof")
         return {
@@ -5991,9 +6029,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               if (!lane.hub.open || lane.revoked) return linkError(lane);
             }
             if (reply?.type !== "roster") return undefined;
-            return reply.agents.find(
+            const row = reply.agents.find(
               (a) => a.name === me.busName && a.namespace === me.namespace,
             );
+            return { ...row, role: reply.self_role };
           });
         },
         setStatus: (f, ref, reply) => {
@@ -7482,7 +7521,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const pid = prev?.pid;
     const start = prev?.procStart;
     const io = codexCheck.inspectWindows
-      ? await codexCheck.inspectWindows([thread], pid ? [pid] : [])
+      ? await codexCheck.inspectWindows([thread], isValidPid(pid) ? [pid] : [])
       : undefined;
     if (
       codexStopped ||
@@ -7603,7 +7642,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       return finish();
     }
     const pins = new Map(
-      candidates().map(({ pid }) => [pid, codexCheck.startOf(pid)]),
+      candidates()
+        .filter(({ pid }) => isValidPid(pid))
+        .map(({ pid }) => [pid, codexCheck.startOf(pid)]),
     );
     const inspect = async (): Promise<
       NonNullable<CodexAttestDeps["procs"]> | CodexInspection

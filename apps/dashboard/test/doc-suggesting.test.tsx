@@ -2780,8 +2780,8 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
       </QueryClientProvider>,
     );
 
-    // Default "All" filter displays both paired and regular threads.
-    expect(lastDisplayedIds()).toEqual(["th-paired", "th-regular"]);
+    // Default "All" filter displays standalone whole-page notes above suggestion-paired threads (#5281).
+    expect(lastDisplayedIds()).toEqual(["th-regular", "th-paired"]);
 
     // Switching to "Suggestions" hides regular comments and excludes them from displayedThreads.
     fireEvent.click(screen.getByRole("tab", { name: /Suggestions/i }));
@@ -2812,12 +2812,12 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
     expect(screen.getByText("Late regular comment")).toBeTruthy();
     expect(lastDisplayedIds()).toEqual(["th-regular", "th-regular-late"]);
 
-    // Switching back to "All" displays everything.
+    // Switching back to "All" displays standalone notes above suggestion-paired threads (#5281).
     fireEvent.click(screen.getByRole("tab", { name: /^All/i }));
     expect(lastDisplayedIds()).toEqual([
-      "th-paired",
       "th-regular",
       "th-regular-late",
+      "th-paired",
     ]);
   });
 });

@@ -53,11 +53,12 @@ export function ArtifactRenameDialog({
       sheetOnPhone
       footer={
         <>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
             Cancel
           </Button>
           <Button
             type="submit"
+            size="sm"
             form="oa-artifact-rename-form"
             disabled={disabled}
             aria-busy={busy}

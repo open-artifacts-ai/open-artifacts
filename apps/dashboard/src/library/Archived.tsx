@@ -24,7 +24,9 @@ export function Archived() {
       {query.isError && (
         <p role="alert">
           Couldn’t load archived artifacts.{" "}
-          <Button onClick={() => void query.refetch()}>Retry</Button>
+          <Button size="sm" onClick={() => void query.refetch()}>
+            Retry
+          </Button>
         </p>
       )}
       {query.isSuccess && !items.length && <p>No archived artifacts.</p>}

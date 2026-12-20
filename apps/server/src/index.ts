@@ -58,6 +58,7 @@ import { receiveSharing } from "./services/xshare-receiver.js";
 import { siteApp } from "./site/app.js";
 import { PREVIOUS_RELEASE, VERSION } from "./version.gen.js";
 
+export { AssistantAgent } from "./ai/assistant-agent.js";
 export { BusHub } from "./bus/hub.js";
 export { DirectorySync } from "./directory/sync-do.js";
 export { DocRoom } from "./docs/room.js";

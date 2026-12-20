@@ -1154,6 +1154,7 @@ function PendingFolderConfirmModal({
           <Button
             type="button"
             variant="outline"
+            size="sm"
             disabled={confirmBusy}
             onClick={() => void handleKeepPrivate()}
           >
@@ -1162,6 +1163,7 @@ function PendingFolderConfirmModal({
           {error?.stale ? (
             <Button
               type="button"
+              size="sm"
               disabled={confirmBusy}
               aria-busy={confirmBusy}
               onClick={() => void handleRefreshPreview()}
@@ -1171,6 +1173,7 @@ function PendingFolderConfirmModal({
           ) : (
             <Button
               type="button"
+              size="sm"
               disabled={confirmBusy || !pending.preview.confirmToken}
               aria-busy={confirmBusy}
               onClick={() => void handleConfirmMove()}
@@ -1226,7 +1229,7 @@ function DocsGateModal({
       title={DOCS_GATE_TITLE}
       sheetOnPhone
       footer={
-        <Button type="button" variant="outline" onClick={onClose}>
+        <Button type="button" variant="outline" size="sm" onClick={onClose}>
           Close
         </Button>
       }

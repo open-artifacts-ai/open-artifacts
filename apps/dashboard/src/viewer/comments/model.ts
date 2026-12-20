@@ -5,6 +5,7 @@ import {
   type PinBadge,
   type ShellToArtifact,
 } from "@oa/shared";
+import { isSending, noteSubmitMeta } from "./tempId";
 
 /** Where the frame says a thread sits (a hint from page code, never trusted for anything but order). */
 export type FramePosition = {
@@ -112,10 +113,6 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
   /** A thread's newest activity: its last comment (a thread's comments are oldest first). */
   const activity = (t: CommentThread) =>
     t.comments[t.comments.length - 1]?.createdAt ?? t.createdAt;
-  // Equal activity keeps the server's order (the sort is stable): two notes
-  // posted in the same second do not swap places between renders.
-  const byActivityNewest = (a: CommentThread, b: CommentThread) =>
-    activity(b).localeCompare(activity(a));
   const orphans: CommentThread[] = [];
   const notes: CommentThread[] = [];
   const placed: CommentThread[] = [];
@@ -127,6 +124,86 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
     else if (p && p.top !== null) placed.push(t);
     else unplaced.push(t);
   }
+  // #3032 / #5281: while any newly submitted note is in flight, keep the active
+  // submission wave (pending notes plus any newer confirmed note submitted
+  // after the oldest pending note) ahead of older threads and ordered by
+  // monotonic submission sequence so out-of-order responses never reverse them.
+  // Once settled, ONLY settled single-comment notes that genuinely overlapped
+  // in the same artifact's submission wave (waveId with >= 2 single-comment
+  // notes) share that wave's newest finite settled timestamp; optimistic client
+  // timestamps never pollute settled timestamps, and independent or replied-to
+  // notes always use their real latest activity timestamp.
+  let minPendingSeq: number | undefined;
+  const waveCounts = new Map<number, number>();
+  const waveMaxMs = new Map<number, number>();
+  for (const t of notes) {
+    const meta = noteSubmitMeta(t.id);
+    const pending = isSending(t.id);
+    if (pending) {
+      if (meta && (minPendingSeq === undefined || meta.seq < minPendingSeq)) {
+        minPendingSeq = meta.seq;
+      }
+    }
+    if (meta && t.comments.length <= 1) {
+      waveCounts.set(meta.waveId, (waveCounts.get(meta.waveId) ?? 0) + 1);
+      if (!pending) {
+        const ms = Date.parse(activity(t));
+        if (Number.isFinite(ms)) {
+          const cur = waveMaxMs.get(meta.waveId);
+          if (cur === undefined || ms > cur) waveMaxMs.set(meta.waveId, ms);
+        }
+      }
+    }
+  }
+  const inActiveWave = (t: CommentThread) => {
+    if (isSending(t.id)) return true;
+    const meta = noteSubmitMeta(t.id);
+    return (
+      minPendingSeq !== undefined &&
+      meta !== undefined &&
+      meta.seq >= minPendingSeq
+    );
+  };
+  const effectiveMs = (t: CommentThread) => {
+    const meta = noteSubmitMeta(t.id);
+    if (
+      meta &&
+      !isSending(t.id) &&
+      t.comments.length <= 1 &&
+      (waveCounts.get(meta.waveId) ?? 0) >= 2
+    ) {
+      const wMs = waveMaxMs.get(meta.waveId);
+      if (wMs !== undefined) return wMs;
+    }
+    return Date.parse(activity(t));
+  };
+  const tieSeq = (t: CommentThread) => {
+    const meta = noteSubmitMeta(t.id);
+    return meta && t.comments.length <= 1 ? meta.seq : 0;
+  };
+  const byActivityNewest = (a: CommentThread, b: CommentThread) => {
+    const aWave = inActiveWave(a);
+    const bWave = inActiveWave(b);
+    if (aWave !== bWave) return aWave ? -1 : 1;
+    if (aWave && bWave) {
+      const aSeq = noteSubmitMeta(a.id)?.seq ?? 0;
+      const bSeq = noteSubmitMeta(b.id)?.seq ?? 0;
+      if (aSeq !== bSeq) return bSeq - aSeq;
+    }
+    const aMs = effectiveMs(a);
+    const bMs = effectiveMs(b);
+    const aFinite = Number.isFinite(aMs);
+    const bFinite = Number.isFinite(bMs);
+    if (aFinite !== bFinite) return aFinite ? -1 : 1;
+    if (aFinite && bFinite) {
+      if (aMs !== bMs) return bMs - aMs;
+      const aTie = tieSeq(a);
+      const bTie = tieSeq(b);
+      if (aTie !== bTie) return bTie - aTie;
+      return 0;
+    }
+    return activity(b).localeCompare(activity(a));
+  };
   const top = (t: CommentThread) => pos.get(t.id)?.top ?? 0;
   placed.sort((a, b) => top(a) - top(b) || byAge(a, b));
   return {

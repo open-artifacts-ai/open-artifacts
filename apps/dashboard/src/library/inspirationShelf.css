@@ -115,13 +115,13 @@
 .ex-card {
   background: var(--oa-surface);
   border: 1px solid var(--oa-divider);
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   overflow: hidden;
   display: flex;
   flex-direction: column;
   transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
+    border-color var(--oa-duration-fast) var(--oa-ease),
+    box-shadow var(--oa-duration-fast) var(--oa-ease);
 }
 
 .ex-card:hover {
@@ -724,8 +724,8 @@
 
 .preview-sheet {
   background: var(--oa-surface);
-  border-radius: 12px;
-  box-shadow: var(--oa-shadow-modal);
+  border-radius: var(--oa-radius-lg);
+  box-shadow: var(--oa-shadow-2);
   width: 100%;
   max-width: 900px;
   height: min(690px, calc(100dvh - 48px));
@@ -839,8 +839,8 @@
 
 .gallery-sheet {
   background: var(--oa-surface);
-  border-radius: 12px;
-  box-shadow: var(--oa-shadow-modal);
+  border-radius: var(--oa-radius-lg);
+  box-shadow: var(--oa-shadow-2);
   width: 100%;
   max-width: 1080px;
   padding: 24px;
@@ -860,16 +860,16 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border-radius: 7px;
-  font-weight: 550;
+  border-radius: var(--oa-radius-md);
+  font-weight: 500;
   cursor: pointer;
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text-2);
   transition:
-    background 0.12s,
-    border-color 0.12s,
-    color 0.12s;
+    background var(--oa-duration-fast) var(--oa-ease),
+    border-color var(--oa-duration-fast) var(--oa-ease),
+    color var(--oa-duration-fast) var(--oa-ease);
   font-family: var(--oa-font-sans);
 }
 

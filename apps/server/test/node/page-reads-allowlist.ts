@@ -58,7 +58,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [43fda604b25c] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [7547a05c08c1] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [9f068a8ac952] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
     },
@@ -207,7 +207,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [51012098a863] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [86bd1a26d294] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {
@@ -270,7 +270,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [6431f17077a4] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [bb39021c9293] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [01d425496a8b] if (!cross && !slotted) threadPage = page;": 2,
       "memoryTargets [0ef897386f60] return [...ids];": 1,
@@ -316,14 +316,14 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      'renderSkillTemplate [76f4f0f5b7e0] return `--- name: ${T("name")} description: "Open Art...': 2,
-      "renderSkillTemplate [7b61e5c36b15] export function renderSkillTemplate(spaces = true): s...": 1,
+      'renderSkillTemplate [23c8e6c7b567] return `--- name: ${T("name")} description: "Open Art...': 2,
+      "renderSkillTemplate [f7916ec227fd] export function renderSkillTemplate(spaces = true): s...": 1,
       'renderSkillPartTemplate [cdaf917bbf4b] return `${header("Formats, uploads, sharing and error...': 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [65fdc1be2d91] return `${header("Live data and public interactive pa...': 1,
       'renderSkillPartTemplate [4dcdbc2df289] return `${header("Import artifacts from past chats")}...': 5,
-      "renderSkillPartTemplate [b6b32e6b6de9] export function renderSkillPartTemplate( part: SkillP...": 1,
-      "ASKS_SECTION [4251d291b310] const ASKS_SECTION = `## Asks - ${NON_BLOCKING_ASK_RU...": 1,
+      "renderSkillPartTemplate [013d3bd267e6] export function renderSkillPartTemplate( part: SkillP...": 1,
+      "ASKS_SECTION [450c55ba89ff] const ASKS_SECTION = `## Asks - Ephemeral subagents n...": 1,
       'renderSkillPartTemplate [21c641ccd937] return `${header("Ask cards")}${ASKS_SECTION} When co...': 2,
     },
   },
@@ -331,10 +331,10 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [f79c1742717b] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [6525b1d6bb76] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
-      "SKILL_TEMPLATE [e0da0fc88adf] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
-      "SKILL_TEMPLATE_NO_SPACES [edb971a4b3d3] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
+      "SKILL_PART_TEMPLATES [392a918a8ffb] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [1916017d1864] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_TEMPLATE [8b1b2b672af9] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
+      "SKILL_TEMPLATE_NO_SPACES [d5542a337d8e] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
   },
   "mcp/skill.ts": {
@@ -404,7 +404,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "toolConfig [fc0fd911b148] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [0816b4fa99ce] return { title: d.annotations.title, description: des...": 4,
-      'TOOL_DEFS [dda562771ba1] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
+      'TOOL_DEFS [627f95c57c57] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [94bc7a9f5e2c] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 8,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,
@@ -446,7 +446,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated upgrade guide copy",
     statements: {
-      "UPGRADE_TEMPLATE [aee0930d360d] export const UPGRADE_TEMPLATE = `--- name: {{name}} d...": 2,
+      "UPGRADE_TEMPLATE [0c2bc3ed7dfc] export const UPGRADE_TEMPLATE = `--- name: {{name}} d...": 2,
     },
   },
   "onboarding/untouched.ts": {

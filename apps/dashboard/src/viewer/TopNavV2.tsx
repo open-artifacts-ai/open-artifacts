@@ -832,7 +832,7 @@ export function TopNavV2({
     <>
       {/* Bar 1: 36px navigation/mode bar */}
       <div
-        className="flex h-9 items-center justify-between gap-2.5 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-4 [@media(max-width:600px)]:hidden"
+        className="flex h-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:h-auto items-center justify-between gap-2.5 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-4 [@media(max-width:600px)]:hidden"
         data-topnav-bar1=""
       >
         <nav

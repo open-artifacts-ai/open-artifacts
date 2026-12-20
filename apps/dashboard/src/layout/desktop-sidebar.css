@@ -18,13 +18,13 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
-  font: 550 12px var(--oa-font-sans);
+  min-height: 28px;
+  font: 500 var(--oa-text-xs) var(--oa-font-sans);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text);
-  padding: 5px 10px;
-  border-radius: 7px;
+  padding: 4px 10px;
+  border-radius: var(--oa-radius-md);
   cursor: pointer;
 }
 .settings-return:hover,
@@ -38,10 +38,22 @@
   font: 500 13px var(--oa-font-sans);
   padding: 6px 8px;
   min-height: 32px;
+  min-width: 0;
+  overflow: hidden;
   border-radius: 6px;
   width: 100%;
   cursor: pointer;
   text-align: left;
+}
+.sync-root svg {
+  flex-shrink: 0;
+}
+.sync-root-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sync-root:hover {
   background: var(--oa-sunken);
@@ -49,10 +61,10 @@
 .sync-root.child {
   padding-left: 29px;
   font-weight: 400;
-  overflow-wrap: anywhere;
 }
 .sync-root small {
   margin-left: auto;
+  flex-shrink: 0;
   color: var(--oa-text-muted);
   font-size: 11px;
 }
@@ -77,5 +89,9 @@
     margin: 0;
     padding: 0;
     flex-wrap: wrap;
+  }
+  .settings-return,
+  .go-apps {
+    min-height: 36px;
   }
 }

@@ -205,6 +205,25 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     folderPaths: ["body.folderPath"],
     spaceField: "body.spaceId",
   },
+  "POST /api/v1/ai/connectors": { exempt: "Personal connector settings only" },
+  "POST /api/v1/ai/connectors/test": {
+    exempt: "Personal connector settings only",
+  },
+  "POST /api/v1/ai/connectors/oauth/start": {
+    exempt: "Personal connector settings only",
+  },
+  "PATCH /api/v1/ai/connectors/:id": {
+    exempt: "Personal connector settings only",
+  },
+  "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey": {
+    exempt: "Personal connector settings only",
+  },
+  "POST /api/v1/ai/connectors/:id/refresh": {
+    exempt: "Personal connector settings only",
+  },
+  "DELETE /api/v1/ai/connectors/:id": {
+    exempt: "Personal connector settings only",
+  },
   // #5211: Hosted AI "Draft with AI" may target a folderId/spaceId in the body;
   // never allow drafting directly into a sealed Memory folder.
   "POST /api/v1/ai/draft": {

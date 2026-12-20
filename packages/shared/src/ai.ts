@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { anchorInputSchema } from "./comments.js";
+import { ConnectorPromptSchema, ConnectorTraceSchema } from "./connectors.js";
 import { ArtifactSummarySchema, IdSchema } from "./schemas.js";
+
+// Keep the selectable default in sync with the credit schedule.
+
+import { HOSTED_AI_DEFAULT_MODEL } from "./hosted/ai-credits.js";
 
 /** Canonical hosted built-in agent identity and model defaults (#5211). */
 export const HOSTED_AI_AGENT_KEY = "hosted:assistant" as const;
@@ -48,7 +53,16 @@ export const HostedAiStatusPhaseSchema = z.enum([
 ]);
 export type HostedAiStatusPhase = z.infer<typeof HostedAiStatusPhaseSchema>;
 
+export const HostedAiModelSchema = z.enum([
+  HOSTED_AI_DEFAULT_MODEL,
+  "gpt-6-luna",
+  "gpt-6.1-terra",
+  "claude-sonnet-5-5",
+]);
+export type HostedAiModel = z.infer<typeof HostedAiModelSchema>;
+
 export const HostedAiAskInputSchema = z.strictObject({
+  model: HostedAiModelSchema.optional(),
   prompt: z.string().trim().min(1).max(HOSTED_AI_ASK_PROMPT_MAX),
   threadId: IdSchema.optional(),
   anchor: anchorInputSchema.optional(),
@@ -59,6 +73,8 @@ export type HostedAiAskInput = z.infer<typeof HostedAiAskInputSchema>;
 export const HostedAiAskResultSchema = z.object({
   threadId: z.string(),
   commentId: z.string().optional(),
+  connectorTrace: ConnectorTraceSchema.optional(),
+  connectorPrompt: ConnectorPromptSchema.optional(),
   reply: z.string(),
   model: z.string(),
   attribution: z.string(),
@@ -70,6 +86,7 @@ export const HostedAiAskResultSchema = z.object({
 export type HostedAiAskResult = z.infer<typeof HostedAiAskResultSchema>;
 
 export const HostedAiDraftInputSchema = z.strictObject({
+  model: HostedAiModelSchema.optional(),
   prompt: z.string().trim().min(1).max(HOSTED_AI_PROMPT_MAX),
   title: z.string().trim().min(1).max(200).optional(),
   format: z.enum(["doc", "markdown", "html"]).optional(),
@@ -83,6 +100,8 @@ export const HostedAiDraftResultSchema = z.object({
   artifact: ArtifactSummarySchema,
   version: z.number().int().min(1),
   url: z.string(),
+  connectorTrace: ConnectorTraceSchema.optional(),
+  connectorPrompt: ConnectorPromptSchema.optional(),
   reply: z.string(),
   model: z.string(),
   attribution: z.string(),

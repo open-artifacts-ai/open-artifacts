@@ -76,6 +76,7 @@ import {
   roleCardPath,
   viewerPath,
 } from "@oa/shared";
+import type { HostedAiStatusUpdate } from "../ai/loop.js";
 import { canConnect } from "../auth/agents.js";
 import {
   accessCtx,
@@ -131,8 +132,8 @@ import {
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
 import { agentKey, roleKey } from "../services/comment-agents.js";
 import {
+  hasThreadGuard,
   promotedCommentText,
-  THREAD_ONLY,
 } from "../services/comment-notice.js";
 import {
   artifactIdOf,
@@ -534,6 +535,7 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.deliveryMeta,
   BUS_CAPS.rosterNameChosen,
   BUS_CAPS.sessionName,
+  BUS_CAPS.selfRole,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 
@@ -2923,6 +2925,7 @@ function roster(
   withWaiting = false,
   withWaitingPermission = false,
   withNameChosen = false,
+  withSelfRole = false,
 ): ServerFrame {
   const sql = ctx.storage.sql;
   const cap = LIMITS.maxRosterAgents;
@@ -3051,6 +3054,17 @@ function roster(
     v: 1,
     id,
     type: "roster",
+    ...(withSelfRole
+      ? {
+          self_role:
+            one<{ name: string; namespace: string }>(
+              sql,
+              "select name, namespace from roles where org_id = ? and agent_id = ? order by auto_name asc, set_at desc, rowid desc limit 1",
+              OWNER_ORG_ID,
+              agent.id,
+            ) ?? null,
+        }
+      : {}),
     agents: rows.map((r) => {
       const label = labels.get(r.machineId);
       const former = formers.get(r.id);
@@ -4724,10 +4738,7 @@ function protectedNoticeTarget(
     // unrelated signal, or by naming a different, still-readable page.
     const ambiguous = { artifactId: "", kind: null };
     if (!COMMENT_NOTICE_KINDS.has(meta.kind))
-      return legacyFromCkey ||
-        r.ack ||
-        r.foldRef ||
-        r.text.includes(THREAD_ONLY)
+      return legacyFromCkey || r.ack || r.foldRef || hasThreadGuard(r.text)
         ? ambiguous
         : null;
     if (
@@ -4764,7 +4775,7 @@ function protectedNoticeTarget(
   if (r.ckey.startsWith("gh:")) return null;
   // #5063: a compact row with no surviving route may lack both tool
   // calls. A thread guard can only add a replay check, never convey trust.
-  if (r.text.includes(THREAD_ONLY) || LEGACY_COMMENT_TEXT_RE.test(r.text)) {
+  if (hasThreadGuard(r.text) || LEGACY_COMMENT_TEXT_RE.test(r.text)) {
     const artifactId =
       extractArtifactIdFromNoticeText(r.text) ?? (isId(r.ckey) ? r.ckey : "");
     return {
@@ -4953,6 +4964,7 @@ export function outgoingRoleMoveNotice(opts: {
     "- Role scope, standing responsibilities, and key operating conventions",
     "- Primary living artifact URLs (status page, trackers, active specs/plans)",
     "- Active in-flight work, open PRs/issues, and open Ask cards or blockers",
+    "- Active git worktrees (branch names) and running subagents or workers (IDs and tasks)",
     "- Relevant Memory pointers and recent locked decisions",
     "",
     `Send links and IDs only (never secrets, tokens, or local-only file paths). Stop taking new actions under "${roleName}" and avoid multi-turn back-and-forth chatter.`,
@@ -4988,12 +5000,12 @@ export function incomingRoleMoveNotice(opts: {
     return `You now hold "${roleName}"${nsQualifier}${fromClause}. No handoff briefing was requested due to a recent transfer between the same sessions.`;
   }
   if (opts.outgoingNotified) {
-    return `You now hold "${roleName}"${nsQualifier}${fromClause}. The previous holder was notified and prompted to send you one concise handoff briefing over oa_bus — wait briefly for it (without starting multi-turn chatter) and review relevant Memory and open Ask cards if needed.`;
+    return `You now hold "${roleName}"${nsQualifier}${fromClause}. The previous holder was notified and prompted to send you one concise handoff briefing over oa_bus. Wait briefly for it (without starting multi-turn chatter) and review relevant Memory and open Ask cards if needed.`;
   }
   if (opts.fromLabel !== null) {
-    return `You now hold "${roleName}"${nsQualifier}${fromClause}. The previous holder is offline or unreachable and will not send a handoff briefing — do not wait for one. Self-orient immediately using load_memory, memory_search, and list_user_decisions.`;
+    return `You now hold "${roleName}"${nsQualifier}${fromClause}. The previous holder is offline or unreachable and will not send a handoff briefing, so do not wait for one. Self-orient immediately using load_memory, memory_search, and list_user_decisions.`;
   }
-  return `You now hold "${roleName}"${nsQualifier}. No live previous holder is available to send a handoff briefing — do not wait for one. Self-orient immediately using load_memory, memory_search, and list_user_decisions.`;
+  return `You now hold "${roleName}"${nsQualifier}. No live previous holder is available to send a handoff briefing, so do not wait for one. Self-orient immediately using load_memory, memory_search, and list_user_decisions.`;
 }
 
 /**
@@ -5245,6 +5257,17 @@ export class BusHub extends DurableObject<Env> {
   static dropHeldForTests(hub: BusHub): void {
     hub.#held.clear();
     hub.#heldBytes = 0;
+  }
+
+  /** Only the member's AssistantAgent reports here. No prompts or page content. */
+  async assistantStatus(update: HostedAiStatusUpdate) {
+    this.ctx.storage.kv.put("assistant:status", { ...update, at: this.#now() });
+  }
+  async currentAssistantStatus() {
+    const last = this.ctx.storage.kv.get<HostedAiStatusUpdate & { at: number }>(
+      "assistant:status",
+    );
+    return last && this.#now() - last.at < 120000 ? last : null;
   }
 
   // ---------------------------------------------------------------- machines
@@ -7724,13 +7747,14 @@ export class BusHub extends DurableObject<Env> {
           p.agentId,
         )?.label ?? null)
       : null;
+    const agentName = p.freedRole ?? p.agentName ?? "An agent";
     const excerpt = targetMachine
       ? `A new session on the ${targetMachine} wants to take over ${p.name}`
-      : `${p.agentName ?? "An agent"} wants to take over ${p.name}`;
+      : `${agentName} wants to take over ${p.name}`;
     try {
       await queueRolePush(this.env, owner, {
         proposalId: p.id,
-        agentName: p.agentName ?? "An agent",
+        agentName,
         excerpt,
       });
     } catch (e) {
@@ -7899,6 +7923,18 @@ export class BusHub extends DurableObject<Env> {
   ): Promise<void> {
     if (m.fromAgentId === m.toAgentId) return;
     logEvent("role_moved", {});
+    // A throttled update must not restore the old label on the next alarm.
+    // Preserve the session's state and any pending permission request.
+    const changed = this.ctx.storage.sql
+      .exec<StatusChange>(
+        `update agents set status_label = null,
+       status_next = case when json_valid(status_next) then json_remove(status_next, '$.label') end
+       where id = ? and (status_label is not null or status_next is not null)
+       returning id, namespace, global`,
+        m.fromAgentId,
+      )
+      .toArray();
+    this.#statusChanged(changed);
     const move = followMove ?? {
       from: m.from,
       to: m.to,
@@ -9172,6 +9208,7 @@ export class BusHub extends DurableObject<Env> {
                 waitingGated(ws),
                 waitingPermissionGated(ws),
                 hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
+                hasCap(attachmentOf(ws), BUS_CAPS.selfRole),
               ),
             );
           };

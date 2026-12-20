@@ -145,7 +145,7 @@ li[data-folder-chip].oa-dnd-chip-invalid {
 /* Breadcrumb drop states */
 .oa-dnd-crumb {
   padding: 2px 6px;
-  border-radius: 5px;
+  border-radius: var(--oa-radius-sm);
   border: 1.5px solid transparent;
   transition:
     background-color var(--oa-duration-fast) var(--oa-ease),
@@ -188,7 +188,7 @@ li[data-ctx-open="true"].oa-ctx-target {
   overflow-y: auto;
   background: var(--oa-surface);
   border: 1px solid var(--oa-border-strong);
-  border-radius: 9px;
+  border-radius: var(--oa-radius-lg);
   box-shadow: var(--oa-shadow-2);
   padding: 5px;
   display: grid;
@@ -325,7 +325,7 @@ li[data-ctx-open="true"].oa-ctx-target {
   position: fixed;
   inset: 0;
   z-index: 65;
-  background: rgba(15, 18, 24, 0.52);
+  background: var(--oa-scrim);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -348,7 +348,7 @@ li[data-ctx-open="true"].oa-ctx-target {
 .oa-sheet-handle {
   width: 34px;
   height: 4px;
-  border-radius: 99px;
+  border-radius: 999px;
   background: var(--oa-border);
   margin: 0 auto 6px;
 }

@@ -114,7 +114,7 @@ for (const width of [1280, 390]) {
         await expect(cards).toHaveCount(3);
         await expect(cards.first()).toHaveCSS(
           "background-color",
-          dark ? "rgb(27, 31, 39)" : "rgb(255, 255, 255)",
+          dark ? "rgb(28, 31, 35)" : "rgb(255, 255, 255)",
         );
         await expect(cards.first()).toHaveCSS("padding", "12px");
         await expect(cards.first()).toHaveCSS("border-radius", "8px");

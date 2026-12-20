@@ -7,6 +7,8 @@ import {
   type MemoryProposalMeta,
   newId,
 } from "@oa/shared";
+import type { Approval } from "../ai/assistant-agent.js";
+import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
 import {
   COMMENTS_MAX_BYTES,
   COMMENTS_MAX_REPLIES,
@@ -36,7 +38,7 @@ create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
-  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text, memory_proposal text, irreversible integer, notify text
+  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text, memory_proposal text, connector_approval text, irreversible integer, notify text
 );
 create index if not exists comment_asks_thread on comment_asks (thread_id);
 create table if not exists comment_ask_picks (
@@ -108,6 +110,8 @@ export type StoredActor = {
       identityId: string;
       name: string;
       kind: string;
+      /** Verified role held at posting, retained for deferred notifications. */
+      roleName?: string;
       /** #4600: proved project at write time. Absent on older comments. */
       namespace?: string;
     };
@@ -177,6 +181,7 @@ export type StoredAsk = {
   signoffAction?: string;
   /** #3846/#1218: server-authored always-on global memory rule proposal metadata. */
   memoryProposal?: MemoryProposalMeta;
+  connectorApproval?: Approval;
   question: string;
   options: AskOption[];
   recommended?: { optionId: string; why: string };
@@ -568,6 +573,7 @@ type AskRow = {
   withdrawn: string | null;
   signoff_action: string | null;
   memory_proposal: string | null;
+  connector_approval: string | null;
   irreversible: number | null;
   status: string;
 };
@@ -676,6 +682,9 @@ const askOf = (r: AskRow): StoredAsk => ({
   ...(r.shape === "signoff" && r.signoff_action
     ? { signoffAction: r.signoff_action }
     : {}),
+  ...(r.connector_approval
+    ? { connectorApproval: JSON.parse(r.connector_approval) as Approval }
+    : {}),
   ...(r.memory_proposal
     ? { memoryProposal: JSON.parse(r.memory_proposal) as MemoryProposalMeta }
     : {}),
@@ -720,7 +729,7 @@ function attachExtras(
   const ids = JSON.stringify(threadIds);
   const byId = new Map(comments.map((c) => [c.id, c]));
   for (const r of sql.exec<AskRow>(
-    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.irreversible, a.notify, t.status
+    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.connector_approval, a.irreversible, a.notify, t.status
      from comment_asks a join comment_threads t on t.id = a.thread_id
      where a.thread_id in (select value from json_each(?))`,
     ids,
@@ -875,6 +884,9 @@ const same = (a: StoredActor, b: StoredActor): boolean =>
 export const MEMORY_CARD_LOCKED =
   "This is a memory confirmation card, so it can't be withdrawn, replaced or edited. Only its owner answers it, in the browser.";
 
+export const CONNECTOR_CARD_LOCKED =
+  "Connector approval cards cannot be edited, replaced or withdrawn.";
+
 /**
  * #2323: `replaces` must name an ask of this artifact, posted by the same
  * asker (the same person, and the same agent when an agent posted it), not the
@@ -901,14 +913,15 @@ function checkReplaces(
       answer: string | null;
       withdrawn: string | null;
       memory_proposal: string | null;
+      connector_approval: string | null;
     }>(
-      "select c.author as author, a.answer as answer, a.withdrawn as withdrawn, a.memory_proposal as memory_proposal from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
+      "select c.author as author, a.answer as answer, a.withdrawn as withdrawn, a.memory_proposal as memory_proposal, a.connector_approval as connector_approval from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
       old,
     )
     .toArray()[0];
   if (!row) refuse("bad_request", "`replaces` must be an ask on this artifact");
-  if ((row as { memory_proposal: string | null }).memory_proposal)
-    refuse("forbidden", MEMORY_CARD_LOCKED);
+  if (row?.connector_approval) refuse("forbidden", CONNECTOR_CARD_LOCKED);
+  if (row?.memory_proposal) refuse("forbidden", MEMORY_CARD_LOCKED);
   const me = sql
     .exec<{ author: string }>(
       "select author from comments where id = ?",
@@ -975,6 +988,8 @@ export function withdrawAsk(
 ): boolean {
   const r = askRow(sql, threadId, commentId);
   if (!r) throw new Error("oa:not_found:Not found");
+  if (r.ask.connectorApproval)
+    throw new Error(`oa:forbidden:${CONNECTOR_CARD_LOCKED}`);
   if (r.ask.memoryProposal && !memoryProposalRollback)
     throw new Error(`oa:forbidden:${MEMORY_CARD_LOCKED}`);
   const w = r.ask.withdrawn;
@@ -1040,8 +1055,8 @@ export function insertExtras(
   }
   if (x.ask)
     sql.exec(
-      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action, memory_proposal, irreversible, notify)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action, memory_proposal, connector_approval, irreversible, notify)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       commentId,
       threadId,
       x.ask.question,
@@ -1055,6 +1070,7 @@ export function insertExtras(
       x.ask.shape ?? null,
       x.ask.shape === "signoff" ? (x.ask.signoffAction ?? null) : null,
       x.ask.memoryProposal ? JSON.stringify(x.ask.memoryProposal) : null,
+      x.ask.connectorApproval ? JSON.stringify(x.ask.connectorApproval) : null,
       x.ask.irreversible ? 1 : null,
       x.ask.notify ? JSON.stringify(x.ask.notify) : null,
     );
@@ -1652,6 +1668,11 @@ export function takeThreadReply(
   for (const r of rows) {
     if (room <= 0) break;
     if (exclude.has(r.key) || (skipPage && r.page === 1)) continue;
+    const identity = r.identity
+      ? (JSON.parse(r.identity) as StoredIdentity)
+      : undefined;
+    // Mention-only participants spend no reply quota and need no hold.
+    if (isHostedAiAgentKey(r.key) || isHostedAiIdentity(identity)) continue;
     sql.exec(
       `insert into comment_reply_notices (thread_id, key, last_at, prev_at, n) values (?, ?, ?, null, 1)
        on conflict (thread_id, key) do update set prev_at = last_at, last_at = excluded.last_at, n = n + 1`,
@@ -1660,9 +1681,6 @@ export function takeThreadReply(
       at,
     );
     room--;
-    const identity = r.identity
-      ? (JSON.parse(r.identity) as StoredIdentity)
-      : undefined;
     if (hold && r.owner !== hold.author)
       addHeld(
         sql,
@@ -2098,7 +2116,7 @@ export function askRow(
     .exec<
       AskRow & { status: string; author: string; edited_at: string | null }
     >(
-      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.irreversible, a.notify, t.status, c.author, c.edited_at
+      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.connector_approval, a.irreversible, a.notify, t.status, c.author, c.edited_at
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,

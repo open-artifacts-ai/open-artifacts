@@ -3,7 +3,12 @@ import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { expect, type Page, test } from "@playwright/test";
 import { getResponse } from "msw";
 
-async function mockAgents(page: Page, enabled: boolean, long = false) {
+async function mockAgents(
+  page: Page,
+  enabled: boolean,
+  long = false,
+  vacant = false,
+) {
   const hosted = process.env.HOSTED === "1";
   const handlers = createHandlers({
     bus: true,
@@ -17,7 +22,7 @@ async function mockAgents(page: Page, enabled: boolean, long = false) {
     ...fixtures.busAgents[1]!,
     role: "Design",
     linked: true,
-    animal: { id: "hamster", color: 7 },
+    animal: { id: "cat", color: 7 },
     machineLabel: "Leo-Workstation",
     statusLabel: "Reviewing the mobile comments sheet",
   };
@@ -44,7 +49,19 @@ async function mockAgents(page: Page, enabled: boolean, long = false) {
         holderName: a.name,
         name: a.role,
       }))
-    : [role];
+    : vacant
+      ? [
+          role,
+          {
+            ...role,
+            id: "free",
+            name: "Release",
+            agentId: null,
+            holderName: null,
+            vacant: true,
+          },
+        ]
+      : [role];
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === R.busAgents)
@@ -214,3 +231,176 @@ for (const width of [1280, 1024, 390]) {
     });
   }
 }
+
+for (const width of [1280, 390]) {
+  test(`Compact Agents layout and independent role controls at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockAgents(page, true, false, true);
+    await page.goto("/agents/roles?mock=off");
+    const list = page.locator(".agents-table");
+    const row = list.locator(".row");
+    await expect(row).toBeVisible();
+    await expect(list.locator("h1")).toHaveCSS("font-size", "20px");
+    await expect(list.locator("nav a[aria-current]")).toHaveCSS(
+      "height",
+      "36px",
+    );
+    await expect(list.locator(".field")).toHaveCSS("height", "36px");
+    await expect(list.locator(".field input")).toHaveCSS(
+      "font-size",
+      width === 390 ? "16px" : "12.5px",
+    );
+    await expect(row.locator("[data-avatar]")).toHaveCSS("width", "24px");
+    await expect(row.locator(".report")).toHaveCSS("-webkit-line-clamp", "2");
+    await expect(row.locator(".status")).toHaveCount(1);
+    const report = await row.locator(".report").boundingBox();
+    const identity = await row.locator(".identity").boundingBox();
+    if (!report || !identity) throw new Error("Missing row content");
+    expect(report.y >= identity.y + identity.height).toBe(width === 390);
+    await row.focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      list.getByRole("button", { name: "Manage Design" }),
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(list.getByRole("button", { name: "Assign" })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".vp-detail [data-avatar]")).toHaveCSS(
+      "width",
+      "36px",
+    );
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await expect(row).toHaveAttribute("data-selected", "true");
+  });
+}
+
+test.describe("Touch controls", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test("Agents keeps touch targets and the toolbar stable while searching", async ({
+    page,
+  }) => {
+    await mockAgents(page, true);
+    await page.goto("/agents/roles?mock=off");
+    const list = page.locator(".agents-table");
+    await expect(list.locator(".row")).toBeVisible();
+    for (const selector of [
+      ".heading button",
+      "nav a",
+      ".bar > button",
+      ".field",
+      ".more",
+    ]) {
+      await expect(list.locator(selector).first()).toHaveCSS("height", "44px");
+    }
+    await expect(list.locator("input")).toHaveCSS("font-size", "16px");
+    await list.getByRole("button", { name: "Filter", exact: true }).click();
+    await expect(list.locator(".pop select").first()).toHaveCSS(
+      "font-size",
+      "16px",
+    );
+    await page.keyboard.press("Escape");
+    const report = await list.locator(".report").boundingBox();
+    const manage = await list.locator(".more").boundingBox();
+    if (!report || !manage) throw new Error("Missing role controls");
+    expect(report.x + report.width).toBeLessThanOrEqual(manage.x);
+    const bar = list.locator(".bar");
+    const before = await bar.boundingBox();
+    await list.locator("input").fill("No such agent");
+    await expect(list.getByText("No matches")).toBeVisible();
+    expect(await bar.boundingBox()).toEqual(before);
+    await expect(list.locator(".field button")).toHaveCSS("height", "44px");
+  });
+});
+
+test("Roles has one failure and retry even with management expanded", async ({
+  page,
+}) => {
+  await mockAgents(page, true);
+  const url = `**${R.busRoles}`;
+  await page.route(url, (route) =>
+    route.fulfill({ status: 500, json: { error: "internal" } }),
+  );
+  await page.goto("/agents/roles?mock=off");
+  const summary = page.getByText("Manage roles and requests", { exact: true });
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(
+    page.getByRole("heading", { name: "Couldn’t load roles" }),
+  ).toBeVisible();
+  await expect(summary).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(1);
+  await expect(retry).toHaveCount(1);
+  await summary.click();
+  await expect(
+    page.locator("details[open]").filter({ has: summary }),
+  ).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(1);
+  await expect(retry).toHaveCount(1);
+  await page.unroute(url);
+  await retry.click();
+  await expect(page.locator(".agents-table .row")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(
+    page.locator(".agents-column details [data-role-status]").first(),
+  ).toBeVisible();
+});
+
+test("Linked Lucide animals fill the 24px tile", async ({ page }) => {
+  await mockAgents(page, true);
+  await page.goto("/agents/sessions?mock=off");
+  const icon = page.locator(
+    '.agents-table [data-avatar][data-animal="cat"] svg.lucide',
+  );
+  await expect(icon).toHaveCSS("width", "24px");
+  await expect(icon).toHaveCSS("height", "24px");
+  await expect(icon).toHaveCSS("stroke-width", "2px");
+});
+
+test("Unlinked standalone profile scales its robot and leaves page insets", async ({
+  page,
+}) => {
+  const agent = await mockAgents(page, true);
+  await page.route(`**${R.busAgentProfile}?*`, (route) =>
+    route.fulfill({
+      json: { name: "Design", owner: "Member", animal: null, state: "live" },
+    }),
+  );
+  await page.goto(`/agents/session/${agent.id}?mock=off`);
+  const profile = page.locator("[data-agent-profile]");
+  const tile = profile.locator('[data-avatar][data-linked="false"]');
+  await expect(tile).toHaveCSS("width", "36px");
+  await expect(tile.locator("svg")).toHaveCSS("width", "27px");
+  await expect(profile).toHaveCSS("padding-top", "16px");
+  await expect(profile).toHaveCSS("padding-bottom", "48px");
+});
+
+test("At 390px status stays beside identity on all three tabs", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockAgents(page, true);
+  await page.goto("/agents/sessions?mock=off");
+  for (const name of ["Sessions", "Roles", "Projects"]) {
+    await page
+      .getByRole("navigation", { name: "Agents sections" })
+      .getByText(name)
+      .click();
+    await expect(
+      page.getByLabel(`Search ${name.toLowerCase()}`, { exact: true }),
+    ).toBeVisible();
+    const row = page.locator(".agents-table .row");
+    await expect(row).toBeVisible();
+    const identity = await row.locator(".identity").boundingBox();
+    const status = await row.locator(".status").boundingBox();
+    if (!identity || !status) throw new Error("Missing row identity or status");
+    expect(status.x).toBeGreaterThanOrEqual(identity.x + identity.width);
+    expect(status.y + status.height / 2).toBeCloseTo(
+      identity.y + identity.height / 2,
+      0,
+    );
+  }
+});

@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import {
   basename,
   dirname,
   isAbsolute,
   join,
+  parse,
   relative,
   resolve,
   sep,
@@ -15,7 +16,7 @@ import {
   type UnmappedFolder,
 } from "@oa/bus-ipc";
 import { BusConfigSchema, CONFIG_FILE } from "@oa/bus-protocol";
-import { home } from "./config.ts";
+import { home, readConfig } from "./config.ts";
 import {
   canonicalAddress,
   type HomeLookup,
@@ -27,14 +28,29 @@ import { writePrivate } from "./namespaces.ts";
 import { readOwnFile } from "./own-file.ts";
 
 /**
- * Which instance each folder uses (#2793), `<home>/folders.json`:
+ * Which instance each folder uses (#2793, #5288), `<home>/folders.json`:
  * `{"map": {"/real/path": "name"}, "no": {...}, "seen": {...}}`.
- * `map` names an instance by its local name, never by address. `no` is the
- * suggestion the user turned down for a folder; `seen` the last suggestion
- * shown for it. Keys are real paths, at the git repo root inside a repo.
+ * `map` names an instance by its local name, never by address, or `NO_INSTANCE`
+ * (`:none`) when the user explicitly opted the folder out with `oa-bus use --none`.
+ * `no` is the suggestion the user turned down for a folder; `seen` the last
+ * suggestion shown for it. Keys are real paths, at the git repo root inside a repo.
  */
 export const foldersFile = (h: string = home()): string =>
   join(h, "folders.json");
+
+/**
+ * Explicit opt-out sentinel stored in `folders.json` `map` for `oa-bus use --none`.
+ * Uses a leading colon so it can never collide with a valid instance name (`[a-z0-9-]`).
+ */
+export const NO_INSTANCE = ":none";
+
+export type FolderBinding =
+  | { instance: string; source: "single" | "explicit" | "default" }
+  | {
+      unmapped: true;
+      reason: "none" | "stale" | "no_main" | "unusable";
+      staleName?: string;
+    };
 
 export type Folders = {
   map: Record<string, string>;
@@ -102,17 +118,43 @@ const git = (cwd: string): string | null => {
   }
 };
 
+/**
+ * Canonicalizes `target` via `realpathSync`. If `target` does not exist yet,
+ * canonicalizes the nearest existing ancestor and re-appends the missing
+ * trailing segments. Returns `undefined` when path identity cannot safely be
+ * established (e.g. EACCES, ELOOP, or no readable existing ancestor).
+ */
+function canonicalizePath(target: string): string | undefined {
+  const abs = resolve(target);
+  try {
+    return realpathSync(abs);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+  }
+  const missing: string[] = [];
+  let cur = abs;
+  while (true) {
+    const parent = dirname(cur);
+    if (parent === cur) return undefined;
+    missing.unshift(basename(cur));
+    cur = parent;
+    try {
+      const realParent = realpathSync(cur);
+      return join(realParent, ...missing);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+    }
+  }
+}
+
 /** The key of a folder: its real path, at the git repo root inside a repo. */
 export function folderKey(
   cwd: string,
   gitRoot: (dir: string) => string | null = git,
 ): string {
-  let real: string;
-  try {
-    real = realpathSync(cwd);
-  } catch {
-    real = resolve(cwd);
-  }
+  const real = canonicalizePath(cwd) ?? resolve(cwd);
   const root = gitRoot(real);
   if (root) {
     try {
@@ -132,69 +174,492 @@ function inside(dir: string, path: string): boolean {
   );
 }
 
-/** The map entry that covers `real` (longest prefix wins), or undefined. */
+/** Normalizes a map key for prefix comparison and segment-depth ranking. */
+function normalizeDirKey(dir: string): string {
+  const norm = resolve(dir);
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+/** Number of path segments in a normalized path (root has depth 0). */
+function segmentDepth(norm: string): number {
+  const rel = relative(parse(norm).root, norm);
+  return rel === "" ? 0 : rel.split(sep).filter(Boolean).length;
+}
+
+type CoveringResult =
+  | { state: "hit"; entry: { dir: string; name: string } }
+  | { state: "none" }
+  | { state: "ambiguous" };
+
+function coveringEntryResult(f: Folders, real: string): CoveringResult {
+  const normReal = normalizeDirKey(real);
+  let best:
+    | { dir: string; name: string; norm: string; depth: number }
+    | undefined;
+  let ambiguous = false;
+  for (const [dir, name] of Object.entries(f.map)) {
+    const norm = normalizeDirKey(dir);
+    if (!inside(norm, normReal)) continue;
+    const depth = segmentDepth(norm);
+    if (!best || depth > best.depth) {
+      best = { dir, name, norm, depth };
+      ambiguous = false;
+    } else if (depth === best.depth && norm === best.norm) {
+      if (name !== best.name) ambiguous = true;
+    }
+  }
+  if (ambiguous) return { state: "ambiguous" };
+  return best
+    ? { state: "hit", entry: { dir: best.dir, name: best.name } }
+    : { state: "none" };
+}
+
+/**
+ * Computes the effective write key for `key` (typically the git repo root)
+ * given `coveringCwd` without mutating `f`. Preserves any existing repo-root
+ * or intermediate ancestor mappings (e.g. `/repo -> :none` or
+ * `/repo/packages -> :none`) when a strictly deeper key covers `coveringCwd`
+ * by targeting `coveringCwd` instead of `key`.
+ */
+export function resolveWriteTarget(
+  f: Folders,
+  key: string,
+  coveringCwd?: string,
+): string {
+  const norm = normalizeDirKey(key);
+  const canonCwd =
+    coveringCwd !== undefined
+      ? (canonicalizePath(coveringCwd) ?? resolve(coveringCwd))
+      : undefined;
+  const normCwd =
+    canonCwd !== undefined ? normalizeDirKey(canonCwd) : undefined;
+  if (normCwd === undefined || normCwd === norm) return key;
+
+  const deeperCovering = Object.keys(f.map).filter((existing) => {
+    const existingNorm = normalizeDirKey(existing);
+    return (
+      existingNorm !== norm &&
+      inside(norm, existingNorm) &&
+      inside(existingNorm, normCwd)
+    );
+  });
+  if (deeperCovering.length === 0) return key;
+
+  const hasIntermediateAncestor = deeperCovering.some(
+    (existing) => normalizeDirKey(existing) !== normCwd,
+  );
+  const hasExistingRoot = Object.keys(f.map).some(
+    (existing) => normalizeDirKey(existing) === norm,
+  );
+  if (hasIntermediateAncestor || hasExistingRoot) return canonCwd as string;
+  return key;
+}
+
+/**
+ * Sets a folder mapping while removing equivalent normalized keys (e.g. `/tmp/`
+ * vs `/tmp`). When `coveringCwd` is provided:
+ * - If `resolveWriteTarget()` targets `coveringCwd` (an intermediate ancestor
+ *   or existing repo-root mapping exists alongside a deeper key), preserves
+ *   those ancestor mappings intact and updates `coveringCwd` in place so
+ *   sibling folders keep their inherited mappings.
+ * - Otherwise, clears any single deeper key at `coveringCwd` (discovery
+ *   transition) and writes at `key`.
+ * Returns the key that was written.
+ */
+export function setFolderMapping(
+  f: Folders,
+  key: string,
+  value: string,
+  coveringCwd?: string,
+): string {
+  const target = resolveWriteTarget(f, key, coveringCwd);
+  const targetNorm = normalizeDirKey(target);
+  const norm = normalizeDirKey(key);
+  const canonCwd =
+    coveringCwd !== undefined
+      ? (canonicalizePath(coveringCwd) ?? resolve(coveringCwd))
+      : undefined;
+  const normCwd =
+    canonCwd !== undefined ? normalizeDirKey(canonCwd) : undefined;
+
+  if (targetNorm === norm && normCwd !== undefined && normCwd !== norm) {
+    for (const existing of Object.keys(f.map)) {
+      if (normalizeDirKey(existing) === normCwd) delete f.map[existing];
+    }
+  }
+  for (const existing of Object.keys(f.map)) {
+    if (normalizeDirKey(existing) === targetNorm) delete f.map[existing];
+  }
+  f.map[target] = value;
+  return target;
+}
+
+/** The map entry that covers `real` (deepest normalized prefix wins), or undefined. */
 export function coveringEntry(
   f: Folders,
   real: string,
 ): { dir: string; name: string } | undefined {
-  let best: { dir: string; name: string } | undefined;
-  for (const [dir, name] of Object.entries(f.map))
-    if (inside(dir, real) && (!best || dir.length > best.dir.length))
-      best = { dir, name };
-  return best;
+  const r = coveringEntryResult(f, real);
+  return r.state === "hit" ? r.entry : undefined;
 }
 
-/** Check the backlink in Git's worktree registry before inheriting a mapping. */
-function worktreeEntry(folders: Folders, checkout: string) {
-  const pointer = join(checkout, ".git");
-  const file = readOwnFile(pointer, undefined, { maxBytes: 8192 });
-  if (file.state !== "ok" || !file.text.startsWith("gitdir: "))
-    return undefined;
-  try {
-    const admin = realpathSync(resolve(checkout, file.text.slice(8).trimEnd()));
-    const registry = dirname(admin);
-    const common = dirname(registry);
-    if (basename(registry) !== "worktrees") return undefined;
-    const primary = basename(common) === ".git" ? dirname(common) : common;
-    const mapped = coveringEntry(folders, primary);
-    if (!mapped) return undefined;
-    const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
-      maxBytes: 8192,
-    });
-    if (
-      backlink.state === "ok" &&
-      realpathSync(resolve(admin, backlink.text.trimEnd())) === pointer
-    )
-      return mapped;
-  } catch {}
-  return undefined;
+type WorktreeLookup =
+  | { state: "worktree"; primary: string }
+  | { state: "none" }
+  | { state: "untrusted" };
+
+/**
+ * Walks up from the nearest existing ancestor of `target` to locate a `.git`
+ * worktree pointer without depending on `git` subprocess discovery.
+ * Returns `none` for normal `.git` directories or folders outside any repo,
+ * `untrusted` if `.git` is a symlink/special file or cannot be stat'd safely,
+ * or `pointer` with the checkout root when a regular `.git` file is found.
+ */
+function findWorktreeCheckout(
+  target: string,
+):
+  | { state: "none" }
+  | { state: "untrusted" }
+  | { state: "pointer"; checkout: string } {
+  let cur = resolve(target);
+  while (true) {
+    try {
+      const st = lstatSync(cur);
+      if (st.isDirectory()) break;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR")
+        return { state: "untrusted" };
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return { state: "none" };
+    cur = parent;
+  }
+  for (let d = cur; ; d = dirname(d)) {
+    const pointer = join(d, ".git");
+    try {
+      const st = lstatSync(pointer);
+      if (st.isDirectory()) return { state: "none" };
+      if (st.isSymbolicLink() || !st.isFile()) return { state: "untrusted" };
+      return { state: "pointer", checkout: d };
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR")
+        return { state: "untrusted" };
+    }
+    if (dirname(d) === d) return { state: "none" };
+  }
+}
+
+/** Parses a single-line `gitdir: <path>` pointer file; undefined if malformed/empty. */
+function parseGitdirPointer(text: string): string | undefined {
+  if (!text.startsWith("gitdir: ")) return undefined;
+  const raw = text.slice(8).replace(/\r?\n$/, "");
+  if (!raw.trim() || /[\r\n\0]/.test(raw)) return undefined;
+  return raw;
+}
+
+const HEX_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+
+/** Validates a symbolic ref name against git-check-ref-format rules (must contain `/`). */
+function isValidGitRef(ref: string): boolean {
+  if (
+    !ref.includes("/") ||
+    ref.startsWith("/") ||
+    ref.endsWith("/") ||
+    ref.endsWith(".")
+  )
+    return false;
+  if (
+    ref === "@" ||
+    ref.includes("//") ||
+    ref.includes("..") ||
+    ref.includes("@{")
+  )
+    return false;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects git-disallowed control characters in ref names
+  if (/[\u0000-\u001f\u007f ~^:?*[\\]/.test(ref)) return false;
+  for (const comp of ref.split("/")) {
+    if (!comp || comp.startsWith(".") || comp.endsWith(".lock")) return false;
+  }
+  return true;
+}
+
+/** Validates a Git `HEAD` file (valid symbolic ref or 40/64-char hex OID). */
+function isValidHeadFile(file: string): boolean {
+  const head = readOwnFile(file, undefined, { maxBytes: 4096 });
+  if (head.state !== "ok") return false;
+  const line = head.text.replace(/\r?\n$/, "");
+  if (/[\r\n\0]/.test(line)) return false;
+  if (line.startsWith("ref: ")) return isValidGitRef(line.slice(5));
+  return HEX_OID_RE.test(line);
 }
 
 /**
- * Where a folder's agents connect. With only main set up every folder is
- * main, and nothing is read or written. With several instances a mapped
- * folder covers everything below it (longest prefix wins); an unmapped one,
- * or one naming an instance that is gone, is unmapped: no guess.
+ * Validates `dir/commondir` if present. Returns:
+ * - `"valid"` when present and points to an existing Git-backed directory (`objects/` or valid `HEAD`)
+ * - `"absent"` when no `commondir` file exists
+ * - `"invalid"` when unsafe, empty, malformed, or pointing to a non-Git directory
+ */
+function inspectCommonDir(dir: string): "valid" | "absent" | "invalid" {
+  const common = readOwnFile(join(dir, "commondir"), undefined, {
+    maxBytes: 4096,
+  });
+  if (common.state === "none") return "absent";
+  if (common.state === "unsafe") return "invalid";
+  const rawCommon = common.text.replace(/\r?\n$/, "");
+  if (!rawCommon.trim() || /[\r\n\0]/.test(rawCommon)) return "invalid";
+  try {
+    const commonDir = realpathSync(resolve(dir, rawCommon));
+    if (!lstatSync(commonDir).isDirectory()) return "invalid";
+    let commonBacked = false;
+    try {
+      if (lstatSync(join(commonDir, "objects")).isDirectory())
+        commonBacked = true;
+    } catch {}
+    if (!commonBacked && isValidHeadFile(join(commonDir, "HEAD")))
+      commonBacked = true;
+    return commonBacked ? "valid" : "invalid";
+  } catch {
+    return "invalid";
+  }
+}
+
+/**
+ * Positively validates a legitimate non-worktree gitdir (submodule or
+ * `--separate-git-dir`):
+ * - `HEAD` must exist, pass `readOwnFile`, and contain a valid symbolic ref or
+ *   commit OID.
+ * - If `commondir` is present (even when `objects` also exists), it must be a
+ *   non-empty single-line path resolving to an existing directory with Git
+ *   backing (`objects/` directory or valid `HEAD`).
+ * - Must have an `objects/` directory or a valid `commondir`.
+ * - If `dir/worktrees` exists, it must be a real directory (not a symlink) and
+ *   every entry must have a valid `gitdir` backlink pointing to a legitimate
+ *   other checkout `.git` file referencing that entry (never `realPointer`,
+ *   missing, or an unrelated file).
+ */
+function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
+  if (!isValidHeadFile(join(dir, "HEAD"))) return false;
+
+  let hasObjects = false;
+  try {
+    if (lstatSync(join(dir, "objects")).isDirectory()) hasObjects = true;
+  } catch {}
+
+  const commonState = inspectCommonDir(dir);
+  if (commonState === "invalid") return false;
+  if (!hasObjects && commonState !== "valid") return false;
+
+  // Reject a primary `.git/` directory when `worktrees/` is symlinked,
+  // unreadable, has missing/invalid backlinks, or registers `realPointer`.
+  const wtRoot = join(dir, "worktrees");
+  let hasWtRoot = false;
+  try {
+    const st = lstatSync(wtRoot);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    hasWtRoot = true;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") return false;
+  }
+  if (hasWtRoot) {
+    let entries: string[];
+    try {
+      entries = readdirSync(wtRoot);
+    } catch {
+      return false;
+    }
+    for (const name of entries) {
+      const wtAdmin = join(wtRoot, name);
+      let realAdmin: string;
+      try {
+        const st = lstatSync(wtAdmin);
+        if (st.isSymbolicLink() || !st.isDirectory()) return false;
+        realAdmin = realpathSync(wtAdmin);
+      } catch {
+        return false;
+      }
+      const gd = readOwnFile(join(realAdmin, "gitdir"), undefined, {
+        maxBytes: 8192,
+      });
+      if (gd.state !== "ok") return false;
+      const raw = gd.text.replace(/\r?\n$/, "");
+      if (!raw.trim() || /[\r\n\0]/.test(raw)) return false;
+      try {
+        const target = realpathSync(resolve(realAdmin, raw));
+        if (target === realPointer) return false;
+        if (basename(target) !== ".git") return false;
+        const other = readOwnFile(target, undefined, { maxBytes: 8192 });
+        if (other.state !== "ok") return false;
+        const otherGitDir = parseGitdirPointer(other.text);
+        if (otherGitDir === undefined) return false;
+        if (realpathSync(resolve(dirname(target), otherGitDir)) !== realAdmin)
+          return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Validates discovered `.git` worktree metadata independently of `folders.json`.
+ * Returns `{ state: "worktree", primary }` for a trusted registered worktree,
+ * `{ state: "none" }` when not a worktree (or a verified copied pointer /
+ * legitimate non-worktree gitdir), or `{ state: "untrusted" }` on any
+ * malformed, disappearing, or unverifiable metadata.
+ */
+function worktreeEntry(target: string): WorktreeLookup {
+  const found = findWorktreeCheckout(target);
+  if (found.state !== "pointer") return found;
+  const checkout = found.checkout;
+  const pointer = join(checkout, ".git");
+  const file = readOwnFile(pointer, undefined, { maxBytes: 8192 });
+  if (file.state !== "ok") return { state: "untrusted" };
+  const rawGitDir = parseGitdirPointer(file.text);
+  if (rawGitDir === undefined) return { state: "untrusted" };
+  const adminPath = resolve(checkout, rawGitDir);
+  let admin: string;
+  let realPointer: string;
+  try {
+    // Reject symlinked worktree admin or registry directories even when they
+    // resolve to another `worktrees` directory.
+    const adminSt = lstatSync(adminPath);
+    if (adminSt.isSymbolicLink() || !adminSt.isDirectory())
+      return { state: "untrusted" };
+    const parentSt = lstatSync(dirname(adminPath));
+    if (parentSt.isSymbolicLink() || !parentSt.isDirectory())
+      return { state: "untrusted" };
+    admin = realpathSync(adminPath);
+    if (!lstatSync(admin).isDirectory()) return { state: "untrusted" };
+    realPointer = realpathSync(pointer);
+  } catch {
+    return { state: "untrusted" };
+  }
+  const registry = dirname(admin);
+  const common = dirname(registry);
+  if (basename(registry) !== "worktrees") {
+    return isValidNonWorktreeGitDir(admin, realPointer)
+      ? { state: "none" }
+      : { state: "untrusted" };
+  }
+  // Validate HEAD and commondir on registered worktrees as well.
+  if (!isValidHeadFile(join(admin, "HEAD"))) return { state: "untrusted" };
+  if (inspectCommonDir(admin) === "invalid") return { state: "untrusted" };
+  const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
+    maxBytes: 8192,
+  });
+  if (backlink.state !== "ok") return { state: "untrusted" };
+  const rawBacklink = backlink.text.replace(/\r?\n$/, "");
+  if (!rawBacklink.trim() || /[\r\n\0]/.test(rawBacklink))
+    return { state: "untrusted" };
+  let isThisWorktree = false;
+  try {
+    const backlinkTarget = realpathSync(resolve(admin, rawBacklink));
+    if (backlinkTarget === realPointer) {
+      isThisWorktree = true;
+    } else {
+      if (basename(backlinkTarget) !== ".git") return { state: "untrusted" };
+      const other = readOwnFile(backlinkTarget, undefined, { maxBytes: 8192 });
+      if (other.state !== "ok") return { state: "untrusted" };
+      const otherGitDir = parseGitdirPointer(other.text);
+      if (otherGitDir === undefined) return { state: "untrusted" };
+      if (realpathSync(resolve(dirname(backlinkTarget), otherGitDir)) !== admin)
+        return { state: "untrusted" };
+    }
+  } catch {
+    return { state: "untrusted" };
+  }
+  if (!isThisWorktree) return { state: "none" };
+  const primary = basename(common) === ".git" ? dirname(common) : common;
+  return { state: "worktree", primary };
+}
+
+/** Whether the main instance in `h` has valid, non-revoked credentials. */
+export function isMainEnrolled(h: string = home()): boolean {
+  try {
+    readConfig(h);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves where a folder's agents connect and why (#2793, #5288):
+ * - Always validates path identity and real `main` enrollment via `readConfig()`
+ *   (not just a hub URL or empty placeholder).
+ * - Honors recorded `folders.json` opt-outs (`:none`) and stale mappings even
+ *   when only `main` remains; an unusable `folders.json`, ambiguous conflicting
+ *   keys, uncanonicalizable path, or untrusted worktree metadata fails closed.
+ * - Single-instance (`main` enrolled, no secondaries, no matching `folders.json`
+ *   entry): `{ instance: "main", source: "single" }`.
+ * - Multi-instance with enrolled `main` and no matching entry:
+ *   `{ instance: "main", source: "default" }`.
+ * - Without an enrolled `main` and no matching entry:
+ *   `{ unmapped: true, reason: "no_main" }`.
+ */
+export function resolveFolderHome(
+  cwd: string,
+  h: string = home(),
+  _keyOf = folderKey,
+): FolderBinding {
+  const list = listInstances(h);
+  const mainEnrolled = isMainEnrolled(h);
+  const singleMain =
+    list.length === 1 && Boolean(list[0]?.main) && mainEnrolled;
+  const { folders, unusable } = inspectFolders(h);
+  if (unusable) return { unmapped: true, reason: "unusable" };
+
+  const real = canonicalizePath(cwd);
+  if (real === undefined) return { unmapped: true, reason: "unusable" };
+
+  const wt = worktreeEntry(real);
+  if (wt.state === "untrusted") return { unmapped: true, reason: "unusable" };
+  const cov = coveringEntryResult(folders, real);
+  if (cov.state === "ambiguous") return { unmapped: true, reason: "unusable" };
+  let hit = cov.state === "hit" ? cov.entry : undefined;
+  if (!hit && wt.state === "worktree") {
+    const primaryCov = coveringEntryResult(folders, wt.primary);
+    if (primaryCov.state === "ambiguous")
+      return { unmapped: true, reason: "unusable" };
+    if (primaryCov.state === "hit") hit = primaryCov.entry;
+  }
+  if (hit) {
+    if (hit.name === NO_INSTANCE) return { unmapped: true, reason: "none" };
+    const valid =
+      hit.name === MAIN_INSTANCE
+        ? mainEnrolled
+        : list.some((i) => i.name === hit.name);
+    if (valid)
+      return {
+        instance: hit.name,
+        source:
+          singleMain && hit.name === MAIN_INSTANCE ? "single" : "explicit",
+      };
+    return { unmapped: true, reason: "stale", staleName: hit.name };
+  }
+
+  if (singleMain) return { instance: MAIN_INSTANCE, source: "single" };
+  if (mainEnrolled) return { instance: MAIN_INSTANCE, source: "default" };
+  return { unmapped: true, reason: "no_main" };
+}
+
+/**
+ * Where a folder's agents connect. Honors explicit mappings (deepest normalized
+ * prefix wins, including trusted registered git worktrees), explicit `--none`
+ * opt-outs, and stale mappings (even when only `main` remains). Unmapped folders
+ * default to `main` when `main` has valid, non-revoked credentials.
  */
 export function folderHomeLookup(
   h: string = home(),
   keyOf = folderKey,
 ): HomeLookup {
   return (cwd) => {
-    const list = listInstances(h);
-    if (list.length === 1 && list[0]?.main) return { instance: MAIN_INSTANCE };
-    let real: string;
-    try {
-      real = realpathSync(cwd);
-    } catch {
-      real = resolve(cwd);
-    }
-    const folders = readFolders(h);
-    const hit =
-      coveringEntry(folders, real) ?? worktreeEntry(folders, keyOf(cwd));
-    if (hit && list.some((i) => i.name === hit.name))
-      return { instance: hit.name };
-    return { unmapped: true };
+    const r = resolveFolderHome(cwd, h, keyOf);
+    return "instance" in r ? { instance: r.instance } : { unmapped: true };
   };
 }
 
@@ -306,15 +771,16 @@ export function changedSuggestionNote(
   const { folders: f, unusable } = inspectFolders(h);
   if (unusable) return undefined;
   const key = known ?? folderKey(cwd);
-  const covering = coveringEntry(f, key);
-  if (covering === undefined && f.no[key] === undefined) return undefined;
+  const targetKey = resolveWriteTarget(f, key, cwd);
+  const covering = coveringEntry(f, targetKey);
+  if (covering === undefined && f.no[targetKey] === undefined) return undefined;
   const found = readSuggestion(cwd, covering ? { below: covering.dir } : {});
-  if (found === undefined || found === f.seen[key]) return undefined;
+  if (found === undefined || found === f.seen[targetKey]) return undefined;
   // Characters a terminal could act on are never shown.
   // biome-ignore lint/suspicious/noControlCharactersInRegex: strips controls
   const shown = found.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
   if (shown !== found || shown.length > ADDRESS_SHOWN_MAX) return undefined;
-  const once = `${h}\0${key}\0${found}`;
+  const once = `${h}\0${targetKey}\0${found}`;
   if (suggested.has(once)) return undefined;
   if (suggested.size >= SEEN_MAX) suggested.clear();
   suggested.add(once);

@@ -488,6 +488,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
       >();
       const busStop = vi.fn();
       const restartToUpdate = vi.fn().mockResolvedValue({ ok: true });
+      const updateState = vi.fn(() => ({ status: "ready" }));
       const reopenSignIn = vi.fn(async () => false);
       const runtime = createDesktopRuntime({
         homeUrl: "https://open-artifacts.app/",
@@ -530,7 +531,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
         },
         tokenStore: { get: () => null, set: () => {}, delete: () => {} },
         shell: { openExternal: () => {}, showItemInFolder: () => {} },
-        appHost: { quitNow: () => {}, restartToUpdate },
+        appHost: { quitNow: () => {}, restartToUpdate, updateState },
         trayHost: { updateMenu: () => {} },
         busSupervisor: {
           start: () => {},
@@ -556,7 +557,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
           changed: true,
         }),
       });
-      return { runtime, ipcHandlers, busStop, restartToUpdate };
+      return { runtime, ipcHandlers, busStop, restartToUpdate, updateState };
     };
 
     const first = makeHarness();
@@ -631,8 +632,34 @@ describe("Electron main-process DesktopRuntime orchestrator", {
     expect(blockedRestart.blockedByDirtyTabs).toBe(true);
     expect(first.restartToUpdate).not.toHaveBeenCalled();
 
-    first.runtime.tabManager.markTabDirty(tab.id, false);
+    await first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+      decision: "cancel",
+    });
+    expect(first.restartToUpdate).not.toHaveBeenCalled();
     await first.ipcHandlers.get("app:restart-to-update")?.(VALID_EVENT, {});
+    expect(first.restartToUpdate).not.toHaveBeenCalled();
+    await expect(
+      first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+        decision: "wait-and-save",
+      }),
+    ).resolves.toMatchObject({ action: "prompt" });
+    expect(first.busStop).not.toHaveBeenCalled();
+    first.updateState.mockReturnValue({ status: "error" });
+    await expect(
+      first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+        decision: "quit-anyway",
+      }),
+    ).resolves.toMatchObject({ ok: false, updateUnavailable: true });
+    expect(first.busStop).not.toHaveBeenCalled();
+    expect(first.restartToUpdate).not.toHaveBeenCalled();
+    first.updateState.mockReturnValue({ status: "ready" });
+    await expect(
+      first.ipcHandlers.get("app:restart-to-update")?.(VALID_EVENT, {}),
+    ).resolves.toMatchObject({ blockedByDirtyTabs: true });
+    first.runtime.tabManager.markTabDirty(tab.id, false);
+    await first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+      decision: "wait-and-save",
+    });
     expect(first.busStop).toHaveBeenCalledTimes(1);
     expect(first.restartToUpdate).toHaveBeenCalledTimes(1);
 
@@ -644,6 +671,19 @@ describe("Electron main-process DesktopRuntime orchestrator", {
         url: "https://team.selfhosted.example/a/doc2",
       }),
     ).resolves.toMatchObject({ url: "https://team.selfhosted.example/a/doc2" });
+    const dirty = second.runtime.tabManager.openTab(
+      "https://team.selfhosted.example/a/new",
+      "Unsaved",
+    );
+    second.runtime.tabManager.markTabDirty(dirty.id, true);
+    await expect(
+      second.ipcHandlers.get("app:restart-to-update")?.(VALID_EVENT, {}),
+    ).resolves.toMatchObject({ blockedByDirtyTabs: true });
+    await second.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+      decision: "quit-anyway",
+    });
+    expect(second.restartToUpdate).toHaveBeenCalledOnce();
+    expect(second.busStop).toHaveBeenCalledOnce();
     second.runtime.stop();
   });
 
@@ -2686,6 +2726,253 @@ describe("Electron main-process DesktopRuntime orchestrator", {
       });
     } finally {
       runtime.stop();
+    }
+  });
+
+  it("tracks readLiveAgents flips, suppresses duplicate snapshots, serves app:status, resets on sign-out, and falls back to readAgentCount (#5236)", async () => {
+    vi.useFakeTimers();
+    try {
+      const dataDir = makeTempDir("oa-desktop-agents-");
+      const buildRosterRuntime = (opts: {
+        readLiveAgents?: (origin: string) => Promise<{
+          count: number;
+          agents: Array<{
+            id: string;
+            name: string;
+            product: string;
+            namespace?: string;
+            state: "working" | "idle";
+          }>;
+        }>;
+        readAgentCount?: (origin: string) => Promise<number>;
+        dbName: string;
+      }) => {
+        const ipcHandlers = new Map<
+          string,
+          (event: IpcInvokeEvent, payload?: unknown) => Promise<unknown>
+        >();
+        const encryptedStore = new Map<string, Buffer>();
+        const agentEvents: Array<{
+          liveAgentCount: number;
+          liveAgents: unknown[];
+        }> = [];
+        const runtime = createDesktopRuntime({
+          homeUrl: "https://hq.open-artifacts.app/",
+          allowedInstanceOrigins: ["https://hq.open-artifacts.app"],
+          syncDbPath: join(dataDir, opts.dbName),
+          platform: "darwin",
+          ipcMain: {
+            handle(channel, handler) {
+              ipcHandlers.set(channel, handler);
+            },
+          },
+          windowHost: {
+            minimize: vi.fn(),
+            maximize: vi.fn(),
+            close: vi.fn(),
+            focus: vi.fn(),
+            getContentBounds: () => ({ width: 1200, height: 800 }),
+            sendToChrome: (channel, payload) => {
+              if (
+                channel === "app:state-changed" &&
+                payload &&
+                typeof payload === "object" &&
+                "liveAgentCount" in payload
+              ) {
+                agentEvents.push(
+                  payload as { liveAgentCount: number; liveAgents: unknown[] },
+                );
+              }
+            },
+          },
+          createView: (): HostWebContentsViewAdapter => ({
+            loadURL: vi.fn(),
+            onWillNavigate: () => {},
+            onWillRedirect: () => {},
+            onWillFrameNavigate: () => {},
+            setWindowOpenHandler: () => {},
+            setBounds: vi.fn(),
+            setVisible: vi.fn(),
+            destroy: vi.fn(),
+          }),
+          dialog: {
+            showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+          },
+          safeStorage: {
+            isEncryptionAvailable: () => true,
+            encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+            decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+          },
+          tokenStore: {
+            get: (k) => encryptedStore.get(k) ?? null,
+            set: (k, v) => encryptedStore.set(k, v),
+            delete: (k) => encryptedStore.delete(k),
+          },
+          shell: { openExternal: vi.fn(), showItemInFolder: vi.fn() },
+          appHost: {
+            quitNow: vi.fn(),
+            restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+          },
+          signInRunner: async (origin) => ({
+            sessionToken: "tok_live_agents",
+            instanceOrigin: origin,
+          }),
+          detectConnectorsFn: async () => [],
+          connectConnectorFn: async (id) => ({
+            ok: true,
+            id,
+            status: "connected",
+            configPath: null,
+            changed: true,
+          }),
+          readLiveAgents: opts.readLiveAgents,
+          readAgentCount: opts.readAgentCount,
+          fetchFn: async () =>
+            new Response(JSON.stringify({ flags: {} }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+        });
+        return { runtime, ipcHandlers, agentEvents };
+      };
+
+      const snapshots = [
+        {
+          count: 2,
+          agents: [
+            {
+              id: "a1",
+              name: "Design",
+              product: "Antigravity",
+              namespace: "open-artifacts",
+              state: "idle" as const,
+            },
+            {
+              id: "a2",
+              name: "Manager",
+              product: "Claude Code",
+              namespace: "open-artifacts",
+              state: "idle" as const,
+            },
+          ],
+        },
+        // Exact duplicate -> must be suppressed.
+        {
+          count: 2,
+          agents: [
+            {
+              id: "a1",
+              name: "Design",
+              product: "Antigravity",
+              namespace: "open-artifacts",
+              state: "idle" as const,
+            },
+            {
+              id: "a2",
+              name: "Manager",
+              product: "Claude Code",
+              namespace: "open-artifacts",
+              state: "idle" as const,
+            },
+          ],
+        },
+        // Same count, state flip idle -> working -> must emit!
+        {
+          count: 2,
+          agents: [
+            {
+              id: "a1",
+              name: "Design",
+              product: "Antigravity",
+              namespace: "open-artifacts",
+              state: "working" as const,
+            },
+            {
+              id: "a2",
+              name: "Manager",
+              product: "Claude Code",
+              namespace: "open-artifacts",
+              state: "idle" as const,
+            },
+          ],
+        },
+      ];
+      let pollIndex = 0;
+      const readLiveAgents = vi.fn(async () => {
+        const next = snapshots[Math.min(pollIndex, snapshots.length - 1)];
+        pollIndex++;
+        return next;
+      });
+
+      const primary = buildRosterRuntime({
+        readLiveAgents,
+        dbName: "roster-primary.sqlite",
+      });
+      primary.runtime.start();
+      await primary.ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      await vi.waitFor(() => {
+        expect(primary.agentEvents).toHaveLength(1);
+      });
+      expect(
+        await primary.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+      ).toMatchObject({
+        liveAgentCount: 2,
+        liveAgents: snapshots[0]?.agents,
+      });
+
+      // Second poll returns identical snapshot -> suppressed.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(readLiveAgents).toHaveBeenCalledTimes(2);
+      expect(primary.agentEvents).toHaveLength(1);
+
+      // Third poll flips Design idle -> working with same count -> emitted.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => {
+        expect(primary.agentEvents).toHaveLength(2);
+      });
+      expect(primary.agentEvents[1]).toEqual({
+        liveAgentCount: 2,
+        liveAgents: snapshots[2]?.agents,
+      });
+
+      // Sign-out resets snapshot back to 0 / [].
+      await primary.ipcHandlers.get("auth:sign-out")?.(VALID_EVENT, {});
+      expect(
+        await primary.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+      ).toMatchObject({
+        liveAgentCount: 0,
+        liveAgents: [],
+      });
+      primary.runtime.stop();
+
+      // Legacy readAgentCount fallback works when readLiveAgents is absent.
+      const readAgentCount = vi.fn(async () => 3);
+      const fallback = buildRosterRuntime({
+        readAgentCount,
+        dbName: "roster-fallback.sqlite",
+      });
+      fallback.runtime.start();
+      await fallback.ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      await vi.waitFor(() => {
+        expect(fallback.agentEvents).toHaveLength(1);
+      });
+      expect(fallback.agentEvents[0]).toEqual({
+        liveAgentCount: 3,
+        liveAgents: [],
+      });
+      expect(
+        await fallback.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+      ).toMatchObject({
+        liveAgentCount: 3,
+        liveAgents: [],
+      });
+      fallback.runtime.stop();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -1,3 +1,5 @@
+import { connectorsKey } from "../../api/connectors";
+import { ConnectorApproval } from "../../connectors/Thread";
 import { isSendingAnswer, isSendingAsk, myPickOf, needsMe } from "./askState";
 
 export { isSendingAnswer, needsMe } from "./askState";
@@ -1268,6 +1270,7 @@ export const canWithdrawAsk = (author: CommentAuthor, ask: AskT) =>
   !ask.answer &&
   !ask.withdrawn &&
   !ask.replacedBy &&
+  !ask.connectorApproval &&
   !ask.memoryProposal &&
   !ask.shape;
 
@@ -1392,6 +1395,7 @@ export function AskBlock({
   const takeBack = useTakeBackAsk(artifactId);
   const readOnly = useMePassiveQuery().data?.auth?.readOnly;
   const askCardsV2 = useFlag("comments.ask_cards_v2");
+  const connectorsOn = useFlag("ai.connectors");
   const memoryEnabled = useFlag("memory.enabled");
   // #2864: no ask needs a passkey. A pick is one plain answer, even when an old
   // server still marks the ask `confirm: "passkey"`.
@@ -1470,6 +1474,7 @@ export function AskBlock({
     ),
   );
   if (!ask) return null;
+  if (ask.connectorApproval && !connectorsOn) return body ?? null;
   // #2511: a withdrawn card (or one a newer card replaced) has no buttons and takes no picks.
   if (ask.withdrawn || ask.replacedBy) {
     const to = ask.withdrawn?.replacedBy;
@@ -1627,6 +1632,36 @@ export function AskBlock({
     (ask.role === undefined &&
       ask.to.some((a) => a.me) &&
       (!ask.decider || !!ask.decider.me));
+  if (ask.connectorApproval) {
+    return (
+      <>
+        {from && <AskHeader c={c} />}
+        {body}
+        <ConnectorApproval
+          ask={ask}
+          meta={ask.connectorApproval}
+          disabled={!canAnswer || !isDecider || guest || outsider || !!readOnly}
+          pending={answer.isPending}
+          failed={answer.isError}
+          submit={(optionId) => {
+            onAnswerErrorRef.current?.(null);
+            answer.mutate(
+              {
+                thread: thread.id,
+                comment: c.id,
+                optionId,
+                waitForServer: true,
+              },
+              {
+                onSuccess: () =>
+                  void qcAsk.invalidateQueries({ queryKey: connectorsKey }),
+              },
+            );
+          }}
+        />
+      </>
+    );
+  }
   // Never on a risky ask, and not once an option is the decision (Change
   // reopens the options, and the row with them).
   const offerOwn =

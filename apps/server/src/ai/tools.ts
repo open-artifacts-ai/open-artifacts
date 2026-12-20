@@ -493,7 +493,7 @@ const AddCommentArgs = z.strictObject({
   ask: AskInputSchema.optional(),
 });
 
-function commentAccessContext(
+export function commentAccessContext(
   ctx: HostedAiToolContext,
   moderator: boolean,
 ): { viewer: CommentViewer; who: CommentWho } {

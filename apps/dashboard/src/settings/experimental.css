@@ -8,24 +8,20 @@
 :root {
   --xp-beta: #6533b8;
   --xp-beta-soft: #f2ebfe;
-  --xp-preview: #1d45b8;
-  --xp-preview-soft: #e7edfc;
+  --xp-preview: var(--oa-accent-fg);
+  --xp-preview-soft: var(--oa-accent-soft);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --xp-beta: #c7a6ff;
     --xp-beta-soft: #2b2142;
-    --xp-preview: #9bb4ff;
-    --xp-preview-soft: #1f2a4a;
   }
 }
 
 :root[data-theme="dark"] {
   --xp-beta: #c7a6ff;
   --xp-beta-soft: #2b2142;
-  --xp-preview: #9bb4ff;
-  --xp-preview-soft: #1f2a4a;
 }
 
 /* The Settings tab's lab icon: lit in the beta tone on the current tab. */
@@ -49,14 +45,14 @@
 }
 .xp-intro p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text-2);
 }
 .xp-active-count {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   font-weight: 500;
   color: var(--oa-text-muted);
   background: var(--oa-surface);
@@ -80,7 +76,7 @@
 }
 .xp-card-title {
   margin: 0;
-  font-size: 14.5px;
+  font-size: var(--oa-text-md);
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--oa-text);
@@ -91,7 +87,7 @@
 }
 .xp-card-sub {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
 
@@ -128,7 +124,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   color: var(--xp-beta);
   font-weight: 500;
 }
@@ -179,13 +175,13 @@
   gap: 6px;
 }
 .xp-name {
-  font-size: 13.5px;
+  font-size: var(--oa-text-sm);
   font-weight: 600;
   color: var(--oa-text);
 }
 .xp-desc {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-2);
   max-width: 60ch;
 }
@@ -195,7 +191,7 @@
   align-items: center;
   gap: 6px 12px;
   margin-top: 3px;
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
 .xp-ctrl {
@@ -205,7 +201,7 @@
   flex: none;
 }
 .xp-saving {
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
   font-weight: 500;
   display: inline-flex;
@@ -378,40 +374,31 @@
 }
 .xp-empty h3 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: var(--oa-text-md);
   font-weight: 600;
   color: var(--oa-text);
 }
 .xp-empty p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
   max-width: 44ch;
 }
 
 /* Memory Always-on character limit (#4336), nested under Shared Memory.
    Ported from SWC3gmnPxYQoaqVe v1
-   (https://artifacts.leourbina.com/a/SWC3gmnPxYQoaqVe). The warning border is
-   a token the product doesn't have yet; the design's values, light and dark. */
+   (https://artifacts.leourbina.com/a/SWC3gmnPxYQoaqVe). */
 :root {
-  --xp-warning-border: #dfba6a;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --xp-warning-border: #6e521e;
-  }
-}
-:root[data-theme="dark"] {
-  --xp-warning-border: #6e521e;
+  --xp-warning-border: color-mix(in srgb, var(--oa-warning) 45%, transparent);
 }
 
 .xp-cap {
   background: var(--oa-surface-2);
   border: 1px solid var(--oa-divider);
-  border-radius: 9px;
+  border-radius: var(--oa-radius-lg);
   padding: 14px 16px;
   display: grid;
-  gap: 12px;
+  gap: var(--oa-space-3);
   min-width: 0;
   margin-top: 2px;
 }
@@ -423,7 +410,7 @@
   gap: 6px 12px;
 }
 .xp-cap-title {
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   font-weight: 600;
   color: var(--oa-text);
   display: inline-flex;
@@ -436,7 +423,7 @@
   padding: 0;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   font-weight: 500;
   color: var(--oa-accent-fg);
 }
@@ -544,10 +531,10 @@
 .xp-num {
   display: inline-flex;
   align-items: center;
-  height: 34px;
+  height: 30px;
   width: 172px;
-  border-radius: 6px;
-  border: 1px solid var(--oa-border);
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   overflow: hidden;
 }
@@ -567,13 +554,13 @@
   background: transparent;
   padding: 0 8px 0 10px;
   font-family: var(--oa-font-mono);
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text);
   outline: none;
 }
 .xp-num-suf {
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
   border-left: 1px solid var(--oa-divider);
   background: var(--oa-surface-2);
@@ -668,5 +655,17 @@
     margin-left: 0;
     width: 100%;
     justify-content: flex-end;
+  }
+}
+
+/* Keep numeric control touch-sized and >= 16px so iOS Safari never zooms (#3438). */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .xp-num {
+    height: auto;
+    min-height: 36px;
+  }
+  .xp-num input {
+    min-height: 36px;
+    font-size: max(16px, 1rem);
   }
 }

@@ -1476,3 +1476,179 @@ describe("#4676 interactive receipts", () => {
     expect(await count()).toBe(0);
   });
 });
+
+describe("#5258 resolving a thread marks the resolving user's inbox items Done", () => {
+  const itemState = async (
+    artifactId: string,
+    userId: string,
+    threadId: string,
+  ) =>
+    (
+      await E.DB.prepare(
+        "select id, kind, read_at as readAt, done_at as doneAt from inbox_items where artifact_id = ? and user_id = ? and thread_id = ? order by created_at asc, id asc",
+      )
+        .bind(artifactId, userId, threadId)
+        .all<{
+          id: string;
+          kind: string;
+          readAt: number | null;
+          doneAt: number | null;
+        }>()
+    ).results;
+
+  it("marks matching open items Done and Read (preserving earlier read_at), clears snoozes, and leaves other threads and users untouched", async () => {
+    const resolver = await mk("res-human");
+    const bystander = await mk("res-other");
+    const id = await mkArtifact([resolver, bystander]);
+    const t1 = await thread(id, resolver, "thread one");
+    const t2 = await thread(id, resolver, "thread two");
+
+    // Bystander participates in t1 so both resolver and bystander have open items on t1.
+    await reply(id, t1.id, bystander, "bystander joined");
+    // Owner replies on both t1 and t2 so resolver has unread items on both.
+    const r1 = await reply(id, t1.id, owner, "owner reply t1");
+    await reply(id, t2.id, owner, "owner reply t2");
+
+    // Add a second item on t1 for resolver that was ALREADY read at an earlier timestamp.
+    const earlierReadAt = 1_700_000_000_000;
+    const preReadId = newId();
+    await E.DB.prepare(
+      `insert into inbox_items (id, user_id, kind, level, key, artifact_id, thread_id, comment_id, actor, excerpt, agent_name, created_at, read_at, done_at)
+       values (?, ?, 'mention', 'update', ?, ?, ?, ?, ?, 'pre-read', null, ?, ?, null)`,
+    )
+      .bind(
+        preReadId,
+        resolver.userId,
+        `person:${preReadId}`,
+        id,
+        t1.id,
+        r1.id,
+        JSON.stringify({ kind: "user", ref: owner.userId }),
+        earlierReadAt,
+        earlierReadAt,
+      )
+      .run();
+
+    // Also add legacy inbox_later mention snoozes on both t1 and t2 for resolver.
+    const t1ItemsBefore = await itemState(id, resolver.userId, t1.id);
+    const t2ItemsBefore = await itemState(id, resolver.userId, t2.id);
+    const t1Unread = t1ItemsBefore.find((x) => x.id !== preReadId);
+    const t2Unread = t2ItemsBefore[0];
+    expect(t1Unread).toBeDefined();
+    expect(t2Unread).toBeDefined();
+    const snoozeUntil = Date.now() + 3_600_000;
+    for (const itemId of [
+      `mention:${t1Unread?.id}`,
+      `mention:${t2Unread?.id}`,
+    ]) {
+      await E.DB.prepare(
+        "insert into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)",
+      )
+        .bind(resolver.userId, itemId, snoozeUntil, Date.now())
+        .run();
+    }
+
+    const res = await api(app, R.commentThread(id, t1.id), resolver.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(res.status).toBe(200);
+
+    // Resolver's t1 items are BOTH Done and Read; earlier read_at is preserved.
+    const t1After = await itemState(id, resolver.userId, t1.id);
+    expect(t1After.length).toBeGreaterThanOrEqual(2);
+    for (const row of t1After) {
+      expect(row.doneAt).not.toBeNull();
+      expect(row.readAt).not.toBeNull();
+    }
+    expect(t1After.find((x) => x.id === preReadId)?.readAt).toBe(earlierReadAt);
+    expect(t1After.find((x) => x.id === t1Unread?.id)?.readAt).toBe(
+      t1After.find((x) => x.id === t1Unread?.id)?.doneAt,
+    );
+
+    // Resolver's t2 items are untouched (still open & unread).
+    const t2After = await itemState(id, resolver.userId, t2.id);
+    expect(t2After).toHaveLength(1);
+    expect(t2After[0]?.doneAt).toBeNull();
+    expect(t2After[0]?.readAt).toBeNull();
+
+    // Bystander's t1 items are untouched (still open & unread).
+    const bystanderAfter = await itemState(id, bystander.userId, t1.id);
+    expect(bystanderAfter.length).toBeGreaterThanOrEqual(1);
+    for (const row of bystanderAfter) {
+      expect(row.doneAt).toBeNull();
+      expect(row.readAt).toBeNull();
+    }
+
+    // Legacy snooze on t1 is cleared; t2's snooze stays.
+    const laterRows = (
+      await E.DB.prepare(
+        "select item_id as itemId from inbox_later where user_id = ? order by item_id asc",
+      )
+        .bind(resolver.userId)
+        .all<{ itemId: string }>()
+    ).results.map((r) => r.itemId);
+    expect(laterRows).toEqual([`mention:${t2Unread?.id}`]);
+  });
+
+  it("does not mark the human user's inbox items Done or Read when an agent (PAT) resolves a thread", async () => {
+    const u = await mk("res-pat");
+    const id = await mkArtifact([u]);
+    const t = await thread(id, u, "agent resolve target");
+    await reply(id, t.id, owner, "human reply waiting for u");
+
+    const before = await itemState(id, u.userId, t.id);
+    expect(before).toHaveLength(1);
+    expect(before[0]?.doneAt).toBeNull();
+    expect(before[0]?.readAt).toBeNull();
+
+    const pat = await createPat(E, u.userId, "resolver-agent");
+    const res = await api(app, R.commentThread(id, t.id), pat.token, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(res.status).toBe(200);
+
+    const afterPat = await itemState(id, u.userId, t.id);
+    expect(afterPat).toHaveLength(1);
+    expect(afterPat[0]?.doneAt).toBeNull();
+    expect(afterPat[0]?.readAt).toBeNull();
+  });
+
+  it("reopens cleanly and creates a fresh inbox item on a subsequent reply", async () => {
+    const u = await mk("res-reopen");
+    const id = await mkArtifact([u]);
+    const t = await thread(id, u, "reopen target");
+    await reply(id, t.id, owner, "first reply");
+
+    const resolveRes = await api(app, R.commentThread(id, t.id), u.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(resolveRes.status).toBe(200);
+    const afterResolve = await itemState(id, u.userId, t.id);
+    expect(afterResolve).toHaveLength(1);
+    expect(afterResolve[0]?.doneAt).not.toBeNull();
+
+    const reopenRes = await api(app, R.commentThread(id, t.id), u.cookie, {
+      method: "PATCH",
+      body: { status: "open" },
+    });
+    expect(reopenRes.status).toBe(200);
+    // Previously Done item stays Done after reopen.
+    const afterReopen = await itemState(id, u.userId, t.id);
+    expect(afterReopen).toHaveLength(1);
+    expect(afterReopen[0]?.doneAt).not.toBeNull();
+
+    // A new reply on the reopened thread creates a fresh open, unread Inbox item.
+    await reply(id, t.id, owner, "follow-up after reopen");
+    const afterReply = await itemState(id, u.userId, t.id);
+    expect(afterReply).toHaveLength(2);
+    expect(afterReply[0]?.doneAt).not.toBeNull();
+    expect(afterReply[1]?.doneAt).toBeNull();
+    expect(afterReply[1]?.readAt).toBeNull();
+    expect((await inbox(u, "?unread=1")).updates.map((i) => i.href)).toEqual([
+      `/a/${id}?thread=${t.id}`,
+    ]);
+  });
+});

@@ -67,12 +67,12 @@ TOOLS = [
     },
     {
         "name": "oabus_self",
-        "description": "Your own Open Artifacts bus agent entry and bus name. To become global, ask the user to approve running `oa-bus global add <your start dir>`, then restart.",
+        "description": "Your own Open Artifacts bus agent entry, bus name and role (null if unassigned, omitted if unknown). To become global, ask the user to approve running `oa-bus global add <your start dir>`, then restart.",
         "parameters": _NONE,
     },
     {
         "name": "oabus_set_status",
-        "description": "Report progress without waking peers (working, idle, blocked or waiting_on_owner for user input) with an optional short label. The user sees it labelled as your own report.",
+        "description": "Report progress without waking peers (working, idle, blocked or waiting_on_owner for user input) with an optional short label. The user sees it labelled as your own report. set_status only changes display text. It never claims or transfers a role. To assume or transfer one, call bus_role_propose on the Open Artifacts MCP server.",
         "parameters": {
             "type": "object",
             "properties": {

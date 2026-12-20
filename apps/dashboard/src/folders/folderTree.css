@@ -7,20 +7,29 @@
   list-style: none;
   margin: 0;
   padding: 0;
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.oa-ft-list > li {
+  min-width: 0;
 }
 
 /* Unified full-row pill: wraps caret + folder icon + label + lock */
 .oa-ft-row {
   display: flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   height: 30px;
   padding-right: 8px;
-  border-radius: 7px;
+  border-radius: var(--oa-radius-md);
   color: var(--oa-text-2);
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   font-weight: 500;
   cursor: pointer;
   position: relative;
@@ -35,7 +44,8 @@
   background: var(--oa-accent-soft);
   color: var(--oa-text);
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--oa-accent-border);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--oa-accent) 35%, transparent);
 }
 
 /* Caret button: 18px box, tight pairing with folder icon */
@@ -78,15 +88,19 @@ button.oa-ft-caret:hover {
   color: var(--oa-accent);
 }
 
-/* The link takes up the remaining row */
+/* The link takes up the remaining row and reserves space for icon + label during drag hover */
 .oa-ft-link {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   align-items: center;
   text-decoration: none;
   color: inherit;
   outline: none;
+}
+
+.oa-ft-row[data-drop-state] .oa-ft-link {
+  min-width: 64px;
 }
 
 .oa-ft-name {
@@ -106,9 +120,21 @@ button.oa-ft-caret:hover {
   flex-shrink: 0;
 }
 
+/* Single inline drag state indicator (Spring 600ms, Drop, or invalid reason) */
+.oa-ft-drag-pill {
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+
+.oa-ft-drag-pill-shrink {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Drop badge */
 .oa-ft-drop-badge {
-  margin-left: 6px;
   font-family: var(--oa-font-mono);
   font-size: 10px;
   font-weight: 600;
@@ -146,6 +172,8 @@ button.oa-ft-caret:hover {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
   height: 26px;
   padding-right: 12px;
 }
@@ -169,25 +197,48 @@ button.oa-ft-caret:hover {
 /* Error state */
 .oa-ft-err-sub {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  font-size: 11.5px;
-  color: var(--oa-danger-fg);
+  column-gap: 6px;
+  row-gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 26px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  padding-right: 8px;
+  line-height: 1.35;
+  font-size: var(--oa-text-xs);
+  color: var(--oa-danger);
 }
 
 .oa-ft-retry-link {
   border: 0;
   background: transparent;
-  color: var(--oa-accent);
-  font-size: 11.5px;
+  color: var(--oa-accent-fg);
+  font-size: var(--oa-text-xs);
   font-weight: 600;
   text-decoration: underline;
   cursor: pointer;
-  padding: 0;
+  padding: 1px 3px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.oa-ft-retry-link:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -1px;
 }
 
 /* Load more */
+.oa-ft-load-more {
+  min-width: 0;
+  max-width: 100%;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-right: 8px;
+}
+
 .oa-ft-load-more button {
   border: 0;
   background: transparent;
@@ -195,7 +246,17 @@ button.oa-ft-caret:hover {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  padding: 2px 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oa-ft-load-more button:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -1px;
 }
 
 .oa-ft-load-more button:hover {
@@ -413,28 +474,24 @@ button.oa-ft-caret:hover {
   margin-top: 2px;
 }
 
-/* Purple soft token for onboarding hero icon */
+/* Purple soft token for onboarding hero icon.
+ * Canonical --oa-success-soft and --oa-success-fg come from @oa/ui/tokens.css
+ * and must not be overridden on :root. */
 :root {
   --oa-purple-soft: rgba(124, 58, 237, 0.1);
   --oa-purple-border: rgba(124, 58, 237, 0.28);
-  --oa-success-soft: rgba(22, 163, 74, 0.12);
-  --oa-success-fg: #15803d;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --oa-purple-soft: rgba(167, 139, 250, 0.14);
     --oa-purple-border: rgba(167, 139, 250, 0.34);
-    --oa-success-soft: rgba(52, 211, 153, 0.15);
-    --oa-success-fg: #5ee6b1;
   }
 }
 
 [data-theme="dark"] {
   --oa-purple-soft: rgba(167, 139, 250, 0.14);
   --oa-purple-border: rgba(167, 139, 250, 0.34);
-  --oa-success-soft: rgba(52, 211, 153, 0.15);
-  --oa-success-fg: #5ee6b1;
 }
 
 @media (max-width: 639px) {
@@ -480,7 +537,7 @@ button.oa-ft-caret:hover {
 }
 
 .oa-ft-link:focus-visible {
-  outline: 2px solid var(--oa-accent);
+  outline: 2px solid var(--oa-focus);
   border-radius: 4px;
 }
 .oa-ft-loading {

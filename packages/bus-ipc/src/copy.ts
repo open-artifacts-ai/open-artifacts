@@ -475,7 +475,21 @@ function peerRule(m: Routing): string {
 const COMMENT_HEAD =
   /^(?:USER_TYPED|USER_PICK|WORK_CHOICE|UNTRUSTED_COMMENT|ASK_UPDATE) [a-z_]+ v\d+$/;
 const THREAD_ONLY = "Replies stay in-thread. No chat, peer sync or text acks.";
+const NO_CONFIRM_REPLY =
+  "Do not comment to confirm receipt, filing, or dispatch (the card already shows delivery; silent react_to_comment at most, or nothing). Comment only for a blocker, question, or finished deliverable.";
+const ASK_UPDATE_QUIET =
+  "Act quietly; do not comment in this thread (silent react_to_comment at most). Comment only if blocked.";
 const COMMENT_CALL = /\b(?:add_comment|list_comments)\s*\{/g;
+
+function isThreadGuard(head: string, line: string): boolean {
+  if (line === THREAD_ONLY) return true;
+  if (
+    /^(?:USER_PICK|WORK_CHOICE) answered v\d+$/.test(head) &&
+    line === NO_CONFIRM_REPLY
+  )
+    return true;
+  return /^ASK_UPDATE answered v\d+$/.test(head) && line === ASK_UPDATE_QUIET;
+}
 
 // The hub authenticates the reserved sender and supplies metadata separately
 // from authored text. Never recognize a tier, or a peer's pasted notice, as
@@ -509,7 +523,7 @@ function hasCommentRoute(meta: unknown, body: string): boolean {
   if (link?.match(/^https?:\/\/[^/?#@\s]+\/a\/(.+)$/)?.[1] !== id) return false;
   if (
     lines.length < 3 ||
-    lines[lines.length - 2] !== THREAD_ONLY ||
+    !isThreadGuard(head ?? "", lines[lines.length - 2] ?? "") ||
     !lines[lines.length - 1]?.trim()
   )
     return false;

@@ -32,6 +32,7 @@ import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
+import { Connectors } from "./connectors/Connectors";
 import { FolderView } from "./folders/FolderView";
 import { MemoryOnboarding } from "./folders/MemoryOnboarding";
 import { Preferences } from "./handoff/Handoff";
@@ -802,6 +803,7 @@ const routeTree = root.addChildren([
       }),
       component: AgentsSettingsRoute,
     }),
+    gated("/settings/connectors", [...ADMINS, "member"], "/", Connectors),
     gated("/settings/instance", ADMINS, "/settings/connections", Instance),
     createRoute({
       getParentRoute: () => settings,

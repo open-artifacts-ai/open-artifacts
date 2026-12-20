@@ -17,7 +17,9 @@ import { busHome } from "@oa/bus-adapter-claude-code";
 import {
   CODEX_REFUSALS,
   CODEX_TOOL_NAMESPACE,
+  CodexReadTool,
   type Hello,
+  isValidPid as isValidWinPid,
   SPAWNED_SOURCES,
   systemTool,
   winProcessSnapshot,
@@ -132,7 +134,7 @@ export function codexOaEntries(busHome: string, origin: string): string[] {
 }
 
 /** A thread's first scan starts this far from the end: the open call is near it. */
-const TAIL_CAP = 8 * 1024 * 1024;
+export const TAIL_CAP = 8 * 1024 * 1024;
 /**
  * A longer line is skipped, never buffered: an oa_bus call or its output is
  * small, and session_meta (with base_instructions) is tens of KB.
@@ -343,7 +345,7 @@ type Seen = {
    * Code mode: open `exec` calls that name an Open Artifacts bus tool, by item id
    * (`_meta.itemId`), closed the same ways.
    */
-  execs: Map<string, OpenExec>;
+  execs: Map<string, OpenExec & { reads: string[] }>;
   /** #2029: open `exec` calls that name no bus tool literally (a dynamic lookup), kept to tell the agent why. */
   lookups: Map<string, OpenExec>;
   /**
@@ -423,7 +425,7 @@ const plainFile = (path: string): boolean => {
  * Code mode (C27, docs/probes/codex.md §2): the call id is a fresh
  * `exec-<uuid>` the rollout never has, so the hello's item id must instead be
  * an open `exec` custom_tool_call that names an Open Artifacts bus tool, in the thread's
- * latest turn, which is the request's; one hello per exec.
+ * latest turn, which is the request's; one exclusive hello or only frame-bound reads per exec.
  *
  * The bar assumes nothing but Codex writes to CODEX_HOME (docs/probes/codex.md
  * §2): a same-user writer there can forge the rollout and the lock.
@@ -475,16 +477,13 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
    */
   const used = new Map<string, Set<string>>();
   /** Code-mode exec item ids already admitted, kept the same way. */
-  const usedItems = new Map<string, Set<string>>();
-  const spendIn =
-    (m: Map<string, Set<string>>) => (thread: string, id: string) => {
-      const set = m.get(thread) ?? new Set<string>();
-      set.add(id);
-      if (set.size > USED_CAP) set.delete(set.values().next().value as string);
-      m.set(thread, set);
-    };
-  const spend = spendIn(used);
-  const spendItem = spendIn(usedItems);
+  const usedItems = new Map<string, Map<string, "reads" | "exclusive">>();
+  const spend = (thread: string, id: string) => {
+    const set = used.get(thread) ?? new Set<string>();
+    set.add(id);
+    if (set.size > USED_CAP) set.delete(set.values().next().value as string);
+    used.set(thread, set);
+  };
   /** Each thread's session_meta, read once per rollout. */
   const metas = new Map<
     string,
@@ -569,12 +568,13 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       .filter(plainFile);
     const before = new Map(pinned);
     const writers = await reader.writers(files);
-    const ids = [
-      ...new Set([...pids, ...Array.from(writers?.values() ?? []).flat()]),
-    ];
+    const ids = validPids([
+      ...pids,
+      ...Array.from(writers?.values() ?? []).flat(),
+    ]).filter(isValidWinPid);
     const snapshot = observedProcesses(
       ids,
-      await reader.processes(ids),
+      ids.length ? await reader.processes(ids) : new Map<number, Proc>(),
       before,
     );
     return inspection(snapshot, files, writers);
@@ -608,7 +608,12 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const home = deps.home ?? codexHome();
     const thread = cx.thread_id;
     const p = cx.ppid;
-    const proc = parentOf(inspect([hello.pid, p]), hello.pid, p);
+    const pids = validPids([hello.pid, p]);
+    const proc = parentOf(
+      pids.length ? inspect(pids) : new Map<number, Proc>(),
+      hello.pid,
+      p,
+    );
     if ("ok" in proc) return proc;
     const key = `${p}\0${proc.start}\0${thread}`;
     const row = threadRow(home, thread);
@@ -692,6 +697,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       const e = sc.execs.get(item);
       return (
         e !== undefined &&
+        (!cx.read_tool || e.reads.includes(cx.read_tool)) &&
         e.at >= since &&
         e.turn === cx.turn_id &&
         sc.latest === e.turn &&
@@ -715,14 +721,24 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
           ? CODEX_REFUSALS.dynamicLookup
           : CODEX_REFUSALS.callNotFound,
       );
-    const itemUsed = () =>
-      item !== undefined && (usedItems.get(thread)?.has(item) ?? false);
     const ok: CodexAttest = { ok: true, cwd: proof.cwd, pid: p };
     const okFor = (sc: Scan): CodexAttest =>
       sc.open.get(cx.call_id)?.proxied ? { ...ok, linkOnly: true } : ok;
-    const admitExec = (): CodexAttest => {
+    // Check and claim synchronously, including after a flush retry. The first
+    // admission fixes the mode. Older adapters always take the exclusive path.
+    const admitExec = (sc: Scan): CodexAttest | undefined => {
+      if (!item) return;
+      const mode = usedItems.get(thread)?.get(item);
+      if (mode === "exclusive" || (mode === "reads" && !cx.read_tool))
+        return no(CODEX_REFUSALS.oneExec);
+      if (!execOpen(sc)) return;
       spend(thread, cx.call_id);
-      spendItem(thread, item as string);
+      const items =
+        usedItems.get(thread) ?? new Map<string, "reads" | "exclusive">();
+      items.set(item, cx.read_tool ? "reads" : "exclusive");
+      if (items.size > USED_CAP)
+        items.delete(items.keys().next().value as string);
+      usedItems.set(thread, items);
       return ok;
     };
     const ns = [CODEX_TOOL_NAMESPACE, ...(deps.namespaces?.() ?? [])];
@@ -731,9 +747,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       spend(thread, cx.call_id);
       return okFor(scan);
     }
-    // One hello per exec: a second Open Artifacts bus call in it is told to use its own.
-    if (itemUsed()) return no(CODEX_REFUSALS.oneExec);
-    if (execOpen(scan)) return admitExec();
+    const result = admitExec(scan);
+    if (result) return result;
     if (!retry || retryMs <= 0) return missing(scan);
     // The live capture saw the call flushed before the MCP request; one short
     // wait covers a slower disk. Spent now: each call id gets one wait.
@@ -744,8 +759,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         return no(CODEX_REFUSALS.callNotFound);
       advance(sc, ns);
       if (isOpen(sc)) return okFor(sc);
-      if (itemUsed()) return no(CODEX_REFUSALS.oneExec);
-      return execOpen(sc) ? admitExec() : missing(sc);
+      return admitExec(sc) ?? missing(sc);
     });
   };
 
@@ -753,9 +767,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const io = typeof inspect === "object" ? inspect : undefined;
     const read = typeof inspect === "function" ? inspect : (io?.procs ?? procs);
     const home = deps.home ?? codexHome();
-    const rows = live.length
-      ? read([...new Set(live.map((l) => l.pid))])
-      : new Map<number, Proc>();
+    const pids = validPids(live.map((l) => l.pid));
+    const rows = pids.length ? read(pids) : new Map<number, Proc>();
     const still = new Set<string>();
     // ps could not run: nothing is learned, so live stays live.
     if (!rows) {
@@ -821,6 +834,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
   };
 
   const restore: CodexAttestor["restore"] = ({ thread, pid, start }, io) => {
+    if (!isValidPid(pid)) return { dropped: "other_process" };
     const home = deps.home ?? codexHome();
     const rows = (io?.procs ?? procs)([pid]);
     if (!rows) return { unknown: true };
@@ -886,7 +900,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const t of files)
-      for (const p of held.get(lockOf(home, t)) ?? []) pids.add(p);
+      for (const p of held.get(lockOf(home, t)) ?? [])
+        if (isValidPid(p)) pids.add(p);
     const rows = pids.size
       ? (io?.procs ?? procs)([...pids])
       : new Map<number, Proc>();
@@ -915,7 +930,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
 
   const remote: CodexAttestor["remote"] = async (frame, o, io) => {
     const f = parseRemote(frame);
-    if (!f || o.namespaces.length === 0) return false;
+    if (!f || o.namespaces.length === 0 || !isValidPid(o.pid)) return false;
     const home = deps.home ?? codexHome();
     if (!io && win) io = await inspectWindows(win, [f.thread], [o.pid]);
     const rows = (io?.procs ?? procs)([o.pid]);
@@ -1077,7 +1092,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     );
     if (!held) return undefined;
     const pids = new Set<number>();
-    for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
+    for (const f of files)
+      for (const p of held.get(f) ?? []) if (isValidPid(p)) pids.add(p);
     if (pids.size === 0) return [];
     const rows = (io?.procs ?? procs)([...pids]);
     if (!rows) return undefined;
@@ -1133,7 +1149,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     );
     if (!held) return undefined;
     const pids = new Set<number>();
-    for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
+    for (const f of files)
+      for (const p of held.get(f) ?? []) if (isValidPid(p)) pids.add(p);
     if (pids.size === 0) return new Set();
     const rows = (io?.procs ?? procs)([...pids]);
     if (!rows) return undefined;
@@ -1173,9 +1190,10 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     read: NonNullable<CodexAttestDeps["helloProcs"]>,
   ) => {
     const pid = hello.pid;
+    const pids = validPids([pid, p]);
 
     if (!darwin) {
-      const rows = await read([pid, p]);
+      const rows = pids.length ? await read(pids) : new Map<number, Proc>();
       return check(hello, true, () => rows);
     }
     const hit = verified.get(pid);
@@ -1205,7 +1223,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       }
     }
     verified.delete(pid);
-    const rows = await read([pid, p]);
+    const rows = pids.length ? await read(pids) : new Map<number, Proc>();
     const at = performance.now();
     const result = await check(hello, true, () => rows);
     const child = rows?.get(pid);
@@ -1232,14 +1250,17 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       return no(CODEX_REFUSALS.callNotFound);
     if (cx.thread_source && SPAWNED_SOURCES.has(cx.thread_source))
       return no(CODEX_REFUSALS.subagent);
-    const ids = [hello.pid, cx.ppid];
-    if (priorPid !== undefined) ids.push(priorPid);
+    const ids = validPids(
+      priorPid !== undefined
+        ? [hello.pid, cx.ppid, priorPid]
+        : [hello.pid, cx.ppid],
+    ).filter(isValidWinPid);
     // Refuse bad identities before starting a lock probe. check() verifies
     // pins and replay state again after the await, against the same rows.
     const before = new Map(pinned);
     const snapshot = observedProcesses(
       ids,
-      await reader.processes(ids),
+      ids.length ? await reader.processes(ids) : new Map<number, Proc>(),
       before,
     );
     const parent = parentOf(snapshot([hello.pid, cx.ppid]), hello.pid, cx.ppid);
@@ -1491,7 +1512,12 @@ function visitLine(
         turn: typeof turn === "string" ? turn : undefined,
       };
       if ((p.input as string).includes(`${CODEX_TOOL_NAMESPACE}__`))
-        execs.set(p.id, entry);
+        execs.set(p.id, {
+          ...entry,
+          reads: CodexReadTool.options.filter((name) =>
+            namesTool(p.input as string, `${CODEX_TOOL_NAMESPACE}__${name}`),
+          ),
+        });
       else lookups.set(p.id, entry);
       if (st.remote && (p.input as string).length <= REMOTE_TEXT_CAP)
         keep(st.scripts, p.id, { ...entry, input: p.input as string });
@@ -1742,22 +1768,50 @@ const psOptions = (platform = process.platform) => ({
   timeout: platform === "darwin" ? 8000 : 2000,
 });
 
+export const isValidPid = (pid: number | undefined): pid is number =>
+  typeof pid === "number" && Number.isInteger(pid) && pid > 0;
+
+export const validPids = (pids: Iterable<number>): number[] => {
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const pid of pids) {
+    if (!isValidPid(pid) || seen.has(pid)) continue;
+    seen.add(pid);
+    out.push(pid);
+  }
+  return out;
+};
+
 export function psRowsAsync(
   pids: number[],
   platform = process.platform,
 ): Promise<Rows> {
+  const valid = validPids(pids);
+  if (!valid.length) return Promise.resolve(new Map<number, Proc>());
   return new Promise((resolve) => {
-    execFile(
-      systemTool("ps"),
-      psArgs(pids),
-      psOptions(platform),
-      (err, text) => {
-        // Unlike execFileSync, execFile reports the exit status in code.
-        if (err && (err.code !== 1 || err.signal || err.killed))
-          return resolve(undefined);
-        resolve(parsePsRows(text));
-      },
-    );
+    try {
+      execFile(
+        systemTool("ps"),
+        psArgs(valid),
+        psOptions(platform),
+        (err, text, stderr) => {
+          const stdout = String(text ?? "");
+          const errText = String(stderr ?? "");
+          // Unlike execFileSync, execFile reports the exit status in code.
+          if (err) {
+            if (err.code !== 1 || err.signal || err.killed)
+              return resolve(undefined);
+            // An argument/usage error (e.g. procps "process ID out of range")
+            // exits 1 with empty stdout and non-empty stderr: treat as
+            // inconclusive, never as "all PIDs exited".
+            if (!stdout.trim() && errText.trim()) return resolve(undefined);
+          }
+          resolve(parsePsRows(stdout));
+        },
+      );
+    } catch {
+      resolve(undefined);
+    }
   });
 }
 
@@ -1767,11 +1821,12 @@ export function psRowsAsync(
  */
 export function psRows(pids: number[]): Map<number, Proc> | undefined {
   const out = new Map<number, Proc>();
-  if (!pids.length) return out;
+  const valid = validPids(pids);
+  if (!valid.length) return out;
   if (process.platform === "win32") {
     const snap = winProcessSnapshot();
     if (!snap) return undefined;
-    for (const pid of pids) {
+    for (const pid of valid) {
       const info = snap.get(pid);
       if (!info?.creationDate) continue;
       out.set(pid, {
@@ -1784,15 +1839,19 @@ export function psRows(pids: number[]): Map<number, Proc> | undefined {
   }
   let text: string;
   try {
-    text = execFileSync(systemTool("ps"), psArgs(pids), {
+    text = execFileSync(systemTool("ps"), psArgs(valid), {
       ...psOptions(),
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (e) {
     // ps exits 1 when some pid is gone, and still prints the others.
-    // Any other failure (timeout, spawn error, signal) is unknown, not "gone".
+    // Any other failure (timeout, spawn error, signal) or an argument/usage
+    // error (empty stdout with non-empty stderr, e.g. "process ID out of range")
+    // is inconclusive, not "gone".
     if (!exitedOne(e)) return undefined;
     text = String((e as { stdout?: unknown }).stdout ?? "");
+    const stderr = String((e as { stderr?: unknown }).stderr ?? "");
+    if (!text.trim() && stderr.trim()) return undefined;
   }
   return parsePsRows(text);
 }

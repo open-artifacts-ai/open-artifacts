@@ -12,7 +12,7 @@
 
 .libv2-h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--oa-text-xl);
   font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.3;
@@ -125,7 +125,7 @@
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
-  border-radius: 7px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   box-shadow: var(--oa-shadow-1);
@@ -295,9 +295,10 @@
   position: relative;
   border: 0;
   background: transparent;
-  padding: 8px 0 9px;
+  height: 34px;
+  padding: 0;
   margin-bottom: 0;
-  font-size: 13px;
+  font-size: var(--oa-text-sm);
   font-weight: 500;
   color: var(--oa-text-muted);
   cursor: pointer;
@@ -318,18 +319,11 @@
 
 .libv2-scope-tab[data-state="active"] {
   color: var(--oa-text);
+  box-shadow: inset 0 -2px 0 var(--oa-text);
 }
 
 .libv2-scope-tab[data-state="active"]::after {
-  content: "";
-  display: block;
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--oa-text);
-  border-radius: 2px;
+  content: none;
 }
 
 .libv2-toolbar-right {
@@ -341,30 +335,32 @@
   position: relative;
 }
 
-/* When scope tabs occupy the left side, align the active tab underline flush
-   with the bottom divider while keeping 12px breathing room below the right
-   controls (#4391, #4449). */
+/* When scope tabs occupy the left side, lock the tab strip and triggers to
+   34px so the active indicator sits flush on the bottom hairline, and keep
+   adjacent desktop controls centered on the same 34px row (#4391, #4449). */
 .libv2-toolbar-row:has(.libv2-scope-tabs) {
   flex-wrap: wrap;
   padding-bottom: 0;
-  align-items: stretch;
+  align-items: center;
 }
 
 .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tabs {
+  height: 34px;
   align-items: stretch;
 }
 
 .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-toolbar-right {
   max-width: 100%;
   flex-wrap: wrap;
-  padding-bottom: 12px;
+  padding-bottom: 0;
   align-self: center;
 }
 
 .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tab {
   display: inline-flex;
-  align-items: flex-start;
-  padding: 5px 0 14px;
+  align-items: center;
+  height: 34px;
+  padding: 0;
 }
 
 .libv2-cnt-badge {
@@ -422,7 +418,7 @@
 .libv2-seg-btn[aria-pressed="true"] {
   background: var(--oa-surface);
   color: var(--oa-text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: inset 0 0 0 1px var(--oa-border-strong);
 }
 
 .libv2-seg-sm .libv2-seg-btn {
@@ -493,7 +489,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   width: min(364px, calc(100vw - 28px));
   background: var(--oa-surface);
   border: 1px solid var(--oa-border-strong);
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   box-shadow: var(--oa-shadow-2);
   padding: 12px;
   display: grid;
@@ -971,7 +967,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
 .libv2-state-card {
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   padding: 26px 20px;
   display: grid;
   justify-items: center;
@@ -1118,7 +1114,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   }
 
   .libv2-scope-tab {
-    font-size: 12.5px;
+    font-size: var(--oa-text-sm);
   }
 
   .libv2-seg-sm .libv2-seg-btn {
@@ -1184,7 +1180,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   align-items: center;
   text-align: center;
   padding: 32px 20px;
-  border-radius: 12px;
+  border-radius: var(--oa-radius-lg);
   border: 1px dashed var(--oa-border);
   background: var(--oa-surface);
 }
@@ -1192,7 +1188,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
 .libv2-organized-ic {
   width: 38px;
   height: 38px;
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   background: var(--oa-success-soft);
   color: var(--oa-success-fg);
   display: grid;
@@ -1228,12 +1224,12 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   gap: 5px;
   height: 30px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text-2);
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1280,6 +1276,8 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   .libv2-toolbar-row .libv2-scope-tabs {
     flex: 1 1 100%;
     width: 100%;
+    height: 34px;
+    box-shadow: inset 0 -1px 0 var(--oa-divider);
   }
 
   .libv2-toolbar-row:has(.libv2-scope-tabs) {
@@ -1287,6 +1285,7 @@ body:has(.libv2-sheet-host) [data-sonner-toaster] {
   }
 
   .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tabs {
+    height: 34px;
     align-items: stretch;
   }
 

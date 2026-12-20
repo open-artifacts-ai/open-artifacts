@@ -1,5 +1,113 @@
 # Changelog
 
+## [0.550.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.549.1...v0.550.0) (2026-12-20)
+
+
+### Features
+
+* **agents,ai:** add per-member hosted assistants and personal MCP connectors ([#5313](https://github.com/open-artifacts-ai/open-artifacts/issues/5313)) ([263f539](https://github.com/open-artifacts-ai/open-artifacts/commit/263f53934b6879d81983a3908587247842017ae8))
+
+
+### Bug Fixes
+
+* **bus-daemon:** detect in-process Codex writers and report busy turns ([#5279](https://github.com/open-artifacts-ai/open-artifacts/issues/5279)) ([c49d32d](https://github.com/open-artifacts-ai/open-artifacts/commit/c49d32dbe310ed09e32d3f07df3c66e3b85e8ca1))
+
+## [0.549.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.549.0...v0.549.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus,server:** sync shared skills on instance switches and match decision IDs exactly ([#5322](https://github.com/open-artifacts-ai/open-artifacts/issues/5322)) ([6399ea5](https://github.com/open-artifacts-ai/open-artifacts/commit/6399ea58064faae9509ab42605c62fdfd59b4e80))
+
+## [0.549.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.3...v0.549.0) (2026-12-20)
+
+
+### Features
+
+* **dashboard,ai:** add personal connectors and hosted write approvals ([#5312](https://github.com/open-artifacts-ai/open-artifacts/issues/5312)) ([1361e59](https://github.com/open-artifacts-ai/open-artifacts/commit/1361e5987d315e6bbb0cad03ff5596143b515ee3))
+
+
+### Bug Fixes
+
+* **bus-daemon:** filter invalid PIDs before ps -p on Linux ([#5276](https://github.com/open-artifacts-ai/open-artifacts/issues/5276)) ([#5278](https://github.com/open-artifacts-ai/open-artifacts/issues/5278)) ([1e72095](https://github.com/open-artifacts-ai/open-artifacts/commit/1e720951b1fe97c390aca9715cdecd9ddd45ad0e))
+* **bus-protocol,server:** route subagent drafts and Asks through the linked parent ([#5319](https://github.com/open-artifacts-ai/open-artifacts/issues/5319)) ([333c0a2](https://github.com/open-artifacts-ai/open-artifacts/commit/333c0a231ab89690a9a3d5a4e60e84dacaf8c32e))
+* **comments:** notify Assistant only on explicit mentions ([#5287](https://github.com/open-artifacts-ai/open-artifacts/issues/5287)) ([1d40e22](https://github.com/open-artifacts-ai/open-artifacts/commit/1d40e2226cf8e6405c827e81bfbb03356a564beb))
+* **dashboard:** align artifact viewer, chrome, comments and asks with UI styleguide ([#5301](https://github.com/open-artifacts-ai/open-artifacts/issues/5301)) ([3380a73](https://github.com/open-artifacts-ai/open-artifacts/commit/3380a73349965bcfb9da3928c312455a697463cc))
+* **dashboard:** align memory, sign-in, spaces, sharing and error pages with UI styleguide ([#5303](https://github.com/open-artifacts-ai/open-artifacts/issues/5303)) ([cef7ed6](https://github.com/open-artifacts-ai/open-artifacts/commit/cef7ed6b0cca6ef2cf11f9b343bf286f565a0918))
+* **ui:** prevent horizontal scrolling in left navigation sidebar ([#5289](https://github.com/open-artifacts-ai/open-artifacts/issues/5289)) ([b6b0ba3](https://github.com/open-artifacts-ai/open-artifacts/commit/b6b0ba333d797c95a75e4f6d3fae06f2143e5503))
+
+## [0.548.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.2...v0.548.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **desktop:** align desktop renderer UI with canonical styleguide ([#5299](https://github.com/open-artifacts-ai/open-artifacts/issues/5299)) ([372f593](https://github.com/open-artifacts-ai/open-artifacts/commit/372f59304335563fa7d0ecccebceccaa5d217bbe))
+* **docs:** guard reload until the last edit is acknowledged ([#5296](https://github.com/open-artifacts-ai/open-artifacts/issues/5296)) ([19b849e](https://github.com/open-artifacts-ai/open-artifacts/commit/19b849eb9b8785c15ce08c5099e03fd69d280cab))
+
+## [0.548.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.1...v0.548.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus:** default unmapped folders to main in multi-instance setups ([#5293](https://github.com/open-artifacts-ai/open-artifacts/issues/5293)) ([6aa891d](https://github.com/open-artifacts-ai/open-artifacts/commit/6aa891d0d3521b36b9d37c4e90c9fde035c7d6be))
+* **comments:** keep newly submitted whole-page notes at top of comments list ([#5281](https://github.com/open-artifacts-ai/open-artifacts/issues/5281)) ([#5286](https://github.com/open-artifacts-ai/open-artifacts/issues/5286)) ([a83380d](https://github.com/open-artifacts-ai/open-artifacts/commit/a83380dd639164dfd56582091046387029cb9ca3))
+* **slides:** keep real slide iframe visible and enable in-place text editing ([#5250](https://github.com/open-artifacts-ai/open-artifacts/issues/5250)) ([#5254](https://github.com/open-artifacts-ai/open-artifacts/issues/5254)) ([56cd663](https://github.com/open-artifacts-ai/open-artifacts/commit/56cd663fb4e126fd7eafabc28011aa0950257eff))
+
+## [0.548.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.0...v0.548.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus-daemon,codex:** allow parallel read-only oa_bus calls in one Codex exec ([#5265](https://github.com/open-artifacts-ai/open-artifacts/issues/5265)) ([62f2842](https://github.com/open-artifacts-ai/open-artifacts/commit/62f28427bd773556c09aed3fa293a98c3578405a))
+* **bus:** expose role ownership in self and clear stale transfer labels ([#5267](https://github.com/open-artifacts-ai/open-artifacts/issues/5267)) ([b89fb80](https://github.com/open-artifacts-ai/open-artifacts/commit/b89fb8051bd29cf9e751031053783f6d23e154c2))
+
+## [0.548.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.547.0...v0.548.0) (2026-12-20)
+
+
+### Features
+
+* **desktop:** download signed stable updates and guard native restarts ([#5300](https://github.com/open-artifacts-ai/open-artifacts/issues/5300)) ([2b37379](https://github.com/open-artifacts-ai/open-artifacts/commit/2b3737994fec7780174bbda03eab045cb43798b0))
+
+
+### Bug Fixes
+
+* **dashboard:** align settings, billing, AI credits and audit log with UI styleguide ([#5297](https://github.com/open-artifacts-ai/open-artifacts/issues/5297)) ([20b6024](https://github.com/open-artifacts-ai/open-artifacts/commit/20b6024c7852a868b83d8de173f943d2fa2a521a))
+
+## [0.547.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.1...v0.547.0) (2026-12-20)
+
+
+### Features
+
+* **dashboard:** apply compact Inbox sizing to Agents and profiles ([#5283](https://github.com/open-artifacts-ai/open-artifacts/issues/5283)) ([#5294](https://github.com/open-artifacts-ai/open-artifacts/issues/5294)) ([580fb31](https://github.com/open-artifacts-ai/open-artifacts/commit/580fb31640e3d41d0d5dfdebcf4b43196b293e02))
+
+
+### Bug Fixes
+
+* **ai:** raise Assistant turn limits and discourage searches for missing tools ([#5284](https://github.com/open-artifacts-ai/open-artifacts/issues/5284)) ([fe2d779](https://github.com/open-artifacts-ai/open-artifacts/commit/fe2d779d47e7461ed8e9430f4d73eabbabfae90f))
+
+## [0.546.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.546.0...v0.546.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **asks:** forbid confirmation/dispatch replies on answered Ask cards ([#5264](https://github.com/open-artifacts-ai/open-artifacts/issues/5264)) ([#5268](https://github.com/open-artifacts-ai/open-artifacts/issues/5268)) ([8ba5ede](https://github.com/open-artifacts-ai/open-artifacts/commit/8ba5ede4a83b11d59d94371ef7c14f39463c7218))
+* **push:** show resolved agent/role display name in push notifications ([#5269](https://github.com/open-artifacts-ai/open-artifacts/issues/5269)) ([#5270](https://github.com/open-artifacts-ai/open-artifacts/issues/5270)) ([a59935f](https://github.com/open-artifacts-ai/open-artifacts/commit/a59935f044439724f95bcf11b23ac7670cc63e66))
+
+## [0.546.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.2...v0.546.0) (2026-12-20)
+
+
+### Features
+
+* **desktop:** upgrade titlebar pill to Unified Agents & Helper popover ([#5236](https://github.com/open-artifacts-ai/open-artifacts/issues/5236)) ([#5252](https://github.com/open-artifacts-ai/open-artifacts/issues/5252)) ([760456e](https://github.com/open-artifacts-ai/open-artifacts/commit/760456e7e04e255c3afab1dcf6e53c8b76d96c26))
+* **inbox,comments:** mark resolving user's Inbox items Done on thread resolve ([#5258](https://github.com/open-artifacts-ai/open-artifacts/issues/5258)) ([#5260](https://github.com/open-artifacts-ai/open-artifacts/issues/5260)) ([53a1ccc](https://github.com/open-artifacts-ai/open-artifacts/commit/53a1ccc8f5da0b075b73057481a96646e754aeac))
+
+## [0.545.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.1...v0.545.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ai,comments:** deduplicate @Assistant in thread participants and render HostedAiMark in PartyFace ([#5253](https://github.com/open-artifacts-ai/open-artifacts/issues/5253)) ([#5255](https://github.com/open-artifacts-ai/open-artifacts/issues/5255)) ([0a84153](https://github.com/open-artifacts-ai/open-artifacts/commit/0a841539fb2afdd28bc0405d73842e6c215c0ac6))
+
 ## [0.545.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.0...v0.545.1) (2026-12-19)
 
 

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logBus } from "../src/main/desktop-logs.ts";
+import * as updaterModule from "../src/main/desktop-updater.ts";
 import {
   bootElectronDesktop,
   type ElectronCookieSetDetails,
@@ -753,6 +754,94 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       }
     },
   );
+
+  it.each(["false", "throw"])(
+    "quits if install returns %s after guard confirmation",
+    async (mode) => {
+      const mock = makeMockElectron();
+      const updates = updaterModule.desktopUpdater(undefined, () => {});
+      updates.state = () => ({
+        automatic: true,
+        status: "ready",
+        version: "2.0.0",
+      });
+      updates.install = vi.fn(() => {
+        if (mode === "throw") throw new Error("gone");
+        return false;
+      });
+      const factory = vi
+        .spyOn(updaterModule, "desktopUpdater")
+        .mockReturnValueOnce(updates);
+      try {
+        const booted = await bootElectronDesktop(mock.electron);
+        const sender = {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/", isMainFrame: true },
+        };
+        const manager = booted?.runtime.tabManager;
+        if (!manager) throw new Error("missing tabs");
+        const tab = manager.openTab(
+          "https://open-artifacts.app/a/dirty",
+          "Unsaved",
+        );
+        manager.markTabDirty(tab.id, true);
+        await expect(
+          mock.ipcHandlers.get("app:restart-to-update")?.(sender, {}),
+        ).resolves.toMatchObject({ blockedByDirtyTabs: true });
+        expect(updates.install).not.toHaveBeenCalled();
+        await mock.ipcHandlers.get("app:quit-decision")?.(sender, {
+          decision: "quit-anyway",
+        });
+        expect(updates.install).toHaveBeenCalledOnce();
+        expect(mock.quit).toHaveBeenCalledOnce();
+      } finally {
+        factory.mockRestore();
+      }
+    },
+  );
+  it("does not start an updater that initializes after will-quit", async () => {
+    const mock = makeMockElectron();
+    type Native = Awaited<ReturnType<typeof updaterModule.signedUpdater>>;
+    let resolve!: (native: Native) => void;
+    const pending = new Promise<Native>((done) => {
+      resolve = done;
+    });
+    const signed = vi
+      .spyOn(updaterModule, "signedUpdater")
+      .mockReturnValueOnce(pending);
+    const factory = vi.spyOn(updaterModule, "desktopUpdater");
+    try {
+      await bootElectronDesktop(mock.electron);
+      for (const listener of mock.appListeners.get("will-quit") ?? [])
+        listener();
+      resolve({} as Native);
+      await pending;
+      expect(factory).toHaveBeenCalledOnce();
+    } finally {
+      factory.mockRestore();
+      signed.mockRestore();
+    }
+  });
+  it("ignores progress after chrome destruction", async () => {
+    const mock = makeMockElectron();
+    const native = Object.assign(new EventEmitter(), { setFeedURL: vi.fn() });
+    const signed = vi
+      .spyOn(updaterModule, "signedUpdater")
+      .mockResolvedValueOnce(
+        native as unknown as Awaited<
+          ReturnType<typeof updaterModule.signedUpdater>
+        >,
+      );
+    try {
+      await bootElectronDesktop(mock.electron);
+      Object.assign(mock.webContentsObj, { isDestroyed: () => true });
+      mock.webContentsObj.send.mockClear();
+      native.emit("error", new Error("late failure"));
+      expect(mock.webContentsObj.send).not.toHaveBeenCalled();
+    } finally {
+      signed.mockRestore();
+    }
+  });
 
   it("never logs raw startup metadata or failed update responses", async () => {
     const mock = makeMockElectron();
