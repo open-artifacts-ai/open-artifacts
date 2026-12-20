@@ -1440,6 +1440,110 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       expect(within(card).getByText("1,500 credits")).toBeTruthy();
     });
 
+    it.each([
+      {
+        legacyPack: 5 as const,
+        label: "$5",
+        monthlyCapMicroUsd: 5 * MICRO_USD_PER_USD,
+        expectedCapLabel: "$5/mo",
+      },
+      {
+        legacyPack: 20 as const,
+        label: "$20",
+        monthlyCapMicroUsd: 24 * MICRO_USD_PER_USD,
+        expectedCapLabel: "$24/mo",
+      },
+    ])(
+      "renders retired $label auto-reload rows as disabled and paused with zero PATCH on activation (#5420)",
+      async ({ legacyPack, monthlyCapMicroUsd, expectedCapLabel }) => {
+        let patchCalls = 0;
+        mountHosted(
+          "/settings/plan",
+          { billing: PAID_BILLING },
+          (m) => ({
+            ...m,
+            user: { ...m.user, role: "owner" },
+            flags: { ...m.flags, [HOSTED_AI_FLAG]: true },
+          }),
+          [
+            http.get("*/api/v1/billing/ai-credits", () =>
+              HttpResponse.json(
+                makeAiCreditsView({
+                  autoReload: {
+                    enabled: false,
+                    thresholdMicroUsd: 1 * MICRO_USD_PER_USD,
+                    packUsd: legacyPack,
+                    monthlyCapMicroUsd,
+                    monthlySpentMicroUsd: 0,
+                    monthlyPeriodKey: "2026-12",
+                    requiresPackSelection: true,
+                  },
+                }),
+              ),
+            ),
+            http.patch("*/api/v1/billing/ai-credits/auto-reload", () => {
+              patchCalls += 1;
+              return HttpResponse.json({}, { status: 400 });
+            }),
+            http.post("*/api/v1/billing/ai-credits/checkout", () =>
+              HttpResponse.json({
+                url: "https://checkout.stripe.com/c/pay/cs_test_10",
+                packUsd: 10,
+                creditMicroUsd: 7_500_000,
+                packCredits: 1500,
+              }),
+            ),
+          ],
+        );
+
+        const labelText = `Auto-reload paused (previous $${legacyPack} pack retired)`;
+        const label = await screen.findByText(labelText);
+        const card = document.querySelector(
+          "[data-ai-credits-card='hosted']",
+        ) as HTMLElement;
+        expect(card).toBeTruthy();
+        expect(
+          within(card).getByText(
+            "A new pack selection is required. Auto-reload is unavailable here. One-time purchases won’t restart it.",
+          ),
+        ).toBeTruthy();
+
+        const sw = within(card).getByRole("switch", {
+          name: "Enable auto-reload",
+        }) as HTMLButtonElement;
+        expect(sw.disabled).toBe(true);
+        expect(sw.getAttribute("aria-checked")).toBe("false");
+        expect(label.className).toContain("cursor-default");
+        expect(label.className).not.toContain("cursor-pointer");
+
+        const capSelect = within(card).getByRole("combobox", {
+          name: "Monthly auto-reload cap",
+        }) as HTMLSelectElement;
+        expect(capSelect.disabled).toBe(true);
+        expect(
+          within(capSelect).getByRole("option", { name: expectedCapLabel }),
+        ).toBeTruthy();
+
+        // Clicking the switch, clicking its label, or keyboard activation sends zero PATCH requests.
+        fireEvent.click(sw);
+        fireEvent.click(label);
+        fireEvent.keyDown(sw, { key: "Enter" });
+        fireEvent.keyDown(sw, { key: " " });
+        expect(patchCalls).toBe(0);
+        expect(sw.getAttribute("aria-checked")).toBe("false");
+
+        // One-time Buy buttons stay unchanged.
+        fireEvent.click(
+          within(card).getByRole("button", { name: "Buy 1,500 credits ($10)" }),
+        );
+        await waitFor(() => {
+          expect(lastRedirect).toHaveBeenCalledWith(
+            "https://checkout.stripe.com/c/pay/cs_test_10",
+          );
+        });
+      },
+    );
+
     it("never flashes self-hosted copy while /api/v1/me is loading", () => {
       mountHosted(
         "/settings/plan",

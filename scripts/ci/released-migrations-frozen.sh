@@ -30,4 +30,4 @@ if [ -n "$changed" ]; then
 fi
 echo "ok: no migration shipped in $tag changed"
 
-python3 "$(dirname "${BASH_SOURCE[0]}")/check-migration-marker.py" "$root" "$tag" "$dir"
+node --experimental-strip-types --no-warnings "$(dirname "${BASH_SOURCE[0]}")/check-migration-marker.ts" "$root" "$tag"

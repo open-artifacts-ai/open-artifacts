@@ -19,7 +19,6 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
   MICRO_USD_PER_AI_CREDIT,
-  MICRO_USD_PER_USD,
   microUsdToCredits,
   newId,
   R,
@@ -45,7 +44,10 @@ import {
   updateAutoReloadConfig,
 } from "../src/ai/credits.js";
 import { createPat } from "../src/auth/pat.js";
-import { ingestConfirmedAiTopups } from "../src/billing/ai-credits-sync.js";
+import {
+  ingestConfirmedAiTopups,
+  syncAutoReloadToBilling,
+} from "../src/billing/ai-credits-sync.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
 import { TEST_BROKER_KEY } from "./auth-helpers.js";
@@ -192,6 +194,19 @@ function realAiBillingGate(install = INSTALL, appHost = APP_HOST) {
       }
 
       if (path === "/ai/auto-reload") {
+        // Mirror open-artifacts-cloud POST /ai/auto-reload: reject retired packUsd (5 | 20)
+        // with 400 bad_pack even when enabled === false.
+        if (body.packUsd !== 10 && body.packUsd !== 24) {
+          state.calls.push({
+            method: "POST",
+            path,
+            installHeader,
+            appHostHeader,
+            body,
+            status: 400,
+          });
+          return Response.json({ error: "bad_pack" }, { status: 400 });
+        }
         state.lastAutoReload = body;
         state.calls.push({
           method: "POST",
@@ -1605,6 +1620,350 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     ).rejects.toMatchObject({
       code: "conflict",
       details: { reason: "auto_reload_cap_reached" },
+    });
+  });
+
+  it.each([
+    { legacyPack: 5 as const, reconsentPack: 10 as const, label: "$5" },
+    { legacyPack: 20 as const, reconsentPack: 24 as const, label: "$20" },
+  ])(
+    "fails closed on legacy $label auto-reload rows without silently remapping to ten dollars (#5420)",
+    async ({ legacyPack, reconsentPack }) => {
+      const E = hostedEnv();
+      const g = realAiBillingGate();
+
+      // Seed a pre-Offer-v2 enabled auto-reload row directly in D1 (preserved by 0125).
+      await env.DB.prepare(
+        `INSERT INTO ai_credit_accounts (
+          scope_id, prepaid_balance_micro_usd,
+          auto_reload_enabled, auto_reload_threshold_micro_usd,
+          auto_reload_pack_usd, auto_reload_monthly_cap_micro_usd,
+          auto_reload_month, auto_reload_month_spent_micro_usd, updated_at
+        ) VALUES ('workspace', 200000, 1, 1000000, ?1, 24000000, '2026-12', 0, ?2)`,
+      )
+        .bind(legacyPack, DEC_2026)
+        .run();
+
+      // (a) Read path surfaces legacy row as paused/requiring pack selection, NEVER $10 enabled.
+      const readRes = await send(g.props, R.billingAiCredits, owner.cookie, {
+        e: E,
+      });
+      expect(readRes.status).toBe(200);
+      const readView = AiCreditsViewSchema.parse(await readRes.json());
+      expect(readView.autoReload).toEqual({
+        enabled: false,
+        thresholdMicroUsd: 1_000_000,
+        packUsd: legacyPack,
+        monthlyCapMicroUsd: 24_000_000,
+        monthlySpentMicroUsd: 0,
+        monthlyPeriodKey: "2026-12",
+        requiresPackSelection: true,
+      });
+
+      // (b) Trigger / settlement path fails closed and never charges a remapped $10 pack.
+      const recFromView = evaluateAutoReload({
+        prepaidBalanceMicroUsd: 200_000,
+        autoReload: readView.autoReload,
+      });
+      expect(recFromView).toMatchObject({
+        shouldReload: false,
+        packUsd: legacyPack,
+        creditMicroUsd: 0,
+        reason: "legacy_pack_requires_reconsent",
+      });
+      const recDirectEnabled = evaluateAutoReload({
+        prepaidBalanceMicroUsd: 200_000,
+        autoReload: {
+          ...readView.autoReload,
+          enabled: true,
+        },
+      });
+      expect(recDirectEnabled).toMatchObject({
+        shouldReload: false,
+        packUsd: legacyPack,
+        creditMicroUsd: 0,
+        reason: "legacy_pack_requires_reconsent",
+      });
+
+      const meter = createHostedAiMeter(E);
+      const reservation = await meter.reserveTurn({
+        userId: owner.userId,
+        model: HOSTED_AI_DEFAULT_MODEL,
+        now: DEC_2026 + 1_000,
+      });
+      const settlement = await meter.settleTurn({
+        reservationId: reservation.reservationId,
+        model: HOSTED_AI_DEFAULT_MODEL,
+        usage: { inputTokens: 1_000, outputTokens: 500 },
+        now: DEC_2026 + 2_000,
+      });
+      expect(settlement.autoReload).toMatchObject({
+        shouldReload: false,
+        packUsd: legacyPack,
+        creditMicroUsd: 0,
+        reason: "legacy_pack_requires_reconsent",
+      });
+
+      await expect(
+        creditPrepaidTopUp(E, {
+          packUsd: 10,
+          kind: "auto_reload",
+          idempotencyKey: `legacy-ar-charge-10-${legacyPack}`,
+          now: DEC_2026 + 3_000,
+        }),
+      ).rejects.toMatchObject({
+        code: "conflict",
+        details: { reason: "auto_reload_legacy_pack", packUsd: legacyPack },
+      });
+      await expect(
+        creditPrepaidTopUp(E, {
+          packUsd: legacyPack,
+          kind: "auto_reload",
+          idempotencyKey: `legacy-ar-charge-own-${legacyPack}`,
+          now: DEC_2026 + 3_100,
+        }),
+      ).rejects.toMatchObject({
+        code: "conflict",
+        details: { reason: "auto_reload_legacy_pack", packUsd: legacyPack },
+      });
+
+      // Defense in depth: syncAutoReloadToBilling rejects legacy packUsd directly
+      // (both enabled: true and enabled: false) before hitting BillingGate.
+      for (const enabled of [true, false]) {
+        await expect(
+          syncAutoReloadToBilling(
+            { ...E, ...g.props } as unknown as Env,
+            {
+              enabled,
+              thresholdMicroUsd: 1_000_000,
+              packUsd: legacyPack as 10,
+              monthlyCapMicroUsd: 24_000_000,
+              userId: owner.userId,
+            },
+            DEC_2026 + 3_200,
+          ),
+        ).rejects.toMatchObject({
+          code: "bad_request",
+          details: {
+            path: "packUsd",
+            reason: "legacy_pack_requires_reconsent",
+          },
+        });
+      }
+
+      // Confirmed already-paid legacy auto_reload grant ingestion (enforceAutoReloadCap: false)
+      // STILL succeeds idempotently even while the account holds a retired pack.
+      const paidLegacyGrant = await ingestConfirmedAiTopups(
+        E,
+        [
+          {
+            grantId: `gr_paid_legacy_ar_${legacyPack}`,
+            packUsd: legacyPack,
+            creditMicroUsd: legacyPack * 1_000_000,
+            kind: "auto_reload",
+            sessionId: `cs_paid_legacy_ar_${legacyPack}`,
+            userId: owner.userId,
+            createdAt: DEC_2026 + 3_300,
+          },
+        ],
+        { now: DEC_2026 + 3_300 },
+      );
+      expect(paidLegacyGrant.appliedCount).toBe(1);
+      expect(paidLegacyGrant.creditedMicroUsd).toBe(legacyPack * 1_000_000);
+
+      // (c) PATCH omitting packUsd while enabling/keeping enabled returns 400 and never calls BillingGate.
+      const callsBefore = g.state.calls.length;
+      const enableWithoutPack = await send(
+        g.props,
+        R.billingAiCreditsAutoReload,
+        owner.cookie,
+        {
+          method: "PATCH",
+          body: { enabled: true, monthlyCapMicroUsd: 24_000_000 },
+          e: E,
+        },
+      );
+      expect(enableWithoutPack.status).toBe(400);
+      expect(g.state.calls.length).toBe(callsBefore);
+      await expect(
+        updateAutoReloadConfig(
+          E,
+          { enabled: true, monthlyCapMicroUsd: 24_000_000 },
+          { now: DEC_2026 + 3_500 },
+        ),
+      ).rejects.toMatchObject({
+        code: "bad_request",
+        details: { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+      });
+
+      // Explicit legacy packUsd in PATCH is also rejected with 400.
+      const enableWithLegacyPack = await send(
+        g.props,
+        R.billingAiCreditsAutoReload,
+        owner.cookie,
+        {
+          method: "PATCH",
+          body: {
+            enabled: true,
+            packUsd: legacyPack,
+            monthlyCapMicroUsd: 24_000_000,
+          },
+          e: E,
+        },
+      );
+      expect(enableWithLegacyPack.status).toBe(400);
+      expect(g.state.calls.length).toBe(callsBefore);
+
+      // (d) PATCH { enabled: false } succeeds cleanly: sends wire-valid packUsd: 10
+      // to BillingGate (which rejects 5/20 with 400 bad_pack) while preserving the
+      // retired packUsd in tenant D1 and API responses.
+      const disableRes = await send(
+        g.props,
+        R.billingAiCreditsAutoReload,
+        owner.cookie,
+        {
+          method: "PATCH",
+          body: { enabled: false },
+          e: E,
+        },
+      );
+      expect(disableRes.status).toBe(200);
+      expect(await disableRes.json()).toEqual({
+        enabled: false,
+        thresholdMicroUsd: 1_000_000,
+        packUsd: legacyPack,
+        monthlyCapMicroUsd: 24_000_000,
+        monthlySpentMicroUsd: legacyPack * 1_000_000,
+        monthlyPeriodKey: "2026-12",
+        requiresPackSelection: true,
+      });
+      expect(g.state.lastAutoReload).toMatchObject({
+        enabled: false,
+        packUsd: 10,
+      });
+      const afterDisableRow = await env.DB.prepare(
+        "SELECT auto_reload_enabled, auto_reload_pack_usd FROM ai_credit_accounts WHERE scope_id = 'workspace'",
+      ).first<{ auto_reload_enabled: number; auto_reload_pack_usd: number }>();
+      expect(afterDisableRow).toEqual({
+        auto_reload_enabled: 0,
+        auto_reload_pack_usd: legacyPack,
+      });
+
+      // (e) PATCH with explicit current packUsd re-consents cleanly and clears requiresPackSelection.
+      const reconsentRes = await send(
+        g.props,
+        R.billingAiCreditsAutoReload,
+        owner.cookie,
+        {
+          method: "PATCH",
+          body: {
+            enabled: true,
+            packUsd: reconsentPack,
+            monthlyCapMicroUsd: 24_000_000,
+          },
+          e: E,
+        },
+      );
+      expect(reconsentRes.status).toBe(200);
+      expect(await reconsentRes.json()).toEqual({
+        enabled: true,
+        thresholdMicroUsd: 1_000_000,
+        packUsd: reconsentPack,
+        monthlyCapMicroUsd: 24_000_000,
+        monthlySpentMicroUsd: legacyPack * 1_000_000,
+        monthlyPeriodKey: "2026-12",
+      });
+      expect(g.state.lastAutoReload).toMatchObject({
+        enabled: true,
+        packUsd: reconsentPack,
+        monthlyCapMicroUsd: 24_000_000,
+      });
+      const afterReconsentRow = await env.DB.prepare(
+        "SELECT auto_reload_enabled, auto_reload_pack_usd FROM ai_credit_accounts WHERE scope_id = 'workspace'",
+      ).first<{ auto_reload_enabled: number; auto_reload_pack_usd: number }>();
+      expect(afterReconsentRow).toEqual({
+        auto_reload_enabled: 1,
+        auto_reload_pack_usd: reconsentPack,
+      });
+
+      // After explicit re-consent, auto-reload works normally for the chosen Offer v2 pack
+      // (use next month so the confirmed legacy grant above does not exhaust the $24 Dec cap).
+      const reloaded = await creditPrepaidTopUp(E, {
+        packUsd: reconsentPack,
+        kind: "auto_reload",
+        idempotencyKey: `legacy-reconsented-${legacyPack}-${reconsentPack}`,
+        now: JAN_2027 + 4_000,
+      });
+      expect(reloaded.credited).toBe(true);
+    },
+  );
+
+  it("disables a legacy $5 row with a $5 monthly cap cleanly across wire-valid BillingGate sync (#5420)", async () => {
+    const E = hostedEnv();
+    const g = realAiBillingGate();
+
+    await env.DB.prepare(
+      `INSERT INTO ai_credit_accounts (
+        scope_id, prepaid_balance_micro_usd,
+        auto_reload_enabled, auto_reload_threshold_micro_usd,
+        auto_reload_pack_usd, auto_reload_monthly_cap_micro_usd,
+        auto_reload_month, auto_reload_month_spent_micro_usd, updated_at
+      ) VALUES ('workspace', 200000, 1, 1000000, 5, 5000000, '2026-12', 0, ?1)`,
+    )
+      .bind(DEC_2026)
+      .run();
+
+    const readRes = await send(g.props, R.billingAiCredits, owner.cookie, {
+      e: E,
+    });
+    expect(readRes.status).toBe(200);
+    const readView = AiCreditsViewSchema.parse(await readRes.json());
+    expect(readView.autoReload).toEqual({
+      enabled: false,
+      thresholdMicroUsd: 1_000_000,
+      packUsd: 5,
+      monthlyCapMicroUsd: 5_000_000,
+      monthlySpentMicroUsd: 0,
+      monthlyPeriodKey: "2026-12",
+      requiresPackSelection: true,
+    });
+
+    const disableRes = await send(
+      g.props,
+      R.billingAiCreditsAutoReload,
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: { enabled: false },
+        e: E,
+      },
+    );
+    expect(disableRes.status).toBe(200);
+    expect(await disableRes.json()).toEqual({
+      enabled: false,
+      thresholdMicroUsd: 1_000_000,
+      packUsd: 5,
+      monthlyCapMicroUsd: 5_000_000,
+      monthlySpentMicroUsd: 0,
+      monthlyPeriodKey: "2026-12",
+      requiresPackSelection: true,
+    });
+    expect(g.state.lastAutoReload).toMatchObject({
+      enabled: false,
+      packUsd: 10,
+      monthlyCapMicroUsd: 5_000_000,
+    });
+    const row = await env.DB.prepare(
+      "SELECT auto_reload_enabled, auto_reload_pack_usd, auto_reload_monthly_cap_micro_usd FROM ai_credit_accounts WHERE scope_id = 'workspace'",
+    ).first<{
+      auto_reload_enabled: number;
+      auto_reload_pack_usd: number;
+      auto_reload_monthly_cap_micro_usd: number;
+    }>();
+    expect(row).toEqual({
+      auto_reload_enabled: 0,
+      auto_reload_pack_usd: 5,
+      auto_reload_monthly_cap_micro_usd: 5_000_000,
     });
   });
 });

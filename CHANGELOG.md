@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.564.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.563.0...v0.564.0) (2026-12-20)
+
+
+### Features
+
+* **contract:** export hosted flags and verify rollout invariants before merge ([#5381](https://github.com/open-artifacts-ai/open-artifacts/issues/5381)) ([1fd8e2c](https://github.com/open-artifacts-ai/open-artifacts/commit/1fd8e2c0fbd23f4c943e45f6ff78502794d093fd))
+
+## [0.563.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.562.0...v0.563.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** publish native Slides with private presenter notes ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5400](https://github.com/open-artifacts-ai/open-artifacts/issues/5400)) ([dcc68ab](https://github.com/open-artifacts-ai/open-artifacts/commit/dcc68abec6cac106c87fee85b0e5817c3df28b0d))
+
 ## [0.562.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.561.0...v0.562.0) (2026-12-20)
 
 
