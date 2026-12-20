@@ -4,6 +4,7 @@
  * reads Me.inbox; the list is R.meInbox, sorted by the server.
  */
 
+import { MCP_INSTANCE_CONFIG_FLAG } from "@oa/shared";
 import {
   Dialog,
   DialogContent,
@@ -31,8 +32,10 @@ import {
 import { useHeld } from "../api/agentAsks";
 import { useThreads } from "../api/comments";
 import { useMarkRead } from "../api/inbox-read";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
+import { InstanceConfigAskCard } from "../inbox/InstanceConfigAskCard";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
 import { isSendingAsk } from "../viewer/comments/askState";
@@ -763,6 +766,7 @@ function Row({
   close: () => void;
 }) {
   const go = useGo(close);
+  const instanceConfigOn = useFlag(MCP_INSTANCE_CONFIG_FLAG);
   const later = useLater();
   const markRead = useMarkRead();
   const mute = useMute();
@@ -838,6 +842,11 @@ function Row({
           <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
             {contextLine(x)}
           </small>
+        </div>
+      ) : instanceConfigOn && x.systemAsk?.kind === "instance_config_change" ? (
+        // #5431: Tier 2 / elevated config change with diff and real WebAuthn passkey check.
+        <div className="min-w-0">
+          <InstanceConfigAskCard systemAsk={x.systemAsk} />
         </div>
       ) : (
         <div className={`min-w-0 ${x.level === "update" ? "pr-7" : ""}`}>
