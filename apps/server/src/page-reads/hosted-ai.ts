@@ -18,6 +18,7 @@ import {
   planOfRaw,
 } from "../billing/plan.js";
 import type { Env } from "../env.js";
+import type { AnswerTask } from "../runtime/assistant-answer.js";
 import { runtimeStub } from "../runtime/do.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { mutedSet } from "../services/inbox-mutes.js";
@@ -178,4 +179,21 @@ export async function readLiveDocText(
   } catch {
     return null;
   }
+}
+
+export async function pauseHostedAi(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  task: AnswerTask,
+  prompt: string,
+) {
+  const id = pageOf(proof, "comments.write");
+  if (
+    proof.sealed ||
+    proof.artifact.comments !== 1 ||
+    proof.caller.kind !== "user" ||
+    proof.caller.user.id !== task.userId
+  )
+    return;
+  await runtimeStub(env, id).pauseHostedAi(task, prompt);
 }

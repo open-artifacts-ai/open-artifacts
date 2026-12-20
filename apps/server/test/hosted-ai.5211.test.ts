@@ -2619,6 +2619,16 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       });
       expect(image.status).toBe(201);
       const { id } = (await image.json()) as { id: string };
+      // This fixture inspects queue rows before delivery. An actual alarm
+      // could drain the job between the POST and the assertion on a slow runner.
+      await runInDurableObject(
+        env.ARTIFACT_RUNTIME.get(env.ARTIFACT_RUNTIME.idFromName(id)),
+        async (instance) => {
+          (
+            instance as unknown as { armAt: (at: number) => Promise<void> }
+          ).armAt = async () => {};
+        },
+      );
       const root = await api(
         app as never,
         R.comments(id),
