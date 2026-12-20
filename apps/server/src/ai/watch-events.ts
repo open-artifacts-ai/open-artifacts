@@ -173,7 +173,10 @@ export async function watchEvidence(
           )
             return;
           if (
-            [...(c.mentions ?? []), ...(c.notified ?? [])].some(
+            [
+              ...(c.mentions ?? []).filter((a) => a.key !== c.pageAgentKey),
+              ...(c.notified ?? []),
+            ].some(
               (a) =>
                 a.owner === row.owner &&
                 a.identity?.identityId === HOSTED_AI_IDENTITY_ID,

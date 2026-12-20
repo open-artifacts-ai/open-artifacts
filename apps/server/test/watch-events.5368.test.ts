@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import { HOSTED_AI_AGENT_KEY, newId, R } from "@oa/shared";
 import { expect, it, vi } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { collectWatchEvent } from "../src/ai/watch-events.js";
@@ -16,6 +16,7 @@ import { mintHostedAiJobCaller, watchTasks } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import { handleGithubWebhook, putGithubRepo } from "../src/services/github.js";
+import { putShare } from "../src/services/shares.js";
 import { api, login } from "./helpers.js";
 
 async function setup(event: Watch["event"], response = "Event reviewed.") {
@@ -482,4 +483,139 @@ it("checks the live gate before reading or charging for a queued version", async
     reserved: 0,
     used: 0,
   });
+});
+
+it("suppresses the author's watch for explicit @Assistant mentions while keeping default page-agent and teammate watches working", async () => {
+  const f = await setup("comment");
+  const peerEmail = `peer-${newId().toLowerCase()}@x.com`;
+  const peer = await login(peerEmail, "member");
+  await putShare(f.hosted, f.auth.user, f.id, {
+    email: peerEmail,
+    role: "commenter",
+  });
+  await env.DB.prepare(
+    `insert into agent_listens (id, owner_id, member_id, scope, artifact_id, until, created_via, created_at)
+     values (?, ?, ?, 'page', ?, ?, 'settings', ?)`,
+  )
+    .bind(
+      newId(),
+      peer.userId,
+      f.auth.user.id,
+      f.id,
+      Date.now() + 3600_000,
+      Date.now(),
+    )
+    .run();
+  const peerDestRes = await api(
+    app as never,
+    R.artifacts,
+    peer.cookie,
+    {
+      method: "POST",
+      body: {
+        title: "Peer Notes",
+        format: "html",
+        content: "<p>peer</p>",
+        visibility: "private",
+        comments: "signed-in",
+      },
+    },
+    { ...f.hosted, HOSTED: undefined },
+  );
+  if (!peerDestRes.ok) throw new Error(await peerDestRes.text());
+  const peerDest = ((await peerDestRes.json()) as { id: string }).id;
+  const peerAsk = await api(
+    app as never,
+    R.artifactAiAsk(peerDest),
+    peer.cookie,
+    { method: "POST", body: { prompt: "Track peer updates" } },
+    { ...f.hosted, HOSTED: undefined },
+  );
+  if (!peerAsk.ok) throw new Error(await peerAsk.text());
+  const peerAuth = await mintHostedAiJobCaller(f.hosted, peer.userId);
+  if (!peerAuth) throw new Error("Missing peer session");
+  const [peerTask] = await watchTasks(f.hosted, peerAuth.caller);
+  if (!peerTask) throw new Error("Missing peer task");
+  f.messages.length = 0;
+  const peerWatch = await insertWatch(
+    env.DB,
+    peer.userId,
+    {
+      operation: newId(),
+      destination: peerDest,
+      thread: peerTask.thread,
+      request: peerTask.request,
+      source: f.id,
+      event: "comment",
+      hours: 1,
+      credits: 10,
+    },
+    Date.now() - 1,
+  );
+
+  const ownerInitial = (await f.thread()).comments.length;
+  const peerInitial = (
+    await runtimeStub(env, peerDest).commentsGet(peerTask.thread)
+  ).comments.length;
+
+  // Explicit @Assistant chip mention suppresses author's watch, not teammate's.
+  const explicit = await f.post(R.comments(f.id), {
+    body: "Direct check",
+    anchor: { kind: "note" },
+    mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+  });
+  expect(await receipts(f.watch.id)).toEqual([]);
+  // Even if manually enqueued, watchEvidence suppresses explicit mentions for the author.
+  await collectWatchEvent(
+    f.hosted,
+    {
+      source: f.id,
+      event: "comment",
+      occurred: Date.now(),
+      delivery: `${explicit.id}:${explicit.comments[0]?.id}`,
+    },
+    async () => true,
+  );
+  await runWatch(f.hosted, f.watch.id);
+  await runWatch(f.hosted, peerWatch.id);
+  expect(f.messages).toHaveLength(1);
+  expect(await receipts(peerWatch.id)).toHaveLength(1);
+  expect(f.messages[0]).toContain("Direct check");
+  expect((await f.thread()).comments).toHaveLength(ownerInitial);
+  expect(
+    (await runtimeStub(env, peerDest).commentsGet(peerTask.thread)).comments,
+  ).toHaveLength(peerInitial + 1);
+
+  // Body @Assistant mention also suppresses the author's watch.
+  await f.post(R.comments(f.id), {
+    body: "Hey @Assistant summarize this",
+    anchor: { kind: "note" },
+  });
+  expect(await receipts(f.watch.id)).toHaveLength(1);
+
+  // Plain comment (default @Assistant page agent) still triggers the author's watch,
+  // even if a later reply in that same thread explicitly mentions @Assistant.
+  const plain = await f.post(R.comments(f.id), {
+    body: "Plain human update",
+    anchor: { kind: "note" },
+  });
+  await f.post(R.commentReplies(f.id, plain.id), {
+    body: "Follow-up for @Assistant",
+    mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+  });
+  const ownerDeliveries = (await receipts(f.watch.id)).map((r) => r.delivery);
+  expect(ownerDeliveries).toContain(`${plain.id}:${plain.comments[0]?.id}`);
+  expect(ownerDeliveries).toHaveLength(2);
+  const now = Date.now();
+  const time = vi.spyOn(Date, "now").mockReturnValue(now + 120000);
+  try {
+    await runWatch(f.hosted, f.watch.id);
+  } finally {
+    time.mockRestore();
+  }
+  expect(f.messages).toHaveLength(2);
+  expect(f.messages[1]).toContain("Plain human update");
+  expect((await f.thread()).comments).toHaveLength(ownerInitial + 1);
+  await f.stop();
+  await endWatch(env.DB, peer.userId, peerWatch.id, "stopped");
 });

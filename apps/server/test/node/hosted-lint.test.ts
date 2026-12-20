@@ -118,6 +118,8 @@ const READS: Record<string, string> = {
     "reports (#5246): selects Hosted vs Self-hosted display label on @Assistant comment author subtitles",
   "services/comments.ts: find":
     "reports (#5246): selects Hosted vs Self-hosted display label when resolving @Assistant mentions",
+  "page-reads/page-publisher.ts: hostedAiPageAgent":
+    "reports (#5424): selects Hosted vs Self-hosted display label when resolving @Assistant as linked or default page agent",
 };
 
 function files(dir: string): string[] {

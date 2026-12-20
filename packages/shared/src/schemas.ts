@@ -438,6 +438,8 @@ export const PageAgentSchema = z.object({
   for: z.string(),
   /** The caller's own agent. */
   me: z.boolean(),
+  /** #5424: true for the built-in hosted @Assistant agent. */
+  hosted: z.literal(true).optional(),
   /** #3452: live holder's bus-link face (absent on older servers; false when vacant or unlinked). */
   linked: z.boolean().optional(),
   /** #3452: live holder's product ("Claude Code", "Codex"...); absent when unknown or unlinked. */

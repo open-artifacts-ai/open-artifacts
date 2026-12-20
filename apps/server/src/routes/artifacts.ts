@@ -1021,7 +1021,7 @@ export function mountArtifacts(app: AppType): void {
     const user = requireUser(c);
     const id = idParam(c);
     const body = await cappedJson(c, RelinkAgentBodySchema, JSON_BODY_MAX);
-    await relinkAgent(c.env, user, id, body);
+    await relinkAgent(c.env, user, id, body, execCtx(c));
     return c.body(null, 204);
   });
 }
