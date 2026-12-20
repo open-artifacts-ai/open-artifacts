@@ -120,17 +120,25 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
   async function timeoutAfter(
     ctx: HostedAiToolContext,
     call: { name: string; arguments: Record<string, unknown> },
+    followUp?: (result: string) => Record<string, unknown>,
   ) {
     let clock = 0;
-    const run = vi.fn(async () => {
-      if (clock) return { response: "" };
-      // Spend the normal tool budget, leaving only the synthesis window.
-      clock = 108000;
-      return {
-        tool_calls: [call],
-        usage: { prompt_tokens: 80, completion_tokens: 10 },
-      };
-    });
+    let lastToolRequested = false;
+    const run = vi.fn(
+      async (_model: string, input: { messages: { content: string }[] }) => {
+        if (clock) return { response: "" };
+        if (followUp && run.mock.calls.length === 1)
+          return { tool_calls: [call] };
+        const args = followUp
+          ? followUp(input.messages.at(-1)?.content ?? "")
+          : call.arguments;
+        lastToolRequested = true;
+        return {
+          tool_calls: [{ name: call.name, arguments: args }],
+          usage: { prompt_tokens: 80, completion_tokens: 10 },
+        };
+      },
+    );
     const settleTurn = vi.fn(async () => {});
     const releaseTurn = vi.fn(async () => {});
     const turn = await runHostedAiTurn({
@@ -141,6 +149,10 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       entryPoint: "comment_mention",
       wallClockBudgetMs: 120000,
       now: () => clock,
+      // Let the last tool start before exhausting the normal tool budget.
+      onStatus: () => {
+        if (lastToolRequested) clock = 108000;
+      },
       meter: {
         reserveTurn: async () => ({
           allowed: true,
@@ -151,7 +163,9 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       },
     });
     expect(turn.stoppedReason).toBe("timeout");
-    expect(turn.toolCalls).toEqual([call.name]);
+    expect(turn.toolCalls).toEqual(
+      followUp ? [call.name, call.name] : [call.name],
+    );
     return { turn, settleTurn, releaseTurn };
   }
   if (hosted) {
@@ -617,9 +631,10 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
     );
   });
-  async function board(native = false) {
+  async function board(native = false, grouped = false) {
     const ctx = context(actor, hosted, designFlags);
     const layer = crypto.randomUUID();
+    const root = crypto.randomUUID();
     const { id } = await createDesign(
       ctx.env,
       ctx.caller,
@@ -638,8 +653,12 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
                       name: "Welcome",
                       device: "mobile" as const,
                       elements: [
+                        ...(grouped
+                          ? [{ id: root, kind: "container" as const }]
+                          : []),
                         {
                           id: layer,
+                          ...(grouped ? { parentId: root } : {}),
                           kind: "text" as const,
                           label: "Hello",
                           appearance: { color: "#ffff00", fontSize: 18 },
@@ -672,8 +691,151 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       expect(plan.applied).toBe(false);
       return { id, mode: "apply", previewId: plan.previewId };
     };
-    return { ctx, id, layer, read, initial, change, preview, prepare, call };
+    return {
+      ctx,
+      id,
+      root,
+      layer,
+      read,
+      initial,
+      change,
+      preview,
+      prepare,
+      call,
+    };
   }
+  if (hosted) {
+    it.each(["preview", "refused", "applied"])(
+      "meters a timed-out design turn only when a revision was saved (%s)",
+      async (outcome) => {
+        const b = await board();
+        const committed = outcome === "applied";
+        const { settleTurn, releaseTurn } = await timeoutAfter(
+          b.ctx,
+          { name: "design_apply", arguments: b.preview },
+          outcome === "preview"
+            ? undefined
+            : (result) => {
+                const { output } = JSON.parse(result);
+                const plan = JSON.parse(output.content.split("\n")[1]);
+                return {
+                  id: b.id,
+                  mode: "apply",
+                  previewId: committed ? plan.previewId : crypto.randomUUID(),
+                };
+              },
+        );
+        expect((await b.read()).version).toBe(committed ? 2 : 1);
+        expect(settleTurn).toHaveBeenCalledTimes(committed ? 1 : 0);
+        expect(releaseTurn).toHaveBeenCalledTimes(committed ? 0 : 1);
+      },
+    );
+  }
+  it("hides the Design schema while disabled and consumes a pending preview on denial", async () => {
+    const b = await board();
+    const receipt = await b.prepare();
+    b.ctx.env.FLAG_OVERRIDES = designFlags.replace(
+      "agents.hosted_ai=true",
+      "agents.hosted_ai=false",
+    );
+    expect(await b.call({})).toMatchObject({
+      ok: false,
+      output: { error: "not_found" },
+    });
+    b.ctx.env.FLAG_OVERRIDES = designFlags;
+    expect((await b.call(receipt)).ok).toBe(false);
+    expect((await b.read()).version).toBe(1);
+  });
+  it("rechecks an editor's access before applying a Design preview", async () => {
+    const b = await board();
+    const editor = context(other, hosted, designFlags);
+    const share = async (role: "editor" | "viewer") =>
+      expect(
+        (
+          await api(
+            app as never,
+            R.shares(b.id),
+            cookie,
+            { method: "PUT", body: { email: other.email, role } },
+            b.ctx.env,
+          )
+        ).status,
+      ).toBe(200);
+    await share("editor");
+    const result = await b.call(b.preview, editor);
+    expect(result.ok).toBe(true);
+    const { previewId } = JSON.parse(
+      String(result.output.content).split("\n")[1] ?? "",
+    );
+    await share("viewer");
+    expect(
+      (await b.call({ id: b.id, mode: "apply", previewId }, editor)).ok,
+    ).toBe(false);
+    expect((await b.read()).version).toBe(1);
+    expect(editor.effects.published).toEqual([]);
+  });
+  it("rejects a sealed memory target before Design inspection", async () => {
+    const b = await board();
+    const saved = await saveMemory(
+      b.ctx.env,
+      actor,
+      {
+        title: "Private Design note",
+        summary: "Check access",
+        body: "Never publish",
+        alwaysOn: false,
+        confirmNew: true,
+      },
+      b.ctx.agent,
+    );
+    expect(await b.call({ ...b.preview, id: saved.id })).toMatchObject({
+      ok: false,
+      output: { error: "memory_folder" },
+    });
+    expect(b.ctx.effects.published).toEqual([]);
+  });
+  it("does not preview a component instance as an ordinary layer", async () => {
+    const b = await board(true, true);
+    const native = b.initial.native;
+    const boardId = native?.layout.value[0]?.boards[0]?.id;
+    if (!native || !boardId) throw new Error("Missing board");
+    await commitDesign(
+      b.ctx.env,
+      b.ctx.caller,
+      b.id,
+      {
+        requestId: crypto.randomUUID(),
+        baseVersion: 1,
+        componentOp: {
+          kind: "createFromSelection",
+          layoutRevision: native.layout.revision,
+          componentsRevision: null,
+          boardId,
+          rootLayerId: b.root,
+          definitionId: crypto.randomUUID(),
+          name: "Card",
+          nodeIdsByLayerId: {
+            [b.root]: crypto.randomUUID(),
+            [b.layer]: crypto.randomUUID(),
+          },
+        },
+      },
+      b.ctx.agent,
+    );
+    const state = (await b.read()).native;
+    expect(state?.layout.value[0]?.boards[0]?.elements[0]?.kind).toBe(
+      "instance",
+    );
+    const patch = {
+      field: `appearance.${b.root}`,
+      value: { radius: 3 },
+      revision: state?.appearance?.[b.root]?.revision ?? null,
+    };
+    expect(
+      (await b.call({ ...b.preview, baseVersion: 2, changes: [patch] })).ok,
+    ).toBe(false);
+    expect(b.ctx.effects.published).toEqual([]);
+  });
   it("binds a single-use preview to one caller, page, turn and version", async () => {
     const b = await board();
     const receipt = await b.prepare();
@@ -683,11 +845,15 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       (await b.call(receipt, context(actor, hosted, designFlags))).ok,
     ).toBe(false);
     expect((await b.call({ ...receipt, changes: [b.change] })).ok).toBe(false);
-    const results = await Promise.all([b.call(receipt), b.call(receipt)]);
+    // Even a malformed apply consumes the prior preview. A new preview can
+    // be applied exactly once, including when two requests race.
+    expect((await b.call(receipt)).ok).toBe(false);
+    const fresh = await b.prepare();
+    const results = await Promise.all([b.call(fresh), b.call(fresh)]);
     expect(results.filter((x) => x.ok)).toHaveLength(1);
     expect((await b.read()).fields["token.spacing"].value).toBe(31);
     expect(b.ctx.effects.published).toHaveLength(1);
-    expect((await b.call(receipt)).ok).toBe(false);
+    expect((await b.call(fresh)).ok).toBe(false);
     expect((await b.call(b.preview)).ok).toBe(false);
   });
   it("checks permissions and flags again and refuses to rebase after an unrelated edit", async () => {
@@ -778,6 +944,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       [{ ...label, value: null }],
       [{ ...label, field: "layout" }],
       [{ ...style, value: { image: "bad" } }],
+      [{ ...style, field: `Appearance.${b.layer}` }],
     ]) {
       expect((await b.call({ ...b.preview, changes })).ok).toBe(false);
     }

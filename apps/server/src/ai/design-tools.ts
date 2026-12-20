@@ -30,7 +30,7 @@ const appearance = DesignAppearanceSchema.pick({
 const change = z.strictObject({
   field: z.union([
     DesignFieldSchema,
-    z.string().regex(/^(element|appearance)\.[0-9a-f-]{36}$/i),
+    z.string().regex(/^(element|appearance)\.[0-9a-fA-F-]{36}$/),
   ]),
   revision: z.uuid().nullable(),
   value: z.union([z.string().max(160), z.int(), appearance]),
@@ -94,13 +94,14 @@ export async function designWrite(
   ctx: HostedAiToolContext,
   raw: Record<string, unknown>,
 ) {
-  const input = args.parse(raw);
-  const { id } = input;
+  // Consume the prior preview even when the caller or flags have changed.
   const pending = previews.get(ctx);
   previews.delete(ctx);
   const { env } = ctx;
   const { fresh, flags } = await currentAuthor(ctx);
   if (!enabled(flags)) throw unavailable();
+  const input = args.parse(raw);
+  const { id } = input;
   const { caller, user } = fresh;
   await refuseMemoryWrite(
     env,
@@ -155,13 +156,20 @@ export async function designWrite(
       !native ||
       !layer ||
       !native.layout.value.some((page) =>
-        page.boards.some((b) => b.elements.some((e) => e.id === layer)),
+        page.boards.some((b) =>
+          b.elements.some((e) => e.id === layer && e.kind !== "instance"),
+        ),
       )
     )
       throw changed();
     if (field.startsWith("element.")) {
       const existing = native.elements[layer];
-      if (!existing || existing.revision !== revision) throw changed();
+      if (
+        !existing ||
+        existing.value === null ||
+        existing.revision !== revision
+      )
+        throw changed();
       return {
         field,
         revision,
