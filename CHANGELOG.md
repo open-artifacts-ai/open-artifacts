@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.552.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.5...v0.552.6) (2026-12-20)
+
+
+### Bug Fixes
+
+* **slides:** single-row slides footer with 28px controls and 44px hit targets ([#5274](https://github.com/open-artifacts-ai/open-artifacts/issues/5274)) ([#5351](https://github.com/open-artifacts-ai/open-artifacts/issues/5351)) ([d7b506e](https://github.com/open-artifacts-ai/open-artifacts/commit/d7b506ea75580dc30c5d8f1029bac2cf3779d58a))
+
 ## [0.552.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.4...v0.552.5) (2026-12-20)
 
 

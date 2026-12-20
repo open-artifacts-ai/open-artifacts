@@ -2,6 +2,7 @@ import { SLIDE_ELEMENT_ID_RE, SLIDE_ID_RE } from "@oa/shared";
 import { Code2, Sparkles, Square, StickyNote, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AskAgentComposer, useAskAgent } from "../AskAgentComposer";
+import { useAskAgentChoice } from "../askAgentSelection";
 import type { DocMode } from "../doc/suggestions";
 
 const isMac = () =>
@@ -132,7 +133,9 @@ export function SlidesBottomBar({
     activeAnchor.elementId && SLIDE_ELEMENT_ID_RE.test(activeAnchor.elementId)
       ? activeAnchor.elementId
       : undefined;
+  const selection = useAskAgentChoice(artifactId, canMention && !guest);
   const ask = useAskAgent({
+    selection,
     artifactId,
     guest,
     canMention,

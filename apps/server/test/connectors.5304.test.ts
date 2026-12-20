@@ -37,6 +37,7 @@ const on = {
   ...env,
   FLAG_OVERRIDES: "ai.connectors=true,agents.hosted_ai=true",
 };
+const unbound = { ...on, ASSISTANT_AGENT: undefined };
 const base = R.aiConnectors;
 const input = {
   name: "Tasks",
@@ -140,6 +141,35 @@ describe("personal connectors", () => {
         ).toBe(404);
     }
     expect(connectorTools([]).tools).toEqual([]);
+  });
+  it("refuses connector reads and writes but allows member erasure while unbound", async () => {
+    for (const [method, body] of [
+      ["GET", undefined],
+      ["POST", input],
+    ] as const) {
+      const res = await request(base, method, body, alice.cookie, unbound);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({
+        error: { code: "ai_unavailable" },
+      });
+    }
+    const { userId } = await login("unbound5304@example.com", "member");
+    const removed = await request(
+      R.member(userId),
+      "DELETE",
+      undefined,
+      alice.cookie,
+      unbound,
+    );
+    expect(removed.ok).toBe(true);
+    const erased = await request(
+      R.memberErase(userId),
+      "POST",
+      undefined,
+      alice.cookie,
+      unbound,
+    );
+    expect(erased.status, await erased.text()).toBe(204);
   });
   it("refuses guests, anonymous and embedded callers", async () => {
     expect((await request(base, "GET", undefined, null)).status).toBe(401);
@@ -422,6 +452,10 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
           FLAG_OVERRIDES: "ai.connectors=false,agents.hosted_ai=true",
         })
       ).status,
+    ).toBe(404);
+    expect(
+      (await request(answer, "POST", { optionId }, alice.cookie, unbound))
+        .status,
     ).toBe(404);
     expect(calls).toEqual([]);
     const picked = await request(answer, "POST", { optionId });
