@@ -38,7 +38,7 @@ const change = z.strictObject({
 const preview = z.strictObject({
   mode: z.literal("preview"),
   id: IdSchema,
-  baseVersion: z.int().positive(),
+  baseVersion: z.int().min(1),
   changes: z.array(change).min(1).max(8),
 });
 const apply = z.strictObject({

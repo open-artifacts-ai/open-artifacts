@@ -607,6 +607,16 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     expect(ctx.effects.published).toHaveLength(1);
   });
   const designFlags = `${on},design.enabled=true,ai.workspace_reads=true`;
+  it("uses supported provider schema keywords for design_apply", async () => {
+    const ctx = context(actor, hosted, designFlags);
+    const tool = authoringTools([], await runtimeFlags(ctx.env, actor)).find(
+      (t) => t.function.name === "design_apply",
+    );
+    expect(tool).toBeDefined();
+    expect(JSON.stringify(tool?.function.parameters)).not.toMatch(
+      /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+    );
+  });
   async function board(native = false) {
     const ctx = context(actor, hosted, designFlags);
     const layer = crypto.randomUUID();
