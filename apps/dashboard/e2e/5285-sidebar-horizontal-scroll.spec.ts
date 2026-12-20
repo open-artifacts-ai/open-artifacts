@@ -484,7 +484,7 @@ for (const width of [1280, 390] as const) {
       // never advances in real time before assertions and dragleave cleanup.
       const fixedTime = Date.UTC(2026, 11, 20, 12, 0, 0);
       await page.clock.install({ time: fixedTime });
-      await page.clock.pauseAt(fixedTime);
+      await page.clock.pauseAt(fixedTime + 60_000);
 
       // 1b. Valid + spring-armed dragover on collapsed level 7 (single "Spring 600ms" indicator).
       //     Pick a personal-space card ("Q4 report") so it can drop into personal folders.
