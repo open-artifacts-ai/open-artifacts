@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.548.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.2...v0.548.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **desktop:** align desktop renderer UI with canonical styleguide ([#5299](https://github.com/open-artifacts-ai/open-artifacts/issues/5299)) ([372f593](https://github.com/open-artifacts-ai/open-artifacts/commit/372f59304335563fa7d0ecccebceccaa5d217bbe))
+* **docs:** guard reload until the last edit is acknowledged ([#5296](https://github.com/open-artifacts-ai/open-artifacts/issues/5296)) ([19b849e](https://github.com/open-artifacts-ai/open-artifacts/commit/19b849eb9b8785c15ce08c5099e03fd69d280cab))
+
 ## [0.548.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.1...v0.548.2) (2026-12-20)
 
 
