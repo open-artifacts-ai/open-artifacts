@@ -238,6 +238,14 @@ async function fullyLoaded() {
       "insert into listed_deliveries (id, receiver_id, sender_id, artifact_id, comment_id, agent_key, created_at) values (?, ?, ?, ?, ?, 'k', ?)",
     ).bind(newId(), owner.userId, id, other, `c-${newId()}`, now),
   ]);
+  await env.DB.batch([
+    env.DB.prepare(
+      "insert into assistant_watches(id,owner,operation,destination,thread,request,source,event,created,expires,cap) values(?1,?1,'save',?2,'t','c',?2,'comment',1,2,100)",
+    ).bind(id, mine),
+    env.DB.prepare(
+      "insert into assistant_watch_events(watch,delivery,occurred) values(?1,'event',1)",
+    ).bind(id),
+  ]);
   await createPat(env, id, "work laptop");
   expect((await remove(id, admin.cookie)).status).toBe(204);
   return { ...u, email, sub, space, group, mine, theirs, other };
@@ -245,6 +253,14 @@ async function fullyLoaded() {
 
 /** Per-table counts of everything that points at `id` (or its old address). */
 const leftovers = async (id: string, email: string) => ({
+  watches: await count(
+    "select count(*) n from assistant_watches where owner=?",
+    id,
+  ),
+  watchEvents: await count(
+    "select count(*) n from assistant_watch_events where watch=?",
+    id,
+  ),
   sharesTo: await count("select count(*) n from shares where email = ?", email),
   spaceMembers: await count(
     "select count(*) n from space_members where user_id = ?",
@@ -293,6 +309,8 @@ const leftovers = async (id: string, email: string) => ({
   ),
 });
 const NONE = {
+  watches: 0,
+  watchEvents: 0,
   sharesTo: 0,
   spaceMembers: 0,
   frozenEdits: 0,
@@ -308,6 +326,8 @@ const NONE = {
   googleIdentity: 1,
 };
 const ALL = {
+  watches: 1,
+  watchEvents: 1,
   sharesTo: 1,
   spaceMembers: 2,
   frozenEdits: 1,
@@ -825,6 +845,8 @@ describe("races: each rule is re-checked inside the batch", () => {
     const fresh = MemberSchema.parse(await second.json()).id;
     expect(fresh).not.toBe(u.userId);
     expect(await leftovers(fresh, u.email)).toMatchObject({
+      watches: 0,
+      watchEvents: 0,
       sharesTo: 0,
       spaceMembers: 0,
       tokens: 0,
