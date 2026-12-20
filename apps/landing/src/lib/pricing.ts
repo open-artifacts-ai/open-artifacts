@@ -24,9 +24,10 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     key: "pro",
     name: "Solo",
     blurb: "You and your agents",
-    detail: "Free for 30 days. No card needed.",
-    monthly: 1,
-    yearly: 10,
+    detail:
+      "Free for 30 days. No card needed. 200 AI credits/mo, Standard GDPR DPA, $0 overage cap.",
+    monthly: 5,
+    yearly: 50,
     perCreator: false,
     primary: true,
     pop: false,
@@ -35,7 +36,8 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     key: "team",
     name: "Team",
     blurb: "Invite your team",
-    detail: "Start a 30-day free trial when you invite someone.",
+    detail:
+      "Start a 30-day free trial when you invite someone. 400 AI credits/creator/mo, Standard GDPR DPA, $0 overage cap.",
     monthly: 10,
     yearly: 100,
     perCreator: true,
@@ -46,7 +48,8 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
     key: "business",
     name: "Business",
     blurb: "Controls for your company",
-    detail: "View and export 400 days of audit history.",
+    detail:
+      "View and export 400 days of audit history. 1,000 AI credits/creator/mo, Standard GDPR DPA, $0 overage cap.",
     monthly: 25,
     yearly: 250,
     perCreator: true,
@@ -89,7 +92,7 @@ export const WORDS = {
   soloTrial: "Solo is free for 30 days, no card needed.",
   hostedSignup:
     "Sign up with Google to get your own hosted instance right away.",
-  note: "Solo is per account; Team and Business are per creator. A creator is someone who publishes or edits; viewers and commenters are free. Solo is free for 30 days, no card. Team starts with a 30-day trial when you invite someone.",
+  note: "Solo is per account; Team and Business are per creator. A creator is someone who publishes or edits; viewers and commenters are free. Solo is free for 30 days, no card. Team starts with a 30-day trial when you invite someone. All paid plans include a Standard GDPR DPA and a default $0-overage hard spend cap (included credits plus optional prepaid rollover packs of $10 for 1,500 credits or $24 for 4,000 credits; model weights: DeepSeek v4.1 Flash 1214 = 1, GPT-6 Luna = 1, GPT-6.1 Terra = 4, Claude Sonnet 5.5 = 8).",
 };
 
 /** What a paid plan shows in each billing period (the page opens on Yearly). */
@@ -144,6 +147,10 @@ export const PLAN_GROUPS: {
         "Decisions kept on every page",
       ],
       ["Teammates can weigh in", [N, Y, Y, Y], "Teammates decide and weigh in"],
+      [
+        "Monthly AI credits",
+        ["200 / mo", "400 / creator", "1,000 / creator", "BYO provider"],
+      ],
     ],
   },
   {
@@ -159,6 +166,8 @@ export const PLAN_GROUPS: {
     name: "Admin and security",
     rows: [
       ["External sharing controls", [Y, Y, Y, Y], "Outside-sharing controls"],
+      ["Standard GDPR DPA", [Y, Y, Y, N]],
+      ["Default $0-overage hard spend cap", [Y, Y, Y, N]],
       ["Google group sync", [N, N, S, S]],
       ["Audit log", [N, "30 days", "400 days", "400 days"]],
       ["Custom domain", [N, N, S, Y]],

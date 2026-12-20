@@ -2609,10 +2609,10 @@ export const aiCreditAccounts = sqliteTable(
     autoReloadThresholdMicroUsd: integer("auto_reload_threshold_micro_usd")
       .notNull()
       .default(1_000_000),
-    autoReloadPackUsd: integer("auto_reload_pack_usd").notNull().default(5),
+    autoReloadPackUsd: integer("auto_reload_pack_usd").notNull().default(10),
     autoReloadMonthlyCapMicroUsd: integer("auto_reload_monthly_cap_micro_usd")
       .notNull()
-      .default(20_000_000),
+      .default(24_000_000),
     autoReloadMonth: text("auto_reload_month"),
     autoReloadMonthSpentMicroUsd: integer("auto_reload_month_spent_micro_usd")
       .notNull()
@@ -2634,7 +2634,7 @@ export const aiCreditAccounts = sqliteTable(
     ),
     check(
       "ai_credit_accounts_pack_check",
-      sql`${t.autoReloadPackUsd} in (5, 20)`,
+      sql`${t.autoReloadPackUsd} in (5, 10, 20, 24)`,
     ),
     check(
       "ai_credit_accounts_cap_check",

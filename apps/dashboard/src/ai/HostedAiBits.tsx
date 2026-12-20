@@ -1,7 +1,8 @@
-import type {
-  AiCreditPackUsd,
-  AiModelCreditFamily,
-  BillingTier,
+import {
+  AI_CREDIT_PACKS,
+  type AiCreditPackUsd,
+  type AiModelCreditFamily,
+  type BillingTier,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useEffect, useRef, useState } from "react";
@@ -29,7 +30,7 @@ const PLAN_LABELS: Record<BillingTier, string> = {
 const PLAN_ALLOWANCE_CREDITS: Record<BillingTier, number> = {
   free: 10,
   trial: 10,
-  solo: 40,
+  solo: 200,
   team: 400,
   business: 1000,
 };
@@ -337,7 +338,7 @@ export function HostedAiCreditsExhaustedCard({
   }
 
   const planName = PLAN_LABELS[planTier] ?? "Solo";
-  const included = PLAN_ALLOWANCE_CREDITS[planTier] ?? 40;
+  const included = PLAN_ALLOWANCE_CREDITS[planTier] ?? 200;
 
   return (
     <div
@@ -363,21 +364,19 @@ export function HostedAiCreditsExhaustedCard({
       <div className="oa-ai-exhausted-actions">
         {canTopUp ? (
           <>
-            <Button
-              size="sm"
-              disabled={checkout.isPending}
-              onClick={() => buyPack(5)}
-            >
-              {compact ? "Buy 1,000 ($5)" : "Buy 1,000 credits ($5)"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={checkout.isPending}
-              onClick={() => buyPack(20)}
-            >
-              {compact ? "Buy 4,000 ($20)" : "Buy 4,000 ($20)"}
-            </Button>
+            {AI_CREDIT_PACKS.map((pack, idx) => (
+              <Button
+                key={pack.packUsd}
+                size="sm"
+                variant={idx === 0 ? "default" : "outline"}
+                disabled={checkout.isPending}
+                onClick={() => buyPack(pack.packUsd)}
+              >
+                {compact
+                  ? `Buy ${pack.packCredits.toLocaleString("en-US")} ($${pack.packUsd})`
+                  : `Buy ${pack.packCredits.toLocaleString("en-US")} credits ($${pack.packUsd})`}
+              </Button>
+            ))}
             {canUpgrade && (
               <Button size="sm" variant="outline" asChild>
                 <AppLink href="/settings/plan">

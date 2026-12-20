@@ -174,13 +174,13 @@ for (const width of [1440, 390]) {
       );
       await page.locator("#year-offer").click();
       expect(await prices.allTextContents()).toEqual([
-        "$10/yr",
+        "$50/yr",
         "$100/yr",
         "$250/yr",
         "Free",
       ]);
       expect(await page.locator(".pp-bill").allTextContents()).toEqual([
-        "Save $2 a year",
+        "Save $10 a year",
         "Save $20 a year",
         "Save $50 a year",
       ]);
@@ -196,7 +196,7 @@ for (const width of [1440, 390]) {
       await page.locator("[data-p=m]").click();
       expect(await prices.allTextContents()).toEqual(monthly);
       await page.locator("[data-p=y]").click();
-      expect(await prices.first().textContent()).toBe("$10/yr");
+      expect(await prices.first().textContent()).toBe("$50/yr");
       expect(await page.locator("select, details, #studio").count()).toBe(0);
       expect(await page.locator(".pp-wide").isVisible()).toBe(width > 390);
       expect(await page.locator(".pp-compact").isVisible()).toBe(width === 390);
@@ -212,7 +212,7 @@ for (const width of [1440, 390]) {
           .allTextContents(),
       ).toEqual(["Soon", "Soon"]);
       if (width === 390) {
-        expect(await table.locator("tbody").count()).toBe(7);
+        expect(await table.locator("tbody").count()).toBe(10);
         expect(await page.locator(".pp-all li").count()).toBe(8);
         await table
           .locator("tbody")

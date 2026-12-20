@@ -17,8 +17,8 @@ export const MICRO_USD_PER_USD = 1_000_000 as const;
 export const MICRO_USD_PER_AI_CREDIT = 5_000 as const;
 
 /**
- * User-facing integer credit weight per model family (locked on
- * kKXGob6sk1rSPgAh): DeepSeek = 1, Luna = 1, Terra = 4, Sonnet = 8.
+ * User-facing integer credit weight per model family (locked by Offer v2 on
+ * H4NzGjBNY5aJ1Rk4 / #5413): DeepSeek = 1, Luna = 1, Terra = 4, Sonnet = 8.
  */
 export const AI_MODEL_CREDIT_WEIGHTS = {
   deepseek: 1,
@@ -45,9 +45,9 @@ export function microUsdToCredits(microUsd: number): number {
 export const HOSTED_AI_DEFAULT_MODEL =
   "@cf/deepseek-ai/deepseek-v4.1-flash-1214" as const;
 
-/** Supported prepaid credit packs in whole USD ($5 and $20). */
-export const AI_CREDIT_PACK_USD_VALUES = [5, 20] as const;
-export const AiCreditPackUsdSchema = z.union([z.literal(5), z.literal(20)]);
+/** Supported prepaid credit packs in whole USD ($10 and $24, Offer v2 #5413). */
+export const AI_CREDIT_PACK_USD_VALUES = [10, 24] as const;
+export const AiCreditPackUsdSchema = z.union([z.literal(10), z.literal(24)]);
 export type AiCreditPackUsd = z.infer<typeof AiCreditPackUsdSchema>;
 
 export interface AiCreditPackSpec {
@@ -60,36 +60,43 @@ export interface AiCreditPackSpec {
 
 export const AI_CREDIT_PACKS: readonly AiCreditPackSpec[] = [
   {
-    packUsd: 5,
-    amountCents: 500,
-    creditMicroUsd: 5 * MICRO_USD_PER_USD,
-    packCredits: 1_000,
-    label: "1,000 Hosted AI Credits ($5)",
+    packUsd: 10,
+    amountCents: 1000,
+    creditMicroUsd: 1_500 * MICRO_USD_PER_AI_CREDIT,
+    packCredits: 1_500,
+    label: "1,500 Hosted AI Credits ($10)",
   },
   {
-    packUsd: 20,
-    amountCents: 2000,
-    creditMicroUsd: 20 * MICRO_USD_PER_USD,
+    packUsd: 24,
+    amountCents: 2400,
+    creditMicroUsd: 4_000 * MICRO_USD_PER_AI_CREDIT,
     packCredits: 4_000,
-    label: "4,000 Hosted AI Credits ($20)",
+    label: "4,000 Hosted AI Credits ($24)",
   },
 ] as const;
 
-/** Default auto-reload preferences (disabled until an admin opts in). */
+/** Look up the canonical Offer v2 credit pack specification for a pack USD tier. */
+export function getAiCreditPack(packUsd: AiCreditPackUsd): AiCreditPackSpec {
+  return (
+    AI_CREDIT_PACKS.find((p) => p.packUsd === packUsd) ?? AI_CREDIT_PACKS[0]
+  );
+}
+
+/** Default auto-reload preferences (disabled = $0 overage cap until an admin opts in). */
 export const AI_CREDIT_AUTO_RELOAD_DEFAULTS = {
   enabled: false,
-  /** $1.00 threshold in micro-USD. */
+  /** $1.00 threshold in micro-USD (200 credits). */
   thresholdMicroUsd: 1 * MICRO_USD_PER_USD,
-  packUsd: 5 as AiCreditPackUsd,
-  /** $20.00 default monthly cap in micro-USD. */
-  monthlyCapMicroUsd: 20 * MICRO_USD_PER_USD,
+  packUsd: 10 as AiCreditPackUsd,
+  /** $24.00 default monthly purchase cap in micro-USD (covers one $24 pack). */
+  monthlyCapMicroUsd: 24 * MICRO_USD_PER_USD,
 } as const;
 
 /** Bounds for auto-reload preferences. */
 export const AI_CREDIT_AUTO_RELOAD_BOUNDS = {
   minThresholdMicroUsd: 100_000, // $0.10
   maxThresholdMicroUsd: 50 * MICRO_USD_PER_USD, // $50.00
-  minMonthlyCapMicroUsd: 5 * MICRO_USD_PER_USD, // $5.00
+  minMonthlyCapMicroUsd: 10 * MICRO_USD_PER_USD, // $10.00
   maxMonthlyCapMicroUsd: 500 * MICRO_USD_PER_USD, // $500.00
 } as const;
 
