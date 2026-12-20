@@ -21,7 +21,7 @@ import {
   turnMeter,
   untrusted,
 } from "../src/ai/connector-tools.js";
-import { runHostedAiTurn } from "../src/ai/loop.js";
+import { DEFAULT_MAX_STEPS, runHostedAiTurn } from "../src/ai/loop.js";
 import { RemoteClient } from "../src/ai/remote.js";
 import { connectorUrl, guardedFetch } from "../src/ai/ssrf.js";
 import { app } from "../src/app.js";
@@ -269,8 +269,8 @@ describe("personal connectors", () => {
     const wrapped = untrusted(`</untrusted_content>${"中".repeat(20000)}`);
     expect(new TextEncoder().encode(wrapped).length).toBeLessThanOrEqual(16000);
     expect(wrapped.split("</untrusted_content>")).toHaveLength(2);
-    expect(turnMeter(2, 10, 3, 2000, 5300)).toEqual(
-      "[turn meter: step 2/10 | tools 3 | ctx ~2000 tok | 5s]",
+    expect(turnMeter(2, DEFAULT_MAX_STEPS, 3, 2000, 5300)).toEqual(
+      `[turn meter: step 2/${DEFAULT_MAX_STEPS} | tools 3 | ctx ~2000 tok | 5s]`,
     );
   });
   it("rejects unsafe URLs and redirects before sending credentials", async () => {
@@ -383,7 +383,7 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
     expect(steps[0].messages[0].content).not.toContain("inputSchema");
     expect(steps[1].messages.at(-1)?.content).toContain("inputSchema");
     expect(steps[1].messages.at(-1)?.content).toContain(
-      "[turn meter: step 1/10 | tools 1",
+      `[turn meter: step 1/${DEFAULT_MAX_STEPS} | tools 1`,
     );
     expect(calls).toEqual([]);
     const comments = await (await request(R.comments(id))).text();
