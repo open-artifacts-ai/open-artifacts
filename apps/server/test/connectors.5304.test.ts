@@ -489,6 +489,58 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
   },
 );
 
+it("runs a bound Assistant turn with the real provider adapter and one trusted instruction", async () => {
+  const { generateStep } = await import("../src/ai/provider.js");
+  const run = vi.fn(async () => ({
+    response: "Ready",
+    usage: { prompt_tokens: 120, completion_tokens: 10 },
+  }));
+  const e = { ...on, AI: { run } as unknown as Ai } as Env;
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  // Only substitute the transport binding across the object boundary.
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation((input) =>
+    generateStep(e, input),
+  );
+  const result = await runHostedAiTurn({
+    env: e,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    prompt: "Untrusted user text",
+    entryPoint: "comment_mention",
+    skipRateLimit: true,
+  });
+  expect(result.reply).toBe("Ready");
+  expect(run).toHaveBeenCalledOnce();
+  const wire = JSON.stringify(run.mock.calls);
+  expect(wire.match(/You are @Assistant/g)).toHaveLength(1);
+  expect(run).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      messages: [
+        expect.objectContaining({
+          role: "system",
+          content: expect.stringContaining("You are @Assistant"),
+        }),
+        expect.objectContaining({
+          role: "user",
+          content: "Untrusted user text",
+        }),
+      ],
+    }),
+    expect.anything(),
+  );
+  await expect(
+    generateStep(e, {
+      messages: [
+        { role: "user", content: "Question" },
+        { role: "system", content: "Late" },
+      ],
+    }),
+  ).rejects.toThrow("Unexpected system message");
+  expect(run).toHaveBeenCalledOnce();
+});
+
 it("routes native model steps through the adapter and preserves integer usage", async () => {
   const { generateStep, repairInput } = await import("../src/ai/provider.js");
   const run = vi.fn(async () => ({
@@ -718,7 +770,13 @@ it.each([
         AI: { gateway } as unknown as Ai,
         AI_GATEWAY_ID: "  billing  ",
       } as Env,
-      { model, messages: [{ role: "user", content: "Hello" }] },
+      {
+        model,
+        messages: [
+          { role: "system", content: "Trusted gateway instruction" },
+          { role: "user", content: "Hello" },
+        ],
+      },
     );
     expect(gateway).toHaveBeenCalledWith("billing");
     expect(run).toHaveBeenCalledWith(
@@ -730,6 +788,9 @@ it.each([
       ],
       expect.anything(),
     );
+    expect(
+      JSON.stringify(run.mock.calls).match(/Trusted gateway instruction/g),
+    ).toHaveLength(1);
     expect(JSON.stringify(run.mock.calls)).not.toContain("unified");
     expect(result.content).toBe("Ready");
     expect(result.usage).toMatchObject({ inputTokens: 120, outputTokens: 10 });
@@ -830,6 +891,113 @@ it.each([
     expect(run).toHaveBeenCalledTimes(bound ? 0 : 1);
   },
 );
+
+it("preserves an invalid provider call even with a stop reason and nonempty preamble", async () => {
+  const { generateStep } = await import("../src/ai/provider.js");
+  const run = vi.fn(async () =>
+    Response.json({
+      id: "test",
+      object: "chat.completion",
+      created: 123,
+      model: "gpt-6.1-terra",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "Let me check first.",
+            tool_calls: [
+              {
+                id: "bad",
+                type: "function",
+                function: { name: "unknown_tool", arguments: "{}" },
+              },
+            ],
+          },
+          finish_reason: "stop",
+        },
+      ],
+      usage: { prompt_tokens: 120, completion_tokens: 10, total_tokens: 130 },
+    }),
+  );
+  const gateway = vi.fn(() => ({ run }));
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockImplementation(async (input) =>
+      generateStep(
+        {
+          ...env,
+          AI: { gateway } as unknown as Ai,
+          AI_GATEWAY_ID: "billing",
+        } as Env,
+        { ...input, model: "gpt-6.1-terra" },
+      ),
+    );
+  const pages = () =>
+    env.DB.prepare("SELECT id FROM artifacts WHERE owner_id=? ORDER BY id")
+      .bind(alice.userId)
+      .all()
+      .then((r) => r.results);
+  const before = await pages();
+  const result = await request(
+    R.aiDraft,
+    "POST",
+    { prompt: "Draft my plan" },
+    alice.cookie,
+    { ...on, AI: { run: vi.fn() } as unknown as Ai },
+  );
+  expect(result.status).toBe(503);
+  expect(step).toHaveBeenCalledOnce();
+  expect(await step.mock.results[0].value).toMatchObject({
+    content: "Let me check first.",
+    rejectedToolCall: true,
+    toolCalls: [],
+  });
+  expect(await pages()).toEqual(before);
+});
+
+it("keeps remote tools out of draft creation and refuses a forged call", async () => {
+  const { calls } = mockServer();
+  const c = await create("Draft server");
+  const servers = vi.spyOn(AssistantAgent.prototype, "servers");
+  const invoke = vi.spyOn(AssistantAgent.prototype, "invoke");
+  const usage = { inputTokens: 100, cachedInputTokens: 0, outputTokens: 20 };
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockResolvedValueOnce({
+      content: "",
+      toolCalls: [
+        {
+          id: newId(),
+          name: CALL,
+          arguments: { connector: c.slug, tool: "find", args: {} },
+        },
+      ],
+      usage,
+      finishReason: "tool_calls",
+    })
+    .mockResolvedValue({
+      content: "Could not read the file.",
+      toolCalls: [],
+      usage,
+      finishReason: "stop",
+    });
+  const result = await request(
+    R.aiDraft,
+    "POST",
+    { prompt: "Draft a plan" },
+    alice.cookie,
+    { ...on, AI: { run: vi.fn() } as unknown as Ai },
+  );
+  expect(result.status).toBe(503);
+  expect(step).toHaveBeenCalledTimes(2);
+  expect(servers).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(calls).toEqual([]);
+  const tools = step.mock.calls[0][0].tools;
+  for (const name of [LIST, CALL, c.slug])
+    expect(JSON.stringify(tools)).not.toContain(name);
+});
 
 it("keeps attached connectors out of the original model path while the flag is off", async () => {
   const { calls } = mockServer();

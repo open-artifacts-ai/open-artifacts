@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.560.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.559.0...v0.560.0) (2026-12-20)
+
+
+### Features
+
+* **dashboard:** add hosted Assistant watch controls and recovery ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5394](https://github.com/open-artifacts-ai/open-artifacts/issues/5394)) ([c924f0c](https://github.com/open-artifacts-ai/open-artifacts/commit/c924f0c47e40ce15ae9e053a91439d71e306d1c5))
+
+
+### Bug Fixes
+
+* **ai:** send the bound Assistant prompt as SDK instructions ([#5408](https://github.com/open-artifacts-ai/open-artifacts/issues/5408)) ([#5409](https://github.com/open-artifacts-ai/open-artifacts/issues/5409)) ([d9dc890](https://github.com/open-artifacts-ai/open-artifacts/commit/d9dc8902310a283e420a4a7dca885c44afd69230))
+
+## [0.559.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.558.0...v0.559.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** preserve page bundles with version-checked Assistant edits ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5392](https://github.com/open-artifacts-ai/open-artifacts/issues/5392)) ([47f25df](https://github.com/open-artifacts-ai/open-artifacts/commit/47f25df9e7f6f4d83993140f3029db7b6b3402fd))
+
 ## [0.558.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.557.1...v0.558.0) (2026-12-20)
 
 
