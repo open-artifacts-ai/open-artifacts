@@ -35,9 +35,14 @@ function useSlots(total: number) {
     );
     const actions = bar?.matches(".oa-vt") ? group.parentElement : null;
     const media = window.matchMedia("(min-width: 768px)");
+    const touchMedia = window.matchMedia(
+      "(max-width: 600px), (pointer: coarse)",
+    );
     const measure = () => {
       const slots = media.matches ? 4 : 2;
-      const desired = Math.min(total, slots) * 32 - 4 + (total > slots ? 7 : 0);
+      const slotWidth = touchMedia.matches ? 48 : 32;
+      const desired =
+        Math.min(total, slots) * slotWidth - 4 + (total > slots ? 7 : 0);
       // Classic puts its right-aligned actions on a second row on phones.
       // Its contents can overflow on the left without increasing scrollWidth.
       const phoneRow = actions && window.innerWidth <= 600;
@@ -65,9 +70,11 @@ function useSlots(total: number) {
     if (actions)
       for (const element of actions.children) observer?.observe(element);
     media.addEventListener("change", measure);
+    touchMedia.addEventListener("change", measure);
     return () => {
       observer?.disconnect();
       media.removeEventListener("change", measure);
+      touchMedia.removeEventListener("change", measure);
     };
   }, [total]);
   return { ref, cap };

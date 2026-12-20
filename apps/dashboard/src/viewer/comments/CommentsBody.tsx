@@ -58,6 +58,7 @@ import {
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
+import { ConnectorActivity } from "../../connectors/Thread";
 import { isEmbed } from "../../embed";
 import { firstName } from "../../foryou/held";
 import { useDocSuggestions } from "../doc/DocSuggestionsContext";
@@ -2131,6 +2132,76 @@ function CommentRowContent({
   );
   const roving = useRoving<HTMLParagraphElement>();
   const askHead = !!c.ask && mode !== "edit";
+  const commentBody =
+    mode === "edit" ? (
+      <CommentComposer
+        label="Edit comment"
+        actions={ACTIONS_PLAIN}
+        placeholder="Edit comment"
+        submit="Save"
+        initial={c.body}
+        autoFocus
+        onCancel={() => setMode("view")}
+        onSubmit={async (body) => {
+          await edit.mutateAsync({
+            thread: thread.id,
+            comment: c.id,
+            body,
+          });
+          setMode("view");
+        }}
+      />
+    ) : c.ask ? (
+      <AskBlock
+        artifactId={api.artifactId}
+        thread={thread}
+        c={c}
+        next={nextAsk ? () => api.reveal(nextAsk) : undefined}
+        reply={api.canComment ? replyHere : undefined}
+        openCard={(id) => {
+          const to = api.threads.find((x) =>
+            x.comments.some((k) => k.id === id),
+          );
+          if (to) api.reveal(to.id);
+        }}
+        guest={api.guest}
+        outsider={api.outsider && !api.guest}
+        from={false}
+        boxed={false}
+        body={
+          <div className="break-words" {...roving}>
+            <MentionedText
+              body={c.body}
+              mentions={mentionsWithPeople(c)}
+              requestFacts={c.requestFacts}
+              guest={api.guest}
+              marks={marks}
+              createdAt={c.createdAt}
+            />
+          </div>
+        }
+      />
+    ) : (
+      <>
+        {c.body !== "" && (
+          <div className={`break-words ${CTXT}`} {...roving}>
+            <MentionedText
+              body={c.body}
+              mentions={mentionsWithPeople(c)}
+              requestFacts={c.requestFacts}
+              guest={api.guest}
+              marks={marks}
+              createdAt={c.createdAt}
+            />
+          </div>
+        )}
+        <CommentPictures
+          artifactId={api.artifactId}
+          c={c}
+          who={{ name: c.author.name, when: versionDate(c.createdAt) }}
+        />
+      </>
+    );
   return (
     <li
       className={`group/comment relative flex flex-col gap-1 transition-opacity${
@@ -2268,74 +2339,16 @@ function CommentRowContent({
             </div>
           </div>
         )}
-        {mode === "edit" ? (
-          <CommentComposer
-            label="Edit comment"
-            actions={ACTIONS_PLAIN}
-            placeholder="Edit comment"
-            submit="Save"
-            initial={c.body}
-            autoFocus
-            onCancel={() => setMode("view")}
-            onSubmit={async (body) => {
-              await edit.mutateAsync({
-                thread: thread.id,
-                comment: c.id,
-                body,
-              });
-              setMode("view");
-            }}
-          />
-        ) : c.ask ? (
-          <AskBlock
+        {!api.guest && !api.outsider && isHostedAiAuthor(c.author) ? (
+          <ConnectorActivity
             artifactId={api.artifactId}
-            thread={thread}
-            c={c}
-            next={nextAsk ? () => api.reveal(nextAsk) : undefined}
-            reply={api.canComment ? replyHere : undefined}
-            openCard={(id) => {
-              const to = api.threads.find((x) =>
-                x.comments.some((k) => k.id === id),
-              );
-              if (to) api.reveal(to.id);
-            }}
-            guest={api.guest}
-            outsider={api.outsider && !api.guest}
-            from={false}
-            boxed={false}
-            body={
-              <div className="break-words" {...roving}>
-                <MentionedText
-                  body={c.body}
-                  mentions={mentionsWithPeople(c)}
-                  requestFacts={c.requestFacts}
-                  guest={api.guest}
-                  marks={marks}
-                  createdAt={c.createdAt}
-                />
-              </div>
-            }
-          />
+            threadId={thread.id}
+            comment={c}
+          >
+            {commentBody}
+          </ConnectorActivity>
         ) : (
-          <>
-            {c.body !== "" && (
-              <div className={`break-words ${CTXT}`} {...roving}>
-                <MentionedText
-                  body={c.body}
-                  mentions={mentionsWithPeople(c)}
-                  requestFacts={c.requestFacts}
-                  guest={api.guest}
-                  marks={marks}
-                  createdAt={c.createdAt}
-                />
-              </div>
-            )}
-            <CommentPictures
-              artifactId={api.artifactId}
-              c={c}
-              who={{ name: c.author.name, when: versionDate(c.createdAt) }}
-            />
-          </>
+          commentBody
         )}
         <ReactionPills
           reactions={c.reactions}
@@ -2507,10 +2520,12 @@ function ThreadCard({
   const allProblems = useMemo(() => newProblems(t.comments), [t.comments]);
   // Thread followers share the notification menu with explicit mentions.
   const rm = useAgentRemoval(t, api);
+  // Assistant belongs only in the draft's explicit mention recipients.
+  const followers = (t.agents ?? []).filter((a) => !isHostedAiAgent(a));
   const notifyBase =
     !api.guest && !api.capped
       ? {
-          recipients: (t.agents ?? []).map<NotifyRecipient>((a) => ({
+          recipients: followers.map<NotifyRecipient>((a) => ({
             key: a.key,
             name: a.name,
             sub: "gets replies",
@@ -2529,12 +2544,12 @@ function ThreadCard({
             canTick: true,
           })),
           excluded: new Set<string>(
-            (t.agents ?? [])
+            followers
               .filter((a) => a.removed === true || a.key === rm.gone?.key)
               .map((a) => a.key),
           ),
           onToggle: (key: string) => {
-            const a = (t.agents ?? []).find((x) => x.key === key);
+            const a = followers.find((x) => x.key === key);
             if (!a) return;
             const removed = a.removed === true || a.key === rm.gone?.key;
             rm.run(a, !removed);

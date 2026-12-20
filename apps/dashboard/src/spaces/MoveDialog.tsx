@@ -140,10 +140,10 @@ export function MoveDialog({
           )}
           {!fromPersonal && (
             // Design (#1190): shown, never offered.
-            <label className="flex items-center gap-[var(--oa-space-2)] rounded-md px-[var(--oa-space-2)] py-[var(--oa-space-2)] opacity-60">
+            <label className="flex items-center gap-[var(--oa-space-2)] rounded-md px-[var(--oa-space-2)] py-[var(--oa-space-2)] text-[var(--oa-text-muted)]">
               <input type="radio" name="oa-move-to" value="" disabled />
               <span className="flex-1 font-medium">Personal</span>
-              <span className="text-[length:var(--oa-text-xs)] text-muted-foreground">
+              <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
                 Not allowed
               </span>
             </label>

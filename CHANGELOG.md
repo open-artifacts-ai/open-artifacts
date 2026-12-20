@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.549.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.3...v0.549.0) (2026-12-20)
+
+
+### Features
+
+* **dashboard,ai:** add personal connectors and hosted write approvals ([#5312](https://github.com/open-artifacts-ai/open-artifacts/issues/5312)) ([1361e59](https://github.com/open-artifacts-ai/open-artifacts/commit/1361e5987d315e6bbb0cad03ff5596143b515ee3))
+
+
+### Bug Fixes
+
+* **bus-daemon:** filter invalid PIDs before ps -p on Linux ([#5276](https://github.com/open-artifacts-ai/open-artifacts/issues/5276)) ([#5278](https://github.com/open-artifacts-ai/open-artifacts/issues/5278)) ([1e72095](https://github.com/open-artifacts-ai/open-artifacts/commit/1e720951b1fe97c390aca9715cdecd9ddd45ad0e))
+* **bus-protocol,server:** route subagent drafts and Asks through the linked parent ([#5319](https://github.com/open-artifacts-ai/open-artifacts/issues/5319)) ([333c0a2](https://github.com/open-artifacts-ai/open-artifacts/commit/333c0a231ab89690a9a3d5a4e60e84dacaf8c32e))
+* **comments:** notify Assistant only on explicit mentions ([#5287](https://github.com/open-artifacts-ai/open-artifacts/issues/5287)) ([1d40e22](https://github.com/open-artifacts-ai/open-artifacts/commit/1d40e2226cf8e6405c827e81bfbb03356a564beb))
+* **dashboard:** align artifact viewer, chrome, comments and asks with UI styleguide ([#5301](https://github.com/open-artifacts-ai/open-artifacts/issues/5301)) ([3380a73](https://github.com/open-artifacts-ai/open-artifacts/commit/3380a73349965bcfb9da3928c312455a697463cc))
+* **dashboard:** align memory, sign-in, spaces, sharing and error pages with UI styleguide ([#5303](https://github.com/open-artifacts-ai/open-artifacts/issues/5303)) ([cef7ed6](https://github.com/open-artifacts-ai/open-artifacts/commit/cef7ed6b0cca6ef2cf11f9b343bf286f565a0918))
+* **ui:** prevent horizontal scrolling in left navigation sidebar ([#5289](https://github.com/open-artifacts-ai/open-artifacts/issues/5289)) ([b6b0ba3](https://github.com/open-artifacts-ai/open-artifacts/commit/b6b0ba333d797c95a75e4f6d3fae06f2143e5503))
+
+## [0.548.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.2...v0.548.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **desktop:** align desktop renderer UI with canonical styleguide ([#5299](https://github.com/open-artifacts-ai/open-artifacts/issues/5299)) ([372f593](https://github.com/open-artifacts-ai/open-artifacts/commit/372f59304335563fa7d0ecccebceccaa5d217bbe))
+* **docs:** guard reload until the last edit is acknowledged ([#5296](https://github.com/open-artifacts-ai/open-artifacts/issues/5296)) ([19b849e](https://github.com/open-artifacts-ai/open-artifacts/commit/19b849eb9b8785c15ce08c5099e03fd69d280cab))
+
 ## [0.548.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.1...v0.548.2) (2026-12-20)
 
 

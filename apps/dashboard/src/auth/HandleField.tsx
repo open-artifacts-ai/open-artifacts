@@ -85,7 +85,7 @@ export function HandleField({
                   Try{" "}
                   <button
                     type="button"
-                    className="underline"
+                    className="rounded-[var(--oa-radius-sm)] underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]"
                     onClick={() => onChange(suggestion)}
                   >
                     @{suggestion}

@@ -164,6 +164,7 @@ import {
   codexProxyNamespaces,
   type DiscoveredCodex,
   instanceOrigin,
+  isValidPid,
   lockEveryFor,
   psRowsAsync,
 } from "./codex-attest.ts";
@@ -7499,7 +7500,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const pid = prev?.pid;
     const start = prev?.procStart;
     const io = codexCheck.inspectWindows
-      ? await codexCheck.inspectWindows([thread], pid ? [pid] : [])
+      ? await codexCheck.inspectWindows([thread], isValidPid(pid) ? [pid] : [])
       : undefined;
     if (
       codexStopped ||
@@ -7620,7 +7621,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       return finish();
     }
     const pins = new Map(
-      candidates().map(({ pid }) => [pid, codexCheck.startOf(pid)]),
+      candidates()
+        .filter(({ pid }) => isValidPid(pid))
+        .map(({ pid }) => [pid, codexCheck.startOf(pid)]),
     );
     const inspect = async (): Promise<
       NonNullable<CodexAttestDeps["procs"]> | CodexInspection

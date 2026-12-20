@@ -19,6 +19,7 @@ import {
   CODEX_TOOL_NAMESPACE,
   CodexReadTool,
   type Hello,
+  isValidPid as isValidWinPid,
   SPAWNED_SOURCES,
   systemTool,
   winProcessSnapshot,
@@ -567,12 +568,13 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       .filter(plainFile);
     const before = new Map(pinned);
     const writers = await reader.writers(files);
-    const ids = [
-      ...new Set([...pids, ...Array.from(writers?.values() ?? []).flat()]),
-    ];
+    const ids = validPids([
+      ...pids,
+      ...Array.from(writers?.values() ?? []).flat(),
+    ]).filter(isValidWinPid);
     const snapshot = observedProcesses(
       ids,
-      await reader.processes(ids),
+      ids.length ? await reader.processes(ids) : new Map<number, Proc>(),
       before,
     );
     return inspection(snapshot, files, writers);
@@ -606,7 +608,12 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const home = deps.home ?? codexHome();
     const thread = cx.thread_id;
     const p = cx.ppid;
-    const proc = parentOf(inspect([hello.pid, p]), hello.pid, p);
+    const pids = validPids([hello.pid, p]);
+    const proc = parentOf(
+      pids.length ? inspect(pids) : new Map<number, Proc>(),
+      hello.pid,
+      p,
+    );
     if ("ok" in proc) return proc;
     const key = `${p}\0${proc.start}\0${thread}`;
     const row = threadRow(home, thread);
@@ -760,9 +767,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const io = typeof inspect === "object" ? inspect : undefined;
     const read = typeof inspect === "function" ? inspect : (io?.procs ?? procs);
     const home = deps.home ?? codexHome();
-    const rows = live.length
-      ? read([...new Set(live.map((l) => l.pid))])
-      : new Map<number, Proc>();
+    const pids = validPids(live.map((l) => l.pid));
+    const rows = pids.length ? read(pids) : new Map<number, Proc>();
     const still = new Set<string>();
     // ps could not run: nothing is learned, so live stays live.
     if (!rows) {
@@ -828,6 +834,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
   };
 
   const restore: CodexAttestor["restore"] = ({ thread, pid, start }, io) => {
+    if (!isValidPid(pid)) return { dropped: "other_process" };
     const home = deps.home ?? codexHome();
     const rows = (io?.procs ?? procs)([pid]);
     if (!rows) return { unknown: true };
@@ -893,7 +900,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const t of files)
-      for (const p of held.get(lockOf(home, t)) ?? []) pids.add(p);
+      for (const p of held.get(lockOf(home, t)) ?? [])
+        if (isValidPid(p)) pids.add(p);
     const rows = pids.size
       ? (io?.procs ?? procs)([...pids])
       : new Map<number, Proc>();
@@ -922,7 +930,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
 
   const remote: CodexAttestor["remote"] = async (frame, o, io) => {
     const f = parseRemote(frame);
-    if (!f || o.namespaces.length === 0) return false;
+    if (!f || o.namespaces.length === 0 || !isValidPid(o.pid)) return false;
     const home = deps.home ?? codexHome();
     if (!io && win) io = await inspectWindows(win, [f.thread], [o.pid]);
     const rows = (io?.procs ?? procs)([o.pid]);
@@ -1084,7 +1092,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     );
     if (!held) return undefined;
     const pids = new Set<number>();
-    for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
+    for (const f of files)
+      for (const p of held.get(f) ?? []) if (isValidPid(p)) pids.add(p);
     if (pids.size === 0) return [];
     const rows = (io?.procs ?? procs)([...pids]);
     if (!rows) return undefined;
@@ -1140,7 +1149,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     );
     if (!held) return undefined;
     const pids = new Set<number>();
-    for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
+    for (const f of files)
+      for (const p of held.get(f) ?? []) if (isValidPid(p)) pids.add(p);
     if (pids.size === 0) return new Set();
     const rows = (io?.procs ?? procs)([...pids]);
     if (!rows) return undefined;
@@ -1180,9 +1190,10 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     read: NonNullable<CodexAttestDeps["helloProcs"]>,
   ) => {
     const pid = hello.pid;
+    const pids = validPids([pid, p]);
 
     if (!darwin) {
-      const rows = await read([pid, p]);
+      const rows = pids.length ? await read(pids) : new Map<number, Proc>();
       return check(hello, true, () => rows);
     }
     const hit = verified.get(pid);
@@ -1212,7 +1223,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       }
     }
     verified.delete(pid);
-    const rows = await read([pid, p]);
+    const rows = pids.length ? await read(pids) : new Map<number, Proc>();
     const at = performance.now();
     const result = await check(hello, true, () => rows);
     const child = rows?.get(pid);
@@ -1239,14 +1250,17 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       return no(CODEX_REFUSALS.callNotFound);
     if (cx.thread_source && SPAWNED_SOURCES.has(cx.thread_source))
       return no(CODEX_REFUSALS.subagent);
-    const ids = [hello.pid, cx.ppid];
-    if (priorPid !== undefined) ids.push(priorPid);
+    const ids = validPids(
+      priorPid !== undefined
+        ? [hello.pid, cx.ppid, priorPid]
+        : [hello.pid, cx.ppid],
+    ).filter(isValidWinPid);
     // Refuse bad identities before starting a lock probe. check() verifies
     // pins and replay state again after the await, against the same rows.
     const before = new Map(pinned);
     const snapshot = observedProcesses(
       ids,
-      await reader.processes(ids),
+      ids.length ? await reader.processes(ids) : new Map<number, Proc>(),
       before,
     );
     const parent = parentOf(snapshot([hello.pid, cx.ppid]), hello.pid, cx.ppid);
@@ -1754,22 +1768,50 @@ const psOptions = (platform = process.platform) => ({
   timeout: platform === "darwin" ? 8000 : 2000,
 });
 
+export const isValidPid = (pid: number | undefined): pid is number =>
+  typeof pid === "number" && Number.isInteger(pid) && pid > 0;
+
+export const validPids = (pids: Iterable<number>): number[] => {
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const pid of pids) {
+    if (!isValidPid(pid) || seen.has(pid)) continue;
+    seen.add(pid);
+    out.push(pid);
+  }
+  return out;
+};
+
 export function psRowsAsync(
   pids: number[],
   platform = process.platform,
 ): Promise<Rows> {
+  const valid = validPids(pids);
+  if (!valid.length) return Promise.resolve(new Map<number, Proc>());
   return new Promise((resolve) => {
-    execFile(
-      systemTool("ps"),
-      psArgs(pids),
-      psOptions(platform),
-      (err, text) => {
-        // Unlike execFileSync, execFile reports the exit status in code.
-        if (err && (err.code !== 1 || err.signal || err.killed))
-          return resolve(undefined);
-        resolve(parsePsRows(text));
-      },
-    );
+    try {
+      execFile(
+        systemTool("ps"),
+        psArgs(valid),
+        psOptions(platform),
+        (err, text, stderr) => {
+          const stdout = String(text ?? "");
+          const errText = String(stderr ?? "");
+          // Unlike execFileSync, execFile reports the exit status in code.
+          if (err) {
+            if (err.code !== 1 || err.signal || err.killed)
+              return resolve(undefined);
+            // An argument/usage error (e.g. procps "process ID out of range")
+            // exits 1 with empty stdout and non-empty stderr: treat as
+            // inconclusive, never as "all PIDs exited".
+            if (!stdout.trim() && errText.trim()) return resolve(undefined);
+          }
+          resolve(parsePsRows(stdout));
+        },
+      );
+    } catch {
+      resolve(undefined);
+    }
   });
 }
 
@@ -1779,11 +1821,12 @@ export function psRowsAsync(
  */
 export function psRows(pids: number[]): Map<number, Proc> | undefined {
   const out = new Map<number, Proc>();
-  if (!pids.length) return out;
+  const valid = validPids(pids);
+  if (!valid.length) return out;
   if (process.platform === "win32") {
     const snap = winProcessSnapshot();
     if (!snap) return undefined;
-    for (const pid of pids) {
+    for (const pid of valid) {
       const info = snap.get(pid);
       if (!info?.creationDate) continue;
       out.set(pid, {
@@ -1796,15 +1839,19 @@ export function psRows(pids: number[]): Map<number, Proc> | undefined {
   }
   let text: string;
   try {
-    text = execFileSync(systemTool("ps"), psArgs(pids), {
+    text = execFileSync(systemTool("ps"), psArgs(valid), {
       ...psOptions(),
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (e) {
     // ps exits 1 when some pid is gone, and still prints the others.
-    // Any other failure (timeout, spawn error, signal) is unknown, not "gone".
+    // Any other failure (timeout, spawn error, signal) or an argument/usage
+    // error (empty stdout with non-empty stderr, e.g. "process ID out of range")
+    // is inconclusive, not "gone".
     if (!exitedOne(e)) return undefined;
     text = String((e as { stdout?: unknown }).stdout ?? "");
+    const stderr = String((e as { stderr?: unknown }).stderr ?? "");
+    if (!text.trim() && stderr.trim()) return undefined;
   }
   return parsePsRows(text);
 }

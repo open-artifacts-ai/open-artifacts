@@ -72,8 +72,37 @@ export function useActiveFolderPath(path: string) {
   };
 }
 
-/** 16px per depth level, 4px base padding. */
-const padLeft = (depth: number) => 4 + depth * 16;
+/**
+ * Tapered left indentation: 16px per level for depths 0..4, then progressively
+ * smaller steps (10px -> 6px -> 2px) through depth 20 so every adjacent depth
+ * in both personal (0..19) and shared (1..20) trees stays visually distinct
+ * without crowding the rail.
+ */
+export const padLeft = (depth: number): number => {
+  if (depth <= 0) return 4;
+  const d1 = Math.min(depth, 4);
+  const d2 = Math.min(Math.max(depth - 4, 0), 2);
+  const d3 = Math.min(Math.max(depth - 6, 0), 3);
+  const d4 = Math.min(Math.max(depth - 9, 0), 11);
+  return 4 + d1 * 16 + d2 * 10 + d3 * 6 + d4 * 2;
+};
+
+/**
+ * Compact monotonic left indentation during active drag-over so deep rows
+ * preserve a subtle depth cue (4px..24px across depths 0..20) while reserving
+ * room for the folder link and complete drag feedback pill.
+ */
+export const dragPadLeft = (depth: number): number => {
+  if (depth <= 0) return 4;
+  return Math.min(padLeft(depth), 4 + Math.min(depth, 20));
+};
+
+/**
+ * Compact label for invalid rail drop reasons so the pill renders completely
+ * without internal ellipsis truncation on a 224px desktop rail.
+ */
+export const compactRailInvalidReason = (reason: string): string =>
+  reason === "Different root folder" ? "Different root" : reason;
 
 function FolderBranch({
   folder,
@@ -322,7 +351,10 @@ function FolderBranch({
       {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone and context-menu delegation wrapper */}
       <div
         className={`oa-ft-row${active ? " oa-ft-active" : ""}${dnd.enabled || ctx.enabled ? ` oa-dnd-tree-row${dndClasses}` : ""}`}
-        style={{ paddingLeft: padLeft(depth) }}
+        style={{
+          paddingLeft: activeDrop ? dragPadLeft(depth) : padLeft(depth),
+        }}
+        data-folder-depth={depth}
         data-drop-target={dnd.enabled ? folder.id : undefined}
         data-drop-state={activeDrop?.kind}
         data-ctx-open={isCtxOpen ? "true" : undefined}
@@ -383,24 +415,24 @@ function FolderBranch({
             />
           )}
         </a>
-        {springArmed && !expanded && (
-          <span className="oa-dnd-rail-hint mr-1" data-spring-hint="">
+        {springArmed && !expanded ? (
+          <span
+            className="oa-dnd-rail-hint oa-ft-drag-pill"
+            data-spring-hint=""
+          >
             Spring 600ms
           </span>
-        )}
-        {!springArmed &&
-          activeDrop?.kind === "invalid" &&
-          activeDrop.reason && (
-            <span
-              className="oa-dnd-rail-hint oa-dnd-rail-hint-bad mr-1"
-              data-drop-tag="invalid"
-            >
-              {activeDrop.reason}
-            </span>
-          )}
-        {activeDrop?.kind === "valid" && (
-          <span className="oa-ft-drop-badge">Drop</span>
-        )}
+        ) : activeDrop?.kind === "valid" ? (
+          <span className="oa-ft-drop-badge oa-ft-drag-pill">Drop</span>
+        ) : activeDrop?.kind === "invalid" && activeDrop.reason ? (
+          <span
+            className="oa-dnd-rail-hint oa-dnd-rail-hint-bad oa-ft-drag-pill oa-ft-drag-pill-shrink"
+            data-drop-tag="invalid"
+            title={activeDrop.reason}
+          >
+            {compactRailInvalidReason(activeDrop.reason)}
+          </span>
+        ) : null}
       </div>
 
       {/* Loading shimmer rows */}
@@ -427,7 +459,7 @@ function FolderBranch({
       {isError && !isLoading && (
         <div
           className="oa-ft-err-sub"
-          style={{ paddingLeft: padLeft(depth + 1) + 18 + 2 }}
+          style={{ paddingLeft: Math.min(padLeft(depth + 1) + 18 + 2, 96) }}
         >
           <span>Couldn't load</span>
           <button
