@@ -48,12 +48,10 @@ const apply = z.strictObject({
 });
 const args = z.discriminatedUnion("mode", [preview, apply]);
 const { $schema: _, ...parameters } = z.toJSONSchema(
-  preview
-    .partial({ baseVersion: true, changes: true })
-    .extend({
-      mode: z.enum(["preview", "apply"]),
-      previewId: z.uuid().optional(),
-    }),
+  preview.partial({ baseVersion: true, changes: true }).extend({
+    mode: z.enum(["preview", "apply"]),
+    previewId: z.uuid().optional(),
+  }),
   { target: "draft-7", io: "input" },
 );
 const definition: AiToolDefinition = {
