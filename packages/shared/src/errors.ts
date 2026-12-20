@@ -139,6 +139,12 @@ export const ERROR_CODES = [
   // Library pins (#3929).
   "pin_limit_reached",
   // Hosted built-in AI runtime (#5211).
+  "validation_error",
+  "invalid_connector_url",
+  "ssrf_blocked",
+  "connector_exists",
+  "connector_unreachable",
+  "connector_oauth_unavailable",
   "ai_unavailable",
   "insufficient_credits",
 ] as const;
@@ -361,6 +367,12 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   /** Library pins (#3929): MAX_PINS_PER_FOLDER pins already in this folder (or the Library root); details PinLimitDetails. */
   pin_limit_reached: 409,
   /** Hosted built-in agent runtime is unavailable (unbound env.AI or provider outage, #5211). */
+  validation_error: 400,
+  invalid_connector_url: 400,
+  ssrf_blocked: 400,
+  connector_exists: 409,
+  connector_unreachable: 502,
+  connector_oauth_unavailable: 502,
   ai_unavailable: 503,
   /** Hosted built-in agent credits exhausted or meter declined turn (#5211). */
   insufficient_credits: 402,

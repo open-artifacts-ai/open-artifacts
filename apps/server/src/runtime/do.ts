@@ -934,6 +934,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "signoff_action")
       )
         sql.exec("alter table comment_asks add column signoff_action text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_asks') where name='connector_approval'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column connector_approval text");
       // #3846/#1218: comment_asks.memory_proposal, for DOs created before it.
       if (
         !sql

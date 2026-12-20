@@ -1,0 +1,17 @@
+{
+  "compatibility": "additive",
+  "tests": "Connector tests exercise the per-member AssistantAgent, tenant isolation, guarded discovery, OAuth callback, attachment, write approval and cleanup. The authz matrix covers all nine flag-gated routes.",
+  "changes": [
+    "add bindings ASSISTANT_AGENT",
+    "add durableObjects AssistantAgent",
+    "add routes DELETE /api/v1/ai/connectors/:id",
+    "add routes GET /api/v1/ai/connectors",
+    "add routes GET /api/v1/ai/connectors/oauth/callback",
+    "add routes PATCH /api/v1/ai/connectors/:id",
+    "add routes POST /api/v1/ai/connectors",
+    "add routes POST /api/v1/ai/connectors/:id/refresh",
+    "add routes POST /api/v1/ai/connectors/oauth/start",
+    "add routes POST /api/v1/ai/connectors/test",
+    "add routes PUT /api/v1/ai/connectors/:id/assistants/:assistantKey"
+  ]
+}

@@ -19,6 +19,10 @@
     "ASSETS": {
       "type": "assets"
     },
+    "ASSISTANT_AGENT": {
+      "className": "AssistantAgent",
+      "type": "durable_object_namespace"
+    },
     "AUDIT_TEAM_WINDOW_DAYS": {
       "type": "plain_text"
     },
@@ -142,6 +146,10 @@
     "ArtifactRuntime": {
       "storage": "sqlite",
       "tag": "v1"
+    },
+    "AssistantAgent": {
+      "storage": "sqlite",
+      "tag": "v7"
     },
     "BusHub": {
       "storage": "sqlite",
@@ -650,6 +658,13 @@
     "ALL /upgrade.md": {
       "auth": "public"
     },
+    "DELETE /api/v1/ai/connectors/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
+    },
     "DELETE /api/v1/artifacts/:id": {
       "action": "delete",
       "auth": "artifact",
@@ -881,6 +896,21 @@
     },
     "GET /a/:id/v/:v": {
       "auth": "public"
+    },
+    "GET /api/v1/ai/connectors": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
+    },
+    "GET /api/v1/ai/connectors/oauth/callback": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
     },
     "GET /api/v1/artifacts": {
       "auth": "user",
@@ -1516,6 +1546,13 @@
     "HEAD /*": {
       "auth": "public"
     },
+    "PATCH /api/v1/ai/connectors/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
+    },
     "PATCH /api/v1/artifacts/:id": {
       "action": "publish",
       "auth": "artifact",
@@ -1606,6 +1643,34 @@
     "POST /api/v1/admin/broker-check": {
       "action": "broker.check",
       "auth": "org"
+    },
+    "POST /api/v1/ai/connectors": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
+    },
+    "POST /api/v1/ai/connectors/:id/refresh": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
+    },
+    "POST /api/v1/ai/connectors/oauth/start": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
+    },
+    "POST /api/v1/ai/connectors/test": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
     },
     "POST /api/v1/ai/draft": {
       "action": "artifact.create",
@@ -2298,6 +2363,13 @@
     },
     "POST /webhooks/github": {
       "auth": "signed"
+    },
+    "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "ai.connectors"
+      ]
     },
     "PUT /api/v1/artifacts/:id/ask-slots/:key": {
       "action": "publish",

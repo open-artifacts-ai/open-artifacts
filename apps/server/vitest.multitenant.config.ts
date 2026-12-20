@@ -13,6 +13,7 @@ export default defineConfig({
           Object.entries({
             WORKSPACE_DB: "WorkspaceDbDO",
             BUS_HUB: "BusHub",
+            ASSISTANT_AGENT: "AssistantAgent",
             ARTIFACT_RUNTIME: "ArtifactRuntime",
             USER_PRESENCE: "UserPresence",
             STREAM_HUB: "StreamHub",

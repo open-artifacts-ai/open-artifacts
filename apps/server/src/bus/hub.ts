@@ -76,6 +76,7 @@ import {
   roleCardPath,
   viewerPath,
 } from "@oa/shared";
+import type { HostedAiStatusUpdate } from "../ai/loop.js";
 import { canConnect } from "../auth/agents.js";
 import {
   accessCtx,
@@ -5245,6 +5246,17 @@ export class BusHub extends DurableObject<Env> {
   static dropHeldForTests(hub: BusHub): void {
     hub.#held.clear();
     hub.#heldBytes = 0;
+  }
+
+  /** Only the member's AssistantAgent reports here. No prompts or page content. */
+  async assistantStatus(update: HostedAiStatusUpdate) {
+    this.ctx.storage.kv.put("assistant:status", { ...update, at: this.#now() });
+  }
+  async currentAssistantStatus() {
+    const last = this.ctx.storage.kv.get<HostedAiStatusUpdate & { at: number }>(
+      "assistant:status",
+    );
+    return last && this.#now() - last.at < 120000 ? last : null;
   }
 
   // ---------------------------------------------------------------- machines

@@ -242,6 +242,26 @@ export const MemoryProposalMetaSchema = z.object({
 });
 export type MemoryProposalMeta = z.infer<typeof MemoryProposalMetaSchema>;
 
+export const ConnectorWriteApprovalMetaSchema = z.object({
+  kind: z.literal("connector_write"),
+  approvalId: z.string().min(1),
+  connectorId: z.string().min(1),
+  connectorName: z.string().min(1),
+  accountLabel: z.string().nullable().optional(),
+  toolName: z.string().min(1),
+  callCount: z.number().int().min(1),
+  argsSummary: z.record(z.string(), z.unknown()),
+  items: z.array(z.string()).optional(),
+  options: z.object({
+    approveOnce: z.string().min(1), // e.g. "approve_once"
+    approveAndAllow: z.string().min(1), // e.g. "approve_and_allow"
+    cancel: z.string().min(1), // e.g. "cancel"
+  }),
+});
+export type ConnectorWriteApprovalMeta = z.infer<
+  typeof ConnectorWriteApprovalMetaSchema
+>;
+
 /** An ask on a comment (#1535). `closed` means the thread is resolved. */
 export const CommentAskSchema = z
   .object({
@@ -251,6 +271,7 @@ export const CommentAskSchema = z
     shape: z.literal("signoff").optional(),
     /** #3846: present only on structured agent-proposed always-on global memory rule asks. */
     memoryProposal: MemoryProposalMetaSchema.optional(),
+    connectorApproval: ConnectorWriteApprovalMetaSchema.optional(),
     canReask: z.boolean().optional(),
     canSignOff: z.boolean().optional(),
     signoffState: z.enum(["waiting", "split", "ready"]).optional(),

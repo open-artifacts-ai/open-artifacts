@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import {
+  AI_CONNECTORS_FLAG,
   type Anchor,
   type ArtifactAgent,
   ASK_PASSES_MAX,
@@ -24,6 +25,7 @@ import {
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_KIND,
   HOSTED_AI_IDENTITY_NAMESPACE,
@@ -40,7 +42,10 @@ import {
   type WorkerPlanEnv,
 } from "@oa/shared";
 import * as Y from "yjs";
+import type { Approval } from "../ai/assistant-agent.js";
+import { assistant } from "../ai/assistant-agent.js";
 import {
+  hostedAiAgentAttr,
   hostedAiRosterEntry,
   isHostedAiAgentKey,
   isHostedAiEnabled,
@@ -56,6 +61,7 @@ import {
 } from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { installCache } from "../install-cache.js";
 import { logError, logInfo, logWarn } from "../log.js";
@@ -1930,6 +1936,7 @@ const maskHeld = (v: Comment): Comment => {
             signoffState: undefined,
             signoffAction: undefined,
             memoryProposal: undefined,
+            connectorApproval: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
@@ -2033,6 +2040,11 @@ const commentOfRaw = (
               : {}),
             to: c.ask.to.map((p) => partyView(p, viewer, users, c.createdAt)),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.connectorApproval &&
+            viewer.userId === c.author.ref &&
+            !viewer.agent
+              ? { connectorApproval: c.ask.connectorApproval }
+              : {}),
             ...(c.ask.memoryProposal
               ? { memoryProposal: c.ask.memoryProposal }
               : {}),
@@ -2726,6 +2738,7 @@ export type ExtrasOpts = {
   ownWordsMirror?: boolean;
   /** #3846/#1218: server-authored metadata for an always-on global memory proposal card. */
   memoryProposal?: MemoryProposalMeta;
+  connectorApproval?: Approval;
   /** Internal only. Set before the card is visible to the client. */
   irreversible?: true;
   /** #1218: server-preallocated thread & root comment IDs so D1 bindings exist BEFORE the DO card becomes answerable. */
@@ -3306,6 +3319,12 @@ async function resolveExtras(
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
       ...(opts.irreversible ? { irreversible: true as const } : {}),
+      ...(opts.connectorApproval
+        ? {
+            connectorApproval: opts.connectorApproval,
+            irreversible: true as const,
+          }
+        : {}),
       ...(opts.memoryProposal ? { memoryProposal: opts.memoryProposal } : {}),
       question: askIn.question,
       options: askIn.options.sort(
@@ -4505,7 +4524,52 @@ export async function answerAsk(
   // A guest (role or guest cap) picks nothing; a restricted or capped member still can.
   if (viewer.guest === true || (await guestWho(env, who)))
     throw new ApiError("forbidden", "Only the people asked can answer");
-  const { ask, held } = await storedAsk(env, artifactId, threadId, commentId);
+  const { ask, held, author } = await storedAsk(
+    env,
+    artifactId,
+    threadId,
+    commentId,
+  );
+  const approval = ask.connectorApproval;
+  if (approval) {
+    if (
+      beforeCommit ||
+      !ask.irreversible ||
+      !_pick.interactive ||
+      _pick.mobile ||
+      _pick.notificationApproval ||
+      who.kind !== "user" ||
+      who.agent ||
+      !who.typed ||
+      who.id !== author ||
+      viewer.userId !== author ||
+      viewer.agent ||
+      !Object.values(approval.options).includes(optionId)
+    )
+      throw new ApiError(
+        "forbidden",
+        "Only the connector owner can answer this request.",
+      );
+    const member = await getUser(env, author);
+    if (!member || !canConnect(member))
+      throw new ApiError("forbidden", "Connector access denied.");
+    const flags = await runtimeFlags(env, member, after?.ctx, {
+      allowStale: false,
+    });
+    if (
+      !flags[AI_CONNECTORS_FLAG] ||
+      !flags[HOSTED_AI_FLAG] ||
+      !env.ASSISTANT_AGENT
+    )
+      throw new ApiError("not_found", "Connector unavailable.");
+    // Serialize the pick with edits, withdrawals and competing answers. The
+    // external effect must wait for the committed, server-verified decision.
+    beforeCommit = {
+      requireUnedited: true,
+      requireUnanswered: true,
+      run: async () => {},
+    };
+  }
   // A DO card can become visible just before its D1 binding commits. Never
   // accept an ordinary (unlocked) answer in that window or after binding loss.
   if (ask.irreversible && !beforeCommit)
@@ -4623,6 +4687,35 @@ export async function answerAsk(
     }
   }
   const { comment: c, unchanged, decided } = answerResult;
+  let receipt: { agent: AgentAttr; notice: string } | undefined;
+  if (
+    approval &&
+    decided &&
+    !unchanged &&
+    c.author.kind === "user" &&
+    c.author.agent?.hosted &&
+    c.ask?.answer?.optionId === optionId
+  ) {
+    const agent = hostedAiAgentAttr(c.author.agent.model);
+    const yes =
+      personalPick(c, author) && askedByViewer(c, { ...viewer, agent });
+    if (yes) {
+      const notice = await assistant(env, author)
+        .decide({
+          artifactId,
+          threadId,
+          approvalId: approval.approvalId,
+          connectorId: approval.connectorId,
+          yes,
+          optionId,
+        })
+        .catch(
+          () =>
+            "Could not confirm the write. Check the connector before retrying.",
+        );
+      receipt = { agent, notice };
+    }
+  }
   // #2458: a risky decision (a passkey ask, or any option names an action, so
   // moving to a plain option is logged too) is audited once the DO has it, keyed on the decision itself (its
   // stored time), so a retry or an unchanged repeat inserts nothing twice, and
@@ -4659,23 +4752,28 @@ export async function answerAsk(
   // #2895: the words also stand in the thread as the person's own reply, so
   // the record reads naturally. The same path as a typed reply (length, rate,
   // no mentions); the answer is already stored, so a refusal here is logged only.
-  if (ownWords !== undefined && !unchanged)
+  const followup = receipt?.notice ?? ownWords;
+  if (followup !== undefined && !unchanged)
     try {
       await addReply(
         env,
         artifactId,
         threadId,
-        who,
-        viewer,
-        ownWords,
+        receipt ? { kind: "user", id: author, agent: receipt.agent } : who,
+        receipt ? { ...viewer, agent: receipt.agent } : viewer,
+        followup,
         {},
         {
           moderator: viewer.moderator === true,
-          ...(decided ? { ownWordsMirror: true } : {}),
+          ...(receipt ? { after } : decided ? { ownWordsMirror: true } : {}),
         },
       );
     } catch (e) {
-      logWarn("own_words_reply_failed", e, { artifactId, commentId });
+      logWarn(
+        receipt ? "connector_notice_failed" : "own_words_reply_failed",
+        e,
+        { artifactId, commentId },
+      );
     }
   // Only the decision is "answered"; a weigh-in is input (#2381).
   // #2512 S2: those who weighed in hear of the decision, before it closes their rows' siblings.
