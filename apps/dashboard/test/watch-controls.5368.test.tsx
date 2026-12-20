@@ -116,10 +116,14 @@ it("checks an uncertain save by GET across reloads without creating a duplicate"
     count = 0,
     visible = false;
   server.use(
-    http.get("*" + R.aiWatches, () =>
+    http.get("*" + R.aiWatches, ({ request }) =>
       HttpResponse.json({
         ...data,
-        watches: visible ? [{ ...watch, operation }] : [],
+        watches:
+          visible &&
+          new URL(request.url).searchParams.get("operation") === operation
+            ? [{ ...watch, operation }]
+            : [],
       }),
     ),
     http.post("*" + R.aiWatches, async ({ request }) => {

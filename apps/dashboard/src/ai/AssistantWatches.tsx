@@ -109,9 +109,9 @@ export function AssistantWatches({
   owner: string;
   name: string;
 }) {
-  const { query, start, stop } = useAssistantWatches(owner);
   const [editing, setEditing] = useState(false);
   const [pending, setPending] = useState(() => receipt(owner));
+  const { query, start, stop } = useAssistantWatches(owner, pending);
   const [until, setUntil] = useState(0);
   const view = useRef<HTMLDivElement>(null);
   const { data, isError, isPending, isFetching } = query;
@@ -142,7 +142,7 @@ export function AssistantWatches({
         // timeouts and unrecognized receipts always require checking the list.
         if (
           e instanceof ApiClientError &&
-          [400, 401, 403, 404, 413, 422].includes(e.status) &&
+          [400, 401, 403, 404, 409, 413, 422, 429].includes(e.status) &&
           e.code !== "internal"
         ) {
           setPending(null);

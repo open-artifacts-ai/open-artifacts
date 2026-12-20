@@ -76,12 +76,19 @@ export type WatchRequest = Pick<
 
 // Keep owner data out of other sessions. Pending or failed mutations never
 // imply the server has stopped a run or reserved credits.
-export function useAssistantWatches(owner: string) {
+export function useAssistantWatches(owner: string, operation?: string | null) {
   const client = useQueryClient();
   const queryKey = ["ai", "watches", owner] as const;
   const query = useQuery({
     queryKey,
-    queryFn: ({ signal }) => api.get(R.aiWatches, settings, signal),
+    queryFn: ({ signal }) =>
+      api.get(
+        operation
+          ? `${R.aiWatches}?operation=${encodeURIComponent(operation)}`
+          : R.aiWatches,
+        settings,
+        signal,
+      ),
     retry: false,
     gcTime: 0,
     refetchOnMount: "always",
