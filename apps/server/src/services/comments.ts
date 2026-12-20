@@ -5644,7 +5644,8 @@ export async function setThreadAgent(
         removed,
       }),
     );
-  if (!removed) return;
+  if (!removed || isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity))
+    return;
   const w = Promise.all(
     targets.map((t) => withdrawHeldFor(env, artifactId, threadId, t)),
   ).then(() => undefined);

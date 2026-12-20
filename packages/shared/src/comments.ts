@@ -794,6 +794,8 @@ export const ReplyBodySchema = z
     ...extras,
     /** #2508: pictures reserved with R.commentPictures. A comment with none needs text. */
     pictures: pictureRefs,
+    /** Optional per-reply selection for Assistant. Bus followers use thread controls. */
+    notify: z.array(KeyRefSchema).optional(),
     /** #2577: as add_comment's `requestCommentId`; only a verified agent's reply uses it. */
     requestCommentId: key.optional(),
   })

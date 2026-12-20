@@ -328,71 +328,106 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
   });
 
   describe("CommentsBody & MentionMenu integration (flag ON + viewer_presence ON)", () => {
-    it("lists Assistant only for a current draft mention, even after it replied (#5280)", async () => {
-      mountHosted(
-        "/",
-        { billing: PAID_BILLING },
-        (m) => ({
-          ...m,
-          flags: { ...m.flags, [HOSTED_AI_FLAG]: true },
-        }),
-        [
-          http.get("*/api/v1/artifacts/art_1/agents", () =>
-            HttpResponse.json([HOSTED_AGENT, LOCAL_AGENT]),
-          ),
-          http.post("*/api/v1/artifacts/art_1/mention-candidates", () =>
-            HttpResponse.json({ people: [] }),
-          ),
-        ],
-      );
-      await screen.findByRole("heading", { name: "Library" });
-      const thread = makeExhaustedThread("Review complete");
-      thread.agents = [
-        {
-          key: HOSTED_AI_AGENT_KEY,
-          name: "Assistant",
-          hosted: true,
-          canRemove: true,
-        },
-        { key: LOCAL_AGENT.key, name: LOCAL_AGENT.name, canRemove: true },
-      ];
-      render(
-        <CommentsProvider
-          value={makeFakeCommentsApi([thread], { active: thread.id }) as never}
-        >
-          <CommentsBody />
-        </CommentsProvider>,
-        { wrapper },
-      );
-      const box = screen.getByRole("textbox", { name: "Reply" });
-      fireEvent.focus(box);
-      const openMenu = async () => {
-        const trigger = box
-          .closest("[data-oa-composer]")
-          ?.querySelector("[data-notify-trigger]");
-        if (!trigger) throw new Error("Missing reply notification trigger");
-        fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-        return within(await screen.findByRole("menu"));
-      };
-      fireEvent.change(box, { target: { value: "@Assistant follow up" } });
-      await waitFor(() =>
-        expect(
-          box
+    it.each(["active", "muted", "removed"])(
+      "respects %s Assistant participation and per-reply selection (#5360)",
+      async (state) => {
+        const sent = vi.fn();
+        mountHosted(
+          "/",
+          { billing: PAID_BILLING },
+          (m) => ({
+            ...m,
+            flags: { ...m.flags, [HOSTED_AI_FLAG]: true },
+          }),
+          [
+            http.post(
+              "*/api/v1/artifacts/art_1/comments/th_1/replies",
+              async ({ request }) => {
+                sent(await request.json());
+                return HttpResponse.json(makeExhaustedThread().comments[0], {
+                  status: 201,
+                });
+              },
+            ),
+            http.get("*/api/v1/artifacts/art_1/agents", () =>
+              HttpResponse.json([HOSTED_AGENT, LOCAL_AGENT]),
+            ),
+            http.post("*/api/v1/artifacts/art_1/mention-candidates", () =>
+              HttpResponse.json({ people: [] }),
+            ),
+          ],
+        );
+        await screen.findByRole("heading", { name: "Library" });
+        const thread = makeExhaustedThread("Review complete");
+        thread.agents = [
+          {
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Assistant",
+            hosted: true,
+            ...(state === "muted" ? { muted: true } : {}),
+            ...(state === "removed" ? { removed: true } : {}),
+            canRemove: true,
+          },
+          { key: LOCAL_AGENT.key, name: LOCAL_AGENT.name, canRemove: true },
+        ];
+        render(
+          <CommentsProvider
+            value={
+              makeFakeCommentsApi([thread], { active: thread.id }) as never
+            }
+          >
+            <CommentsBody />
+          </CommentsProvider>,
+          { wrapper },
+        );
+        const box = screen.getByRole("textbox", { name: "Reply" });
+        fireEvent.focus(box);
+        const openMenu = async () => {
+          const trigger = box
             .closest("[data-oa-composer]")
-            ?.querySelector("[data-notify-trigger] [data-hosted-ai-mark]"),
-        ).toBeTruthy(),
-      );
-      const menu = await openMenu();
-      const item = menu.getByRole("menuitemcheckbox", {
-        name: /Assistant.*mentioned/,
-      });
-      expect(item.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
-      fireEvent.keyDown(item, { key: "Escape" });
-      fireEvent.change(box, { target: { value: "Thanks" } });
-      const plain = await openMenu();
-      expect(plain.getByText("Design")).toBeTruthy();
-      expect(plain.queryByText("Assistant")).toBeNull();
-    });
+            ?.querySelector("[data-notify-trigger]");
+          if (!trigger) throw new Error("Missing reply notification trigger");
+          fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+          return within(await screen.findByRole("menu"));
+        };
+        fireEvent.change(box, { target: { value: "@Assistant follow up" } });
+        await waitFor(() =>
+          expect(
+            box
+              .closest("[data-oa-composer]")
+              ?.querySelector("[data-notify-trigger] [data-hosted-ai-mark]"),
+          ).toBeTruthy(),
+        );
+        const menu = await openMenu();
+        const item = menu.getByRole("menuitemcheckbox", {
+          name: /Assistant.*mentioned/,
+        });
+        expect(item.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
+        fireEvent.keyDown(item, { key: "Escape" });
+        fireEvent.change(box, { target: { value: "Thanks" } });
+        const plain = await openMenu();
+        expect(plain.getByText("Design")).toBeTruthy();
+        if (state !== "active") {
+          expect(plain.queryByText("Assistant")).toBeNull();
+          return;
+        }
+        const follower = plain.getByRole("menuitemcheckbox", {
+          name: /Assistant.*in thread/,
+        });
+        expect(follower.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
+        expect(follower.getAttribute("aria-checked")).toBe("true");
+        fireEvent.click(follower);
+        expect(follower.getAttribute("aria-checked")).toBe("false");
+        fireEvent.keyDown(follower, { key: "Escape" });
+        fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+        await waitFor(() =>
+          expect(sent).toHaveBeenCalledWith({
+            body: "Thanks",
+            notify: [{ key: LOCAL_AGENT.key }],
+          }),
+        );
+      },
+    );
 
     it("keeps @Assistant visible at index 0 with presence ON, selects matching option on ArrowDown/ArrowUp/Enter, and renders exhausted recovery on exact server message", async () => {
       mountHosted(

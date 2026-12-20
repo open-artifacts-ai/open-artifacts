@@ -7,7 +7,7 @@ import {
 } from "@oa/shared";
 import { expect, publishViaApi, test } from "./fixtures";
 
-test("Assistant gets only explicit mentions in the reply notification menu", async ({
+test("Assistant follows hosted threads without bus notices", async ({
   page,
   member,
 }) => {
@@ -65,12 +65,17 @@ test("Assistant gets only explicit mentions in the reply notification menu", asy
           explicit ? "@Assistant follow up" : "Thanks for the review",
         );
         await expect(trigger).toHaveAccessibleName(
-          explicit ? "Who is notified" : "No one is notified",
+          explicit || me.instance.hosted
+            ? "Who is notified"
+            : "No one is notified",
         );
         await trigger.press("ArrowDown");
         await expect(title).toBeVisible();
-        if (explicit) {
-          await expect(assistant).toContainText("mentioned");
+        if (explicit || me.instance.hosted) {
+          await expect(assistant).toContainText(
+            explicit ? "mentioned" : "in thread",
+          );
+          await expect(assistant).toHaveAttribute("aria-checked", "true");
           await expect(
             assistant.locator("[data-hosted-ai-mark]"),
           ).toBeVisible();
@@ -94,6 +99,9 @@ test("Assistant gets only explicit mentions in the reply notification menu", asy
   await page.getByRole("button", { name: "Reply", exact: true }).click();
   const response = await posted;
   expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON().notify).toEqual(
+    me.instance.hosted ? [{ key: HOSTED_AI_AGENT_KEY }] : [],
+  );
   expect((await response.json()).notified ?? []).toEqual([]);
   // Mobile closes the sheet on reload. Reopen the persisted reply by permalink.
   await page.reload();

@@ -1671,7 +1671,7 @@ export function takeThreadReply(
     const identity = r.identity
       ? (JSON.parse(r.identity) as StoredIdentity)
       : undefined;
-    // Mention-only participants spend no reply quota and need no hold.
+    // Assistant runs directly on the hosted runtime. Its replies spend no reply quota and need no hold.
     if (isHostedAiAgentKey(r.key) || isHostedAiIdentity(identity)) continue;
     sql.exec(
       `insert into comment_reply_notices (thread_id, key, last_at, prev_at, n) values (?, ?, ?, null, 1)

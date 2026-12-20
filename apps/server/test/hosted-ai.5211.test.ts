@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type ArtifactAgent,
+  type BusNotice,
   type CommentList,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
@@ -58,7 +59,9 @@ import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { installDelivery } from "../src/services/bus-delivery.js";
 import { agentKey } from "../src/services/comment-agents.js";
 import { ownThreadAgentIdentity } from "../src/services/comments.js";
+import { follow } from "../src/services/follows.js";
 import { getUser } from "../src/services/users.js";
+import { connectBusAgents } from "./bus/helpers.js";
 import { api, errOf, login } from "./helpers.js";
 
 type AiCallRecord = {
@@ -2562,7 +2565,10 @@ describe("Hosted built-in agent runtime (#5211)", () => {
 
   describe("Hosted AI thread participants & legacy deduplication (#5253)", () => {
     function spyOnDelivery() {
-      const deliver = vi.fn(async () => "dropped" as const);
+      const deliver = vi.fn(
+        async (_env: Env, _userId: string, _notice: BusNotice) =>
+          "dropped" as const,
+      );
       const previous = installDelivery({ deliver });
       onTestFinished(() => {
         installDelivery(previous);
@@ -2589,6 +2595,138 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         },
       );
     };
+
+    it("schedules only eligible follow-ups, without any Assistant bus notices (#5360)", async () => {
+      const deliver = spyOnDelivery();
+      const hosted = envWith({
+        HOSTED: "1",
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+      });
+      const image = await api(app as never, R.artifacts, alice.cookie, {
+        method: "POST",
+        body: {
+          title: "Review",
+          format: "image",
+          entry: "a.svg",
+          files: {
+            "a.svg":
+              '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>',
+          },
+          visibility: "private",
+        },
+      });
+      expect(image.status).toBe(201);
+      const { id } = (await image.json()) as { id: string };
+      const root = await api(
+        app as never,
+        R.comments(id),
+        alice.cookie,
+        {
+          method: "POST",
+          body: { anchor: { kind: "note" }, body: "@Assistant start" },
+        },
+        hosted,
+      );
+      expect(root.status).toBe(201);
+      const { id: threadId } = (await root.json()) as { id: string };
+      const jobs = () =>
+        runInDurableObject(
+          runtimeStub(
+            hosted,
+            id,
+          ) as unknown as DurableObjectStub<ArtifactRuntime>,
+          (_i, state) =>
+            state.storage.sql
+              .exec(
+                "select prompt from hosted_ai_jobs where thread_id = ?",
+                threadId,
+              )
+              .toArray(),
+        );
+      expect(await jobs()).toEqual([{ prompt: "@Assistant start" }]);
+      await clearQueuedHostedAiJob(hosted, id, threadId);
+      const reply = async (
+        body: string,
+        expected: boolean,
+        notify?: { key: string }[],
+        target = hosted,
+      ) => {
+        const res = await api(
+          app as never,
+          R.commentReplies(id, threadId),
+          alice.cookie,
+          { method: "POST", body: { body, notify } },
+          target,
+        );
+        expect(res.status).toBe(201);
+        expect(await jobs()).toEqual(expected ? [{ prompt: body }] : []);
+        expect(await res.json()).not.toHaveProperty("notified");
+        if (expected) await clearQueuedHostedAiJob(hosted, id, threadId);
+      };
+      const key = HOSTED_AI_AGENT_KEY;
+      await reply("Plain follow-up", true);
+      await reply("Unchecked", false, []);
+      await reply("@Assistant unchecked", false, [{ key: "other" }]);
+      await reply("Selected", true, [{ key }]);
+      await reply("Disabled", false, undefined, {
+        ...hosted,
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=false`,
+      });
+      await reply("Self hosted", false, undefined, {
+        ...hosted,
+        HOSTED: undefined,
+      });
+      const removed = await api(
+        app as never,
+        R.commentThreadAgent(id, threadId, key),
+        alice.cookie,
+        { method: "DELETE" },
+        hosted,
+      );
+      expect(removed.ok).toBe(true);
+      await reply("Removed", false, [{ key }]);
+      await reply("@Assistant return", true);
+      await reply("Back", true);
+      const mute = await api(
+        app as never,
+        R.meInboxMutes,
+        alice.cookie,
+        {
+          method: "POST",
+          body: { kind: "agent", artifactId: id, threadId, agentKey: key },
+        },
+        hosted,
+      );
+      expect(mute.ok).toBe(true);
+      await reply("Muted", false);
+      await reply("@Assistant explicit", true);
+      expect(deliver).not.toHaveBeenCalled();
+      const address = { namespace: "ns-owner", name: "Product" };
+      await connectBusAgents(alice.userId, [
+        { ...address, identityId: "product-5360" },
+      ]);
+      await follow(hosted, alice.userId, address, id);
+      const product = { key: await agentKey(id, alice.userId, address) };
+      const other = await api(
+        app as never,
+        R.commentReplies(id, threadId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            body: "@Product only",
+            mentions: [product],
+            notify: [product],
+          },
+        },
+        hosted,
+      );
+      expect(other.status).toBe(201);
+      expect(await jobs()).toEqual([]);
+      expect(deliver.mock.calls.map(([, , notice]) => notice.to)).toEqual([
+        address,
+      ]);
+    });
 
     it("canonicalizes @Assistant reply participant to HOSTED_AI_AGENT_KEY and exposes hosted: true on thread.agents and mentions", async () => {
       const mock = makeMockAi(() => ({
