@@ -116,6 +116,7 @@ const touchesArtifact = (key: string): boolean => {
     path.startsWith("/api/v1/ai/connectors/")
   )
     return true;
+  if (key === "PATCH /api/v1/ai/github-reads") return true;
   if (key === "POST /api/v1/ai/watches/:id/stop") return true;
   if (BULK_MEMBER_ROUTES.includes(key)) return true;
   if (BODY_TARGET_ROUTES.includes(key)) return true;

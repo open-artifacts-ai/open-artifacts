@@ -983,6 +983,20 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  assistant_github_grants: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const owner = c.users[i];
+      return owner
+        ? {
+            owner: owner.id,
+            revision: `grant-${i}`,
+            app_id: null,
+            updated_at: c.time(),
+          }
+        : null;
+    },
+  },
   assistant_watches: {
     rows: (c) => c.count("assistant_watches"),
     row(i, c) {
