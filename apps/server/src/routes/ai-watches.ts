@@ -31,7 +31,7 @@ export function mountWatches(app: AppType) {
   );
   app.post(R.aiWatches, async (c) => {
     const who = await owner(c);
-    const minute = new Date().toISOString().slice(0, 16);
+    const minute = new Date(Date.now()).toISOString().slice(0, 16);
     if (
       (await takeAll(c.env, [
         [`prefs:ai:watch:${who.user.id}`, 12, minute],
