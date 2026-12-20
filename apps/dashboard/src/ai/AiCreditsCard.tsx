@@ -50,15 +50,15 @@ const PLAN_TILES: readonly {
   {
     tier: "team",
     name: "Team",
-    price: "$10 / member / mo",
-    allowance: "400 credits / mo",
+    price: "$10 / creator / mo",
+    allowance: "400 credits / creator / mo",
     includedNote: "GDPR DPA · $0 overage cap",
   },
   {
     tier: "business",
     name: "Business",
-    price: "$25 / member / mo",
-    allowance: "1,000 credits / mo",
+    price: "$25 / creator / mo",
+    allowance: "1,000 credits / creator / mo",
     includedNote: "GDPR DPA · $0 overage cap",
   },
 ] as const;

@@ -1293,6 +1293,80 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     expect(badGrant.prepaidBalanceMicroUsd).toBe(27_500_000);
   });
 
+  it("accepts mixed grandfathered legacy ($5/$20) and Offer v2 ($10/$24) confirmed grants in one GET /ai/topups sync while checkout stays $10/$24 only", async () => {
+    const E = hostedEnv();
+    const g = realAiBillingGate();
+
+    // Checkout still rejects retired $5 and $20 packs
+    for (const retired of [5, 20]) {
+      const res = await send(
+        g.props,
+        R.billingAiCreditsCheckout,
+        owner.cookie,
+        {
+          method: "POST",
+          body: { packUsd: retired },
+          e: E,
+        },
+      );
+      expect(res.status).toBe(400);
+    }
+
+    // Confirmed grant sync accepts legacy $5/$20 alongside Offer v2 $10/$24
+    g.state.grants = [
+      {
+        grantId: "gr_legacy_5",
+        packUsd: 5,
+        creditMicroUsd: 5_000_000,
+        sessionId: "cs_legacy_5",
+        userId: owner.userId,
+        createdAt: DEC_2026,
+      },
+      {
+        grantId: "gr_legacy_20",
+        packUsd: 20,
+        creditMicroUsd: 20_000_000,
+        sessionId: "cs_legacy_20",
+        userId: owner.userId,
+        createdAt: DEC_2026 + 1_000,
+      },
+      {
+        grantId: "gr_v2_10",
+        packUsd: 10,
+        creditMicroUsd: 7_500_000,
+        sessionId: "cs_v2_10",
+        userId: owner.userId,
+        createdAt: DEC_2026 + 2_000,
+      },
+      {
+        grantId: "gr_v2_24",
+        packUsd: 24,
+        creditMicroUsd: 20_000_000,
+        sessionId: "cs_v2_24",
+        userId: owner.userId,
+        createdAt: DEC_2026 + 3_000,
+      },
+    ];
+    const mixedSync = await send(
+      g.props,
+      R.billingAiCreditsSync,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {},
+        e: E,
+      },
+    );
+    expect(mixedSync.status).toBe(200);
+    expect(AiCreditsSyncResponseSchema.parse(await mixedSync.json())).toEqual({
+      synced: true,
+      appliedCount: 4,
+      duplicateCount: 0,
+      creditedMicroUsd: 52_500_000,
+      prepaidBalanceMicroUsd: 52_500_000,
+    });
+  });
+
   it("syncs auto-reload preferences through BillingGate, enforces mandatory monthly purchase cap in billed USD, and fails closed on 404/unavailable", async () => {
     const E = hostedEnv();
     const g = realAiBillingGate();

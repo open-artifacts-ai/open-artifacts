@@ -73,9 +73,9 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
 export const money = (n: number) =>
   Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
 
-/** The yearly total spread over twelve months, rounded to the cent. */
+/** The yearly total spread over twelve months, rounded down to the cent. */
 export const perMonth = (yearly: number) =>
-  Math.round((yearly / 12) * 100) / 100;
+  Math.floor((yearly * 100) / 12) / 100;
 
 export const WORDS = {
   /** After the price. */
@@ -93,6 +93,8 @@ export const WORDS = {
   hostedSignup:
     "Sign up with Google to get your own hosted instance right away.",
   note: "Solo is per account; Team and Business are per creator. A creator is someone who publishes or edits; viewers and commenters are free. Solo is free for 30 days, no card. Team starts with a 30-day trial when you invite someone. All paid plans include a Standard GDPR DPA and a default $0-overage hard spend cap (included credits plus optional prepaid rollover packs of $10 for 1,500 credits or $24 for 4,000 credits; model weights: DeepSeek v4.1 Flash 1214 = 1, GPT-6 Luna = 1, GPT-6.1 Terra = 4, Claude Sonnet 5.5 = 8).",
+  creditsNote:
+    "Prepaid rollover credit packs: $10 for 1,500 credits or $24 for 4,000 credits. Model weights: DeepSeek v4.1 Flash 1214 = 1, GPT-6 Luna = 1, GPT-6.1 Terra = 4, Claude Sonnet 5.5 = 8. All paid plans include a Standard GDPR DPA and a default $0-overage hard spend cap.",
 };
 
 /** What a paid plan shows in each billing period (the page opens on Yearly). */

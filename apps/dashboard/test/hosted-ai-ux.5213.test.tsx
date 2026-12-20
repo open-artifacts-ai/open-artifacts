@@ -861,6 +861,12 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       fireEvent.click(screen.getByRole("button", { name: /Ask @Assistant/i }));
       await screen.findByText("You’re out of AI credits");
       const alert = screen.getByRole("alert");
+      expect(alert.textContent ?? "").toContain(
+        "You’ve used all 200 AI credits included this month",
+      );
+      expect(alert.textContent ?? "").not.toContain(
+        "credits monthly AI credits",
+      );
       expect(
         within(alert).getByText(
           "Ask a workspace admin to add credits or upgrade.",
@@ -1037,8 +1043,10 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       expect(card).toBeTruthy();
       expect(within(card).getByText("1,500 credits")).toBeTruthy();
       expect(within(card).getByText("200 credits / mo")).toBeTruthy();
-      expect(within(card).getByText("400 credits / mo")).toBeTruthy();
-      expect(within(card).getByText("1,000 credits / mo")).toBeTruthy();
+      expect(within(card).getByText("400 credits / creator / mo")).toBeTruthy();
+      expect(
+        within(card).getByText("1,000 credits / creator / mo"),
+      ).toBeTruthy();
       expect(
         within(card).getAllByText("GDPR DPA · $0 overage cap"),
       ).toHaveLength(3);

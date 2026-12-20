@@ -1,5 +1,5 @@
 ---
-import { PLAN_GROUPS, PLAN_LIST } from "../../lib/pricing";
+import { PLAN_GROUPS, PLAN_LIST, WORDS } from "../../lib/pricing";
 import PlanIcon from "./PlanIcon.astro";
 import PlanValue from "./PlanValue.astro";
 
@@ -59,4 +59,5 @@ const shared = (values: (string | boolean)[]) =>
       </ul>
     </section>
   </div>
+  <p class="pp-credits-note">{WORDS.creditsNote}</p>
 </section>

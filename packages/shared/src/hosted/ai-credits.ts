@@ -50,6 +50,17 @@ export const AI_CREDIT_PACK_USD_VALUES = [10, 24] as const;
 export const AiCreditPackUsdSchema = z.union([z.literal(10), z.literal(24)]);
 export type AiCreditPackUsd = z.infer<typeof AiCreditPackUsdSchema>;
 
+/** Grandfathered legacy pack tiers ($5 / $20) accepted on confirmed top-up sync only. */
+export const AiConfirmedTopupPackUsdSchema = z.union([
+  z.literal(5),
+  z.literal(10),
+  z.literal(20),
+  z.literal(24),
+]);
+export type AiConfirmedTopupPackUsd = z.infer<
+  typeof AiConfirmedTopupPackUsdSchema
+>;
+
 export interface AiCreditPackSpec {
   packUsd: AiCreditPackUsd;
   amountCents: number;
@@ -80,6 +91,15 @@ export function getAiCreditPack(packUsd: AiCreditPackUsd): AiCreditPackSpec {
   return (
     AI_CREDIT_PACKS.find((p) => p.packUsd === packUsd) ?? AI_CREDIT_PACKS[0]
   );
+}
+
+/** Expected credit value (micro-USD) for any confirmed top-up pack, including grandfathered legacy $5/$20 grants. */
+export function expectedCreditMicroUsdForPackUsd(
+  packUsd: AiConfirmedTopupPackUsd,
+): number {
+  if (packUsd === 5) return 5 * MICRO_USD_PER_USD;
+  if (packUsd === 20) return 20 * MICRO_USD_PER_USD;
+  return getAiCreditPack(packUsd).creditMicroUsd;
 }
 
 /** Default auto-reload preferences (disabled = $0 overage cap until an admin opts in). */
@@ -123,7 +143,7 @@ export type AiCreditsCheckoutResponse = z.infer<
 /** One confirmed prepaid credit grant returned by BillingGate GET /ai/topups. */
 export const BillingConfirmedAiTopupSchema = z.object({
   grantId: z.string().min(1).max(128),
-  packUsd: AiCreditPackUsdSchema,
+  packUsd: AiConfirmedTopupPackUsdSchema,
   creditMicroUsd: z.number().int().positive().optional(),
   kind: z.enum(["prepaid_topup", "auto_reload"]).optional(),
   sessionId: z.string().min(1).max(128).optional(),

@@ -7,7 +7,6 @@ import {
 import { Button } from "@oa/ui/shadcn";
 import { useEffect, useRef, useState } from "react";
 import {
-  formatCreditCount,
   formatModelBadge,
   HOSTED_AI_MODEL_OPTIONS,
   modelWeightOf,
@@ -356,9 +355,10 @@ export function HostedAiCreditsExhaustedCard({
       </div>
       {!compact && (
         <p>
-          Your {planName} plan’s {formatCreditCount(included)} monthly AI
-          credits are used up (resets {resetLabel}). Buy a credit pack, upgrade
-          for more monthly credits, or connect your own local AI app for free.
+          You’ve used all {included.toLocaleString("en-US")} AI credits included
+          this month on {planName} (resets {resetLabel}). Buy a credit pack,
+          upgrade for more monthly credits, or connect your own local AI app for
+          free.
         </p>
       )}
       <div className="oa-ai-exhausted-actions">

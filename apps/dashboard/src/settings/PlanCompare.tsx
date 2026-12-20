@@ -555,7 +555,7 @@ export function PlanCompare({
                       return (
                         <TableCell
                           key={c}
-                          className={`text-center ${c === "team" ? TINT : ""}`}
+                          className={`whitespace-normal text-center ${c === "team" ? TINT : ""}`}
                         >
                           {text ? (
                             <span className="font-medium text-[var(--oa-success)] tabular-nums">

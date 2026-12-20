@@ -158,10 +158,10 @@ for (const width of [1440, 390]) {
         "#compare",
       );
       expect(await page.locator(".pp-2 .pp-trial").innerText()).toBe(
-        "View and export 400 days of audit history.",
+        "View and export 400 days of audit history. 1,000 AI credits/creator/mo, Standard GDPR DPA, $0 overage cap.",
       );
       const prices = page.locator(".pp-rate b");
-      const monthly = ["$1/mo", "$10/mo", "$25/mo", "Free"];
+      const monthly = ["$5/mo", "$10/mo", "$25/mo", "Free"];
       expect(await prices.allTextContents()).toEqual(monthly);
       expect(await page.locator("#self-host a").getAttribute("href")).toBe(
         "/docs/setup/",
@@ -189,6 +189,12 @@ for (const width of [1440, 390]) {
       ).toBe("true");
       expect(await page.locator("#pp-live").textContent()).toContain(
         "Team $100/yr per creator",
+      );
+      expect(await page.locator(".pp-credits-note").innerText()).toContain(
+        "$10 for 1,500 credits or $24 for 4,000 credits",
+      );
+      expect(await page.locator(".pp-credits-note").innerText()).toContain(
+        "DeepSeek v4.1 Flash 1214 = 1, GPT-6 Luna = 1, GPT-6.1 Terra = 4, Claude Sonnet 5.5 = 8",
       );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),

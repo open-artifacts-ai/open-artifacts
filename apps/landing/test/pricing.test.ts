@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { money, perMonth, priceStrings } from "../src/lib/pricing";
@@ -44,7 +44,7 @@ describe("pricing", () => {
       ...pricing.matchAll(/<b data-m="([^"]+)" data-y="([^"]+)">([^<]+)<\/b>/g),
     ].map((m) => [m[1], m[2], m[3]]);
     expect(amounts).toEqual([
-      ["$1", "$0.83", "$0.83"],
+      ["$5", "$4.16", "$4.16"],
       ["$10", "$8.33", "$8.33"],
       ["$25", "$20.83", "$20.83"],
     ]);
@@ -57,7 +57,7 @@ describe("pricing", () => {
       2,
     );
     expect(pricing).toContain(
-      'data-m="Billed monthly" data-y="$10 billed yearly">$10 billed yearly</i>',
+      'data-m="Billed monthly" data-y="$50 billed yearly">$50 billed yearly</i>',
     );
     expect(pricing).toContain(
       'data-m="Billed monthly" data-y="$100 per creator, billed yearly">$100 per creator, billed yearly</i>',
@@ -68,8 +68,9 @@ describe("pricing", () => {
     expect(pricing).toContain('<i class="bill">Open source, MIT</i>');
   });
 
-  it("keeps the strings in one place: the yearly total over twelve, to the cent", () => {
+  it("keeps the strings in one place: the yearly total over twelve, rounded down to the cent", () => {
     expect(perMonth(10)).toBe(0.83);
+    expect(perMonth(50)).toBe(4.16);
     expect(perMonth(100)).toBe(8.33);
     expect(perMonth(250)).toBe(20.83);
     expect(money(10)).toBe("$10");
@@ -171,5 +172,20 @@ describe("pricing", () => {
 
   it("has a sideways-scrolling wrapper with a sticky first column", () => {
     expect(pricing).toMatch(/class="tw"[^>]*tabindex="0"/);
+  });
+
+  it("shows prepaid rollover pack prices and 1/1/4/8 weights on standalone /pricing", () => {
+    const pricingPath = fileURLToPath(
+      new URL("../dist/pricing/index.html", import.meta.url),
+    );
+    if (!existsSync(pricingPath)) return;
+    const standalone = readFileSync(pricingPath, "utf8");
+    expect(standalone).toContain("$10 for 1,500 credits");
+    expect(standalone).toContain("$24 for 4,000 credits");
+    expect(standalone).toContain(
+      "DeepSeek v4.1 Flash 1214 = 1, GPT-6 Luna = 1, GPT-6.1 Terra = 4, Claude Sonnet 5.5 = 8",
+    );
+    expect(standalone).toContain("Standard GDPR DPA");
+    expect(standalone).toContain("$0-overage hard spend cap");
   });
 });

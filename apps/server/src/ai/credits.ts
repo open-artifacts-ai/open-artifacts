@@ -18,6 +18,7 @@ import {
   AI_CREDIT_AUTO_RELOAD_DEFAULTS,
   AI_CREDIT_PACKS,
   AI_MODEL_CREDIT_WEIGHTS,
+  type AiConfirmedTopupPackUsd,
   type AiCreditLedgerKind,
   type AiCreditPackUsd,
   type AiCreditsAutoReloadPatch,
@@ -27,6 +28,7 @@ import {
   type BillingStatus,
   type BillingTier,
   BillingTierSchema,
+  expectedCreditMicroUsdForPackUsd,
   getAiCreditPack,
   HOSTED_AI_DEFAULT_MODEL,
   type HostedAiCreditsExhaustedDetails,
@@ -106,8 +108,8 @@ export const MODEL_TARIFFS: Readonly<Record<string, ModelTariff>> =
  * Per-plan monthly included allowances in integer micro-USD (non-rollover):
  * - Free / Trial: $0.05 (50_000 micro-USD, 10 cr)
  * - Personal / Solo ($5/mo): $1.00 (1_000_000 micro-USD, 200 cr)
- * - Team ($10/member/mo): $2.00 / member (2_000_000 micro-USD, 400 cr per seat)
- * - Business ($25/member/mo): $5.00 / member (5_000_000 micro-USD, 1,000 cr per seat)
+ * - Team ($10/creator/mo): $2.00 / creator (2_000_000 micro-USD, 400 cr per seat)
+ * - Business ($25/creator/mo): $5.00 / creator (5_000_000 micro-USD, 1,000 cr per seat)
  */
 export const PLAN_MONTHLY_ALLOWANCE_MICRO_USD: Readonly<
   Record<BillingTier, { microUsd: number; perMember: boolean }>
@@ -1433,7 +1435,7 @@ export async function updateAutoReloadConfig(
 export interface CreditPrepaidTopUpInput {
   scopeId?: string;
   userId?: string | null;
-  packUsd: AiCreditPackUsd;
+  packUsd: AiConfirmedTopupPackUsd;
   creditMicroUsd?: number;
   /** Unique idempotency key (e.g. `billing:session:<cs_id>`). */
   idempotencyKey: string;
@@ -1475,7 +1477,7 @@ export async function creditPrepaidTopUp(
   const kind = input.kind ?? "prepaid_topup";
   const chargeMicroUsd = input.packUsd * MICRO_USD_PER_USD;
   const creditMicroUsd =
-    input.creditMicroUsd ?? getAiCreditPack(input.packUsd).creditMicroUsd;
+    input.creditMicroUsd ?? expectedCreditMicroUsdForPackUsd(input.packUsd);
 
   if (!Number.isSafeInteger(creditMicroUsd) || creditMicroUsd <= 0) {
     throw new ApiError(

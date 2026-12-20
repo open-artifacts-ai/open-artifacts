@@ -1,5 +1,5 @@
--- oa:additive-reviewed
--- oa:verify Rebuilds ai_credit_accounts keeping every column and row intact while widening ai_credit_accounts_pack_check to allow Offer v2 packs (10, 24) alongside legacy values (5, 20) and updating defaults to pack 10 and $24 monthly purchase cap (#5413). Existing 5/20 rows and >=5000000 caps remain valid.
+-- oa:non-additive
+-- oa:verify before: select count(*), coalesce(sum(prepaid_balance_micro_usd), 0) from ai_credit_accounts, and sqlite_master sql for ai_credit_accounts contains `auto_reload_pack_usd IN (5, 20)`. After: the same count and sum(prepaid_balance_micro_usd), every existing row unchanged, sqlite_master sql for ai_credit_accounts contains `auto_reload_pack_usd IN (5, 10, 20, 24)` with DEFAULT 10 and DEFAULT 24000000, no ai_credit_accounts_new table remains, and PRAGMA foreign_key_check(ai_credit_accounts) returns no rows.
 CREATE TABLE ai_credit_accounts_new (
 	scope_id TEXT PRIMARY KEY NOT NULL,
 	prepaid_balance_micro_usd INTEGER NOT NULL DEFAULT 0,

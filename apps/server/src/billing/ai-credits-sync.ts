@@ -19,7 +19,7 @@ import {
   type AiCreditsSyncResponse,
   type BillingConfirmedAiTopup,
   BillingConfirmedAiTopupsResponseSchema,
-  getAiCreditPack,
+  expectedCreditMicroUsdForPackUsd,
 } from "@oa/shared";
 import { z } from "zod";
 import {
@@ -179,7 +179,7 @@ export async function ingestConfirmedAiTopups(
   let creditedMicroUsd = 0;
 
   for (const grant of grants) {
-    const expectedMicroUsd = getAiCreditPack(grant.packUsd).creditMicroUsd;
+    const expectedMicroUsd = expectedCreditMicroUsdForPackUsd(grant.packUsd);
     const creditMicroUsd = grant.creditMicroUsd ?? expectedMicroUsd;
     if (creditMicroUsd !== expectedMicroUsd) {
       logWarn("billing_ai_topup_grant_mismatch", undefined, {
