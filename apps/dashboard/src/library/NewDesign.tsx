@@ -138,7 +138,7 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
             <Button
               type="submit"
               size="sm"
-              className="max-[640px]:min-h-9"
+              className="[@media(max-width:640px)]:min-h-9"
               disabled={!title.trim() || busy}
             >
               {busy ? "Creating…" : "Create Design"}

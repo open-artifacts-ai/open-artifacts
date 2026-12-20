@@ -185,6 +185,15 @@
   background: var(--sf-paper);
   flex: none;
 }
+.sf-opt:hover:not(
+    :disabled,
+    :has(:disabled),
+    [data-active="true"],
+    [aria-pressed="true"]
+  )
+  .sf-cb {
+  border-color: var(--oa-text-muted);
+}
 .sf-cb.round {
   border-radius: 50%;
 }

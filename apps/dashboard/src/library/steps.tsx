@@ -42,7 +42,7 @@ export function Step({
         {state === "done" && <span className="sr-only"> (done)</span>}
         {state === "cur" && <span className="sr-only"> (current step)</span>}
       </div>
-      <div className="col-start-2 grid min-w-0 gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
+      <div className="col-start-2 grid min-w-0 gap-[var(--oa-space-2)] [overflow-wrap:anywhere] text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
         {children}
       </div>
     </li>
