@@ -19,10 +19,6 @@
     "ASSETS": {
       "type": "assets"
     },
-    "ASSISTANT_AGENT": {
-      "className": "AssistantAgent",
-      "type": "durable_object_namespace"
-    },
     "AUDIT_TEAM_WINDOW_DAYS": {
       "type": "plain_text"
     },

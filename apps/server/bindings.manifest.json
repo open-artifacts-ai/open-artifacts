@@ -41,11 +41,6 @@
       "section": "browser",
       "reason": "Cloudflare Browser Rendering binding for server-side thumbnails; thumbnails stay off when omitted."
     },
-    "ASSISTANT_AGENT": {
-      "category": "optional_provisioned",
-      "section": "durable_objects",
-      "reason": "Per-member assistant and connector state behind ai.connectors."
-    },
     "BUS_HUB": {
       "category": "optional_provisioned",
       "section": "durable_objects",

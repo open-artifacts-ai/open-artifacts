@@ -43,7 +43,7 @@ import {
 } from "@oa/shared";
 import * as Y from "yjs";
 import type { Approval } from "../ai/assistant-agent.js";
-import { assistant } from "../ai/assistant-agent.js";
+import { assistant } from "../ai/assistant-stub.js";
 import {
   hostedAiAgentAttr,
   hostedAiRosterEntry,
