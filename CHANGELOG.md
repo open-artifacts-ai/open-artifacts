@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.551.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.550.0...v0.551.0) (2026-12-20)
+
+
+### Features
+
+* **slides:** real-time Live Presentation room & API behind slides.live_present ([#5256](https://github.com/open-artifacts-ai/open-artifacts/issues/5256) Slice 1) ([#5261](https://github.com/open-artifacts-ai/open-artifacts/issues/5261)) ([95daba1](https://github.com/open-artifacts-ai/open-artifacts/commit/95daba1b11a3746201948cc525ba05c2dc2d858e))
+
 ## [0.550.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.549.1...v0.550.0) (2026-12-20)
 
 
