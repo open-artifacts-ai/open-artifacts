@@ -5637,7 +5637,13 @@ export async function setThreadAgent(
       ? threadRows.find((x) => isHostedAiIdentity(x.identity))
       : undefined);
   if (!p) throw new ApiError("not_found", "Not found");
-  if (!(viewer.owner === true || viewer.userId === p.owner))
+  const isHosted = isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity);
+  const authRow = isHosted
+    ? (threadRows.find((x) => isHostedAiAgentKey(x.key)) ??
+      threadRows.find((x) => isHostedAiIdentity(x.identity)) ??
+      p)
+    : p;
+  if (!(viewer.owner === true || viewer.userId === authRow.owner))
     throw new ApiError(
       "forbidden",
       "Only the person whose agent it is, or the artifact's owner, can change this",
@@ -5648,7 +5654,7 @@ export async function setThreadAgent(
     for (const s of threadRows)
       if (s.key !== p.key && shadowedByRole(s, [p], lctx)) targets.push(s);
   }
-  if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
+  if (isHosted) {
     // setParticipantRemoved updates all canonical and legacy hosted-AI rows atomically in one RPC (#5415).
     targets.length = 0;
     targets.push({

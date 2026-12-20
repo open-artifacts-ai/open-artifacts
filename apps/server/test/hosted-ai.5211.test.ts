@@ -4378,5 +4378,65 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         await reply("Plain after re-mention", true);
       },
     );
+
+    it("denies a non-owner with a legacy hosted row from removing another user's canonical @Assistant (#5415)", async () => {
+      const { id, threadId, hosted, key } = await assistantThread("1");
+      const bobLegacyKey = await agentKey(id, bob.userId, {
+        namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+        name: HOSTED_AI_AGENT_NAME,
+      });
+      await runInDurableObject(
+        runtimeStub(
+          hosted,
+          id,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
+             values (?, ?, ?, ?, ?, 0, ?, ?)`,
+            threadId,
+            bobLegacyKey,
+            HOSTED_AI_AGENT_NAME,
+            bob.userId,
+            HOSTED_AI_IDENTITY_NAMESPACE,
+            JSON.stringify({
+              identityId: HOSTED_AI_IDENTITY_ID,
+              kind: HOSTED_AI_IDENTITY_KIND,
+            }),
+            new Date().toISOString(),
+          );
+        },
+      );
+      for (const targetKey of [bobLegacyKey, key]) {
+        const res = await api(
+          app as never,
+          R.commentThreadAgent(id, threadId, targetKey),
+          bob.cookie,
+          { method: "DELETE" },
+          hosted,
+        );
+        expect(res.status).toBe(403);
+      }
+      await runInDurableObject(
+        runtimeStub(
+          hosted,
+          id,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          const rows = state.storage.sql
+            .exec<{ key: string; removed: number }>(
+              "select key, removed from comment_participants where thread_id = ? order by key",
+              threadId,
+            )
+            .toArray();
+          expect(rows).toEqual(
+            [
+              { key, removed: 0 },
+              { key: bobLegacyKey, removed: 0 },
+            ].sort((a, b) => a.key.localeCompare(b.key)),
+          );
+        },
+      );
+    });
   });
 });
