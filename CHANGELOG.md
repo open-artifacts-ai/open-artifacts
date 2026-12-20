@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.562.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.561.0...v0.562.0) (2026-12-20)
+
+
+### Features
+
+* **billing,pricing,ai:** adopt Offer v2 pricing, credits, packs, multipliers, and DPA + $0-overage caps ([#5416](https://github.com/open-artifacts-ai/open-artifacts/issues/5416)) ([e5a5e67](https://github.com/open-artifacts-ai/open-artifacts/commit/e5a5e672cbf15dba43d69deab979e8b97c6a7aee))
+
+
+### Bug Fixes
+
+* **ai,comments:** stop @Assistant from bouncing back after removal ([#5415](https://github.com/open-artifacts-ai/open-artifacts/issues/5415)) ([#5417](https://github.com/open-artifacts-ai/open-artifacts/issues/5417)) ([c4c4695](https://github.com/open-artifacts-ai/open-artifacts/commit/c4c469544adabe3d69bcd5385c2a028b627dbf92))
+
 ## [0.561.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.560.0...v0.561.0) (2026-12-20)
 
 
