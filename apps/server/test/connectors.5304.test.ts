@@ -143,11 +143,12 @@ describe("personal connectors", () => {
     expect(connectorTools([]).tools).toEqual([]);
   });
   it("refuses connector reads and writes but allows member erasure while unbound", async () => {
-    for (const [method, body] of [
-      ["GET", undefined],
-      ["POST", input],
+    for (const [method, path, body] of [
+      ["GET", base, undefined],
+      ["POST", base, input],
+      ["GET", R.aiConnectorsOAuthCallback, undefined],
     ] as const) {
-      const res = await request(base, method, body, alice.cookie, unbound);
+      const res = await request(path, method, body, alice.cookie, unbound);
       expect(res.status).toBe(503);
       expect(await res.json()).toMatchObject({
         error: { code: "ai_unavailable" },
@@ -794,6 +795,41 @@ it("checks OAuth probe redirects and redacts failed remote responses", async () 
   expect(json).toMatchObject({ error: { code: "connector_unreachable" } });
   expect(JSON.stringify(json)).not.toContain("private-error");
 });
+
+it.each([
+  { bound: false, binding: unbound },
+  { bound: true, binding: on },
+])(
+  "answers @Assistant with ai.connectors enabled and AssistantAgent bound=$bound",
+  async ({ bound, binding }) => {
+    const run = vi.fn(async () => ({
+      choices: [{ message: { content: "Direct reply" } }],
+      usage: { prompt_tokens: 100, completion_tokens: 10 },
+    }));
+    const servers = vi.spyOn(AssistantAgent.prototype, "servers");
+    const step = vi.spyOn(AssistantAgent.prototype, "step").mockResolvedValue({
+      content: "Agent reply",
+      toolCalls: [],
+      usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 10 },
+      finishReason: "stop",
+    });
+    const e = { ...binding, AI: { run } as unknown as Ai } as Env;
+    const user = await getUser(e, alice.userId);
+    if (!user) throw new Error("Missing member");
+    const turn = await runHostedAiTurn({
+      env: e,
+      user,
+      caller: mintRequestCaller(callerOf(user)),
+      prompt: "@Assistant hello",
+      entryPoint: "comment_mention",
+      skipRateLimit: true,
+    });
+    expect(turn.reply).toBe(bound ? "Agent reply" : "Direct reply");
+    expect(servers).toHaveBeenCalledTimes(bound ? 1 : 0);
+    expect(step).toHaveBeenCalledTimes(bound ? 1 : 0);
+    expect(run).toHaveBeenCalledTimes(bound ? 0 : 1);
+  },
+);
 
 it("keeps attached connectors out of the original model path while the flag is off", async () => {
   const { calls } = mockServer();

@@ -704,6 +704,8 @@ export interface TurnReservation {
 }
 
 export interface SettleTurnInput {
+  /** Background continuations may never debit more than the reserved amount. */
+  limitToReservation?: boolean;
   reservationId: string | null;
   model: string;
   usage: TokenUsage;
@@ -1057,7 +1059,7 @@ export function createHostedAiMeter(
       }
 
       const reservation = await env.DB.prepare(
-        "SELECT id, scope_id, user_id, period_key, state FROM ai_credit_reservations WHERE id = ?1",
+        "SELECT id, scope_id, user_id, period_key, reserved_micro_usd, state FROM ai_credit_reservations WHERE id = ?1",
       )
         .bind(input.reservationId)
         .first<{
@@ -1065,6 +1067,7 @@ export function createHostedAiMeter(
           scope_id: string;
           user_id: string;
           period_key: string;
+          reserved_micro_usd: number;
           state: string;
         }>();
 
@@ -1127,7 +1130,9 @@ export function createHostedAiMeter(
           calc.inputTokens,
           calc.cachedInputTokens,
           calc.outputTokens,
-          calc.costMicroUsd,
+          input.limitToReservation
+            ? Math.min(reservation.reserved_micro_usd, calc.costMicroUsd)
+            : calc.costMicroUsd,
           idempotencyKey,
           metaJson,
           now,
