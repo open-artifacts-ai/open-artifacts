@@ -569,12 +569,13 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       .filter(plainFile);
     const before = new Map(pinned);
     const writers = await reader.writers(files);
-    const ids = [
-      ...new Set([...pids, ...Array.from(writers?.values() ?? []).flat()]),
-    ];
+    const ids = validPids([
+      ...pids,
+      ...Array.from(writers?.values() ?? []).flat(),
+    ]);
     const snapshot = observedProcesses(
       ids,
-      await reader.processes(ids),
+      ids.length ? await reader.processes(ids) : new Map<number, Proc>(),
       before,
     );
     return inspection(snapshot, files, writers);
@@ -1775,25 +1776,29 @@ export function psRowsAsync(
   const valid = validPids(pids);
   if (!valid.length) return Promise.resolve(new Map<number, Proc>());
   return new Promise((resolve) => {
-    execFile(
-      systemTool("ps"),
-      psArgs(valid),
-      psOptions(platform),
-      (err, text, stderr) => {
-        const stdout = String(text ?? "");
-        const errText = String(stderr ?? "");
-        // Unlike execFileSync, execFile reports the exit status in code.
-        if (err) {
-          if (err.code !== 1 || err.signal || err.killed)
-            return resolve(undefined);
-          // An argument/usage error (e.g. procps "process ID out of range")
-          // exits 1 with empty stdout and non-empty stderr: treat as
-          // inconclusive, never as "all PIDs exited".
-          if (!stdout.trim() && errText.trim()) return resolve(undefined);
-        }
-        resolve(parsePsRows(stdout));
-      },
-    );
+    try {
+      execFile(
+        systemTool("ps"),
+        psArgs(valid),
+        psOptions(platform),
+        (err, text, stderr) => {
+          const stdout = String(text ?? "");
+          const errText = String(stderr ?? "");
+          // Unlike execFileSync, execFile reports the exit status in code.
+          if (err) {
+            if (err.code !== 1 || err.signal || err.killed)
+              return resolve(undefined);
+            // An argument/usage error (e.g. procps "process ID out of range")
+            // exits 1 with empty stdout and non-empty stderr: treat as
+            // inconclusive, never as "all PIDs exited".
+            if (!stdout.trim() && errText.trim()) return resolve(undefined);
+          }
+          resolve(parsePsRows(stdout));
+        },
+      );
+    } catch {
+      resolve(undefined);
+    }
   });
 }
 

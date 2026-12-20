@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Hello } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAnnounced } from "../src/announced.ts";
-import type { Proc } from "../src/codex-attest.ts";
+import { codexAttestor, type Proc } from "../src/codex-attest.ts";
 import { daemonHarness, hello, stopAll } from "./helpers.ts";
 
 const FAKE_TIMERS = [
@@ -110,6 +110,7 @@ describe("Codex relockTick with offline announced.json records (#5276)", () => {
     });
 
     const events: { event: string; fields?: Record<string, unknown> }[] = [];
+    let wakePasses = 0;
     const d = await daemonHarness({
       attest: undefined,
       announcedFile,
@@ -123,6 +124,9 @@ describe("Codex relockTick with offline announced.json records (#5276)", () => {
         procs: liveRows,
         sweepProcs,
         holding: (pairs) => pairs.map(({ pid }) => pid === P),
+        onWakePass: () => {
+          wakePasses++;
+        },
         platform: "linux",
         lockEvery: 1,
         relockEvery: 15,
@@ -152,6 +156,7 @@ describe("Codex relockTick with offline announced.json records (#5276)", () => {
       expect(d.daemon.agents.byRef(LIVE_THREAD)?.live).toBe(true);
     }
 
+    expect(wakePasses).toBe(2);
     expect(seenSweepPids.length).toBeGreaterThan(0);
     for (const pids of seenSweepPids) {
       expect(pids.every((pid) => Number.isInteger(pid) && pid > 0)).toBe(true);
@@ -181,6 +186,7 @@ describe("Codex relockTick with offline announced.json records (#5276)", () => {
 
     const sweepProcs = vi.fn(async () => undefined);
     const events: { event: string; fields?: Record<string, unknown> }[] = [];
+    let wakePasses = 0;
     const d = await daemonHarness({
       attest: undefined,
       announcedFile,
@@ -194,6 +200,9 @@ describe("Codex relockTick with offline announced.json records (#5276)", () => {
         procs: liveRows,
         sweepProcs,
         holding: (pairs) => pairs.map(({ pid }) => pid === P),
+        onWakePass: () => {
+          wakePasses++;
+        },
         platform: "linux",
         lockEvery: 1,
         relockEvery: 15,
@@ -211,10 +220,88 @@ describe("Codex relockTick with offline announced.json records (#5276)", () => {
       expect(d.daemon.agents.byRef(LIVE_THREAD)?.live).toBe(true);
     }
 
+    expect(wakePasses).toBe(1);
     expect(sweepProcs).toHaveBeenCalled();
     const notLiveEvents = events.filter(
       (e) => e.event === "codex_liveness" && e.fields?.state === "not_live",
     );
     expect(notLiveEvents).toEqual([]);
+  });
+
+  it("sweep() filters invalid PIDs directly before calling inspect", async () => {
+    const home = codexFixture();
+    const liveRows = (pids: number[]) =>
+      new Map(
+        pids.flatMap((pid): [number, Proc][] =>
+          pid === P
+            ? [[P, { ppid: 1, start: START, comm: "/opt/codex/bin/codex" }]]
+            : pid === ADAPTER
+              ? [[ADAPTER, { ppid: P, start: START, comm: "node" }]]
+              : [],
+        ),
+      );
+    const attestor = codexAttestor({
+      home,
+      procs: liveRows,
+      holding: (pairs) => pairs.map(({ pid }) => pid === P),
+      platform: "linux",
+      retryMs: 0,
+    });
+    expect((await attestor.attest(codexHello())).ok).toBe(true);
+
+    const inspect = vi.fn((pids: number[]) => liveRows(pids));
+    const still = attestor.sweep(
+      [
+        { thread: LIVE_THREAD, pid: P, live: true },
+        { thread: OFFLINE_THREAD, pid: 0, live: false },
+        {
+          thread: "01a1c9a0-ffff-7c2e-9c0d-4b6e1f2a3b4c",
+          pid: -5,
+          live: false,
+        },
+      ],
+      true,
+      inspect,
+    );
+    expect(inspect).toHaveBeenCalledExactlyOnceWith([P]);
+    expect(still.has(LIVE_THREAD)).toBe(true);
+    expect(still.has(OFFLINE_THREAD)).toBe(false);
+  });
+
+  it("inspectWindows() filters invalid explicit and writer PIDs before calling reader.processes()", async () => {
+    const home = codexFixture();
+    const lockPath = join(home, "thread-writer-locks", `${LIVE_THREAD}.lock`);
+    const processes = vi.fn(
+      async (pids: number[]) =>
+        new Map(
+          pids.map((pid) => [
+            pid,
+            { ppid: 1, start: START, comm: "C:\\codex\\codex.exe" },
+          ]),
+        ),
+    );
+    const writers = vi.fn(
+      async () =>
+        new Map<string, number[]>([
+          [lockPath, [P, 0, -2, Number.NaN, Number.POSITIVE_INFINITY, 4.5]],
+        ]),
+    );
+    const attestor = codexAttestor({
+      home,
+      platform: "win32",
+      windows: { processes, writers },
+      retryMs: 0,
+    });
+    expect(attestor.inspectWindows).toBeDefined();
+    await attestor.inspectWindows?.(
+      [LIVE_THREAD],
+      [0, -1, 1.5, Number.NaN, Number.NEGATIVE_INFINITY, ADAPTER, P],
+    );
+    expect(processes).toHaveBeenCalledExactlyOnceWith([ADAPTER, P]);
+
+    processes.mockClear();
+    writers.mockResolvedValueOnce(new Map([[lockPath, [0, -3]]]));
+    await attestor.inspectWindows?.([LIVE_THREAD], [0, -1, Number.NaN]);
+    expect(processes).not.toHaveBeenCalled();
   });
 });

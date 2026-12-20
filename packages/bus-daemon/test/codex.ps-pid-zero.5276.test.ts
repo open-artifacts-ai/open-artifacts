@@ -80,6 +80,24 @@ describe("psRows / psRowsAsync PID filtering and error handling (#5276)", () => 
     expect(rows?.size).toBe(1);
   });
 
+  it("psRowsAsync returns undefined when execFile throws synchronously (e.g. E2BIG)", async () => {
+    mocks.execFile.mockImplementation(() => {
+      throw Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" });
+    });
+    await expect(psRowsAsync([42], "linux")).resolves.toBeUndefined();
+  });
+
+  it("psRowsAsync returns undefined on Buffer-valued stderr with empty Buffer stdout", async () => {
+    mocks.execFile.mockImplementation((_file, _args, _opts, done) =>
+      done(
+        { code: 1 },
+        Buffer.from(""),
+        Buffer.from("error: process ID out of range\n"),
+      ),
+    );
+    await expect(psRowsAsync([42], "linux")).resolves.toBeUndefined();
+  });
+
   it("psRows filters pid <= 0, non-integer, and non-finite PIDs before invoking ps", () => {
     if (process.platform === "win32") return;
     mocks.execFileSync.mockReturnValue(`42 1 ${ROW.start} ${ROW.comm}\n`);
@@ -98,6 +116,11 @@ describe("psRows / psRowsAsync PID filtering and error handling (#5276)", () => 
       "pid=,ppid=,lstart=,comm=",
       "-p",
       "42",
+    ]);
+    expect(mocks.execFileSync.mock.calls[0]?.[2]?.stdio).toEqual([
+      "ignore",
+      "pipe",
+      "pipe",
     ]);
     expect(rows?.get(42)).toEqual(ROW);
   });
@@ -119,7 +142,35 @@ describe("psRows / psRowsAsync PID filtering and error handling (#5276)", () => 
       throw err;
     });
     const rows = psRows([42]);
+    expect(mocks.execFileSync.mock.calls[0]?.[2]?.stdio).toEqual([
+      "ignore",
+      "pipe",
+      "pipe",
+    ]);
     expect(rows).toBeUndefined();
+  });
+
+  it("psRows handles Buffer-valued stderr and stdout on exit 1", () => {
+    if (process.platform === "win32") return;
+    mocks.execFileSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error("Command failed"), {
+        status: 1,
+        stdout: Buffer.from(""),
+        stderr: Buffer.from("error: process ID out of range\n"),
+      });
+    });
+    expect(psRows([42])).toBeUndefined();
+
+    mocks.execFileSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error("Command failed"), {
+        status: 1,
+        stdout: Buffer.from(`42 1 ${ROW.start} ${ROW.comm}\n`),
+        stderr: Buffer.from(""),
+      });
+    });
+    const rows = psRows([42, 999999]);
+    expect(rows?.get(42)).toEqual(ROW);
+    expect(rows?.size).toBe(1);
   });
 
   it("psRows returns an empty Map when ps exits 1 with empty stdout and empty stderr", () => {
