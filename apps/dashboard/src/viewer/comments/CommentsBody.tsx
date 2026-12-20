@@ -1051,20 +1051,32 @@ function CommentComposer({
   const toggleNotify = (key: string) => {
     const isEphemeralHostedMention =
       key === HOSTED_AI_AGENT_KEY && mentionedNow.includes(key);
+    const isHostedPageAgent =
+      key === HOSTED_AI_AGENT_KEY && key === pageAgentKey;
     if (mentionExcluded.has(key)) {
       setMentionExcluded((cur) => {
         const next = new Set(cur);
         next.delete(key);
         return next;
       });
-      if (!isEphemeralHostedMention && notifyBase?.excluded.has(key))
+      if (
+        (!isEphemeralHostedMention || isHostedPageAgent) &&
+        notifyBase?.excluded.has(key)
+      )
         notifyBase.onToggle(key);
       return;
     }
     const ephemeralHosted =
       isEphemeralHostedMention ||
       (key === HOSTED_AI_AGENT_KEY && notifyBase?.cannotRemove?.has(key));
-    if (!ephemeralHosted && notifyBase?.recipients.some((r) => r.key === key)) {
+    if (isHostedPageAgent && isEphemeralHostedMention) {
+      // New-thread @Assistant page agent: propagate untick to usePageAgentChip
+      // so notifyPageAgent: false sticks even after deleting @Assistant (#5424).
+      if (!notifyBase?.excluded.has(key)) notifyBase?.onToggle(key);
+    } else if (
+      !ephemeralHosted &&
+      notifyBase?.recipients.some((r) => r.key === key)
+    ) {
       notifyBase.onToggle(key);
       return;
     }

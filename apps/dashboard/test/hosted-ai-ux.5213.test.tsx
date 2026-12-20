@@ -797,6 +797,130 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       },
     );
 
+    it("persists notifyPageAgent: false after typing, unticking, and deleting @Assistant in a new-thread composer (#5424)", async () => {
+      const sent = vi.fn();
+      const hostedPageAgent = {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Assistant",
+        for: "Leo",
+        me: true,
+        hosted: true as const,
+        linked: true,
+      };
+      server.use(
+        http.get("*/api/v1/artifacts/art_1", () =>
+          HttpResponse.json({
+            id: "art_1",
+            title: "Doc",
+            pageAgent: hostedPageAgent,
+          }),
+        ),
+        http.get("*/api/v1/artifacts/art_1/agents", () =>
+          HttpResponse.json([HOSTED_AGENT]),
+        ),
+        http.post("*/api/v1/artifacts/art_1/comments", async ({ request }) => {
+          const body = await request.json();
+          sent(body);
+          return HttpResponse.json(
+            {
+              id: "th_new",
+              anchor: { kind: "note" },
+              resolved: false,
+              comments: [],
+            },
+            { status: 201 },
+          );
+        }),
+      );
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      qc.setQueryData(qk.me, {
+        user: {
+          id: "u_leo",
+          email: "leo@example.com",
+          name: "Leo Urbina",
+          role: "owner",
+        },
+        displayName: "Leo Urbina",
+        handle: "leo",
+        suggestedName: null,
+        needsDisplayName: false,
+        commentEmail: true,
+        nameHiddenAs: null,
+        flags: { [HOSTED_AI_FLAG]: true },
+        inbox: { needsYou: 0, unreadUpdates: 0, openDecisions: 0 },
+        auth: {
+          method: "access",
+          readOnly: false,
+          cap: null,
+          expiresAt: null,
+        },
+        instance: { hosted: true },
+        canConnect: true,
+        busOn: false,
+      });
+      qc.setQueryData(qk.artifact("art_1"), {
+        id: "art_1",
+        title: "Doc",
+        pageAgent: hostedPageAgent,
+      });
+      const fakeApi = makeFakeCommentsApi([], {
+        onCreate: (b: unknown) => {
+          sent(b);
+          return Promise.resolve({
+            id: "th_new",
+            anchor: { kind: "note" },
+            resolved: false,
+            comments: [],
+          });
+        },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <CommentsProvider value={fakeApi as never}>
+            <CommentsBody />
+          </CommentsProvider>
+        </QueryClientProvider>,
+      );
+
+      const box = screen.getByRole("textbox", {
+        name: "Comment on the whole page",
+      });
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: "@Assistant check this" } });
+      await waitFor(() =>
+        expect(
+          box
+            .closest("[data-oa-composer]")
+            ?.querySelector("[data-notify-trigger] [data-hosted-ai-mark]"),
+        ).toBeTruthy(),
+      );
+
+      // Untick @Assistant while mentioned, then delete @Assistant from the text.
+      const trigger = box
+        .closest("[data-oa-composer]")
+        ?.querySelector("[data-notify-trigger]");
+      if (!trigger) throw new Error("Missing notify trigger");
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+      const menu = within(await screen.findByRole("menu"));
+      const item = menu.getByRole("menuitemcheckbox", {
+        name: /Assistant.*mentioned/,
+      });
+      expect(item.getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(item);
+      expect(item.getAttribute("aria-checked")).toBe("false");
+      fireEvent.keyDown(item, { key: "Escape" });
+
+      fireEvent.change(box, { target: { value: "Just a human note" } });
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+      const payload = sent.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(payload.notifyPageAgent).toBe(false);
+      expect(payload.mentions).toBeUndefined();
+      expect(payload.pageAgent).toBeUndefined();
+    });
+
     it("keeps @Assistant visible at index 0 with presence ON, selects matching option on ArrowDown/ArrowUp/Enter, and renders exhausted recovery on exact server message", async () => {
       mountHosted(
         "/",

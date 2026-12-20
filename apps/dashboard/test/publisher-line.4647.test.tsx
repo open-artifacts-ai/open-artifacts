@@ -59,6 +59,7 @@ function show(
     pageAgent?: PageAgent;
     override?: PageAgent | null;
     roster?: ArtifactAgent[];
+    rosterHandler?: () => Response | Promise<Response>;
     p?: Publisher;
   } = {},
 ) {
@@ -72,7 +73,9 @@ function show(
   };
   server.use(
     http.get(`*${R.artifactAgents(page.id)}`, () =>
-      HttpResponse.json(options.roster ?? [current]),
+      options.rosterHandler
+        ? options.rosterHandler()
+        : HttpResponse.json(options.roster ?? [current]),
     ),
   );
   const onVersions = vi.fn();
@@ -185,7 +188,7 @@ it("does not borrow a similarly named session's harness or machine when offline"
       },
     ],
   });
-  expect(within(sheet).getByText("Offline")).toBeVisible();
+  expect(await within(sheet).findByText("Offline")).toBeVisible();
   expect(sheet).not.toHaveTextContent(/Cursor|acme-studio/);
   fireEvent.click(within(sheet).getByRole("button", { name: "Relink" }));
   await within(sheet).findByText("Cursor");
@@ -391,4 +394,71 @@ it("picks @Assistant in the Relink picker and sends HOSTED_AI_AGENT_KEY (#5424)"
   await vi.waitFor(() => {
     expect(sent).toEqual([{ agentKey: HOSTED_AI_AGENT_KEY }]);
   });
+});
+
+it("keeps @Assistant presence neutral while roster read is pending or failed, and shows Offline/Relink only when confirmed unavailable (#5424)", async () => {
+  const assistantPageAgent: PageAgent = {
+    key: HOSTED_AI_AGENT_KEY,
+    name: HOSTED_AI_AGENT_NAME,
+    me: true,
+    for: "Ada",
+    hosted: true,
+    linked: true,
+    product: HOSTED_AI_ATTRIBUTION_PRODUCT,
+  };
+  const page = arts[0];
+  if (!page) throw Error("missing page");
+
+  // 1. Pending roster read -> neutral (no dot, no badge, outline Change)
+  let resolveRoster: ((res: Response) => void) | undefined;
+  const { sheet } = show({
+    pageAgent: assistantPageAgent,
+    override: undefined,
+    p: { ...publisher, agent: null },
+    rosterHandler: () =>
+      new Promise<Response>((resolve) => {
+        resolveRoster = resolve;
+      }),
+  });
+  const ui = within(sheet);
+  expect(ui.queryByText("Online")).toBeNull();
+  expect(ui.queryByText("Offline")).toBeNull();
+  expect(ui.getByRole("button", { name: "Change" })).toBeVisible();
+  expect(ui.queryByRole("button", { name: "Relink" })).toBeNull();
+
+  // Resolve with confirmed empty roster -> Offline + Relink
+  await vi.waitFor(() => expect(resolveRoster).toBeDefined());
+  resolveRoster?.(HttpResponse.json([]));
+  expect(await ui.findByText("Offline")).toBeVisible();
+  expect(ui.getByRole("button", { name: "Relink" })).toBeVisible();
+});
+
+it("keeps @Assistant presence neutral when roster read fails (#5424)", async () => {
+  const assistantPageAgent: PageAgent = {
+    key: HOSTED_AI_AGENT_KEY,
+    name: HOSTED_AI_AGENT_NAME,
+    me: true,
+    for: "Ada",
+    hosted: true,
+    linked: true,
+    product: HOSTED_AI_ATTRIBUTION_PRODUCT,
+  };
+  const page = arts[0];
+  if (!page) throw Error("missing page");
+  let failed = false;
+  const { sheet } = show({
+    pageAgent: assistantPageAgent,
+    override: undefined,
+    p: { ...publisher, agent: null },
+    rosterHandler: () => {
+      failed = true;
+      return HttpResponse.json({ error: "boom" }, { status: 500 });
+    },
+  });
+  const ui = within(sheet);
+  await vi.waitFor(() => expect(failed).toBe(true));
+  expect(ui.queryByText("Online")).toBeNull();
+  expect(ui.queryByText("Offline")).toBeNull();
+  expect(ui.getByRole("button", { name: "Change" })).toBeVisible();
+  expect(ui.queryByRole("button", { name: "Relink" })).toBeNull();
 });

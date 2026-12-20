@@ -1585,22 +1585,26 @@ export const useRelinkAgent = (artifactId: string) => {
         .getQueryData<ArtifactAgent[]>(["comment-agents", artifactId])
         ?.find((a) => a.key === agentKey && a.owner === null);
       if (agentKey !== null && !agent) return;
-      edit<ArtifactSummary>(qk.artifact(artifactId), (page) => ({
-        ...page,
-        linkedAgent: agent
+      edit<ArtifactSummary>(qk.artifact(artifactId), (page) => {
+        const next: ArtifactSummary["linkedAgent"] = agent
           ? {
               key: agent.key,
               name: agent.name,
               me: true,
               for: qc.getQueryData<Me>(qk.me)?.user.name ?? "Member",
               ...(agent.hosted ? { hosted: true } : {}),
-              linked: agent.linked,
+              linked: agent.hosted ? true : agent.linked,
               product: agent.product,
               appKind: agent.appKind,
               animal: agent.animal,
             }
-          : null,
-      }));
+          : null;
+        return {
+          ...page,
+          linkedAgent: next,
+          pageAgent: next ?? undefined,
+        };
+      });
     },
     // The PUT returns 204. Fetch the server's resolved roster entry.
     onSuccess: () => {

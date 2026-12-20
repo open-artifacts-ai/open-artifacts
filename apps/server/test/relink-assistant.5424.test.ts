@@ -388,6 +388,34 @@ describe.each([
     );
     expect([403, 404]).toContain(rPut.status);
 
+    // Even with an editor share, an outside member or guest fails closed with 400 on PUT hosted:assistant.
+    const editId = await createPage(OUTSIDE_ON, "outside-editor-acl");
+    await putShare(OUTSIDE_ON, owner.member, editId, {
+      email: outsider.member.email,
+      role: "editor",
+    });
+    await putShare(OUTSIDE_ON, owner.member, editId, {
+      email: guest.member.email,
+      role: "editor",
+    });
+    const oPut = await api(
+      app,
+      R.artifactLinkedAgent(editId),
+      outsider.cookie,
+      { method: "PUT", body: { agentKey: HOSTED_AI_AGENT_KEY } },
+      OUTSIDE_ON,
+    );
+    expect(oPut.status).toBe(400);
+    const gPut = await api(
+      app,
+      R.artifactLinkedAgent(editId),
+      guest.cookie,
+      { method: "PUT", body: { agentKey: HOSTED_AI_AGENT_KEY } },
+      OUTSIDE_ON,
+    );
+    // Guests are blocked at the route layer (404) or fail closed with 400 in relinkAgent.
+    expect([400, 404]).toContain(gPut.status);
+
     // Guest and outside member never see @Assistant.
     const gView = await api(app, R.artifact(id), guest.cookie, {}, OUTSIDE_ON);
     expect(gView.status).toBe(200);
@@ -579,6 +607,47 @@ describe.each([
         }),
       ]),
     );
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(hub.asked).toHaveLength(0);
+
+    // 7. notifyPageAgent: false suppresses body-text @Assistant wakeup when no explicit mention is sent.
+    spy.mockClear();
+    const rBodySuppressed = await api(
+      app,
+      R.comments(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          anchor: { kind: "note" },
+          body: "Hey @Assistant ignore this",
+          notifyPageAgent: false,
+        },
+      },
+      hubEnv,
+    );
+    expect(rBodySuppressed.status).toBe(201);
+    const tBodySuppressed = (await rBodySuppressed.json()) as CommentThread;
+    expect(tBodySuppressed.comments[0]?.mentions ?? []).toHaveLength(0);
+    expect(spy).not.toHaveBeenCalled();
+
+    // 8. Explicit mentions: [{ key: HOSTED_AI_AGENT_KEY }] still invokes @Assistant even with notifyPageAgent: false.
+    const rExplicit = await api(
+      app,
+      R.comments(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          anchor: { kind: "note" },
+          body: "Hey @Assistant answer this",
+          mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+          notifyPageAgent: false,
+        },
+      },
+      hubEnv,
+    );
+    expect(rExplicit.status).toBe(201);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(hub.asked).toHaveLength(0);
   });

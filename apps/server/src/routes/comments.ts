@@ -880,6 +880,7 @@ export function mountComments(app: AppType): void {
     const bodyHostedMention =
       !explicitHostedMention &&
       eligibleForHostedAi &&
+      raw.data.notifyPageAgent !== false &&
       bodyMentionsHostedAi(raw.data.body);
     const hostedAiOn =
       eligibleForHostedAi &&

@@ -487,11 +487,16 @@ function RelinkPopoverContent({
   const liveMatch = pageAgent
     ? agents.find((a) => a.key === pageAgent.key)
     : undefined;
-  const isOnline = liveMatch
+  // Keep presence neutral (no dot, no badge, outline Change) until a roster
+  // read confirms availability or unavailability (#5424 / Design HOLD).
+  const isOnline: boolean | undefined = liveMatch
     ? liveMatch.state === "online" || liveMatch.online === true
-    : false;
+    : agentsQ.isSuccess
+      ? false
+      : undefined;
+  const isConfirmedOffline = isOnline === false;
   const lastSeen =
-    !isOnline && liveMatch?.lastActiveAt
+    isConfirmedOffline && liveMatch?.lastActiveAt
       ? relativeTime(liveMatch.lastActiveAt)
       : null;
   return (
@@ -517,12 +522,12 @@ function RelinkPopoverContent({
               detail={`${pageAgent.me ? "Your agent" : `${pageAgent.for}’s agent`}${lastSeen ? ` · Last seen ${lastSeen}` : ""}`}
             />
             <ShButton
-              variant={isOnline ? "outline" : "default"}
+              variant={isConfirmedOffline ? "default" : "outline"}
               size="sm"
-              className={`h-7 shrink-0 rounded-[6px] px-2.5 text-[12px] leading-none shadow-none ${isOnline ? "border-[var(--oa-border)] bg-[var(--oa-surface)] text-[var(--oa-text)] hover:border-[var(--oa-border-strong)] hover:bg-[var(--oa-surface-2)] dark:bg-[var(--oa-surface)] dark:hover:bg-[var(--oa-surface-2)]" : PRIMARY_ACTION}`}
+              className={`h-7 shrink-0 rounded-[6px] px-2.5 text-[12px] leading-none shadow-none ${isConfirmedOffline ? PRIMARY_ACTION : "border-[var(--oa-border)] bg-[var(--oa-surface)] text-[var(--oa-text)] hover:border-[var(--oa-border-strong)] hover:bg-[var(--oa-surface-2)] dark:bg-[var(--oa-surface)] dark:hover:bg-[var(--oa-surface-2)]"}`}
               onClick={() => setView("picker")}
             >
-              {isOnline ? "Change" : "Relink"}
+              {isConfirmedOffline ? "Relink" : "Change"}
             </ShButton>
           </div>
         ) : (
