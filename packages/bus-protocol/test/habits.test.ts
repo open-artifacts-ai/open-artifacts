@@ -6,6 +6,7 @@ import {
   BRIEF_RULES,
   BRIEF_RULES_MAX_BYTES,
   briefRulesBytes,
+  MEMORY_RULES,
 } from "../src/habits.ts";
 
 describe("the brief rules (#3043)", () => {
@@ -98,3 +99,16 @@ describe("the brief rules (#3043)", () => {
     expect(BRIEF_RULES).not.toContain("\u2014");
   });
 });
+
+it.each([BRIEF_RULES, MEMORY_RULES])(
+  "routes ephemeral drafts to the linked parent within budget (#5302, %#)",
+  (brief) => {
+    expect(brief).toContain(
+      "Ephemeral subagents: never publish pages or post Asks (unlinked). Return drafts to the linked parent.",
+    );
+    expect(new TextEncoder().encode(brief).byteLength).toBeLessThanOrEqual(
+      BRIEF_RULES_MAX_BYTES,
+    );
+    expect(brief).not.toContain("\u2014");
+  },
+);
