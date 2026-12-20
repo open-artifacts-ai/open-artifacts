@@ -23,14 +23,16 @@ import {
   readWithRetry,
 } from "./provider-read.ts";
 
-// npm registry CDN propagation lag can return 404 for ~20-35s after a
-// successful publish (observed on v0.539.1 and v0.540.0). Delay the first read 20s,
-// then allow up to 80s of backoff for missing versions inside the 120s cap.
+// npm recorded v0.568.0 157s after CLI success (#5442) and v0.555.1 308s later
+// than its publish command (#5390). The longest observed delay was 309s.
+// Only an exact-version 404 gets the longer schedule. The first delay plus
+// 350s of nominal backoff leaves room for jitter and reads inside seven minutes.
 export const INITIAL_DELAY_MS = 20_000;
 export const PROPAGATION_RETRY_MS = [
-  1000, 2000, 4000, 8000, 10000, 15000, 20000, 20000,
+  1000, 2000, 4000, 8000, 10000, 15000, 20000, 20000, 30000, 30000, 30000,
+  60000, 60000, 60000,
 ] as const;
-export const PROPAGATION_WAIT_CAP_MS = 120_000;
+export const PROPAGATION_WAIT_CAP_MS = 420_000;
 
 const PACKAGE = `${PINS.registry}/${PINS.packageName.replace("/", "%2F")}`;
 export type Publication = {
