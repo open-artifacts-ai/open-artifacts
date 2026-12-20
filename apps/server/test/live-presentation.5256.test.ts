@@ -1550,4 +1550,60 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
     vSock.ws.close(1000);
     sSock.ws.close(1000);
   });
+
+  it("reads heartbeat viewerCount after armAt so disconnects during armAt are excluded", async () => {
+    const id = await publishDeck("public");
+    await setDoFlag(FLAG_ON_ENV, id, true);
+    const stub = doStub(FLAG_ON_ENV, id);
+    const t0 = Date.now() + 60_000;
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+    });
+
+    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+    });
+    const started = LivePresentationResponseSchema.parse(
+      await startRes.json(),
+    ).presentation;
+    if (!started) throw new Error("expected started");
+
+    const vSock = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await vSock.next()).type).toBe("hello");
+    expect((await vSock.next()).type).toBe("live_presentation");
+
+    await inDo(stub, async (instance, state) => {
+      state.storage.sql.exec("delete from index_job");
+      await state.storage.deleteAlarm();
+      const origSetAlarm = state.storage.setAlarm.bind(state.storage);
+      let detached = false;
+      state.storage.setAlarm = async (at: number | Date) => {
+        if (!detached) {
+          detached = true;
+          for (const ws of state.getWebSockets("~ev:lp")) {
+            const meta = ws.deserializeAttachment() as Record<string, unknown>;
+            const { lp: _lp, ...rest } = meta;
+            ws.serializeAttachment(rest);
+          }
+        }
+        return origSetAlarm(at);
+      };
+
+      const res = await instance.livePresentationAction(
+        {
+          action: "heartbeat",
+          sessionId: started.sessionId,
+          expectedVersion: started.version,
+        },
+        { userId: owner.userId, name: "Alice Presenter", role: "owner" },
+      );
+      state.storage.setAlarm = origSetAlarm;
+      expect(detached).toBe(true);
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.presentation?.viewerCount).toBe(0);
+    });
+
+    vSock.ws.close(1000);
+  });
 });

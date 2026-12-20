@@ -610,11 +610,10 @@ export class LivePresentationRoom {
         updatedAt,
       };
       this.kv.put(LIVE_PRESENT_STATE_KEY, next);
-      const count = this.viewerCount();
       await this.deps.armAt(updatedAt + LIVE_PRESENTATION_IDLE_MS);
       return {
         ok: true,
-        presentation: toWireState(next, true, count, true),
+        presentation: toWireState(next, true, this.viewerCount(), true),
       };
     }
 
