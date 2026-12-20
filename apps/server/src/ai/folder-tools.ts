@@ -25,7 +25,7 @@ const rename = RenameFolderToolInputSchema.extend({
 const tools = {
   create_folder: [
     create,
-    "Create a folder only when requested. Default to My Artifacts. Use an existing parentId or spaceId only for an explicitly requested destination. A child inherits its parent’s audience. Use 1 to 120 characters without a slash.",
+    "Create a folder only when requested. Omit spaceId and parentId for the owner's personal space. Use an existing parentId or spaceId only for an explicitly requested destination. A child inherits its parent’s audience. Use 1 to 120 characters without a slash.",
   ],
   rename_folder: [
     rename,
