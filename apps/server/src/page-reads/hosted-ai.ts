@@ -110,6 +110,7 @@ export async function assistantFollowsThread(
   const artifactId = pageOf(proof, "comments.write");
   const rows = await runtimeStub(env, artifactId).commentsParticipants({
     threadIds: [threadId],
+    openOnly: true,
   });
   const participants = new Map(rows).get(threadId) ?? [];
   const active = participants.filter(

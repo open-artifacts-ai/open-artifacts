@@ -1350,6 +1350,8 @@ function CommentComposer({
         setText((cur) => (cur === rawAtSubmit ? "" : cur));
         setDismissed([]);
         setListFailed(false);
+        const submittedExclusions = mentionExcluded;
+        setMentionExcluded(new Set());
         handedOff = true;
         setTimeout(() => {
           once.current = false;
@@ -1378,11 +1380,12 @@ function CommentComposer({
             ...(sharePeople ? { sharePeople } : {}),
             ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
           });
-          // #3942: a fresh comment starts with no one unticked.
-          setMentionExcluded(new Set());
         } catch (e) {
           // Never lose typed text: it goes back in front of anything typed since.
           if (mounted.current) {
+            setMentionExcluded(
+              (cur) => new Set([...submittedExclusions, ...cur]),
+            );
             setText((cur) => (cur.trim() ? `${body}\n${cur}` : body));
             const trim = rawAtSubmit.length - rawAtSubmit.trimStart().length;
             setDismissed((cur) => [
@@ -2550,7 +2553,7 @@ function ThreadCard({
     (a) =>
       !isHostedAiAgent(a) ||
       (hostedAiOn &&
-        isHostedInstance &&
+        !resolved &&
         !a.muted &&
         !a.removed &&
         a.key !== rm.gone?.key),
@@ -2561,7 +2564,7 @@ function ThreadCard({
           recipients: followers.map<NotifyRecipient>((a) => ({
             key: a.key,
             name: a.name,
-            sub: isHostedAiAgent(a) ? "in thread" : "gets replies",
+            sub: "gets replies",
             kind: "agent",
             a: {
               kind: "agent",

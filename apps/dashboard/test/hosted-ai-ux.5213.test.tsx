@@ -42,6 +42,7 @@ import {
 import {
   arts,
   installHarness,
+  lastClient,
   lastRedirect,
   mountHosted,
   server,
@@ -328,10 +329,14 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
   });
 
   describe("CommentsBody & MentionMenu integration (flag ON + viewer_presence ON)", () => {
-    it.each(["active", "muted", "removed"])(
+    it.each(["active", "muted", "removed", "resolved"])(
       "respects %s Assistant participation and per-reply selection (#5360)",
       async (state) => {
         const sent = vi.fn();
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => {
+          finish = resolve;
+        });
         mountHosted(
           "/",
           { billing: PAID_BILLING },
@@ -344,6 +349,7 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
               "*/api/v1/artifacts/art_1/comments/th_1/replies",
               async ({ request }) => {
                 sent(await request.json());
+                await pending;
                 return HttpResponse.json(makeExhaustedThread().comments[0], {
                   status: 201,
                 });
@@ -359,6 +365,7 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         );
         await screen.findByRole("heading", { name: "Library" });
         const thread = makeExhaustedThread("Review complete");
+        if (state === "resolved") thread.status = "resolved";
         thread.agents = [
           {
             key: HOSTED_AI_AGENT_KEY,
@@ -373,7 +380,10 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         render(
           <CommentsProvider
             value={
-              makeFakeCommentsApi([thread], { active: thread.id }) as never
+              makeFakeCommentsApi([thread], {
+                active: thread.id,
+                showResolved: state === "resolved",
+              }) as never
             }
           >
             <CommentsBody />
@@ -412,7 +422,7 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
           return;
         }
         const follower = plain.getByRole("menuitemcheckbox", {
-          name: /Assistant.*in thread/,
+          name: /Assistant.*gets replies/,
         });
         expect(follower.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
         expect(follower.getAttribute("aria-checked")).toBe("true");
@@ -426,6 +436,20 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
             notify: [{ key: LOCAL_AGENT.key }],
           }),
         );
+        // A new draft starts checked before the first request finishes.
+        fireEvent.change(box, { target: { value: "Second reply" } });
+        const next = (await openMenu()).getByRole("menuitemcheckbox", {
+          name: /Assistant.*gets replies/,
+        });
+        expect(next.getAttribute("aria-checked")).toBe("true");
+        fireEvent.click(next);
+        finish();
+        await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+        expect(
+          screen
+            .getByRole("menuitemcheckbox", { name: /Assistant.*gets replies/ })
+            .getAttribute("aria-checked"),
+        ).toBe("false");
       },
     );
 

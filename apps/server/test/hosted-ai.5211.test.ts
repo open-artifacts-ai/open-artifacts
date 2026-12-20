@@ -30,6 +30,7 @@ import {
   vi,
 } from "vitest";
 import { executeHostedAiCommentReplyJob } from "../src/ai/dispatch.js";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import {
   DEFAULT_MAX_STEPS,
   DEFAULT_MAX_TOOL_CALLS,
@@ -47,6 +48,7 @@ import {
 } from "../src/ai/meter-types.js";
 import { app } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
+import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { type SharedEnv, withTenantEnv } from "../src/multitenant/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
@@ -58,7 +60,7 @@ import {
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { installDelivery } from "../src/services/bus-delivery.js";
 import { agentKey } from "../src/services/comment-agents.js";
-import { ownThreadAgentIdentity } from "../src/services/comments.js";
+import { addReply, ownThreadAgentIdentity } from "../src/services/comments.js";
 import { follow } from "../src/services/follows.js";
 import { getUser } from "../src/services/users.js";
 import { connectBusAgents } from "./bus/helpers.js";
@@ -2596,10 +2598,9 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       );
     };
 
-    it("schedules only eligible follow-ups, without any Assistant bus notices (#5360)", async () => {
-      const deliver = spyOnDelivery();
+    async function assistantThread(HOSTED: "1" | undefined) {
       const hosted = envWith({
-        HOSTED: "1",
+        HOSTED,
         FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
       });
       const image = await api(app as never, R.artifacts, alice.cookie, {
@@ -2612,7 +2613,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             "a.svg":
               '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>',
           },
-          visibility: "private",
+          visibility: "public",
+          comments: "signed-in",
         },
       });
       expect(image.status).toBe(201);
@@ -2650,11 +2652,12 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         expected: boolean,
         notify?: { key: string }[],
         target = hosted,
+        auth = alice.cookie,
       ) => {
         const res = await api(
           app as never,
           R.commentReplies(id, threadId),
-          alice.cookie,
+          auth,
           { method: "POST", body: { body, notify } },
           target,
         );
@@ -2663,19 +2666,119 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         expect(await res.json()).not.toHaveProperty("notified");
         if (expected) await clearQueuedHostedAiJob(hosted, id, threadId);
       };
-      const key = HOSTED_AI_AGENT_KEY;
-      await reply("Plain follow-up", true);
+      return { id, threadId, hosted, reply, jobs, key: HOSTED_AI_AGENT_KEY };
+    }
+
+    it.each(["1", undefined] as const)(
+      "follows only open threads with the flag enabled (HOSTED=%s)",
+      async (mode) => {
+        const { id, threadId, hosted, reply, key } =
+          await assistantThread(mode);
+        await reply("Plain follow-up", true);
+        await reply("Disabled", false, undefined, {
+          ...hosted,
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=false`,
+        });
+        for (const status of ["resolved", "open"]) {
+          const updated = await api(
+            app as never,
+            R.commentThread(id, threadId),
+            alice.cookie,
+            { method: "PATCH", body: { status } },
+            hosted,
+          );
+          expect(updated.ok).toBe(true);
+          await reply(status, status === "open", [{ key }]);
+        }
+      },
+    );
+
+    it("keeps Bob's Assistant mute separate from Alice's", async () => {
+      const { id, threadId, hosted, reply, key } = await assistantThread("1");
+      const agent = async (cookie: string) => {
+        const list = await api(
+          app as never,
+          R.comments(id),
+          cookie,
+          {},
+          hosted,
+        );
+        expect(list.status).toBe(200);
+        return ((await list.json()) as CommentList).threads
+          .find((t) => t.id === threadId)
+          ?.agents?.find((a) => a.key === key);
+      };
+      expect(await agent(bob.cookie)).toMatchObject({
+        canMute: true,
+        canRemove: false,
+      });
+      for (const method of ["POST", "DELETE"]) {
+        const result = await api(
+          app as never,
+          R.meInboxMutes,
+          bob.cookie,
+          {
+            method,
+            body: { kind: "agent", artifactId: id, threadId, agentKey: key },
+          },
+          hosted,
+        );
+        expect(result.ok).toBe(true);
+        expect((await agent(bob.cookie))?.muted).toBe(
+          method === "POST" ? true : undefined,
+        );
+        expect((await agent(alice.cookie))?.muted).toBeUndefined();
+        await reply(
+          `Bob ${method}`,
+          method === "DELETE",
+          undefined,
+          hosted,
+          bob.cookie,
+        );
+        await reply(`Alice ${method}`, true);
+      }
+    });
+
+    it("never queues a follow-up for a PAT reply or Assistant's own addReply", async () => {
+      const { id, threadId, hosted, reply, jobs } = await assistantThread("1");
+      const { token } = await createPat(env, alice.userId, "Reply");
+      await reply("PAT reply", false, undefined, hosted, token);
+      const agent = hostedAiAgentAttr(HOSTED_AI_DEFAULT_MODEL);
+      await addReply(
+        hosted,
+        id,
+        threadId,
+        { kind: "user", id: alice.userId, agent },
+        {
+          userId: alice.userId,
+          short: null,
+          agent,
+          caller: mintRequestCaller(callerOf(aliceMember)),
+        },
+        "Assistant reply",
+      );
+      expect(await jobs()).toEqual([]);
+    });
+
+    it("schedules only eligible follow-ups, without any Assistant bus notices (#5360)", async () => {
+      const deliver = spyOnDelivery();
+      const { id, threadId, hosted, reply, jobs, key } =
+        await assistantThread("1");
+      const oversized = await api(
+        app as never,
+        R.commentReplies(id, threadId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: { body: "Too many", notify: Array(101).fill({ key }) },
+        },
+        hosted,
+      );
+      expect(oversized.status).toBe(400);
+      expect(await jobs()).toEqual([]);
       await reply("Unchecked", false, []);
       await reply("@Assistant unchecked", false, [{ key: "other" }]);
       await reply("Selected", true, [{ key }]);
-      await reply("Disabled", false, undefined, {
-        ...hosted,
-        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=false`,
-      });
-      await reply("Self hosted", false, undefined, {
-        ...hosted,
-        HOSTED: undefined,
-      });
       const removed = await api(
         app as never,
         R.commentThreadAgent(id, threadId, key),

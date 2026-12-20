@@ -994,8 +994,7 @@ export function mountComments(app: AppType): void {
       (await isHostedAiEnabled(c.env, user, execCtx(c))) &&
       (explicitHostedMention ||
         bodyHostedMention ||
-        (c.env.HOSTED === "1" &&
-          (await assistantFollowsThread(c.env, proof, threadId, user.id))));
+        (await assistantFollowsThread(c.env, proof, threadId, user.id)));
     const canAppendHostedMention =
       (rawMentions?.length ?? 0) + (people?.length ?? 0) < MENTIONS_MAX;
     const mentions =

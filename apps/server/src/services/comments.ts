@@ -1033,12 +1033,23 @@ function dedupeHostedAiParticipants<
   return out;
 }
 
+// Assistant is shared, but each member's mute is private.
+function muteableBy(p: ParticipantRow, userId: string) {
+  return (
+    !!p.identity &&
+    !roleIdFromKey(p.key) &&
+    (p.owner === userId ||
+      isHostedAiAgentKey(p.key) ||
+      isHostedAiIdentity(p.identity))
+  );
+}
+
 /** #2035: an agent a thread's replies reach, as a member sees it. */
 const threadAgentView = (
   p: ParticipantRow,
   viewer: CommentViewer,
   users: Ctx,
-  /** #2921: the identities the viewer muted, read only when one of their own agents is listed. */
+  /** #2921: the identities the viewer muted, read only for muteable agents. */
   muted: ReadonlySet<string>,
 ): ThreadAgent => {
   const isOwner = viewer.userId !== null && viewer.userId === p.owner;
@@ -1083,9 +1094,10 @@ const threadAgentView = (
     ...(session ? { session } : {}),
     ...(machine ? { machine } : {}),
     canRemove: viewer.owner === true || viewer.userId === p.owner,
-    // #2921: the viewer's own agent, by the identity stored when it joined (a
-    // role's holder changes: none). Never the identity id itself.
-    ...(isOwner && !masked && !roleIdFromKey(p.key) && p.identity
+    ...(!masked &&
+    viewer.userId !== null &&
+    p.identity &&
+    muteableBy(p, viewer.userId)
       ? {
           canMute: true as const,
           ...(muted.has(p.identity.identityId) ? { muted: true as const } : {}),
@@ -1207,11 +1219,12 @@ async function threadViews(
       agents: threads.flatMap(rows),
     },
   );
-  // #2921: the viewer's agent mutes, only when one of their own agents is in a thread.
+  // #2921: the viewer's agent mutes, only for participants they can mute.
   const viewerId = viewer.userId;
   const muted =
     viewerId !== null &&
-    threads.some((t) => rows(t).some((p) => p.owner === viewerId && p.identity))
+    !faceViewer(viewer).outsider &&
+    threads.some((t) => rows(t).some((p) => muteableBy(p, viewerId)))
       ? (await mutedSet(env, viewerId)).agents
       : new Set<string>();
   const out: Thread[] = threads.map((t) => ({
@@ -5136,7 +5149,7 @@ export async function takeBackAsk(
 }
 
 /**
- * #2921: the identity of one of `userId`'s own agents in a thread's agents
+ * #2921: the identity of Assistant or one of `userId`'s own agents in a thread's agents
  * list, by its key, as stored when it joined; null for another member's agent,
  * a role (its holder changes), one with no proven identity, or no such key.
  * The caller checked that `userId` can read the artifact.
@@ -5158,11 +5171,14 @@ export async function ownThreadAgentIdentity(
   const p =
     threadRows.find((x) => x.key === key) ??
     (isHostedAiAgentKey(key)
-      ? threadRows.find(
-          (x) => x.owner === userId && isHostedAiIdentity(x.identity),
-        )
+      ? threadRows.find((x) => isHostedAiIdentity(x.identity))
       : undefined);
-  if (!p || p.owner !== userId || !p.identity) return null;
+  if (!p?.identity || !muteableBy(p, userId)) return null;
+  if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
+    const member = await getUser(env, userId);
+    if (!member || isGuestUser(member) || isOutsideUser(env, member))
+      return null;
+  }
   return { identityId: p.identity.identityId, name: p.name };
 }
 
