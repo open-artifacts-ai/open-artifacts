@@ -1007,11 +1007,13 @@ function dedupeHostedAiParticipants<
   T extends StoredParticipant & { removed?: boolean },
 >(ps: readonly T[]): T[] {
   const canonical = ps.find((p) => isHostedAiAgentKey(p.key));
-  const anyHostedActive = ps.some(
-    (p) =>
-      (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) &&
-      !p.removed,
-  );
+  const anyHostedActive = canonical
+    ? !canonical.removed
+    : ps.some(
+        (p) =>
+          (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) &&
+          !p.removed,
+      );
   let emittedHosted = false;
   const out: T[] = [];
   for (const p of ps) {
@@ -1027,8 +1029,11 @@ function dedupeHostedAiParticipants<
     const next = isHostedAiAgentKey(p.key)
       ? p
       : { ...p, key: HOSTED_AI_AGENT_KEY };
+    // Never resurrect a canonical removed row from a stale legacy duplicate (#5415).
     out.push(
-      anyHostedActive && next.removed ? { ...next, removed: false } : next,
+      !canonical && anyHostedActive && next.removed
+        ? { ...next, removed: false }
+        : next,
     );
   }
   return out;
@@ -5667,7 +5672,13 @@ export async function setThreadAgent(
       ? threadRows.find((x) => isHostedAiIdentity(x.identity))
       : undefined);
   if (!p) throw new ApiError("not_found", "Not found");
-  if (!(viewer.owner === true || viewer.userId === p.owner))
+  const isHosted = isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity);
+  const authRow = isHosted
+    ? (threadRows.find((x) => isHostedAiAgentKey(x.key)) ??
+      threadRows.find((x) => isHostedAiIdentity(x.identity)) ??
+      p)
+    : p;
+  if (!(viewer.owner === true || viewer.userId === authRow.owner))
     throw new ApiError(
       "forbidden",
       "Only the person whose agent it is, or the artifact's owner, can change this",
@@ -5678,14 +5689,13 @@ export async function setThreadAgent(
     for (const s of threadRows)
       if (s.key !== p.key && shadowedByRole(s, [p], lctx)) targets.push(s);
   }
-  if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
-    for (const s of threadRows)
-      if (
-        s.key !== p.key &&
-        (isHostedAiAgentKey(s.key) || isHostedAiIdentity(s.identity)) &&
-        (viewer.owner === true || viewer.userId === s.owner)
-      )
-        targets.push(s);
+  if (isHosted) {
+    // setParticipantRemoved updates all canonical and legacy hosted-AI rows atomically in one RPC (#5415).
+    targets.length = 0;
+    targets.push({
+      ...p,
+      key: isHostedAiAgentKey(key) ? HOSTED_AI_AGENT_KEY : p.key,
+    });
   }
   for (const t of targets)
     await call(() =>
