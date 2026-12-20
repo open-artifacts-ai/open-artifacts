@@ -129,6 +129,21 @@ export async function generateStep(
       return repaired ? { ...toolCall, input: repaired } : null;
     },
   });
+  const toolCalls = result.toolCalls.flatMap((c) =>
+    c.invalid ||
+    !Object.hasOwn(tools, c.toolName) ||
+    !c.input ||
+    typeof c.input !== "object" ||
+    Array.isArray(c.input)
+      ? []
+      : [
+          {
+            id: c.toolCallId,
+            name: c.toolName,
+            arguments: c.input as Record<string, unknown>,
+          },
+        ],
+  );
   const usage = result.totalUsage;
   return {
     content: result.text,
@@ -138,20 +153,9 @@ export async function generateStep(
       outputTokens: usage.outputTokens,
       cachedInputTokens: usage.inputTokenDetails.cacheReadTokens,
     }),
-    toolCalls: result.toolCalls.flatMap((c) =>
-      c.invalid ||
-      !Object.hasOwn(tools, c.toolName) ||
-      !c.input ||
-      typeof c.input !== "object" ||
-      Array.isArray(c.input)
-        ? []
-        : [
-            {
-              id: c.toolCallId,
-              name: c.toolName,
-              arguments: c.input as Record<string, unknown>,
-            },
-          ],
-    ),
+    toolCalls,
+    ...(toolCalls.length !== result.toolCalls.length
+      ? { rejectedToolCall: true as const }
+      : {}),
   };
 }

@@ -7,6 +7,7 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_DEFAULT_REASONING_EFFORT,
   HOSTED_AI_FLAG,
+  type HostedAiDraftInput,
   type HostedAiStatusPhase,
   type HostedAiStoppedReason,
   type HostedAiTokenUsage,
@@ -90,6 +91,11 @@ export type HostedAiTurnOptions = {
   entryPoint: HostedAiEntryPoint;
   exec?: Pick<ExecutionContext, "waitUntil">;
   artifactId?: string;
+  /** Only the draft endpoint chooses the new page's destination and audience. */
+  draftTarget?: Pick<
+    HostedAiDraftInput,
+    "title" | "format" | "visibility" | "spaceId" | "folderId"
+  > & { message: string };
   imagePage?: boolean;
   triggerId?: string;
   threadId?: string;
@@ -127,6 +133,22 @@ export type HostedAiTurnResult = {
   connectorTrace?: ConnectorTrace;
   connectorPrompt?: ConnectorPrompt;
 };
+
+function isLocalRead(name: string): boolean {
+  return (
+    isWorkspaceRead(name) ||
+    [
+      "get_artifact",
+      "list_artifacts",
+      "search_artifacts",
+      "list_comments",
+      "get_comment_picture",
+      "load_memory",
+      "memory_search",
+      "memory_read",
+    ].includes(name)
+  );
+}
 
 function isHostedInstall(env: Env): boolean {
   return env.HOSTED === "1";
@@ -418,7 +440,11 @@ export async function runHostedAiTurn(
       }
     }
 
-    const remote = connectorTools(agent ? await agent.servers() : []);
+    // Draft creation cannot use a remote result for a write in this turn.
+    const draft = entryPoint === "draft" ? opts.draftTarget : undefined;
+    const remote = connectorTools(
+      agent && entryPoint !== "draft" ? await agent.servers() : [],
+    );
     const bus =
       flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
         ? { attempts: 0, sent: 0 }
@@ -472,7 +498,7 @@ export async function runHostedAiTurn(
       },
     ];
     images.flush(messages, prompt);
-    const tools = peer
+    const available = peer
       ? []
       : [
           ...authoringTools(
@@ -482,6 +508,25 @@ export async function runHostedAiTurn(
           ...(flags ? workspaceReadTools(env, flags) : []),
           ...remote.tools,
         ];
+    const tools = draft
+      ? [
+          ...available.filter((t) => isLocalRead(t.function.name)),
+          {
+            type: "function" as const,
+            function: {
+              name: "publish_artifact",
+              description:
+                "Create the requested draft once. Return only the finished page body as content.",
+              parameters: {
+                type: "object",
+                properties: { content: { type: "string", minLength: 1 } },
+                required: ["content"],
+                additionalProperties: false,
+              },
+            },
+          },
+        ]
+      : available;
     const metered = (text: string) =>
       agent
         ? text +
@@ -542,6 +587,23 @@ export async function runHostedAiTurn(
         finalReply = res.toolCalls.length
           ? "SKIP"
           : res.content.trim() || "SKIP";
+        break;
+      }
+      // Never publish a provider's partial text or preamble. Adapters may
+      // discard invalid calls even when the reported finish reason is stop.
+      if (
+        entryPoint === "draft" &&
+        (res.rejectedToolCall ||
+          !(
+            res.finishReason === null ||
+            res.finishReason === "stop" ||
+            res.finishReason === "end_turn" ||
+            (res.toolCalls.length > 0 &&
+              (res.finishReason === "tool-calls" ||
+                res.finishReason === "tool_calls"))
+          ))
+      ) {
+        stoppedReason = "unavailable";
         break;
       }
       if (res.toolCalls.length === 0) {
@@ -611,7 +673,31 @@ export async function runHostedAiTurn(
         await emitStatus(st.phase, st.label, true);
 
         let content: string;
-        if (tc.name === LIST || tc.name === CALL) {
+        // Enforce the draft tool set even if a model invents a call. A
+        // successful create ends the turn before any further side effects.
+        if (draft && !isLocalRead(tc.name)) {
+          const body = z
+            .strictObject({
+              content: z.string().refine((value) => value.trim().length > 0),
+            })
+            .safeParse(tc.arguments);
+          if (tc.name !== "publish_artifact" || !body.success) {
+            content =
+              "Drafts accept only publish_artifact with a nonempty content field.";
+          } else {
+            const result = await executeHostedAiTool(ctx, tc.name, {
+              ...draft,
+              content: body.data.content,
+            });
+            if (result.ok) {
+              finalReply = "Created the draft.";
+              hasSubstantiveReply = true;
+              hitCap = true;
+              break;
+            }
+            content = serializeToolResult(result);
+          }
+        } else if (tc.name === LIST || tc.name === CALL) {
           const parsed = z
             .object({
               connector: z.string().min(1),
@@ -663,22 +749,12 @@ export async function runHostedAiTurn(
           }
         } else if (
           afterRead &&
-          !isWorkspaceRead(tc.name) &&
+          !isLocalRead(tc.name) &&
           !(
             tc.name === "edit_doc" &&
             artifactId &&
             tc.arguments.id === artifactId
-          ) &&
-          ![
-            "get_artifact",
-            "list_artifacts",
-            "search_artifacts",
-            "list_comments",
-            "get_comment_picture",
-            "load_memory",
-            "memory_search",
-            "memory_read",
-          ].includes(tc.name)
+          )
         ) {
           content = "A new user request is required before making changes.";
         } else {

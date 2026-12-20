@@ -892,6 +892,113 @@ it.each([
   },
 );
 
+it("preserves an invalid provider call even with a stop reason and nonempty preamble", async () => {
+  const { generateStep } = await import("../src/ai/provider.js");
+  const run = vi.fn(async () =>
+    Response.json({
+      id: "test",
+      object: "chat.completion",
+      created: 123,
+      model: "gpt-6.1-terra",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "Let me check first.",
+            tool_calls: [
+              {
+                id: "bad",
+                type: "function",
+                function: { name: "unknown_tool", arguments: "{}" },
+              },
+            ],
+          },
+          finish_reason: "stop",
+        },
+      ],
+      usage: { prompt_tokens: 120, completion_tokens: 10, total_tokens: 130 },
+    }),
+  );
+  const gateway = vi.fn(() => ({ run }));
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockImplementation(async (input) =>
+      generateStep(
+        {
+          ...env,
+          AI: { gateway } as unknown as Ai,
+          AI_GATEWAY_ID: "billing",
+        } as Env,
+        { ...input, model: "gpt-6.1-terra" },
+      ),
+    );
+  const pages = () =>
+    env.DB.prepare("SELECT id FROM artifacts WHERE owner_id=? ORDER BY id")
+      .bind(alice.userId)
+      .all()
+      .then((r) => r.results);
+  const before = await pages();
+  const result = await request(
+    R.aiDraft,
+    "POST",
+    { prompt: "Draft my plan" },
+    alice.cookie,
+    { ...on, AI: { run: vi.fn() } as unknown as Ai },
+  );
+  expect(result.status).toBe(503);
+  expect(step).toHaveBeenCalledOnce();
+  expect(await step.mock.results[0].value).toMatchObject({
+    content: "Let me check first.",
+    rejectedToolCall: true,
+    toolCalls: [],
+  });
+  expect(await pages()).toEqual(before);
+});
+
+it("keeps remote tools out of draft creation and refuses a forged call", async () => {
+  const { calls } = mockServer();
+  const c = await create("Draft server");
+  const servers = vi.spyOn(AssistantAgent.prototype, "servers");
+  const invoke = vi.spyOn(AssistantAgent.prototype, "invoke");
+  const usage = { inputTokens: 100, cachedInputTokens: 0, outputTokens: 20 };
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockResolvedValueOnce({
+      content: "",
+      toolCalls: [
+        {
+          id: newId(),
+          name: CALL,
+          arguments: { connector: c.slug, tool: "find", args: {} },
+        },
+      ],
+      usage,
+      finishReason: "tool_calls",
+    })
+    .mockResolvedValue({
+      content: "Could not read the file.",
+      toolCalls: [],
+      usage,
+      finishReason: "stop",
+    });
+  const result = await request(
+    R.aiDraft,
+    "POST",
+    { prompt: "Draft a plan" },
+    alice.cookie,
+    { ...on, AI: { run: vi.fn() } as unknown as Ai },
+  );
+  expect(result.status).toBe(503);
+  expect(step).toHaveBeenCalledTimes(2);
+  expect(servers).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(calls).toEqual([]);
+  const tools = step.mock.calls[0][0].tools;
+  for (const name of [LIST, CALL, c.slug])
+    expect(JSON.stringify(tools)).not.toContain(name);
+});
+
 it("keeps attached connectors out of the original model path while the flag is off", async () => {
   const { calls } = mockServer();
   const c = await create("Private server");
