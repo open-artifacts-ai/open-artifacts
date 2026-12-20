@@ -510,6 +510,17 @@ describe("OA Instance Config MCP (#5431)", () => {
       "pending",
     );
 
+    // #5429: the shared challenge route must still apply the config gate,
+    // even for an existing proposal made before that gate closed.
+    const unavailable = await api(
+      app,
+      R.systemAskChallenge(askId),
+      session.cookie,
+      { method: "POST", body: { optionId: "approve" } },
+      envOff,
+    );
+    expect(unavailable.status).toBe(404);
+
     // Request real WebAuthn challenge, sign with FakeAuthenticator, submit.
     const chRes = await api(
       app,
