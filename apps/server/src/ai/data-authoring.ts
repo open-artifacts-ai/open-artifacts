@@ -80,7 +80,7 @@ export function rememberRecord(
     !doc.data ||
     typeof doc.data !== "object" ||
     Array.isArray(doc.data) ||
-    JSON.stringify(doc).length > 4096
+    new TextEncoder().encode(JSON.stringify(doc)).byteLength > 4096
   )
     return { doc };
   reads.set(ctx, { id, owner: ctx.user.id, collection, version, doc });
@@ -107,6 +107,13 @@ export async function updateRecord(
   });
   const { user, caller } = fresh;
   const { env } = ctx;
+  // An owner cannot read a sealed note with artifact_data_get. Return the
+  // Memory refusal before suggesting a retry that can never succeed.
+  await refuseMemoryWrite(
+    env,
+    user.id,
+    memoryTargets("tool", "artifact_data_update", { input: { id } }),
+  );
   if (
     !read ||
     read.id !== id ||
@@ -133,11 +140,6 @@ export async function updateRecord(
     )
   )
     throw new ApiError("bad_request", "Patch one to eight scalar fields only.");
-  await refuseMemoryWrite(
-    env,
-    user.id,
-    memoryTargets("tool", "artifact_data_update", { input: { id } }),
-  );
   const verify = async () => {
     const p = await authorizePage(env, caller, id, "data.write");
     if (p.sealed || !capsOf(p.artifact.capabilities).db) throw unavailable();

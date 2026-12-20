@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { authoringTools } from "../src/ai/authoring.js";
+import { rememberRecord } from "../src/ai/data-authoring.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
@@ -1073,6 +1074,111 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       },
     );
   }
+  it("refuses sealed Memory before asking the owner to read a record", async () => {
+    const ctx = context(actor, hosted, designFlags);
+    const saved = await saveMemory(
+      ctx.env,
+      actor,
+      {
+        title: "Private record",
+        summary: "Check access",
+        body: "Private",
+        alwaysOn: false,
+        confirmNew: true,
+      },
+      ctx.agent,
+    );
+    const target = { id: saved.id, collection: "tasks", docId: "first" };
+    expect(
+      await executeHostedAiTool(ctx, "artifact_data_get", target),
+    ).toMatchObject({ ok: false, output: { error: "not_found" } });
+    const input = {
+      ...target,
+      expectedUpdatedAt: "unread",
+      expectedVersion: 1,
+      patch: { status: "done" },
+    };
+    expect(
+      await executeHostedAiTool(ctx, "artifact_data_update", input),
+    ).toMatchObject({ ok: false, output: { error: "memory_folder" } });
+    const stranger = context(other, hosted, designFlags);
+    const asOther = async (id: string) =>
+      executeHostedAiTool(stranger, "artifact_data_update", { ...input, id });
+    expect(await asOther(saved.id)).toEqual(await asOther(newId()));
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+    expect(stranger.effects.workspaceWrites).toBeUndefined();
+  });
+  it("checks all three live write gates before argument validation", async () => {
+    for (const flag of [
+      "agents.hosted_ai",
+      "ai.guarded_authoring",
+      "ai.workspace_reads",
+    ]) {
+      const ctx = context(
+        actor,
+        hosted,
+        designFlags.replace(`${flag}=true`, `${flag}=false`),
+      );
+      const tools = authoringTools([], await runtimeFlags(ctx.env, actor));
+      expect(
+        tools.some((t) => t.function.name === "artifact_data_update"),
+      ).toBe(false);
+      expect(
+        await executeHostedAiTool(ctx, "artifact_data_update", {}),
+      ).toMatchObject({ ok: false, output: { error: "not_found" } });
+      expect(ctx.effects.workspaceWrites).toBeUndefined();
+    }
+  });
+  it("does not grant a write from an outsider, oversized or non-object record", async () => {
+    const l = await live();
+    const flags = await runtimeFlags(l.ctx.env, actor);
+    const { id, collection, docId } = l.target;
+    for (const row of [
+      { data: l.base, outsider: true as const },
+      { data: { text: "x".repeat(4097) } },
+      { data: { text: "界".repeat(1500) } },
+      { data: [] },
+    ]) {
+      const input = await l.read();
+      const doc = {
+        id: docId,
+        updatedAt: input.expectedUpdatedAt,
+        updatedBy: null,
+        ...row,
+      };
+      expect(
+        rememberRecord(l.ctx, id, collection, 1, doc, flags),
+      ).not.toHaveProperty("pageVersion");
+      expect(await l.update(input)).toMatchObject({
+        ok: false,
+        output: { error: "conflict" },
+      });
+    }
+    expect(l.ctx.effects.workspaceWrites).toBeUndefined();
+    expect((await l.current()).data).toEqual(l.base);
+  });
+  it("rechecks the writer policy, editor access and db capability after reading", async () => {
+    const l = await live("viewers");
+    await l.share();
+    const before = await l.read(l.viewer);
+    await l.route(R.artifact(l.id), "PATCH", { dataWriters: "editors" });
+    expect((await l.update(before, l.viewer)).ok).toBe(false);
+    await l.route(R.shares(l.id), "PUT", {
+      email: other.email,
+      role: "editor",
+    });
+    const editorRead = await l.read(l.viewer);
+    await l.share();
+    expect((await l.update(editorRead, l.viewer)).ok).toBe(false);
+    const ownerRead = await l.read();
+    await l.route(R.artifact(l.id), "PATCH", { capabilities: { db: false } });
+    expect((await l.update(ownerRead)).ok).toBe(false);
+    expect(l.ctx.effects.workspaceWrites).toBeUndefined();
+    expect(l.viewer.effects.workspaceWrites).toBeUndefined();
+    // Re-enable reads before checking that no rejected edit was persisted.
+    await l.route(R.artifact(l.id), "PATCH", { capabilities: { db: true } });
+    expect((await l.current()).data).toEqual(l.base);
+  });
   it("only patches a previously read record in the same turn and preserves unrelated fields", async () => {
     const l = await live();
     const input = await l.read();
@@ -1093,6 +1199,8 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       { status: [] },
       {},
       { constructor: "x" },
+      JSON.parse('{"__proto__":"bad","status":"wrong"}'),
+      Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`key${i}`, i])),
     ]) {
       expect((await l.update({ ...(await l.read()), patch })).ok).toBe(false);
     }
