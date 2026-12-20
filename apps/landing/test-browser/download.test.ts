@@ -16,7 +16,7 @@ afterAll(async () => {
   server?.close();
 });
 
-for (const width of [1280, 390])
+for (const width of [1280, 560, 390])
   for (const colorScheme of ["light", "dark"] as const) {
     it(`renders the available choices and highlights only the detected installer at ${width}px in ${colorScheme}`, async () => {
       for (const [platform, architecture, id] of [
@@ -74,10 +74,34 @@ for (const width of [1280, 390])
         });
         expect(layout).toEqual({
           overflow: 0,
-          columns: width === 390 ? 1 : count,
+          columns: width === 390 ? 1 : width === 560 ? 2 : count,
           background:
             colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(27, 31, 39)",
         });
+        if (platform === "Linux") {
+          const footer = page.locator(".dl-release");
+          const signup = footer.getByRole("link", {
+            name: "Open in your browser",
+          });
+          const notes = footer.locator('a[href*="/releases"]');
+          const linkBox = await signup.boundingBox();
+          const notesBox = await notes.boundingBox();
+          if (!linkBox || !notesBox)
+            throw new Error("Missing download footer link");
+          expect(await footer.locator(".dl-browser > span").isVisible()).toBe(
+            width === 1280,
+          );
+          if (width === 1280) {
+            expect(linkBox.y).toBe(notesBox.y);
+          } else {
+            expect(linkBox.y).toBeGreaterThanOrEqual(
+              notesBox.y + notesBox.height,
+            );
+            expect(
+              Math.abs(linkBox.x + linkBox.width / 2 - width / 2),
+            ).toBeLessThan(1);
+          }
+        }
         await page.close();
       }
     });

@@ -165,3 +165,17 @@
 .dl-release a:hover {
   text-decoration: underline;
 }
+.dl-browser {
+  display: flex;
+  gap: inherit;
+  justify-content: center;
+}
+/* The signed release row includes both platform labels. */
+@media (max-width: 960px) {
+  .dl-browser {
+    flex-basis: 100%;
+  }
+  .dl-browser > span {
+    display: none;
+  }
+}
