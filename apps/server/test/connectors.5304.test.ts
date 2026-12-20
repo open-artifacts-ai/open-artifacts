@@ -35,7 +35,7 @@ import { ApiError } from "../src/http/errors.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { authorizePage, readLiveDocText } from "../src/page-reads/index.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, deferred, login } from "./helpers.js";
 
 const on = {
   ...env,
@@ -858,6 +858,107 @@ it("requires a fresh personal decision after external output or a settings chang
   expect(await agent.decide(pick)).toContain("expired");
   expect(calls).toEqual(["send"]);
 });
+
+it("invalidates both search and approval when discovery refreshes the same tool", async () => {
+  const { calls } = mockServer();
+  const c = await create("Reconnected");
+  const agent = assistant(env, alice.userId);
+  const thread = { artifactId: newId(), threadId: newId() };
+  const target = await agent.resolveConnector("send", c.slug);
+  if (!target || target === "ambiguous") throw Error("Tool missing");
+  const write = {
+    tool: "send",
+    args: { title: "Hello" },
+    thread,
+    afterRead: false,
+    revision: target.revision,
+  };
+  const { approval } = await agent.invoke(c.slug, write);
+  expect(approval).toBeDefined();
+  const refresh = await request(R.aiConnectorRefresh(c.id), "POST", {});
+  expect(refresh.ok, await refresh.text()).toBe(true);
+  expect((await agent.invoke(c.slug, write)).error).toContain("changed");
+  const pick = {
+    ...thread,
+    connectorId: c.id,
+    approvalId: approval?.approvalId ?? "",
+    optionId: "approve_once",
+    yes: true,
+  };
+  expect(await agent.decide(pick)).toContain("expired");
+  expect(await agent.decide(pick)).toContain("unavailable");
+  expect(calls).toEqual([]);
+});
+
+it.each(["schema", "expiry", "busy"] as const)(
+  "checks %s after a connector approval before granting future permission",
+  async (reason) => {
+    const { calls, fetch: send } = mockServer();
+    const c = await create(`Approval ${reason}`);
+    const agent = assistant(env, alice.userId);
+    const thread = { artifactId: newId(), threadId: newId() };
+    const { approval } = await agent.invoke(c.slug, {
+      tool: "send",
+      args: { title: "Hello" },
+      thread,
+      afterRead: false,
+    });
+    const pick = {
+      ...thread,
+      connectorId: c.id,
+      approvalId: approval?.approvalId ?? "",
+      optionId: "approve_and_allow",
+      yes: true,
+    };
+    await runInDurableObject(agent, async (instance) => {
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const time = Date.now();
+      vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+        const response = await send(url, init);
+        if (
+          init.method === "POST" &&
+          JSON.parse(String(init.body)).method === "tools/list"
+        ) {
+          if (reason === "schema") {
+            const body = await response.json<{
+              result: { tools: { inputSchema: object }[] };
+            }>();
+            body.result.tools[1].inputSchema = {
+              type: "object",
+              required: ["recipient"],
+            };
+            return Response.json(body);
+          }
+          if (reason === "expiry")
+            vi.spyOn(Date, "now").mockReturnValue(time + 2 * 86400000);
+          if (reason === "busy") {
+            started.resolve();
+            await release.promise;
+          }
+        }
+        return response;
+      });
+      const refresh =
+        reason === "busy"
+          ? instance.manage({ op: "refresh", id: c.id })
+          : undefined;
+      if (refresh) await started.promise;
+      try {
+        expect(await instance.decide(pick)).not.toContain("completed");
+        expect(
+          (await instance.servers()).find((x) => x.slug === c.slug)
+            ?.writePolicy,
+        ).toBe("ask_to_write");
+      } finally {
+        release.resolve();
+        await refresh;
+      }
+      expect(await instance.decide(pick)).toContain("unavailable");
+    });
+    expect(calls).toEqual([]);
+  },
+);
 
 it("checks OAuth probe redirects and redacts failed remote responses", async () => {
   const send = vi.fn(
