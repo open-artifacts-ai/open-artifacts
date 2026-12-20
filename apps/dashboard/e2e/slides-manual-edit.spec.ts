@@ -442,7 +442,104 @@ async function wireSlidesMock(
   );
 }
 
+async function openDeck(page: Page, hosted: boolean, count: number) {
+  const extra = Array.from(
+    { length: count - SAMPLE_MANIFEST.slides.length },
+    (_, index) => ({
+      id: `extra-${index}`,
+      title: "Extra",
+      text: "",
+      alt: [],
+    }),
+  );
+  await wireSlidesMock(page, {
+    manualEdit: false,
+    manifest: {
+      ...SAMPLE_MANIFEST,
+      slides: [...SAMPLE_MANIFEST.slides, ...extra],
+    },
+    html: SAMPLE_DECK_HTML.replace(
+      "</div></div>",
+      `${extra
+        .map(
+          ({ id }) =>
+            `<div class="os-page" hidden><main data-slide-id="${id}">Extra</main></div>`,
+        )
+        .join("")}$&`,
+    ),
+  });
+  await page.goto(`/a/${DECK_ID}${hosted ? "?hosted=1" : ""}`);
+  return page.locator(".oa-slide-row");
+}
+
 test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
+  for (const hosted of [false, true]) {
+    for (const width of [480, 390]) {
+      test(`99 slides fit larger labels starting at ${width}px (hosted=${hosted})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height: 844 });
+        const observerErrors: string[] = [];
+        page.on("pageerror", ({ message }) => {
+          if (message.includes("ResizeObserver loop"))
+            observerErrors.push(message);
+        });
+        const row = await openDeck(page, hosted, 99);
+        await expect(row.getByText("1 / 99")).toBeVisible();
+        const read = row.getByText("Read slide text");
+        await expect(read).toBeVisible();
+        const style = await page.addStyleTag({
+          content: ".oa-slide-row button { font-size: 20px }",
+        });
+        await expect(read).toHaveCSS("font-size", "20px");
+        if (width === 480) {
+          await expect(read).toBeVisible();
+          await page.setViewportSize({ width: 390, height: 844 });
+        }
+        await expect(row).toHaveAttribute("data-tight", "secondary");
+        await expect(read).toBeHidden();
+        await expect(row.getByText("Present", { exact: true })).toBeVisible();
+        await expect(row.getByText("1 / 99")).toBeVisible();
+        expect(
+          await row.evaluate((bar) => {
+            let right = bar.getBoundingClientRect().left;
+            for (const control of bar.querySelectorAll("button, output")) {
+              const box = control.getBoundingClientRect();
+              const content = control
+                .querySelector(control.matches("output") ? "b" : "span")
+                ?.getBoundingClientRect();
+              if (
+                box.left < right ||
+                (content?.width &&
+                  (content.left < box.left || content.right > box.right))
+              )
+                return false;
+              right = box.right;
+            }
+            return (
+              right <= bar.getBoundingClientRect().right &&
+              bar.scrollWidth <= bar.clientWidth
+            );
+          }),
+        ).toBe(true);
+        await style.evaluate((node) => {
+          node.textContent = "";
+        });
+        await expect(read).toBeVisible();
+        expect(observerErrors).toEqual([]);
+      });
+    }
+    test(`12 slides keep reading and presentation labels at 390px (hosted=${hosted})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const row = await openDeck(page, hosted, 12);
+      await expect(row.getByText("1 / 12")).toBeVisible();
+      await expect(row.getByText("Present", { exact: true })).toBeVisible();
+      await row.getByText("Read slide text").click();
+      await expect(row.getByText("Back to slides")).toBeVisible();
+    });
+  }
   test("flag OFF: zero edit chrome and baseline playback controls work", async ({
     page,
   }) => {
