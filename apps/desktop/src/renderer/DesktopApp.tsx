@@ -3,6 +3,10 @@ import type {
   DesktopAuthIssue,
   DesktopLoadError,
 } from "@oa/desktop-core";
+import {
+  GUIDED_APPS,
+  type GuidedId,
+} from "@oa/desktop-core/connector-registry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type LiveAgentSummary,
@@ -559,13 +563,22 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [liveAgents, setLiveAgents] = useState<LiveAgentSummary[]>([]);
   const [tabSnapshot, setTabSnapshot] =
     useState<TabBarSnapshot>(EMPTY_TAB_SNAPSHOT);
+  const [scanFailed, setScanFailed] = useState(false);
+  const [guided, setGuided] = useState<GuidedId[]>([]);
   const [checkingApps, setCheckingApps] = useState(false);
   const [connectors, setConnectors] = useState<ConnectorItemState[]>([]);
   const [connectorOutcomes, setConnectorOutcomes] = useState<ConnectorOutcomes>(
     {},
   );
   const acceptDetection = useCallback((raw: unknown) => {
+    if (raw === undefined) return;
+    setScanFailed(!Array.isArray(raw));
     if (!Array.isArray(raw)) return;
+    setGuided(
+      GUIDED_APPS.filter((app) =>
+        raw.some((row) => row?.id === app.id && row.detected === true),
+      ).map((app) => app.id),
+    );
     const detected = parseConnectors(raw);
     setConnectors(detected);
     setConnectorOutcomes((previous) => reconcileRepairs(detected, previous));
@@ -1410,6 +1423,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       updateState={updateState}
       quickOpenItems={quickOpenItems}
       quitGuardDirtyTabs={quitGuardDirtyTabs}
+      guided={guided}
+      scanFailed={scanFailed}
       checkingApps={checkingApps}
       connectors={shownConnectors}
       activeFolder={selectedFolder}
@@ -1569,7 +1584,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         void bridge.connectors
           .detect(true)
           .then(acceptDetection)
-          .catch(() => undefined)
+          .catch(() => setScanFailed(true))
           .finally(() => setCheckingApps(false));
       }}
       onPickFolder={handlePickFolder}

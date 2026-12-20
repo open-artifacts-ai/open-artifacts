@@ -47,6 +47,7 @@ import {
   invokeWorkersAiChat,
   type WorkersAiChatInput,
 } from "./workers-ai.js";
+import { isWorkspaceRead, workspaceReadTools } from "./workspace-reads.js";
 
 /** Default bounded tool-call cap per hosted agent turn (#5211). */
 export const DEFAULT_MAX_TOOL_CALLS = 20;
@@ -437,7 +438,11 @@ export async function runHostedAiTurn(
     images.flush(messages, prompt);
     const tools = peer
       ? []
-      : [...hostedAiToolDefinitions(!!bus), ...remote.tools];
+      : [
+          ...hostedAiToolDefinitions(!!bus),
+          ...(flags ? workspaceReadTools(env, flags) : []),
+          ...remote.tools,
+        ];
     const metered = (text: string) =>
       agent
         ? text +
@@ -619,6 +624,7 @@ export async function runHostedAiTurn(
           }
         } else if (
           afterRead &&
+          !isWorkspaceRead(tc.name) &&
           !(
             tc.name === "edit_doc" &&
             artifactId &&

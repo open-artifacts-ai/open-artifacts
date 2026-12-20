@@ -1,9 +1,13 @@
 import type { ConnectorAction, ConnectorId } from "@oa/desktop-core";
+import {
+  CONNECTOR_REGISTRY,
+  GUIDED_APPS,
+  type GuidedId,
+} from "@oa/desktop-core/connector-registry";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
-import { OaMark } from "./Icons.tsx";
 import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 import "./connector-setup.css";
 
@@ -15,6 +19,8 @@ export type OnSetup = (
 
 export interface SwitchProps {
   checkingApps?: boolean;
+  scanFailed?: boolean;
+  guided?: readonly GuidedId[];
   theme: DesktopTheme;
   os?: DesktopOs;
   onConnect: OnSetup;
@@ -106,20 +112,174 @@ function verified(item: ConnectorItemState) {
   return item.status === "connected" && item.localVerified === true;
 }
 
-// Leo's capability order (DoR v6). Keep the Claude apps adjacent across
-// the group boundary. A completed check never moves the row under a pointer.
-const delivery: readonly ConnectorId[] = [
+const order = [
   "codex",
   "antigravity",
   "opencode",
   "claude-code",
-];
-const publishOnly: readonly ConnectorId[] = [
+  "t3code",
+  "pi",
   "claude-desktop",
   "cursor",
   "vscode",
   "windsurf",
 ];
+const localApps = [
+  ...CONNECTOR_REGISTRY.filter((app) => app.category !== "web-app"),
+  ...GUIDED_APPS,
+].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+type LocalApp = (typeof localApps)[number];
+
+function AppIdentity({
+  app,
+  theme,
+  note,
+}: {
+  app: Pick<LocalApp, "id" | "displayName">;
+  theme: DesktopTheme;
+  note?: ReactNode;
+}) {
+  return (
+    <>
+      <div className="oa-logo">
+        <ConnectorMark id={app.id} theme={theme} />
+      </div>
+      <div className="oa-grow">
+        <div className="oa-app-title">{app.displayName}</div>
+        <div className="oa-app-note">{note}</div>
+      </div>
+    </>
+  );
+}
+
+function GuidedRow({
+  app,
+  found,
+  theme,
+  os,
+  checkingApps,
+  onRedetect,
+  scanFailed,
+}: SwitchProps & { app: LocalApp; found: boolean }) {
+  const { id, displayName: name } = app;
+  const [step, setStep] = useState<"idle" | "guide" | "checking" | "failed">(
+    "idle",
+  );
+  const action = useRef<HTMLButtonElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (step === "checking" && !checkingApps) {
+      setStep(found && !scanFailed ? "guide" : "failed");
+      if (
+        (!found || scanFailed) &&
+        retry.current?.ownerDocument.activeElement === retry.current
+      )
+        action.current?.focus();
+    }
+  }, [step, checkingApps, found, scanFailed]);
+  useEffect(() => {
+    if (step === "guide") retry.current?.focus();
+  }, [step]);
+  if (id === "t3code" && os === "win") {
+    return (
+      <div className="oa-row-wrap" data-setup-row={id}>
+        <div className="oa-connector">
+          <AppIdentity app={app} theme={theme} note="Unavailable on Windows" />
+        </div>
+        <div className="oa-app-message">
+          Run T3 Code and oa-bus together on Linux or macOS.
+        </div>
+      </div>
+    );
+  }
+  const failed = step === "failed";
+  const label = failed ? "Try again" : "Set up";
+  return (
+    <div className="oa-row-wrap" data-setup-row={id}>
+      <div className="oa-connector">
+        <AppIdentity
+          app={app}
+          theme={theme}
+          note={found ? undefined : "Not detected"}
+        />
+        <button
+          type="button"
+          className="oa-btn sm"
+          ref={action}
+          aria-label={`${label} ${name}`}
+          onClick={() => {
+            setStep("guide");
+            retry.current?.focus();
+          }}
+        >
+          {label}
+        </button>
+      </div>
+      {failed && (
+        <div className="oa-app-message" role="alert">
+          {scanFailed
+            ? `Couldn’t check ${name}. Try again.`
+            : `Couldn’t find ${name}. Check that it’s installed, then try again.`}
+        </div>
+      )}
+      {(step === "guide" || step === "checking") && (
+        <div className="oa-app-message">
+          <span>
+            {!found && <>Check that {name} is installed on this computer. </>}
+            {id === "pi" && (
+              <>
+                Make sure <code>pi</code> is on your PATH. Run{" "}
+                <code>oa-bus install</code>, then <code>oa-bus doctor</code> in
+                a terminal.
+              </>
+            )}
+            {id === "t3code" && (
+              <>
+                Start T3 Code, then run{" "}
+                <code>oa-bus install --t3code-oauth</code> and{" "}
+                <code>oa-bus doctor</code> in a terminal.
+              </>
+            )}
+            {(id === "pi" || id === "t3code") && (
+              <>
+                {" "}
+                If <code>oa-bus</code> isn’t on your PATH, use Settings →
+                Advanced → Install CLI tools first.
+              </>
+            )}
+          </span>
+          {!found && (
+            <button
+              ref={retry}
+              type="button"
+              className="oa-btn sm"
+              aria-busy={checkingApps}
+              onClick={() => {
+                if (!checkingApps) {
+                  setStep("checking");
+                  onRedetect();
+                }
+              }}
+            >
+              Re-check {name}
+            </button>
+          )}
+          <button
+            ref={found ? retry : undefined}
+            type="button"
+            className="oa-btn sm"
+            onClick={() => {
+              setStep("idle");
+              action.current?.focus();
+            }}
+          >
+            {found ? "Done" : "Cancel"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ConnectorRow({
   item,
@@ -192,13 +352,7 @@ function ConnectorRow({
   return (
     <div className="oa-row-wrap" data-setup-row={id} tabIndex={-1}>
       <div className="oa-connector">
-        <div className="oa-logo">
-          <ConnectorMark id={id} theme={theme} />
-        </div>
-        <div className="oa-grow">
-          <div className="oa-app-title">{name}</div>
-          <div className="oa-app-note">{note()}</div>
-        </div>
+        <AppIdentity app={item} theme={theme} note={note()} />
         <div className="oa-app-actions">
           <span
             id={stateId}
@@ -234,7 +388,9 @@ function ConnectorRow({
               (on && !onDisconnect)
             }
             onClick={toggle}
-          />
+          >
+            <span className="oa-switch-thumb" aria-hidden="true" />
+          </button>
         </div>
       </div>
       {reopen && (
@@ -422,28 +578,74 @@ function FolderPath({ path }: { path: string }) {
 
 /** Variation A v4 with the v6 capability order and shared sign-in explanation. */
 export function ConnectorSetup({
-  detected,
+  connectors,
+  emptyFooter,
   host,
   heading,
   empty,
   children,
   ...props
 }: SwitchProps & {
-  detected: readonly ConnectorItemState[];
+  connectors: readonly ConnectorItemState[];
+  emptyFooter?: ReactNode;
   host: string;
   heading: "h1" | "h3";
   empty?: ReactNode;
   children?: ReactNode;
 }) {
   const Heading = heading;
+  const { guided = [], scanFailed } = props;
+  const detected = connectors.filter(
+    (c) =>
+      c.detected &&
+      c.status !== "remote_only" &&
+      localApps.some((app) => app.supportsOneClick && app.id === c.id),
+  );
   const connected = detected.filter(verified);
-  const ordered = (ids: readonly ConnectorId[]) =>
-    ids.flatMap((id) => detected.filter((item) => item.id === id));
-  const groups = [
-    { label: "Publish and receive comments", apps: ordered(delivery) },
-    { label: "Publish only", apps: ordered(publishOnly) },
-  ].filter((group) => group.apps.length);
-  const candidates = ordered(delivery).filter(verified);
+  const itemFor = (app: LocalApp) => detected.find((c) => c.id === app.id);
+  const found = localApps.filter(
+    (app) =>
+      itemFor(app) ||
+      (guided.some((id) => id === app.id) &&
+        !(props.os === "win" && app.id === "t3code")),
+  );
+  const missing = localApps.filter((app) => !found.includes(app));
+  const groups = [true, false]
+    .map((delivery) => ({
+      label: delivery ? "Publish and receive comments" : "Publish only",
+      apps: found.filter((app) => app.receivesComments === delivery),
+    }))
+    .filter((group) => group.apps.length);
+  const candidates = found.flatMap((app) => {
+    const item = itemFor(app);
+    return app.receivesComments && item && verified(item) ? [item] : [];
+  });
+  const [expanded, setExpanded] = useState(false);
+  const moreId = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const focus = useRef<string | null>(null);
+  const [scanned, setScanned] = useState(!props.checkingApps);
+  useEffect(() => {
+    if (props.checkingApps) return;
+    setScanned(true);
+    const owner = root.current?.ownerDocument;
+    if (focus.current && owner && owner.activeElement === owner.body) {
+      const control =
+        root.current?.querySelector<HTMLButtonElement>(focus.current) ??
+        root.current?.querySelector<HTMLButtonElement>("[data-recheck]");
+      control?.focus();
+    }
+    focus.current = null;
+  }, [props.checkingApps]);
+  function recheckApps() {
+    if (props.checkingApps) return;
+    const id =
+      root.current?.ownerDocument.activeElement?.closest<HTMLElement>(
+        "[data-setup-row]",
+      )?.dataset.setupRow;
+    focus.current = id ? `[data-setup-row="${id}"] button` : "[data-recheck]";
+    props.onRedetect();
+  }
   const [selected, select] = useState<ConnectorId>();
   const target =
     candidates.find((item) => item.proof && !item.proof.delivered) ??
@@ -458,14 +660,21 @@ export function ConnectorSetup({
     localSyncEnabled,
     onRedetect,
   } = props;
-  const loading = checkingApps && !detected.length;
+  const loading = checkingApps && !scanned && !found.length;
+  const zero = !!emptyFooter && !loading && !found.length && !scanFailed;
+  const scanError = scanFailed ? (
+    <div className="oa-app-message" role="alert">
+      Couldn’t check installed apps. Try again or choose an app below.
+    </div>
+  ) : null;
   const recheck = (
     <button
       type="button"
-      className="oa-btn ghost sm"
+      className="oa-btn sm"
       aria-busy={checkingApps}
-      disabled={checkingApps}
-      onClick={onRedetect}
+      data-recheck
+      aria-disabled={checkingApps}
+      onClick={recheckApps}
     >
       Re-check
     </button>
@@ -493,112 +702,188 @@ export function ConnectorSetup({
     ([, count]) => count >= 2,
   )?.[0];
   return (
-    <div className="oa-setup oa-onboard-body">
-      <div className="oa-onboard-head">
-        <div className="oa-brand-row">
-          <div className="oa-app-tile">
-            <OaMark size={24} />
-          </div>
-          <div className="oa-grow">
-            <Heading className="oa-solo-h">Connect your AI apps</Heading>
-            <div className="oa-solo-sub">
-              These apps use your Desktop sign-in for {workspaceName(host)}.
-            </div>
-          </div>
+    <div className="oa-setup oa-onboard-body" ref={root}>
+      {zero ? (
+        <div className="oa-empty">
+          <Heading className="oa-solo-h">
+            No desktop AI apps found on this computer
+          </Heading>
+          <span className="oa-scan-status" role="status">
+            {checkingApps ? "Checking apps" : "No desktop AI apps detected"}
+          </span>
+          <p>
+            You can still open your workspace or connect web apps with your
+            connection link.
+          </p>
+          {recheck}
         </div>
-        {connected.length ? (
-          <span className="oa-pill ok">
-            <span className="oa-dot" />
-            {connected.length} of {detected.length} connected
-          </span>
-        ) : (
-          <span className="oa-pill acc">
-            {loading
-              ? "Checking apps"
-              : `${detected.length} AI ${detected.length === 1 ? "app" : "apps"} detected`}
-          </span>
-        )}
-      </div>
-      {sharedError && (
-        <div className="oa-row-bar bad" role="alert">
-          <span>{sharedError}</span>
-          <div className="oa-app-actions">
-            <button type="button" className="oa-btn sm" onClick={onRedetect}>
-              Re-check
-            </button>
-          </div>
-        </div>
-      )}
-      <div className="oa-onboard-box">
-        {groups.length ? (
-          groups.map(({ label, apps }, index) => (
-            <fieldset className="oa-app-group" aria-label={label} key={label}>
-              <div className="oa-onboard-box-h">
-                <span>{label}</span>
-                {index === 0 && recheck}
+      ) : (
+        <>
+          <div className="oa-onboard-head">
+            <div className="oa-brand-row">
+              <div className="oa-grow">
+                <Heading className="oa-solo-h">Connect your AI apps</Heading>
+                <div className="oa-solo-sub">
+                  These apps use your Desktop sign-in for {workspaceName(host)}.
+                </div>
               </div>
-              {apps.map((item) => (
-                <ConnectorRow
-                  key={item.id}
-                  item={item}
-                  host={host}
-                  sharedError={sharedError}
-                  {...props}
-                />
-              ))}
-            </fieldset>
-          ))
-        ) : (
-          <>
-            <div className="oa-onboard-box-h">
-              <span>AI apps</span>
-              {recheck}
             </div>
-            {loading ? (
-              <div role="status" aria-label="Checking apps">
-                <i className="loading" />
-                <i className="loading" />
-                <i className="loading" />
+            <span className="oa-pill acc" role="status">
+              {checkingApps
+                ? "Checking apps"
+                : scanFailed
+                  ? "Scan incomplete"
+                  : connected.length
+                    ? `${connected.length} of ${detected.length} connected`
+                    : `${found.length} AI ${found.length === 1 ? "app" : "apps"} detected`}
+            </span>
+          </div>
+          {sharedError && (
+            <div className="oa-row-bar bad" role="alert">
+              <span>{sharedError}</span>
+              <div className="oa-app-actions">
+                <button
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={onRedetect}
+                >
+                  Re-check
+                </button>
               </div>
+            </div>
+          )}
+          <div className="oa-onboard-box">
+            {groups.length > 0 && scanError}
+            {groups.length ? (
+              groups.map(({ label, apps }, index) => (
+                <fieldset
+                  className="oa-app-group"
+                  aria-label={label}
+                  key={label}
+                >
+                  <div className="oa-onboard-box-h">
+                    <span>{label}</span>
+                    {index === 0 && recheck}
+                  </div>
+                  {apps.map((app) => {
+                    const item = itemFor(app);
+                    return item ? (
+                      <ConnectorRow
+                        key={item.id}
+                        item={item}
+                        host={host}
+                        sharedError={sharedError}
+                        {...props}
+                      />
+                    ) : (
+                      <GuidedRow
+                        key={app.id}
+                        app={app}
+                        found
+                        {...props}
+                        onRedetect={recheckApps}
+                      />
+                    );
+                  })}
+                </fieldset>
+              ))
             ) : (
-              empty
+              <>
+                <div className="oa-onboard-box-h">
+                  <span>AI apps</span>
+                  {!loading && recheck}
+                </div>
+                {loading ? (
+                  <div role="status" aria-label="Checking apps">
+                    <i className="loading" />
+                    <i className="loading" />
+                    <i className="loading" />
+                  </div>
+                ) : (
+                  (scanError ?? empty)
+                )}
+              </>
             )}
-          </>
-        )}
-      </div>
-      {target && (
-        <TryItNow key={target.id} item={target} onConnect={props.onConnect} />
+          </div>
+        </>
       )}
-      {localSyncEnabled && onPickFolder && (
-        <div className="oa-folder-bar">
-          <span>
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M1.8 4.2A1.2 1.2 0 0 1 3 3h3l1.4 1.6H13a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2V4.2Z" />
-            </svg>
-            {selectedFolderPath ? (
-              <FolderPath path={selectedFolderPath} />
-            ) : (
-              <span>
-                <strong>Optional:</strong> Sync a local folder so saved files
-                become live artifacts
-              </span>
-            )}
-          </span>
-          <button type="button" className="oa-btn sm" onClick={onPickFolder}>
-            {selectedFolderPath ? "Change folder…" : "Choose folder…"}
+      {!loading && missing.length > 0 && (
+        <div className="oa-other">
+          <button
+            className="oa-disclosure"
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={moreId}
+            onClick={() => setExpanded(!expanded)}
+          >
+            <span aria-hidden="true">{expanded ? "⌄" : "›"}</span>{" "}
+            {expanded ? "Hide other apps" : "Show all supported apps"}
           </button>
+          <div id={moreId} hidden={!expanded}>
+            {expanded && (
+              <div className="oa-onboard-box">
+                <div className="oa-onboard-box-h">Other supported apps</div>
+                {missing.map((app) => (
+                  <GuidedRow
+                    key={app.id}
+                    app={app}
+                    found={false}
+                    {...props}
+                    onRedetect={recheckApps}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
-      {children}
+      {zero ? (
+        emptyFooter
+      ) : (
+        <>
+          {target && (
+            <TryItNow
+              key={target.id}
+              item={target}
+              onConnect={props.onConnect}
+            />
+          )}
+          {localSyncEnabled && onPickFolder && (
+            <div className="oa-folder-bar">
+              <span>
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M1.8 4.2A1.2 1.2 0 0 1 3 3h3l1.4 1.6H13a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2V4.2Z" />
+                </svg>
+                {selectedFolderPath ? (
+                  <FolderPath path={selectedFolderPath} />
+                ) : (
+                  <span>
+                    <strong>Optional:</strong> Sync a local folder so saved
+                    files become live artifacts
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                className="oa-btn sm"
+                onClick={onPickFolder}
+              >
+                {selectedFolderPath ? "Change folder…" : "Choose folder…"}
+              </button>
+            </div>
+          )}
+          {children}
+        </>
+      )}
     </div>
   );
 }
