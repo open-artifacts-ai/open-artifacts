@@ -248,6 +248,66 @@ describe("oa-bus use (#2793 S2)", () => {
       unmapped: true,
       reason: "none",
     });
+
+    // H2 R5: repository-root opt-out (/repo -> :none) must ALSO be preserved
+    // when updating a nested override (/repo/packages/bus-daemon -> main),
+    // keeping sibling /repo/packages/bus-ipc opted out.
+    writeFolders(
+      { map: { [repo]: NO_INSTANCE, [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    (s.ctx as { cwd: string }).cwd = busDaemon;
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(resolveFolderHome(busDaemon, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+    expect(resolveFolderHome(repo, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(resolveFolderHome(busIpc, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+
+    // Interactive prompt uses effective target key (busDaemon, not repo).
+    s.ctx.readLine = vi.fn(async () => "");
+    expect(await use({ none: false }, s.ctx)).toBe(0);
+    expect(s.ctx.out().join("\n")).toContain(
+      `Which instance should ${busDaemon} use?`,
+    );
+  });
+
+  it("reloads folders.json after readLine so pressing Enter never erases a concurrent opt-out (#5288 R5)", async () => {
+    const s = setup();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-conc-")));
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    const busIpc = join(repo, "packages", "bus-ipc");
+    mkdirSync(busIpc, { recursive: true });
+    writeFolders({ map: { [repo]: "work" }, no: {}, seen: {} }, s.ctx.home);
+    writeFileSync(
+      join(repo, ".oa-bus.json"),
+      JSON.stringify({ instance: "https://new.example.com" }),
+      { mode: 0o600 },
+    );
+    (s.ctx as { cwd: string }).cwd = repo;
+    // Mutate folders.json concurrently while interactive prompt is open, then press Enter.
+    s.ctx.readLine = vi.fn(async () => {
+      const cur = readFolders(s.ctx.home);
+      writeFolders(
+        { ...cur, map: { ...cur.map, [busIpc]: NO_INSTANCE } },
+        s.ctx.home,
+      );
+      return "";
+    });
+    expect(await use({ none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map[busIpc]).toBe(NO_INSTANCE);
+    expect(resolveFolderHome(busIpc, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(readFolders(s.ctx.home).seen[repo]).toBe("https://new.example.com");
   });
 
   it("does not persist seen[key] suggestion history when a selection is rejected (#5288 R4)", async () => {

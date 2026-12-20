@@ -12,6 +12,7 @@ import {
   NO_INSTANCE,
   readSuggestion,
   resolveFolderHome,
+  resolveWriteTarget,
   setFolderMapping,
   writeFolders,
 } from "@oa/bus-daemon";
@@ -53,7 +54,8 @@ export async function use(
     );
     return 1;
   }
-  const covering = coveringEntry(f, key);
+  const targetKey = resolveWriteTarget(f, key, ctx.cwd);
+  const covering = coveringEntry(f, targetKey);
   const resolved = resolveFolderHome(ctx.cwd, ctx.home);
   const alreadyUsingMain =
     "instance" in resolved && resolved.instance === MAIN_INSTANCE;
@@ -82,31 +84,34 @@ export async function use(
       ctx,
       "This repo suggests an address that is too long to show. Ignored.",
     );
-  const answered = covering !== undefined || f.no[key] !== undefined;
+  const answered = covering !== undefined || f.no[targetKey] !== undefined;
   const save = (next: Folders) => writeFolders(next, ctx.home);
   const changedSuggestion =
-    suggestion !== undefined && answered && f.seen[key] !== suggestion
+    suggestion !== undefined && answered && f.seen[targetKey] !== suggestion
       ? suggestion
       : undefined;
-  const noteChangedSuggestion = () => {
+  const noteChangedSuggestion = (
+    target: Folders,
+    historyKey: string = targetKey,
+  ) => {
     if (changedSuggestion === undefined) return;
     say(
       ctx,
       `This repo now suggests ${showAddress(changedSuggestion)}. Nothing changed: this folder keeps its answer.`,
     );
-    f.seen[key] = changedSuggestion;
+    target.seen[historyKey] = changedSuggestion;
   };
   const open =
-    suggestion !== undefined && !answered && f.no[key] !== suggestion
+    suggestion !== undefined && !answered && f.no[targetKey] !== suggestion
       ? suggestion
       : undefined;
 
   if (opts.none) {
-    noteChangedSuggestion();
     const writtenKey = setFolderMapping(f, key, NO_INSTANCE, ctx.cwd);
+    noteChangedSuggestion(f, writtenKey);
     if (open !== undefined) {
-      f.no[key] = open;
-      f.seen[key] = open;
+      f.no[writtenKey] = open;
+      f.seen[writtenKey] = open;
     }
     save(f);
     const after = resolveFolderHome(ctx.cwd, ctx.home);
@@ -148,10 +153,10 @@ export async function use(
       sayErr(ctx, err);
       return 1;
     }
-    noteChangedSuggestion();
     const writtenKey = setFolderMapping(f, key, name, ctx.cwd);
-    if (open !== undefined) f.seen[key] = open;
-    delete f.no[key];
+    noteChangedSuggestion(f, writtenKey);
+    if (open !== undefined) f.seen[writtenKey] = open;
+    delete f.no[writtenKey];
     save(f);
     const after = resolveFolderHome(ctx.cwd, ctx.home);
     if (!("instance" in after && after.instance === name)) {
@@ -193,12 +198,12 @@ export async function use(
       `This repo now suggests ${showAddress(changedSuggestion)}. Nothing changed: this folder keeps its answer.`,
     );
   }
-  say(ctx, `Which instance should ${clean(key)} use?`, "");
+  say(ctx, `Which instance should ${clean(targetKey)} use?`, "");
   // A suggestion that changed after the folder was settled is marked too, so
   // the person sees which line the repo now points at; it is still only a mark.
   const marked =
     added ??
-    (suggestion !== undefined && f.no[key] !== suggestion
+    (suggestion !== undefined && f.no[targetKey] !== suggestion
       ? instanceAt(suggestion, list)
       : undefined);
   list.forEach((i, n) => {
@@ -213,8 +218,18 @@ export async function use(
   ).trim();
   if (answer === "") {
     if (changedSuggestion !== undefined) {
-      f.seen[key] = changedSuggestion;
-      save(f);
+      // Reload latest folders.json before persisting seen[targetKey] so
+      // concurrent updates (e.g. another folder opting out) are never lost.
+      const latest = inspectFolders(ctx.home);
+      if (latest.unusable) {
+        sayErr(
+          ctx,
+          `Nothing changed: ${tilde(ctx, foldersFile(ctx.home))} can't be read safely, so it is left as it is. Fix or remove it, then run ${ctx.busCmd} use again.`,
+        );
+        return 1;
+      }
+      latest.folders.seen[targetKey] = changedSuggestion;
+      save(latest.folders);
     }
     say(ctx, "Nothing changed.");
     return 0;
@@ -231,11 +246,22 @@ export async function use(
     sayErr(ctx, err);
     return 1;
   }
-  if (changedSuggestion !== undefined) f.seen[key] = changedSuggestion;
-  const writtenKey = setFolderMapping(f, key, chosen.name, ctx.cwd);
-  if (open !== undefined) f.seen[key] = open;
-  delete f.no[key];
-  save(f);
+  // Reload latest folders.json after interactive input before merging our edit.
+  const latest = inspectFolders(ctx.home);
+  if (latest.unusable) {
+    sayErr(
+      ctx,
+      `Nothing changed: ${tilde(ctx, foldersFile(ctx.home))} can't be read safely, so it is left as it is. Fix or remove it, then run ${ctx.busCmd} use again.`,
+    );
+    return 1;
+  }
+  const next = latest.folders;
+  const writtenKey = setFolderMapping(next, key, chosen.name, ctx.cwd);
+  if (changedSuggestion !== undefined)
+    next.seen[writtenKey] = changedSuggestion;
+  if (open !== undefined) next.seen[writtenKey] = open;
+  delete next.no[writtenKey];
+  save(next);
   const after = resolveFolderHome(ctx.cwd, ctx.home);
   if (!("instance" in after && after.instance === chosen.name)) {
     sayErr(

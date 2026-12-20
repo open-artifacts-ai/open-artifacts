@@ -450,6 +450,40 @@ describe("folderHomeLookup (#2793 S2)", () => {
           instance: "main",
           source: "default",
         });
+
+        // B1 R5: (a) pointer truncated to opted-out primary's `.git/` dir fails closed.
+        writeFolders({ map: { [primary]: NO_INSTANCE }, no: {}, seen: {} }, h);
+        writeFileSync(pointer, `gitdir: ${join(primary, ".git")}\n`, {
+          mode: 0o600,
+        });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+
+        // B1 R5: (b) empty HEAD with objects dir or empty commondir fails closed.
+        writeFileSync(join(sepGitDir, "HEAD"), "", { mode: 0o600 });
+        writeFileSync(pointer, `gitdir: ${sepGitDir}\n`, { mode: 0o600 });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+        const badCommonDir = scratch();
+        writeFileSync(join(badCommonDir, "HEAD"), "", { mode: 0o600 });
+        writeFileSync(join(badCommonDir, "commondir"), "", { mode: 0o600 });
+        writeFileSync(pointer, `gitdir: ${badCommonDir}\n`, { mode: 0o600 });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+
+        // B1 R5: (c) malformed/empty .git pointer fails closed even with an explicit covering mapping.
+        writeFileSync(pointer, "", { mode: 0o600 });
+        writeFolders({ map: { [checkout]: "main" }, no: {}, seen: {} }, h);
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
       } finally {
         writeFileSync(pointer, savedPointer, { mode: 0o600 });
         writeFileSync(backlink, savedBacklink, { mode: 0o600 });
