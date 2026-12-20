@@ -59,6 +59,7 @@ import { search } from "../services/search.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BUS_TEXT_LIMIT, BusSend, MAX_BUS_SENDS } from "./bus.js";
+import { folderWrite, isFolderWrite } from "./folder-tools.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 import { isWorkspaceRead, workspaceRead } from "./workspace-reads.js";
@@ -144,6 +145,9 @@ export function statusForTool(toolName: string): {
   if (isWorkspaceRead(toolName))
     return { phase: "searching_workspace", label: "Reading workspace..." };
   switch (toolName) {
+    case "create_folder":
+    case "rename_folder":
+      return { phase: "editing_page", label: "Updating folder..." };
     case "load_memory":
     case "memory_search":
     case "memory_read":
@@ -728,6 +732,20 @@ export async function executeHostedAiTool(
         if (!end) throw new ApiError("bad_request", "Result too large.");
         end = Math.floor(end * 0.75);
       }
+    } catch (error) {
+      return formatError(error);
+    }
+  }
+  if (isFolderWrite(toolName)) {
+    try {
+      const folder = await folderWrite(ctx, toolName, rawArgs);
+      return {
+        ok: true,
+        output: {
+          id: folder.id,
+          content: wrapUntrustedContent(toolName, JSON.stringify(folder)),
+        },
+      };
     } catch (error) {
       return formatError(error);
     }

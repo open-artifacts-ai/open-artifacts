@@ -7,11 +7,11 @@ import {
   type RuntimeFlags,
 } from "@oa/shared";
 import { z } from "zod";
-import { canConnect } from "../auth/agents.js";
-import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
-import { authorizePage, mintHostedAiJobCaller } from "../page-reads/index.js";
+import { authorizePage } from "../page-reads/index.js";
 import { listVersions } from "../services/artifacts.js";
+import { currentAuthor, unavailable } from "./author-access.js";
+import { folderTools } from "./folder-tools.js";
 import type { HostedAiToolContext } from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
@@ -33,7 +33,7 @@ export function authoringTools(
   flags?: RuntimeFlags | null,
 ) {
   if (!flags || !enabled(flags)) return definitions;
-  return definitions.map((tool) => {
+  const revised = definitions.map((tool) => {
     const fn = tool.function;
     if (fn.name !== "publish_artifact") return tool;
     const props = fn.parameters.properties as Record<string, unknown>;
@@ -67,6 +67,7 @@ export function authoringTools(
       },
     };
   });
+  return [...revised, ...folderTools(flags)];
 }
 
 export async function revisionAuthor(
@@ -79,21 +80,8 @@ export async function revisionAuthor(
   },
 ) {
   if (input.id === undefined) return ctx.user;
-  const { env, caller, user, exec } = ctx;
-  const fresh = await mintHostedAiJobCaller(env, user.id);
-  const unavailable = () => new ApiError("not_found", "Revision unavailable.");
-  if (
-    !fresh ||
-    caller.kind !== "user" ||
-    caller.user.id !== user.id ||
-    !canConnect(user) ||
-    !canConnect(caller.user) ||
-    !canConnect(fresh.user)
-  )
-    throw unavailable();
-  const flags = await runtimeFlags(env, fresh.user, exec, {
-    allowStale: false,
-  });
+  const { env, caller, user } = ctx;
+  const { fresh, flags } = await currentAuthor(ctx);
   if (!enabled(flags)) {
     if (input.edits !== undefined) throw unavailable();
     return user;

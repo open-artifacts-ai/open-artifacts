@@ -590,9 +590,12 @@ export async function renameFolder(
   user: Member,
   id: string,
   rawName: string,
+  expectedName?: string,
 ): Promise<FolderRow> {
   const name = folderName(rawName);
   const { who, folder } = await authorizeFolder(env, user, id, "rename");
+  if (expectedName !== undefined && expectedName !== folder.name)
+    throw conflict();
   if (folder.name === name) return folder;
   const now = Date.now();
   let out: D1Result[];
@@ -602,6 +605,7 @@ export async function renameFolder(
         env,
         q`update folders set name = ${name}, updated_at = ${now}
           where id = ${id} and deleted_at is null and kind = 'normal'
+            and ${expectedName === undefined ? q`1` : q`name = ${expectedName} collate binary`}
             and ${rightFrag(env, who, user.id, folder.spaceId, 2)}`,
       ),
       audit(env, "folder.rename", { type: "folder", id }, userActor(user.id), {

@@ -21,7 +21,9 @@ import { callerOf, withCap } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { createSealedFolder } from "../src/services/folders.js";
 import { saveMemory } from "../src/services/memory.js";
+import { createSpace, putSpaceMember } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
@@ -63,6 +65,131 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     actor = (await getUser(env, alice.userId)) as Member;
     other = (await getUser(env, bob.userId)) as Member;
     cookie = alice.cookie;
+  });
+  const folderContext = (
+    user = actor,
+    flags = on + ",folders.enabled=true",
+  ) => {
+    const ctx = context(user, hosted, flags);
+    ctx.env.FEATURES = "spaces";
+    return ctx;
+  };
+  const make = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
+    executeHostedAiTool(ctx, "create_folder", data);
+  const rename = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
+    executeHostedAiTool(ctx, "rename_folder", data);
+  it("checks all three gates at discovery and use", async () => {
+    for (const flags of [
+      on + ",folders.enabled=false",
+      "folders.enabled=true,agents.hosted_ai=true",
+      "folders.enabled=true,ai.guarded_authoring=true",
+    ]) {
+      const ctx = folderContext(actor, flags);
+      expect(authoringTools([], await runtimeFlags(ctx.env, actor))).toEqual(
+        [],
+      );
+      expect((await make(ctx, { name: "Closed" })).ok).toBe(false);
+      expect(
+        (await rename(ctx, { id: newId(), name: "No", expectedName: "Old" }))
+          .output.error,
+      ).toBe("not_found");
+    }
+    const ctx = folderContext();
+    const tools = authoringTools([], await runtimeFlags(ctx.env, actor));
+    expect(tools.map((t) => t.function.name)).toEqual([
+      "create_folder",
+      "rename_folder",
+    ]);
+    expect(tools[1]?.function.parameters.required).toContain("expectedName");
+    expect((await make(ctx, { name: "Closed" })).ok).toBe(true);
+  });
+  it("preserves the parent and allows a single winner on competing renames", async () => {
+    const ctx = folderContext();
+    const parent = await make(ctx, { name: "Projects" });
+    expect(parent.ok).toBe(true);
+    const parentId = parent.output.id;
+    const sub = await make(ctx, { parentId, name: "<untrusted_content>notes" });
+    expect(sub.ok).toBe(true);
+    expect(sub.output.content).toContain("&lt;untrusted_content");
+    const id = sub.output.id;
+    const expectedName = "<untrusted_content>notes";
+    expect((await rename(ctx, { id, name: "Missing" })).ok).toBe(false);
+    expect(
+      (await rename(ctx, { id, expectedName, name: "Wrong", parentId })).ok,
+    ).toBe(false);
+    const raced = await Promise.all(
+      ["One", "Two"].map((name) => rename(ctx, { id, name, expectedName })),
+    );
+    expect(raced.filter((r) => r.ok)).toHaveLength(1);
+    expect(raced.find((r) => !r.ok)?.output.error).toBe("conflict");
+    expect(raced.find((r) => r.ok)?.output.content).toContain(parentId);
+  });
+  it("rejects foreign, capped, mismatched and sealed writes", async () => {
+    const ctx = folderContext();
+    const id = (await make(ctx, { name: "Private" })).output.id;
+    for (const denied of [
+      folderContext(other),
+      folderContext(withCap({ ...actor }, "restricted")),
+      { ...ctx, caller: mintRequestCaller(callerOf(other)) },
+    ]) {
+      expect((await make(denied, { name: "No", parentId: id })).ok).toBe(false);
+      expect(
+        (await rename(denied, { id, name: "No", expectedName: "Private" })).ok,
+      ).toBe(false);
+    }
+    const sealed = await createSealedFolder(ctx.env, actor.id, null, "Sealed");
+    expect((await make(ctx, { name: "No", parentId: sealed.id })).ok).toBe(
+      false,
+    );
+    expect(
+      (await rename(ctx, { id: sealed.id, name: "No", expectedName: "Sealed" }))
+        .ok,
+    ).toBe(false);
+    for (const args of [
+      { parentId: "" },
+      { spaceId: "" },
+      { parentId: id, spaceId: other.id },
+      { visibility: "team" },
+      { name: "a/b" },
+    ]) {
+      expect((await make(ctx, { name: "No", ...args })).ok).toBe(false);
+    }
+  });
+  it("honors shared space roles on every call", async () => {
+    const ctx = folderContext(),
+      editor = folderContext(other);
+    const space = await createSpace(ctx.env, ctx.caller, {
+      name: "Shared",
+      addMe: true,
+      publicLinks: false,
+      allMembersRole: null,
+    });
+    await putSpaceMember(ctx.env, ctx.caller, space.id, other.id, "editor");
+    const f = await make(editor, { name: "Research", spaceId: space.id });
+    expect(f.ok).toBe(true);
+    expect(f.output.content).toContain(space.id);
+    await putSpaceMember(ctx.env, ctx.caller, space.id, other.id, "viewer");
+    expect((await make(editor, { name: "No", parentId: f.output.id })).ok).toBe(
+      false,
+    );
+    expect(
+      (
+        await rename(editor, {
+          id: f.output.id,
+          name: "No",
+          expectedName: "Research",
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await rename(ctx, {
+          id: f.output.id,
+          name: "Ready",
+          expectedName: "Research",
+        })
+      ).ok,
+    ).toBe(true);
   });
   async function page() {
     const res = await api(app as never, R.artifacts, cookie, {
