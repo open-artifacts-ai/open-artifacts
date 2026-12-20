@@ -42,8 +42,8 @@ const WRITE_POLICY_LABEL: Record<ConnectorHandoffView["writePolicy"], string> =
     allow_writes: "Allow writes",
   };
 
-function expiresLabel(expiresAt: string): string {
-  const ms = Date.parse(expiresAt) - Date.now();
+function expiresLabel(expiresAt: string, nowMs: number): string {
+  const ms = Date.parse(expiresAt) - nowMs;
   if (Number.isNaN(ms) || ms <= 0) return "One-time link · Expired";
   const mins = Math.max(1, Math.ceil(ms / 60_000));
   return `One-time link · Expires in ${mins} ${mins === 1 ? "minute" : "minutes"}`;
@@ -81,18 +81,30 @@ export function ConnectorHandoffModal({
   const [handoff, setHandoff] = useState<ConnectorHandoffView | null>(null);
   const [secret, setSecret] = useState("");
   const [errorText, setErrorText] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [pendingAction, setPendingAction] = useState<
+    "decline" | "connect" | null
+  >(null);
+  const busyRef = useRef(false);
+  const cancelSentRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
   const clearSecret = useCallback(() => {
     setSecret("");
+    if (inputRef.current) {
+      inputRef.current.value = "";
+    }
   }, []);
 
   useEffect(() => {
     const ac = new AbortController();
+    busyRef.current = false;
+    cancelSentRef.current = false;
+    setPendingAction(null);
     setState("check");
     setErrorText("");
-    setSecret("");
+    clearSecret();
     fetchConnectorHandoff(token, ac.signal)
       .then((view) => {
         if (ac.signal.aborted) return;
@@ -101,7 +113,9 @@ export function ConnectorHandoffModal({
           setState("unsafe");
           return;
         }
-        if (Date.parse(view.expiresAt) <= Date.now()) {
+        const current = Date.now();
+        setNowMs(current);
+        if (Date.parse(view.expiresAt) <= current) {
           setHandoff(null);
           setState("expired");
           return;
@@ -137,9 +151,44 @@ export function ConnectorHandoffModal({
       });
     return () => {
       ac.abort();
-      setSecret("");
+      clearSecret();
     };
-  }, [token]);
+  }, [clearSecret, token]);
+
+  useEffect(() => {
+    if (
+      !handoff ||
+      (state !== "entry" && state !== "invalid" && state !== "confirm")
+    ) {
+      return;
+    }
+    let timer: number | undefined;
+    const expireMs = Date.parse(handoff.expiresAt);
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      const current = Date.now();
+      setNowMs(current);
+      const remaining = expireMs - current;
+      if (Number.isNaN(remaining) || remaining <= 0) {
+        clearSecret();
+        setErrorText("");
+        setState("expired");
+        return;
+      }
+      const toNextMinute = remaining % 60_000 || 60_000;
+      const delay = Math.min(remaining, toNextMinute, 2_147_483_647);
+      timer = window.setTimeout(schedule, delay);
+    };
+    schedule();
+    const onWake = () => schedule();
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [clearSecret, handoff, state]);
 
   useEffect(() => {
     if (state === "invalid") {
@@ -152,29 +201,36 @@ export function ConnectorHandoffModal({
     onClose();
   }, [clearSecret, onClose]);
 
-  const handleCancel = useCallback(async () => {
+  const handleCancel = useCallback(() => {
     clearSecret();
-    try {
-      await cancelConnectorHandoffApi(token);
-    } catch {
-      // Best-effort server cancellation when dismissing.
+    if (!cancelSentRef.current) {
+      cancelSentRef.current = true;
+      void cancelConnectorHandoffApi(token).catch(() => {
+        // Best-effort server cancellation when dismissing.
+      });
     }
-    setState("deny");
     onClose();
   }, [clearSecret, onClose, token]);
 
   const handleDecline = useCallback(async () => {
+    if (busyRef.current || cancelSentRef.current || state !== "confirm") return;
+    busyRef.current = true;
+    cancelSentRef.current = true;
+    setPendingAction("decline");
     clearSecret();
     try {
       await cancelConnectorHandoffApi(token);
     } catch {
       // Treat already-expired/used links cleanly as cancelled.
+    } finally {
+      busyRef.current = false;
+      setPendingAction(null);
     }
     setState("deny");
-  }, [clearSecret, token]);
+  }, [clearSecret, state, token]);
 
   const handleReview = () => {
-    if (!handoff) return;
+    if (!handoff || (state !== "entry" && state !== "invalid")) return;
     if (Date.parse(handoff.expiresAt) <= Date.now()) {
       clearSecret();
       setState("expired");
@@ -194,12 +250,14 @@ export function ConnectorHandoffModal({
   };
 
   const handleConnect = async () => {
-    if (!handoff) return;
+    if (!handoff || state !== "confirm" || busyRef.current) return;
     if (Date.parse(handoff.expiresAt) <= Date.now()) {
       clearSecret();
       setState("expired");
       return;
     }
+    busyRef.current = true;
+    setPendingAction("connect");
     const tokenValue = secret.trim();
     clearSecret();
     setState("working");
@@ -230,6 +288,9 @@ export function ConnectorHandoffModal({
       } else {
         setState("unknown");
       }
+    } finally {
+      busyRef.current = false;
+      setPendingAction(null);
     }
   };
 
@@ -255,6 +316,9 @@ export function ConnectorHandoffModal({
   const titleText = handoff ? `Connect ${handoff.name}` : "Custom MCP";
 
   const statusBox = (() => {
+    if (pendingAction === "decline") {
+      return { text: "Declining connection…", tone: "" };
+    }
     switch (state) {
       case "check":
         return { text: "Checking this link and server…", tone: "" };
@@ -313,7 +377,7 @@ export function ConnectorHandoffModal({
       onOpenChange={(open) => {
         if (!open) {
           if (state === "entry" || state === "invalid" || state === "confirm") {
-            void handleCancel();
+            handleCancel();
           } else {
             dismiss();
           }
@@ -369,8 +433,9 @@ export function ConnectorHandoffModal({
                 }}
               >
                 <p className="oa-ic-sub" style={{ marginTop: 0 }}>
-                  Assistant prepared this connection for you. Check the server
-                  before entering a secret.
+                  {handoff.authType === "bearer"
+                    ? "Assistant prepared this connection for you. Check the server before entering a secret."
+                    : "Assistant prepared this connection for you. Check the server before continuing."}
                 </p>
                 <div className="oa-ic-field-label">Server URL</div>
                 <div className="oa-ic-url" data-handoff-url="">
@@ -413,7 +478,7 @@ export function ConnectorHandoffModal({
                   </p>
                 )}
                 <div className="oa-ic-meta">
-                  {expiresLabel(handoff.expiresAt)}
+                  {expiresLabel(handoff.expiresAt, nowMs)}
                 </div>
                 {statusBox && (
                   <div role="status" className={`oa-ic-box${statusBox.tone}`}>
@@ -424,7 +489,7 @@ export function ConnectorHandoffModal({
                   <button
                     type="button"
                     className="oa-ic-btn"
-                    onClick={() => void handleCancel()}
+                    onClick={handleCancel}
                   >
                     Cancel
                   </button>
@@ -488,8 +553,9 @@ export function ConnectorHandoffModal({
                   · {policyLabel}
                 </div>
                 <p className="oa-ic-sub">
-                  Connecting sends your credential to this server. Assistant can
-                  use the tools after you enable them.
+                  {handoff.authType === "bearer"
+                    ? "Connecting sends your credential to this server. Assistant can use the tools after you enable them."
+                    : "No credential is sent to this server. Assistant can use the tools after you enable them."}
                 </p>
               </>
             )}
@@ -503,6 +569,8 @@ export function ConnectorHandoffModal({
                 <button
                   type="button"
                   className="oa-ic-btn"
+                  disabled={pendingAction !== null}
+                  aria-busy={pendingAction === "decline"}
                   onClick={() => void handleDecline()}
                 >
                   Decline
@@ -510,6 +578,8 @@ export function ConnectorHandoffModal({
                 <button
                   type="button"
                   className="oa-ic-btn primary"
+                  disabled={pendingAction !== null}
+                  aria-busy={pendingAction === "connect"}
                   onClick={() => void handleConnect()}
                 >
                   Connect

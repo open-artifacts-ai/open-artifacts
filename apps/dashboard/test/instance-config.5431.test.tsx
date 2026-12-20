@@ -7,7 +7,9 @@ import {
   type SystemAsk,
 } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -16,7 +18,11 @@ import {
 } from "@testing-library/react";
 import { getResponse, HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { inboxSearchKeys } from "../src/api/inbox-search";
+import { qk } from "../src/api/queries";
+import { normalizeAssertionForSchema } from "../src/api/systemAsks";
 import { useMe } from "../src/auth/useMe";
+import { inboxKey } from "../src/foryou/api";
 import {
   formatInstanceConfigDiffRows,
   InstanceConfigAskCard,
@@ -99,6 +105,7 @@ function makeFakeCredential() {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -183,6 +190,61 @@ describe("formatInstanceConfigDiffRows", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("b")).toBeNull();
     expect(container.textContent).toContain("<img src=x onerror=alert(1)>");
+  });
+
+  it("recursively redacts secret keys in nested objects/arrays and handles nullish before/after", () => {
+    const rows = formatInstanceConfigDiffRows({
+      section: "connectors",
+      operation: "connectors.update",
+      targetId: "c1",
+      before: null as unknown as Record<string, unknown>,
+      after: {
+        config: {
+          mode: "strict",
+          nested: {
+            apiKey: "super-secret-nested",
+            bearerToken: "tok-nested",
+          },
+        },
+        entries: [{ label: "a", customHeaders: { Authorization: "Bearer x" } }],
+      },
+      reason: "Recursive secret test.",
+    });
+
+    const json = JSON.stringify(rows);
+    expect(json).not.toContain("super-secret-nested");
+    expect(json).not.toContain("tok-nested");
+    expect(json).not.toContain("Authorization");
+    expect(json).not.toContain("Bearer x");
+    expect(json).toContain("strict");
+  });
+});
+
+describe("normalizeAssertionForSchema", () => {
+  it("omits empty-string userHandle and unknown WebAuthn L3 fields", () => {
+    const out = normalizeAssertionForSchema({
+      id: "cred-1",
+      rawId: "AQID",
+      type: "public-key",
+      authenticatorAttachment: "platform",
+      unknownL3Field: { extra: true },
+      clientExtensionResults: { credProps: { rk: true } },
+      response: {
+        clientDataJSON: "Y2xpZW50",
+        authenticatorData: "YXV0aA",
+        signature: "c2ln",
+        userHandle: "",
+        extraResponseField: "nope",
+      },
+    });
+    expect(out).not.toHaveProperty("unknownL3Field");
+    expect(out.response).not.toHaveProperty("userHandle");
+    expect(out.response).not.toHaveProperty("extraResponseField");
+    expect(out.response).toEqual({
+      clientDataJSON: "Y2xpZW50",
+      authenticatorData: "YXV0aA",
+      signature: "c2ln",
+    });
   });
 });
 
@@ -418,6 +480,188 @@ describe("InstanceConfigAskCard (Passkey SystemAsk)", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("prevents duplicate Decline submissions and locks both buttons while pending", async () => {
+    let declineCalls = 0;
+    let resolveDecline!: () => void;
+    server.use(
+      http.post(`*${R.systemAskAnswer("config_req_01")}`, async () => {
+        declineCalls++;
+        await new Promise<void>((resolve) => {
+          resolveDecline = resolve;
+        });
+        return HttpResponse.json({
+          systemAsk: makeSystemAsk({
+            ask: { ...makeSystemAsk().ask, closed: true },
+          }),
+          result: { applied: false },
+        });
+      }),
+    );
+
+    render(
+      <InstanceConfigAskCard systemAsk={makeSystemAsk()} now={BASE_NOW} />,
+      { wrapper },
+    );
+    const declineBtn = screen.getByRole("button", { name: "Decline" });
+    const approveBtn = screen.getByRole("button", {
+      name: "Approve with passkey",
+    });
+
+    fireEvent.click(declineBtn);
+    fireEvent.click(declineBtn);
+
+    expect(declineBtn).toBeDisabled();
+    expect(approveBtn).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Declining…");
+    await waitFor(() => {
+      expect(declineCalls).toBe(1);
+    });
+
+    await act(async () => {
+      resolveDecline();
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByText("Declined. No change was made."),
+      ).toBeInTheDocument();
+    });
+    expect(declineCalls).toBe(1);
+  });
+
+  it("invalidates SearchableInbox queries, inboxKey, facets, and qk.me on decline", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    server.use(
+      http.post(`*${R.systemAskAnswer("config_req_01")}`, () =>
+        HttpResponse.json({
+          systemAsk: makeSystemAsk({
+            ask: { ...makeSystemAsk().ask, closed: true },
+          }),
+          result: { applied: false },
+        }),
+      ),
+    );
+
+    render(
+      <QueryClientProvider client={qc}>
+        <InstanceConfigAskCard systemAsk={makeSystemAsk()} now={BASE_NOW} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Declined. No change was made."),
+      ).toBeInTheDocument();
+    });
+    expect(spy).toHaveBeenCalledWith({ queryKey: inboxKey });
+    expect(spy).toHaveBeenCalledWith({ queryKey: inboxSearchKeys.lists() });
+    expect(spy).toHaveBeenCalledWith({
+      queryKey: inboxSearchKeys.allFacets(),
+    });
+    expect(spy).toHaveBeenCalledWith({ queryKey: qk.me, exact: true });
+  });
+
+  it("maps /challenge errors properly and keeps retry available on rate_limited and challenge_expired", async () => {
+    const cases: Array<{
+      label: string;
+      handler: () => Response;
+      expectedText: string;
+      retryEnabled: boolean;
+    }> = [
+      {
+        label: "preview_stale expired",
+        handler: () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: "preview_stale",
+                message: "This confirmation has expired.",
+              },
+            },
+            { status: 409 },
+          ),
+        expectedText: "Request expired. Ask for a new proposal.",
+        retryEnabled: false,
+      },
+      {
+        label: "forbidden",
+        handler: () =>
+          HttpResponse.json(
+            { error: { code: "forbidden", message: "Forbidden" } },
+            { status: 403 },
+          ),
+        expectedText: "You no longer have permission to approve this change.",
+        retryEnabled: false,
+      },
+      {
+        label: "rate_limited",
+        handler: () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: "rate_limited",
+                message: "Too many attempts. Try again shortly.",
+              },
+            },
+            { status: 429 },
+          ),
+        expectedText: "Too many attempts. Try again shortly.",
+        retryEnabled: true,
+      },
+      {
+        label: "challenge_expired",
+        handler: () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: "challenge_expired",
+                message: "Challenge expired. Try again.",
+              },
+            },
+            { status: 409 },
+          ),
+        expectedText: "Challenge expired. Try again.",
+        retryEnabled: true,
+      },
+      {
+        label: "network error",
+        handler: () => HttpResponse.error(),
+        expectedText: "Status unknown. Check the result before trying again.",
+        retryEnabled: false,
+      },
+    ];
+
+    for (const tc of cases) {
+      server.resetHandlers();
+      server.use(
+        http.post(`*${R.systemAskChallenge("config_req_01")}`, tc.handler),
+      );
+      render(
+        <InstanceConfigAskCard systemAsk={makeSystemAsk()} now={BASE_NOW} />,
+        { wrapper },
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Approve with passkey" }),
+      );
+      await waitFor(() => {
+        expect(screen.getByText(tc.expectedText)).toBeInTheDocument();
+      });
+      if (tc.retryEnabled) {
+        expect(
+          screen.getByRole("button", { name: "Approve with passkey" }),
+        ).toBeEnabled();
+      } else {
+        expect(
+          screen.queryByRole("button", { name: "Approve with passkey" }),
+        ).toBeNull();
+      }
+      cleanup();
+    }
+  });
 });
 
 describe("ConnectorHandoffModal (/settings/connectors?handoff=...)", () => {
@@ -587,6 +831,143 @@ describe("ConnectorHandoffModal (/settings/connectors?handoff=...)", () => {
       cleanup();
     }
   });
+
+  it("clears the filled credential and transitions to Expired automatically at deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const start = BASE_NOW;
+    vi.setSystemTime(start);
+
+    mountConnectors(true, [
+      http.get(`*${R.aiConnectorHandoff(HANDOFF_TOKEN)}`, () =>
+        HttpResponse.json({
+          name: "Research tools",
+          serverUrl: "https://tools.acme.example/mcp",
+          authType: "bearer",
+          writePolicy: "read_only",
+          attachToAssistants: ["hosted:assistant"],
+          expiresAt: new Date(start + 8 * 60_000).toISOString(),
+        }),
+      ),
+    ]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Connect Research tools" }),
+      ).toBeInTheDocument();
+    });
+
+    const input = screen.getByPlaceholderText(
+      "Paste in this browser",
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "tok_expiring_secret" } });
+    expect(input.value).toBe("tok_expiring_secret");
+    expect(
+      screen.getByText("One-time link · Expires in 8 minutes"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(9 * 60_000);
+    });
+
+    expect(
+      screen.getByText("This link expired. Ask for a new connection link."),
+    ).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Paste in this browser")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Review connection" }),
+    ).toBeNull();
+    expect(input.value).toBe("");
+  });
+
+  it("prevents duplicate Decline DELETE calls and locks both buttons while pending", async () => {
+    let deleteCalls = 0;
+    let resolveDelete!: () => void;
+    mountConnectors(true, [
+      http.get(`*${R.aiConnectorHandoff(HANDOFF_TOKEN)}`, () =>
+        HttpResponse.json({
+          name: "Research tools",
+          serverUrl: "https://tools.acme.example/mcp",
+          authType: "bearer",
+          writePolicy: "read_only",
+          attachToAssistants: ["hosted:assistant"],
+          expiresAt: new Date(Date.now() + 8 * 60_000).toISOString(),
+        }),
+      ),
+      http.delete(`*${R.aiConnectorHandoff(HANDOFF_TOKEN)}`, async () => {
+        deleteCalls++;
+        await new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        });
+        return HttpResponse.json({ cancelled: true });
+      }),
+    ]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Connect Research tools" }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByPlaceholderText("Paste in this browser"), {
+      target: { value: "tok_abc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review connection" }));
+    await waitFor(() => {
+      expect(screen.getByText("Connect Research tools?")).toBeInTheDocument();
+    });
+
+    const declineBtn = screen.getByRole("button", { name: "Decline" });
+    const connectBtn = screen.getByRole("button", { name: "Connect" });
+    fireEvent.click(declineBtn);
+    fireEvent.click(declineBtn);
+
+    expect(declineBtn).toBeDisabled();
+    expect(connectBtn).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Declining connection…",
+    );
+    await waitFor(() => {
+      expect(deleteCalls).toBe(1);
+    });
+
+    await act(async () => {
+      resolveDelete();
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Connection cancelled.")).toBeInTheDocument();
+    });
+    expect(deleteCalls).toBe(1);
+  });
+
+  it("shows accurate review copy when authType is none", async () => {
+    mountConnectors(true, [
+      http.get(`*${R.aiConnectorHandoff(HANDOFF_TOKEN)}`, () =>
+        HttpResponse.json({
+          name: "Public docs",
+          serverUrl: "https://docs.acme.example/mcp",
+          authType: "none",
+          writePolicy: "read_only",
+          attachToAssistants: ["hosted:assistant"],
+          expiresAt: new Date(Date.now() + 8 * 60_000).toISOString(),
+        }),
+      ),
+    ]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Connect Public docs" }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review connection" }));
+    await waitFor(() => {
+      expect(screen.getByText("Connect Public docs?")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(
+        "No credential is sent to this server. Assistant can use the tools after you enable them.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/sends your credential/i)).toBeNull();
+  });
 });
 
 describe("AskBlock passkey guard under mcp.instance_config", () => {
@@ -662,6 +1043,78 @@ describe("AskBlock passkey guard under mcp.instance_config", () => {
         ),
       ).toBeInTheDocument();
     });
+    expect(answerPosts).toBe(0);
+    // Own-words bypass must not be offered when mcp.instance_config is true.
+    expect(screen.queryByRole("button", { name: /own words/i })).toBeNull();
+  });
+
+  it("keeps flag-off #2864 AskBlock parity when mcp.instance_config is false", async () => {
+    let answerPosts = 0;
+    const hosted = createHandlers({ hosted: true });
+    server.use(
+      http.get(`*${R.me}`, async ({ request }) => {
+        const res = await getResponse(hosted, request);
+        const body = (await res?.json()) as Me;
+        return HttpResponse.json({
+          ...body,
+          flags: { ...body.flags, [MCP_INSTANCE_CONFIG_FLAG]: false },
+        });
+      }),
+      http.post("*/comments/*/answer", () => {
+        answerPosts++;
+        return HttpResponse.json({});
+      }),
+    );
+
+    const comment: Comment = {
+      id: "c2",
+      threadId: "t2",
+      artifactId: "a1",
+      author: { kind: "agent", id: "bot", name: "Assistant", me: false },
+      body: "Confirm policy?",
+      createdAt: "2026-12-20T21:59:00.000Z",
+      updatedAt: null,
+      ask: {
+        question: "Pick a plan?",
+        role: "decide",
+        decider: { kind: "user", id: "u1", name: "Leo", me: true },
+        to: [{ kind: "user", id: "u1", name: "Leo", me: true }],
+        confirm: "passkey",
+        options: [
+          { id: "opt_a", label: "Standard" },
+          { id: "opt_b", label: "Extended" },
+        ],
+        closed: false,
+      },
+    } as unknown as Comment;
+    const thread = {
+      id: "t2",
+      comments: [comment],
+    } as unknown as CommentThread;
+
+    function MeLoader() {
+      useMe();
+      return (
+        <AskBlock
+          artifactId="a1"
+          thread={thread}
+          c={comment}
+          guest={false}
+          outsider={false}
+        />
+      );
+    }
+
+    render(<MeLoader />, { wrapper });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Standard/ }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Approval requires your passkey.")).toBeNull();
+    // Flag off preserves existing #2864 AskBlock own-words affordance.
+    expect(document.querySelector("[data-own-words]")).toBeInTheDocument();
     expect(answerPosts).toBe(0);
   });
 });

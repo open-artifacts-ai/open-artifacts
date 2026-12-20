@@ -6,12 +6,15 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
+import { inboxSearchKeys } from "../api/inbox-search";
+import { qk } from "../api/queries";
 import {
   fetchSystemAsk,
   obtainSystemAskPasskeyAssertion,
   submitSystemAskAnswer,
 } from "../api/systemAsks";
 import { useMePassiveQuery } from "../api/useFlag";
+import { inboxKey } from "../foryou/api";
 import { agoText } from "../foryou/model";
 import "./instanceConfig.css";
 
@@ -65,6 +68,21 @@ function formatUsd(microUsd: number): string {
   return Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`;
 }
 
+function redactSecretFields(value: unknown): unknown {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(redactSecretFields);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (SECRET_FIELD_NAMES_LOWER.has(k.toLowerCase())) continue;
+    out[k] = redactSecretFields(v);
+  }
+  return out;
+}
+
 function formatDiffValue(key: string, value: unknown): string {
   if (value === undefined || value === null || value === "") return "None";
   if (typeof value === "boolean") return value ? "On" : "Off";
@@ -81,7 +99,13 @@ function formatDiffValue(key: string, value: unknown): string {
   if (Array.isArray(value)) {
     const items = value
       .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
-      .map((v) => String(v));
+      .map((v) => {
+        const clean = redactSecretFields(v);
+        if (clean !== null && typeof clean === "object") {
+          return JSON.stringify(clean);
+        }
+        return String(clean);
+      });
     return items.length > 0 ? items.join("\n") : "None";
   }
   if (typeof value === "string") {
@@ -93,7 +117,7 @@ function formatDiffValue(key: string, value: unknown): string {
     }
     return value;
   }
-  return JSON.stringify(value);
+  return JSON.stringify(redactSecretFields(value));
 }
 
 export type InstanceConfigDiffRow = {
@@ -106,17 +130,21 @@ export type InstanceConfigDiffRow = {
 
 /**
  * Derive compact, plain-text before/after rows from a server-supplied
- * InstanceConfigDiff. Never exposes secret keys and never renders HTML.
+ * InstanceConfigDiff. Never exposes secret keys (recursively) and never renders HTML.
  */
 export function formatInstanceConfigDiffRows(
   diff: InstanceConfigDiff,
 ): InstanceConfigDiffRow[] {
+  const beforeObj =
+    diff.before && typeof diff.before === "object" ? diff.before : {};
+  const afterObj =
+    diff.after && typeof diff.after === "object" ? diff.after : {};
   const keys = Array.from(
-    new Set([...Object.keys(diff.before), ...Object.keys(diff.after)]),
+    new Set([...Object.keys(beforeObj), ...Object.keys(afterObj)]),
   ).filter((k) => !SECRET_FIELD_NAMES_LOWER.has(k.toLowerCase()));
   return keys.map((key) => {
-    const before = formatDiffValue(key, diff.before[key]);
-    const after = formatDiffValue(key, diff.after[key]);
+    const before = formatDiffValue(key, beforeObj[key]);
+    const after = formatDiffValue(key, afterObj[key]);
     const wide =
       Math.max(before.length, after.length) > 19 ||
       before.includes("\n") ||
@@ -224,6 +252,11 @@ export function InstanceConfigAskCard({
     return "ready";
   });
   const [detail, setDetail] = useState<string | undefined>(undefined);
+  const [canRetry, setCanRetry] = useState(false);
+  const [pendingAction, setPendingAction] = useState<
+    "approve" | "decline" | "check" | null
+  >(null);
+  const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -250,44 +283,73 @@ export function InstanceConfigAskCard({
     .join(" · ");
 
   const refreshInbox = () => {
-    void qc.invalidateQueries({ queryKey: ["inbox"] });
-    void qc.invalidateQueries({ queryKey: ["me"] });
+    void qc.invalidateQueries({ queryKey: inboxKey });
+    void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+    void qc.invalidateQueries({ queryKey: inboxSearchKeys.allFacets() });
+    void qc.invalidateQueries({ queryKey: qk.me, exact: true });
   };
 
   async function handleApprove() {
-    if (!approveOpt) return;
-    if (state !== "ready" && state !== "cancel") return;
+    if (!approveOpt || busyRef.current) return;
+    if (
+      state !== "ready" &&
+      state !== "cancel" &&
+      !(state === "fail" && canRetry)
+    ) {
+      return;
+    }
+    busyRef.current = true;
+    setPendingAction("approve");
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
     setDetail(undefined);
+    setCanRetry(false);
     setState("challenge");
-    const res = await obtainSystemAskPasskeyAssertion(
-      systemAsk.id,
-      approveOpt.id,
-      ac.signal,
-    );
-    if (!res.ok) {
-      if (res.reason === "cancelled") {
-        setState("cancel");
-      } else if (res.reason === "missing" || res.reason === "cooling") {
-        setDetail(res.message);
-        setState("missing");
-      } else {
-        setDetail(res.message);
-        setState("fail");
-      }
-      return;
-    }
-    setState("checking");
     try {
+      const res = await obtainSystemAskPasskeyAssertion(
+        systemAsk.id,
+        approveOpt.id,
+        ac.signal,
+      );
+      if (abortRef.current !== ac) return;
+      if (!res.ok) {
+        if (res.reason === "cancelled") {
+          setState("cancel");
+        } else if (res.reason === "missing" || res.reason === "cooling") {
+          setDetail(res.message);
+          setState("missing");
+        } else if (res.status === 0) {
+          setState("unknown");
+        } else if (res.code === "preview_stale") {
+          setState(/expired/i.test(res.message) ? "expired" : "stale");
+        } else if (res.code === "conflict") {
+          setState("stale");
+        } else if (res.code === "not_found" || res.code === "forbidden") {
+          setState("wrong");
+        } else if (
+          res.code === "rate_limited" ||
+          res.code === "challenge_expired"
+        ) {
+          setCanRetry(true);
+          setDetail(res.message);
+          setState("fail");
+        } else {
+          setDetail(res.message);
+          setState("fail");
+        }
+        return;
+      }
+      setState("checking");
       await submitSystemAskAnswer(systemAsk.id, {
         optionId: approveOpt.id,
         assertion: res.assertion,
       });
+      if (abortRef.current !== ac) return;
       setState("done");
       refreshInbox();
     } catch (err) {
+      if (abortRef.current !== ac) return;
       if (err instanceof ApiClientError && err.status !== 0) {
         if (err.code === "no_passkey" || err.code === "passkey_cooling") {
           setDetail(err.message);
@@ -299,10 +361,10 @@ export function InstanceConfigAskCard({
         } else if (err.code === "not_found" || err.code === "forbidden") {
           setState("wrong");
         } else if (
-          err.code === "passkey_failed" ||
-          err.code === "passkey_required" ||
-          err.code === "challenge_expired"
+          err.code === "challenge_expired" ||
+          err.code === "rate_limited"
         ) {
+          setCanRetry(true);
           setDetail(err.message);
           setState("fail");
         } else {
@@ -312,13 +374,28 @@ export function InstanceConfigAskCard({
       } else {
         setState("unknown");
       }
+    } finally {
+      if (abortRef.current === ac) {
+        abortRef.current = null;
+        busyRef.current = false;
+        setPendingAction(null);
+      }
     }
   }
 
   async function handleDecline() {
-    if (!rejectOpt) return;
-    if (state !== "ready" && state !== "cancel") return;
+    if (!rejectOpt || busyRef.current) return;
+    if (
+      state !== "ready" &&
+      state !== "cancel" &&
+      !(state === "fail" && canRetry)
+    ) {
+      return;
+    }
+    busyRef.current = true;
+    setPendingAction("decline");
     setDetail(undefined);
+    setCanRetry(false);
     try {
       await submitSystemAskAnswer(systemAsk.id, { optionId: rejectOpt.id });
       setState("deny");
@@ -336,41 +413,67 @@ export function InstanceConfigAskCard({
       } else {
         setState("unknown");
       }
+    } finally {
+      busyRef.current = false;
+      setPendingAction(null);
     }
   }
 
   async function handleCheckStatus() {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setPendingAction("check");
     setDetail(undefined);
+    setCanRetry(false);
     try {
       const latest = await fetchSystemAsk(systemAsk.id);
       if (latest.ask.answer) {
         setState(latest.ask.answer.yes ? "done" : "deny");
         refreshInbox();
       } else if (latest.ask.closed) {
-        setState("stale");
+        const isExpired =
+          Date.parse(latest.ask.expiresAt) <= Date.now() ||
+          Date.parse(systemAsk.ask.expiresAt) <= Date.now();
+        setState(isExpired ? "expired" : "stale");
       } else {
         setState("ready");
       }
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 404) {
-        setState("wrong");
+        setState(
+          Date.parse(systemAsk.ask.expiresAt) <= Date.now()
+            ? "expired"
+            : "wrong",
+        );
       } else {
         setState("unknown");
       }
+    } finally {
+      busyRef.current = false;
+      setPendingAction(null);
     }
   }
 
-  const msg = statusMessage(state, detail);
+  const msg =
+    pendingAction === "decline"
+      ? "Declining…"
+      : pendingAction === "check"
+        ? "Checking status…"
+        : statusMessage(state, detail);
   const boxTone =
-    state === "done"
-      ? " ok"
-      : state === "cancel" ||
-          state === "fail" ||
-          state === "stale" ||
-          state === "wrong"
-        ? " err"
-        : "";
-  const showActions = state === "ready" || state === "cancel";
+    pendingAction === "decline" || pendingAction === "check"
+      ? ""
+      : state === "done"
+        ? " ok"
+        : state === "cancel" ||
+            state === "fail" ||
+            state === "stale" ||
+            state === "wrong"
+          ? " err"
+          : "";
+  const showActions =
+    state === "ready" || state === "cancel" || (state === "fail" && canRetry);
+  const controlsBusy = pendingAction !== null;
 
   return (
     <div
@@ -411,6 +514,8 @@ export function InstanceConfigAskCard({
           <button
             type="button"
             className="oa-ic-btn"
+            disabled={controlsBusy}
+            aria-busy={pendingAction === "decline"}
             onClick={() => void handleDecline()}
           >
             Decline
@@ -418,6 +523,8 @@ export function InstanceConfigAskCard({
           <button
             type="button"
             className="oa-ic-btn verify"
+            disabled={controlsBusy}
+            aria-busy={pendingAction === "approve"}
             onClick={() => void handleApprove()}
           >
             Approve with passkey
@@ -431,6 +538,10 @@ export function InstanceConfigAskCard({
             className="oa-ic-btn"
             onClick={() => {
               abortRef.current?.abort();
+              abortRef.current = null;
+              busyRef.current = false;
+              setPendingAction(null);
+              setCanRetry(false);
               setState("cancel");
             }}
           >
@@ -443,6 +554,8 @@ export function InstanceConfigAskCard({
           <button
             type="button"
             className="oa-ic-btn"
+            disabled={controlsBusy}
+            aria-busy={pendingAction === "check"}
             onClick={() => void handleCheckStatus()}
           >
             Check status

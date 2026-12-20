@@ -234,6 +234,8 @@ export function cancelConnectorHandoffApi(token: string) {
     R.aiConnectorHandoff(token),
     undefined,
     z.object({ cancelled: z.boolean() }),
+    undefined,
+    { keepalive: true },
   );
 }
 

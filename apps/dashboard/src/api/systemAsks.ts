@@ -35,12 +35,14 @@ export async function fetchSystemAsk(
 export async function requestSystemAskChallenge(
   id: string,
   optionId: string,
+  signal?: AbortSignal,
 ): Promise<SystemAskChallengeResponse> {
   return api.send(
     "POST",
     R.systemAskChallenge(id),
     { optionId },
     SystemAskChallengeResponseSchema,
+    signal,
   );
 }
 
@@ -59,6 +61,50 @@ export async function submitSystemAskAnswer(
 export type SystemAskAssertion = NonNullable<SystemAskAnswerBody["assertion"]>;
 
 /**
+ * Normalize PublicKeyCredential.toJSON() output to the exact strict
+ * PasskeyAssertionSchema shape, omitting empty-string userHandle ("") and any
+ * unknown WebAuthn L3 fields before validation.
+ */
+export function normalizeAssertionForSchema(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: raw.id,
+    rawId: raw.rawId,
+    type: raw.type,
+  };
+  if (
+    raw.authenticatorAttachment === "platform" ||
+    raw.authenticatorAttachment === "cross-platform" ||
+    raw.authenticatorAttachment === null
+  ) {
+    out.authenticatorAttachment = raw.authenticatorAttachment;
+  }
+  if (
+    raw.clientExtensionResults &&
+    typeof raw.clientExtensionResults === "object" &&
+    !Array.isArray(raw.clientExtensionResults)
+  ) {
+    out.clientExtensionResults = raw.clientExtensionResults;
+  }
+  if (raw.response && typeof raw.response === "object") {
+    const resp = raw.response as Record<string, unknown>;
+    const normalizedResp: Record<string, unknown> = {
+      clientDataJSON: resp.clientDataJSON,
+      authenticatorData: resp.authenticatorData,
+      signature: resp.signature,
+    };
+    if (typeof resp.userHandle === "string" && resp.userHandle.length > 0) {
+      normalizedResp.userHandle = resp.userHandle;
+    } else if (resp.userHandle === null) {
+      normalizedResp.userHandle = null;
+    }
+    out.response = normalizedResp;
+  }
+  return out;
+}
+
+/**
  * Result of executing the real browser WebAuthn assertion ceremony against
  * `POST /api/v1/me/system-asks/:id/challenge`. Never spoofs an assertion.
  */
@@ -68,6 +114,8 @@ export type PasskeyPromptResult =
       ok: false;
       reason: "cancelled" | "missing" | "cooling" | "unsupported" | "error";
       message: string;
+      code?: string;
+      status?: number;
     };
 
 export async function obtainSystemAskPasskeyAssertion(
@@ -89,8 +137,16 @@ export async function obtainSystemAskPasskeyAssertion(
   }
   let challenge: SystemAskChallengeResponse;
   try {
-    challenge = await requestSystemAskChallenge(id, optionId);
+    challenge = await requestSystemAskChallenge(id, optionId, signal);
   } catch (err) {
+    const errName = err instanceof Error ? err.name : "";
+    if (signal?.aborted || errName === "AbortError") {
+      return {
+        ok: false,
+        reason: "cancelled",
+        message: "Verification cancelled. No change was made.",
+      };
+    }
     if (err instanceof ApiClientError) {
       if (err.code === "no_passkey") {
         return {
@@ -98,6 +154,8 @@ export async function obtainSystemAskPasskeyAssertion(
           reason: "missing",
           message:
             "A registered passkey is required. This request is still pending.",
+          code: err.code,
+          status: err.status,
         };
       }
       if (err.code === "passkey_cooling") {
@@ -107,12 +165,16 @@ export async function obtainSystemAskPasskeyAssertion(
           message:
             err.message ||
             "A registered passkey is required. This request is still pending.",
+          code: err.code,
+          status: err.status,
         };
       }
       return {
         ok: false,
         reason: "error",
         message: err.message || "Could not start passkey verification.",
+        code: err.code,
+        status: err.status,
       };
     }
     return {
@@ -142,8 +204,9 @@ export async function obtainSystemAskPasskeyAssertion(
         message: "Verification cancelled. No change was made.",
       };
     }
+    const rawJson = credentialToJSON(cred as PublicKeyCredential);
     const parsed = AnswerBodySchema.shape.assertion.safeParse(
-      credentialToJSON(cred as PublicKeyCredential),
+      normalizeAssertionForSchema(rawJson),
     );
     if (!parsed.success || !parsed.data) {
       return {

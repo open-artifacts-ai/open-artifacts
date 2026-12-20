@@ -1681,6 +1681,7 @@ export function AskBlock({
   const offerOwn =
     isDecider &&
     !isRiskyAsk(ask) &&
+    !(instanceConfigOn && ask.confirm === "passkey") &&
     (!ask.answer || changing) &&
     !undo.busy &&
     !(undo.enabled && undo.immediate);
@@ -1778,6 +1779,12 @@ export function AskBlock({
     !!answerWords &&
     !changing;
   const sendOwn = () => {
+    if (instanceConfigOn && ask.confirm === "passkey") {
+      const msg = "Passkey verification is required to confirm this change.";
+      setPasskeyNotice(msg);
+      onAnswerError?.(msg);
+      return;
+    }
     const words = ownText.trim();
     if (!words) return;
     const wasChanging = changing;

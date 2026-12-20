@@ -338,7 +338,7 @@
   .oa-ic-modal-footer .oa-ic-btn::after {
     content: "";
     position: absolute;
-    inset: -8px 0;
+    inset: -9px 0;
   }
 
   .oa-ic-modal-shell[role="dialog"] {
