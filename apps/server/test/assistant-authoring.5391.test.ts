@@ -121,6 +121,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     ctx: HostedAiToolContext,
     call: { name: string; arguments: Record<string, unknown> },
     followUp?: (result: string) => Record<string, unknown>,
+    lastTool = call.name,
   ) {
     let clock = 0;
     let lastToolRequested = false;
@@ -134,7 +135,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
           : call.arguments;
         lastToolRequested = true;
         return {
-          tool_calls: [{ name: call.name, arguments: args }],
+          tool_calls: [{ name: lastTool, arguments: args }],
           usage: { prompt_tokens: 80, completion_tokens: 10 },
         };
       },
@@ -164,7 +165,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     });
     expect(turn.stoppedReason).toBe("timeout");
     expect(turn.toolCalls).toEqual(
-      followUp ? [call.name, call.name] : [call.name],
+      followUp ? [call.name, lastTool] : [call.name],
     );
     return { turn, settleTurn, releaseTurn };
   }
@@ -1038,6 +1039,39 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       route,
       target,
     };
+  }
+  if (hosted) {
+    it.each(["read", "stale", "saved"])(
+      "settles a live data timeout only after a committed patch (%s)",
+      async (outcome) => {
+        const l = await live();
+        const saved = outcome === "saved";
+        const { settleTurn, releaseTurn } = await timeoutAfter(
+          l.ctx,
+          { name: "artifact_data_get", arguments: l.target },
+          outcome === "read"
+            ? undefined
+            : (result) => {
+                const { output } = JSON.parse(result);
+                const { doc, pageVersion } = JSON.parse(
+                  output.content.split("\n")[1],
+                );
+                return {
+                  ...l.target,
+                  expectedVersion: pageVersion,
+                  expectedUpdatedAt: saved ? doc.updatedAt : "stale",
+                  patch: { status: "done" },
+                };
+              },
+          outcome === "read" ? "artifact_data_get" : "artifact_data_update",
+        );
+        expect((await l.current()).data).toEqual(
+          saved ? { ...l.base, status: "done" } : l.base,
+        );
+        expect(settleTurn).toHaveBeenCalledTimes(saved ? 1 : 0);
+        expect(releaseTurn).toHaveBeenCalledTimes(saved ? 0 : 1);
+      },
+    );
   }
   it("only patches a previously read record in the same turn and preserves unrelated fields", async () => {
     const l = await live();
