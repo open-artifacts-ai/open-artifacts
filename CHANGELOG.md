@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.568.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.567.0...v0.568.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** route workspace and connected tools through unified search ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5436](https://github.com/open-artifacts-ai/open-artifacts/issues/5436)) ([9f0deea](https://github.com/open-artifacts-ai/open-artifacts/commit/9f0deeaf27fd0fe72f33819d65d5d9a876595823))
+* **ai:** share MCP and bus definitions for bounded tool search ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5434](https://github.com/open-artifacts-ai/open-artifacts/issues/5434)) ([b40c74c](https://github.com/open-artifacts-ai/open-artifacts/commit/b40c74ccb5a306006cde6cea3e26b5d1bb32e350))
+
 ## [0.567.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.566.1...v0.567.0) (2026-12-20)
 
 
