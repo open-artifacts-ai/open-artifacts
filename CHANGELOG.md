@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.557.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.556.0...v0.557.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** resume a thread once on Assistant’s verified Ask answer ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5376](https://github.com/open-artifacts-ai/open-artifacts/issues/5376)) ([74e1fc9](https://github.com/open-artifacts-ai/open-artifacts/commit/74e1fc925491360b2a7805a640df0d1d843e9164))
+
+
+### Bug Fixes
+
+* **ai,wrangler:** fall back when AssistantAgent is unbound and restore v7 binding ([#5389](https://github.com/open-artifacts-ai/open-artifacts/issues/5389)) ([cea634f](https://github.com/open-artifacts-ai/open-artifacts/commit/cea634fd1061feead167457c76c8bee3ef9178ec))
+
 ## [0.556.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.555.1...v0.556.0) (2026-12-20)
 
 
