@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.566.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.565.0...v0.566.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** require a current live record and writer access for scalar updates ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5403](https://github.com/open-artifacts-ai/open-artifacts/issues/5403)) ([d30704f](https://github.com/open-artifacts-ai/open-artifacts/commit/d30704f557e097e2962f193ddcb07cb71ced762a))
+
 ## [0.565.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.564.0...v0.565.0) (2026-12-20)
 
 
