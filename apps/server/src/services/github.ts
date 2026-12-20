@@ -1,3 +1,4 @@
+import { billingOn } from "../billing/plan.js";
 import { BoundedMemo } from "../util/bounded-memo.js";
 // #2619 Step 1: GitHub App webhook ingestion, repo access scoping, PR/release
 // follows, and fixed-template bus notices.
@@ -1567,7 +1568,7 @@ async function executeWebhookJob(env: Env, job: WebhookJob): Promise<void> {
       job.occurred !== undefined &&
       job.occurred <= job.now &&
       (job.kind === "pr_opened" || job.kind === "pr_merged") &&
-      env.HOSTED === "1"
+      billingOn(env)
     ) {
       const event = job.kind;
       const occurred = job.occurred;

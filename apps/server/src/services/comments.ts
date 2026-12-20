@@ -59,6 +59,7 @@ import {
   callerOf,
   meetsLevel,
 } from "../auth/authz.js";
+import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
@@ -2688,7 +2689,7 @@ const announce = async (
     !comment.ask &&
     !comment.held?.length &&
     !comment.author.ownWordsMirror &&
-    env.HOSTED === "1"
+    billingOn(env)
   ) {
     const direct = [...(comment.mentions ?? []), ...(comment.notified ?? [])];
     await inBackground(

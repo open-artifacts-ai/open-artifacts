@@ -1,3 +1,4 @@
+import { billingOn } from "../billing/plan.js";
 // Collaboration suite (#1292): follows and link-only notices.
 //
 // - follow / unfollow / following: the server side of the local client's
@@ -582,7 +583,7 @@ export async function notifyChanged(
   publisherId: string,
   now = Date.now(),
 ): Promise<void> {
-  if (env.HOSTED === "1")
+  if (billingOn(env))
     await import("../ai/watch-events.js")
       .then(({ collectWatchEvent }) =>
         collectWatchEvent(env, {
