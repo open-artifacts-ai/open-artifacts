@@ -55,6 +55,7 @@ import {
 } from "../viewer/anonId";
 import { ownWordsRefusal } from "../viewer/comments/ownWords";
 import {
+  bindTentativeNoteSubmitSeq,
   dropNoteSubmitSeq,
   isSending,
   recordNoteSubmitSeq,
@@ -132,6 +133,8 @@ type Pending = {
   comment: Comment;
   /** For a new thread: the temp thread that holds the comment. */
   tmpThread?: CommentThread;
+  /** False when the pending thread used a synthesized default version (server stamps currentVersion). */
+  explicitVersion?: boolean;
   /** Comment and thread ids the list had when the post began. */
   known: ReadonlySet<string>;
 };
@@ -175,53 +178,103 @@ const usePending = (id: string) =>
 
 export { isSending };
 
-/** True when two thread anchors target the exact same kind and identity fields (packages/shared/src/anchor.ts). */
+/** Key-order-independent structural equality ignoring keys with value `undefined`. */
+function canonicalEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    return a.every((item, idx) => canonicalEqual(item, b[idx]));
+  }
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  const aKeys = Object.keys(ao).filter((k) => ao[k] !== undefined);
+  const bKeys = Object.keys(bo).filter((k) => bo[k] !== undefined);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every(
+    (k) => Object.hasOwn(bo, k) && canonicalEqual(ao[k], bo[k]),
+  );
+}
+
+/**
+ * True when a settled server thread's anchor matches an optimistic pending
+ * thread's anchor (packages/shared/src/anchor.ts), accounting for server
+ * normalizations (omitted version defaulted to currentVersion, server-stamped
+ * pin contentHash, and server-stripped HTML text block hints).
+ */
 function sameAnchor(
-  a: CommentThread["anchor"],
-  b: CommentThread["anchor"],
+  serverAnchor: CommentThread["anchor"],
+  pendingAnchor: CommentThread["anchor"],
+  explicitVersion: boolean,
 ): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === "note" && b.kind === "note") {
+  if (serverAnchor.kind !== pendingAnchor.kind) return false;
+  if (serverAnchor.kind === "note" && pendingAnchor.kind === "note") {
     return (
-      a.suggestionId === b.suggestionId &&
-      a.slideId === b.slideId &&
-      a.elementId === b.elementId &&
-      JSON.stringify(a.slideEdit ?? null) ===
-        JSON.stringify(b.slideEdit ?? null)
+      serverAnchor.suggestionId === pendingAnchor.suggestionId &&
+      serverAnchor.slideId === pendingAnchor.slideId &&
+      serverAnchor.elementId === pendingAnchor.elementId &&
+      canonicalEqual(
+        serverAnchor.slideEdit ?? null,
+        pendingAnchor.slideEdit ?? null,
+      )
     );
   }
-  if (a.kind === "text" && b.kind === "text") {
+  if (serverAnchor.kind === "text" && pendingAnchor.kind === "text") {
+    if (explicitVersion && serverAnchor.version !== pendingAnchor.version) {
+      return false;
+    }
+    // HTML text anchors have `block` stripped on the server (services/comments.ts:501-514).
+    const blockOk =
+      serverAnchor.block === undefined
+        ? true
+        : canonicalEqual(serverAnchor.block, pendingAnchor.block);
     return (
-      a.version === b.version &&
-      a.exact === b.exact &&
-      a.prefix === b.prefix &&
-      a.suffix === b.suffix &&
-      a.blockId === b.blockId &&
-      a.elementId === b.elementId &&
-      a.block?.path === b.block?.path &&
-      a.block?.line === b.block?.line &&
-      a.block?.page === b.block?.page &&
-      a.yjs?.from === b.yjs?.from &&
-      a.yjs?.to === b.yjs?.to
+      serverAnchor.exact === pendingAnchor.exact &&
+      serverAnchor.prefix === pendingAnchor.prefix &&
+      serverAnchor.suffix === pendingAnchor.suffix &&
+      serverAnchor.blockId === pendingAnchor.blockId &&
+      serverAnchor.elementId === pendingAnchor.elementId &&
+      blockOk &&
+      canonicalEqual(serverAnchor.yjs ?? null, pendingAnchor.yjs ?? null)
     );
   }
-  if (a.kind === "pin" && b.kind === "pin") {
+  if (serverAnchor.kind === "pin" && pendingAnchor.kind === "pin") {
+    if (explicitVersion && serverAnchor.version !== pendingAnchor.version) {
+      return false;
+    }
+    // If both sides carry a non-empty contentHash, require exact match; if the
+    // pending pin omitted it ("" or null), accept the server-stamped hash.
+    const pendingHash = pendingAnchor.contentHash;
+    const serverHash = serverAnchor.contentHash;
+    const hashOk =
+      pendingHash && serverHash ? pendingHash === serverHash : true;
     return (
-      a.version === b.version &&
-      a.page === b.page &&
-      a.artboardId === b.artboardId &&
-      a.x === b.x &&
-      a.y === b.y
+      serverAnchor.page === pendingAnchor.page &&
+      serverAnchor.artboardId === pendingAnchor.artboardId &&
+      serverAnchor.x === pendingAnchor.x &&
+      serverAnchor.y === pendingAnchor.y &&
+      hashOk
     );
   }
-  if (a.kind === "element" && b.kind === "element") {
+  if (serverAnchor.kind === "element" && pendingAnchor.kind === "element") {
+    if (explicitVersion && serverAnchor.version !== pendingAnchor.version) {
+      return false;
+    }
     return (
-      a.version === b.version &&
-      a.path === b.path &&
-      a.label === b.label &&
-      a.heading === b.heading &&
-      a.x === b.x &&
-      a.y === b.y
+      serverAnchor.path === pendingAnchor.path &&
+      serverAnchor.label === pendingAnchor.label &&
+      serverAnchor.heading === pendingAnchor.heading &&
+      serverAnchor.x === pendingAnchor.x &&
+      serverAnchor.y === pendingAnchor.y
     );
   }
   return false;
@@ -242,41 +295,56 @@ export function overlayPending(
     !claimed.has(c.id) &&
     c.author.me &&
     c.body === p.comment.body;
-  for (const p of pending) {
-    if (p.thread === null) {
-      const hit = threads.find((t) => {
-        const first = t.comments[0];
-        return (
-          !isSending(t.id) &&
-          !p.known.has(t.id) &&
-          (!p.tmpThread || sameAnchor(t.anchor, p.tmpThread.anchor)) &&
-          first &&
-          landed(first, p)
-        );
-      });
-      if (hit?.comments[0]) {
-        claimed.add(hit.comments[0].id);
-        continue;
-      }
-      if (p.tmpThread) {
-        threads =
-          p.tmpThread.anchor.kind === "note"
-            ? [p.tmpThread, ...threads]
-            : [...threads, p.tmpThread];
-        opened++;
-      }
-    } else {
-      const t = threads.find((x) => x.id === p.thread);
-      if (!t) continue;
-      const hit = t.comments.find((c) => landed(c, p));
-      if (hit) {
-        claimed.add(hit.id);
-        continue;
-      }
-      threads = threads.map((x) =>
-        x === t ? { ...x, comments: [...x.comments, p.comment] } : x,
+  // Process newest pending posts first when matching new threads so an
+  // intermediate pre-POST SSE refetch carrying the newer confirmed note binds
+  // to the newer pending entry's tentative sequence without jumping behind an
+  // older still-pending note.
+  const unmatchedNotes: CommentThread[] = [];
+  const unmatchedOther: CommentThread[] = [];
+  for (let i = pending.length - 1; i >= 0; i--) {
+    const p = pending[i];
+    if (!p || p.thread !== null) continue;
+    const explicitVersion = p.explicitVersion !== false;
+    const hit = threads.find((t) => {
+      const first = t.comments[0];
+      return (
+        !isSending(t.id) &&
+        !p.known.has(t.id) &&
+        (!p.tmpThread ||
+          ((!explicitVersion || t.version === p.tmpThread.version) &&
+            sameAnchor(t.anchor, p.tmpThread.anchor, explicitVersion))) &&
+        first &&
+        landed(first, p)
       );
+    });
+    if (hit?.comments[0]) {
+      claimed.add(hit.comments[0].id);
+      if (p.tmpThread?.anchor.kind === "note") {
+        bindTentativeNoteSubmitSeq(p.tmpThread.id, hit.id);
+      }
+      continue;
     }
+    if (p.tmpThread) {
+      if (p.tmpThread.anchor.kind === "note") unmatchedNotes.push(p.tmpThread);
+      else unmatchedOther.unshift(p.tmpThread);
+      opened++;
+    }
+  }
+  if (unmatchedNotes.length || unmatchedOther.length) {
+    threads = [...unmatchedNotes, ...threads, ...unmatchedOther];
+  }
+  for (const p of pending) {
+    if (p.thread === null) continue;
+    const t = threads.find((x) => x.id === p.thread);
+    if (!t) continue;
+    const hit = t.comments.find((c) => landed(c, p));
+    if (hit) {
+      claimed.add(hit.id);
+      continue;
+    }
+    threads = threads.map((x) =>
+      x === t ? { ...x, comments: [...x.comments, p.comment] } : x,
+    );
   }
   return threads === data.threads
     ? data
@@ -576,6 +644,7 @@ function usePost<
   threadOf: (v: V) => string | null,
   tempThread: (v: V, c: Comment) => CommentThread | undefined,
   send: (v: V, x?: RequestExtra) => Promise<Comment | CommentThread>,
+  hasExplicitVersion?: (v: V) => boolean,
 ) {
   const qc = useQueryClient();
   return useMutation<Comment | CommentThread, ApiClientError, V, Pending>({
@@ -588,13 +657,16 @@ function usePost<
       });
       const tmpThread = tempThread(v, comment);
       if (tmpThread?.anchor.kind === "note") {
-        recordNoteSubmitSeq(tmpThread.id);
+        recordNoteSubmitSeq(tmpThread.id, id);
       }
       const p: Pending = {
         tmp: comment.id,
         thread: threadOf(v),
         comment,
         tmpThread,
+        ...(hasExplicitVersion
+          ? { explicitVersion: hasExplicitVersion(v) }
+          : {}),
         known: knownIds(qc.getQueryData<CommentList>(commentsKey(id))),
       };
       setPending(id, (cur) => [...cur, p]);
@@ -664,6 +736,7 @@ export const useCreateThread = (id: string, guest = false) =>
         x,
       );
     },
+    (v) => v.anchor.kind !== "note" && v.anchor.version !== undefined,
   );
 export const useReply = (id: string, guest = false) =>
   usePost<ReplyBody & { thread: string; people?: string[] }>(

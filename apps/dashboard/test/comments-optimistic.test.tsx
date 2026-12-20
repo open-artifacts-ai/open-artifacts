@@ -288,11 +288,15 @@ describe("posting shows at once (user request)", () => {
       createdAt: "2026-11-12T09:00:00Z",
       comments: [mine("c-inline", "Inline comment")],
     };
+    let releasePost!: () => void;
+    const postGate = new Promise<void>((resolve) => {
+      releasePost = resolve;
+    });
     let threads: CommentThread[] = [existingNote, inlineThread];
     server.use(
       http.get(`*${R.comments(OWNED)}`, () => HttpResponse.json(list(threads))),
       http.post(`*${R.comments(OWNED)}`, async () => {
-        await delay(300);
+        await postGate;
         const created: CommentThread = {
           ...note("srv-top", [
             {
@@ -322,6 +326,9 @@ describe("posting shows at once (user request)", () => {
 
     // After server reconciliation (even on an equal timestamp), it stays first
     // with no jump or duplicate.
+    await act(async () => {
+      releasePost();
+    });
     await waitFor(() =>
       expect(c.querySelector("[data-comment='srv-top-c']")).not.toBeNull(),
     );
@@ -493,6 +500,172 @@ describe("overlayPending", () => {
     };
     const outEl = overlayPending(list([elA]), [pendingElB]);
     expect(outEl.threads).toHaveLength(2);
+
+    // 4. Different pin content hashes -> 2 cards
+    const pinHashA: CommentThread = {
+      ...note("t-pin-ha", [mine("c-pin-ha", "Hash pin")]),
+      anchor: {
+        kind: "pin",
+        version: 1,
+        x: 0.3,
+        y: 0.4,
+        contentHash: "hash-aaa",
+      },
+    };
+    const pendingPinHashB = {
+      ...pend(null, "Hash pin", []),
+      tmpThread: {
+        ...note("tmp-pin-hb", [mine("tmp-c-pin-hb", "Hash pin")]),
+        anchor: {
+          kind: "pin" as const,
+          version: 1,
+          x: 0.3,
+          y: 0.4,
+          contentHash: "hash-bbb",
+        },
+      },
+    };
+    expect(
+      overlayPending(list([pinHashA]), [pendingPinHashB]).threads,
+    ).toHaveLength(2);
+
+    // 5. Same note anchor, different known thread versions -> 2 cards
+    const noteV2: CommentThread = {
+      ...note("t-note-v2", [mine("c-note-v2", "Versioned note")]),
+      version: 2,
+    };
+    expect(
+      overlayPending(list([noteV2]), [pend(null, "Versioned note", [])])
+        .threads,
+    ).toHaveLength(2);
+
+    // 6 & 7. Equivalent slide edit & nested slide box with reordered properties -> 1 card
+    const slideEditServer: CommentThread = {
+      ...note("t-se", [mine("c-se", "Slide edit")]),
+      anchor: {
+        kind: "note",
+        suggestionId: "s-1",
+        slideId: "sl-1",
+        elementId: "el-1",
+        slideEdit: {
+          op: "box",
+          label: "Title",
+          before: { x: 1, y: 2, w: 10, h: 20 },
+          after: { x: 3, y: 4, w: 10, h: 20 },
+        },
+      },
+    };
+    const slideEditPending = {
+      ...pend(null, "Slide edit", []),
+      tmpThread: {
+        ...note("tmp-se", [mine("tmp-c-se", "Slide edit")]),
+        anchor: {
+          kind: "note" as const,
+          suggestionId: "s-1",
+          slideId: "sl-1",
+          elementId: "el-1",
+          slideEdit: {
+            after: { h: 20, w: 10, y: 4, x: 3 },
+            before: { h: 20, w: 10, y: 2, x: 1 },
+            label: "Title",
+            op: "box" as const,
+          },
+        },
+      },
+    };
+    expect(
+      overlayPending(list([slideEditServer]), [slideEditPending]).threads,
+    ).toHaveLength(1);
+
+    // 8 & 9. Omitted text/pin version where server resolves current version 2 -> 1 card
+    const textV2: CommentThread = {
+      ...note("t-tv2", [mine("c-tv2", "Text v2")]),
+      version: 2,
+      anchor: {
+        kind: "text",
+        version: 2,
+        exact: "hello",
+        prefix: "",
+        suffix: "",
+      },
+    };
+    const pendingTextOmittedV = {
+      ...pend(null, "Text v2", []),
+      explicitVersion: false,
+      tmpThread: {
+        ...note("tmp-tv2", [mine("tmp-c-tv2", "Text v2")]),
+        version: 1,
+        anchor: {
+          kind: "text" as const,
+          version: 1,
+          exact: "hello",
+          prefix: "",
+          suffix: "",
+        },
+      },
+    };
+    expect(
+      overlayPending(list([textV2]), [pendingTextOmittedV]).threads,
+    ).toHaveLength(1);
+
+    const pinV2: CommentThread = {
+      ...note("t-pv2", [mine("c-pv2", "Pin v2")]),
+      version: 2,
+      anchor: {
+        kind: "pin",
+        version: 2,
+        x: 0.2,
+        y: 0.3,
+        contentHash: "server-stamped-hash",
+      },
+    };
+    const pendingPinOmittedV = {
+      ...pend(null, "Pin v2", []),
+      explicitVersion: false,
+      tmpThread: {
+        ...note("tmp-pv2", [mine("tmp-c-pv2", "Pin v2")]),
+        version: 1,
+        anchor: {
+          kind: "pin" as const,
+          version: 1,
+          x: 0.2,
+          y: 0.3,
+          contentHash: "",
+        },
+      },
+    };
+    expect(
+      overlayPending(list([pinV2]), [pendingPinOmittedV]).threads,
+    ).toHaveLength(1);
+
+    // 10. HTML text anchor with server-stripped block hint -> 1 card
+    const htmlServerText: CommentThread = {
+      ...note("t-html", [mine("c-html", "HTML quote")]),
+      anchor: {
+        kind: "text",
+        version: 1,
+        exact: "paragraph",
+        prefix: "",
+        suffix: "",
+      },
+    };
+    const pendingHtmlWithBlock = {
+      ...pend(null, "HTML quote", []),
+      tmpThread: {
+        ...note("tmp-html", [mine("tmp-c-html", "HTML quote")]),
+        anchor: {
+          kind: "text" as const,
+          version: 1,
+          exact: "paragraph",
+          prefix: "",
+          suffix: "",
+          block: { path: "main > p:nth-of-type(2)", line: 12 },
+        },
+      },
+    };
+    expect(
+      overlayPending(list([htmlServerText]), [pendingHtmlWithBlock]).threads,
+    ).toHaveLength(1);
   });
 });
 

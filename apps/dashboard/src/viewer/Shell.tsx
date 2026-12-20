@@ -93,6 +93,7 @@ import {
   useCanPinBeside,
   useSurface,
 } from "./comments/surfaces";
+import { recordUserFilterChange } from "./comments/tempId";
 import {
   CommentsProvider,
   canReadComments,
@@ -2570,6 +2571,7 @@ function Viewer({
     if (t) {
       pendingThreadLink.current = t.id;
       if (topNavV2) {
+        recordUserFilterChange(cmt.artifactId);
         if (!asksForMe([t]).length) setAsksOnly(false);
         cmt.setShowResolved(t.status === "resolved");
       }
@@ -2798,6 +2800,7 @@ function Viewer({
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;
             if (topNavV2) {
+              recordUserFilterChange(artifact.id);
               setAsksOnly(true);
               cmt.setShowResolved(false);
             }

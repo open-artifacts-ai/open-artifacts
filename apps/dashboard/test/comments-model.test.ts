@@ -379,6 +379,86 @@ describe("arrange", () => {
       "unrelated",
     ]);
   });
+
+  it("isolates submission waves per artifact, keeps equal-timestamp independent C ahead of overlapping A/B, and stays transitive with malformed timestamps (#5281)", () => {
+    const note = (id: string, at: string, replyAt?: string) => {
+      const t = thread(id, { kind: "note" }, { createdAt: at });
+      const first = t.comments[0];
+      if (!first) return t;
+      return {
+        ...t,
+        comments: [
+          { ...first, createdAt: at },
+          ...(replyAt
+            ? [{ ...first, id: `c-${id}-reply`, createdAt: replyAt }]
+            : []),
+        ],
+      };
+    };
+
+    // 1. Two-artifact wave isolation: an in-flight POST on art-B must not merge
+    // independent submissions on art-A into a single wave.
+    recordNoteSubmitSeq("tmp-other", "art-B");
+    recordNoteSubmitSeq("tmp-a", "art-A");
+    transferNoteSubmitSeq("tmp-a", "srv-a");
+    recordNoteSubmitSeq("tmp-b", "art-A");
+    transferNoteSubmitSeq("tmp-b", "srv-b");
+    recordNoteSubmitSeq("tmp-c", "art-A");
+    transferNoteSubmitSeq("tmp-c", "srv-c");
+
+    const isolated = arrange(
+      [
+        note("srv-a", "2026-12-20T01:00:00.000Z", "2026-12-20T01:05:00.000Z"),
+        note("srv-b", "2026-12-20T01:01:00.000Z"),
+        note("external", "2026-12-20T01:03:00.000Z"),
+        note("srv-c", "2026-12-20T01:10:00.000Z"),
+      ],
+      new Map(),
+    );
+    expect(isolated.ordered.map((x) => x.id)).toEqual([
+      "srv-c",
+      "srv-a",
+      "external",
+      "srv-b",
+    ]);
+
+    // 2. Equal-timestamp independent C submitted after overlapping pair A/B stays [C, B, A].
+    resetNoteSubmitSeqs();
+    recordNoteSubmitSeq("tmp-1", "art-eq");
+    recordNoteSubmitSeq("tmp-2", "art-eq");
+    transferNoteSubmitSeq("tmp-2", "srv-2");
+    transferNoteSubmitSeq("tmp-1", "srv-1");
+    recordNoteSubmitSeq("tmp-3", "art-eq");
+    transferNoteSubmitSeq("tmp-3", "srv-3");
+
+    const eq = arrange(
+      [
+        note("srv-3", "2026-12-20T02:00:00.000Z"),
+        note("srv-2", "2026-12-20T02:00:00.000Z"),
+        note("srv-1", "2026-12-20T02:00:00.000Z"),
+      ],
+      new Map(),
+    );
+    expect(eq.ordered.map((x) => x.id)).toEqual(["srv-3", "srv-2", "srv-1"]);
+
+    // 3. Mixed valid and malformed timestamps remain strictly transitive across permutations.
+    resetNoteSubmitSeqs();
+    const valid = note("valid", "2026-12-20T01:00:00.000Z");
+    const badZ = note("bad-z", "zzz-not-a-date");
+    const badA = note("bad-a", "aaa-not-a-date");
+    for (const perm of [
+      [valid, badZ, badA],
+      [badZ, valid, badA],
+      [badA, badZ, valid],
+      [badA, valid, badZ],
+    ]) {
+      expect(arrange(perm, new Map()).ordered.map((x) => x.id)).toEqual([
+        "valid",
+        "bad-z",
+        "bad-a",
+      ]);
+    }
+  });
 });
 
 describe("createGate", () => {

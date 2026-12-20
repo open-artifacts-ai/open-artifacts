@@ -3574,7 +3574,10 @@ export function CommentsBody({
               type="button"
               aria-pressed={api.showResolved}
               className={`-my-1.5 min-h-6 cursor-pointer border-0 bg-transparent px-0 py-1.5 underline max-sm:-my-2.5 max-sm:min-h-8 max-sm:py-2.5 underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] ${MUTED}`}
-              onClick={() => api.setShowResolved(!api.showResolved)}
+              onClick={() => {
+                recordUserFilterChange(api.artifactId);
+                api.setShowResolved(!api.showResolved);
+              }}
             >
               {api.showResolved
                 ? "Hide resolved"

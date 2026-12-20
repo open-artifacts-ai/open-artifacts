@@ -1,9 +1,10 @@
 import type { Comment, CommentList, CommentThread } from "@oa/shared";
 import { R, viewerPath } from "@oa/shared";
-import { fixtures } from "@oa/shared/mocks";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
+  cleanup,
   configure,
   fireEvent,
   getConfig,
@@ -1231,18 +1232,64 @@ describe("#5281 OA Design ruling & concurrency regressions", () => {
       );
 
       // Simulate pre-POST SSE/query refetch delivering Second, then both (with First having later timestamp).
+      // EVERY intermediate state must keep [Second, First, Existing] with zero jump.
+      const cardOrder = () =>
+        [...container.querySelectorAll("[data-thread]")].map((el) => {
+          const id = el.getAttribute("data-thread") ?? "";
+          if (id === "srv-sse-2") return "Second";
+          if (id === "srv-sse-1") return "First";
+          if (id === "n-existing") return "Existing";
+          return el.textContent?.includes(body2) && body1 !== body2
+            ? "Second"
+            : "Pending";
+        });
+
       serverThreads = [srvSecond, existing];
       await act(async () => {
         await qc.invalidateQueries({ queryKey: commentsKey(artId) });
       });
+      await waitFor(() =>
+        expect(
+          container.querySelector('[data-thread="srv-sse-2"]'),
+        ).not.toBeNull(),
+      );
+      expect(cardOrder()[0]).toBe("Second");
+      expect(cardOrder()[2]).toBe("Existing");
+
       serverThreads = [srvFirst, srvSecond, existing];
       await act(async () => {
         await qc.invalidateQueries({ queryKey: commentsKey(artId) });
       });
+      await waitFor(() =>
+        expect(
+          container.querySelector('[data-thread="srv-sse-1"]'),
+        ).not.toBeNull(),
+      );
+      // Both settled in cache before POSTs return: Second still stays first for distinct bodies!
+      if (label === "distinct") {
+        expect(
+          [...container.querySelectorAll("[data-thread]")].map((el) =>
+            el.getAttribute("data-thread"),
+          ),
+        ).toEqual(["srv-sse-2", "srv-sse-1", "n-existing"]);
+      }
 
-      // Settle both authoritative POSTs -> derived ordering must recompute to [srv-sse-2, srv-sse-1, n-existing].
+      // Settle Second POST first -> still [srv-sse-2, srv-sse-1, n-existing].
       await act(async () => {
         post2.resolve();
+      });
+      if (label === "distinct") {
+        await waitFor(() =>
+          expect(
+            [...container.querySelectorAll("[data-thread]")].map((el) =>
+              el.getAttribute("data-thread"),
+            ),
+          ).toEqual(["srv-sse-2", "srv-sse-1", "n-existing"]),
+        );
+      }
+
+      // Settle First POST -> final derived ordering is [srv-sse-2, srv-sse-1, n-existing].
+      await act(async () => {
         post1.resolve();
       });
       await waitFor(() =>
@@ -1471,5 +1518,105 @@ describe("#5281 OA Design ruling & concurrency regressions", () => {
     }
     const col = await screen.findByRole("complementary", { name: "Comments" });
     expect(within(col).getByText("Legacy existing")).toBeTruthy();
+  });
+
+  it("preserves Asks filter when closing Comments and clicking top-nav '1 ask for you' shortcut while POST is pending", async () => {
+    for (const outcome of ["success", "failure"] as const) {
+      resetNoteSubmitSeqs();
+      const gate = deferred<void>();
+      const askThread: CommentThread = {
+        id: "t-ask-shortcut",
+        anchor: { kind: "note" },
+        version: 1,
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: "2026-12-20T01:00:00.000Z",
+        comments: [
+          {
+            id: "c-ask-shortcut",
+            body: "Pick an option",
+            author: { kind: "agent", id: "a1", name: "OA Product", me: false },
+            createdAt: "2026-12-20T01:00:00.000Z",
+            editedAt: null,
+            typed: false,
+            can: { edit: false, delete: false },
+            ask: {
+              question: "Ship now?",
+              closed: false,
+              to: [{ kind: "user", id: "u1", name: "Leo", me: true }],
+              options: [
+                { id: "yes", label: "Yes" },
+                { id: "no", label: "No" },
+              ],
+            },
+          },
+        ],
+      };
+      const resolvedNote = noteThread(
+        "t-res-shortcut",
+        "Resolved prior note",
+        "2026-12-20T00:30:00.000Z",
+        "resolved",
+      );
+      let serverThreads: CommentThread[] = [askThread, resolvedNote];
+      server.use(
+        http.get(`*${R.comments(OWNED)}`, () =>
+          HttpResponse.json({
+            threads: serverThreads,
+            open: serverThreads.filter((t) => t.status === "open").length,
+            truncated: false,
+          }),
+        ),
+        http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+          const { body } = (await request.json()) as { body: string };
+          await gate.promise;
+          if (outcome === "failure") {
+            return HttpResponse.json(
+              { error: { code: "internal_error", message: "Fail" } },
+              { status: 500 },
+            );
+          }
+          const created = noteThread(
+            "srv-shortcut-ok",
+            body,
+            "2026-12-20T02:00:00.000Z",
+          );
+          serverThreads = [created, ...serverThreads];
+          return HttpResponse.json(created, { status: 201 });
+        }),
+        ...createHandlers({ flags: { "viewer.top_nav_v2": true } }),
+      );
+
+      mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
+      const resolvedPill = await screen.findByRole("button", {
+        name: /^Resolved/,
+      });
+      fireEvent.click(resolvedPill);
+      const box = screen.getByRole("textbox", {
+        name: "Comment on the whole page",
+      });
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: `Shortcut ${outcome}` } });
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+
+      // Close panel while POST is pending, then click top-nav "1 ask for you" shortcut.
+      fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
+      const askShortcut = await screen.findByRole("button", {
+        name: /1 ask for you/i,
+      });
+      fireEvent.click(askShortcut);
+
+      const asksPill = await screen.findByRole("button", { name: /^Asks/ });
+      expect(asksPill).toHaveAttribute("aria-pressed", "true");
+
+      await act(async () => {
+        gate.resolve();
+      });
+      await waitFor(() =>
+        expect(asksPill).toHaveAttribute("aria-pressed", "true"),
+      );
+      cleanup();
+    }
   });
 });

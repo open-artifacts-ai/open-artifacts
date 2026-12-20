@@ -128,26 +128,30 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
   // submission wave (pending notes plus any newer confirmed note submitted
   // after the oldest pending note) ahead of older threads and ordered by
   // monotonic submission sequence so out-of-order responses never reverse them.
-  // Once settled, ONLY notes that genuinely overlapped in the same submission
-  // wave (waveId with >= 2 single-comment notes) share that wave's newest
-  // finite activity instant; independent settled notes and replied-to notes
-  // always use their real latest activity timestamp.
+  // Once settled, ONLY settled single-comment notes that genuinely overlapped
+  // in the same artifact's submission wave (waveId with >= 2 single-comment
+  // notes) share that wave's newest finite settled timestamp; optimistic client
+  // timestamps never pollute settled timestamps, and independent or replied-to
+  // notes always use their real latest activity timestamp.
   let minPendingSeq: number | undefined;
   const waveCounts = new Map<number, number>();
   const waveMaxMs = new Map<number, number>();
   for (const t of notes) {
     const meta = noteSubmitMeta(t.id);
-    if (isSending(t.id)) {
+    const pending = isSending(t.id);
+    if (pending) {
       if (meta && (minPendingSeq === undefined || meta.seq < minPendingSeq)) {
         minPendingSeq = meta.seq;
       }
     }
     if (meta && t.comments.length <= 1) {
       waveCounts.set(meta.waveId, (waveCounts.get(meta.waveId) ?? 0) + 1);
-      const ms = Date.parse(activity(t));
-      if (Number.isFinite(ms)) {
-        const cur = waveMaxMs.get(meta.waveId);
-        if (cur === undefined || ms > cur) waveMaxMs.set(meta.waveId, ms);
+      if (!pending) {
+        const ms = Date.parse(activity(t));
+        if (Number.isFinite(ms)) {
+          const cur = waveMaxMs.get(meta.waveId);
+          if (cur === undefined || ms > cur) waveMaxMs.set(meta.waveId, ms);
+        }
       }
     }
   }
@@ -164,6 +168,7 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
     const meta = noteSubmitMeta(t.id);
     if (
       meta &&
+      !isSending(t.id) &&
       t.comments.length <= 1 &&
       (waveCounts.get(meta.waveId) ?? 0) >= 2
     ) {
@@ -174,14 +179,7 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
   };
   const tieSeq = (t: CommentThread) => {
     const meta = noteSubmitMeta(t.id);
-    if (
-      meta &&
-      t.comments.length <= 1 &&
-      (waveCounts.get(meta.waveId) ?? 0) >= 2
-    ) {
-      return meta.seq;
-    }
-    return 0;
+    return meta && t.comments.length <= 1 ? meta.seq : 0;
   };
   const byActivityNewest = (a: CommentThread, b: CommentThread) => {
     const aWave = inActiveWave(a);
@@ -194,7 +192,10 @@ export function arrange(threads: readonly CommentThread[], pos: Positions) {
     }
     const aMs = effectiveMs(a);
     const bMs = effectiveMs(b);
-    if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    const aFinite = Number.isFinite(aMs);
+    const bFinite = Number.isFinite(bMs);
+    if (aFinite !== bFinite) return aFinite ? -1 : 1;
+    if (aFinite && bFinite) {
       if (aMs !== bMs) return bMs - aMs;
       const aTie = tieSeq(a);
       const bTie = tieSeq(b);
