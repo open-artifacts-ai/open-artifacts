@@ -304,7 +304,7 @@ export function coveringEntry(
 }
 
 type WorktreeLookup =
-  | { state: "hit"; entry: { dir: string; name: string } }
+  | { state: "worktree"; primary: string }
   | { state: "none" }
   | { state: "untrusted" };
 
@@ -361,54 +361,91 @@ function parseGitdirPointer(text: string): string | undefined {
 
 const HEX_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
+/** Validates a symbolic ref name against git-check-ref-format rules. */
+function isValidGitRef(ref: string): boolean {
+  if (!ref || ref.startsWith("/") || ref.endsWith("/") || ref.endsWith("."))
+    return false;
+  if (
+    ref === "@" ||
+    ref.includes("//") ||
+    ref.includes("..") ||
+    ref.includes("@{")
+  )
+    return false;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects git-disallowed control characters in ref names
+  if (/[\u0000-\u001f\u007f ~^:?*[\\]/.test(ref)) return false;
+  for (const comp of ref.split("/")) {
+    if (!comp || comp.startsWith(".") || comp.endsWith(".lock")) return false;
+  }
+  return true;
+}
+
+/** Validates a Git `HEAD` file (valid symbolic ref or 40/64-char hex OID). */
+function isValidHeadFile(file: string): boolean {
+  const head = readOwnFile(file, undefined, { maxBytes: 4096 });
+  if (head.state !== "ok") return false;
+  const line = head.text.replace(/\r?\n$/, "");
+  if (/[\r\n\0]/.test(line)) return false;
+  if (line.startsWith("ref: ")) return isValidGitRef(line.slice(5));
+  return HEX_OID_RE.test(line);
+}
+
 /**
  * Positively validates a legitimate non-worktree gitdir (submodule or
  * `--separate-git-dir`):
- * - `HEAD` must exist, pass `readOwnFile`, and contain a valid `ref: <name>` or
- *   commit OID (never empty or malformed).
- * - Must have an `objects` directory OR a valid non-empty `commondir` file
- *   resolving to an existing directory.
- * - If `dir/worktrees` exists, none of its registered `gitdir` backlinks may
- *   point to `realPointer` (which would mean a worktree pointer was truncated
- *   to its primary `.git/` directory) and no `gitdir` entry may be unreadable.
+ * - `HEAD` must exist, pass `readOwnFile`, and contain a valid symbolic ref or
+ *   commit OID.
+ * - If `commondir` is present (even when `objects` also exists), it must be a
+ *   non-empty single-line path resolving to an existing directory with Git
+ *   backing (`objects/` directory or valid `HEAD`).
+ * - Must have an `objects/` directory or a valid `commondir`.
+ * - If `dir/worktrees` exists, it must be a real directory (not a symlink) and
+ *   every entry must have a valid `gitdir` backlink pointing to a legitimate
+ *   other checkout `.git` file referencing that entry (never `realPointer`,
+ *   missing, or an unrelated file).
  */
 function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
-  const head = readOwnFile(join(dir, "HEAD"), undefined, { maxBytes: 4096 });
-  if (head.state !== "ok") return false;
-  const headLine = head.text.replace(/\r?\n$/, "");
-  if (/[\r\n\0]/.test(headLine)) return false;
-  const validHead =
-    (headLine.startsWith("ref: ") && headLine.slice(5).trim().length > 0) ||
-    HEX_OID_RE.test(headLine);
-  if (!validHead) return false;
+  if (!isValidHeadFile(join(dir, "HEAD"))) return false;
 
-  let hasBacking = false;
+  let hasObjects = false;
   try {
-    if (lstatSync(join(dir, "objects")).isDirectory()) hasBacking = true;
+    if (lstatSync(join(dir, "objects")).isDirectory()) hasObjects = true;
   } catch {}
-  if (!hasBacking) {
-    const common = readOwnFile(join(dir, "commondir"), undefined, {
-      maxBytes: 4096,
-    });
-    if (common.state !== "ok") return false;
+
+  let hasValidCommon = false;
+  const common = readOwnFile(join(dir, "commondir"), undefined, {
+    maxBytes: 4096,
+  });
+  if (common.state === "unsafe") return false;
+  if (common.state === "ok") {
     const rawCommon = common.text.replace(/\r?\n$/, "");
     if (!rawCommon.trim() || /[\r\n\0]/.test(rawCommon)) return false;
     try {
       const commonDir = realpathSync(resolve(dir, rawCommon));
       if (!lstatSync(commonDir).isDirectory()) return false;
-      hasBacking = true;
+      let commonBacked = false;
+      try {
+        if (lstatSync(join(commonDir, "objects")).isDirectory())
+          commonBacked = true;
+      } catch {}
+      if (!commonBacked && isValidHeadFile(join(commonDir, "HEAD")))
+        commonBacked = true;
+      if (!commonBacked) return false;
+      hasValidCommon = true;
     } catch {
       return false;
     }
   }
-  if (!hasBacking) return false;
+  if (!hasObjects && !hasValidCommon) return false;
 
-  // Reject a primary `.git/` directory when a worktree under `worktrees/`
-  // registers this exact pointer (truncated worktree pointer bypass).
+  // Reject a primary `.git/` directory when `worktrees/` is symlinked,
+  // unreadable, has missing/invalid backlinks, or registers `realPointer`.
   const wtRoot = join(dir, "worktrees");
   let hasWtRoot = false;
   try {
-    hasWtRoot = lstatSync(wtRoot).isDirectory();
+    const st = lstatSync(wtRoot);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    hasWtRoot = true;
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code !== "ENOENT" && code !== "ENOTDIR") return false;
@@ -422,15 +459,30 @@ function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
     }
     for (const name of entries) {
       const wtAdmin = join(wtRoot, name);
-      const gd = readOwnFile(join(wtAdmin, "gitdir"), undefined, {
+      let realAdmin: string;
+      try {
+        const st = lstatSync(wtAdmin);
+        if (st.isSymbolicLink() || !st.isDirectory()) return false;
+        realAdmin = realpathSync(wtAdmin);
+      } catch {
+        return false;
+      }
+      const gd = readOwnFile(join(realAdmin, "gitdir"), undefined, {
         maxBytes: 8192,
       });
-      if (gd.state === "unsafe") return false;
-      if (gd.state !== "ok") continue;
+      if (gd.state !== "ok") return false;
       const raw = gd.text.replace(/\r?\n$/, "");
       if (!raw.trim() || /[\r\n\0]/.test(raw)) return false;
       try {
-        if (realpathSync(resolve(wtAdmin, raw)) === realPointer) return false;
+        const target = realpathSync(resolve(realAdmin, raw));
+        if (target === realPointer) return false;
+        if (basename(target) !== ".git") return false;
+        const other = readOwnFile(target, undefined, { maxBytes: 8192 });
+        if (other.state !== "ok") return false;
+        const otherGitDir = parseGitdirPointer(other.text);
+        if (otherGitDir === undefined) return false;
+        if (realpathSync(resolve(dirname(target), otherGitDir)) !== realAdmin)
+          return false;
       } catch {
         return false;
       }
@@ -440,17 +492,13 @@ function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
 }
 
 /**
- * Check the backlink in Git's worktree registry before inheriting a mapping.
- * Validates discovered `.git` metadata BEFORE any mapping-dependent early
- * returns, treats a disappearing `.git` pointer as untrusted, rejects
- * unverifiable/truncated pointer targets (e.g. `.../.git/worktr`,
- * `.../.git/worktrees/`, primary `.../.git/`, or `README`), positively
- * validates legitimate non-worktree gitdirs (submodules or `--separate-git-dir`),
- * and accepts a mismatched backlink as a copied pointer ONLY after verifying
- * that it identifies another legitimate checkout's `.git` file referencing the
- * same registry entry.
+ * Validates discovered `.git` worktree metadata independently of `folders.json`.
+ * Returns `{ state: "worktree", primary }` for a trusted registered worktree,
+ * `{ state: "none" }` when not a worktree (or a verified copied pointer /
+ * legitimate non-worktree gitdir), or `{ state: "untrusted" }` on any
+ * malformed, disappearing, or unverifiable metadata.
  */
-function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
+function worktreeEntry(target: string): WorktreeLookup {
   const found = findWorktreeCheckout(target);
   if (found.state !== "pointer") return found;
   const checkout = found.checkout;
@@ -476,8 +524,6 @@ function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
       ? { state: "none" }
       : { state: "untrusted" };
   }
-  // Validate the registry backlink before checking primary mappings so malformed
-  // worktree metadata fails closed regardless of what is in folders.json.
   const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
     maxBytes: 8192,
   });
@@ -491,9 +537,6 @@ function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
     if (backlinkTarget === realPointer) {
       isThisWorktree = true;
     } else {
-      // Only accept a mismatched backlink as a copied pointer if it actually
-      // names another legitimate checkout's `.git` file pointing to this exact
-      // worktree registry entry.
       if (basename(backlinkTarget) !== ".git") return { state: "untrusted" };
       const other = readOwnFile(backlinkTarget, undefined, { maxBytes: 8192 });
       if (other.state !== "ok") return { state: "untrusted" };
@@ -507,10 +550,7 @@ function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
   }
   if (!isThisWorktree) return { state: "none" };
   const primary = basename(common) === ".git" ? dirname(common) : common;
-  const mapped = coveringEntryResult(folders, primary);
-  if (mapped.state === "ambiguous") return { state: "untrusted" };
-  if (mapped.state === "none") return { state: "none" };
-  return { state: "hit", entry: mapped.entry };
+  return { state: "worktree", primary };
 }
 
 /** Whether the main instance in `h` has valid, non-revoked credentials. */
@@ -552,12 +592,17 @@ export function resolveFolderHome(
   const real = canonicalizePath(cwd);
   if (real === undefined) return { unmapped: true, reason: "unusable" };
 
-  const wt = worktreeEntry(folders, real);
+  const wt = worktreeEntry(real);
   if (wt.state === "untrusted") return { unmapped: true, reason: "unusable" };
   const cov = coveringEntryResult(folders, real);
   if (cov.state === "ambiguous") return { unmapped: true, reason: "unusable" };
-  const hit =
-    cov.state === "hit" ? cov.entry : wt.state === "hit" ? wt.entry : undefined;
+  let hit = cov.state === "hit" ? cov.entry : undefined;
+  if (!hit && wt.state === "worktree") {
+    const primaryCov = coveringEntryResult(folders, wt.primary);
+    if (primaryCov.state === "ambiguous")
+      return { unmapped: true, reason: "unusable" };
+    if (primaryCov.state === "hit") hit = primaryCov.entry;
+  }
   if (hit) {
     if (hit.name === NO_INSTANCE) return { unmapped: true, reason: "none" };
     const valid =
@@ -702,15 +747,16 @@ export function changedSuggestionNote(
   const { folders: f, unusable } = inspectFolders(h);
   if (unusable) return undefined;
   const key = known ?? folderKey(cwd);
-  const covering = coveringEntry(f, key);
-  if (covering === undefined && f.no[key] === undefined) return undefined;
+  const targetKey = resolveWriteTarget(f, key, cwd);
+  const covering = coveringEntry(f, targetKey);
+  if (covering === undefined && f.no[targetKey] === undefined) return undefined;
   const found = readSuggestion(cwd, covering ? { below: covering.dir } : {});
-  if (found === undefined || found === f.seen[key]) return undefined;
+  if (found === undefined || found === f.seen[targetKey]) return undefined;
   // Characters a terminal could act on are never shown.
   // biome-ignore lint/suspicious/noControlCharactersInRegex: strips controls
   const shown = found.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
   if (shown !== found || shown.length > ADDRESS_SHOWN_MAX) return undefined;
-  const once = `${h}\0${key}\0${found}`;
+  const once = `${h}\0${targetKey}\0${found}`;
   if (suggested.has(once)) return undefined;
   if (suggested.size >= SEEN_MAX) suggested.clear();
   suggested.add(once);

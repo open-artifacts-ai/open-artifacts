@@ -256,7 +256,15 @@ export async function use(
     return 1;
   }
   const next = latest.folders;
-  const writtenKey = setFolderMapping(next, key, chosen.name, ctx.cwd);
+  const latestTarget = resolveWriteTarget(next, key, ctx.cwd);
+  if (latestTarget !== targetKey) {
+    sayErr(
+      ctx,
+      `Nothing changed: folder mappings changed while waiting for input (scope would change from ${clean(targetKey)} to ${clean(latestTarget)}). Run ${ctx.busCmd} use again.`,
+    );
+    return 1;
+  }
+  const writtenKey = setFolderMapping(next, targetKey, chosen.name);
   if (changedSuggestion !== undefined)
     next.seen[writtenKey] = changedSuggestion;
   if (open !== undefined) next.seen[writtenKey] = open;

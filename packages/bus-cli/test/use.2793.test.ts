@@ -310,6 +310,36 @@ describe("oa-bus use (#2793 S2)", () => {
     expect(readFolders(s.ctx.home).seen[repo]).toBe("https://new.example.com");
   });
 
+  it("refuses interactive selection if concurrent edits widen the prompted scope (#5288 R6)", async () => {
+    const s = setup();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-widen-")));
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    const busDaemon = join(repo, "packages", "bus-daemon");
+    const busIpc = join(repo, "packages", "bus-ipc");
+    mkdirSync(busDaemon, { recursive: true });
+    mkdirSync(busIpc, { recursive: true });
+    writeFolders(
+      { map: { [repo]: NO_INSTANCE, [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    (s.ctx as { cwd: string }).cwd = busDaemon;
+    // Concurrently remove the nested override during readLine, then select `1` (main).
+    s.ctx.readLine = vi.fn(async () => {
+      writeFolders(
+        { map: { [repo]: NO_INSTANCE }, no: {}, seen: {} },
+        s.ctx.home,
+      );
+      return "1";
+    });
+    expect(await use({ none: false }, s.ctx)).toBe(1);
+    expect(s.ctx.err().join("\n")).toContain("scope would change");
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: NO_INSTANCE });
+    expect(resolveFolderHome(busIpc, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+  });
+
   it("does not persist seen[key] suggestion history when a selection is rejected (#5288 R4)", async () => {
     const s = setup();
     writeFolders({ map: { [s.dir]: "work" }, no: {}, seen: {} }, s.ctx.home);

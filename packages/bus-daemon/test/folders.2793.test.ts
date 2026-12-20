@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeRevokedMarker } from "../src/config.ts";
 import {
+  changedSuggestionNote,
   coveringEntry,
   folderHomeLookup,
   foldersFile,
@@ -484,6 +485,103 @@ describe("folderHomeLookup (#2793 S2)", () => {
           unmapped: true,
           reason: "unusable",
         });
+
+        // B1 R6: invalid ref syntax, empty/unrelated commondir with valid HEAD,
+        // and symlinked worktrees registry all fail closed.
+        const badRefDir = scratch();
+        writeFileSync(join(badRefDir, "HEAD"), "ref: refs/heads/bad name\n", {
+          mode: 0o600,
+        });
+        mkdirSync(join(badRefDir, "objects"));
+        writeFileSync(pointer, `gitdir: ${badRefDir}\n`, { mode: 0o600 });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+
+        const emptyCommonWithObj = scratch();
+        writeFileSync(
+          join(emptyCommonWithObj, "HEAD"),
+          "ref: refs/heads/main\n",
+          { mode: 0o600 },
+        );
+        mkdirSync(join(emptyCommonWithObj, "objects"));
+        writeFileSync(join(emptyCommonWithObj, "commondir"), "", {
+          mode: 0o600,
+        });
+        writeFileSync(pointer, `gitdir: ${emptyCommonWithObj}\n`, {
+          mode: 0o600,
+        });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+
+        const unrelatedCommon = scratch();
+        writeFileSync(join(unrelatedCommon, "HEAD"), "ref: refs/heads/main\n", {
+          mode: 0o600,
+        });
+        writeFileSync(join(unrelatedCommon, "commondir"), `${scratch()}\n`, {
+          mode: 0o600,
+        });
+        writeFileSync(pointer, `gitdir: ${unrelatedCommon}\n`, {
+          mode: 0o600,
+        });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+
+        const symRegDir = scratch();
+        writeFileSync(join(symRegDir, "HEAD"), "ref: refs/heads/main\n", {
+          mode: 0o600,
+        });
+        mkdirSync(join(symRegDir, "objects"));
+        symlinkSync(scratch(), join(symRegDir, "worktrees"));
+        writeFileSync(pointer, `gitdir: ${symRegDir}\n`, { mode: 0o600 });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+
+        // R6: explicit worktree mapping wins even when primary has conflicting normalized keys.
+        writeFileSync(pointer, savedPointer, { mode: 0o600 });
+        writeFileSync(backlink, savedBacklink, { mode: 0o600 });
+        writeFolders(
+          {
+            map: {
+              [primary]: "work",
+              [`${primary}/`]: NO_INSTANCE,
+              [checkout]: "main",
+            },
+            no: {},
+            seen: {},
+          },
+          h,
+        );
+        expect(resolveFolderHome(nested, h)).toEqual({
+          instance: "main",
+          source: "explicit",
+        });
+
+        // R6: changedSuggestionNote uses the same effective target key as `use` for nested overrides.
+        const pkgDir = join(primary, "packages", "sub");
+        mkdirSync(pkgDir, { recursive: true });
+        const sug = "https://next.example.com";
+        writeFileSync(
+          join(primary, ".oa-bus.json"),
+          JSON.stringify({ instance: sug }),
+          { mode: 0o600 },
+        );
+        writeFolders(
+          {
+            map: { [primary]: NO_INSTANCE, [pkgDir]: "main" },
+            no: {},
+            seen: { [pkgDir]: sug },
+          },
+          h,
+        );
+        expect(changedSuggestionNote(pkgDir, h, primary)).toBeUndefined();
       } finally {
         writeFileSync(pointer, savedPointer, { mode: 0o600 });
         writeFileSync(backlink, savedBacklink, { mode: 0o600 });
