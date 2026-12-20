@@ -26,6 +26,7 @@ import {
   authorizePage,
   type RequestCaller,
   readLiveDocText,
+  recheck,
   refuseMemoryWrite,
 } from "../page-reads/index.js";
 import { toRuntimeApiError } from "../runtime/do.js";
@@ -37,6 +38,7 @@ import {
   publish,
   readVersionFile,
 } from "../services/artifacts.js";
+import { getPicture } from "../services/comment-pictures.js";
 import {
   addReply,
   addThread,
@@ -54,6 +56,7 @@ import {
 } from "../services/memory.js";
 import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
+import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 import { isWorkspaceRead, workspaceRead } from "./workspace-reads.js";
 
@@ -64,6 +67,7 @@ import { isWorkspaceRead, workspaceRead } from "./workspace-reads.js";
  */
 export const HOSTED_AI_ALLOWED_TOOLS = [
   "get_artifact",
+  "get_comment_picture",
   "list_artifacts",
   "search_artifacts",
   "publish_artifact",
@@ -117,12 +121,13 @@ export type HostedAiToolContext = {
   /** Optional default thread id (e.g. the comment thread that mentioned @Assistant). */
   threadId?: string;
   /** Mutable tracker for side effects recorded during the turn. */
+  images: TurnImages;
   effects: HostedAiToolSideEffects;
 };
 
 export type HostedAiToolOutcome = {
   ok: boolean;
-  output: Record<string, unknown>;
+  output: Record<string, unknown> & { image?: ImageResult };
 };
 
 /** Maps each allowed tool to a user-facing live status phase and label. */
@@ -140,6 +145,7 @@ export function statusForTool(toolName: string): {
     case "save_memory":
       return { phase: "searching_memory", label: "Saving to memory..." };
     case "get_artifact":
+    case "get_comment_picture":
     case "list_comments":
       return { phase: "reading_page", label: "Reading page..." };
     case "list_artifacts":
@@ -168,15 +174,29 @@ export function wrapUntrustedContent(source: string, text: string): string {
   return `<untrusted_content source="${safeSource}">\n${clipped}\n</untrusted_content>`;
 }
 
-/** OpenAI-compatible JSON schemas for the 11 allowlisted internal OA tools. */
+/** OpenAI-compatible JSON schemas for the allowlisted internal OA tools. */
 export function hostedAiToolDefinitions(): AiToolDefinition[] {
   return [
     {
       type: "function",
       function: {
+        name: "get_comment_picture",
+        description:
+          "Inspect an untrusted picture by page id and pictureId from list_comments.",
+        parameters: {
+          type: "object",
+          properties: { id: { type: "string" }, pictureId: { type: "string" } },
+          required: ["id", "pictureId"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
         name: "get_artifact",
         description:
-          "Read a page's metadata and text content under the invoking user's permissions.",
+          "Read a page's metadata, text or image content under the invoking user's permissions.",
         parameters: {
           type: "object",
           properties: {
@@ -551,6 +571,87 @@ function formatError(e: unknown): HostedAiToolOutcome {
   };
 }
 
+async function commentReader(ctx: HostedAiToolContext, id: string) {
+  const proof = await authorizePage(ctx.env, ctx.caller, id, "comments.read");
+  if (proof.artifact.comments !== 1) {
+    throw new ApiError("comments_off", "Comments are off for this page.");
+  }
+  const moderator = can(
+    proof.level,
+    "comments.moderate",
+    canCtx(ctx.caller, proof.artifact),
+  );
+  const { viewer } = commentAccessContext(ctx, moderator);
+  return { proof, viewer };
+}
+
+async function picture(
+  ctx: HostedAiToolContext,
+  id: string,
+  pictureId: string,
+) {
+  const hit = await getPicture(ctx.env, id, pictureId, ctx.user.id, "agent");
+  return ctx.images.attach(
+    `comment picture ${pictureId}`,
+    hit.type,
+    hit.bytes,
+    hit.body,
+    () => recheck(ctx.env, id, ctx.caller, "comments.enabled"),
+  );
+}
+
+export async function collectTurnImages(
+  ctx: HostedAiToolContext,
+  imagePage: boolean,
+  prompt: string,
+) {
+  const { artifactId: id, threadId } = ctx;
+  const notes: string[] = [];
+  if (!id) return notes;
+  let limit = MAX_IMAGES;
+  if (imagePage) {
+    const result = await executeHostedAiTool(ctx, "get_artifact", { id });
+    const image = result.output.image;
+    if (image?.attached) limit--;
+    else
+      notes.push(
+        `Page image skipped. ${image?.reason ?? "Image unavailable."}`,
+      );
+  }
+  if (!threadId) return notes;
+  try {
+    const { viewer } = await commentReader(ctx, id);
+    const list = await listThread(ctx.env, id, viewer, threadId, undefined, {
+      skipBus: true,
+    });
+    // Queued mentions carry the prompt, not a comment ID. Prefer the
+    // invoking member's matching comment even if newer replies arrived.
+    const comments = list.threads.flatMap((t) => t.comments).reverse();
+    const trigger = comments.findIndex(
+      (c) =>
+        c.author.kind === "user" &&
+        c.author.id === ctx.user.id &&
+        c.body.trim() === prompt.trim(),
+    );
+    if (trigger > 0) comments.unshift(...comments.splice(trigger, 1));
+    const pictures = comments.flatMap((c) => c.pictures ?? []);
+    for (const pic of pictures.slice(0, limit)) {
+      const result = await picture(ctx, id, pic.id).catch(() => ({
+        reason: "Picture unavailable.",
+      }));
+      if ("reason" in result)
+        notes.push(`Comment picture skipped. ${result.reason}`);
+    }
+    if (pictures.length > limit)
+      notes.push(
+        "Additional pictures omitted due to the four-image turn limit.",
+      );
+  } catch {
+    notes.push("Thread pictures unavailable.");
+  }
+  return notes;
+}
+
 /**
  * Executes an allowlisted internal OA tool strictly under the invoking user's
  * real identity, membership, and ACLs (#5211). Never bypasses authorization.
@@ -604,6 +705,15 @@ export async function executeHostedAiTool(
   try {
     const name = toolName as HostedAiToolName;
     switch (name) {
+      case "get_comment_picture": {
+        const { id, pictureId } = z
+          .strictObject({ id: IdSchema, pictureId: IdSchema })
+          .parse(rawArgs);
+        await commentReader(ctx, id);
+        const image = await picture(ctx, id, pictureId).catch(() => null);
+        if (!image) throw new ApiError("not_found", "Picture unavailable.");
+        return { ok: true, output: { id, pictureId, image } };
+      }
       case "get_artifact": {
         const input = GetArtifactArgs.parse(rawArgs);
         const proof = await authorizePage(
@@ -621,7 +731,29 @@ export async function executeHostedAiTool(
         const path = input.path ?? ver.entry;
         const file = ver.files.find((f) => f.path === path);
         let content: string | undefined;
-        if (input.includeContent !== false && file) {
+        let image: ImageResult | undefined;
+        if (input.includeContent !== false && file && ver.format === "image") {
+          image = await ctx.images.attach(
+            `page ${input.id} version ${v}`,
+            file.contentType,
+            file.size,
+            async () => {
+              const { body, contentType } = await readVersionFile(
+                ctx.env,
+                ctx.caller,
+                input.id,
+                v,
+                path,
+              );
+              if (body.size !== file.size || contentType !== file.contentType) {
+                await body.body.cancel();
+                throw new Error("Image metadata mismatch.");
+              }
+              return body.body;
+            },
+            () => recheck(ctx.env, input.id, ctx.caller),
+          );
+        } else if (input.includeContent !== false && file) {
           if (
             page.format === "doc" &&
             v === page.currentVersion &&
@@ -648,6 +780,7 @@ export async function executeHostedAiTool(
           output: {
             id: page.id,
             title: wrapUntrustedContent(`page_title:${page.id}`, page.title),
+            ...(image ? { image } : {}),
             format: page.format,
             version: v,
             visibility: page.visibility,
@@ -811,21 +944,7 @@ export async function executeHostedAiTool(
 
       case "list_comments": {
         const input = ListCommentsArgs.parse(rawArgs);
-        const proof = await authorizePage(
-          ctx.env,
-          ctx.caller,
-          input.id,
-          "comments.read",
-        );
-        if (proof.artifact.comments !== 1) {
-          throw new ApiError("comments_off", "Comments are off for this page.");
-        }
-        const moderator = can(
-          proof.level,
-          "comments.moderate",
-          canCtx(ctx.caller, proof.artifact),
-        );
-        const { viewer } = commentAccessContext(ctx, moderator);
+        const { proof, viewer } = await commentReader(ctx, input.id);
         const rawList = input.threadId
           ? await listThread(ctx.env, input.id, viewer, input.threadId)
           : await listComments(ctx.env, proof, input.status ?? "all", viewer);
@@ -839,6 +958,7 @@ export async function executeHostedAiTool(
               status: t.status,
               comments: t.comments.slice(0, 25).map((c) => ({
                 id: c.id,
+                pictures: c.pictures?.map(({ id }) => ({ id })),
                 author: c.author.name,
                 authorKind: c.author.kind,
                 createdAt: c.createdAt,

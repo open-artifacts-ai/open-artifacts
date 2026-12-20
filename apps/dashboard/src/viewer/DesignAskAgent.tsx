@@ -1,6 +1,7 @@
 import { Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import { AskAgentComposer, useAskAgent } from "./AskAgentComposer";
+import type { AskSelection } from "./askAgentSelection";
 
 const isMac = () =>
   typeof navigator !== "undefined" &&
@@ -66,6 +67,7 @@ export function DesignAskTrigger({
  * with the artboard anchor and Design copy.
  */
 export function DesignAskComposer({
+  selection,
   artifactId,
   guest,
   canMention,
@@ -73,6 +75,7 @@ export function DesignAskComposer({
   onClose,
   onAskPosted,
 }: {
+  selection: AskSelection;
   artifactId: string;
   guest: boolean;
   canMention: boolean;
@@ -86,6 +89,7 @@ export function DesignAskComposer({
   useEffect(() => input.current?.focus(), []);
 
   const ask = useAskAgent({
+    selection,
     artifactId,
     guest,
     canMention,
