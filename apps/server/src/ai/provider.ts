@@ -68,7 +68,8 @@ function message(m: AiMessage): ModelMessage {
         })),
       ],
     };
-  return { role: m.role, content: m.content };
+  // User image parts use the SDK shape with inline base64 data.
+  return m;
 }
 
 // @harness-crutch Fast models sometimes fence or double-encode a JSON object.
