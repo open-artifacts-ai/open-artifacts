@@ -180,6 +180,7 @@ export function ConnectorWriteReview({
     <article
       className="oa-connector-review"
       data-ask=""
+      aria-busy={cancelling}
       ref={root}
       tabIndex={-1}
     >
@@ -217,6 +218,12 @@ export function ConnectorWriteReview({
           Send this request once. Each additional write needs a new approval.
         </p>
       )}
+      {cancelling && (
+        <div role="status" className="result">
+          <strong>Cancelling…</strong>
+          <p>Waiting for confirmation.</p>
+        </div>
+      )}
       {result && (
         <div role="status" className={`result ${style}`}>
           <strong>{result[1]}</strong>
@@ -233,13 +240,8 @@ export function ConnectorWriteReview({
         Request {a.approvalId}
       </div>
       <PrivateLabel />
-      {cancelling && (
-        <span className="sr-only" role="status">
-          Cancelling…
-        </span>
-      )}
       {open ? (
-        <footer aria-busy={cancelling}>
+        <footer>
           <button
             type="button"
             disabled={cancelling}

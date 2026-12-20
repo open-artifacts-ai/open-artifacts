@@ -172,7 +172,11 @@ it.each(["approve_once", "cancel"])(
       await waitFor(() => expect(writes).toEqual([{ optionId }]));
       expect(stage).not.toHaveBeenCalled();
       if (optionId === "cancel") {
-        await screen.findByText("Cancelling…");
+        const cancelling = await screen.findByText("Cancelling…");
+        expect(cancelling.closest(".result")?.getAttribute("role")).toBe(
+          "status",
+        );
+        screen.getByText("Waiting for confirmation.");
         expect(screen.queryByText("Applying once…")).toBeNull();
         expect(screen.queryByText("Cancelled")).toBeNull();
         for (const label of ["Cancel", "Approve once"]) {
