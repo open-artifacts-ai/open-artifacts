@@ -21,7 +21,7 @@ import { logWarn } from "../log.js";
 import type { RequestCaller } from "../page-reads/index.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
-import { assistant } from "./assistant-agent.js";
+import { assistant } from "./assistant-stub.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import { createHostedAiMeter as createD1CreditsMeter } from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
