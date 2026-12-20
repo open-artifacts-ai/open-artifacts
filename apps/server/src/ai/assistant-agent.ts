@@ -14,6 +14,7 @@ import { Agent } from "agents";
 import { type Env, objectName } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import { busOn } from "../services/bus.js";
 import {
   BUS_ACK,
   BUS_ROUTE_TTL,
@@ -190,12 +191,7 @@ function slugOf(name: string) {
   );
 }
 
-export function assistant(env: Env, userId: string) {
-  const ns = env.ASSISTANT_AGENT;
-  if (!ns)
-    throw new ApiError("ai_unavailable", "The assistant is unavailable.");
-  return ns.get(ns.idFromName(`assistant:${userId}`));
-}
+export { assistant } from "./assistant-stub.js";
 
 /** The hosted namespace prefixes the logical name with the verified installation ID. */
 export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
@@ -267,7 +263,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
 
   #memberBus(userId: string) {
     const ns = this.env.BUS_HUB;
-    if (!ns || !this.#isMember(userId)) return null;
+    if (!ns || !busOn(this.env) || !this.#isMember(userId)) return null;
     return ns.get(ns.idFromName(`bus:${userId}`));
   }
 
@@ -275,9 +271,15 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     userId: string,
     artifactId?: string,
   ): Promise<BusRoster | null> {
-    return (
-      this.#memberBus(userId)?.assistantListAgents(userId, artifactId) ?? null
-    );
+    const hub = this.#memberBus(userId);
+    if (!hub) return null;
+    const res = await hub.assistantListAgents(userId, artifactId);
+    if (!res) return null;
+    return {
+      ok: true,
+      agents: res.agents.map((a) => ({ ...a })),
+      roles: res.roles.map((r) => ({ ...r })),
+    };
   }
 
   #origins(at: number) {
@@ -303,17 +305,26 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         { ...thread, chainId, peer: input.to, at },
       ]);
     }
-    const result = await hub.assistantSendMessage(
-      userId,
-      input,
-      chainId,
-      thread?.artifactId,
-    );
-    if (thread && !result.ok)
-      this.#kv.put(
-        BUS_ORIGINS,
-        this.#origins(Date.now()).filter((o) => o.chainId !== chainId),
+    const clearOrigin = () => {
+      if (thread)
+        this.#kv.put(
+          BUS_ORIGINS,
+          this.#origins(Date.now()).filter((o) => o.chainId !== chainId),
+        );
+    };
+    let result: BusReceipt;
+    try {
+      result = await hub.assistantSendMessage(
+        userId,
+        input,
+        chainId,
+        thread?.artifactId,
       );
+    } catch (error) {
+      clearOrigin();
+      throw error;
+    }
+    if (!result.ok) clearOrigin();
     return { ...result };
   }
 
@@ -336,10 +347,16 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     const auth = await busCaller(this.env, userId);
     if (!auth || !this.#isMember(userId)) return "unavailable";
 
-    if (BUS_ACK.test(message.text.trim())) return "accepted";
-
     // Synchronous read / charge / consume after auth, before any more I/O.
     const now = Date.now();
+    const origins = this.#origins(now);
+    const origin =
+      message.hop === MAX_BUS_HOPS
+        ? origins.find((o) => o.chainId === message.chainId)
+        : undefined;
+    if (!origin) return "uncorrelated";
+    if (BUS_ACK.test(message.text.trim())) return "accepted";
+
     const starts = (this.#kv.get<BusStart[]>(BUS_STARTS) ?? []).filter(
       (s) => now - s.at < 60_000,
     );
@@ -353,11 +370,6 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       ...starts,
       { sender: message.senderId, at: now },
     ]);
-    const origins = this.#origins(now);
-    const origin =
-      message.hop === MAX_BUS_HOPS
-        ? origins.find((o) => o.chainId === message.chainId)
-        : undefined;
     this.#kv.put(
       BUS_ORIGINS,
       origins.filter((o) => o !== origin),

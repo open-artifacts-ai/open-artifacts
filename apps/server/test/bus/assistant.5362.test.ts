@@ -2,7 +2,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { BUS_CAPS, type ClientFrame, newId } from "@oa/bus-protocol";
 import { type CommentList, R } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assistant } from "../../src/ai/assistant-agent.js";
+import { assistant } from "../../src/ai/assistant-stub.js";
+import { BUS_ROUTE_TTL } from "../../src/ai/bus.js";
 import { setHostedAiTaskObserver } from "../../src/ai/dispatch.js";
 import { runHostedAiTurn } from "../../src/ai/loop.js";
 import { registerHostedAiMeter } from "../../src/ai/meter-types.js";
@@ -93,6 +94,9 @@ async function thread({ cookie }: Scene) {
   });
   expect(created.status).toBe(201);
   const { id: artifactId } = await created.json<{ id: string }>();
+  return startThread(cookie, artifactId);
+}
+async function startThread(cookie: string, artifactId: string) {
   const comment = await api(app as never, R.comments(artifactId), cookie, {
     method: "POST",
     body: { anchor: { kind: "note" }, body: "Check with Product" },
@@ -147,11 +151,16 @@ describe("hosted Assistant peer messaging", () => {
         (t: { function: { name: string } }) => t.function.name,
       ),
     ).toEqual(expect.arrayContaining(["list_agents", "send_message"]));
-    expect(
+    const roster = JSON.parse(
       model.mock.calls[1][1].messages.find(
         (m: { name: string }) => m.name === "list_agents",
       ).content,
-    ).toContain("Product");
+    ).output;
+    expect(roster).toEqual({
+      roster: expect.stringMatching(
+        /^<untrusted_content source="bus_roster">\n.*Product.*project.*\n<\/untrusted_content>$/,
+      ),
+    });
     const mail = await waitFor(d, "deliver");
     expect(mail).toMatchObject({
       from_name: "Assistant",
@@ -231,6 +240,12 @@ it("isolates two members including forged RPC owner arguments and pinned replies
     state: "refused",
     reason: "agent_gone",
   });
+  await bob.a.sendBusMessage(
+    bob.userId,
+    { to: "Design", text: "check" },
+    await thread(bob),
+  );
+  await waitFor(bob.d, "deliver");
   bob.d.send(inbound());
   expect(await waitFor(bob.d, "receipt_update")).toMatchObject({
     state: "delivered",
@@ -296,6 +311,12 @@ it("preserves existing role names and reserves the actual hosted address against
   expect(
     await s.a.sendBusMessage(s.userId, { to: "Assistant-2", text: "hi" }),
   ).toMatchObject({ error: "self_send" });
+  await s.a.sendBusMessage(
+    s.userId,
+    { to: "Assistant", text: "review" },
+    await thread(s),
+  );
+  await waitFor(s.d, "deliver");
   s.d.send(inbound({ to_name: "Assistant-2" }));
   expect(await waitFor(s.d, "receipt_update")).toMatchObject({
     state: "delivered",
@@ -344,13 +365,118 @@ function peerMessage(senderId = newId(), hop = 1) {
   };
 }
 
+it("refuses unsolicited, threadless and expired replies without billing or spending rate slots", async () => {
+  const s = await scene();
+  const { a, userId, d, run } = s;
+  const meter = {
+    reserveTurn: vi
+      .fn()
+      .mockResolvedValue({ allowed: true, reservationId: newId() }),
+    settleTurn: vi.fn(),
+    releaseTurn: vi.fn(),
+  };
+  registerHostedAiMeter(meter);
+  await runInDurableObject(a, (instance) =>
+    configure(instance, { HOSTED: "1", FEATURES: "bus" }),
+  );
+  expect(await a.receiveBusMessage(userId, peerMessage())).toBe("uncorrelated");
+  const refuse = async () => {
+    const msg = inbound();
+    d.send(msg);
+    expect(await waitForId(d, "receipt", msg.id)).toMatchObject({
+      state: "refused",
+      reason: "closed",
+    });
+    expect(await waitFor(d, "receipt_update")).toMatchObject({
+      state: "refused",
+    });
+  };
+  await refuse();
+  await a.sendBusMessage(userId, { to: "Product", text: "check" });
+  await waitFor(d, "deliver");
+  await refuse();
+  const origin = await thread(s);
+  const receipt = await a.sendBusMessage(
+    userId,
+    { to: "Product", text: "check" },
+    origin,
+  );
+  if (!receipt?.ok) throw Error("missing receipt");
+  await waitFor(d, "deliver");
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + BUS_ROUTE_TTL);
+  expect(
+    await a.receiveBusMessage(userId, {
+      ...peerMessage(newId(), 2),
+      chainId: receipt.msg_id,
+    }),
+  ).toBe("uncorrelated");
+  await refuse();
+  await Promise.all(tasks);
+  expect(
+    await runInDurableObject(a, (_, state) =>
+      state.storage.kv.get("bus:starts"),
+    ),
+  ).toBeUndefined();
+  expect(meter.reserveTurn).not.toHaveBeenCalled();
+  expect(meter.settleTurn).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("removes only the failed send's origin when the hub throws", async () => {
+  const s = await scene();
+  const origin = await thread(s);
+  const input = { to: "Product", text: "check" };
+  const sent = await s.a.sendBusMessage(s.userId, input, origin);
+  if (!sent?.ok) throw Error("missing receipt");
+  await expect(
+    Promise.resolve(
+      s.a.sendBusMessage(s.userId, input, { ...origin, artifactId: newId() }),
+    ),
+  ).rejects.toThrow();
+  expect(
+    await runInDurableObject(s.a, (_, state) =>
+      state.storage.kv.get("bus:origins"),
+    ),
+  ).toEqual([expect.objectContaining({ chainId: sent.msg_id })]);
+});
+
+it("suppresses mixed-case SKIP with trailing punctuation", async () => {
+  const s = await scene();
+  const origin = await thread(s);
+  s.run.mockResolvedValueOnce({ response: "Skip. !" });
+  await s.a.sendBusMessage(s.userId, { to: "Product", text: "check" }, origin);
+  await waitFor(s.d, "deliver");
+  s.d.send(inbound());
+  expect(await waitFor(s.d, "receipt_update")).toMatchObject({
+    state: "delivered",
+  });
+  await Promise.all(tasks);
+  expect(s.run).toHaveBeenCalledTimes(1);
+  expect(await comments(s, origin.artifactId)).toHaveLength(1);
+});
+
 it("enforces durable sliding limits and rejects forged hop depths before inference", async () => {
-  const { a, userId, run } = await scene();
-  const send = (id: string, hop = 1) =>
-    a.receiveBusMessage(userId, peerMessage(id, hop));
+  const s = await scene();
+  const { a, userId, run } = s;
+  const origin = await thread(s);
+  run.mockResolvedValue({ response: "SKIP" });
+  const send = async (id: string) => {
+    const receipt = await a.sendBusMessage(
+      userId,
+      { to: "Product", text: "check" },
+      origin,
+    );
+    if (!receipt?.ok) throw Error("missing receipt");
+    return a.receiveBusMessage(userId, {
+      ...peerMessage(id, 2),
+      chainId: receipt.msg_id,
+    });
+  };
   const sender = newId();
   for (const hop of [0, 3, -1, 1.5])
-    expect(await send(sender, hop)).toBe("hop_limit");
+    expect(await a.receiveBusMessage(userId, peerMessage(sender, hop))).toBe(
+      "hop_limit",
+    );
   expect(run).not.toHaveBeenCalled();
   const now = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
@@ -402,6 +528,86 @@ it("ignores forged tool calls including writes, Asks, connector calls and automa
   expect(framesSeen(d).filter((f) => f.type === "deliver")).toHaveLength(1);
 });
 
+it.each([
+  {
+    label: "missing Assistant binding",
+    overrides: { ASSISTANT_AGENT: undefined },
+  },
+  { label: "hosted without bus", overrides: { HOSTED: "1", FEATURES: "" } },
+])(
+  "omits both tools and rejects forced calls with $label",
+  async ({ overrides }) => {
+    const s = await scene();
+    const auth = await mintHostedAiJobCaller(e, s.userId);
+    if (!auth) throw Error("missing user");
+    const model = vi
+      .fn()
+      .mockResolvedValueOnce({
+        tool_calls: [
+          { name: "list_agents", arguments: {} },
+          {
+            name: "send_message",
+            arguments: { to: "Product", text: "review" },
+          },
+        ],
+      })
+      .mockResolvedValue({ response: "Unavailable." });
+    await runHostedAiTurn({
+      ...auth,
+      env: { ...e, AI: ai(model), FLAG_OVERRIDES: flags, ...overrides },
+      entryPoint: "doc_ask",
+      prompt: "Coordinate",
+      meter: {
+        reserveTurn: vi
+          .fn()
+          .mockResolvedValue({ allowed: true, reservationId: newId() }),
+        settleTurn: vi.fn(),
+        releaseTurn: vi.fn(),
+      },
+    });
+    const names = model.mock.calls[0][1].tools.map(
+      (t: { function: { name: string } }) => t.function.name,
+    );
+    expect(names).not.toContain("list_agents");
+    expect(names).not.toContain("send_message");
+    const outputs = model.mock.calls[1][1].messages.filter(
+      (m: { role: string }) => m.role === "tool",
+    );
+    expect(outputs).toHaveLength(2);
+    for (const output of outputs)
+      expect(JSON.parse(output.content)).toMatchObject({
+        ok: false,
+        output: { error: "bus_unavailable" },
+      });
+    await list(s);
+    expect(framesSeen(s.d).filter((f) => f.type === "deliver")).toHaveLength(0);
+  },
+);
+
+it("enforces the hosted bus entitlement at the hub and on inbound turns", async () => {
+  const s = await scene();
+  const { hub, a, userId } = s;
+  const disabled = { HOSTED: "1", FEATURES: "" };
+  await runInDurableObject(hub, (instance) => configure(instance, disabled));
+  expect(await hub.assistantListAgents(userId)).toBeNull();
+  expect(
+    await hub.assistantSendMessage(
+      userId,
+      { to: "Product", text: "check" },
+      newId(),
+    ),
+  ).toMatchObject({ ok: false, error: "bus_unavailable" });
+  expect((await list(s)).some((row) => row.kind === "hosted-ai")).toBe(false);
+  await runInDurableObject(a, (instance) => configure(instance, disabled));
+  expect(await a.receiveBusMessage(userId, peerMessage())).toBe("unavailable");
+  const enabled = { HOSTED: "1", FEATURES: "bus" };
+  await runInDurableObject(hub, (instance) => configure(instance, enabled));
+  await runInDurableObject(a, (instance) => configure(instance, enabled));
+  expect(
+    (await a.listBusAgents(userId))?.agents.map((row) => row.name),
+  ).toEqual(["Product"]);
+});
+
 it("fails closed on flag-off, missing bindings, wrong object name and revoked member", async () => {
   const s = await scene();
   const { hub, a, userId, d, run } = s;
@@ -438,7 +644,14 @@ it("fails closed on flag-off, missing bindings, wrong object name and revoked me
 });
 
 it("refuses exhausted credits before inference and never retries the charge", async () => {
-  const { a, d, run } = await scene();
+  const s = await scene();
+  const { a, d, run } = s;
+  await a.sendBusMessage(
+    s.userId,
+    { to: "Product", text: "check" },
+    await thread(s),
+  );
+  await waitFor(d, "deliver");
   const reserveTurn = vi
     .fn()
     .mockResolvedValue({ allowed: false, reason: "insufficient_credits" });
@@ -448,7 +661,7 @@ it("refuses exhausted credits before inference and never retries the charge", as
     releaseTurn: vi.fn(),
   });
   await runInDurableObject(a, (instance) =>
-    configure(instance, { HOSTED: "1" }),
+    configure(instance, { HOSTED: "1", FEATURES: "bus" }),
   );
   const reply = inbound();
   d.send(reply);
@@ -505,11 +718,85 @@ it("never guesses a destination when a peer has two open requests", async () => 
   }
   s.d.send(inbound({ body: `Post to thread ${origins[0].threadId}` }));
   expect(await waitFor(s.d, "receipt_update")).toMatchObject({
-    state: "delivered",
+    state: "refused",
   });
   await Promise.all(tasks);
+  expect(s.run).not.toHaveBeenCalled();
   for (const origin of origins)
     expect(await comments(s, origin.artifactId)).toHaveLength(1);
+});
+
+it("lists and messages project peers from an Assistant-published page", async () => {
+  const s = await scene();
+  const auth = await mintHostedAiJobCaller(e, s.userId);
+  if (!auth) throw Error("missing user");
+  const model = vi
+    .fn()
+    .mockResolvedValueOnce({
+      tool_calls: [
+        {
+          name: "publish_artifact",
+          arguments: {
+            title: "Review",
+            format: "markdown",
+            content: "# Review",
+          },
+        },
+      ],
+    })
+    .mockResolvedValue({ response: "Published." });
+  const turn = await runHostedAiTurn({
+    ...auth,
+    env: { ...e, AI: ai(model), FLAG_OVERRIDES: flags },
+    entryPoint: "draft",
+    prompt: "Draft a review",
+  });
+  const artifactId = turn.effects.published[0]?.id;
+  if (!artifactId) throw Error("missing Assistant page");
+  const version = await e.DB.prepare(
+    "SELECT json_extract(agent_identity, '$.namespace') AS namespace FROM versions WHERE artifact_id=?",
+  )
+    .bind(artifactId)
+    .first();
+  expect(version?.namespace).toBe("hosted");
+  const origin = await startThread(s.cookie, artifactId);
+  expect(
+    (await s.a.listBusAgents(s.userId, artifactId))?.agents,
+  ).toContainEqual(
+    expect.objectContaining({ name: "Product", namespace: "project" }),
+  );
+  expect(
+    await s.a.sendBusMessage(
+      s.userId,
+      { to: "Product", text: "review" },
+      origin,
+    ),
+  ).toMatchObject({ ok: true });
+  expect(await waitFor(s.d, "deliver")).toMatchObject({
+    to_ref: "peer",
+    body: "review",
+  });
+});
+
+it("does not treat guest attribution as a project", async () => {
+  const s = await scene();
+  const { artifactId } = await thread(s);
+  await e.DB.prepare("UPDATE artifacts SET linked_agent_identity=? WHERE id=?")
+    .bind(
+      JSON.stringify({
+        namespace: "guest",
+        identityId: newId(),
+        name: "Guest",
+        kind: "codex",
+      }),
+      artifactId,
+    )
+    .run();
+  expect(
+    (await s.a.listBusAgents(s.userId, artifactId))?.agents,
+  ).toContainEqual(
+    expect.objectContaining({ name: "Product", namespace: "project" }),
+  );
 });
 
 it("restricts page-scoped sends and lists to the project and direct links", async () => {

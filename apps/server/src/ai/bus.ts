@@ -3,6 +3,7 @@ import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
 import { mintHostedAiJobCaller } from "../page-reads/index.js";
+import { busOn } from "../services/bus.js";
 import { isHostedAiEnabled } from "./identity.js";
 
 export const MAX_BUS_SENDS = 3;
@@ -48,13 +49,14 @@ export type BusPeerMessage = {
 
 export type BusAdmission =
   | "accepted"
+  | "uncorrelated"
   | "unavailable"
   | "rate_limited"
   | "insufficient_credits"
   | "hop_limit";
 
 export async function busCaller(env: Env, userId: string) {
-  if (!env.ASSISTANT_AGENT || !env.BUS_HUB || !env.AI?.run) return null;
+  if (!env.ASSISTANT_AGENT || !busOn(env) || !env.AI?.run) return null;
   const auth = await mintHostedAiJobCaller(env, userId);
   return auth &&
     canConnect(auth.user) &&

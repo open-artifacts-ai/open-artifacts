@@ -469,7 +469,7 @@ export async function runBusPeerTurn(
   env: Env,
   auth: NonNullable<Awaited<ReturnType<typeof mintHostedAiJobCaller>>>,
   message: BusPeerMessage,
-  origin: { artifactId: string; threadId: string } | undefined,
+  origin: { artifactId: string; threadId: string },
   onAdmitted: () => void,
 ) {
   const { user, caller } = auth;
@@ -479,8 +479,8 @@ export async function runBusPeerTurn(
     caller,
     entryPoint: "bus_peer",
     prompt: wrapUntrustedContent(`bus_peer:${message.from}`, message.text),
-    artifactId: origin?.artifactId,
-    threadId: origin?.threadId,
+    artifactId: origin.artifactId,
+    threadId: origin.threadId,
     reasoningEffort: "low",
     maxSteps: 1,
     tokenBudget: 4096,
@@ -488,9 +488,8 @@ export async function runBusPeerTurn(
     onAdmitted,
   });
   if (
-    !origin ||
     turn.stoppedReason !== "completed" ||
-    turn.reply === "SKIP" ||
+    /^SKIP[.! ]*$/i.test(turn.reply) ||
     BUS_ACK.test(turn.reply)
   )
     return;

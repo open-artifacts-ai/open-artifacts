@@ -20,9 +20,10 @@ import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { RequestCaller } from "../page-reads/index.js";
+import { busOn } from "../services/bus.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
-import { assistant } from "./assistant-agent.js";
+import { assistant } from "./assistant-stub.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import { createHostedAiMeter as createD1CreditsMeter } from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
@@ -410,7 +411,7 @@ export async function runHostedAiTurn(
       { role: "user", content: prompt },
     ];
     const bus =
-      flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && env.BUS_HUB
+      flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
         ? { attempts: 0, sent: 0 }
         : undefined;
     const tools = peer

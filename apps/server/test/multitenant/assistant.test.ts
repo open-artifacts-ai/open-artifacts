@@ -75,6 +75,7 @@ it("routes the same member's Assistant to the correct installation's bus", async
     if (!hub) throw new Error("Missing bus");
     await runInDurableObject(hub, (instance, state) => {
       Object.assign((instance as unknown as { env: object }).env, {
+        FEATURES: "bus",
         AI: { run: vi.fn() },
         FLAG_OVERRIDES: "agents.hosted_ai=true",
       });
@@ -83,7 +84,13 @@ it("routes the same member's Assistant to the correct installation's bus", async
         name,
       );
     });
-    return assistant(workspace, "same");
+    const agent = assistant(workspace, "same");
+    await runInDurableObject(agent, (instance) => {
+      Object.assign((instance as unknown as { env: object }).env, {
+        FEATURES: "bus",
+      });
+    });
+    return agent;
   }
   const a = await setup("ia5362aaaaaa", "Product");
   const b = await setup("ib5362bbbbbb", "Design");

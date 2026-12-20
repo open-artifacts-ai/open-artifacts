@@ -5291,7 +5291,10 @@ export class BusHub extends DurableObject<Env> {
       const projects = await readProjectsForPages(this.env, auth.caller, [
         artifactId,
       ]);
-      project = projects.get(artifactId)?.namespace;
+      // Synthetic author identities do not identify a project.
+      const ns = projects.get(artifactId)?.namespace;
+      if (ns && ns !== HOSTED_AI_IDENTITY_NAMESPACE && ns !== GUEST_NAMESPACE)
+        project = ns;
     }
     const { kv, sql } = this.ctx.storage;
     let identity = kv.get<{ id: string; name: string }>("assistant:identity");

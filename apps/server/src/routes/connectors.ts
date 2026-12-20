@@ -8,7 +8,8 @@ import {
   R,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { assistant, type ConnectorAction } from "../ai/assistant-agent.js";
+import type { ConnectorAction } from "../ai/assistant-agent.js";
+import { assistant } from "../ai/assistant-stub.js";
 import { cappedJson, JSON_BODY_MAX, type Parser } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
