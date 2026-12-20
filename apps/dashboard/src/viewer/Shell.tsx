@@ -150,7 +150,7 @@ import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
 import { InlineEditBanner } from "./InlineEditBanner";
 import { LiveAudience } from "./LiveAudience";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
-import { Handoff, JoinBanner, LiveStyle } from "./LiveControls";
+import { JoinBanner } from "./LiveControls";
 import { ArtifactLoader } from "./Loaders";
 import {
   createLimiter,
@@ -713,7 +713,10 @@ function Viewer({
   );
   const broadcastEnabled =
     canBroadcast &&
-    (presentingSlides || broadcast.mine || broadcast.busy === "start");
+    (!broadcast.active ||
+      presentingSlides ||
+      broadcast.mine ||
+      broadcast.busy === "start");
   const following =
     presentingSlides && !broadcast.mine ? broadcast.active : null;
   const wasLive = useRef(false);
@@ -4267,13 +4270,6 @@ function Viewer({
                   setSize={setAskSlotSize}
                   enabled={authed && canReadComments(artifact)}
                 />
-                {broadcastEnabled && !presenterConnected && (
-                  <div className="oa-live-handoff">
-                    <LiveStyle>
-                      <Handoff live={broadcast} />
-                    </LiveStyle>
-                  </div>
-                )}
                 {slides && presentingSlides && slideBlank && (
                   <div
                     className="oa-slide-blank"

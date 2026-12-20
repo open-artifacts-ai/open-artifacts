@@ -1,19 +1,40 @@
 import type { SlidesManifest } from "@oa/shared";
-import { Button } from "@oa/ui/shadcn";
 import {
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Maximize2,
   Minimize2,
   PanelsTopLeft,
+  Radio,
 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { LiveActions, LiveStyle } from "./LiveControls";
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { Handoff, LiveStyle, SessionActions } from "./LiveControls";
 import { fetchSlides, type SlideCommand, type SlideState } from "./slides";
 import type { Broadcast } from "./usePresentation";
 
-const CONTROL =
-  "h-7 shrink-0 px-2.5 has-[>svg]:px-2.5 text-[length:var(--oa-text-sm)]";
+function Control({
+  label,
+  children,
+  ...props
+}: ComponentProps<"button"> & { label: string }) {
+  return (
+    <button type="button" aria-label={label} title={label} {...props}>
+      <span>
+        {children}
+        <i>{label}</i>
+      </span>
+    </button>
+  );
+}
+
 const HANDSHAKE_TIMEOUT_MS = 3_000;
 
 export function SlidesControls({
@@ -132,65 +153,85 @@ export function SlidesControls({
         ? "Slide controls aren’t available for this deck. You can still read slide text below or use the deck’s own navigation."
         : null;
 
-  if (live)
-    return (
-      <nav
-        className="oa-slide-controls oa-live-controls"
-        aria-label="Slides"
-        onKeyDown={onKey}
-      >
-        <LiveStyle>
-          <div className="slide-controls-bar">
-            <div className="sc-group">
-              <button
-                type="button"
-                className="oa-btn sm"
-                disabled={!canPrevious}
-                onClick={() => move("previous")}
-              >
-                ← Previous
-              </button>
-              <button
-                type="button"
-                className="oa-btn sm"
-                disabled={!canNext}
-                onClick={() => move("next")}
-              >
-                Next →
-              </button>
-              <span className="sc-pos">
-                {current
-                  ? `Slide ${current.index + 1} of ${current.count}`
-                  : problem}
-              </span>
-            </div>
-            <div className="sc-group">
-              <LiveActions id={id} live={live} />
-              {presenting && canPresenter && (!live.active || live.mine) && (
-                <button
-                  type="button"
-                  className="oa-btn sm"
-                  onClick={onOpenPresenter}
-                >
-                  Presenter view
-                </button>
-              )}
-              {(!presenting || !live.mine) && (
-                <button
-                  ref={presentButton}
-                  type="button"
-                  className="oa-btn sm"
-                  onClick={onPresent}
-                >
-                  {presenting ? "Exit presentation" : "Present"}
-                </button>
-              )}
-              {presenterError && <span role="alert">{presenterError}</span>}
-            </div>
-          </div>
-        </LiveStyle>
-      </nav>
-    );
+  const row = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const session = useRef<HTMLButtonElement>(null);
+  const broadcasting =
+    live && (live.active || live.busy === "start") && live.busy !== "end";
+  const watching = live?.active?.viewerCount ?? 0;
+  const sessionLabel = `Live · ${watching} watching`;
+  const position = current
+    ? `Slide ${current.index + 1} of ${current.count}${current.steps ? `, step ${current.step} of ${current.steps}` : ""}`
+    : "Loading slides…";
+  useEffect(() => {
+    if (!expanded) return;
+    if (!live?.mine || !broadcasting) {
+      setExpanded(false);
+      return;
+    }
+    function dismiss(event: globalThis.KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setExpanded(false);
+      session.current?.focus();
+    }
+    document.addEventListener("keydown", dismiss, true);
+    return () => document.removeEventListener("keydown", dismiss, true);
+  }, [expanded, live?.mine, broadcasting]);
+
+  // Measure the actual labels, including translated text and substituted fonts.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Row content can change without resizing the observed bar.
+  useLayoutEffect(() => {
+    const bar = row.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    function fitLabels() {
+      if (!bar) return;
+      bar.removeAttribute("data-tight");
+      if (bar.scrollWidth <= bar.clientWidth) return;
+      bar.dataset.tight = "secondary";
+      if (bar.scrollWidth > bar.clientWidth) bar.dataset.tight = "all";
+    }
+    // A font change can resize the labels without resizing the row. Measure
+    // outside observer delivery and ignore sizes produced by our own collapse.
+    const targets = [bar, ...bar.querySelectorAll("button > span, output")];
+    const widths = () => targets.map((el) => el.getBoundingClientRect().width);
+    let fitted: number[];
+    function measure() {
+      fitLabels();
+      fitted = widths();
+    }
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame || widths().every((width, i) => width === fitted[i])) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    });
+    measure();
+    for (const target of targets) observer.observe(target);
+    let disposed = false;
+    document.fonts?.ready.then(() => {
+      if (!disposed) measure();
+    });
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [
+    position,
+    watching,
+    reading,
+    presenting,
+    broadcasting,
+    !!live,
+    !!live?.mine,
+    !!deck,
+    !!problem,
+    canPresenter,
+  ]);
+
   return (
     <>
       {reading && deck && (
@@ -226,85 +267,140 @@ export function SlidesControls({
             {problem}
           </p>
         )}
-        {!reading && (
-          <>
-            <Button
-              variant="outline"
-              className={CONTROL}
-              aria-disabled={!canPrevious}
-              onClick={() => move("previous")}
-            >
-              <ChevronLeft aria-hidden="true" /> Previous
-            </Button>
-            <Button
-              variant="outline"
-              className={CONTROL}
-              aria-disabled={!canNext}
-              onClick={() => move("next")}
-            >
-              Next <ChevronRight aria-hidden="true" />
-            </Button>
-            {!problem && (
-              <span className="oa-slide-position" role="status">
-                {current
-                  ? `Slide ${current.index + 1} of ${current.count}${current.steps ? `, step ${current.step} of ${current.steps}` : ""}`
-                  : "Loading slides…"}
-              </span>
-            )}
-          </>
-        )}
-        {deck && !presenting && (
-          <Button
-            ref={readingButton}
-            variant="ghost"
-            className={CONTROL}
-            aria-expanded={reading}
-            onClick={() => {
-              onInteract();
-              if (reading) closeReading();
-              else setReading(true);
-            }}
-          >
-            {reading ? "Back to slides" : "Read slide text"}
-          </Button>
-        )}
-        {!reading && current && (
-          <Button
-            ref={presentButton}
-            variant={presenting ? "secondary" : "default"}
-            className={CONTROL}
-            onClick={() => {
-              onInteract();
-              onPresent();
-            }}
-          >
-            {presenting ? (
-              <Minimize2 aria-hidden="true" />
-            ) : (
-              <Maximize2 aria-hidden="true" />
-            )}
-            {presenting ? "Exit presentation" : "Present"}
-          </Button>
-        )}
-        {presenting && canPresenter && (
-          <Button
-            variant="outline"
-            className={CONTROL}
-            onClick={onOpenPresenter}
-          >
-            <PanelsTopLeft aria-hidden="true" /> Presenter view
-          </Button>
-        )}
-        {presenting && presenterError && (
-          <span className="oa-slide-problem" role="alert">
+
+        {presenterError && (
+          <p className="oa-slide-problem" role="alert">
             {presenterError}
-          </span>
+          </p>
         )}
         {presenting && current && !canNext && (
-          <span className="oa-slide-end" role="status">
+          <div className="oa-slide-end" role="status">
             End of presentation
-          </span>
+          </div>
         )}
+        {live && (
+          <LiveStyle presenting={presenting}>
+            <Handoff live={live} />
+            {live.mine && broadcasting && expanded && (
+              <SessionActions id={id} live={live} />
+            )}
+          </LiveStyle>
+        )}
+        <div className="oa-slide-row" ref={row}>
+          {!reading && (
+            <>
+              <Control
+                label="Previous"
+                className="navkey"
+                aria-disabled={!canPrevious}
+                onClick={() => move("previous")}
+              >
+                <ChevronLeft aria-hidden="true" />
+              </Control>
+              <Control
+                label="Next"
+                className="navkey"
+                aria-disabled={!canNext}
+                onClick={() => move("next")}
+              >
+                <ChevronRight aria-hidden="true" />
+              </Control>
+              {!problem && (
+                <output aria-label={position}>
+                  <span>{position}</span>
+                  {current && (
+                    <b aria-hidden="true">
+                      {current.index + 1} / {current.count}
+                    </b>
+                  )}
+                </output>
+              )}
+            </>
+          )}
+          <div className="push" />
+          {live && !reading && (!problem || broadcasting) ? (
+            broadcasting ? (
+              <button
+                type="button"
+                ref={session}
+                className="broadcast"
+                aria-label={sessionLabel}
+                title={sessionLabel}
+                disabled={!live.mine}
+                aria-expanded={expanded && live.mine}
+                onClick={() => setExpanded(!expanded)}
+              >
+                <span>
+                  <span className="light" />
+                  Live · {watching}
+                  <i>watching</i> ▾
+                </span>
+              </button>
+            ) : (
+              <Control
+                label="Go live"
+                disabled={!live.ready || !!live.busy}
+                onClick={() => {
+                  onInteract();
+                  if (!presenting) onPresent();
+                  live.start();
+                }}
+              >
+                <Radio aria-hidden="true" />
+              </Control>
+            )
+          ) : (
+            deck &&
+            !presenting && (
+              <Control
+                ref={readingButton}
+                className={
+                  reading
+                    ? undefined
+                    : current && current.count >= 100
+                      ? "alt"
+                      : "extra"
+                }
+                label={reading ? "Back to slides" : "Read slide text"}
+                aria-expanded={reading}
+                onClick={() => {
+                  onInteract();
+                  if (reading) closeReading();
+                  else setReading(true);
+                }}
+              >
+                <BookOpen aria-hidden="true" />
+              </Control>
+            )
+          )}
+          {presenting && canPresenter && (!live?.active || live.mine) && (
+            <Control
+              label="Presenter view"
+              className="alt"
+              onClick={onOpenPresenter}
+            >
+              <PanelsTopLeft aria-hidden="true" />
+            </Control>
+          )}
+          {!reading && current && (!presenting || !live?.mine) && (
+            <Control
+              ref={presentButton}
+              className="ink extra"
+              label={presenting ? "Exit presentation" : "Present"}
+              onClick={() => {
+                onInteract();
+                onPresent();
+              }}
+            >
+              {presenting ? (
+                <Minimize2 aria-hidden="true" />
+              ) : (
+                <Maximize2 aria-hidden="true" />
+              )}
+              {presenting && <b aria-hidden="true">Exit</b>}
+            </Control>
+          )}
+        </div>
       </nav>
     </>
   );
