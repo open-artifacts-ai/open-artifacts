@@ -8,11 +8,16 @@ import {
   watchTask,
   watchTasks,
 } from "../src/page-reads/index.js";
+import {
+  deleteGithubRepo,
+  putGithubRepo,
+  setGithubRepoAccess,
+} from "../src/services/github.js";
 import { api, login } from "./helpers.js";
 
 const on: Env = {
   ...env,
-  FLAG_OVERRIDES: HOSTED_AI_FLAG + "=true",
+  FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
   AI: {
     async run() {
       return {
@@ -25,8 +30,8 @@ const on: Env = {
 
 it("binds a watch to the typed request, owner and live thread and refuses cross-source use after sharing", async () => {
   const tag = newId().toLowerCase();
-  const alice = await login("task-" + tag + "@x.com", "owner");
-  const email = "other-" + tag + "@x.com";
+  const alice = await login(`task-${tag}@x.com`, "owner");
+  const email = `other-${tag}@x.com`;
   const bob = await login(email, "member");
   const owner = (await mintHostedAiJobCaller(on, alice.userId))?.caller;
   const other = (await mintHostedAiJobCaller(on, bob.userId))?.caller;
@@ -69,7 +74,134 @@ it("binds a watch to the typed request, owner and live thread and refuses cross-
   if (!task) throw new Error("No task");
   expect(await watchTask(on, owner, { ...task, request: newId() })).toBeNull();
   expect(await watchTasks(on, other)).toEqual([]);
+  const hosted = {
+    ...on,
+    HOSTED: "1",
+    FLAG_OVERRIDES: "agents.hosted_ai=true,ai.assistant_watches=true",
+  };
+  const settings = async (cookie = alice.cookie, target: Env = hosted) =>
+    api(app as never, R.aiWatches, cookie, {}, target);
+  expect((await settings(alice.cookie, on)).status).toBe(404);
+  expect(
+    (await settings(alice.cookie, { ...hosted, HOSTED: undefined })).status,
+  ).toBe(404);
+  expect(
+    (
+      await settings(alice.cookie, {
+        ...hosted,
+        FLAG_OVERRIDES: "agents.hosted_ai=false,ai.assistant_watches=true",
+      })
+    ).status,
+  ).toBe(404);
+  const loaded = await settings();
+  if (!loaded.ok) throw new Error(await loaded.text());
+  expect(await loaded.json()).toMatchObject({
+    tasks: [{ request: task.request }],
+    watches: [],
+  });
+  const input = {
+    operation: newId(),
+    destination: id,
+    thread: threadId,
+    request: task.request,
+    source: id,
+    event: "comment",
+    hours: 24,
+    credits: 20,
+  };
+  const save = (body: Record<string, unknown>, cookie = alice.cookie) =>
+    api(app as never, R.aiWatches, cookie, { method: "POST", body }, hosted);
+  expect((await save(input, bob.cookie)).status).toBe(404);
+  expect((await save({ ...input, credits: 0 })).status).toBe(400);
+  const start = await save(input);
+  if (!start.ok) throw new Error(await start.text());
+  const watch = (await start.json()) as { id: string };
+  expect(watch).toMatchObject({
+    state: "watching",
+    cap: 20,
+    source: id,
+    used: 0,
+    reserved: 0,
+  });
+  expect(await (await save(input)).json()).toEqual(watch);
+  expect((await save({ ...input, credits: 21 })).status).toBe(409);
+  expect(await (await settings(bob.cookie)).json()).toMatchObject({
+    tasks: [],
+    watches: [],
+  });
+  const stop = (cookie: string) =>
+    api(
+      app as never,
+      R.aiWatchStop(watch.id),
+      cookie,
+      { method: "POST", body: {} },
+      hosted,
+    );
+  expect((await stop(bob.cookie)).status).toBe(404);
+  for (let i = 0; i < 2; ++i)
+    expect(await (await stop(alice.cookie)).json()).toEqual({
+      id: watch.id,
+      state: "stopped",
+    });
+  expect(await (await save(input)).json()).toMatchObject({ state: "stopped" });
+  const source = (
+    (await (
+      await post(R.artifacts, {
+        title: "Personal source",
+        format: "html",
+        content: "<p>Ready</p>",
+        visibility: "private",
+      })
+    ).json()) as { id: string }
+  ).id;
+  const cross = { ...input, operation: newId(), source, event: "version" };
+  const privateWatch = (await (await save(cross)).json()) as { id: string };
+  expect(privateWatch).toMatchObject({ state: "watching", source });
+  const repo = `org/${tag}`;
+  if (owner.kind !== "user") throw new Error("Missing caller");
+  const config = {
+    repo,
+    visibility: "private" as const,
+    installationId: 31,
+    allowedUserIds: [bob.userId],
+  };
+  await putGithubRepo(hosted, owner.user, config);
+  const github = {
+    ...input,
+    source: repo,
+    event: "pr_merged",
+    operation: newId(),
+  };
+  expect((await save(github)).status).toBe(404);
+  expect(await (await settings()).json()).toMatchObject({ repos: [] });
+  await setGithubRepoAccess(hosted, owner.user, repo, [alice.userId]);
+  expect(await (await settings()).json()).toMatchObject({ repos: [repo] });
+  expect(await (await save(github)).json()).toMatchObject({
+    state: "watching",
+    source: repo,
+  });
+  await setGithubRepoAccess(hosted, owner.user, repo, []);
+  await setGithubRepoAccess(hosted, owner.user, repo, [alice.userId]);
+  const revoked = await (await save(github)).json();
+  expect(revoked).toMatchObject({ state: "access" });
+  expect(revoked).not.toHaveProperty("source");
+  const next = { ...github, operation: newId() };
+  expect(await (await save(next)).json()).toMatchObject({ state: "watching" });
+  await deleteGithubRepo(hosted, repo, owner.user);
+  await putGithubRepo(hosted, owner.user, {
+    ...config,
+    allowedUserIds: [alice.userId],
+  });
+  expect(await (await save(next)).json()).toMatchObject({ state: "access" });
   await post(R.shares(id), { email, role: "editor" }, "PUT");
+  const afterShare = (await (await settings()).json()) as {
+    watches: { id: string }[];
+  };
+  const lost = afterShare.watches.find((row) => row.id === privateWatch.id);
+  expect(lost).toMatchObject({ state: "access" });
+  expect(lost).not.toHaveProperty("source");
+  expect(lost).not.toHaveProperty("title");
+  expect((await save({ ...cross, operation: newId() })).status).toBe(404);
   expect(await watchTask(on, owner, task)).toMatchObject({ personal: false });
   expect(await watchTask(on, other, task)).toBeNull();
   await post(R.commentThread(id, threadId), { status: "resolved" }, "PATCH");

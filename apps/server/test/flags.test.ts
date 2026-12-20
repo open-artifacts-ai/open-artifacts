@@ -170,6 +170,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "agents.hosted_ai": false,
       "ai.connectors": false,
       "ai.workspace_reads": false,
+      "ai.assistant_watches": false,
     });
   });
 });
@@ -755,6 +756,7 @@ describe("GET /api/v1/me flags payload", () => {
       "agents.hosted_ai": false,
       "ai.connectors": false,
       "ai.workspace_reads": false,
+      "ai.assistant_watches": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

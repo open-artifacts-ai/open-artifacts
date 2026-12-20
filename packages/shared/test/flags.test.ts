@@ -77,6 +77,7 @@ describe("runtime flag registry (#3947)", () => {
       "agents.hosted_ai",
       "ai.connectors",
       "ai.workspace_reads",
+      "ai.assistant_watches",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -106,7 +107,12 @@ describe("runtime flag registry (#3947)", () => {
     expect(parseFlagOverrides(key)[key]).toBe(true);
   });
 
-  it.each(["agents.hosted_ai", "ai.connectors", "ai.workspace_reads"] as const)(
+  it.each([
+    "agents.hosted_ai",
+    "ai.connectors",
+    "ai.workspace_reads",
+    "ai.assistant_watches",
+  ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",
     (key) => {
       expect(DEFAULT_RUNTIME_FLAGS[key]).toBe(false);

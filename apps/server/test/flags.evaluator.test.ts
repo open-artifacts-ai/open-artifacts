@@ -118,6 +118,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "agents.hosted_ai": false,
       "ai.connectors": false,
       "ai.workspace_reads": false,
+      "ai.assistant_watches": false,
     });
   });
 
