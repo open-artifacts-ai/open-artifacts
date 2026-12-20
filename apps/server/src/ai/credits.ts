@@ -131,6 +131,9 @@ export interface HostedAiRateLimits {
   readonly reservationTtlMs: number;
 }
 
+export const MIN_RESERVATION_TTL_MS = 1_000;
+export const MAX_RESERVATION_TTL_MS = 660_000;
+
 export const DEFAULT_HOSTED_AI_RATE_LIMITS: HostedAiRateLimits = {
   maxConcurrentPerUser: 3,
   maxConcurrentPerWorkspace: 10,
@@ -704,6 +707,8 @@ export interface ReserveTurnInput {
   /** Optional upper-bound micro-USD estimate to reserve (defaults to tariff defaultReserveMicroUsd). */
   estimatedMicroUsd?: number;
   now?: number;
+  /** Optional bounded reservation TTL in ms (clamped to 1s..11m). */
+  ttlMs?: number;
   tierOverride?: BillingTier;
   seatCountOverride?: number;
 }
@@ -931,7 +936,14 @@ export function createHostedAiMeter(
       }
 
       const reservationId = `res_${newId()}`;
-      const expiresAt = now + limits.reservationTtlMs;
+      const ttlMs =
+        input.ttlMs !== undefined && Number.isFinite(input.ttlMs)
+          ? Math.min(
+              MAX_RESERVATION_TTL_MS,
+              Math.max(MIN_RESERVATION_TTL_MS, Math.floor(input.ttlMs)),
+            )
+          : limits.reservationTtlMs;
+      const expiresAt = now + ttlMs;
       const windowStart = now - limits.windowMs;
 
       // Single atomic transaction: expire stale reservations, then insert a new
