@@ -1,4 +1,8 @@
-import type { CommentThread, ThreadAgent } from "@oa/shared";
+import {
+  type CommentThread,
+  HOSTED_AI_AGENT_KEY,
+  type ThreadAgent,
+} from "@oa/shared";
 import {
   act,
   cleanup,
@@ -368,5 +372,67 @@ describe("ThreadParticipants", () => {
       key: roleAgent.key,
       removed: true,
     });
+  });
+
+  it("shows count 2 and renders HostedAiMark (zero animal tiles) for 1 human + @Assistant (#5253)", () => {
+    const assistant: ThreadAgent = {
+      key: HOSTED_AI_AGENT_KEY,
+      name: "Assistant",
+      hosted: true,
+      linked: true,
+      animal: { id: "rhino", color: 5 },
+      canRemove: true,
+    };
+    const hostedThread: CommentThread = {
+      ...thread([assistant]),
+      comments: [
+        {
+          id: "c1",
+          body: "@Assistant hello",
+          author: { kind: "user", id: "u1", name: "Leo Urbina", me: true },
+          createdAt: "2026-04-09T10:00:00Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: true, delete: true },
+        },
+        {
+          id: "c2",
+          body: "Hi Leo!",
+          author: {
+            kind: "agent",
+            id: "u1",
+            name: "Assistant",
+            hosted: true,
+            linked: true,
+            animal: { id: "rhino", color: 5 },
+            me: false,
+          },
+          createdAt: "2026-04-09T10:00:02Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+        },
+      ],
+    };
+
+    render(<ThreadParticipants t={hostedThread} api={api()} />);
+    expect(trigger().getAttribute("aria-label")).toBe(
+      "1 person and 1 agent in this thread",
+    );
+    expect(
+      document.querySelector("[data-participants-count]")?.textContent,
+    ).toBe("2");
+    expect(trigger().querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(1);
+    expect(trigger().querySelectorAll("[data-animal]")).toHaveLength(0);
+    expect(trigger().querySelectorAll('[data-avatar="agent"]')).toHaveLength(0);
+
+    fireEvent.focus(trigger());
+    const row = document.querySelector(
+      `[data-participant-agent="${HOSTED_AI_AGENT_KEY}"]`,
+    );
+    expect(row).not.toBeNull();
+    expect(row?.querySelectorAll("[data-hosted-ai-mark]")).toHaveLength(1);
+    expect(row?.querySelectorAll("[data-animal]")).toHaveLength(0);
+    expect(row?.querySelectorAll('[data-avatar="agent"]')).toHaveLength(0);
   });
 });

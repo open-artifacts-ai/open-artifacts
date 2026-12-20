@@ -409,6 +409,20 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         await waitFor(() => {
           expect(composer.value).toContain("@Assistant ");
         });
+        // #5253: WhoIsNotified trigger for mentionRecipients renders HostedAiMark (zero animal/robot).
+        await waitFor(() => {
+          const notifyTrigger = document.querySelector("[data-notify-trigger]");
+          expect(notifyTrigger).not.toBeNull();
+          expect(
+            notifyTrigger?.querySelectorAll("[data-hosted-ai-mark]"),
+          ).toHaveLength(1);
+          expect(notifyTrigger?.querySelectorAll("[data-animal]")).toHaveLength(
+            0,
+          );
+          expect(
+            notifyTrigger?.querySelectorAll('[data-avatar="agent"]'),
+          ).toHaveLength(0);
+        });
       }
     });
 
