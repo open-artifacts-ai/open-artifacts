@@ -533,6 +533,16 @@ function Viewer({
     [],
   );
   const [inlineSessionVer, setInlineSessionVer] = useState<number | null>(null);
+  // Tracks only bundle-changing Slides saves (add/duplicate/reorder/delete/Source)
+  // that intentionally reload the iframe; local inline-edit text autosaves NEVER
+  // advance contentVersion or navigate the active iframe (#5250 design review).
+  // `rev` increments on every bundle-changing save so session-coalesced saves
+  // that keep the same `version` still mint a fresh URL and reload once (#5250 r3).
+  const [slidesFrameTarget, setSlidesFrameTarget] = useState<{
+    version: number;
+    rev: number;
+  } | null>(null);
+  const lastLoadedSlidesFrameRevRef = useRef(0);
   const slidesOn = useFlag("slides.enabled");
   const slidesManualEditFlag = useFlag(SLIDES_MANUAL_EDIT_FLAG);
   const effectiveSessionVer = Math.max(version, inlineSessionVer ?? version);
@@ -573,10 +583,19 @@ function Viewer({
   // frame version catches up. Mint the immutable URL for that exact source.
   const contentVersion = source?.native
     ? source.version
-    : slidesManualEditOn && inlineSessionVer !== null
-      ? effectiveSessionVer
+    : slidesManualEditOn && slidesFrameTarget !== null
+      ? Math.max(version, slidesFrameTarget.version)
       : version;
-  const content = useContentUrl(artifact.id, contentVersion, gone !== null);
+  const contentRev =
+    slidesManualEditOn && slidesFrameTarget !== null
+      ? slidesFrameTarget.rev
+      : 0;
+  const content = useContentUrl(
+    artifact.id,
+    contentVersion,
+    gone !== null,
+    contentRev,
+  );
   const exactBase =
     source?.native && content.currentVersion === source.version
       ? safeContentUrl(content.current)
@@ -600,12 +619,13 @@ function Viewer({
   const imageBase = retainedDesignView?.imageBase ?? exactBase ?? undefined;
   const lastSlideUrlRef = useRef<string | null>(null);
   const freshUrl = safeContentUrl(content.url);
-  if (freshUrl) lastSlideUrlRef.current = freshUrl;
+  if (freshUrl && slidesFrameTarget === null) {
+    lastSlideUrlRef.current = freshUrl;
+  }
   const url =
-    freshUrl ??
-    (slidesManualEditOn && inlineSessionVer !== null
-      ? lastSlideUrlRef.current
-      : null);
+    slidesManualEditOn && slidesFrameTarget !== null
+      ? (lastSlideUrlRef.current ?? freshUrl)
+      : freshUrl;
   if (url) artifactNav.contentOrigin = new URL(url).origin;
   const signedOut =
     content.error instanceof ApiClientError && content.error.status === 401;
@@ -1135,8 +1155,27 @@ function Viewer({
     null,
   );
   const pendingGotoSlideRef = useRef<number | null>(null);
-  const slidesReloadRef = useRef<() => void>(() => {});
   const slideTouchRef = useRef<() => void>(() => {});
+  const slidesInlineEditRef = useRef<ReturnType<typeof useInlineEdit> | null>(
+    null,
+  );
+  const slidesInlineRevokedRef = useRef(false);
+  const slidesInlineAutoRef = useRef<{
+    eligible: boolean;
+    frameKey: number;
+    exited: boolean;
+  }>({ eligible: false, frameKey: -1, exited: false });
+  const slidesTransitionBusyRef = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset inline-edit auto-entry guard strictly on artifact switch
+  useEffect(() => {
+    slidesInlineRevokedRef.current = false;
+    slidesInlineAutoRef.current = {
+      eligible: false,
+      frameKey: -1,
+      exited: false,
+    };
+    slidesTransitionBusyRef.current = false;
+  }, [artifact.id]);
   const slidesQc = useQueryClient();
 
   const slidesEditor = useSlidesEditor({
@@ -1151,11 +1190,16 @@ function Viewer({
     sourceMode:
       slideSourceMode && slideCanEdit && effectiveSlideMode === "editing",
     onSaveStart: onInlineSaveStart,
+    onBeforeCommit: async () => {
+      if (!slidesInlineEditRef.current?.active) return true;
+      return slidesInlineEditRef.current.flushAndSave();
+    },
     onSaved: (res, meta) => {
       setInlineSessionVer((prev) =>
         prev === null ? res.version : Math.max(prev, res.version),
       );
       onInlineSavedVersion?.(res.version);
+      slidesInlineEditRef.current?.syncAfterSameTabSave(res.version);
       if (
         presenterChannel.current &&
         (meta.bundleChanged ||
@@ -1174,10 +1218,13 @@ function Viewer({
       void slidesQc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
       void slidesQc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
       if (meta.bundleChanged) {
+        setSlidesFrameTarget((prev) => ({
+          version: Math.max(prev?.version ?? 0, res.version),
+          rev: (prev?.rev ?? 0) + 1,
+        }));
         if (meta.targetSlideIndex !== undefined) {
           pendingGotoSlideRef.current = meta.targetSlideIndex;
         }
-        slidesReloadRef.current();
       }
     },
     onNotesChanged: (nextNotes) => {
@@ -1193,6 +1240,70 @@ function Viewer({
       ? slidesEditor.notes
       : null;
 
+  const flushSlidesInlineThen = useCallback(
+    (next: () => void, opts?: { waitForSync?: boolean }) => {
+      const ie = slidesInlineEditRef.current;
+      if (!ie?.active) {
+        if (opts?.waitForSync) {
+          if (slidesTransitionBusyRef.current) return;
+          slidesTransitionBusyRef.current = true;
+          void slidesEditor
+            .waitForExternalSync()
+            .then(next)
+            .finally(() => {
+              slidesTransitionBusyRef.current = false;
+            });
+        } else {
+          next();
+        }
+        return;
+      }
+      if (slidesTransitionBusyRef.current) return;
+      slidesTransitionBusyRef.current = true;
+      slidesInlineAutoRef.current.exited = true;
+      void ie
+        .done()
+        .then(async (ok) => {
+          if (ok) {
+            if (opts?.waitForSync) {
+              await slidesEditor.waitForExternalSync();
+            }
+            next();
+          } else {
+            // Flush failed: remain in editing mode with the error banner visible.
+            slidesInlineAutoRef.current.exited = false;
+          }
+        })
+        .finally(() => {
+          slidesTransitionBusyRef.current = false;
+        });
+    },
+    [slidesEditor.waitForExternalSync],
+  );
+
+  const flushSlidesInlineAndSync = useCallback(
+    (mutate: () => void) => {
+      const ie = slidesInlineEditRef.current;
+      if (!ie?.active) {
+        mutate();
+        return;
+      }
+      if (slidesTransitionBusyRef.current) return;
+      slidesTransitionBusyRef.current = true;
+      void ie
+        .flushAndSave()
+        .then(async (ok) => {
+          if (!ok) return;
+          await slidesEditor.waitForExternalSync();
+          mutate();
+        })
+        .finally(() => {
+          slidesTransitionBusyRef.current = false;
+        });
+    },
+    [slidesEditor.waitForExternalSync],
+  );
+
   // The desktop Window menu uses the same audience state and one-use
   // presenter channel as the toolbar.
   const menuPresenter = useRef(false);
@@ -1207,9 +1318,11 @@ function Viewer({
       event.preventDefault();
       if (presentingSlides) openPresenter();
       else {
-        menuPresenter.current = true;
-        if (slideCanEdit) void slidesEditor.flush();
-        togglePresentation();
+        flushSlidesInlineThen(() => {
+          menuPresenter.current = true;
+          if (slideCanEdit) void slidesEditor.flush();
+          togglePresentation();
+        });
       }
     };
     window.addEventListener("oa-open-presenter", start);
@@ -1223,6 +1336,7 @@ function Viewer({
     can.edit,
     slideCanEdit,
     slidesEditor.flush,
+    flushSlidesInlineThen,
     presentingSlides,
     openPresenter,
     togglePresentation,
@@ -1266,15 +1380,22 @@ function Viewer({
   const handleSlideModeChange = useCallback(
     (nextMode: DocMode) => {
       if (nextMode !== "editing" && slideCanEdit) {
-        void slidesEditor.flush();
-        setSlideSourceMode(false);
+        flushSlidesInlineThen(() => {
+          void slidesEditor.flush();
+          setSlideSourceMode(false);
+          if (nextMode === "viewing") {
+            setSlideNotesOpen(false);
+          }
+          setPickedSlideMode(nextMode);
+        });
+        return;
       }
       if (nextMode === "viewing") {
         setSlideNotesOpen(false);
       }
       setPickedSlideMode(nextMode);
     },
-    [slideCanEdit, slidesEditor.flush],
+    [slideCanEdit, slidesEditor.flush, flushSlidesInlineThen],
   );
 
   const toggleSlideSourceMode = useCallback(() => {
@@ -1283,12 +1404,18 @@ function Viewer({
         if (ok) setSlideSourceMode(false);
       });
     } else {
-      setSlideSourceMode(true);
+      flushSlidesInlineThen(
+        () => {
+          setSlideSourceMode(true);
+        },
+        { waitForSync: true },
+      );
     }
-  }, [slideSourceMode, slidesEditor.flush]);
+  }, [slideSourceMode, slidesEditor.flush, flushSlidesInlineThen]);
 
   const selectSlide = useCallback(
     (index: number) => {
+      slidesInlineEditRef.current?.flushFrameOnly();
       setSelectedSlideIdx(index);
       slideTouchRef.current();
       sendSlideCommand("goto", { index, step: 0 });
@@ -1300,35 +1427,43 @@ function Viewer({
   selectSlideRef.current = selectSlide;
 
   const handleSlideAdd = useCallback(() => {
-    const nextIdx = slidesEditor.addSlide();
-    if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
-  }, [slidesEditor.addSlide]);
+    flushSlidesInlineAndSync(() => {
+      const nextIdx = slidesEditor.addSlide();
+      if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+    });
+  }, [flushSlidesInlineAndSync, slidesEditor.addSlide]);
 
   const handleSlideDuplicate = useCallback(
     (index: number) => {
-      const nextIdx = slidesEditor.duplicateSlide(index);
-      if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+      flushSlidesInlineAndSync(() => {
+        const nextIdx = slidesEditor.duplicateSlide(index);
+        if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+      });
     },
-    [slidesEditor.duplicateSlide],
+    [flushSlidesInlineAndSync, slidesEditor.duplicateSlide],
   );
 
   const handleSlideReorder = useCallback(
     (fromIndex: number, toIndex: number) => {
-      const nextIdx = slidesEditor.reorderSlide(fromIndex, toIndex);
-      if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+      flushSlidesInlineAndSync(() => {
+        const nextIdx = slidesEditor.reorderSlide(fromIndex, toIndex);
+        if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+      });
     },
-    [slidesEditor.reorderSlide],
+    [flushSlidesInlineAndSync, slidesEditor.reorderSlide],
   );
 
   const handleSlideDelete = useCallback(
     (index: number) => {
-      const nextIdx = slidesEditor.deleteSlide(index);
-      if (nextIdx !== null) {
-        setSelectedSlideIdx(nextIdx);
-        setSelectedCanvasElId(null);
-      }
+      flushSlidesInlineAndSync(() => {
+        const nextIdx = slidesEditor.deleteSlide(index);
+        if (nextIdx !== null) {
+          setSelectedSlideIdx(nextIdx);
+          setSelectedCanvasElId(null);
+        }
+      });
     },
-    [slidesEditor.deleteSlide],
+    [flushSlidesInlineAndSync, slidesEditor.deleteSlide],
   );
 
   const safeSlideIdx = slidesEditor.deck
@@ -1416,6 +1551,64 @@ function Viewer({
     ],
   );
   const visualCanvasActive = showVisualCanvas && currentSlideCanvas !== null;
+  // #5250 Phase 1: enable #4143 in-place text editing directly on the real slide
+  // iframe when a rich HTML/CSS deck bypasses SlidesVisualCanvas in Editing mode.
+  const slidesInlineIframeEligible =
+    slides &&
+    slidesEditorEnabled &&
+    slideCanEdit &&
+    effectiveSlideMode === "editing" &&
+    !presentingSlides &&
+    !readingSlides &&
+    !slideSourceMode &&
+    !visualCanvasActive &&
+    slidesEditor.deckHtml !== null &&
+    inlineEditOn;
+  const slidesInlineEdit = useInlineEdit({
+    artifactId: artifact.id,
+    version: viewingLatestForInlineEdit ? effectiveVersion : version,
+    currentVersion: effectiveLatest,
+    eligible: slidesInlineIframeEligible,
+    viewingLatest: viewingLatestForInlineEdit,
+    getBridge,
+    onSaveStart: onInlineSaveStart,
+    onSaved: (res) => {
+      setInlineSessionVer((prev) =>
+        prev === null ? res.version : Math.max(prev, res.version),
+      );
+      onInlineSavedVersion?.(res.version);
+      slidesEditor.syncAfterExternalSave(res.version, res.contentHash);
+      if (
+        presenterChannel.current &&
+        res.version !== lastPresenterBroadcastVerRef.current
+      ) {
+        presenterContentRevRef.current += 1;
+        const nextRev = presenterContentRevRef.current;
+        lastPresenterBroadcastVerRef.current = res.version;
+        lastPresenterBroadcastRevRef.current = nextRev;
+        presenterChannel.current.send({
+          type: "version",
+          version: res.version,
+          contentRev: nextRev,
+        });
+      }
+      void slidesQc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
+      void slidesQc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
+    },
+    onReloadLatest: (targetVersion) => {
+      slidesInlineAutoRef.current.exited = true;
+      inlineReloadRef.current(targetVersion);
+    },
+    onRevoked: () => {
+      slidesInlineRevokedRef.current = true;
+      slidesInlineAutoRef.current.exited = true;
+    },
+  });
+  slidesInlineEditRef.current = slidesInlineEdit;
+  inlineEditRef.current = slides ? slidesInlineEdit : inlineEdit;
+  canInlineEditRef.current = slides
+    ? slidesInlineIframeEligible
+    : canInlineEdit && canDirectInlineFormat;
   const selectedCanvasElement = useMemo(
     () =>
       visualCanvasActive && selectedCanvasElId
@@ -1489,15 +1682,26 @@ function Viewer({
   const slideEditBusy =
     slidesManualEditOn &&
     (slidesEditor.flushing ||
+      slidesInlineEdit.flushing ||
+      slidesInlineEdit.saving ||
       slideSourceMode ||
       effectiveSlideMode === "editing");
-  if (shown) {
+  const busyActive = anyEditActive || slideEditBusy;
+  const busyFlushing =
+    anyEditFlushingAll || slidesEditor.flushing || slidesInlineEdit.flushing;
+  const busySaving =
+    anyEditSaving ||
+    slidesEditor.flushing ||
+    slidesInlineEdit.flushing ||
+    slidesInlineEdit.saving;
+  useEffect(() => {
+    if (!shown) return;
     onInlineEditBusy?.({
-      active: anyEditActive || slideEditBusy,
-      flushing: anyEditFlushingAll || slidesEditor.flushing,
-      saving: anyEditSaving || slidesEditor.flushing,
+      active: busyActive,
+      flushing: busyFlushing,
+      saving: busySaving,
     });
-  }
+  }, [shown, onInlineEditBusy, busyActive, busyFlushing, busySaving]);
   useEffect(() => {
     return () => {
       if (shown) {
@@ -1707,6 +1911,36 @@ function Viewer({
     key: 0,
     src: null,
   });
+  // Auto-enter strictly on rising-edge eligibility or a fresh iframe key so
+  // WS 4403 revocation, reloadLatest(), and intentional exits never bounce back.
+  useEffect(() => {
+    const prev = slidesInlineAutoRef.current;
+    const risingEligible = slidesInlineIframeEligible && !prev.eligible;
+    const newFrame = slidesInlineIframeEligible && frame.key !== prev.frameKey;
+    slidesInlineAutoRef.current = {
+      eligible: slidesInlineIframeEligible,
+      frameKey: frame.key,
+      exited: !slidesInlineIframeEligible
+        ? false
+        : newFrame
+          ? false
+          : prev.exited,
+    };
+    if (
+      slidesInlineIframeEligible &&
+      !slidesInlineRevokedRef.current &&
+      !slidesInlineAutoRef.current.exited &&
+      (risingEligible || newFrame) &&
+      !slidesInlineEdit.active
+    ) {
+      slidesInlineEdit.enter();
+    }
+  }, [
+    slidesInlineIframeEligible,
+    frame.key,
+    slidesInlineEdit.active,
+    slidesInlineEdit.enter,
+  ]);
   // Never white (#693): the frame stays hidden over the theme background until
   // its artifact has loaded (or said hello); a reload hides the new frame again.
   const [paintedKey, setPaintedKey] = useState(-1);
@@ -2246,9 +2480,46 @@ function Viewer({
     });
   };
   const reload = () => reloadWith(false);
-  slidesReloadRef.current = () => reloadWith(true);
+  // Advance the active slide iframe strictly once per bundle-changing save
+  // (keyed by monotonic `rev` so session-coalesced same-version saves reload too)
+  // after useContentUrl has minted the signed URL for that exact target,
+  // avoiding a cancelled refresh() on the old contentVersion and 3s retry race.
+  useEffect(() => {
+    if (
+      !slidesManualEditOn ||
+      slidesFrameTarget === null ||
+      lastLoadedSlidesFrameRevRef.current === slidesFrameTarget.rev ||
+      content.currentVersion !== contentVersion ||
+      !freshUrl
+    ) {
+      return;
+    }
+    lastLoadedSlidesFrameRevRef.current = slidesFrameTarget.rev;
+    reloading.current = true;
+    helloSeen.current = false;
+    fs.current.hello = false;
+    fs.current.dirty = false;
+    fs.current.engaged = false;
+    viewerElement.current?.removeAttribute("data-frame-engaged");
+    clearTimeout(slowTimer.current);
+    clearTimeout(retryTimer.current);
+    mintRetry.current = 0;
+    setSlow(false);
+    renavigated.current = false;
+    setRenav(false);
+    setReloads((r) => r + 1);
+    setFrame((f) => ({ key: f.key + 1, src: freshUrl }));
+  }, [
+    slidesManualEditOn,
+    slidesFrameTarget,
+    contentVersion,
+    content.currentVersion,
+    freshUrl,
+  ]);
   inlineReloadRef.current = (targetVersion?: number) => {
     setInlineSessionVer(null);
+    setSlidesFrameTarget(null);
+    lastLoadedSlidesFrameRevRef.current = 0;
     if (
       targetVersion !== undefined &&
       targetVersion > version &&
@@ -3519,14 +3790,37 @@ function Viewer({
                       )}
                     <div className="oa-slides-stage-col">
                       <SlidesErrorBanner
-                        error={slidesEditor.error}
-                        flushing={slidesEditor.flushing}
-                        onRetry={() => void slidesEditor.retry()}
-                        onKeepMine={() => void slidesEditor.keepMine()}
-                        onReloadLatest={slidesEditor.reloadLatest}
+                        error={
+                          slidesEditor.error ??
+                          (slidesInlineEdit.error
+                            ? slidesInlineEdit.error
+                            : null)
+                        }
+                        flushing={
+                          slidesEditor.flushing || slidesInlineEdit.flushing
+                        }
+                        onRetry={() => {
+                          if (slidesEditor.error) void slidesEditor.retry();
+                          else void slidesInlineEdit.retry();
+                        }}
+                        onKeepMine={() => {
+                          if (slidesEditor.error) void slidesEditor.keepMine();
+                          else void slidesInlineEdit.keepMine();
+                        }}
+                        onReloadLatest={() => {
+                          if (slidesEditor.error) slidesEditor.reloadLatest();
+                          else slidesInlineEdit.reloadLatest();
+                        }}
                         onOpenSource={
                           slideCanEdit && effectiveSlideMode === "editing"
-                            ? () => setSlideSourceMode(true)
+                            ? () => {
+                                flushSlidesInlineThen(
+                                  () => {
+                                    setSlideSourceMode(true);
+                                  },
+                                  { waitForSync: true },
+                                );
+                              }
                             : undefined
                         }
                       />
@@ -3725,9 +4019,11 @@ function Viewer({
                                   : null
                               }
                               canvasTools={
-                                effectiveSlideMode === "editing"
-                                  ? slideCanEdit
-                                  : visualCanvasActive && slideSuggesting
+                                visualCanvasActive ||
+                                (slideCanEdit &&
+                                  effectiveSlideMode === "editing" &&
+                                  slidesEditor.deckHtml !== null &&
+                                  !slidesEditor.canEditCanvas)
                               }
                               onAddText={
                                 slideSuggesting
@@ -3793,13 +4089,26 @@ function Viewer({
                             : undefined
                         }
                         reading={readingSlides}
-                        setReading={setReadingSlides}
+                        setReading={(wantReading) => {
+                          if (wantReading && !readingSlides) {
+                            flushSlidesInlineThen(() => {
+                              if (slideCanEdit) void slidesEditor.flush();
+                              setReadingSlides(true);
+                            });
+                            return;
+                          }
+                          setReadingSlides(wantReading);
+                        }}
                         send={sendSlideCommand}
                         onInteract={markDirty}
                         presenting={presentingSlides}
                         onPresent={() => {
                           if (!presentingSlides && slideCanEdit) {
-                            void slidesEditor.flush();
+                            flushSlidesInlineThen(() => {
+                              void slidesEditor.flush();
+                              togglePresentation();
+                            });
+                            return;
                           }
                           togglePresentation();
                         }}

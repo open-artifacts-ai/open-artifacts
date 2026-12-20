@@ -946,7 +946,7 @@ export function createBridge(opts: BridgeOptions) {
     (opts.slidesEnabled?.() ?? false) && format() === "slides";
   const isInlineEditable = () =>
     (opts.inlineEditEnabled?.() ?? false) &&
-    (format() === "html" || format() === "markdown") &&
+    (format() === "html" || format() === "markdown" || format() === "slides") &&
     frameProtocol >= PROTOCOL_INLINE_EDIT;
   const disableSlidesFrame = () => {
     if (disposed || !slidesActive) return;
