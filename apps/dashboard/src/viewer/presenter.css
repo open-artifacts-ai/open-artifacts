@@ -130,8 +130,12 @@
   padding: 7px 9px;
   color: #fff;
   background: #1b1b1e;
-  border: 1px solid #5b5b61;
-  border-radius: 6px;
+  border: 1px solid #6f7279;
+  border-radius: var(--oa-radius-md);
+}
+.oa-presenter :is(button, input, a):focus-visible {
+  outline: 2px solid #7f9cff;
+  outline-offset: 2px;
 }
 .oa-presenter-controls {
   display: flex;
@@ -148,7 +152,7 @@
 .oa-presenter-controls button,
 .oa-presenter-jump button {
   color: #f4f4f4;
-  border-color: #5b5b61;
+  border-color: #6f7279;
   background: #1b1b1e;
 }
 .oa-presenter-controls button[aria-pressed="true"] {

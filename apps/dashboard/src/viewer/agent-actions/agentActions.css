@@ -40,7 +40,7 @@
     cursor: default;
   }
   :focus-visible {
-    outline: 2px solid var(--link);
+    outline: 2px solid var(--oa-focus);
     outline-offset: 2px;
   }
   .error {
@@ -100,10 +100,8 @@
   max-height: min(90dvh, 830px);
   width: min(496px, 94%);
   border: none;
-  box-shadow:
-    0 20px 70px #080f202e,
-    0 0 0 1px var(--rule);
-  border-radius: 16px;
+  box-shadow: var(--oa-shadow-2);
+  border-radius: var(--oa-radius-lg);
   padding: 0;
   overflow: hidden;
   &[open] {
@@ -146,7 +144,7 @@
     overflow-wrap: anywhere;
   }
   small {
-    font-size: 12px;
+    font-size: var(--oa-text-xs);
     color: var(--sub);
     overflow-wrap: anywhere;
   }
@@ -157,11 +155,11 @@
     padding-bottom: max(14px, env(safe-area-inset-bottom));
     button {
       padding: 0 13px;
-      border: 1px solid var(--oa-border);
+      border: 1px solid var(--oa-border-strong);
       font-weight: 560;
       height: 35px;
       background: var(--paper);
-      border-radius: 8px;
+      border-radius: var(--oa-radius-md);
     }
     .primary {
       color: var(--oa-accent-text);
@@ -238,7 +236,7 @@
     font: 400 var(--oa-text-md) / 1.53 var(--oa-font-sans);
     background: var(--paper);
     color: var(--ink);
-    border: 1px solid var(--oa-border);
+    border: 1px solid var(--oa-border-strong);
     border-radius: var(--oa-radius-lg);
     display: block;
     width: 100%;
@@ -278,18 +276,33 @@
     margin-top: 2px;
   }
 }
-@media (max-width: 600px) {
+@media (max-width: 600px), (pointer: coarse) {
   .oa-action-pill {
     bottom: max(10px, env(safe-area-inset-bottom));
     gap: 4px;
     button,
     a {
-      min-height: 36px;
+      min-height: 44px;
+      min-width: 44px;
     }
     .oa-action-name {
       display: none;
     }
   }
+  .oa-action-sheet {
+    header button {
+      width: 44px;
+      height: 44px;
+    }
+    footer button {
+      min-height: 44px;
+    }
+    .oa-action-target {
+      min-height: 44px;
+    }
+  }
+}
+@media (max-width: 600px) {
   .oa-action-sheet {
     width: min(390px, 100%);
     max-width: 100%;
@@ -304,14 +317,11 @@
     .oa-action-content {
       padding: 14px 16px;
     }
-    textarea {
-      font-size: 16px;
-    }
-    footer button {
-      min-height: 44px;
-    }
-    .oa-action-target {
-      min-height: 38px;
-    }
+  }
+}
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-action-sheet textarea,
+  .oa-action-sheet select {
+    font-size: max(16px, 1rem);
   }
 }

@@ -741,16 +741,14 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   box-sizing: border-box;
   height: 34px;
   padding: 0 12px;
-  border-radius: 9px;
+  border-radius: var(--oa-radius-lg);
   border: 0;
   background: var(--oa-text);
   color: var(--oa-surface);
   font: 600 13.5px / 1.55 var(--oa-font-sans);
   cursor: pointer;
   pointer-events: auto;
-  box-shadow:
-    0 8px 28px rgba(20, 24, 30, 0.16),
-    0 1px 3px rgba(20, 24, 30, 0.12);
+  box-shadow: var(--oa-shadow-2);
 }
 .oa-doc-pill::after {
   content: "";
@@ -766,18 +764,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-doc-pill.below::after {
   bottom: auto;
   top: -5px;
-}
-:root[data-theme="dark"] .oa-doc-pill {
-  box-shadow:
-    0 10px 32px rgba(0, 0, 0, 0.55),
-    0 0 0 1px var(--oa-border);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .oa-doc-pill {
-    box-shadow:
-      0 10px 32px rgba(0, 0, 0, 0.55),
-      0 0 0 1px var(--oa-border);
-  }
 }
 .oa-doc-scroll {
   flex: 1;
@@ -1951,7 +1937,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 
 .oa-viewer[data-presenting] .oa-slide-position,
-.oa-viewer[data-presenting] .oa-slide-end {
+.oa-viewer[data-presenting] .oa-slide-end,
+.oa-viewer[data-presenting] .oa-slide-problem {
   color: #fff;
 }
 
@@ -4411,7 +4398,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 
 .canvas-interactive .oa-slides-cv-el.selected {
-  border-color: #7f9cff;
+  border-color: var(--oa-accent);
+  box-shadow:
+    0 0 0 1px #ffffff,
+    0 0 0 2.5px #15181c;
   background: rgba(127, 156, 255, 0.08);
   z-index: 10;
 }
@@ -4424,8 +4414,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 
 .canvas-interactive .oa-slides-cv-el.is-shape.selected {
-  border-color: #7f9cff;
-  box-shadow: 0 0 0 2px rgba(127, 156, 255, 0.35);
+  border-color: var(--oa-accent);
+  box-shadow:
+    0 0 0 1px #ffffff,
+    0 0 0 2.5px #15181c;
 }
 
 .oa-slides-cv-el-text {
@@ -4544,8 +4536,12 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 
 /* #4232 Slice 3: Suggesting mode selection (DoR Bms6qWKRAGGem2U9 v3 `.canvas-suggesting`). */
-.canvas-suggesting .oa-slides-cv-el.selected {
+.canvas-suggesting .oa-slides-cv-el.selected,
+.canvas-suggesting.canvas-interactive .oa-slides-cv-el.is-shape.selected {
   border-color: var(--oa-success);
+  box-shadow:
+    0 0 0 1px #ffffff,
+    0 0 0 2.5px #15181c;
   background: color-mix(in srgb, var(--oa-success) 8%, transparent);
 }
 

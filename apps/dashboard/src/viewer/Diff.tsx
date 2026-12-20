@@ -482,7 +482,7 @@ function Compare({
               </label>
               <select
                 id="oa-design-preview-board"
-                className="h-[30px] min-w-0 max-w-full flex-1 truncate rounded-md border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 text-[length:var(--oa-text-sm)] max-[767px]:min-h-9"
+                className="h-[30px] min-w-0 max-w-full flex-1 truncate rounded-md border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 text-[length:var(--oa-text-sm)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)] max-[767px]:min-h-11 [@media(pointer:coarse)]:min-h-11"
                 value={board ?? ""}
                 disabled={!board}
                 onChange={(event) => setBoard(event.target.value)}

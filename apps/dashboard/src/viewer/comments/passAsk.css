@@ -11,9 +11,9 @@
   width: 100%;
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   padding: 12px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  box-shadow: var(--oa-shadow-2);
   margin-top: 8px;
   min-width: 0;
   font: var(--oa-text-md) / 1.5 var(--oa-font-sans);
@@ -102,11 +102,15 @@
   font-weight: 400;
   color: var(--oa-text);
   background: var(--oa-surface);
-  border: 1px solid var(--oa-border);
-  border-radius: 8px;
+  border: 1px solid var(--oa-border-strong);
+  border-radius: var(--oa-radius-md);
   padding: 7px 9px;
   margin: 4px 0 10px;
   min-height: 34px;
+}
+.pass-reason:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 .pass-foot,
 .pass-who,

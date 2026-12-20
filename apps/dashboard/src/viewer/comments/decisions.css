@@ -18,9 +18,9 @@
   padding: 2px 10px;
   color: var(--muted-foreground);
   transition:
-    background-color 120ms,
-    color 120ms,
-    border-color 120ms;
+    background-color var(--oa-duration-fast) var(--oa-ease),
+    color var(--oa-duration-fast) var(--oa-ease),
+    border-color var(--oa-duration-fast) var(--oa-ease);
 }
 .decision-filters button:hover {
   background: var(--muted);

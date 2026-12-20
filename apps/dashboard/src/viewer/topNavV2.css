@@ -13,6 +13,7 @@
     background-color: var(--oa-chrome);
   }
   --oa-warning-bg: var(--oa-amber);
+  --oa-warning-ink: light-dark(#15181c, #131518);
   --oa-warning-border: color-mix(in srgb, var(--oa-warning) 34%, transparent);
   & .vsep {
     width: 1px;
@@ -90,7 +91,7 @@
   .vbtn.ask-solid {
     background: var(--oa-warning-bg);
     border-color: transparent;
-    color: light-dark(#15181c, #131518);
+    color: var(--oa-warning-ink);
     font-weight: 650;
   }
   .cnt {
@@ -138,7 +139,7 @@
     padding: 0 5px;
     border-radius: 999px;
     background: var(--oa-warning-bg);
-    color: light-dark(#15181c, #131518);
+    color: var(--oa-warning-ink);
     font: 700 10.5px / 1 var(--oa-font-mono);
     display: inline-flex;
     align-items: center;
@@ -282,7 +283,7 @@
   .stab[aria-selected="true"] {
     color: var(--oa-text);
     font-weight: 650;
-    border-bottom-color: var(--oa-accent);
+    border-bottom-color: var(--oa-text);
   }
   .stab .scnt {
     padding: 1px 5px;
@@ -597,6 +598,20 @@
   & .mob-row.sub .vbtn.share-calm {
     width: 28px;
   }
+  @media (max-width: 600px), (pointer: coarse) {
+    & .mob-row.sub {
+      flex-wrap: wrap;
+    }
+    & .mob-row.sub .vbtn {
+      min-height: 44px;
+    }
+    & .mob-row.sub .vbtn.icon,
+    & .mob-row.sub .vbtn.share-calm {
+      min-width: 44px;
+      width: 44px;
+      height: 44px;
+    }
+  }
   & .vbtn.newVersion {
     height: 26px;
     padding: 0 7px;
@@ -835,8 +850,8 @@
         padding: 0 0 12px;
       }
       .fpill {
-        height: 30px;
-        font-size: 12px;
+        min-height: 44px;
+        font-size: var(--oa-text-xs);
       }
     }
     &[data-sheet-height][data-shelf-keyboard] {

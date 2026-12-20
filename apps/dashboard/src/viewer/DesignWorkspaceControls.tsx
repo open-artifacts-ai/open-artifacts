@@ -216,7 +216,7 @@ export function DesignZoom({
             aria-invalid={invalid}
             inputMode="decimal"
             value={input}
-            className="mb-2 w-full rounded border border-border px-2 py-1.5"
+            className="mb-2 w-full rounded border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 py-1.5 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]"
             onFocus={(event) => event.currentTarget.select()}
             onChange={(event) => {
               setInput(event.target.value);
@@ -248,7 +248,7 @@ export function DesignZoom({
               type="button"
               key={name}
               variant="ghost"
-              className="h-7 justify-between text-[length:var(--oa-text-sm)]"
+              className="h-7 justify-between text-[length:var(--oa-text-sm)] max-[600px]:min-h-11 [@media(pointer:coarse)]:min-h-11"
               onClick={() => apply(action)}
             >
               {name}
