@@ -80,6 +80,7 @@ const RPC_ALLOWLIST = [
   "activeWaitingKeys",
   "agentByNativeRef",
   "agentByProof",
+  "assistantStatus",
   // #3290: sends proof_seen and waits event-driven for guest link_bind.
   "awaitProofLink",
   // #3425: read-only; returns live connected agent ids/roles/names and working start times.
@@ -90,6 +91,7 @@ const RPC_ALLOWLIST = [
   "codexCallDecision",
   "codexCallVerdict",
   "codexVersionTarget",
+  "currentAssistantStatus",
   "decideLinkProposal",
   "decideReachProposal",
   "decideRoleProposal",

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const ERROR_CODES = [
   "bad_request",
+  "validation_error",
   "unauthorized",
   "insufficient_scope",
   "csrf",
@@ -144,6 +145,9 @@ export const ERROR_CODES = [
   "connector_exists",
   "ai_unavailable",
   "insufficient_credits",
+  // Personal connector transport failures (#5304).
+  "connector_unreachable",
+  "connector_oauth_unavailable",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -158,6 +162,7 @@ export type ApiError = z.infer<typeof ApiErrorSchema>;
 
 export const STATUS_FOR: Record<ErrorCode, number> = {
   bad_request: 400,
+  validation_error: 400,
   unauthorized: 401,
   /** A scoped API key (e.g. read-only PAT) attempted an operation outside its allowed scope (#3997). */
   insufficient_scope: 403,
@@ -370,6 +375,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   ai_unavailable: 503,
   /** Hosted built-in agent credits exhausted or meter declined turn (#5211). */
   insufficient_credits: 402,
+  connector_unreachable: 502,
+  connector_oauth_unavailable: 502,
 };
 
 /**

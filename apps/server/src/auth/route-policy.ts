@@ -1,5 +1,6 @@
 import {
   AGENT_ACTIONS_FLAG,
+  AI_CONNECTORS_FLAG,
   AnswerBodySchema,
   HOSTED_AI_FLAG,
   isId,
@@ -15,6 +16,7 @@ import {
   PUBLISH_BODY_MAX,
   readCappedAhead,
 } from "../http/body.js";
+import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx, resolveSession } from "../http/middleware.js";
 import {
@@ -146,6 +148,7 @@ export async function enforce(
     const flags = await runtimeFlags(env, flagUserOf(who), ctx, {
       allowStale:
         !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+        !reqFlags.includes(AI_CONNECTORS_FLAG) &&
         !reqFlags.includes(HOSTED_AI_FLAG),
     });
     for (const flagKey of reqFlags) {
@@ -301,11 +304,27 @@ export const enforcePolicy = (
       const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
         allowStale:
           !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+          !reqFlags.includes(AI_CONNECTORS_FLAG) &&
           !reqFlags.includes(HOSTED_AI_FLAG),
       });
       for (const flagKey of reqFlags) {
         if (flags[flagKey] !== true) throw notFound();
       }
+    }
+    if (
+      reqFlags.includes(AI_CONNECTORS_FLAG) &&
+      (isEmbedRequest(c.req.raw) ||
+        c.req.header("x-oa-embed") === "1" ||
+        c.var.user?.role === "guest" ||
+        // OAuth bearer grants are not REST sessions, so check the header
+        // even when session resolution has no user. Anonymous requests get 401.
+        ((c.var.user || c.req.header("authorization") !== undefined) &&
+          !interactiveSession(c)))
+    ) {
+      throw new ApiError(
+        "members_only",
+        "Sign in as a workspace member to manage personal connectors.",
+      );
     }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.
     // Enforced unconditionally (even when auth.readonly_tokens is off) so an

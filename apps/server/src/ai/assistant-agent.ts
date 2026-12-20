@@ -1,0 +1,684 @@
+import {
+  type ConnectorCreateInput,
+  type ConnectorOAuthStart,
+  type ConnectorPatch,
+  type ConnectorPrompt,
+  type ConnectorSummary,
+  type ConnectorTestInput,
+  type ConnectorTrace,
+  type ConnectorWriteApprovalMeta,
+  HOSTED_AI_AGENT_KEY,
+  newId,
+} from "@oa/shared";
+import { Agent } from "agents";
+import { type Env, objectName } from "../env.js";
+import { ApiError, appOrigin } from "../http/errors.js";
+import { logWarn } from "../log.js";
+import { catalog, untrusted } from "./connector-tools.js";
+import type { HostedAiStatusUpdate } from "./loop.js";
+import { generateStep } from "./provider.js";
+import {
+  type Invocation,
+  type Remote,
+  RemoteClient,
+  type RemoteTool,
+} from "./remote.js";
+import { connectorUrl, guardedFetch } from "./ssrf.js";
+import type { WorkersAiChatInput } from "./workers-ai.js";
+
+export type ConnectorAction =
+  | { op: "list" }
+  | { op: "test"; input: ConnectorTestInput }
+  | { op: "create"; input: ConnectorCreateInput }
+  | { op: "start"; input: ConnectorOAuthStart }
+  | { op: "callback"; state: string; code?: string; iss?: string }
+  | { op: "patch"; id: string; input: ConnectorPatch }
+  | { op: "attach"; id: string; key: string; enabled: boolean }
+  | { op: "refresh" | "delete"; id: string };
+
+type Stored = Remote &
+  Omit<ConnectorSummary, "tools" | "readToolCount" | "writeToolCount"> & {
+    tools: RemoteTool[];
+    overrides: Record<string, boolean>;
+    revision: string;
+    oauthState?: string;
+  };
+type Thread = { artifactId: string; threadId: string };
+type Pending = Thread & { call: Invocation; revision: string; expires: number };
+export type Decision = Thread & {
+  connectorId: string;
+  approvalId: string;
+  optionId: string;
+  yes: boolean;
+};
+// RPC requires concrete cloneable types. Preserve every argument as JSON.
+export type Approval = Omit<ConnectorWriteApprovalMeta, "argsSummary"> & {
+  argsSummary: Record<string, string>;
+};
+export type ToolReply = {
+  content?: string;
+  error?: string;
+  approval?: Approval;
+  trace?: ConnectorTrace[number];
+  prompt?: ConnectorPrompt;
+};
+export const MAX_CONNECTORS = 25;
+
+function argsSummary(args: Record<string, unknown>) {
+  const clip = (value: string, limit: number) =>
+    value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+  const entries: [string, string][] = [];
+  let remaining = 4096 - 64; // allow for the omission marker
+  for (const [k, v] of Object.entries(args)) {
+    const key = clip(k, 64);
+    const value = clip(
+      typeof v === "string" ? v : (JSON.stringify(v ?? null) ?? "null"),
+      512,
+    );
+    remaining -= new TextEncoder().encode(JSON.stringify([key, value])).length;
+    if (
+      remaining < 0 ||
+      entries.length >= 16 ||
+      entries.some(([name]) => name === key)
+    ) {
+      entries.push(["…", "Additional arguments omitted"]);
+      break;
+    }
+    entries.push([key, value]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function uiReturnTo(path: string | undefined, origin: string) {
+  if (!path) return;
+  const url = URL.parse(path, origin);
+  if (
+    !url ||
+    url.origin !== origin ||
+    url.username ||
+    url.password ||
+    /^\/+(api|auth)(?:\/|$)/i.test(url.pathname) ||
+    url.pathname.split("/").filter(Boolean)[0]?.includes("%")
+  )
+    return;
+  return url.href;
+}
+
+const now = () => new Date().toISOString();
+const invalid = () =>
+  new ApiError("validation_error", "Check the connector settings.");
+const missing = () => new ApiError("not_found", "Connector not found.");
+const key = (id: string) => `connector:${id}`;
+const attached = (c: Stored) =>
+  c.attachedAssistants.includes(HOSTED_AI_AGENT_KEY);
+const enabled = (c: Stored, t: RemoteTool) => c.overrides[t.name] !== false;
+function summary(c: Stored): ConnectorSummary {
+  const {
+    id,
+    slug,
+    presetId,
+    mark,
+    name,
+    scope,
+    authType,
+    serverUrl,
+    accountLabel,
+    status,
+    statusMessage,
+    writePolicy,
+    attachedAssistants,
+    lastCheckedAt,
+    createdAt,
+    updatedAt,
+  } = c;
+  const tools = c.tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    access: t.access,
+    enabled: enabled(c, t),
+  }));
+  const readToolCount = tools.filter((t) => t.access === "read").length;
+  return {
+    id,
+    slug,
+    presetId,
+    mark,
+    name,
+    scope,
+    authType,
+    serverUrl,
+    accountLabel,
+    status,
+    statusMessage,
+    writePolicy,
+    attachedAssistants,
+    lastCheckedAt,
+    createdAt,
+    updatedAt,
+    tools,
+    readToolCount,
+    writeToolCount: tools.length - readToolCount,
+  };
+}
+function slugOf(name: string) {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || `custom-${newId().toLowerCase()}`
+  );
+}
+
+export function assistant(env: Env, userId: string) {
+  const ns = env.ASSISTANT_AGENT;
+  if (!ns)
+    throw new ApiError("ai_unavailable", "The assistant is unavailable.");
+  return ns.get(ns.idFromName(`assistant:${userId}`));
+}
+
+/** The hosted namespace prefixes the logical name with the verified installation ID. */
+export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    // The test harness augments Cloudflare.Env with required fixture bindings.
+    super(ctx, env as Env & Cloudflare.Env);
+  }
+  #busy = new Set<string>();
+  get #kv() {
+    return this.ctx.storage.kv;
+  }
+  get #remote() {
+    return new RemoteClient(this.env, this.ctx, this.mcp);
+  }
+  #all() {
+    return Array.from(
+      this.#kv.list<Stored>({ prefix: "connector:" }),
+      (entry) => entry[1],
+    );
+  }
+  #load(id: string) {
+    const c = this.#kv.get<Stored>(key(id));
+    if (!c) throw missing();
+    return c;
+  }
+  #save(c: Stored) {
+    c.updatedAt = now();
+    this.#kv.put(key(c.id), c);
+    return summary(c);
+  }
+  async #exclusive<T>(id: string, fn: () => Promise<T>) {
+    if (this.#busy.has(id))
+      throw new ApiError("conflict", "Connector is busy. Try again.");
+    this.#busy.add(id);
+    try {
+      return await fn();
+    } finally {
+      this.#busy.delete(id);
+    }
+  }
+  async step(input: WorkersAiChatInput) {
+    try {
+      return await generateStep(this.env, input);
+    } catch (error) {
+      // SDK errors can include the full prompt or remote response.
+      logWarn(
+        "assistant_step_failed",
+        error instanceof Error ? error.name : "unknown",
+      );
+      return null;
+    }
+  }
+  async report(update: HostedAiStatusUpdate) {
+    const name = objectName(this.ctx, this.env);
+    if (!name?.startsWith("assistant:") || !this.env.BUS_HUB) return;
+    const hub = this.env.BUS_HUB;
+    await hub
+      .get(hub.idFromName(`bus:${name.slice("assistant:".length)}`))
+      .assistantStatus(update);
+  }
+  async servers() {
+    return this.#all()
+      .filter((c) => attached(c) && c.status === "connected")
+      .map(({ slug, name, presetId, writePolicy }) => ({
+        slug,
+        name,
+        presetId,
+        writePolicy,
+      }));
+  }
+
+  // The erase claim blocks new sessions. Retry while an in-flight call could
+  // still persist OAuth state. Preserve the tenant routing key and SDK tables.
+  async eraseConnectors() {
+    if (this.#busy.size) return false;
+    this.ctx.storage.transactionSync(() => {
+      for (const prefix of ["connector:", "pending:", "/Open Artifacts/"]) {
+        for (const [k] of this.#kv.list({ prefix })) this.#kv.delete(k);
+      }
+      this.#kv.put("connectors:erased", true);
+    });
+    return true;
+  }
+
+  async manage(action: ConnectorAction) {
+    try {
+      return { data: await this.#manage(action) };
+    } catch (e) {
+      const oauth =
+        action.op === "start" ||
+        (action.op === "create" && action.input.authType === "oauth");
+      const failure =
+        e instanceof ApiError && e.code !== "unauthorized"
+          ? e
+          : oauth
+            ? new ApiError(
+                "connector_oauth_unavailable",
+                "Unable to start authorization.",
+              )
+            : new ApiError(
+                "connector_unreachable",
+                "Could not connect to this server.",
+              );
+      return { error: { code: failure.code, message: failure.message } };
+    }
+  }
+  async #manage(a: ConnectorAction) {
+    if (a.op !== "list" && this.#kv.get("connectors:erased")) throw missing();
+    switch (a.op) {
+      case "list":
+        return { connectors: this.#all().map(summary), catalog };
+      case "test": {
+        const input = a.input;
+        const serverUrl = connectorUrl(input.serverUrl).href;
+        const id = newId();
+        const secret = await this.#remote.seal(id, input);
+        if (input.authType === "oauth") {
+          // Check redirect destinations without starting a flow or sending secrets.
+          // A protected endpoint may challenge HEAD or support only POST.
+          const response = await guardedFetch(serverUrl, { method: "HEAD" });
+          if (response.status >= 500) throw new Error("Server unavailable");
+        }
+        const { tools, serverName } =
+          input.authType === "oauth"
+            ? { tools: [], serverName: null }
+            : await this.#remote.request({
+                id,
+                serverUrl,
+                secret,
+                authType: input.authType,
+              });
+        const filter = (access: string) =>
+          tools
+            .filter((t) => t.access === access)
+            .map(({ name, description }) => ({ name, description }));
+        return {
+          ok: true,
+          serverName,
+          readTools: filter("read"),
+          writeTools: filter("write"),
+          totalTools: tools.length,
+        };
+      }
+      case "create":
+        return await this.#create(a.input);
+      case "start": {
+        const { connectorId, presetId, name, serverUrl, returnTo } = a.input;
+        const restart =
+          connectorId ??
+          (presetId &&
+            this.#all().find(
+              (c) => c.presetId === presetId && c.status === "pending_oauth",
+            )?.id);
+        if (restart)
+          return await this.#exclusive(restart, async () => {
+            const c = this.#load(restart);
+            if (c.authType !== "oauth") throw invalid();
+            await this.#remote.clear(c);
+            c.revision = newId();
+            c.clientId = undefined;
+            c.status = "needs_reconnect";
+            this.#save(c);
+            const flow = await this.#remote.start(c, returnTo);
+            c.oauthState = flow.state;
+            c.status = "pending_oauth";
+            c.statusMessage = null;
+            this.#save(c);
+            return flow;
+          });
+        const preset = catalog.find((p) => p.presetId === presetId);
+        if (!preset && !serverUrl) throw invalid();
+        const created = await this.#create(
+          {
+            name:
+              preset?.name ?? name ?? connectorUrl(serverUrl ?? "").hostname,
+            serverUrl: preset?.serverUrl ?? serverUrl ?? "",
+            authType: "oauth",
+          },
+          preset?.presetId,
+          returnTo,
+        );
+        return created.flow;
+      }
+      case "callback":
+        return { redirect: await this.#callback(a) };
+      default:
+        return await this.#exclusive(a.id, async () => {
+          const c = this.#load(a.id);
+          switch (a.op) {
+            case "delete": {
+              await this.#remote.clear(c);
+              this.#kv.delete(key(c.id));
+              for (const [k] of this.#kv.list({
+                prefix: `pending:${c.id}:`,
+              }))
+                this.#kv.delete(k);
+              return { deleted: true, id: c.id };
+            }
+            case "refresh":
+              return this.#refresh(c);
+            case "attach": {
+              const keys = new Set(c.attachedAssistants);
+              if (a.enabled) keys.add(a.key);
+              else keys.delete(a.key);
+              c.attachedAssistants = [...keys];
+              break;
+            }
+            case "patch": {
+              const p = a.input;
+              if (p.name) c.name = p.name;
+              if (
+                c.authType === "none" &&
+                p.writePolicy &&
+                p.writePolicy !== "read_only"
+              )
+                throw invalid();
+              if (p.writePolicy) c.writePolicy = p.writePolicy;
+              if (p.attachedAssistants)
+                c.attachedAssistants = [...new Set(p.attachedAssistants)];
+              if (p.toolOverrides) {
+                if (
+                  Object.keys(p.toolOverrides).some(
+                    (n) => !c.tools.some((t) => t.name === n),
+                  )
+                )
+                  throw invalid();
+                c.overrides = { ...c.overrides, ...p.toolOverrides };
+              }
+              if (p.bearerToken) {
+                if (c.authType !== "bearer") throw invalid();
+                c.secret = await this.#remote.seal(c.id, {
+                  ...(await this.#remote.credentials(c)),
+                  bearerToken: p.bearerToken,
+                });
+              }
+              break;
+            }
+          }
+          c.revision = newId();
+          return { connector: this.#save(c) };
+        });
+    }
+  }
+  async #create(
+    input: ConnectorCreateInput,
+    presetId?: string,
+    returnTo?: string,
+  ) {
+    const serverUrl = connectorUrl(input.serverUrl).href;
+    const slug = presetId ?? slugOf(input.name);
+    return await this.#exclusive(`create:${slug}`, async () => {
+      const existing = this.#all();
+      if (existing.some((c) => c.slug === slug))
+        throw new ApiError(
+          "connector_exists",
+          "This connector already exists.",
+        );
+      // Each pending creation (including ours) reserves a slot before any I/O.
+      const creating = [...this.#busy].filter((key) =>
+        key.startsWith("create:"),
+      ).length;
+      if (existing.length + creating > MAX_CONNECTORS)
+        throw new ApiError(
+          "validation_error",
+          "Remove a connector before adding another.",
+        );
+      if (
+        input.authType === "none" &&
+        input.writePolicy &&
+        input.writePolicy !== "read_only"
+      )
+        throw invalid();
+      const id = newId();
+      const c: Stored = {
+        id,
+        slug,
+        presetId: presetId ?? null,
+        mark:
+          catalog.find((p) => p.presetId === presetId)?.mark ??
+          slug.slice(0, 2).toUpperCase().padEnd(2, "X"),
+        name: input.name,
+        scope: "personal",
+        authType: input.authType,
+        serverUrl,
+        accountLabel: null,
+        status: "pending_oauth",
+        statusMessage: null,
+        writePolicy:
+          input.authType === "none"
+            ? "read_only"
+            : (input.writePolicy ?? "ask_to_write"),
+        attachedAssistants: [
+          ...new Set(input.attachToAssistants ?? [HOSTED_AI_AGENT_KEY]),
+        ],
+        tools: [],
+        overrides: {},
+        revision: newId(),
+        createdAt: now(),
+        updatedAt: now(),
+        lastCheckedAt: null,
+        secret: await this.#remote.seal(id, input),
+      };
+      if (c.authType === "oauth") {
+        try {
+          const flow = await this.#remote.start(c, returnTo);
+          c.oauthState = flow.state;
+          return {
+            connector: this.#save(c),
+            authorizeUrl: flow.authorizeUrl,
+            flow,
+          };
+        } catch (e) {
+          await this.#remote.clear(c);
+          throw e;
+        }
+      }
+      c.tools = (await this.#remote.request(c)).tools;
+      c.status = "connected";
+      c.lastCheckedAt = now();
+      return { connector: this.#save(c) };
+    });
+  }
+  async #refresh(c: Stored) {
+    try {
+      if (c.authType === "oauth" && c.status === "pending_oauth")
+        throw new ApiError("unauthorized", "Authorization required.");
+      c.tools = (await this.#remote.request(c)).tools;
+      c.status = "connected";
+      c.statusMessage = null;
+    } catch (e) {
+      const auth = e instanceof ApiError && e.code === "unauthorized";
+      c.status = auth ? "needs_reconnect" : "unreachable";
+      c.statusMessage = auth
+        ? "Reconnect this account."
+        : "Could not reach this server.";
+    }
+    c.lastCheckedAt = now();
+    return {
+      ok: c.status === "connected",
+      connector: this.#save(c),
+      ...(c.statusMessage ? { error: c.statusMessage } : {}),
+    };
+  }
+  async #callback(a: Extract<ConnectorAction, { op: "callback" }>) {
+    const fail = "/settings/connectors?oauth_error=";
+    try {
+      const { id, nonce, returnTo } = await this.#remote.verify(a.state);
+      return await this.#exclusive(id, async () => {
+        const c = this.#load(id);
+        if (c.status !== "pending_oauth" || c.oauthState !== a.state)
+          return `${fail}invalid_state`;
+        c.oauthState = undefined;
+        try {
+          await this.#remote.finish(c, nonce, a.code, a.iss);
+        } catch {
+          c.status = "needs_reconnect";
+          c.statusMessage = "Reconnect this account.";
+          this.#save(c);
+          return fail + (a.code ? "authorization_failed" : "access_denied");
+        }
+        c.status = "connected";
+        if (!(await this.#refresh(c)).ok) return `${fail}discovery_failed`;
+        const dest = uiReturnTo(returnTo, appOrigin(this.env));
+        if (dest) return dest;
+        return `/settings/connectors?connected=${encodeURIComponent(c.slug)}`;
+      });
+    } catch {
+      return fail + (a.code ? "invalid_state" : "access_denied");
+    }
+  }
+
+  async invoke(
+    slug: string,
+    request?: {
+      tool: string;
+      args: Record<string, unknown>;
+      thread?: Thread;
+      afterRead: boolean;
+    },
+  ): Promise<ToolReply> {
+    const c = this.#all().find((c) => c.slug === slug && attached(c));
+    if (c?.status !== "connected") {
+      const preset = catalog.find((p) => p.presetId === slug);
+      return {
+        error: "Connector unavailable.",
+        prompt: {
+          kind: c ? "expired" : "unconnected",
+          connectorName: c?.name ?? preset?.name ?? slug,
+          ...(c?.authType === "oauth" ? { connectorId: c.id } : {}),
+          presetId: c?.presetId ?? preset?.presetId,
+        },
+      };
+    }
+    if (!request)
+      return { content: untrusted(c.tools.filter((t) => enabled(c, t))) };
+    const t = c.tools.find((t) => t.name === request.tool && enabled(c, t));
+    if (!t) return { error: "Tool unavailable." };
+    const call = { tool: t.name, args: request.args, access: t.access };
+    if (t.access === "write") {
+      if (c.authType === "none" || c.writePolicy === "read_only")
+        return { error: "Writes are disabled." };
+      if (c.writePolicy === "ask_to_write" || request.afterRead) {
+        if (!request.thread)
+          return { error: "Request this write in a page thread." };
+        const approvalId = newId();
+        const pending: Pending = {
+          ...request.thread,
+          revision: c.revision,
+          call,
+          expires: Date.now() + 86400000,
+        };
+        const prefix = `pending:${c.id}:`;
+        for (const [k, v] of this.#kv.list<Pending>({ prefix }))
+          if (v.expires < Date.now()) this.#kv.delete(k);
+        this.#kv.put(prefix + approvalId, pending);
+        return {
+          approval: {
+            kind: "connector_write",
+            approvalId,
+            connectorId: c.id,
+            connectorName: c.name,
+            accountLabel: c.accountLabel,
+            toolName: t.name,
+            callCount: 1,
+            argsSummary: argsSummary(request.args),
+            options: {
+              approveOnce: "approve_once",
+              approveAndAllow: "approve_and_allow",
+              cancel: "cancel",
+            },
+          },
+        };
+      }
+    }
+    return this.#execute(c, call);
+  }
+  async decide(d: Decision): Promise<string> {
+    const k = `pending:${d.connectorId}:${d.approvalId}`;
+    const pending = this.#kv.get<Pending>(k);
+    if (
+      !pending ||
+      pending.artifactId !== d.artifactId ||
+      pending.threadId !== d.threadId ||
+      !d.yes
+    )
+      return "Approval unavailable.";
+    if (!["approve_once", "approve_and_allow", "cancel"].includes(d.optionId))
+      return "Approval unavailable.";
+    // Consume before external I/O. A retry must never repeat an external write.
+    this.#kv.delete(k);
+    if (d.optionId === "cancel") return "Write cancelled.";
+    const c = this.#kv.get<Stored>(key(d.connectorId));
+    if (
+      !c ||
+      pending.expires < Date.now() ||
+      pending.revision !== c.revision ||
+      !attached(c) ||
+      c.status !== "connected" ||
+      c.authType === "none" ||
+      c.writePolicy === "read_only" ||
+      !c.tools.some(
+        (t) =>
+          t.name === pending.call.tool && t.access === "write" && enabled(c, t),
+      )
+    )
+      return "Approval expired. Request the write again.";
+    if (d.optionId === "approve_and_allow") {
+      c.writePolicy = "allow_writes";
+      this.#save(c);
+    }
+    const result = await this.#execute(c, pending.call);
+    return result.error ?? "Write completed.";
+  }
+  async #execute(c: Stored, call: Invocation): Promise<ToolReply> {
+    try {
+      return await this.#exclusive(c.id, async () => {
+        const { output } = await this.#remote.request(c, call);
+        if (output?.isError)
+          return { error: "The connector could not complete this action." };
+        return {
+          content: untrusted(output),
+          trace: {
+            connectorName: c.name,
+            action: call.access,
+            summary: call.tool,
+          },
+        };
+      });
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "unauthorized") {
+        c.status = "needs_reconnect";
+        c.statusMessage = "Reconnect this account.";
+        this.#save(c);
+        return {
+          error: c.statusMessage,
+          prompt: {
+            kind: "expired",
+            ...(c.authType === "oauth" ? { connectorId: c.id } : {}),
+            connectorName: c.name,
+            presetId: c.presetId ?? undefined,
+          },
+        };
+      }
+      return { error: "The connector could not complete this action." };
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import {
   AGENT_ACTIONS_FLAG,
+  AI_CONNECTORS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -524,6 +525,42 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "POST /api/v1/artifacts": {
     org: "artifact.create",
+  },
+  "GET /api/v1/ai/connectors": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
+  },
+  "POST /api/v1/ai/connectors": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
+  },
+  "POST /api/v1/ai/connectors/test": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
+  },
+  "POST /api/v1/ai/connectors/oauth/start": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
+  },
+  "GET /api/v1/ai/connectors/oauth/callback": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
+  },
+  "PATCH /api/v1/ai/connectors/:id": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
+  },
+  "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
+  },
+  "POST /api/v1/ai/connectors/:id/refresh": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
+  },
+  "DELETE /api/v1/ai/connectors/:id": {
+    org: "mcp.connect",
+    runtimeFlag: AI_CONNECTORS_FLAG,
   },
   // #5211: Hosted built-in agent "Draft with AI" (fail-closed 404 when agents.hosted_ai is off).
   "POST /api/v1/ai/draft": {
@@ -1120,6 +1157,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
  * that compare the route gate's exact fields.
  */
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
+  "GET /api/v1/ai/connectors",
+  "POST /api/v1/ai/connectors",
+  "POST /api/v1/ai/connectors/test",
+  "POST /api/v1/ai/connectors/oauth/start",
+  "GET /api/v1/ai/connectors/oauth/callback",
+  "PATCH /api/v1/ai/connectors/:id",
+  "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey",
+  "POST /api/v1/ai/connectors/:id/refresh",
+  "DELETE /api/v1/ai/connectors/:id",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/xshare/home/confirm",
   "GET /api/v1/xshare/inbox",

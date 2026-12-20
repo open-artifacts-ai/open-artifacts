@@ -20,6 +20,7 @@ import {
   ROUTE_POLICY,
   TOOL_POLICY,
 } from "../src/auth/route-policy.js";
+import { INTERACTIVE_ROUTES } from "../src/auth/route-policy-table.js";
 import { featuresOf } from "../src/billing/features.js";
 import { contentApp } from "../src/content/app.js";
 import { DIRECTORY_DISCONNECT_CRON, scheduled } from "../src/cron.js";
@@ -854,6 +855,56 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
       expect(body.editable, `${who} by ${kind}`).toBe(HOSTED_RUN);
     }
   });
+});
+
+describe("personal connectors require a browser session", () => {
+  const routes = Object.keys(ROUTE_POLICY).filter((route) =>
+    route.includes(" /api/v1/ai/connectors"),
+  );
+  it.each(["PAT", "MCP OAuth"] as const)(
+    "refuses %s on every connector route",
+    async (kind) => {
+      expect(routes).toHaveLength(9);
+      const email =
+        kind === "PAT"
+          ? "connectorpat@example.com"
+          : "connectoroauth@example.com";
+      const actor = await login(email, "member");
+      const token =
+        kind === "PAT"
+          ? (await createPat(E, actor.userId, "connectors")).token
+          : (await oauthToken(email, "Connectors", actor)).accessToken;
+      const app = createApp();
+      for (const route of routes) {
+        expect(INTERACTIVE_ROUTES.has(route), route).toBe(true);
+        const [method, path] = route.split(" ");
+        for (const cookie of [undefined, actor.cookie]) {
+          const result = await fetchAndWait(
+            app,
+            new Request(
+              BASE +
+                path
+                  .replace(":id", "test")
+                  .replace(":assistantKey", "hosted%3Aassistant"),
+              {
+                method,
+                headers: {
+                  authorization: `Bearer ${token}`,
+                  ...(cookie ? { cookie } : {}),
+                  "x-oa-request": "1",
+                },
+              },
+            ),
+            E,
+          );
+          expect(result.status, route).toBe(403);
+          expect(await result.json()).toMatchObject({
+            error: { code: "members_only" },
+          });
+        }
+      }
+    },
+  );
 });
 
 describe("ownership changes require a browser session", () => {

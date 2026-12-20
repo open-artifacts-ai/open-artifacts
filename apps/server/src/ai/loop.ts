@@ -1,4 +1,7 @@
 import {
+  AI_CONNECTORS_FLAG,
+  type ConnectorPrompt,
+  type ConnectorTrace,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_DEFAULT_REASONING_EFFORT,
@@ -8,13 +11,18 @@ import {
   type Member,
   newId,
 } from "@oa/shared";
+import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { RequestCaller } from "../page-reads/index.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
+import { postConnectorApproval } from "./approval.js";
+import { assistant } from "./assistant-agent.js";
+import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import { createHostedAiMeter as createD1CreditsMeter } from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import {
@@ -22,6 +30,7 @@ import {
   type HostedAiEntryPoint,
   type HostedAiMeter,
 } from "./meter-types.js";
+import { isModel } from "./models.js";
 import {
   executeHostedAiTool,
   type HostedAiToolSideEffects,
@@ -29,7 +38,11 @@ import {
   serializeToolResult,
   statusForTool,
 } from "./tools.js";
-import { type AiMessage, invokeWorkersAiChat } from "./workers-ai.js";
+import {
+  type AiMessage,
+  invokeWorkersAiChat,
+  type WorkersAiChatInput,
+} from "./workers-ai.js";
 
 /** Default bounded tool-call cap per hosted agent turn (#5211). */
 export const DEFAULT_MAX_TOOL_CALLS = 20;
@@ -89,6 +102,8 @@ export type HostedAiTurnResult = {
   stoppedReason: HostedAiStoppedReason;
   usage: HostedAiTokenUsage;
   effects: HostedAiToolSideEffects;
+  connectorTrace?: ConnectorTrace;
+  connectorPrompt?: ConnectorPrompt;
 };
 
 function isHostedInstall(env: Env): boolean {
@@ -236,6 +251,30 @@ export async function runHostedAiTurn(
     );
   }
 
+  const enabled =
+    canConnect(user) &&
+    (await runtimeFlags(env, user, exec, { allowStale: false }))[
+      AI_CONNECTORS_FLAG
+    ];
+  const agent = enabled ? assistant(env, user.id) : null;
+  if (
+    (agent && !isModel(model)) ||
+    (!agent && model !== HOSTED_AI_DEFAULT_MODEL && isModel(model))
+  )
+    throw new ApiError("ai_unavailable", "Model unavailable.");
+  const invoke = async (input: WorkersAiChatInput) => {
+    if (!agent) return invokeWorkersAiChat(env, input);
+    const result = await agent.step(input);
+    if (!result)
+      throw new ApiError(
+        "ai_unavailable",
+        "The assistant could not complete this request.",
+      );
+    return result;
+  };
+  const trace: ConnectorTrace = [];
+  let connectorPrompt: ConnectorPrompt | undefined;
+
   // Per-user minute rate limit.
   if (!opts.skipRateLimit) {
     const minute = new Date(now()).toISOString().slice(0, 16);
@@ -294,16 +333,17 @@ export async function runHostedAiTurn(
     label: string,
     active: boolean,
   ): Promise<void> => {
-    if (!onStatus) return;
+    if (!onStatus && !agent) return;
     try {
-      await onStatus({
+      const update = {
         agentKey: HOSTED_AI_AGENT_KEY,
         ...(threadId ? { threadId } : {}),
         phase,
         label,
         model,
         active,
-      });
+      };
+      await Promise.all([onStatus?.(update), agent?.report(update)]);
     } catch {
       // Status indicator is best-effort.
     }
@@ -350,14 +390,31 @@ export async function runHostedAiTurn(
       }
     }
 
+    const remote = connectorTools(agent ? await agent.servers() : []);
     const messages: AiMessage[] = [
       {
         role: "system",
-        content: buildSystemPrompt(alwaysOnRules, contextLines),
+        content: buildSystemPrompt(alwaysOnRules, [
+          ...contextLines,
+          ...remote.lines,
+        ]),
       },
       { role: "user", content: prompt },
     ];
-    const tools = hostedAiToolDefinitions();
+    const tools = [...hostedAiToolDefinitions(), ...remote.tools];
+    const metered = (text: string) =>
+      agent
+        ? text +
+          "\n" +
+          turnMeter(
+            steps,
+            maxSteps,
+            toolCallsExecuted,
+            Math.ceil(JSON.stringify(messages).length / 4 + text.length / 4),
+            now() - startedAt,
+          )
+        : text;
+    let afterRead = false;
 
     while (steps < maxSteps) {
       const elapsedMs = now() - startedAt;
@@ -383,7 +440,7 @@ export async function runHostedAiTurn(
       }
 
       steps += 1;
-      const res = await invokeWorkersAiChat(env, {
+      const res = await invoke({
         messages,
         tools,
         model,
@@ -438,14 +495,16 @@ export async function runHostedAiTurn(
               role: "tool",
               tool_call_id: skipped.id,
               name: skipped.name,
-              content: serializeToolResult({
-                ok: false,
-                output: {
-                  error: "turn_limit_reached",
-                  message:
-                    "Skipped because the turn limit was reached. Summarize the context gathered so far.",
-                },
-              }),
+              content: metered(
+                serializeToolResult({
+                  ok: false,
+                  output: {
+                    error: "turn_limit_reached",
+                    message:
+                      "Skipped because the turn limit was reached. Summarize the context gathered so far.",
+                  },
+                }),
+              ),
             });
           }
           break;
@@ -456,25 +515,95 @@ export async function runHostedAiTurn(
         const st = statusForTool(tc.name);
         await emitStatus(st.phase, st.label, true);
 
-        const outcome = await executeHostedAiTool(
-          {
-            env,
-            user,
-            caller,
-            agent: agentAttr,
-            exec,
-            artifactId,
-            threadId,
-            effects,
-          },
-          tc.name,
-          tc.arguments,
-        );
+        const ctx = {
+          env,
+          user,
+          caller,
+          agent: agentAttr,
+          exec,
+          artifactId,
+          threadId,
+          effects,
+        };
+        let content: string;
+        if (tc.name === LIST || tc.name === CALL) {
+          const parsed = z
+            .object({
+              connector: z.string().min(1),
+              tool: z.string().optional(),
+              args: z.record(z.string(), z.unknown()).optional(),
+            })
+            .safeParse(tc.arguments);
+          if (
+            !agent ||
+            !remote.tools.length ||
+            !(await runtimeFlags(env, user, exec, { allowStale: false }))[
+              AI_CONNECTORS_FLAG
+            ]
+          ) {
+            content = "Connectors are disabled.";
+          } else if (
+            !parsed.success ||
+            (tc.name === CALL && (!parsed.data.tool || !parsed.data.args))
+          ) {
+            content = "Invalid connector arguments.";
+          } else {
+            const { connector, tool, args } = parsed.data;
+            const result = await agent.invoke(
+              connector,
+              tc.name === CALL
+                ? {
+                    tool: tool ?? "",
+                    args: args ?? {},
+                    afterRead,
+                    thread:
+                      artifactId && threadId
+                        ? { artifactId, threadId }
+                        : undefined,
+                  }
+                : undefined,
+            );
+            if (result.approval) {
+              await postConnectorApproval(ctx, result.approval);
+              finalReply = "Waiting for your decision.";
+              hitCap = true;
+              break;
+            }
+            if (result.trace) trace.push(result.trace);
+            if (result.prompt) connectorPrompt = result.prompt;
+            content =
+              result.content ?? result.error ?? "Connector unavailable.";
+            // Discovery returns schemas. Only a tool call returns remote data.
+            if (tc.name === CALL && result.content) afterRead = true;
+          }
+        } else if (
+          afterRead &&
+          !(
+            tc.name === "edit_doc" &&
+            artifactId &&
+            tc.arguments.id === artifactId
+          ) &&
+          ![
+            "get_artifact",
+            "list_artifacts",
+            "search_artifacts",
+            "list_comments",
+            "load_memory",
+            "memory_search",
+            "memory_read",
+          ].includes(tc.name)
+        ) {
+          content = "A new user request is required before making changes.";
+        } else {
+          content = serializeToolResult(
+            await executeHostedAiTool(ctx, tc.name, tc.arguments),
+          );
+        }
         messages.push({
           role: "tool",
           tool_call_id: tc.id,
           name: tc.name,
-          content: serializeToolResult(outcome),
+          content: metered(content),
         });
       }
 
@@ -506,7 +635,7 @@ export async function runHostedAiTurn(
           "You have reached the limit for this turn. Do NOT call any tools. Based strictly on the context and tool results already gathered above, write a concise, helpful final answer to the user's request. Note anything you could not finish.",
       });
       try {
-        const synth = await invokeWorkersAiChat(env, {
+        const synth = await invoke({
           messages,
           tools: [],
           model,
@@ -547,6 +676,7 @@ export async function runHostedAiTurn(
 
     if (meter && reservationId) {
       const hasCommittedMutation =
+        trace.some((entry) => entry.action === "write") ||
         effects.postedComments.length > 0 ||
         effects.published.length > 0 ||
         effects.editedDocs.length > 0 ||
@@ -580,6 +710,8 @@ export async function runHostedAiTurn(
 
     return {
       reply: finalReply,
+      ...(trace.length ? { connectorTrace: trace } : {}),
+      ...(connectorPrompt ? { connectorPrompt } : {}),
       model,
       attribution,
       steps,

@@ -24,6 +24,7 @@ import { mountCodes } from "./codes.js";
 import { mountCommentPictures } from "./comment-pictures.js";
 import { mountCommentUnsub } from "./comment-unsub.js";
 import { mountComments } from "./comments.js";
+import { mountConnectors } from "./connectors.js";
 import { mountDesktopAuth } from "./desktop-auth.js";
 import { mountDesktopFeed } from "./desktop-feed.js";
 import { mountDirectory } from "./directory.js";
@@ -93,6 +94,7 @@ export function mountRoutes(app: AppType): void {
   mountAgentActions(app);
   mountAgentRequests(app);
   mountAi(app);
+  mountConnectors(app);
   mountSystemAsks(app);
   mountTokens(app);
   mountUsage(app);

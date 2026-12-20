@@ -1,3 +1,4 @@
+import type { AssistantAgent } from "./ai/assistant-agent.js";
 import type { BusHub } from "./bus/hub.js";
 import type { DirectorySync } from "./directory/sync-do.js";
 import type { DocRoom } from "./docs/room.js";
@@ -83,6 +84,7 @@ export interface Env {
    * too, until #1299.
    */
   BUS_HUB?: DurableObjectNamespace<BusHub>;
+  ASSISTANT_AGENT?: DurableObjectNamespace<AssistantAgent>;
   /**
    * One DocRoom DO per collaborative doc (docs/room.ts, #1100), named by the
    * artifact id. The class ships unbound (tag v5) one release before the
