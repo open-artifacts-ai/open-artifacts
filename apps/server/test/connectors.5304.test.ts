@@ -1039,7 +1039,7 @@ it("discovers then runs allowed writes directly and confines edits after a remot
   const c = await create("Planner", "allow_writes");
   const e = {
     ...on,
-    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},docs.enabled=true`,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},docs.enabled=true,ai.guarded_authoring=true,folders.enabled=true`,
     PLAN: "paid",
     AI: { run: vi.fn() },
   } as unknown as Env;
@@ -1095,6 +1095,12 @@ it("discovers then runs allowed writes directly and confines edits after a remot
     [
       edit(other),
       call("publish_artifact", {}),
+      call("create_folder", { name: "Unexpected" }),
+      call("rename_folder", {
+        id: newId(),
+        name: "Unexpected",
+        expectedName: "Original",
+      }),
       call("add_comment", {}),
       call("save_memory", {}),
       edit(id),
@@ -1129,7 +1135,7 @@ it("discovers then runs allowed writes directly and confines edits after a remot
   expect(second.effects.editedDocs.map((doc) => doc.id)).toEqual([id]);
   expect(
     messages.filter((m) => m.includes("A new user request is required")),
-  ).toHaveLength(4);
+  ).toHaveLength(6);
   expect(calls).toEqual(["send", "find"]);
   for (const doc of [id, other]) {
     const proof = await authorizePage(e, caller, doc, "view");
