@@ -831,6 +831,49 @@ it.each([
   },
 );
 
+it("keeps remote tools out of draft creation and refuses a forged call", async () => {
+  const { calls } = mockServer();
+  const c = await create("Draft server");
+  const servers = vi.spyOn(AssistantAgent.prototype, "servers");
+  const invoke = vi.spyOn(AssistantAgent.prototype, "invoke");
+  const usage = { inputTokens: 100, cachedInputTokens: 0, outputTokens: 20 };
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockResolvedValueOnce({
+      content: "",
+      toolCalls: [
+        {
+          id: newId(),
+          name: CALL,
+          arguments: { connector: c.slug, tool: "find", args: {} },
+        },
+      ],
+      usage,
+      finishReason: "tool_calls",
+    })
+    .mockResolvedValue({
+      content: "Could not read the file.",
+      toolCalls: [],
+      usage,
+      finishReason: "stop",
+    });
+  const result = await request(
+    R.aiDraft,
+    "POST",
+    { prompt: "Draft a plan" },
+    alice.cookie,
+    { ...on, AI: { run: vi.fn() } as unknown as Ai },
+  );
+  expect(result.status).toBe(503);
+  expect(step).toHaveBeenCalledTimes(2);
+  expect(servers).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(calls).toEqual([]);
+  const tools = step.mock.calls[0][0].tools;
+  for (const name of [LIST, CALL, c.slug])
+    expect(JSON.stringify(tools)).not.toContain(name);
+});
+
 it("keeps attached connectors out of the original model path while the flag is off", async () => {
   const { calls } = mockServer();
   const c = await create("Private server");
