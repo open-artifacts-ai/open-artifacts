@@ -3,6 +3,7 @@ import { z } from "zod";
 import { stmt } from "../db/stmt.js";
 import { ApiError } from "../http/errors.js";
 
+export const MAX_ACTIVE_WATCHES = 5;
 const key = z.string().min(1).max(128);
 export const NewWatch = z.strictObject({
   operation: key,
@@ -67,6 +68,10 @@ export async function insertWatch(
     (id,owner,operation,destination,thread,request,source,event,created,expires,cap)
     select ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11 from users
     where id=?2 and status='active' and role!='guest' and erased_at is null
+    and restricted_manual=0 and restricted_sync=0
+    and (select count(*) from assistant_watches w where w.owner=?2 and w.state='watching' and w.expires>?9) < ?12
+    and not exists(select 1 from assistant_watches w where w.owner=?2 and w.state='watching'
+      and w.expires>?9 and w.destination=?4 and w.thread=?5 and w.source=?7 and w.event=?8)
     on conflict(owner,operation) do nothing returning *`,
   )
     .bind(
@@ -81,6 +86,7 @@ export async function insertWatch(
       now,
       now + duration,
       cap,
+      MAX_ACTIVE_WATCHES,
     )
     .first<Watch>();
   if (created) return created;
@@ -90,7 +96,20 @@ export async function insertWatch(
   )
     .bind(owner, operation)
     .first<Watch>();
-  if (!prior) throw new ApiError("forbidden", "This watch cannot be started.");
+  if (!prior) {
+    const eligible = await stmt(
+      db,
+      "select 1 from users where id=? and status='active' and role!='guest' and erased_at is null and restricted_manual=0 and restricted_sync=0",
+    )
+      .bind(owner)
+      .first();
+    if (!eligible)
+      throw new ApiError("forbidden", "This watch cannot be started.");
+    throw new ApiError(
+      "conflict",
+      "This event is already watched for this task or the active watch limit has been reached.",
+    );
+  }
   if (
     prior.destination !== destination ||
     prior.thread !== thread ||
@@ -104,6 +123,18 @@ export async function insertWatch(
       "conflict",
       "This save was already used for a different watch.",
     );
+  if (prior.state === "watching" && prior.expires <= now) {
+    const expired = await endWatch(db, owner, prior.id, "expired");
+    if (expired) return expired;
+    const latest = await stmt(
+      db,
+      "select * from assistant_watches where owner=? and id=?",
+    )
+      .bind(owner, prior.id)
+      .first<Watch>();
+    if (!latest) throw new ApiError("not_found", "Watch unavailable.");
+    return latest;
+  }
   return prior;
 }
 
@@ -124,7 +155,12 @@ export async function endWatch(
     .first<Watch>();
 }
 
-export async function ownerWatches(db: D1Database, owner: string, now: number) {
+export async function ownerWatches(
+  db: D1Database,
+  owner: string,
+  now: number,
+  operation?: string,
+) {
   const [, rows] = await db.batch<Watch>([
     stmt(
       db,
@@ -133,8 +169,10 @@ export async function ownerWatches(db: D1Database, owner: string, now: number) {
     ).bind(now, owner, now - 120000),
     stmt(
       db,
-      `select * from assistant_watches where owner=? order by created desc,id`,
-    ).bind(owner),
+      `select * from assistant_watches where owner=?1
+       order by case when state='watching' then 0 when operation=?2 then 1 else 2 end,
+         created desc,id limit ?3`,
+    ).bind(owner, operation ?? null, MAX_ACTIVE_WATCHES + 5),
   ]);
   return rows.results;
 }

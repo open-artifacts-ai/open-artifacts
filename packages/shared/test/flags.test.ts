@@ -78,6 +78,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.connectors",
       "ai.ask_resume",
       "ai.workspace_reads",
+      "ai.assistant_watches",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -112,6 +113,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.connectors",
     "ai.ask_resume",
     "ai.workspace_reads",
+    "ai.assistant_watches",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",
     (key) => {

@@ -1,0 +1,9 @@
+{
+  "compatibility": "additive",
+  "tests": "Watch tests cover owner-only settings, activation flags, source and thread access, save retries, stop and revocation. The authorization matrix checks browser-only access for all three routes.",
+  "changes": [
+    "add routes GET /api/v1/ai/watches",
+    "add routes POST /api/v1/ai/watches",
+    "add routes POST /api/v1/ai/watches/:id/stop"
+  ]
+}
