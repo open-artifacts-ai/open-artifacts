@@ -775,11 +775,13 @@ async function wireRichDeckInlineEditMock(page: Page) {
           let nextManifest = w.__ieManifest ?? initialManifest;
           for (const patch of body.patches) {
             nextHtml = nextHtml.replace(patch.beforeText, patch.afterText);
-            if (patch.beforeText === nextManifest.slides[0]?.title) {
+            if (nextManifest.slides.some((s) => s.title === patch.beforeText)) {
               nextManifest = {
                 ...nextManifest,
-                slides: nextManifest.slides.map((s, idx) =>
-                  idx === 0 ? { ...s, title: patch.afterText } : s,
+                slides: nextManifest.slides.map((s) =>
+                  s.title === patch.beforeText
+                    ? { ...s, title: patch.afterText }
+                    : s,
                 ),
               };
             }
@@ -1117,6 +1119,117 @@ test("pause-autosave keeps iframe focus, caret, and slide 1 intact so resumed ty
     page.getByRole("button", {
       name: /Select slide 1.*An edited title\. More/i,
     }),
+  ).toBeVisible();
+  expect(setStateWarnings).toEqual([]);
+});
+
+test("inline edit -> Add slide twice -> immediate inline edit on each added slide has zero double-reload and zero stale frame (#5250 r2)", async ({
+  page,
+}) => {
+  await wireRichDeckInlineEditMock(page);
+  const setStateWarnings: string[] = [];
+  page.on("console", (msg) => {
+    if (
+      msg.type() === "error" &&
+      msg.text().includes("Cannot update a component")
+    ) {
+      setStateWarnings.push(msg.text());
+    }
+  });
+  const frameLoads: string[] = [];
+  page.on("framenavigated", (f) => {
+    if (f !== page.mainFrame() && f.url().includes("#oa=")) {
+      frameLoads.push(f.url());
+    }
+  });
+
+  await page.goto(`/a/${DECK_ID}`);
+  const iframeEl = page.locator("iframe.oa-vframe");
+  await expect(iframeEl).toBeVisible();
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const slide1H1 = frame.locator(".os-page[data-idx='0'] h1");
+  await expect(slide1H1).toHaveAttribute("data-oa-inline-leaf", "");
+
+  // 1) Inline edit on Slide 1 (v2 -> v3).
+  await slide1H1.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("First edit");
+  await expect(
+    page.getByRole("button", { name: /Select slide 1.*First edit/i }),
+  ).toBeVisible();
+  const verAfterEdit1 = await page.evaluate(
+    () => (window as unknown as { __ieVer?: number }).__ieVer ?? 0,
+  );
+  expect(verAfterEdit1).toBeGreaterThanOrEqual(3);
+
+  // 2) Click Add slide (1st time) -> advances iframe URL once (zero double-reload).
+  const loadsBeforeAdd1 = frameLoads.length;
+  await page.getByRole("button", { name: "Add slide" }).click();
+  await expect(
+    page.getByRole("button", { name: /Select slide 4/i }),
+  ).toBeVisible();
+  const verAfterAdd1 = verAfterEdit1 + 1;
+  await expect(iframeEl).toHaveAttribute(
+    "src",
+    new RegExp(`/v${verAfterAdd1}/__view(?:#|$)`),
+  );
+  await expect(frame.locator("#os-cur")).toHaveText("4");
+  const slide4Heading = frame
+    .locator(".os-page[data-idx='3'] h1, .os-page[data-idx='3'] h2")
+    .first();
+  await expect(slide4Heading).toHaveAttribute("data-oa-inline-leaf", "");
+  expect(frameLoads.slice(loadsBeforeAdd1)).toHaveLength(1);
+  expect(frameLoads[loadsBeforeAdd1]).toContain(`/v${verAfterAdd1}/__view#oa=`);
+
+  // 3) Immediate inline edit on newly added Slide 4.
+  await slide4Heading.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Added slide one");
+  await expect(
+    page.getByRole("button", { name: /Select slide 4.*Added slide one/i }),
+  ).toBeVisible();
+  const verAfterEdit2 = await page.evaluate(
+    () => (window as unknown as { __ieVer?: number }).__ieVer ?? 0,
+  );
+  expect(verAfterEdit2).toBeGreaterThan(verAfterAdd1);
+
+  // 4) Click Add slide (2nd time) -> advances iframe URL once (zero double-reload, zero stale frame).
+  const loadsBeforeAdd2 = frameLoads.length;
+  await page.getByRole("button", { name: "Add slide" }).click();
+  await expect(
+    page.getByRole("button", { name: /Select slide 5/i }),
+  ).toBeVisible();
+  const verAfterAdd2 = verAfterEdit2 + 1;
+  await expect(iframeEl).toHaveAttribute(
+    "src",
+    new RegExp(`/v${verAfterAdd2}/__view(?:#|$)`),
+  );
+  await expect(frame.locator("#os-cur")).toHaveText("5");
+  const slide5Heading = frame
+    .locator(".os-page[data-idx='4'] h1, .os-page[data-idx='4'] h2")
+    .first();
+  await expect(slide5Heading).toHaveAttribute("data-oa-inline-leaf", "");
+  expect(frameLoads.slice(loadsBeforeAdd2)).toHaveLength(1);
+  expect(frameLoads[loadsBeforeAdd2]).toContain(`/v${verAfterAdd2}/__view#oa=`);
+
+  // 5) Immediate inline edit on newly added Slide 5 and confirm persistence across reload.
+  await slide5Heading.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Added slide two");
+  await expect(
+    page.getByRole("button", { name: /Select slide 5.*Added slide two/i }),
+  ).toBeVisible();
+
+  await page.reload();
+  await expect(iframeEl).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Select slide 1.*First edit/i }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Select slide 4.*Added slide one/i }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Select slide 5.*Added slide two/i }),
   ).toBeVisible();
   expect(setStateWarnings).toEqual([]);
 });

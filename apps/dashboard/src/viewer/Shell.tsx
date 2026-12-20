@@ -536,6 +536,7 @@ function Viewer({
   // that intentionally reload the iframe; local inline-edit text autosaves NEVER
   // advance contentVersion or navigate the active iframe (#5250 design review).
   const [slidesFrameVer, setSlidesFrameVer] = useState<number | null>(null);
+  const lastLoadedSlidesFrameVerRef = useRef<number | null>(null);
   const slidesOn = useFlag("slides.enabled");
   const slidesManualEditFlag = useFlag(SLIDES_MANUAL_EDIT_FLAG);
   const effectiveSessionVer = Math.max(version, inlineSessionVer ?? version);
@@ -1138,7 +1139,6 @@ function Viewer({
     null,
   );
   const pendingGotoSlideRef = useRef<number | null>(null);
-  const slidesReloadRef = useRef<() => void>(() => {});
   const slideTouchRef = useRef<() => void>(() => {});
   const slidesInlineEditRef = useRef<ReturnType<typeof useInlineEdit> | null>(
     null,
@@ -1208,7 +1208,6 @@ function Viewer({
         if (meta.targetSlideIndex !== undefined) {
           pendingGotoSlideRef.current = meta.targetSlideIndex;
         }
-        slidesReloadRef.current();
       }
     },
     onNotesChanged: (nextNotes) => {
@@ -1224,29 +1223,46 @@ function Viewer({
       ? slidesEditor.notes
       : null;
 
-  const flushSlidesInlineThen = useCallback((next: () => void) => {
-    const ie = slidesInlineEditRef.current;
-    if (!ie?.active) {
-      next();
-      return;
-    }
-    if (slidesTransitionBusyRef.current) return;
-    slidesTransitionBusyRef.current = true;
-    slidesInlineAutoRef.current.exited = true;
-    void ie
-      .done()
-      .then((ok) => {
-        if (ok) {
-          next();
+  const flushSlidesInlineThen = useCallback(
+    (next: () => void, opts?: { waitForSync?: boolean }) => {
+      const ie = slidesInlineEditRef.current;
+      if (!ie?.active) {
+        if (opts?.waitForSync) {
+          if (slidesTransitionBusyRef.current) return;
+          slidesTransitionBusyRef.current = true;
+          void slidesEditor
+            .waitForExternalSync()
+            .then(next)
+            .finally(() => {
+              slidesTransitionBusyRef.current = false;
+            });
         } else {
-          // Flush failed: remain in editing mode with the error banner visible.
-          slidesInlineAutoRef.current.exited = false;
+          next();
         }
-      })
-      .finally(() => {
-        slidesTransitionBusyRef.current = false;
-      });
-  }, []);
+        return;
+      }
+      if (slidesTransitionBusyRef.current) return;
+      slidesTransitionBusyRef.current = true;
+      slidesInlineAutoRef.current.exited = true;
+      void ie
+        .done()
+        .then(async (ok) => {
+          if (ok) {
+            if (opts?.waitForSync) {
+              await slidesEditor.waitForExternalSync();
+            }
+            next();
+          } else {
+            // Flush failed: remain in editing mode with the error banner visible.
+            slidesInlineAutoRef.current.exited = false;
+          }
+        })
+        .finally(() => {
+          slidesTransitionBusyRef.current = false;
+        });
+    },
+    [slidesEditor.waitForExternalSync],
+  );
 
   const flushSlidesInlineAndSync = useCallback(
     (mutate: () => void) => {
@@ -1257,14 +1273,10 @@ function Viewer({
       }
       if (slidesTransitionBusyRef.current) return;
       slidesTransitionBusyRef.current = true;
-      slidesInlineAutoRef.current.exited = true;
       void ie
-        .done()
+        .flushAndSave()
         .then(async (ok) => {
-          if (!ok) {
-            slidesInlineAutoRef.current.exited = false;
-            return;
-          }
+          if (!ok) return;
           await slidesEditor.waitForExternalSync();
           mutate();
         })
@@ -1375,9 +1387,12 @@ function Viewer({
         if (ok) setSlideSourceMode(false);
       });
     } else {
-      flushSlidesInlineThen(() => {
-        setSlideSourceMode(true);
-      });
+      flushSlidesInlineThen(
+        () => {
+          setSlideSourceMode(true);
+        },
+        { waitForSync: true },
+      );
     }
   }, [slideSourceMode, slidesEditor.flush, flushSlidesInlineThen]);
 
@@ -2448,10 +2463,39 @@ function Viewer({
     });
   };
   const reload = () => reloadWith(false);
-  slidesReloadRef.current = () => reloadWith(true);
+  // Advance the active slide iframe strictly once per bundle-changing version
+  // after useContentUrl has minted the signed URL for that exact version,
+  // avoiding a cancelled refresh() on the old contentVersion and 3s retry race.
+  useEffect(() => {
+    if (
+      !slidesManualEditOn ||
+      slidesFrameVer === null ||
+      lastLoadedSlidesFrameVerRef.current === slidesFrameVer ||
+      content.currentVersion !== slidesFrameVer ||
+      !freshUrl
+    ) {
+      return;
+    }
+    lastLoadedSlidesFrameVerRef.current = slidesFrameVer;
+    reloading.current = true;
+    helloSeen.current = false;
+    fs.current.hello = false;
+    fs.current.dirty = false;
+    fs.current.engaged = false;
+    viewerElement.current?.removeAttribute("data-frame-engaged");
+    clearTimeout(slowTimer.current);
+    clearTimeout(retryTimer.current);
+    mintRetry.current = 0;
+    setSlow(false);
+    renavigated.current = false;
+    setRenav(false);
+    setReloads((r) => r + 1);
+    setFrame((f) => ({ key: f.key + 1, src: freshUrl }));
+  }, [slidesManualEditOn, slidesFrameVer, content.currentVersion, freshUrl]);
   inlineReloadRef.current = (targetVersion?: number) => {
     setInlineSessionVer(null);
     setSlidesFrameVer(null);
+    lastLoadedSlidesFrameVerRef.current = null;
     if (
       targetVersion !== undefined &&
       targetVersion > version &&
@@ -3744,9 +3788,12 @@ function Viewer({
                         onOpenSource={
                           slideCanEdit && effectiveSlideMode === "editing"
                             ? () => {
-                                flushSlidesInlineThen(() => {
-                                  setSlideSourceMode(true);
-                                });
+                                flushSlidesInlineThen(
+                                  () => {
+                                    setSlideSourceMode(true);
+                                  },
+                                  { waitForSync: true },
+                                );
                               }
                             : undefined
                         }

@@ -222,6 +222,7 @@ export function useSlidesEditor({
     undefined,
   );
   const inFlightRef = useRef<Promise<boolean> | null>(null);
+  const fileSaveInFlightCountRef = useRef(0);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
 
   const onSaveStartRef = useRef(onSaveStart);
@@ -506,6 +507,8 @@ export function useSlidesEditor({
         : {}),
     };
 
+    const hasFileBatch = filesBatch.length > 0;
+    if (hasFileBatch) fileSaveInFlightCountRef.current += 1;
     const endSave = onSaveStartRef.current?.();
     try {
       const res = await api.send(
@@ -631,6 +634,7 @@ export function useSlidesEditor({
       setError({ kind: "error", message: msg });
       return false;
     } finally {
+      if (hasFileBatch) fileSaveInFlightCountRef.current -= 1;
       endSave?.();
     }
   }, [artifactId, canEdit, entryPath, updateLoaded]);
@@ -1256,7 +1260,10 @@ export function useSlidesEditor({
           expectedContentHashRef.current = nextEntryHash;
         }
       }
-      if (dirtyFilesRef.current.size > 0 || inFlightRef.current !== null) {
+      if (
+        dirtyFilesRef.current.size > 0 ||
+        fileSaveInFlightCountRef.current > 0
+      ) {
         return inlineSyncPromiseRef.current ?? Promise.resolve();
       }
       inlineSyncAbortRef.current?.abort();
@@ -1274,7 +1281,7 @@ export function useSlidesEditor({
             abort.signal.aborted ||
             manifestRevRef.current !== fetchManifestRev ||
             dirtyFilesRef.current.has(SLIDES_MANIFEST_PATH) ||
-            inFlightRef.current !== null
+            fileSaveInFlightCountRef.current > 0
           ) {
             return;
           }
@@ -1309,7 +1316,7 @@ export function useSlidesEditor({
                 abort.signal.aborted ||
                 htmlRevRef.current !== fetchHtmlRev ||
                 dirtyFilesRef.current.has(entryPath) ||
-                inFlightRef.current !== null
+                fileSaveInFlightCountRef.current > 0
               ) {
                 return;
               }
