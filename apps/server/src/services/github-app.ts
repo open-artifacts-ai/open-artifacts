@@ -805,7 +805,7 @@ async function persistGithubAppPermissions(
       }
     } finally {
       // Preserve suspensions discovered before an error or permission refusal.
-      // The full installation window costs the same two writes as one repo.
+      // The full installation window costs the same three writes as one repo.
       if (suspended.size > 0) {
         const snapshot = JSON.stringify(
           repos.filter(({ installationId }) => suspended.has(installationId)),
@@ -821,6 +821,11 @@ async function persistGithubAppPermissions(
           stmt(
             env.DB,
             `delete from github_follows where repo in (${eligible})`,
+          ).bind(snapshot),
+          stmt(
+            env.DB,
+            `update assistant_watches set state='access' where state='watching'
+            and event in ('pr_opened','pr_merged') and source in (${eligible})`,
           ).bind(snapshot),
           stmt(
             env.DB,
@@ -896,6 +901,10 @@ export async function disconnectGithubApp(
   await env.DB.batch([
     stmt(env.DB, "delete from github_app_config where id = ?1").bind(
       GITHUB_APP_ROW_ID,
+    ),
+    stmt(
+      env.DB,
+      "update assistant_watches set state='access' where state='watching' and event in ('pr_opened','pr_merged')",
     ),
     stmt(env.DB, "delete from github_read_cache"),
     audit(

@@ -131,7 +131,7 @@ export async function watchTasks(env: Env, who: RequestCaller) {
       ),
     )
     .orderBy(desc(replies.createdAt))
-    .limit(40);
+    .limit(12);
   const recent = new Map(
     rows.map((row) => [JSON.stringify([row.destination, row.thread]), row]),
   );

@@ -6,6 +6,7 @@ import {
   watchSettings,
 } from "../ai/watch-access.js";
 import { endWatch, NewWatch } from "../ai/watch-store.js";
+import { takeAll } from "../email/send.js";
 import { cappedJson } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
@@ -20,10 +21,26 @@ async function owner(c: Context<AppEnv>) {
 }
 export function mountWatches(app: AppType) {
   app.get(R.aiWatches, async (c) =>
-    c.json(await watchSettings(c.env, await owner(c))),
+    c.json(
+      await watchSettings(
+        c.env,
+        await owner(c),
+        c.req.query("operation")?.slice(0, 128),
+      ),
+    ),
   );
   app.post(R.aiWatches, async (c) => {
     const who = await owner(c);
+    const minute = new Date().toISOString().slice(0, 16);
+    if (
+      (await takeAll(c.env, [
+        [`prefs:ai:watch:${who.user.id}`, 12, minute],
+      ])) !== -1
+    )
+      throw new ApiError(
+        "rate_limited",
+        "Too many watch saves. Try again shortly.",
+      );
     const input = await cappedJson(c, NewWatch, 4096);
     return c.json(await createWatch(c.env, who, input), 201);
   });
