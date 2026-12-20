@@ -1,7 +1,12 @@
-import { type InboxItem, type Member, STREAMS_FLAG } from "@oa/shared";
+import {
+  type InboxItem,
+  MCP_INSTANCE_CONFIG_FLAG,
+  type Member,
+  STREAMS_FLAG,
+} from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
-import type { SystemRow } from "../db/system-asks.js";
+import { pendingSystemRowsByKind, type SystemRow } from "../db/system-asks.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
@@ -18,34 +23,53 @@ import {
 } from "./system-ask-bindings.js";
 import type { SystemInboxAccess } from "./system-asks.js";
 
-/** Only ids minted by these three domain adapters can be destinations.
+/** Only ids minted by domain adapters can be destinations.
  * A namespace fragment is a reference scoped to the signed-in member. */
 export function systemHref(id: string) {
   if (id.startsWith("stream_"))
     return `/bus/stream-keys/approve/${encodeURIComponent(id.slice(7))}`;
   if (id.startsWith("link_")) return `/bus/links/confirm#system:${id}`;
   if (id.startsWith("reach_")) return `/bus/reach/confirm#system:${id}`;
+  if (id.startsWith("config_"))
+    return `/inbox?system=${encodeURIComponent(id)}`;
   return "/inbox";
 }
 
 /** Reconcile from live sources, including proposals opened on an older
- * worker. Membership, bus and stream gates are independent of asks.system. */
+ * worker. Membership, bus, stream and instance-config gates are independent of asks.system. */
 export async function standaloneSources(env: Env, user: Member, now: number) {
-  if (!busOn(env) || !canConnect(user)) return [];
-  const [proposals, streams] = await Promise.all([
-    pendingNamespaceProposals(env, user.id).catch((e) => {
-      logWarn("inbox_namespace_proposals_failed", e);
-      return [];
-    }),
+  if (!canConnect(user)) return [];
+  const hasBus = busOn(env);
+  const flags = await runtimeFlags(env, user, undefined, { allowStale: false });
+  const [proposals, streams, configChanges] = await Promise.all([
+    hasBus
+      ? pendingNamespaceProposals(env, user.id).catch((e) => {
+          logWarn("inbox_namespace_proposals_failed", e);
+          return [];
+        })
+      : [],
+    hasBus &&
     env.STREAM_HUB &&
     orgCan(user, "tokens.create") &&
-    (await runtimeFlags(env, user))[STREAMS_FLAG]
+    flags[STREAMS_FLAG]
       ? streamRequests(env, user.id, undefined, now)
+      : [],
+    flags[MCP_INSTANCE_CONFIG_FLAG]
+      ? pendingSystemRowsByKind(
+          env,
+          user.id,
+          "instance_config_change",
+          now,
+        ).catch((e) => {
+          logWarn("inbox_config_changes_failed", e);
+          return [];
+        })
       : [],
   ]);
   return [
     ...proposals.map((p) => busBinding(user.id, p)),
     ...streams.map((r) => streamBinding(user.id, r)),
+    ...configChanges,
   ];
 }
 

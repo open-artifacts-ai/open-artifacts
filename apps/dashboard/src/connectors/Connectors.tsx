@@ -12,13 +12,14 @@ import {
   useConnectorOAuth,
   useConnectors,
 } from "../api/connectors";
-import { useFlagState } from "../api/useFlag";
+import { useFlag, useFlagState } from "../api/useFlag";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { NotFound } from "../pages/NotFound";
 import { SettingsCard } from "../settings/ui";
 import { AddConnector } from "./AddConnector";
+import { ConnectorHandoffModal } from "./ConnectorHandoffModal";
 import "./connectors.css";
 
 const statuses = {
@@ -271,9 +272,11 @@ export function Connectors() {
 
 function PersonalConnectors() {
   useDocumentTitle("Connectors");
+  const instanceConfigOn = useFlag("mcp.instance_config");
   const q = useConnectors();
   const oauth = useConnectorOAuth();
   const [tab, setTab] = useState<"custom" | "directory" | null>(null);
+  const [handoffToken, setHandoffToken] = useState<string | null>(null);
   const navigate = useNavigate();
   const search = useRouterState({
     select: (state) => state.location.searchStr,
@@ -281,6 +284,18 @@ function PersonalConnectors() {
   const handled = useRef(false);
   useEffect(() => {
     const params = new URLSearchParams(search);
+    const incomingHandoff = params.get("handoff");
+    if (incomingHandoff && instanceConfigOn) {
+      setHandoffToken(incomingHandoff);
+      params.delete("handoff");
+      void navigate({
+        to: "/settings/connectors",
+        replace: true,
+        search: Object.fromEntries(params),
+        hash: true,
+      });
+      return;
+    }
     const failed = params.has("oauth_error");
     if (!failed && !params.has("connected")) {
       handled.current = false;
@@ -307,7 +322,7 @@ function PersonalConnectors() {
       search: Object.fromEntries(params),
       hash: true,
     });
-  }, [navigate, search]);
+  }, [instanceConfigOn, navigate, search]);
   const empty = q.data?.connectors.length === 0;
   return (
     <div className="connectors mx-auto max-w-[740px]">
@@ -380,6 +395,12 @@ function PersonalConnectors() {
           initial={tab}
           catalog={q.data.catalog}
           close={() => setTab(null)}
+        />
+      )}
+      {instanceConfigOn && handoffToken && (
+        <ConnectorHandoffModal
+          token={handoffToken}
+          onClose={() => setHandoffToken(null)}
         />
       )}
     </div>

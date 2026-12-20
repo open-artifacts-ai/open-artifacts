@@ -245,9 +245,29 @@ export const MemoryProposalMetaSchema = z.object({
 });
 export type MemoryProposalMeta = z.infer<typeof MemoryProposalMetaSchema>;
 
+export const ConnectorReviewSchema = z.object({
+  host: z.string().min(1),
+  input: z.string().min(2),
+  expiresAt: z.number(),
+  state: z.enum([
+    "proposal",
+    "changed",
+    "expired",
+    "cancelled",
+    "completed",
+    "applying",
+    "unknown",
+    "failed",
+  ]),
+});
+export type ConnectorReview = z.infer<typeof ConnectorReviewSchema>;
+
 export const ConnectorWriteApprovalMetaSchema = z.object({
   kind: z.literal("connector_write"),
   approvalId: z.string().min(1),
+  once: z.literal(true).optional(),
+  /** Hydrated only for this owner's interactive browser session. */
+  review: ConnectorReviewSchema.optional(),
   connectorId: z.string().min(1),
   connectorName: z.string().min(1),
   accountLabel: z.string().nullable().optional(),
@@ -257,7 +277,7 @@ export const ConnectorWriteApprovalMetaSchema = z.object({
   items: z.array(z.string()).optional(),
   options: z.object({
     approveOnce: z.string().min(1),
-    approveAndAllow: z.string().min(1),
+    approveAndAllow: z.string().min(1).optional(),
     cancel: z.string().min(1),
   }),
 });
@@ -489,6 +509,7 @@ const pictureRefs = z
   .optional();
 
 export const CommentSchema = z.object({
+  privateRequest: z.literal(true).optional(),
   connectorTrace: ConnectorTraceSchema.optional(),
   connectorPrompt: ConnectorPromptSchema.optional(),
   id: z.string(),
