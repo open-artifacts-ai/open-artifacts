@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.564.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.563.0...v0.564.0) (2026-12-20)
+
+
+### Features
+
+* **contract:** export hosted flags and verify rollout invariants before merge ([#5381](https://github.com/open-artifacts-ai/open-artifacts/issues/5381)) ([1fd8e2c](https://github.com/open-artifacts-ai/open-artifacts/commit/1fd8e2c0fbd23f4c943e45f6ff78502794d093fd))
+
 ## [0.563.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.562.0...v0.563.0) (2026-12-20)
 
 
