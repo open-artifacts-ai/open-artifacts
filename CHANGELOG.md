@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.554.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.553.0...v0.554.0) (2026-12-20)
+
+
+### Features
+
+* **desktop:** show all supported apps and T3 Code/Pi recovery in onboarding and connectors ([#5310](https://github.com/open-artifacts-ai/open-artifacts/issues/5310)) ([#5357](https://github.com/open-artifacts-ai/open-artifacts/issues/5357)) ([57aa252](https://github.com/open-artifacts-ai/open-artifacts/commit/57aa252129ee388b15838d7a311d376bd0912585))
+
 ## [0.553.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.6...v0.553.0) (2026-12-20)
 
 
