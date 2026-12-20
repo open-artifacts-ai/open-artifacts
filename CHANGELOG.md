@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.570.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.569.0...v0.570.0) (2026-12-20)
+
+
+### Features
+
+* **mcp,ai:** OA Instance Config MCP backend slice 1 behind mcp.instance_config ([#5431](https://github.com/open-artifacts-ai/open-artifacts/issues/5431)) ([#5433](https://github.com/open-artifacts-ai/open-artifacts/issues/5433)) ([9c077f8](https://github.com/open-artifacts-ai/open-artifacts/commit/9c077f8c7984687ef9fd1bf156b236483b7c4653))
+
+## [0.569.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.568.0...v0.569.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** route workspace and private reads through registered MCP handlers ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5438](https://github.com/open-artifacts-ai/open-artifacts/issues/5438)) ([7ecbfc5](https://github.com/open-artifacts-ai/open-artifacts/commit/7ecbfc5c4bceb717b7d32b46ae39c47239c497c6))
+
 ## [0.568.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.567.0...v0.568.0) (2026-12-20)
 
 

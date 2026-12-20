@@ -1220,7 +1220,14 @@ describe("tool manifest", () => {
       ),
     );
     expect(manifest.map((t) => t.name).sort()).toEqual(
-      [...SPACES_TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
+      [
+        ...SPACES_TOOLS,
+        ...BUS_TOOLS,
+        ...GITHUB_TOOLS,
+        "inspect_instance_config",
+        "manage_connectors",
+        "propose_instance_change",
+      ].sort(),
     );
   });
 
@@ -1485,7 +1492,7 @@ describe("MCP tool annotations (#4216)", () => {
         GITHUB_APP_ID: "123",
         GITHUB_APP_PRIVATE_KEY: "fixture",
         FLAG_OVERRIDES:
-          "memory.enabled=1,artifacts.esigning=1,artifacts.pdf_export=1,streams.enabled=1,slides.enabled=1",
+          "memory.enabled=1,artifacts.esigning=1,artifacts.pdf_export=1,streams.enabled=1,slides.enabled=1,mcp.instance_config=1",
       }),
     });
     const { tools } = await c.listTools();
@@ -1521,6 +1528,7 @@ describe("MCP tool annotations (#4216)", () => {
       "move_artifact_folder",
       "move_artifacts_folder",
       "move_folder",
+      "manage_connectors",
     ]);
     const expectedIdempotentWrites = new Set([
       "design_create",
@@ -1537,6 +1545,7 @@ describe("MCP tool annotations (#4216)", () => {
       "withdraw_signature_request",
       "attach_artifact",
       "detach_artifact",
+      "propose_instance_change",
     ]);
 
     for (const t of tools) {

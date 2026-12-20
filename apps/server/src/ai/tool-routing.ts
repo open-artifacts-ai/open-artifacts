@@ -10,6 +10,7 @@ import { spacesOn } from "../services/spaces.js";
 import type { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
+import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import {
   type CatalogTool,
@@ -46,6 +47,7 @@ export function localTools(
       flags,
     ),
     ...(flags ? workspaceReadTools(ctx.env, flags) : []),
+    ...instanceConfigToolDefinitions(flags),
   ];
 }
 
