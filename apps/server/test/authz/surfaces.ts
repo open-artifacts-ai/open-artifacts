@@ -784,6 +784,22 @@ export const SURFACES: readonly Surface[] = [
     ),
     fixture: "slides",
   },
+  // #5256: real-time Live Presentation control (gated behind slides.live_present).
+  {
+    ...rest(
+      "rest live presentation",
+      "publish",
+      [`POST ${ARTS}/presentation`],
+      exact(
+        "POST",
+        (id) => `${A(id)}/presentation`,
+        () => ({ body: {} }),
+        badRequest,
+        (r) => r.status === 403 && r.code === "forbidden",
+      ),
+    ),
+    fixture: "slides",
+  },
   // #4143 Slice 3: real-time multi-editor WebSocket room (interactive Owner/Editor only).
   withReal(
     rest(

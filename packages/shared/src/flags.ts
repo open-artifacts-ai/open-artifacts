@@ -20,6 +20,7 @@ import { z } from "zod";
  * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
+ * `slides.live_present`: Real-time Live Presentation mode for native Slides (#5256).
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
@@ -128,6 +129,8 @@ export const MEMORY_FLAG = "memory.enabled" as const;
 export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
 /** Runtime flag key for manual editing on Slide artifacts (#4232, requires `slides.enabled`). */
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
+/** Runtime flag key for real-time Live Presentation mode on Slide artifacts (#5256). */
+export const SLIDES_LIVE_PRESENT_FLAG = "slides.live_present" as const;
 /** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
 export const ANALYTICS_ONBOARDING_FLAG = "analytics.onboarding" as const;
@@ -195,6 +198,7 @@ export const RUNTIME_FLAGS = [
   DESIGN_HTML_ARTBOARDS_FLAG,
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
+  SLIDES_LIVE_PRESENT_FLAG,
   "folders.enabled",
   "comments.ask_cards_v2",
   "comments.permalinks",
@@ -282,6 +286,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [DESIGN_HTML_ARTBOARDS_FLAG]: false,
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
+  [SLIDES_LIVE_PRESENT_FLAG]: false,
   "folders.enabled": true,
   "comments.ask_cards_v2": true,
   "comments.permalinks": false,
@@ -348,6 +353,7 @@ export const RuntimeFlagsSchema = z.object({
   [DESIGN_HTML_ARTBOARDS_FLAG]: z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
+  [SLIDES_LIVE_PRESENT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "comments.permalinks": z.boolean().default(false),
@@ -497,6 +503,7 @@ export const RUNTIME_FLAG_CATALOG: {
     stage: "preview",
     requires: ["slides.enabled"],
   },
+  [SLIDES_LIVE_PRESENT_FLAG]: { tier: "internal" },
   "folders.enabled": {
     tier: "beta",
     title: "Folders",

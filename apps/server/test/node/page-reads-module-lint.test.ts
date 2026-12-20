@@ -122,6 +122,7 @@ const API = [
   "apnsApprovalOption",
   "applyInlineEdit",
   "applyInlineEditSource",
+  "applyLivePresentationAction",
   "applySlidesEdit",
   "artifactColumns",
   "askExistsInStore",

@@ -11,6 +11,7 @@ import {
   dataResetLimit,
   dataResetTooLargeMessage,
   isId,
+  LivePresentationActionSchema,
   METHOD_CAPABILITY,
   newId,
   PRESENCE_COOKIE,
@@ -18,6 +19,7 @@ import {
   type RateKey,
   RUNTIME_PARAMS,
   type RuntimeMethod,
+  SLIDES_LIVE_PRESENT_FLAG,
   StorageKeyNameSchema,
   VIEWER_PRESENCE_FLAG,
   type Visibility,
@@ -65,7 +67,11 @@ import { cappedJson, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
-import { agentProfile, readDocState } from "../page-reads/index.js";
+import {
+  agentProfile,
+  applyLivePresentationAction,
+  readDocState,
+} from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { publicName } from "../services/agent-display.js";
 import { hidesAgents } from "../services/artifacts.js";
@@ -85,6 +91,10 @@ import {
   runtimeStub,
 } from "./do.js";
 import {
+  EVENTS_LIVE_PRESENT_HEADER,
+  EVENTS_LIVE_PRESENT_USER_HEADER,
+} from "./live-presentation.js";
+import {
   EVENTS_PING_HEADER,
   VIEWER_PRESENCE_HEADER,
   viewerPresenceHeader,
@@ -100,6 +110,8 @@ const QUERY = `${COL}/query`;
 const DOC = `${COL}/:doc`;
 const SUBSCRIBE = `${ART}/data-subscribe`;
 const EVENTS = `${ART}/events`;
+const PRESENTATION = `${ART}/presentation`;
+const MAX_PRESENTATION_BODY = 4 * 1024;
 const PROFILE = `${ART}/agent-profile`;
 const DOC_SOCKET = `${ART}/doc`;
 const DOC_STATE = `${ART}/doc/state`;
@@ -679,7 +691,8 @@ export function mountRuntime(app: AppType): void {
     let newPresenceId: string | undefined;
     const flags = !isEmbedRequest(c.req.raw)
       ? await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
-          allowStale: !capsOf(r.artifact.capabilities).agent,
+          allowStale:
+            !capsOf(r.artifact.capabilities).agent && r.artifact.slides !== 1,
         })
       : undefined;
     if (
@@ -692,6 +705,19 @@ export function mountRuntime(app: AppType): void {
       can(r.level, "publish", accessCtx(who, r))
     )
       presence[EVENTS_AGENT_HEADER] = "1";
+    if (
+      flags?.[SLIDES_LIVE_PRESENT_FLAG] &&
+      r.artifact.slides === 1 &&
+      r.artifact.doc !== 1
+    ) {
+      presence[EVENTS_LIVE_PRESENT_HEADER] = "1";
+      const fu = flagUserOf(who);
+      presence[EVENTS_LIVE_PRESENT_USER_HEADER] = JSON.stringify({
+        id: fu.id,
+        role: fu.role,
+        emailDomain: fu.email.split("@")[1]?.toLowerCase() ?? "",
+      });
+    }
     if (flags?.[VIEWER_PRESENCE_FLAG]) {
       let identity = actor;
       if (who.kind !== "user") {
@@ -738,6 +764,23 @@ export function mountRuntime(app: AppType): void {
       headers,
       webSocket: upgrade.webSocket,
     });
+  });
+
+  // #5256: real-time Live Presentation control behind Quonfig
+  // `slides.live_present` (owner/editor only; viewers, guests, and anonymous rejected).
+  app.post(PRESENTATION, async (c) => {
+    const artifactId = c.req.param("id") ?? "";
+    if (!isId(artifactId)) throw new ApiError("not_found", "Not found");
+    const who: Caller =
+      c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
+    const presentation = await applyLivePresentationAction(
+      c.env,
+      who,
+      artifactId,
+      () => cappedJson(c, LivePresentationActionSchema, MAX_PRESENTATION_BODY),
+      execCtx(c),
+    );
+    return c.json({ presentation });
   });
 
   // The collaborative doc's room socket (#1100), served by the DocRoom DO.

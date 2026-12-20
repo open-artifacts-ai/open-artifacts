@@ -64,6 +64,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "design.html_artboards": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
+      "slides.live_present": false,
       "folders.enabled": true,
       "comments.ask_cards_v2": true,
       "comments.permalinks": false,

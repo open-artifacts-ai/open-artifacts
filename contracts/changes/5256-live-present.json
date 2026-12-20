@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "apps/server/test/live-presentation.5256.test.ts covers slides.live_present flag-off 404/silent /events fail-closed behavior, hosted and self-hosted modes, can.edit authz, strict payload validation with zero presenterNotes leakage, signed-in and public /events broadcasts, late-joiner snapshot sync, viewerCount excluding non-/events sockets, DO hibernation survival, presenter handoff, 5-minute idle auto-expiry alarm without clobbering earlier alarms, lazy expiry, and access revocation.",
+  "changes": ["add routes POST /api/v1/artifacts/:id/presentation"]
+}
