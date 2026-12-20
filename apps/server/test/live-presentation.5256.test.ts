@@ -1258,4 +1258,134 @@ describe("Live Presentation room & API (#5256 Slice 1)", () => {
 
     audience.ws.close(1000);
   });
+
+  it("re-evaluates current session in onAlarm when Bob takes over during Alice's pending flag check", async () => {
+    const id = await publishDeck("team");
+    await putShare(FLAG_ON_ENV, owner.member, id, {
+      email: editor.email,
+      role: "editor",
+    });
+    const stub = doStub(FLAG_ON_ENV, id);
+    const t0 = Date.now() + 60_000;
+    const tBob = t0 + 10_000;
+
+    await inDo(stub, async (instance, state) => {
+      state.storage.sql.exec("delete from index_job");
+      await state.storage.deleteAlarm();
+      instance.now = () => t0;
+      let interceptAlice = false;
+      let tookOver = false;
+      instance.livePresentFlagCheck = async (user) => {
+        if (interceptAlice && user?.id === owner.userId && !tookOver) {
+          tookOver = true;
+          // Simulate Bob taking over while Alice's alarm flag check is pending.
+          instance.now = () => tBob;
+          const takeover = await instance.livePresentationAction(
+            { action: "start", index: 1, step: 0, blank: false },
+            { userId: editor.userId, name: "Bob Remote", role: "member" },
+          );
+          expect(takeover.ok).toBe(true);
+          return false;
+        }
+        return user?.id === editor.userId || user?.id === owner.userId;
+      };
+      const started = await instance.livePresentationAction(
+        { action: "start", index: 0, step: 0, blank: false },
+        { userId: owner.userId, name: "Alice Presenter", role: "owner" },
+      );
+      expect(started.ok).toBe(true);
+
+      interceptAlice = true;
+      await instance.alarm();
+      expect(tookOver).toBe(true);
+      expect(await state.storage.getAlarm()).toBe(
+        tBob + LIVE_PRESENTATION_IDLE_MS,
+      );
+    });
+  });
+
+  it("detaches viewers removed from targeted rollouts and refuses snapshots when presenter flag is off", async () => {
+    const id = await publishDeck("public");
+    const stub = doStub(FLAG_ON_ENV, id);
+    const t0 = Date.now() + 60_000;
+    const enabledUsers = new Set<string>([
+      owner.userId,
+      viewer.userId,
+      stranger.userId,
+    ]);
+
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0;
+      instance.livePresentFlagCheck = async (user) =>
+        user?.id !== undefined && enabledUsers.has(user.id);
+    });
+
+    const startRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "start",
+      index: 0,
+    });
+    const started = LivePresentationResponseSchema.parse(
+      await startRes.json(),
+    ).presentation;
+    if (!started) throw new Error("expected started");
+
+    const sockViewer = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await sockViewer.next()).type).toBe("hello");
+    expect(await sockViewer.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: { viewerCount: 1 },
+    });
+
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0 + 100;
+    });
+    const sockStranger = await openEvents(FLAG_ON_ENV, id, stranger);
+    expect((await sockStranger.next()).type).toBe("hello");
+    expect(await sockStranger.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: { viewerCount: 2 },
+    });
+
+    // Remove stranger from targeted rollout while owner & viewer stay enabled.
+    enabledUsers.delete(stranger.userId);
+    const strangerBefore = stranger ? sockStranger.frames.length : 0;
+
+    // Flush coalesced update: stranger MUST be detached, excluded from viewerCount, and receive 0 frames.
+    await inDo(stub, async (instance) => {
+      instance.now = () => t0 + LIVE_PRESENT_VIEWER_COUNT_COALESCE_MS;
+      await instance.alarm();
+    });
+    expect(sockStranger.frames.length).toBe(strangerBefore);
+
+    // Next sync broadcasts viewerCount: 1 to viewer only (never to removed stranger).
+    const syncRes = await postPresent(FLAG_ON_ENV, id, owner.cookie, {
+      action: "sync",
+      sessionId: started.sessionId,
+      expectedVersion: started.version,
+      index: 1,
+    });
+    expect(syncRes.status).toBe(200);
+    expect(
+      LivePresentationResponseSchema.parse(await syncRes.json()).presentation
+        ?.viewerCount,
+    ).toBe(1);
+    expect(await sockViewer.next()).toMatchObject({
+      type: "live_presentation",
+      presentation: { index: 1, viewerCount: 1 },
+    });
+    expect(sockStranger.frames.length).toBe(strangerBefore);
+
+    // Disable presenter (owner) while a reconnecting viewer (viewer) remains enabled:
+    // onConnect MUST NOT admit or serve an unexpirable snapshot.
+    enabledUsers.delete(owner.userId);
+    const lateViewer = await openEvents(FLAG_ON_ENV, id, viewer);
+    expect((await lateViewer.next()).type).toBe("hello");
+    expect(
+      lateViewer.frames.filter((f) => f.type === "live_presentation"),
+    ).toEqual([]);
+
+    sockViewer.ws.close(1000);
+    sockStranger.ws.close(1000);
+    lateViewer.ws.close(1000);
+  });
 });
