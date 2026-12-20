@@ -2501,10 +2501,12 @@ function ThreadCard({
   const allProblems = useMemo(() => newProblems(t.comments), [t.comments]);
   // Thread followers share the notification menu with explicit mentions.
   const rm = useAgentRemoval(t, api);
+  // Assistant belongs only in the draft's explicit mention recipients.
+  const followers = (t.agents ?? []).filter((a) => !isHostedAiAgent(a));
   const notifyBase =
     !api.guest && !api.capped
       ? {
-          recipients: (t.agents ?? []).map<NotifyRecipient>((a) => ({
+          recipients: followers.map<NotifyRecipient>((a) => ({
             key: a.key,
             name: a.name,
             sub: "gets replies",
@@ -2523,12 +2525,12 @@ function ThreadCard({
             canTick: true,
           })),
           excluded: new Set<string>(
-            (t.agents ?? [])
+            followers
               .filter((a) => a.removed === true || a.key === rm.gone?.key)
               .map((a) => a.key),
           ),
           onToggle: (key: string) => {
-            const a = (t.agents ?? []).find((x) => x.key === key);
+            const a = followers.find((x) => x.key === key);
             if (!a) return;
             const removed = a.removed === true || a.key === rm.gone?.key;
             rm.run(a, !removed);

@@ -7,6 +7,7 @@ import {
   type MemoryProposalMeta,
   newId,
 } from "@oa/shared";
+import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
 import {
   COMMENTS_MAX_BYTES,
   COMMENTS_MAX_REPLIES,
@@ -1652,6 +1653,11 @@ export function takeThreadReply(
   for (const r of rows) {
     if (room <= 0) break;
     if (exclude.has(r.key) || (skipPage && r.page === 1)) continue;
+    const identity = r.identity
+      ? (JSON.parse(r.identity) as StoredIdentity)
+      : undefined;
+    // Mention-only participants spend no reply quota and need no hold.
+    if (isHostedAiAgentKey(r.key) || isHostedAiIdentity(identity)) continue;
     sql.exec(
       `insert into comment_reply_notices (thread_id, key, last_at, prev_at, n) values (?, ?, ?, null, 1)
        on conflict (thread_id, key) do update set prev_at = last_at, last_at = excluded.last_at, n = n + 1`,
@@ -1660,9 +1666,6 @@ export function takeThreadReply(
       at,
     );
     room--;
-    const identity = r.identity
-      ? (JSON.parse(r.identity) as StoredIdentity)
-      : undefined;
     if (hold && r.owner !== hold.author)
       addHeld(
         sql,
