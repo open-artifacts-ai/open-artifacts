@@ -289,9 +289,11 @@ function AccessSignIn({
 
 /** A button that reads as a link inside a sentence. */
 const INLINE_LINK = {
-  color: "var(--oa-accent)",
+  color: "var(--oa-accent-fg)",
   textDecoration: "underline",
 } as const;
+const LINK_FOCUS =
+  "rounded-[var(--oa-radius-sm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]";
 
 /**
  * Google signs the company in; emailed codes cover the trial and invited
@@ -510,8 +512,13 @@ function HostedSignIn({
               </div>
             )}
             {accessButton}
-            <p style={{ margin: "16px 0 0", fontSize: 13 }}>
-              <Link to={SIGN_IN_PAGE as string} search={{ next }}>
+            <p style={{ margin: "16px 0 0", fontSize: "var(--oa-text-sm)" }}>
+              <Link
+                to={SIGN_IN_PAGE as string}
+                search={{ next }}
+                style={INLINE_LINK}
+                className={LINK_FOCUS}
+              >
                 <span aria-hidden="true">‹ </span>Back to sign in
               </Link>
             </p>
@@ -615,8 +622,13 @@ function HostedSignIn({
     return (
       <>
         {step === "email" && (
-          <p style={{ margin: "0 0 12px", fontSize: 13 }}>
-            <Link to={SIGN_IN_PAGE as string} search={{ next }}>
+          <p style={{ margin: "0 0 12px", fontSize: "var(--oa-text-sm)" }}>
+            <Link
+              to={SIGN_IN_PAGE as string}
+              search={{ next }}
+              style={INLINE_LINK}
+              className={LINK_FOCUS}
+            >
               <span aria-hidden="true">‹ </span>Back
             </Link>
           </p>
@@ -640,7 +652,7 @@ function HostedSignIn({
             {domain
               ? `Have ${/^[aeiou]/i.test(domain) ? "an" : "a"} ${domain} account?`
               : "Have a work Google account?"}{" "}
-            <a href={googleHref} style={INLINE_LINK}>
+            <a href={googleHref} style={INLINE_LINK} className={LINK_FOCUS}>
               Continue with Google
             </a>
             .{domain ? ` Codes don't go to ${domain} addresses.` : ""}
@@ -702,7 +714,7 @@ function HostedSignIn({
           data-invited-help=""
           style={{
             margin: "12px 0 0",
-            fontSize: 13,
+            fontSize: "var(--oa-text-sm)",
             color: "var(--oa-text-muted)",
           }}
         >
@@ -718,7 +730,7 @@ function HostedSignIn({
             borderTop: "1px solid var(--oa-divider)",
           }}
         >
-          <p style={{ margin: "0 0 12px", fontSize: 13 }}>
+          <p style={{ margin: "0 0 12px", fontSize: "var(--oa-text-sm)" }}>
             {google && extraOAuth.length === 0
               ? "No Google account? We'll email you a login code."
               : "Prefer an email code? We'll email you a login code."}

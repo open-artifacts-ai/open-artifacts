@@ -1,35 +1,16 @@
 /* #3846 Shared Memory UI styles — ported from DoR K1HXhLzgqsb4pV48 (Studio tokens). */
 
-:root {
-  --oa-mem-danger-bg: #be2f1c;
-  --oa-mem-danger-hover-bg: #a32515;
-  --oa-mem-danger-fg: #ffffff;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --oa-mem-danger-bg: #b91c1c;
-    --oa-mem-danger-hover-bg: #991b1b;
-    --oa-mem-danger-fg: #ffffff;
-  }
-}
-
-:root[data-theme="dark"] {
-  --oa-mem-danger-bg: #b91c1c;
-  --oa-mem-danger-hover-bg: #991b1b;
-  --oa-mem-danger-fg: #ffffff;
-}
-
 .oa-mem-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border-radius: 999px;
-  padding: 1px 8px;
-  font-size: 11.5px;
+  gap: var(--oa-space-1);
+  min-height: 18px;
+  border-radius: var(--oa-radius-sm);
+  padding: 1px 6px;
+  font-size: var(--oa-text-xs);
   font-weight: 500;
   white-space: nowrap;
-  line-height: 1.5;
+  line-height: 1.2;
   flex-shrink: 0;
 }
 
@@ -47,37 +28,34 @@
 .oa-mem-badge-main {
   background: var(--oa-sunken);
   color: var(--oa-text-2);
-  border: 1px solid var(--oa-divider);
 }
 
 .oa-mem-badge-sealed {
   background: var(--oa-sunken);
   color: var(--oa-text-2);
-  border: 1px solid var(--oa-divider);
 }
 
 .oa-mem-badge-rec {
   background: var(--oa-sunken);
   color: var(--oa-text-2);
-  border: 1px solid var(--oa-divider);
   font-family: var(--oa-font-mono);
-  font-size: 11px;
+  font-size: var(--oa-text-xs);
 }
 
 .oa-mem-badge-decided {
   background: var(--oa-success-soft);
   color: var(--oa-success-fg);
   font-family: var(--oa-font-mono);
-  font-size: 11px;
+  font-size: var(--oa-text-xs);
 }
 
 /* Segmented filter control (Settings > Connections All / Main / Memory) */
 .oa-mem-seg {
   display: inline-flex;
   flex-wrap: wrap;
-  background: var(--oa-sunken);
-  border: 1px solid var(--oa-divider);
-  border-radius: 6px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-border-strong);
+  border-radius: var(--oa-radius-md);
   padding: 2px;
   gap: 2px;
   max-width: 100%;
@@ -87,10 +65,11 @@
   border: 0;
   background: transparent;
   color: var(--oa-text-muted);
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   font-weight: 500;
-  padding: 4px 9px;
-  border-radius: 4px;
+  height: 22px;
+  padding: 0 var(--oa-space-2);
+  border-radius: var(--oa-radius-sm);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -102,22 +81,28 @@
   color: var(--oa-text);
 }
 
+.oa-mem-seg button:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
 .oa-mem-seg button.active {
   background: var(--oa-surface);
   color: var(--oa-text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: inset 0 0 0 1px var(--oa-border-strong);
 }
 
 /* Sealed Memory folder card & controls */
 .oa-mem-folder-card {
   background: var(--oa-surface);
-  border: 1px solid var(--oa-divider);
-  border-radius: 10px;
-  padding: 16px 18px;
+  border: 0;
+  border-radius: var(--oa-radius-lg);
+  padding: var(--oa-space-4) 18px;
   display: grid;
   gap: 14px;
   min-width: 0;
   position: relative;
+  box-shadow: var(--oa-shadow-1);
 }
 
 .oa-mem-folder-bar {
@@ -125,22 +110,22 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: var(--oa-space-2) var(--oa-space-3);
 }
 
 .oa-mem-folder-title-wrap {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--oa-space-2);
   min-width: 0;
 }
 
 .oa-mem-folder-title-wrap h1 {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--oa-text-xl);
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.025em;
   color: var(--oa-text);
 }
 
@@ -148,53 +133,79 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 6px;
-  border: 1px solid var(--oa-border);
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   color: var(--oa-text);
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  transition: border-color var(--oa-duration-fast) var(--oa-ease);
+}
+
+.oa-mem-btn-sm {
+  height: 24px;
+  padding: 0 var(--oa-space-2);
+  border-radius: var(--oa-radius-sm);
+  font-size: var(--oa-text-xs);
 }
 
 .oa-mem-btn:hover:not(:disabled) {
-  border-color: var(--oa-border-strong);
   background: var(--oa-surface-2);
+  border-color: var(--oa-text-muted);
+}
+
+.oa-mem-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 
 .oa-mem-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+  background: var(--oa-sunken);
+  border-color: var(--oa-text-muted);
+  color: var(--oa-text-muted);
+  cursor: default;
 }
 
 .oa-mem-btn-danger {
-  border-color: var(--oa-mem-danger-bg);
-  background: var(--oa-mem-danger-bg);
-  color: var(--oa-mem-danger-fg);
+  border-color: var(--oa-danger);
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
 }
 
 .oa-mem-btn-danger:hover:not(:disabled) {
-  border-color: var(--oa-mem-danger-hover-bg);
-  background: var(--oa-mem-danger-hover-bg);
-  color: var(--oa-mem-danger-fg);
+  border-color: var(--oa-danger);
+  background: var(--oa-danger-soft);
+  box-shadow: inset 0 0 0 1px var(--oa-danger);
+  color: var(--oa-danger);
+}
+
+.oa-mem-btn-danger:disabled {
+  background: var(--oa-sunken);
+  border-color: var(--oa-text-muted);
+  color: var(--oa-text-muted);
 }
 
 /* Inline revoke confirmation banner inside Connected apps (DoR K1HXhLzgqsb4pV48) */
 .oa-mem-confirm-banner {
-  border-radius: 8px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-danger);
   background: var(--oa-danger-soft);
-  padding: 10px 12px;
+  padding: 10px var(--oa-space-3);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  font-size: 12.5px;
+  gap: var(--oa-space-2) var(--oa-space-3);
+  font-size: var(--oa-text-sm);
+}
+
+.oa-mem-confirm-banner .oa-mem-btn:not(.oa-mem-btn-danger) {
+  border-color: var(--oa-text-muted);
 }
 
 .oa-mem-confirm-banner b {
@@ -217,7 +228,7 @@
   border: 0;
   background: transparent;
   padding: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-accent-fg);
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -225,13 +236,19 @@
   white-space: nowrap;
 }
 
+.oa-mem-link:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+  border-radius: var(--oa-radius-sm);
+}
+
 /* Locked Share popover (Dec 5 pick) */
 .oa-mem-share-lock-pop {
-  border-radius: 8px;
+  border-radius: var(--oa-radius-lg);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   box-shadow: var(--oa-shadow-2);
-  padding: 12px 14px;
+  padding: var(--oa-space-3) 14px;
   display: grid;
   gap: 6px;
 }
@@ -257,16 +274,16 @@
 
 .oa-mem-share-lock-pop p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text-2);
 }
 
 /* Always-on & project scope capacity meter */
 .oa-mem-meter-box {
-  border-radius: 8px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-divider);
   background: var(--oa-surface-2);
-  padding: 10px 12px;
+  padding: 10px var(--oa-space-3);
   display: grid;
   gap: 6px;
 }
@@ -277,7 +294,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 4px 10px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
 }
 
 .oa-mem-meter-top b {
@@ -306,7 +323,7 @@
   height: 100%;
   border-radius: 999px;
   background: var(--oa-accent);
-  transition: width 180ms ease;
+  transition: width var(--oa-duration) var(--oa-ease);
 }
 
 .oa-mem-meter-fill.warn {
@@ -322,18 +339,18 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 4px 12px;
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
 
 /* Scope cap warning strip */
 .oa-mem-warn-strip {
-  border-radius: 8px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-warning);
   background: var(--oa-warning-soft);
   color: var(--oa-text);
   padding: 9px 11px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   display: grid;
   gap: 2px;
 }
@@ -344,7 +361,7 @@
 
 /* First-run empty state */
 .oa-mem-empty-box {
-  border-radius: 8px;
+  border-radius: var(--oa-radius-lg);
   border: 1px solid var(--oa-divider);
   background: var(--oa-surface);
   padding: 18px 14px;
@@ -354,20 +371,20 @@
 }
 
 .oa-mem-empty-box b {
-  font-size: 13.5px;
+  font-size: var(--oa-text-md);
   color: var(--oa-text);
 }
 
 .oa-mem-empty-box p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text-muted);
 }
 
 /* Projects & memory item lists */
 .oa-mem-sub-label {
   font-family: var(--oa-font-mono);
-  font-size: 11px;
+  font-size: var(--oa-text-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -459,7 +476,7 @@
 
 .oa-mem-item-right {
   font-family: var(--oa-font-mono);
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
   white-space: nowrap;
   flex: none;
@@ -467,7 +484,7 @@
 
 /* Tap-confirm always-on Ask card (1-click, NO Decide button, NO green outline on unselected rec) */
 .oa-mem-ask-card {
-  border-radius: 10px;
+  border-radius: var(--oa-radius-lg);
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   padding: 14px;
@@ -488,7 +505,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text-muted);
 }
 
@@ -499,26 +516,26 @@
 
 .oa-mem-ask-q {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--oa-text-md);
   font-weight: 600;
   color: var(--oa-text);
   line-height: 1.35;
 }
 
 .oa-mem-rule-quote {
-  border-radius: 6px;
+  border-radius: var(--oa-radius-md);
   border: 1px solid var(--oa-divider);
   background: var(--oa-sunken);
   padding: 9px 11px;
   display: grid;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text);
 }
 
 .oa-mem-rule-quote small {
   font-family: var(--oa-font-mono);
-  font-size: 11.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
 
@@ -542,8 +559,8 @@
 
 .oa-mem-ask-opt {
   width: 100%;
-  border-radius: 8px;
-  border: 1px solid var(--oa-border);
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-border-strong);
   background: var(--oa-surface);
   padding: 9px 11px;
   display: grid;
@@ -553,19 +570,8 @@
 }
 
 .oa-mem-ask-opt:hover:not(:disabled) {
-  border-color: var(--oa-border-strong);
+  border-color: var(--oa-text-muted);
   background: var(--oa-surface-2);
-}
-
-.oa-mem-ask-opt:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.oa-mem-ask-opt.picked {
-  border-color: var(--oa-success-fg);
-  background: var(--oa-success-soft);
-  box-shadow: inset 0 0 0 1px var(--oa-success-fg);
 }
 
 .oa-mem-ask-opt-top {
@@ -585,6 +591,40 @@
   font-weight: 400;
 }
 
+.oa-mem-ask-opt:disabled {
+  background: var(--oa-sunken);
+  border-color: var(--oa-text-muted);
+  color: var(--oa-text-muted);
+  cursor: not-allowed;
+}
+
+.oa-mem-ask-opt:disabled .oa-mem-ask-opt-top,
+.oa-mem-ask-opt:disabled small {
+  color: var(--oa-text-muted);
+}
+
+.oa-mem-ask-opt.picked {
+  border-color: var(--oa-success-fg);
+  background: var(--oa-success-soft);
+  box-shadow: inset 0 0 0 1px var(--oa-success-fg);
+}
+
+.oa-mem-ask-opt.picked:disabled {
+  background: var(--oa-success-soft);
+  border-color: var(--oa-success-fg);
+  color: var(--oa-text);
+}
+
+.oa-mem-ask-opt.picked:disabled .oa-mem-ask-opt-top,
+.oa-mem-ask-opt.picked:disabled small {
+  color: var(--oa-text);
+}
+
+.oa-mem-ask-opt.picked:disabled .oa-mem-badge-decided {
+  background: var(--oa-success-soft);
+  color: var(--oa-success-fg);
+}
+
 .oa-mem-ask-foot {
   display: flex;
   flex-wrap: wrap;
@@ -601,15 +641,15 @@
 .oa-mem-badge-pending {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
+  gap: var(--oa-space-1);
+  min-height: 18px;
+  padding: 1px 6px;
+  border-radius: var(--oa-radius-sm);
   background: var(--oa-warning-soft);
-  border: 1px solid var(--oa-warning);
   color: var(--oa-warning);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--oa-text-xs);
+  font-weight: 500;
+  line-height: 1.2;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -618,13 +658,14 @@
 .oa-mem-badge-ondemand {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--oa-surface-2);
+  min-height: 18px;
+  padding: 1px 6px;
+  border-radius: var(--oa-radius-sm);
+  background: var(--oa-sunken);
   color: var(--oa-text-muted);
-  font-size: 10.5px;
-  font-weight: 550;
+  font-size: var(--oa-text-xs);
+  font-weight: 500;
+  line-height: 1.2;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -632,9 +673,9 @@
 /* #4383 Section subtitle */
 .oa-mem-sec-sub {
   margin: 0 0 10px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 /* #4383 Pending row left accent bar */
@@ -661,36 +702,45 @@
 
 /* #4383 Drag grip handle */
 .oa-mem-drag-grip {
+  border: 0;
+  background: transparent;
+  padding: 0;
   color: var(--oa-text-muted);
-  opacity: 0.45;
   cursor: grab;
   margin-top: 2px;
   display: grid;
   place-items: center;
+  border-radius: var(--oa-radius-sm);
 }
 
-.oa-mem-item-row-grid:hover .oa-mem-drag-grip {
-  opacity: 0.9;
+.oa-mem-item-row-grid:hover .oa-mem-drag-grip,
+.oa-mem-drag-grip:hover {
+  color: var(--oa-text);
 }
 
 /* #4383 ••• more button */
 .oa-mem-more-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--oa-radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--oa-text-muted);
   display: grid;
   place-items: center;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--oa-text-xs);
   letter-spacing: 1px;
+}
+
+.oa-mem-more-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 
 .oa-mem-item-row-grid:hover .oa-mem-more-btn,
 .oa-mem-more-btn.is-open {
-  border-color: var(--oa-border);
+  border-color: var(--oa-border-strong);
   background: var(--oa-surface);
   color: var(--oa-text);
 }
@@ -699,16 +749,21 @@
 .oa-mem-review-btn {
   display: inline-flex;
   align-items: center;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 6px;
+  height: 24px;
+  padding: 0 var(--oa-space-2);
+  border-radius: var(--oa-radius-sm);
   border: 1px solid var(--oa-warning);
   background: var(--oa-warning-soft);
   color: var(--oa-warning);
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: var(--oa-text-xs);
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.oa-mem-review-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 
 .oa-mem-review-btn-mobile {
@@ -730,13 +785,12 @@
 /* #4383 Row popover menu */
 .oa-mem-row-menu {
   position: absolute;
-  top: 42px; /* below the ••• trigger (12px pad + 26px button + 4px) so it stays visible */
+  top: 40px;
   right: 14px;
   z-index: 30;
   width: 238px;
-  padding: 5px;
-  border-radius: 10px;
-  border: 1px solid var(--oa-border);
+  padding: var(--oa-space-1);
+  border-radius: var(--oa-radius-md);
   background: var(--oa-surface);
   box-shadow: var(--oa-shadow-2);
 }
@@ -745,28 +799,34 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--oa-space-2);
   width: 100%;
+  min-height: 28px;
   border: 0;
   background: transparent;
   color: var(--oa-text);
   text-align: left;
-  padding: 7px 9px;
-  border-radius: 7px;
+  padding: 0 var(--oa-space-2);
+  border-radius: var(--oa-radius-sm);
   font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: var(--oa-text-sm);
+  font-weight: 400;
   cursor: pointer;
 }
 
 .oa-mem-rm-item:hover {
-  background: var(--oa-surface-2);
+  background: var(--oa-sunken);
+}
+
+.oa-mem-rm-item:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: -2px;
 }
 
 .oa-mem-rm-item-amber {
   background: var(--oa-warning-soft);
   color: var(--oa-warning);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .oa-mem-rm-item-danger {
@@ -776,12 +836,12 @@
 .oa-mem-rm-sep {
   height: 1px;
   background: var(--oa-divider);
-  margin: 4px 2px;
+  margin: var(--oa-space-1) 0;
 }
 
 .oa-mem-rm-sub {
   font-family: var(--oa-font-mono);
-  font-size: 10.5px;
+  font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
 
@@ -789,7 +849,19 @@
 .oa-mem-item-row.oa-mem-drop-target {
   background: var(--oa-accent-soft);
   box-shadow: inset 0 0 0 2px var(--oa-accent);
-  border-radius: 9px;
+  border-radius: var(--oa-radius-md);
+}
+
+.oa-mem-drop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px var(--oa-space-2);
+  border-radius: var(--oa-radius-sm);
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  font-size: var(--oa-text-xs);
+  font-weight: 500;
 }
 
 /* #4383 Drag banner */
@@ -797,33 +869,43 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--oa-accent-border, var(--oa-accent));
+  gap: var(--oa-space-2);
+  padding: var(--oa-space-2) var(--oa-space-3);
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-accent);
   background: var(--oa-accent-soft);
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
   color: var(--oa-text);
 }
 
 /* #4383 Toast notification */
 .oa-mem-toast {
   margin-top: 14px;
-  padding: 9px 13px;
-  border-radius: 9px;
-  border: 1px solid var(--oa-accent-border, var(--oa-accent));
+  padding: var(--oa-space-2) var(--oa-space-3);
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-accent);
   background: var(--oa-surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 12.5px;
+  font-size: var(--oa-text-sm);
+}
+
+.oa-mem-toast[data-memory-notice="error"] {
+  border-color: var(--oa-danger);
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+}
+
+.oa-mem-toast[data-memory-notice="error"] .oa-mem-btn:not(.oa-mem-btn-danger) {
+  border-color: var(--oa-text-muted);
 }
 
 /* #4383 Pending meta note */
 .oa-mem-pending-note {
   color: var(--oa-warning);
-  font-weight: 550;
+  font-weight: 500;
 }
 
 /* #4383 Doc icon cell */
@@ -836,10 +918,26 @@
 
 @media (max-width: 480px) {
   .oa-mem-folder-card {
-    padding: 14px 12px;
+    padding: 14px var(--oa-space-3);
+  }
+  .oa-mem-seg button {
+    min-height: 36px;
+    padding: 0 var(--oa-space-3);
+    font-size: var(--oa-text-sm);
   }
   .oa-mem-btn {
-    min-height: 34px;
+    min-height: 36px;
+  }
+  .oa-mem-more-btn {
+    width: 32px;
+    height: 32px;
+  }
+  .oa-mem-row-menu {
+    top: 48px;
+    right: 6px;
+  }
+  .oa-mem-review-btn {
+    height: 32px;
   }
   .oa-mem-item-row,
   .oa-mem-item-link {
@@ -863,10 +961,10 @@
   }
 }
 
-/* #4441: source row dims while its memory is dragged (matches Library dragging source). */
+/* #4441: highlight the source row while dragging without dimming text contrast. */
 .oa-mem-row-dragging {
-  opacity: 0.42;
   background: var(--oa-sunken);
+  box-shadow: inset 0 0 0 1px var(--oa-accent);
 }
 
 /* #4441: the left-rail Memory item is the Global drop target (ring + tint, like a project row). */
@@ -876,7 +974,13 @@
 
 /* Badges are tooltip triggers (#4448): show a visible ring on keyboard focus. */
 .oa-mem-badge:focus-visible,
-.oa-mem-badge-ondemand:focus-visible {
-  outline: 2px solid var(--oa-focus-ring, currentColor);
+.oa-mem-badge-ondemand:focus-visible,
+.oa-mem-item-link:focus-visible,
+.oa-mem-item-title-line:focus-visible,
+.oa-mem-crumb:focus-visible,
+.oa-mem-drag-grip:focus-visible,
+.oa-mem-ask-opt:focus-visible {
+  outline: 2px solid var(--oa-focus);
   outline-offset: 2px;
+  border-radius: var(--oa-radius-sm);
 }
