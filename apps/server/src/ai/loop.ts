@@ -39,6 +39,7 @@ import {
 } from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import { TurnImages } from "./images.js";
+import { executeCommentTool, isCommentTool } from "./mcp-comment-tools.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
 import {
   getHostedAiMeter,
@@ -856,6 +857,10 @@ export async function runHostedAiTurn(
           )
         ) {
           content = "A new user request is required before making changes.";
+        } else if (route?.kind === "local" && isCommentTool(action.name)) {
+          content = serializeToolResult(
+            await executeCommentTool(ctx, action.name, action.arguments),
+          );
         } else if (route?.kind === "local" && isBusRead(action.name)) {
           content = serializeToolResult(
             await executeBusRead(ctx, action.name, action.arguments),

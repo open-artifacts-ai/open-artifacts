@@ -10,6 +10,7 @@ import type { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
 import { busReadDefinition, isBusRead } from "./bus-reads.js";
+import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import {
   type CatalogTool,
@@ -63,6 +64,7 @@ function localCatalog(
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
     if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
+    if (t.registry === "mcp" && commentToolAvailable(flags, t.name)) return [t];
     if (usesMcpRead(t.name))
       return localReadAvailable(env, flags, t) ? [t] : [];
     const fn = handlers.get(t.name);

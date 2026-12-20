@@ -13,6 +13,8 @@ import { rememberRecord } from "../src/ai/data-authoring.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
+import { executeCommentTool } from "../src/ai/mcp-comment-tools.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import {
   executeHostedAiTool,
   type HostedAiToolContext,
@@ -86,6 +88,173 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     executeHostedAiTool(ctx, "create_folder", data);
   const rename = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
     executeHostedAiTool(ctx, "rename_folder", data);
+  it("uses the registered collaboration tools as Assistant, including Ask placement and reversible reactions (#5429)", async () => {
+    const flags = `${on},ai.tool_search=true,ai.connectors=false`;
+    const ctx = context(actor, hosted, flags);
+    const tools = async (c: HostedAiToolContext) =>
+      turnCatalog(c, await runtimeFlags(c.env, c.user), []).allowed;
+    const available = await tools(ctx);
+    const create = async (ownerCookie: string) => {
+      const response = await api(
+        app as never,
+        R.artifacts,
+        ownerCookie,
+        {
+          method: "POST",
+          body: {
+            title: "Decision board",
+            format: "html",
+            content: '<section data-oa-ask="choice"></section>',
+            visibility: "private",
+            comments: "signed-in",
+          },
+        },
+        ctx.env,
+      );
+      expect(response.status).toBe(201);
+      return (await response.json<{ id: string }>()).id;
+    };
+    const id = await create(cookie);
+    const foreign = await create(bobCookie);
+    const post = await executeHostedAiTool(ctx, "add_comment", {
+      id,
+      body: "Private question",
+      ask: {
+        question: "Which title?",
+        options: [
+          { id: "first", label: "One" },
+          { id: "second", label: "Two" },
+        ],
+        to: [{ key: "me" }],
+      },
+    });
+    expect(post.ok, JSON.stringify(post.output)).toBe(true);
+    const posted = ctx.effects.postedComments[0];
+    if (!posted) throw Error("Missing Ask");
+    const { threadId, commentId } = posted;
+    const react = { id, threadId, commentId, emoji: "👀" };
+    const placement = {
+      id,
+      key: "choice",
+      homeArtifactId: id,
+      threadId,
+      commentId,
+    };
+    const changes = [
+      ["react_to_comment", react],
+      ["place_ask", placement],
+      ["resolve_comment", { id, threadId, verbose: true }],
+    ] as const;
+    const denied = context(other, hosted, flags);
+    for (const [name, args] of changes) {
+      expect(available.has(name), name).toBe(true);
+      expect((await executeCommentTool(denied, name, args)).ok, name).toBe(
+        false,
+      );
+      for (const disabled of [
+        on,
+        "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=false",
+        "agents.hosted_ai=false,ai.tool_search=true,ai.guarded_authoring=true",
+      ]) {
+        const off = context(actor, hosted, disabled);
+        expect((await tools(off)).has(name)).toBe(false);
+        expect((await executeCommentTool(off, name, args)).ok).toBe(false);
+      }
+    }
+    for (const extra of [
+      { homeArtifactId: foreign },
+      { id: foreign },
+      { key: "!" },
+    ])
+      expect(
+        (await executeCommentTool(ctx, "place_ask", { ...placement, ...extra }))
+          .ok,
+      ).toBe(false);
+    expect(
+      (
+        await executeCommentTool(ctx, "react_to_comment", {
+          ...react,
+          emoji: "x",
+        })
+      ).ok,
+    ).toBe(false);
+    for (const name of [
+      "withdraw_ask",
+      "remove_ask_slot",
+      "delete_artifact",
+      "edit_comment",
+    ]) {
+      expect(available.has(name)).toBe(false);
+      expect((await executeCommentTool(ctx, name, placement)).ok).toBe(false);
+    }
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+    for (const [name, args] of changes) {
+      const outcome = await executeCommentTool(ctx, name, args);
+      expect(outcome.ok, name).toBe(true);
+      expect(outcome.output.content).toContain(
+        `<untrusted_content source="${name}">`,
+      );
+      expect(outcome.output.content).not.toContain("Private question");
+      expect(outcome.output.content).not.toContain("reactions");
+    }
+    expect(ctx.effects.workspaceWrites).toBe(3);
+    const repeated = await executeCommentTool(ctx, "resolve_comment", {
+      id,
+      threadId,
+      verbose: true,
+    });
+    expect(repeated.output.content).toContain('"status":"resolved"');
+    expect((await executeCommentTool(ctx, "react_to_comment", react)).ok).toBe(
+      true,
+    );
+    expect(ctx.effects.workspaceWrites).toBe(3);
+    const slots = await api(app as never, R.askSlots(id), cookie, {}, ctx.env);
+    expect(await slots.text()).toContain(commentId);
+    const comments = async () =>
+      await (
+        await api(app as never, R.comments(id), cookie, {}, ctx.env)
+      ).text();
+    const before = await comments();
+    expect(before).toContain("👀");
+    expect(before).toContain('"status":"resolved"');
+    expect(
+      (
+        await executeCommentTool(ctx, "resolve_comment", {
+          id,
+          threadId,
+          resolved: false,
+        })
+      ).ok,
+    ).toBe(true);
+    const removed = await executeCommentTool(ctx, "react_to_comment", {
+      ...react,
+      remove: true,
+    });
+    expect(removed.output.content).toContain('"reacted":false');
+    if (hosted) {
+      // The model calls the same registered handler. Only actual changes
+      // settle a turn when the model times out before a final response.
+      for (const [remove, expected] of [
+        [true, 0],
+        [false, 1],
+        [true, 1],
+      ] as const) {
+        const { settleTurn, releaseTurn } = await timeoutAfter(ctx, {
+          name: "call_tool",
+          arguments: {
+            name: "react_to_comment",
+            source: "oa",
+            args: { ...react, remove },
+          },
+        });
+        expect(settleTurn).toHaveBeenCalledTimes(expected);
+        expect(releaseTurn).toHaveBeenCalledTimes(1 - expected);
+      }
+    }
+    const after = await comments();
+    expect(after).not.toContain("👀");
+    expect(after).toContain('"status":"open"');
+  });
   it("checks all three gates at discovery and use", async () => {
     for (const flags of [
       `${on},folders.enabled=false`,

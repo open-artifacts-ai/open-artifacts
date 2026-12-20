@@ -1,4 +1,3 @@
-import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   AI_TOOL_SEARCH_FLAG,
   AI_WORKSPACE_READS_FLAG,
@@ -10,7 +9,6 @@ import {
   type RuntimeFlags,
   STREAMS_FLAG,
 } from "@oa/shared";
-import { withoutCred } from "../auth/cred.js";
 import type { Env } from "../env.js";
 import { createMemoryServer } from "../mcp/memory-server.js";
 import { createServer } from "../mcp/server.js";
@@ -21,6 +19,7 @@ import { spacesOn } from "../services/spaces.js";
 import { currentAuthor } from "./author-access.js";
 import { rememberRecord } from "./data-authoring.js";
 import type { ImageResult } from "./images.js";
+import { callRegisteredTool } from "./mcp-handler.js";
 import type { CatalogTool } from "./tool-catalog.js";
 import {
   type HostedAiToolContext,
@@ -110,31 +109,6 @@ export function localReadAvailable(
   );
 }
 
-// Use the same SDK request handler as the HTTP transport, including the
-// registered schema, enabled check, TOOL_POLICY and page authorization.
-// Keep this private SDK boundary beside the equivalent one in mcp/analytics.
-async function read(
-  server: McpServer,
-  name: string,
-  args: Record<string, unknown>,
-) {
-  type Requests = {
-    _requestHandlers: Map<
-      string,
-      (request: unknown, extra: unknown) => Promise<CallToolResult>
-    >;
-  };
-  const handler = (server.server as unknown as Requests)._requestHandlers.get(
-    "tools/call",
-  );
-  if (!handler || !usesMcpRead(name)) return null;
-  const result = await handler(
-    { method: "tools/call", params: { name, arguments: args } },
-    { mcpReq: { requestState: () => undefined } },
-  );
-  return result.isError ? null : result;
-}
-
 const denied: HostedAiToolOutcome = {
   ok: false,
   output: {
@@ -222,7 +196,7 @@ export async function executeMcpRead(
             tokenScope: "read",
           })
         : createServer({ ...options, sessionEpoch: fresh.sessionEpoch });
-    const result = await withoutCred(() => read(server, name, args));
+    const result = await callRegisteredTool(server, name, args);
     if (!result) return denied;
     const comments =
       name === "get_comment_picture" ||

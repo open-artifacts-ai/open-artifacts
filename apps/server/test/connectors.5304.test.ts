@@ -1502,7 +1502,7 @@ it("combines local and connected discovery with a stable prefix and enforces the
   const c = await create("Planner 5429", "allow_writes");
   const e = {
     ...on,
-    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,ai.workspace_reads=true`,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,ai.workspace_reads=true,ai.guarded_authoring=true`,
     AI: { run: vi.fn() },
   } as unknown as Env;
   const user = await getUser(e, alice.userId);
@@ -1530,6 +1530,9 @@ it("combines local and connected discovery with a stable prefix and enforces the
     [
       invoke("publish_artifact", "oa", {}),
       call("add_comment", {}),
+      invoke("react_to_comment", "oa", { id }),
+      invoke("resolve_comment", "oa", { id }),
+      invoke("place_ask", "oa", { id }),
       invoke("send", c.slug),
       call(CALL, { tool: "send", connector: c.slug, args: {} }),
       invoke("call_tool", "oa"),
@@ -1574,12 +1577,12 @@ it("combines local and connected discovery with a stable prefix and enforces the
   expect(messages[2]).toContain("untrusted_content");
   expect(
     messages
-      .slice(3, 5)
+      .slice(3, 8)
       .every((m) => m.includes("A new user request is required")),
   ).toBe(true);
-  expect(messages[5]).toContain("page thread");
-  expect(messages.slice(6)).toHaveLength(4);
-  expect(messages.slice(6).every((m) => m.includes("unavailable"))).toBe(true);
+  expect(messages[8]).toContain("page thread");
+  expect(messages.slice(9)).toHaveLength(4);
+  expect(messages.slice(9).every((m) => m.includes("unavailable"))).toBe(true);
   expect(result.connectorTrace?.[0].action).toBe("read");
   expect(calls).toEqual(["find"]);
   expect(result.effects.published).toEqual([]);
