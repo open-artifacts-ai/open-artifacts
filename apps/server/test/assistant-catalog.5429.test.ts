@@ -5,6 +5,7 @@ import {
   type CatalogTool,
   connectorInventory,
   HOSTED_EXCLUDED_DISK_TOOLS,
+  inlineParameters,
   isInline,
   oaInventory,
 } from "../src/ai/tool-catalog.js";
@@ -73,6 +74,7 @@ describe("unified tool discovery (#5429)", () => {
   it("finds every canonical name exactly once and preserves its complete schema", () => {
     expect([...HOSTED_EXCLUDED_DISK_TOOLS].sort()).toEqual([
       "append_upload_chunk",
+      "create_comment_picture",
       "create_upload",
     ]);
     const expected = new Map<string, unknown>();
@@ -172,6 +174,53 @@ describe("unified tool discovery (#5429)", () => {
     expect(
       page(oa, { query: "signatures" }).tools.map((t: CatalogTool) => t.name),
     ).toContain("signing_status");
+  });
+  it("matches full source names and camel case words with stable tie ordering", () => {
+    const tools = [
+      ...remote("my-crm", "listIssues"),
+      ...remote("my-crm", "createPage"),
+      ...remote("oa", "getHTTPHeader"),
+    ];
+    expect(
+      page(tools, { query: "MY-CRM", source: "my-crm" }).tools,
+    ).toHaveLength(2);
+    expect(page(tools, { query: "connector:oa" }).tools[0].name).toBe(
+      "getHTTPHeader",
+    );
+    expect(page(tools, { query: "oa" }).tools).toHaveLength(0);
+    for (const [query, name] of [
+      ["issues", "listIssues"],
+      ["page", "createPage"],
+      ["header", "getHTTPHeader"],
+    ]) {
+      expect(page(tools, { query }).tools[0].name).toBe(name);
+    }
+    const names = ["b", "a", "Z", "B", "A", "z", "a0"];
+    const tie = names.flatMap((n) => remote("crm", n));
+    const hits = [
+      ...page(tie, { query: "crm" }).tools,
+      ...page(tie, { query: "crm", offset: 6 }).tools,
+    ];
+    expect(hits.map((t) => t.name)).toEqual([...names].sort());
+  });
+  it("projects every inline schema without mutating search or rewriting property names", () => {
+    for (const entry of oa.filter(isInline)) {
+      const original = JSON.stringify(entry.schema());
+      expect(
+        JSON.stringify(inlineParameters(entry.schema())),
+        entry.name,
+      ).not.toMatch(
+        /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+      );
+      expect(JSON.stringify(entry.schema())).toBe(original);
+    }
+    expect(
+      inlineParameters({
+        properties: { const: { oneOf: [{ const: "a" }, { const: "b" }] } },
+      }),
+    ).toEqual({
+      properties: { const: { anyOf: [{ enum: ["a"] }, { enum: ["b"] }] } },
+    });
   });
   it("rejects malformed or oversized search and call envelopes", () => {
     for (const input of [

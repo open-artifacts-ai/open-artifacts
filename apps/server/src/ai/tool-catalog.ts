@@ -12,6 +12,9 @@ import type { RemoteTool } from "./remote.js";
 // The hosted agent has no client disk or upload transport. Inline files and
 // edits still belong to publish_artifact.
 export const HOSTED_EXCLUDED_DISK_TOOLS: ReadonlySet<string> = new Set([
+  // Reserves a signed PUT for local bytes. Never put this URL into a
+  // model result. Reading an uploaded picture remains supported.
+  "create_comment_picture",
   "create_upload",
   "append_upload_chunk",
 ] satisfies ToolName[]);
@@ -19,6 +22,8 @@ export const HOSTED_EXCLUDED_DISK_TOOLS: ReadonlySet<string> = new Set([
 // Even a disabled local name requires explicit source selection before
 // it may be routed to a third party.
 export const reservedNames: ReadonlySet<string> = new Set([
+  "search_tools",
+  "call_tool",
   ...TOOL_DEFS.map((t) => t.name),
   ...MEMORY_TOOL_NAMES,
   ...BUS_TOOL_DEFS.map((t) => t.name),
@@ -69,7 +74,8 @@ function category(name: string) {
     return "comments";
   if (name.includes("memory")) return "memory";
   if (name.startsWith("bus_")) return "bus";
-  if (name.includes("sign") || name === "download_pdf") return "signatures";
+  if (name.includes("instance_")) return "config";
+  if (name.includes("sign")) return "signatures";
   if (name.includes("share") || name === "set_visibility") return "sharing";
   return "pages";
 }
@@ -160,4 +166,48 @@ export function connectorInventory(
     summary: t.description?.replace(/\s+/gu, " ").slice(0, 200) ?? t.name,
     schema: () => t.inputSchema,
   }));
+}
+
+// Only for trusted, inline model parameters. Search returns the full
+// schema and dispatch still validates against the unchanged registry.
+// Providers accept anyOf for our tagged unions, and singleton enums for
+// literals. Key constraints stay enforced by the canonical input parser.
+export function inlineParameters(
+  schema: Record<string, unknown>,
+): Record<string, unknown> {
+  const output: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    switch (key) {
+      case "propertyNames":
+      case "$schema":
+        break;
+      case "const":
+        output.enum = [value];
+        break;
+      case "properties":
+        output.properties = Object.fromEntries(
+          Object.entries(value as Record<string, Record<string, unknown>>).map(
+            ([k, v]) => [k, inlineParameters(v)],
+          ),
+        );
+        break;
+      case "oneOf":
+      case "anyOf":
+      case "allOf":
+        output[key === "oneOf" ? "anyOf" : key] = (
+          value as Record<string, unknown>[]
+        ).map(inlineParameters);
+        break;
+      case "items":
+      case "additionalProperties":
+        output[key] =
+          value && typeof value === "object"
+            ? inlineParameters(value as Record<string, unknown>)
+            : value;
+        break;
+      default:
+        output[key] = value;
+    }
+  }
+  return output;
 }
