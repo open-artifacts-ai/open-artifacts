@@ -120,9 +120,15 @@ export function ConnectorApproval({
   failed: boolean;
   submit: (id: string) => void;
 }) {
+  // Legacy cards can outlive a rollout. Keep recorded answers intact, but
+  // never offer a future grant the current server refuses.
+  const hideGrant = useFlag("ai.tool_search") && !ask.answer && !ask.closed;
   const { approveOnce, approveAndAllow, cancel } = meta.options;
   const ids = [approveOnce, approveAndAllow, cancel];
   const options = ids.map((id) => ask.options.find((o) => o.id === id));
+  const visible = hideGrant
+    ? options.filter((opt) => opt?.id !== approveAndAllow)
+    : options;
   const valid = options.every(Boolean) && new Set(ids).size === 3;
   return (
     <div className="connectors">
@@ -135,7 +141,7 @@ export function ConnectorApproval({
         </div>
         <pre className="ask-pre">{summary(meta)}</pre>
         {valid ? (
-          options.map(
+          visible.map(
             (opt, i) =>
               opt && (
                 <button

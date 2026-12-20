@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.571.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.570.1...v0.571.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** expose scoped bus identity, away roster and private thread watch reads ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5440](https://github.com/open-artifacts-ai/open-artifacts/issues/5440)) ([657f9f2](https://github.com/open-artifacts-ai/open-artifacts/commit/657f9f258249367d8fbb5374e260f43c3ae789f9))
+
+
+### Bug Fixes
+
+* **ci:** cover delayed npm visibility on exact bus version reads ([#5446](https://github.com/open-artifacts-ai/open-artifacts/issues/5446)) ([19087e7](https://github.com/open-artifacts-ai/open-artifacts/commit/19087e745be805352c3aebefd618837bed9e0575))
+
 ## [0.570.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.570.0...v0.570.1) (2026-12-20)
 
 

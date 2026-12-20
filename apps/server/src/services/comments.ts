@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import {
   AI_CONNECTORS_FLAG,
+  AI_TOOL_SEARCH_FLAG,
   type Anchor,
   type ArtifactAgent,
   ASK_PASSES_MAX,
@@ -1294,6 +1295,11 @@ async function threadViews(
     threads.flatMap((t) => t.comments),
     out.flatMap((t) => t.comments),
   );
+  await withConnectorReviews(
+    env,
+    viewer,
+    out.flatMap((t) => t.comments),
+  );
   await withFolderMovePreview(
     env,
     viewer,
@@ -1301,6 +1307,67 @@ async function threadViews(
     out.flatMap((t) => t.comments),
   );
   return out;
+}
+
+// Only authenticated browser owners can hydrate the frozen call. Do not
+// expose option ids, decision state or outcome even to other page editors.
+function hideConnectorReview(v: Comment) {
+  delete v.ask;
+  v.privateRequest = true;
+  v.body = "Private request";
+  v.can = { edit: false, delete: false };
+}
+
+async function withConnectorReviews(
+  env: Env,
+  viewer: CommentViewer,
+  comments: Comment[],
+) {
+  const cards = comments.flatMap((v) => {
+    const a = v.ask?.connectorApproval;
+    return a?.once ? [{ v, a }] : [];
+  });
+  if (!cards.length) return;
+  const id = viewer.userId;
+  try {
+    if (
+      id &&
+      viewer.interactive &&
+      !viewer.readOnly &&
+      viewer.agent === undefined &&
+      !viewer.guest &&
+      !viewer.capped
+    ) {
+      const user = await getUser(env, id);
+      if (user && canConnect(user)) {
+        const flags = await runtimeFlags(env, user, undefined, {
+          allowStale: false,
+        });
+        if (
+          flags[HOSTED_AI_FLAG] &&
+          flags[AI_CONNECTORS_FLAG] &&
+          flags[AI_TOOL_SEARCH_FLAG]
+        ) {
+          const rows = await assistant(env, id).connectorReviews(
+            id,
+            cards.map(({ a }) => ({
+              approvalId: a.approvalId,
+              connectorId: a.connectorId,
+            })),
+          );
+          for (const { a, v } of cards) {
+            const review = rows[a.approvalId];
+            if (!review) hideConnectorReview(v);
+            else a.review = review;
+          }
+          return;
+        }
+      }
+    }
+  } catch {
+    // Do not fail an entire thread if private state is unavailable.
+  }
+  for (const { v } of cards) hideConnectorReview(v);
 }
 
 const FOLDER_MOVE_CONFIRM_PREFIX = "confirm_folder_move_";
@@ -1976,6 +2043,18 @@ const commentOf = (
   users: Ctx,
 ): Comment => {
   const v = commentOfRaw(c, viewer, users);
+  if (
+    c.ask?.connectorApproval?.once &&
+    (!v.ask?.connectorApproval ||
+      !viewer.interactive ||
+      viewer.agent !== undefined ||
+      maskedFor(c, viewer) ||
+      c.deleted ||
+      c.editedAt)
+  ) {
+    hideConnectorReview(v);
+    return v;
+  }
   return maskedFor(c, viewer) ? maskHeld(v) : v;
 };
 
@@ -2071,7 +2150,7 @@ const commentOfRaw = (
             ...(c.ask.connectorApproval &&
             viewer.userId === c.author.ref &&
             !viewer.agent
-              ? { connectorApproval: c.ask.connectorApproval }
+              ? { connectorApproval: { ...c.ask.connectorApproval } }
               : {}),
             ...(c.ask.memoryProposal
               ? { memoryProposal: c.ask.memoryProposal }
@@ -2245,6 +2324,7 @@ async function commentView(
   await withWaiting(env, viewer, [c], [out]);
   await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
+  await withConnectorReviews(env, viewer, [out]);
   await withFolderMovePreview(env, viewer, [c], [out]);
   return out;
 }
@@ -4628,6 +4708,7 @@ export async function answerAsk(
       who.id !== author ||
       viewer.userId !== author ||
       viewer.agent ||
+      (approval.once && optionId !== "approve_once" && optionId !== "cancel") ||
       !Object.values(approval.options).includes(optionId)
     )
       throw new ApiError(
@@ -4641,6 +4722,8 @@ export async function answerAsk(
       allowStale: false,
     });
     if (
+      (approval.once && !flags[AI_TOOL_SEARCH_FLAG]) ||
+      (flags[AI_TOOL_SEARCH_FLAG] && optionId === "approve_and_allow") ||
       !flags[AI_CONNECTORS_FLAG] ||
       !flags[HOSTED_AI_FLAG] ||
       !env.ASSISTANT_AGENT
@@ -4800,7 +4883,9 @@ export async function answerAsk(
           () =>
             "Could not confirm the write. Check the connector before retrying.",
         );
-      receipt = { agent, notice };
+      // One-use outcomes are private and read in place. A follow-up comment
+      // would disclose the decision to other readers of the thread.
+      if (!approval.once) receipt = { agent, notice };
     }
   }
   // #2458: a risky decision (a passkey ask, or any option names an action, so

@@ -11,8 +11,9 @@ import {
   instanceConfigToolDefinitions,
 } from "../src/ai/instance-config-tools.js";
 import { createApp } from "../src/app.js";
+import { withCap } from "../src/auth/authz.js";
 import { stmt } from "../src/db/stmt.js";
-import { systemRows } from "../src/db/system-asks.js";
+import { pendingSystemRowsByKind, systemRows } from "../src/db/system-asks.js";
 import { offlineFlags } from "../src/flags/index.js";
 import { ApiError } from "../src/http/errors.js";
 import { createServer } from "../src/mcp/server.js";
@@ -27,6 +28,11 @@ import {
 import { getAssistantPrefs } from "../src/services/instance-config-apply.js";
 import { registerBegin, registerFinish } from "../src/services/passkeys.js";
 import { systemCard } from "../src/services/system-ask-bindings.js";
+import {
+  standaloneSources,
+  systemHref,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
 import { getProfile, getUser } from "../src/services/users.js";
 import { sha256Hex } from "../src/util/crypto.js";
 import { api, login } from "./helpers.js";
@@ -947,5 +953,135 @@ describe("OA Instance Config MCP (#5431)", () => {
       }),
       "not_found",
     );
+  });
+
+  it("wires pending config_ rows into standaloneSources() and systemHref() with strict flag, actor, status, mode, and caller isolation", async () => {
+    const { user: ownerA } = await makeUser("owner");
+    const { user: ownerB } = await makeUser("owner");
+    const { user: guest } = await makeUser("guest");
+
+    const now = Date.now();
+    const stagedPending = await proposeInstanceChange(envOn, ownerA, {
+      section: "sharing",
+      operation: "sharing.update_settings",
+      patch: { defaultVisibility: "team" },
+      reason: "pending inbox row",
+      requestId: `req_ib_pend_${newId()}`,
+    });
+    const pendingId = String(stagedPending.systemAskId);
+
+    const stagedExpired = await proposeInstanceChange(envOn, ownerA, {
+      section: "sharing",
+      operation: "sharing.update_settings",
+      patch: { defaultVisibility: "private" },
+      reason: "expired inbox row",
+      requestId: `req_ib_exp_${newId()}`,
+    });
+    const expiredId = String(stagedExpired.systemAskId);
+    await stmt(envOn.DB, "update ask_effects set expires_at = ?1 where id = ?2")
+      .bind(now - 1000, expiredId)
+      .run();
+
+    const stagedCommitted = await proposeInstanceChange(envOn, ownerA, {
+      section: "sharing",
+      operation: "sharing.update_settings",
+      patch: { outsideSharing: false },
+      reason: "committed inbox row",
+      requestId: `req_ib_com_${newId()}`,
+    });
+    const committedId = String(stagedCommitted.systemAskId);
+    await stmt(
+      envOn.DB,
+      "update ask_effects set status = 'committed' where id = ?1",
+    )
+      .bind(committedId)
+      .run();
+
+    const stagedCancelled = await proposeInstanceChange(envOn, ownerA, {
+      section: "sharing",
+      operation: "sharing.update_settings",
+      patch: { outsideSharing: true },
+      reason: "cancelled inbox row",
+      requestId: `req_ib_can_${newId()}`,
+    });
+    const cancelledId = String(stagedCancelled.systemAskId);
+    await stmt(
+      envOn.DB,
+      "update ask_effects set status = 'cancelled' where id = ?1",
+    )
+      .bind(cancelledId)
+      .run();
+
+    // systemHref maps config_ ids to /inbox?system=...
+    expect(systemHref(pendingId)).toBe(
+      `/inbox?system=${encodeURIComponent(pendingId)}`,
+    );
+
+    // pendingSystemRowsByKind returns ONLY pending, unexpired rows for actor A.
+    const rowsA = await pendingSystemRowsByKind(
+      envOn,
+      ownerA.id,
+      "instance_config_change",
+      now,
+    );
+    expect(rowsA.map((r) => r.id)).toEqual([pendingId]);
+
+    // (a) mcp.instance_config=false fails closed.
+    expect(await standaloneSources(envOff, ownerA, now)).toEqual([]);
+
+    // (b) mcp.instance_config=true works in both hosted (HOSTED=1, bus off) and self-hosted modes.
+    const hostedNoBus = { ...envOn, HOSTED: "1", FEATURES: "" };
+    const selfHostedNoBus = { ...envOn, HOSTED: undefined, FEATURES: "" };
+    const hostedSources = await standaloneSources(hostedNoBus, ownerA, now);
+    expect(hostedSources.map((r) => r.id)).toEqual([pendingId]);
+
+    const hostedItems = await systemInboxItems(
+      hostedNoBus,
+      ownerA,
+      [],
+      [],
+      now,
+      "summary",
+    );
+    expect(hostedItems).toHaveLength(1);
+    expect(hostedItems[0]).toMatchObject({
+      id: `system:${pendingId}`,
+      href: `/inbox?system=${encodeURIComponent(pendingId)}`,
+      kind: "ask",
+    });
+
+    const selfHostedItems = await systemInboxItems(
+      selfHostedNoBus,
+      ownerA,
+      [],
+      [],
+      now,
+      "summary",
+    );
+    expect(selfHostedItems).toHaveLength(1);
+    expect(selfHostedItems[0]?.href).toBe(
+      `/inbox?system=${encodeURIComponent(pendingId)}`,
+    );
+
+    // (c) Strict cross-actor isolation.
+    expect(
+      await pendingSystemRowsByKind(
+        envOn,
+        ownerB.id,
+        "instance_config_change",
+        now,
+      ),
+    ).toEqual([]);
+    expect(await standaloneSources(hostedNoBus, ownerB, now)).toEqual([]);
+
+    // (d) Expired/committed/cancelled rows are excluded (already verified above).
+    expect(rowsA.map((r) => r.id)).not.toContain(expiredId);
+    expect(rowsA.map((r) => r.id)).not.toContain(committedId);
+    expect(rowsA.map((r) => r.id)).not.toContain(cancelledId);
+
+    // (e) Guest and capped callers are excluded via canConnect(user).
+    expect(await standaloneSources(hostedNoBus, guest, now)).toEqual([]);
+    const cappedOwner = withCap({ ...ownerA }, "restricted");
+    expect(await standaloneSources(hostedNoBus, cappedOwner, now)).toEqual([]);
   });
 });
