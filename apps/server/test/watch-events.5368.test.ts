@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { collectWatchEvent } from "../src/ai/watch-events.js";
 import { drainWatches, runWatch } from "../src/ai/watch-run.js";
 import {
@@ -13,6 +14,7 @@ import { app } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { mintHostedAiJobCaller, watchTasks } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
+import { publish } from "../src/services/artifacts.js";
 import { handleGithubWebhook, putGithubRepo } from "../src/services/github.js";
 import { api, login } from "./helpers.js";
 
@@ -116,6 +118,7 @@ async function setup(event: Watch["event"], response = "Event reviewed.") {
     thread,
     read,
     watch,
+    auth,
     hosted,
     post,
     comment,
@@ -204,21 +207,191 @@ it("only runs a later page version and reads the exact entry", async () => {
   expect(f.messages).toHaveLength(1);
   expect(f.messages[0]).toContain("Second build");
 });
-it("will not run on a self-host or after the owner loses the flag", async () => {
+async function receipts(id: string) {
+  return (
+    await env.DB.prepare(
+      "select delivery,claimed from assistant_watch_events where watch=? order by occurred,delivery",
+    )
+      .bind(id)
+      .all<{ delivery: string; claimed: number | null }>()
+  ).results;
+}
+
+it("only retires stopped receipts on an enabled tick", async () => {
   const f = await setup("comment");
   await f.comment();
-  await drainWatches({ ...f.hosted, HOSTED: undefined });
-  await drainWatches({
+  await f.stop();
+  const off = {
     ...f.hosted,
     FLAG_OVERRIDES: "agents.hosted_ai=true,ai.assistant_watches=false",
-  });
+  };
+  await drainWatches(off);
+  expect(await receipts(f.watch.id)).toHaveLength(1);
+  await drainWatches(f.hosted);
+  expect(await receipts(f.watch.id)).toEqual([]);
   expect(f.messages).toEqual([]);
-  expect(await f.read()).toMatchObject({
-    state: "access",
-    reserved: 0,
-    used: 0,
-  });
 });
+
+it.each([
+  "agents.hosted_ai=true,ai.assistant_watches=false",
+  "agents.hosted_ai=false,ai.assistant_watches=true",
+])(
+  "does not enqueue, claim or retire watches with %s",
+  async (flags) => {
+    for (const event of [
+      "comment",
+      "version",
+      "pr_opened",
+      "pr_merged",
+    ] as const) {
+      const f = await setup(event);
+      const off = { ...f.hosted, FLAG_OVERRIDES: flags };
+      const trigger = {
+        source: f.watch.source,
+        event,
+        delivery: newId(),
+        occurred: Date.now(),
+      };
+      const allow = vi.fn(async () => true);
+      await collectWatchEvent(off, trigger, allow);
+      expect(allow).not.toHaveBeenCalled();
+      expect(await receipts(f.watch.id)).toEqual([]);
+      await collectWatchEvent(f.hosted, trigger, allow);
+      const before = await receipts(f.watch.id);
+      expect(before).toHaveLength(1);
+      await drainWatches({ ...f.hosted, HOSTED: undefined });
+      await drainWatches(off);
+      expect(await receipts(f.watch.id)).toEqual(before);
+      expect(f.messages).toEqual([]);
+      expect(await f.read()).toMatchObject({
+        state: "watching",
+        reserved: 0,
+        used: 0,
+        running: null,
+      });
+      await f.stop();
+    }
+  },
+  30000,
+);
+
+it("does not queue an Assistant publication or its own generated reply", async () => {
+  const f = await setup("version");
+  await publish(
+    f.hosted,
+    f.auth.user,
+    {
+      id: f.id,
+      format: "html",
+      content: "<p>Automated</p>",
+      expectedVersion: 1,
+    },
+    hostedAiAgentAttr(),
+  );
+  expect(await receipts(f.watch.id)).toEqual([]);
+  const g = await setup("comment");
+  await g.comment();
+  await drainWatches(g.hosted);
+  expect(await receipts(g.watch.id)).toHaveLength(1);
+  expect(g.messages).toHaveLength(1);
+  await g.stop();
+  await f.stop();
+});
+
+it("checks synchronous exclusions and charges one recipient slot for multiple tasks", async () => {
+  const f = await setup("comment");
+  await f.post(
+    R.artifactAiAsk(f.id),
+    { prompt: "Check launch readiness" },
+    { ...f.hosted, HOSTED: undefined },
+  );
+  const tasks = await watchTasks(f.hosted, f.auth.caller);
+  const task = tasks.find((t) => t.thread !== f.watch.thread);
+  if (!task) throw new Error("Missing second task");
+  const second = await insertWatch(
+    env.DB,
+    f.watch.owner,
+    {
+      operation: newId(),
+      destination: f.id,
+      thread: task.thread,
+      request: task.request,
+      source: f.id,
+      event: "comment",
+      hours: 1,
+      credits: 10,
+    },
+    Date.now() - 1,
+  );
+  const allow = vi.fn(async () => true);
+  const trigger = {
+    source: f.id,
+    event: "comment" as const,
+    delivery: newId(),
+    occurred: Date.now(),
+  };
+  await collectWatchEvent(f.hosted, trigger, allow, () => false);
+  expect(allow).not.toHaveBeenCalled();
+  await collectWatchEvent(f.hosted, trigger, allow);
+  expect(allow).toHaveBeenCalledOnce();
+  expect(await receipts(f.watch.id)).toHaveLength(1);
+  expect(await receipts(second.id)).toHaveLength(1);
+  await endWatch(env.DB, f.watch.owner, second.id, "stopped");
+  await f.stop();
+});
+
+it("bounds pending receipts and defers a busy sender until the next tick", async () => {
+  const f = await setup("comment");
+  await f.comment();
+  const initial = await receipts(f.watch.id);
+  expect(initial).toHaveLength(1);
+  const now = Date.now();
+  const time = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    await env.DB.prepare(
+      "insert or replace into counters (key,n,day) values (?,999,?)",
+    )
+      .bind(
+        `prefs:ai:${f.watch.owner}`,
+        new Date(now).toISOString().slice(0, 16),
+      )
+      .run();
+    await runWatch(f.hosted, f.watch.id);
+    expect(await receipts(f.watch.id)).toEqual(initial);
+    expect(await f.read()).toMatchObject({
+      state: "watching",
+      reserved: 0,
+      used: 0,
+      running: null,
+    });
+    expect(f.messages).toEqual([]);
+    time.mockReturnValue(now + 120000);
+    await runWatch(f.hosted, f.watch.id);
+    expect(f.messages).toHaveLength(1);
+    for (let i = 0; i < 6; i++)
+      await collectWatchEvent(
+        f.hosted,
+        {
+          source: f.id,
+          event: "comment",
+          delivery: newId(),
+          occurred: Date.now(),
+        },
+        async () => true,
+      );
+    expect(
+      (await receipts(f.watch.id)).filter((x) => x.claimed === null),
+    ).toHaveLength(3);
+    await runWatch(f.hosted, f.watch.id);
+    expect(
+      (await receipts(f.watch.id)).filter((x) => x.claimed === null),
+    ).toHaveLength(3);
+  } finally {
+    time.mockRestore();
+    await f.stop();
+  }
+});
+
 it.each(["pr_opened", "pr_merged"] as const)(
   "uses only verified fields for %s and ignores events that predate a watch",
   async (event) => {
@@ -305,7 +478,7 @@ it("checks the live gate before reading or charging for a queued version", async
   });
   expect(f.messages).toEqual([]);
   expect(await f.read()).toMatchObject({
-    state: "access",
+    state: "watching",
     reserved: 0,
     used: 0,
   });

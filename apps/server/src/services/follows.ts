@@ -24,6 +24,7 @@ import {
   parseGithubTarget,
   viewerPath,
 } from "@oa/shared";
+import { isHostedAiIdentity } from "../ai/identity.js";
 import { canConnect } from "../auth/agents.js";
 import {
   accessCtx,
@@ -583,7 +584,14 @@ export async function notifyChanged(
   publisherId: string,
   now = Date.now(),
 ): Promise<void> {
-  if (billingOn(env))
+  const publisher = await publisherAgentOf(
+    env,
+    artifactId,
+    version,
+    publisherId,
+  );
+  const self = publisher === "assistant" ? null : publisher;
+  if (billingOn(env) && publisher !== "assistant")
     await import("../ai/watch-events.js")
       .then(({ collectWatchEvent }) =>
         collectWatchEvent(env, {
@@ -594,7 +602,6 @@ export async function notifyChanged(
         }),
       )
       .catch((e) => logError("assistant_watch_event", e));
-  const self = await publisherAgentOf(env, artifactId, version, publisherId);
   await fanOut(
     env,
     "changed",
@@ -622,7 +629,7 @@ async function publisherAgentOf(
   artifactId: string,
   version: number,
   publisherId: string,
-): Promise<{ userId: string; address: BusAddress } | null> {
+): Promise<{ userId: string; address: BusAddress } | "assistant" | null> {
   const row = await stmt(
     env.DB,
     "select agent_identity as identity, created_by as userId from versions where artifact_id = ? and version = ?",
@@ -630,9 +637,15 @@ async function publisherAgentOf(
     .bind(artifactId, version)
     .first<{ identity: string | null; userId: string }>();
   if (!row?.identity || row.userId !== publisherId) return null;
-  let id: { identityId?: unknown; namespace?: unknown; name?: unknown };
+  let id: {
+    identityId?: string;
+    kind?: string;
+    namespace?: unknown;
+    name?: unknown;
+  };
   try {
     id = JSON.parse(row.identity);
+    if (isHostedAiIdentity(id)) return "assistant";
   } catch {
     return null;
   }

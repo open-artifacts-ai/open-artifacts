@@ -10,6 +10,7 @@ import {
   ownerWatches,
   runningWatch,
   settleWatch,
+  WATCH_COOLDOWN_MS,
   type WatchInput,
 } from "../src/ai/watch-store.js";
 import { applyGroupDiff } from "../src/directory/apply.js";
@@ -157,13 +158,16 @@ describe("personal watch limits (#5368)", () => {
     });
     expect(await settleWatch(db, id, "one", 42, null, now)).toBeNull();
     expect(await enqueueWatchEvent(db, id, "one", now, now)).toBe(false);
-    expect(await claimWatchEvent(db, id, cap - 42, now)).toMatchObject({
+    expect(await claimWatchEvent(db, id, cap - 42, now)).toBeNull();
+    expect(
+      await claimWatchEvent(db, id, cap - 42, now + WATCH_COOLDOWN_MS),
+    ).toMatchObject({
       running: "two",
       reserved: cap - 42,
     });
-    expect(await settleWatch(db, id, "two", cap - 42, null, now)).toMatchObject(
-      { state: "cap", used: cap },
-    );
+    expect(
+      await settleWatch(db, id, "two", cap - 42, null, now + WATCH_COOLDOWN_MS),
+    ).toMatchObject({ state: "cap", used: cap });
     expect((await ownerWatches(db, owner, now))[0]).toMatchObject({
       reserved: 0,
       state: "cap",

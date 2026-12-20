@@ -3,7 +3,7 @@ import { canConnect } from "../auth/agents.js";
 import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
-import { logError } from "../log.js";
+import { logError, logInfo } from "../log.js";
 import {
   mintHostedAiJobCaller,
   type RequestCaller,
@@ -15,7 +15,12 @@ import { listThread } from "../services/comments.js";
 import { htmlToText } from "../services/page-text.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { watchContext, watchEnabled } from "./watch-access.js";
-import { endWatch, enqueueWatchEvent, type Watch } from "./watch-store.js";
+import {
+  endWatch,
+  enqueueWatchEvent,
+  MAX_PENDING_EVENTS,
+  type Watch,
+} from "./watch-store.js";
 
 type Trigger = {
   source: string;
@@ -24,57 +29,66 @@ type Trigger = {
   occurred: number;
 };
 
-// Only server-originated IDs reach this boundary. Events contain no document
-// content. Access is required at registration, before reads, inference and release.
+// Bound the per-request checks even if one page has many subscribers.
+// Least recently serviced first. Replay and backlog checks precede any gate.
+export const WATCH_FANOUT = 24;
+const collectionMs = 8000;
 export async function collectWatchEvent(
   env: Env,
   trigger: Trigger,
   allow?: (watch: Watch) => Promise<boolean>,
+  eligible: (watch: Watch) => boolean = () => true,
 ) {
   if (!billingOn(env) || !Number.isSafeInteger(trigger.occurred)) return;
   const { source, event, delivery, occurred } = trigger;
   const now = Date.now();
-  if (occurred > now) return;
-  // Fan out the opaque receipt in one statement, independent of the number
-  // of subscribers. Only the scheduled runner can read a version or PR.
-  if (event !== "comment") {
-    await stmt(
-      env.DB,
-      `insert into assistant_watch_events (watch,delivery,occurred)
-      select id,?3,?4 from assistant_watches where source=?1 and event=?2
-      and state='watching' and created<?4 and expires>?5
-      on conflict(watch,delivery) do nothing`,
-    )
-      .bind(source, event, delivery, occurred, now)
-      .run();
-    return;
-  }
-  // Comments must also pass the sender's live per-recipient mention gate.
-  if (!allow) return;
+  if (occurred > now || (event === "comment" && !allow)) return;
   const { results } = await stmt(
     env.DB,
-    // A replay must not consume another mention slot for a recorded delivery.
-    // The unique receipt still serializes competing first deliveries.
     `select w.* from assistant_watches w where source=? and event=? and state='watching'
       and created<? and expires>? and not exists
       (select 1 from assistant_watch_events where watch=w.id and delivery=?)
-      order by created,id`,
+      and (select count(*) from assistant_watch_events where watch=w.id and claimed is null)<?
+      order by (select max(occurred) from assistant_watch_events where watch=w.id),created,id limit ?`,
   )
-    .bind(source, event, occurred, now, delivery)
+    .bind(
+      source,
+      event,
+      occurred,
+      now,
+      delivery,
+      MAX_PENDING_EVENTS,
+      WATCH_FANOUT + 1,
+    )
     .all<Watch>();
-  for (const row of results) {
+  const owners = new Map<string, Watch[]>();
+  if (results.length > WATCH_FANOUT)
+    logInfo("assistant_watch_fanout_limit", { event });
+  for (const row of results.slice(0, WATCH_FANOUT)) {
+    if (!eligible(row)) continue;
+    const group = owners.get(row.owner) ?? [];
+    group.push(row);
+    owners.set(row.owner, group);
+  }
+  for (const [owner, group] of owners) {
+    if (Date.now() - now >= collectionMs) break;
     try {
-      const who = await mintHostedAiJobCaller(env, row.owner);
-      if (
-        who?.caller.kind !== "user" ||
-        !(await watchEnabled(env, who.caller)) ||
-        !(await watchContext(env, who.caller, row))
-      ) {
-        await endWatch(env.DB, row.owner, row.id, "access");
+      const who = await mintHostedAiJobCaller(env, owner);
+      // A rollout switch can be temporary. Do not write, claim or retire
+      // watches belonging to owners outside the rollout.
+      if (who?.caller.kind !== "user" || !(await watchEnabled(env, who.caller)))
         continue;
+      let permitted: boolean | undefined;
+      for (const row of group) {
+        if (Date.now() - now >= collectionMs) return;
+        if (!(await watchContext(env, who.caller, row))) {
+          await endWatch(env.DB, owner, row.id, "access");
+          continue;
+        }
+        permitted ??= allow ? await allow(row) : true;
+        if (!permitted) break;
+        await enqueueWatchEvent(env.DB, row.id, delivery, occurred, Date.now());
       }
-      if (!(await allow(row))) continue;
-      await enqueueWatchEvent(env.DB, row.id, delivery, occurred, Date.now());
     } catch (e) {
       logError("assistant_watch_event", e);
     }

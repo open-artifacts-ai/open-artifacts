@@ -5,6 +5,7 @@ import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { authorizePage, mintHostedAiJobCaller } from "../page-reads/index.js";
 import { addReply } from "../services/comments.js";
@@ -16,8 +17,10 @@ import { watchContext, watchEnabled } from "./watch-access.js";
 import { watchEvidence } from "./watch-events.js";
 import {
   claimWatchEvent,
+  deferWatch,
   runningWatch,
   settleWatch,
+  WATCH_COOLDOWN_MS,
   type Watch,
 } from "./watch-store.js";
 import { invokeWorkersAiChat, type WorkersAiChatInput } from "./workers-ai.js";
@@ -26,10 +29,16 @@ const model = HOSTED_AI_DEFAULT_MODEL;
 const maxTokens = 512;
 const maxInput = 12000;
 
+async function enabledFor(env: Env, owner: string) {
+  const who = await mintHostedAiJobCaller(env, owner);
+  return !!who && (await watchEnabled(env, who.caller));
+}
+
+class WatchPaused extends Error {}
 async function liveTask(env: Env, row: Watch) {
   const auth = await mintHostedAiJobCaller(env, row.owner);
-  if (auth?.caller.kind !== "user" || !(await watchEnabled(env, auth.caller)))
-    return null;
+  if (auth?.caller.kind !== "user") return null;
+  if (!(await watchEnabled(env, auth.caller))) throw new WatchPaused();
   const caller = auth.caller;
   const context = await watchContext(env, caller, row);
   if (!context) return null;
@@ -45,8 +54,24 @@ async function liveTask(env: Env, row: Watch) {
 
 // One verified event funds one bounded, text-only inference. The watch and
 // workspace each hold an independent reservation. No background tool calls.
-export async function runWatch(env: Env, id: string) {
+export async function runWatch(
+  env: Env,
+  id: string,
+  deadline = Date.now() + 20000,
+) {
   if (!billingOn(env)) return;
+  const candidate = await stmt(
+    env.DB,
+    "select owner from assistant_watches where id=? and state='watching'",
+  )
+    .bind(id)
+    .first<{ owner: string }>();
+  if (
+    !candidate ||
+    !(await enabledFor(env, candidate.owner)) ||
+    Date.now() >= deadline
+  )
+    return;
   const bound = calculateTurnCostMicroUsd(model, {
     inputTokens: maxInput,
     outputTokens: maxTokens,
@@ -59,6 +84,8 @@ export async function runWatch(env: Env, id: string) {
   let reason: "failed" | "access" | "unavailable" | null = "failed";
   let reservation: string | null = null;
   let spent = 0;
+  let defer = false;
+  let invoked = false;
   try {
     const first = await liveTask(env, row);
     if (!first) {
@@ -96,20 +123,25 @@ export async function runWatch(env: Env, id: string) {
     )
       return;
     const minute = new Date(Date.now()).toISOString().slice(0, 16);
+    if (!(await active())) return;
     if (
-      !(await active()) ||
       (await takeAll(env, [
         [`prefs:ai:${row.owner}`, HOSTED_AI_TURNS_PER_MIN, minute],
       ])) !== -1
-    )
+    ) {
+      defer = true;
       return;
+    }
     const held = await meter.reserveTurn({
       userId: row.owner,
       model,
       estimatedMicroUsd: bound,
     });
     reservation = held.reservationId;
-    if (!reservation || held.reservedMicroUsd < bound) return;
+    if (!reservation || held.reservedMicroUsd < bound) {
+      reason = "unavailable";
+      return;
+    }
     const verify = async () => {
       const fresh = await liveTask(env, row);
       if (
@@ -130,7 +162,25 @@ export async function runWatch(env: Env, id: string) {
       reason = "access";
       return;
     }
-    const result = await invokeWorkersAiChat(env, input);
+    // Bound the await even when the provider stalls. A late result has
+    // no continuation, cannot post and is never automatically retried.
+    const remaining = deadline - Date.now();
+    if (remaining < 1000) {
+      defer = true;
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    invoked = true;
+    const result = await Promise.race([
+      invokeWorkersAiChat(env, input),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), remaining);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (!result) {
+      reason = "unavailable";
+      return;
+    }
     const reservationId = reservation;
     reservation = null;
     // A settlement error must not allow the same money to be spent again.
@@ -191,33 +241,93 @@ export async function runWatch(env: Env, id: string) {
       { moderator, after: { version: proof.artifact.currentVersion } },
     );
     reason = null;
+  } catch (e) {
+    if (e instanceof WatchPaused) {
+      defer = !invoked;
+      reason = null;
+      return;
+    }
+    if (e instanceof ApiError) {
+      if (!invoked && e.code === "rate_limited") {
+        defer = true;
+        return;
+      }
+      if (["not_found", "forbidden", "comments_off"].includes(e.code)) {
+        reason = "access";
+        return;
+      }
+      if (["hosted_ai_credits_exhausted", "ai_unavailable"].includes(e.code)) {
+        reason = "unavailable";
+        return;
+      }
+    }
+    throw e;
   } finally {
     try {
       if (reservation) await meter.releaseTurn(reservation);
     } finally {
-      await settleWatch(env.DB, id, delivery, spent, reason, Date.now());
+      if (defer) await deferWatch(env.DB, id, delivery);
+      else await settleWatch(env.DB, id, delivery, spent, reason, Date.now());
     }
   }
 }
 
-// Process at most one event per watch on each hosted tick. A claimed event
-// cannot be replayed after an interrupted run.
-export async function drainWatches(env: Env) {
-  if (!billingOn(env)) return;
+// Keep deduplication receipts throughout a watch's life. Retire a bounded
+// batch only after stop or expiry, and only for an enabled owner.
+async function pruneReceipts(env: Env, now: number) {
   const { results } = await stmt(
     env.DB,
-    `select w.id from assistant_watches w
- join assistant_watch_events e on e.watch=w.id and e.claimed is null
- where w.state='watching' and (w.running is null or w.started<=?1)
+    `select w.id,w.owner from assistant_watches w
+    where (w.state!='watching' or w.expires<=?) and (w.running is null or w.started<=?)
+    and exists(select 1 from assistant_watch_events e where e.watch=w.id)
+    order by w.expires limit 8`,
+  )
+    .bind(now, now - WATCH_COOLDOWN_MS)
+    .all<{ id: string; owner: string }>();
+  for (const row of results) {
+    if (Date.now() - now >= 5000) return;
+    if (!(await enabledFor(env, row.owner))) continue;
+    await stmt(
+      env.DB,
+      `delete from assistant_watch_events where watch=?1 and delivery in
+    (select delivery from assistant_watch_events where watch=?1 limit 100)`,
+    )
+      .bind(row.id)
+      .run();
+    return;
+  }
+}
+
+// Run at most two independent watches in parallel under a single deadline.
+// Leave time to settle charges and post before the background task ends.
+export async function drainWatches(env: Env) {
+  if (!billingOn(env)) return;
+  const now = Date.now();
+  const { results } = await stmt(
+    env.DB,
+    `select w.id,w.owner from assistant_watches w
+ join assistant_watch_events e on e.watch=w.id
+ where w.state='watching' and (w.started<=?1 or (w.running is null
+   and e.claimed is null and not exists(select 1 from assistant_watch_events recent
+   where recent.watch=w.id and recent.claimed>?1)))
  group by w.id order by min(e.occurred),w.id limit 8`,
   )
-    .bind(Date.now() - 120000)
-    .all<{ id: string }>();
-  for (const { id } of results) {
-    try {
-      await runWatch(env, id);
-    } catch (e) {
-      logError("assistant_watch_failed", e);
-    }
+    .bind(now - WATCH_COOLDOWN_MS)
+    .all<{ id: string; owner: string }>();
+  // Skip owners outside the rollout before allocating the two run slots.
+  const selected: string[] = [];
+  for (const candidate of results) {
+    if (selected.length === 2 || Date.now() - now >= 5000) break;
+    if (await enabledFor(env, candidate.owner)) selected.push(candidate.id);
   }
+  await Promise.all([
+    pruneReceipts(env, now).catch((e) =>
+      logError("assistant_watch_cleanup", e),
+    ),
+    ...selected.map((id) =>
+      runWatch(env, id, now + 20000).catch((e) =>
+        logError("assistant_watch_failed", e),
+      ),
+    ),
+  ]);
 }
