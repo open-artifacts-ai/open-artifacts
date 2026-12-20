@@ -118,7 +118,6 @@
   margin-bottom: var(--oa-space-2);
   padding: 0 var(--oa-space-1);
   min-height: 24px;
-  color: var(--oa-accent-fg);
 }
 .switch-card .oa-btn {
   white-space: normal;

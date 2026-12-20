@@ -507,14 +507,6 @@ button.oa-pill.err[aria-expanded="true"] {
   white-space: nowrap;
 }
 
-.oa-btn:disabled {
-  background: var(--oa-surface-2);
-  border-color: var(--oa-border-strong);
-  color: var(--oa-text-muted);
-  opacity: 1;
-  cursor: default;
-}
-
 .oa-btn:hover:not(:disabled, .accent, .danger, .dark, .ghost) {
   background: var(--oa-surface-2);
   border-color: var(--oa-border-strong);
@@ -560,16 +552,28 @@ button.oa-pill.err[aria-expanded="true"] {
   color: var(--oa-text-2);
 }
 
+.oa-btn.ghost:hover:not(:disabled) {
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+
+.oa-btn:disabled,
+.oa-btn.accent:disabled,
+.oa-btn.dark:disabled,
+.oa-btn.danger:disabled {
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+  color: var(--oa-text-muted);
+  opacity: 1;
+  cursor: default;
+}
+
 .oa-btn.ghost:disabled {
   background: transparent;
   border-color: transparent;
   color: var(--oa-text-muted);
   opacity: 1;
-}
-
-.oa-btn.ghost:hover:not(:disabled) {
-  background: var(--oa-sunken);
-  color: var(--oa-text);
+  cursor: default;
 }
 
 .oa-btn.sm {
@@ -997,7 +1001,7 @@ button.oa-pill.err[aria-expanded="true"] {
   color: var(--oa-text-muted);
 }
 
-.oa-input:hover:not(:disabled) {
+.oa-input:hover:not(:disabled, .err) {
   border-color: var(--oa-text-muted);
 }
 
