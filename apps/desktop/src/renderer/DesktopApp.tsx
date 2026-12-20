@@ -1656,8 +1656,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             if (
               result &&
               typeof result === "object" &&
-              "ok" in result &&
-              result.ok
+              (("ok" in result && result.ok) ||
+                ("updateUnavailable" in result && result.updateUnavailable))
             )
               setQuitGuardDirtyTabs([]);
           })

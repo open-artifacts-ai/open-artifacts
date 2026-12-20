@@ -1127,7 +1127,13 @@ export function createDesktopRuntime(
   };
 
   const shutdownAndQuit = async () => {
-    if (quitting) return;
+    if (quitting) return false;
+    if (pendingUpdate && opts.appHost.updateState?.().status !== "ready") {
+      pendingUpdate = false;
+      viewVisible = true;
+      syncBoundsAndVisibility();
+      return false;
+    }
     quitting = true;
     const installUpdate = pendingUpdate;
     stopOnce();
@@ -1137,6 +1143,7 @@ export function createDesktopRuntime(
     viewsByTabId.clear();
     if (installUpdate) await opts.appHost.restartToUpdate();
     else opts.appHost.quitNow();
+    return true;
   };
 
   function activeTab(snapshot = tabManager.getTabBarSnapshot()) {
@@ -2614,8 +2621,7 @@ export function createDesktopRuntime(
           checking ||
           closingTab ||
           pendingUpdate ||
-          (opts.appHost.updateState &&
-            opts.appHost.updateState().status !== "ready")
+          opts.appHost.updateState?.().status !== "ready"
         )
           return { ok: false };
         checking = true;
@@ -2639,8 +2645,7 @@ export function createDesktopRuntime(
               dirtyTabs: decision.dirtyTabs,
             };
           }
-          await shutdownAndQuit();
-          return { ok: true };
+          return { ok: await shutdownAndQuit() };
         } finally {
           checking = false;
         }
@@ -2667,8 +2672,9 @@ export function createDesktopRuntime(
           if (retry.action === "prompt") return retry;
         }
         if (tabId) return { ok: await closeTab(tabId, true) };
-        await shutdownAndQuit();
-        return { ok: true };
+        return (await shutdownAndQuit())
+          ? { ok: true }
+          : { ok: false, updateUnavailable: true };
       },
       setViewVisible: async (visible, tabBackdrop) => {
         // The native child sits above HTML popovers. Keep a still of just

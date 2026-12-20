@@ -863,8 +863,20 @@ describe("desktop-stable promotion", () => {
         name,
     }));
     let candidate = "",
-      fail = false;
+      fail = false,
+      first = false,
+      failRevert = false,
+      lag = true;
+    const pause = vi.fn(async () => {});
     const run = vi.fn((...args: string[]) => {
+      if (args[1] === "view" && args[2] === "desktop-stable" && first)
+        throw new Error("release not found");
+      if (args[1] === "view" && args[2] === candidate && lag) {
+        lag = false;
+        throw new Error("release not found");
+      }
+      if (failRevert && args[5] === `tag_name=${candidate}`)
+        throw new Error("retraction failed");
       if (args[1] === "view")
         return JSON.stringify({
           databaseId: args[2] === "desktop-stable" ? 1 : 2,
@@ -876,7 +888,8 @@ describe("desktop-stable promotion", () => {
         throw new Error("failed check");
       return JSON.stringify({ ...release, id: 2, assets });
     });
-    await publishRelease(dir, "1.2.3", "sha", run);
+    await publishRelease(dir, "1.2.3", "sha", run, pause);
+    expect(pause).toHaveBeenCalledOnce();
     expect(run.mock.calls[1]).toEqual(
       expect.arrayContaining([
         "--draft",
@@ -897,6 +910,32 @@ describe("desktop-stable promotion", () => {
         "repos/{owner}/{repo}/releases/1",
         "tag_name=desktop-stable",
         "make_latest=false",
+      ]),
+    );
+    run.mockClear();
+    first = true;
+    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
+      "failed check",
+    );
+    expect(
+      run.mock.calls.filter((c) => c.includes("PATCH")).map((c) => c[5]),
+    ).toEqual(["tag_name=desktop-stable", `tag_name=${candidate}`]);
+    expect(run.mock.calls.at(-1)).toContain("draft=true");
+    first = false;
+    failRevert = true;
+    await expect(
+      publishRelease(dir, "1.2.3", "sha", run),
+    ).rejects.toMatchObject({
+      errors: [
+        expect.objectContaining({ message: "failed check" }),
+        expect.objectContaining({ message: "retraction failed" }),
+      ],
+    });
+    expect(run.mock.calls.at(-1)).toEqual(
+      expect.arrayContaining([
+        "repos/{owner}/{repo}/releases/1",
+        "tag_name=desktop-stable",
+        "draft=false",
       ]),
     );
     run.mockClear();

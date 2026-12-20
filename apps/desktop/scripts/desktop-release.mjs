@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   installers,
@@ -104,16 +105,24 @@ function gh(...args) {
   return execFileSync("gh", args, { encoding: "utf8" });
 }
 
-export async function publishRelease(dir, version, sha, run = gh) {
+export async function publishRelease(
+  dir,
+  version,
+  sha,
+  run = gh,
+  pause = (ms) => delay(ms),
+) {
   const files = await releaseFiles(dir, version);
   const api = "repos/{owner}/{repo}/releases/";
   const idFor = (name) =>
     JSON.parse(run("release", "view", name, "--json", "databaseId")).databaseId;
+  const notFound = (error) =>
+    /release not found/i.test(error.stderr?.toString() ?? error.message ?? "");
   let previous;
   try {
     previous = idFor(tag);
   } catch (error) {
-    if (!/release not found/i.test(error.stderr?.toString() ?? "")) throw error;
+    if (!notFound(error)) throw error;
   }
   // Upload every asset off-channel. A failed upload leaves stable untouched.
   const runId = process.env.GITHUB_RUN_ID ?? sha;
@@ -132,7 +141,17 @@ export async function publishRelease(dir, version, sha, run = gh) {
     "--notes",
     `Desktop build from ${sha}.`,
   );
-  const id = idFor(candidate);
+  // gh release create prints a URL, and draft tag lookup can lag uploads.
+  let id;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      id = idFor(candidate);
+      break;
+    } catch (error) {
+      if (attempt >= 4 || !notFound(error)) throw error;
+      await pause(250 * 2 ** attempt);
+    }
+  }
   const draft = JSON.parse(run("api", api + id));
   if (
     !draft.draft ||
@@ -174,10 +193,25 @@ export async function publishRelease(dir, version, sha, run = gh) {
       );
     verifyRelease(live, files, version);
   } catch (error) {
-    if (previous) {
+    const failures = [error];
+    try {
       edit(id, candidate, true);
-      edit(previous, tag, false);
+    } catch (retractionError) {
+      failures.push(retractionError);
     }
+    if (previous) {
+      try {
+        edit(previous, tag, false);
+      } catch (restoreError) {
+        failures.push(restoreError);
+      }
+    }
+    if (failures.length > 1)
+      throw new AggregateError(
+        failures,
+        "Desktop promotion failed and rollback was incomplete",
+        { cause: error },
+      );
     throw error;
   }
 }

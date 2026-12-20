@@ -1,6 +1,10 @@
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
-import { desktopUpdater, signedUpdater } from "../src/main/desktop-updater.ts";
+import {
+  desktopUpdater,
+  notarizedAssessment,
+  signedUpdater,
+} from "../src/main/desktop-updater.ts";
 
 function fixture(mac = false) {
   const file = {
@@ -61,13 +65,82 @@ it("downloads once and installs only on explicit restart", async () => {
   controller.install();
   expect(updater.quitAndInstall).toHaveBeenCalledOnce();
 });
-it("waits for native Squirrel verification", async () => {
-  const { controller, native } = fixture(true);
+it.each(["update-not-available", "error"])(
+  "defers Squirrel staging to guarded install and exits on %s",
+  async (event) => {
+    const { controller, native, updater, changed } = fixture(true);
+    await controller.check();
+    expect(native.checkForUpdates).not.toHaveBeenCalled();
+    expect(controller.state().status).toBe("ready");
+    const exit = vi.fn();
+    expect(controller.install(exit)).toBe(true);
+    expect(updater.quitAndInstall).toHaveBeenCalledOnce();
+    native.emit(event, new Error("rejected"));
+    updater.emit("error", new Error("forwarded"));
+    expect(exit).toHaveBeenCalledOnce();
+    expect(controller.state().status).toBe("error");
+    expect(
+      changed.mock.calls.filter(([s]) => s.status === "error"),
+    ).toHaveLength(1);
+  },
+);
+it("releases the manual check while downloading and recovers after a native refusal", async () => {
+  const { controller, updater, native } = fixture(true);
+  let finish!: () => void;
+  updater.downloadUpdate.mockImplementationOnce(
+    () =>
+      new Promise<never[]>((resolve) => {
+        finish = () => resolve([]);
+      }),
+  );
   await controller.check();
-  expect(native.checkForUpdates).toHaveBeenCalledOnce();
-  expect(controller.install()).toBe(false);
-  native.emit("update-downloaded");
+  expect(controller.state().status).toBe("downloading");
+  await controller.check();
+  expect(updater.downloadUpdate).toHaveBeenCalledOnce();
+  finish();
+  native.emit("update-not-available");
+  expect(controller.state().status).toBe("error");
+  await controller.check();
   expect(controller.state().status).toBe("ready");
+});
+it("settles silent checks, rejects malformed files and reports event plus rejection once", async () => {
+  const { controller, updater, changed } = fixture();
+  updater.checkForUpdates.mockResolvedValueOnce({
+    isUpdateAvailable: false,
+    updateInfo: { version: "1.2.3", files: [] },
+  });
+  await controller.check();
+  expect(controller.state().status).toBe("up-to-date");
+  updater.checkForUpdates.mockResolvedValueOnce({
+    isUpdateAvailable: true,
+    updateInfo: { version: "1.2.3", files: null as never },
+  });
+  await controller.check();
+  expect(controller.state().status).toBe("error");
+  expect(updater.downloadUpdate).not.toHaveBeenCalled();
+  for (const method of [updater.checkForUpdates, updater.downloadUpdate]) {
+    changed.mockClear();
+    method.mockImplementationOnce(async () => {
+      const error = new Error("offline");
+      updater.emit("error", error);
+      throw error;
+    });
+    await controller.check();
+    expect(
+      changed.mock.calls.filter(([s]) => s.status === "error"),
+    ).toHaveLength(1);
+  }
+});
+it("rejects disabled Gatekeeper assessments on either output stream", () => {
+  const source = "source=Notarized Developer ID";
+  expect(notarizedAssessment({ stdout: source, stderr: "" })).toBe(true);
+  expect(
+    notarizedAssessment({ stdout: "assessments disabled", stderr: source }),
+  ).toBe(false);
+  expect(
+    notarizedAssessment({ stdout: source, stderr: "Assessments disabled" }),
+  ).toBe(false);
+  expect(notarizedAssessment({ stdout: "", stderr: "accepted" })).toBe(false);
 });
 it("rejects foreign payloads and recovers at the next scheduled check", async () => {
   vi.useFakeTimers();

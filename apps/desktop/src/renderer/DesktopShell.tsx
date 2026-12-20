@@ -585,7 +585,10 @@ export function DesktopShell({
           popoverRef={updatePopoverRef}
           updateState={updateState}
           onLater={closeUpdatePopover}
-          onRestartToUpdate={() => onRestartToUpdate?.()}
+          onRestartToUpdate={() => {
+            closeUpdatePopover();
+            onRestartToUpdate?.();
+          }}
         />
       )}
 

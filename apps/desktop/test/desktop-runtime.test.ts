@@ -488,6 +488,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
       >();
       const busStop = vi.fn();
       const restartToUpdate = vi.fn().mockResolvedValue({ ok: true });
+      const updateState = vi.fn(() => ({ status: "ready" }));
       const reopenSignIn = vi.fn(async () => false);
       const runtime = createDesktopRuntime({
         homeUrl: "https://open-artifacts.app/",
@@ -530,7 +531,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
         },
         tokenStore: { get: () => null, set: () => {}, delete: () => {} },
         shell: { openExternal: () => {}, showItemInFolder: () => {} },
-        appHost: { quitNow: () => {}, restartToUpdate },
+        appHost: { quitNow: () => {}, restartToUpdate, updateState },
         trayHost: { updateMenu: () => {} },
         busSupervisor: {
           start: () => {},
@@ -556,7 +557,7 @@ describe("Electron main-process DesktopRuntime orchestrator", {
           changed: true,
         }),
       });
-      return { runtime, ipcHandlers, busStop, restartToUpdate };
+      return { runtime, ipcHandlers, busStop, restartToUpdate, updateState };
     };
 
     const first = makeHarness();
@@ -637,6 +638,24 @@ describe("Electron main-process DesktopRuntime orchestrator", {
     expect(first.restartToUpdate).not.toHaveBeenCalled();
     await first.ipcHandlers.get("app:restart-to-update")?.(VALID_EVENT, {});
     expect(first.restartToUpdate).not.toHaveBeenCalled();
+    await expect(
+      first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+        decision: "wait-and-save",
+      }),
+    ).resolves.toMatchObject({ action: "prompt" });
+    expect(first.busStop).not.toHaveBeenCalled();
+    first.updateState.mockReturnValue({ status: "error" });
+    await expect(
+      first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+        decision: "quit-anyway",
+      }),
+    ).resolves.toMatchObject({ ok: false, updateUnavailable: true });
+    expect(first.busStop).not.toHaveBeenCalled();
+    expect(first.restartToUpdate).not.toHaveBeenCalled();
+    first.updateState.mockReturnValue({ status: "ready" });
+    await expect(
+      first.ipcHandlers.get("app:restart-to-update")?.(VALID_EVENT, {}),
+    ).resolves.toMatchObject({ blockedByDirtyTabs: true });
     first.runtime.tabManager.markTabDirty(tab.id, false);
     await first.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
       decision: "wait-and-save",
@@ -652,6 +671,19 @@ describe("Electron main-process DesktopRuntime orchestrator", {
         url: "https://team.selfhosted.example/a/doc2",
       }),
     ).resolves.toMatchObject({ url: "https://team.selfhosted.example/a/doc2" });
+    const dirty = second.runtime.tabManager.openTab(
+      "https://team.selfhosted.example/a/new",
+      "Unsaved",
+    );
+    second.runtime.tabManager.markTabDirty(dirty.id, true);
+    await expect(
+      second.ipcHandlers.get("app:restart-to-update")?.(VALID_EVENT, {}),
+    ).resolves.toMatchObject({ blockedByDirtyTabs: true });
+    await second.ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+      decision: "quit-anyway",
+    });
+    expect(second.restartToUpdate).toHaveBeenCalledOnce();
+    expect(second.busStop).toHaveBeenCalledOnce();
     second.runtime.stop();
   });
 

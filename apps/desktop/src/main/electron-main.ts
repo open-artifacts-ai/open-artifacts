@@ -256,6 +256,7 @@ export interface ElectronModuleLike {
         executeJavaScript(source: string): Promise<unknown>;
       };
       send(channel: string, payload: unknown): void;
+      isDestroyed?(): boolean;
       focus?(): void;
       on?(event: string, listener: (...args: unknown[]) => void): void;
       insertCSS?(css: string): Promise<unknown>;
@@ -1339,15 +1340,20 @@ export async function bootElectronDesktop(
   };
   // Keep the manual release dialog available while checking signing eligibility.
   let updates = desktopUpdater(undefined, () => {});
+  const canSendUpdates = () =>
+    !quitting && !mainWindow.webContents.isDestroyed?.();
+  function sendUpdate() {
+    if (canSendUpdates())
+      mainWindow.webContents.send("app:state-changed", {
+        update: updates.state(),
+      });
+  }
   const initialized = signedUpdater(isPackaged, platform, resourcesDir).then(
     (native) => {
-      if (!native) return;
+      if (!native || !canSendUpdates()) return;
       updates = desktopUpdater(
         native,
-        () =>
-          mainWindow.webContents.send("app:state-changed", {
-            update: updates.state(),
-          }),
+        sendUpdate,
         platform === "darwin" ? electron.autoUpdater : undefined,
       );
     },
@@ -1902,7 +1908,15 @@ export async function bootElectronDesktop(
       },
       restartToUpdate: async () => {
         quitting = true;
-        return { ok: updates.install() };
+        // The workspace is already torn down. Exit even if native staging
+        // fails asynchronously or the download disappeared during shutdown.
+        try {
+          if (updates.install(() => app.quit())) return { ok: true };
+        } catch {
+          logDesktop(busHome, "update failed");
+        }
+        app.quit();
+        return { ok: false };
       },
     },
     trayHost,
@@ -2216,6 +2230,7 @@ export async function bootElectronDesktop(
   });
   let stopUpdates: (() => void) | undefined;
   app.on("will-quit", () => {
+    quitting = true;
     stopUpdates?.();
     connectors.reset();
     signInRunSeq += 1;
@@ -2244,10 +2259,8 @@ export async function bootElectronDesktop(
   }
   runtime.start();
   void initialized.then(() => {
-    if (quitting || !updates.state().automatic) return;
-    mainWindow.webContents.send("app:state-changed", {
-      update: updates.state(),
-    });
+    if (!canSendUpdates() || !updates.state().automatic) return;
+    sendUpdate();
     stopUpdates = updates.start();
   });
   return { runtime };

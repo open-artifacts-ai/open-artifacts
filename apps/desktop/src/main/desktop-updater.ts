@@ -20,13 +20,26 @@ type Updater = Pick<
   | "setFeedURL"
 >;
 type Squirrel = {
-  on(event: "update-downloaded", cb: () => void): unknown;
-  checkForUpdates(): void;
+  on(event: "update-not-available" | "error", cb: () => void): unknown;
 };
 type State =
   | { status: "idle" | "checking" | "up-to-date" | "error" }
   | { status: "downloading"; version: string; percent: number }
   | { status: "ready"; version: string };
+
+export function notarizedAssessment({
+  stdout,
+  stderr,
+}: {
+  stdout: string;
+  stderr: string;
+}) {
+  const report = [stdout, stderr].join("\n");
+  return (
+    !/assessments disabled/i.test(report) &&
+    report.includes("source=Notarized Developer ID")
+  );
+}
 
 export async function signedUpdater(
   packaged: boolean,
@@ -58,7 +71,7 @@ export async function signedUpdater(
           timeout: 30000,
         },
       );
-      if (!assessment.stderr.includes("source=Notarized Developer ID")) return;
+      if (!notarizedAssessment(assessment)) return;
     } else if (platform === "win32") {
       const { stdout } = await run(
         join(
@@ -106,8 +119,13 @@ export function desktopUpdater(
     state = next;
     changed(next);
   }
+  let installFailure: (() => void) | undefined;
   function fail() {
+    if (state.status === "error") return;
     set({ status: "error" });
+    const fallback = installFailure;
+    installFailure = undefined;
+    fallback?.();
   }
   function ready() {
     if (state.status === "downloading")
@@ -133,18 +151,14 @@ export function desktopUpdater(
       )
         set({ ...state, percent: Math.round(percent) });
     });
-    // On macOS the first event only means the ZIP is on disk. Wait for
-    // Squirrel to validate it before offering a guarded restart.
-    squirrel?.on("update-downloaded", ready);
-    updater.on("update-downloaded", () => {
-      try {
-        if (squirrel) squirrel.checkForUpdates();
-        else ready();
-      } catch {
-        fail();
-      }
-    });
+    // Ready means the verified download is cached. MacUpdater.quitAndInstall
+    // starts Squirrel's signature check only after the guard clears. Staging
+    // earlier would also install the update on an ordinary quit.
+    updater.on("update-downloaded", ready);
+    squirrel?.on("update-not-available", fail);
+    squirrel?.on("error", fail);
   }
+  const checking = () => state.status === "checking";
   async function check() {
     if (
       !updater ||
@@ -156,11 +170,17 @@ export function desktopUpdater(
     set({ status: "checking" });
     try {
       const result = await updater.checkForUpdates();
+      // Events may have already settled this check before the promise resolves.
+      if (!checking()) return;
       if (!result) throw new Error();
-      if (!result.isUpdateAvailable) return;
+      if (!result.isUpdateAvailable) {
+        set({ status: "up-to-date" });
+        return;
+      }
       const { version, files } = result.updateInfo;
       if (
         !/^\d+\.\d+\.\d+$/.test(version) ||
+        !Array.isArray(files) ||
         !files.length ||
         files.some(
           (f) =>
@@ -171,7 +191,7 @@ export function desktopUpdater(
       )
         throw new Error("Invalid stable update");
       set({ status: "downloading", version, percent: 0 });
-      await updater.downloadUpdate();
+      void updater.downloadUpdate().catch(fail);
     } catch {
       fail();
     }
@@ -188,8 +208,9 @@ export function desktopUpdater(
         clearInterval(periodic);
       };
     },
-    install() {
+    install(onFailure?: () => void) {
       if (!updater || state.status !== "ready") return false;
+      installFailure = onFailure;
       updater.quitAndInstall();
       return true;
     },
