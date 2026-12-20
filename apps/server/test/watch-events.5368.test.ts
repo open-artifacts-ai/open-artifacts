@@ -16,7 +16,7 @@ import { runtimeStub } from "../src/runtime/do.js";
 import { handleGithubWebhook, putGithubRepo } from "../src/services/github.js";
 import { api, login } from "./helpers.js";
 
-async function setup(event: Watch["event"]) {
+async function setup(event: Watch["event"], response = "Event reviewed.") {
   const email = `events-${newId().toLowerCase()}@x.com`;
   const { userId, cookie } = await login(email, "owner");
   const messages: string[] = [];
@@ -29,9 +29,7 @@ async function setup(event: Watch["event"]) {
         messages.push(JSON.stringify(input));
         await onRun();
         return {
-          choices: [
-            { message: { content: "Event reviewed." }, finish_reason: "stop" },
-          ],
+          choices: [{ message: { content: response }, finish_reason: "stop" }],
           usage: { prompt_tokens: 120, completion_tokens: 10 },
         };
       },
@@ -132,12 +130,16 @@ it("runs a typed comment once under concurrent drains, with no tool loop", async
   const f = await setup("comment");
   const c = await f.comment();
   const delivery = c.id + ":" + c.comments[0]?.id;
-  await collectWatchEvent(f.hosted, {
-    source: f.id,
-    event: "comment",
-    occurred: Date.now(),
-    delivery,
-  });
+  await collectWatchEvent(
+    f.hosted,
+    {
+      source: f.id,
+      event: "comment",
+      occurred: Date.now(),
+      delivery,
+    },
+    async () => true,
+  );
   const initial = await f.thread();
   expect(f.messages).toEqual([]);
   await Promise.all([drainWatches(f.hosted), drainWatches(f.hosted)]);
@@ -255,3 +257,37 @@ it.each(["pr_opened", "pr_merged"] as const)(
     expect(f.messages[0]).not.toContain("Do not include");
   },
 );
+
+it("charges for an irrelevant event once without posting a reply", async () => {
+  const f = await setup("comment", "SKIP");
+  const count = (await f.thread()).comments.length;
+  await f.comment();
+  await drainWatches(f.hosted);
+  await drainWatches(f.hosted);
+  expect(f.messages).toHaveLength(1);
+  expect((await f.thread()).comments).toHaveLength(count);
+  expect(await f.read()).toMatchObject({
+    state: "watching",
+    reserved: 0,
+    running: null,
+  });
+  expect((await f.read())?.used).toBeGreaterThan(0);
+});
+it("checks the live gate before reading or charging for a queued version", async () => {
+  const f = await setup("version");
+  await f.post(R.versions(f.id), {
+    format: "html",
+    content: "<p>New build</p>",
+    expectedVersion: 1,
+  });
+  await drainWatches({
+    ...f.hosted,
+    FLAG_OVERRIDES: "agents.hosted_ai=true,ai.assistant_watches=false",
+  });
+  expect(f.messages).toEqual([]);
+  expect(await f.read()).toMatchObject({
+    state: "access",
+    reserved: 0,
+    used: 0,
+  });
+});

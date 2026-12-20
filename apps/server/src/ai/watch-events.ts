@@ -1,4 +1,5 @@
 import { HOSTED_AI_DEFAULT_MODEL, HOSTED_AI_IDENTITY_ID } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
 import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -11,7 +12,6 @@ import { decide } from "../services/agent-requests.js";
 import { listVersions, readVersionFile } from "../services/artifacts.js";
 import { isTyped } from "../services/comment-provenance.js";
 import { listThread } from "../services/comments.js";
-import { isOutsideMember } from "../services/mention-guards.js";
 import { htmlToText } from "../services/page-text.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { watchContext, watchEnabled } from "./watch-access.js";
@@ -25,7 +25,7 @@ type Trigger = {
 };
 
 // Only server-originated IDs reach this boundary. Events contain no document
-// content. Access is required at registration, enqueue, inference and release.
+// content. Access is required at registration, before reads, inference and release.
 export async function collectWatchEvent(
   env: Env,
   trigger: Trigger,
@@ -35,6 +35,22 @@ export async function collectWatchEvent(
   const { source, event, delivery, occurred } = trigger;
   const now = Date.now();
   if (occurred > now) return;
+  // Fan out the opaque receipt in one statement, independent of the number
+  // of subscribers. Only the scheduled runner can read a version or PR.
+  if (event !== "comment") {
+    await stmt(
+      env.DB,
+      `insert into assistant_watch_events (watch,delivery,occurred)
+      select id,?3,?4 from assistant_watches where source=?1 and event=?2
+      and state='watching' and created<?4 and expires>?5
+      on conflict(watch,delivery) do nothing`,
+    )
+      .bind(source, event, delivery, occurred, now)
+      .run();
+    return;
+  }
+  // Comments must also pass the sender's live per-recipient mention gate.
+  if (!allow) return;
   const { results } = await stmt(
     env.DB,
     `select * from assistant_watches where source=? and event=? and state='watching'
@@ -53,7 +69,7 @@ export async function collectWatchEvent(
         await endWatch(env.DB, row.owner, row.id, "access");
         continue;
       }
-      if (allow && !(await allow(row))) continue;
+      if (!(await allow(row))) continue;
       await enqueueWatchEvent(env.DB, row.id, delivery, occurred, Date.now());
     } catch (e) {
       logError("assistant_watch_event", e);
@@ -151,13 +167,16 @@ export async function watchEvidence(
       },
     );
     const c = result.threads[0]?.comments.find((item) => item.id === comment);
-    if (!sender || !c?.body || !c.typed || (await isOutsideMember(env, sender)))
-      return null;
-    if (
-      sender !== row.owner &&
-      (await decide(env, sender, row.owner, source)) !== "deliver"
-    )
-      return null;
+    if (!sender || !c?.body || !c.typed) return null;
+    if (sender !== row.owner) {
+      const current = await mintHostedAiJobCaller(env, sender);
+      if (
+        !current ||
+        !canConnect(current.user) ||
+        (await decide(env, sender, row.owner, source)) !== "deliver"
+      )
+        return null;
+    }
     return { event, comment: c.body.slice(0, 2000) };
   }
   // Only fixed fields from a verified, insider PR event. No free text from

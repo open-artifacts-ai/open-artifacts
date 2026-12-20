@@ -95,7 +95,7 @@ export async function runWatch(env: Env, id: string) {
       maxInput
     )
       return;
-    const minute = new Date().toISOString().slice(0, 16);
+    const minute = new Date(Date.now()).toISOString().slice(0, 16);
     if (
       !(await active()) ||
       (await takeAll(env, [
