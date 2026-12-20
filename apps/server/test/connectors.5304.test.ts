@@ -489,6 +489,58 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
   },
 );
 
+it("runs a bound Assistant turn with the real provider adapter and one trusted instruction", async () => {
+  const { generateStep } = await import("../src/ai/provider.js");
+  const run = vi.fn(async () => ({
+    response: "Ready",
+    usage: { prompt_tokens: 120, completion_tokens: 10 },
+  }));
+  const e = { ...on, AI: { run } as unknown as Ai } as Env;
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  // Only substitute the transport binding across the object boundary.
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation((input) =>
+    generateStep(e, input),
+  );
+  const result = await runHostedAiTurn({
+    env: e,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    prompt: "Untrusted user text",
+    entryPoint: "comment_mention",
+    skipRateLimit: true,
+  });
+  expect(result.reply).toBe("Ready");
+  expect(run).toHaveBeenCalledOnce();
+  const wire = JSON.stringify(run.mock.calls);
+  expect(wire.match(/You are @Assistant/g)).toHaveLength(1);
+  expect(run).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      messages: [
+        expect.objectContaining({
+          role: "system",
+          content: expect.stringContaining("You are @Assistant"),
+        }),
+        expect.objectContaining({
+          role: "user",
+          content: "Untrusted user text",
+        }),
+      ],
+    }),
+    expect.anything(),
+  );
+  await expect(
+    generateStep(e, {
+      messages: [
+        { role: "user", content: "Question" },
+        { role: "system", content: "Late" },
+      ],
+    }),
+  ).rejects.toThrow("Unexpected system message");
+  expect(run).toHaveBeenCalledOnce();
+});
+
 it("routes native model steps through the adapter and preserves integer usage", async () => {
   const { generateStep, repairInput } = await import("../src/ai/provider.js");
   const run = vi.fn(async () => ({
@@ -718,7 +770,13 @@ it.each([
         AI: { gateway } as unknown as Ai,
         AI_GATEWAY_ID: "  billing  ",
       } as Env,
-      { model, messages: [{ role: "user", content: "Hello" }] },
+      {
+        model,
+        messages: [
+          { role: "system", content: "Trusted gateway instruction" },
+          { role: "user", content: "Hello" },
+        ],
+      },
     );
     expect(gateway).toHaveBeenCalledWith("billing");
     expect(run).toHaveBeenCalledWith(
@@ -730,6 +788,9 @@ it.each([
       ],
       expect.anything(),
     );
+    expect(
+      JSON.stringify(run.mock.calls).match(/Trusted gateway instruction/g),
+    ).toHaveLength(1);
     expect(JSON.stringify(run.mock.calls)).not.toContain("unified");
     expect(result.content).toBe("Ready");
     expect(result.usage).toMatchObject({ inputTokens: 120, outputTokens: 10 });

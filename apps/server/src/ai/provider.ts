@@ -105,9 +105,18 @@ export async function generateStep(
       }),
     ]),
   );
+  // Only the loop's leading system message is trusted. The SDK rejects
+  // system entries in history. Never promote a later message to instructions.
+  const first = input.messages[0];
+  const instructions = first?.role === "system" ? first.content : undefined;
+  const history =
+    instructions === undefined ? input.messages : input.messages.slice(1);
+  if (history.some((m) => m.role === "system"))
+    throw new Error("Unexpected system message");
   const result = await generateText({
     model: modelFor(env, input.model ?? HOSTED_AI_DEFAULT_MODEL),
-    messages: input.messages.map(message),
+    instructions,
+    messages: history.map(message),
     tools,
     maxRetries: 0,
     providerOptions: {
