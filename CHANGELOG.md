@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.545.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.1...v0.545.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ai,comments:** deduplicate @Assistant in thread participants and render HostedAiMark in PartyFace ([#5253](https://github.com/open-artifacts-ai/open-artifacts/issues/5253)) ([#5255](https://github.com/open-artifacts-ai/open-artifacts/issues/5255)) ([0a84153](https://github.com/open-artifacts-ai/open-artifacts/commit/0a841539fb2afdd28bc0405d73842e6c215c0ac6))
+
 ## [0.545.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.0...v0.545.1) (2026-12-19)
 
 
