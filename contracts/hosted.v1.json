@@ -915,6 +915,15 @@
         "ai.connectors"
       ]
     },
+    "GET /api/v1/ai/watches": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_watches"
+      ]
+    },
     "GET /api/v1/artifacts": {
       "auth": "user",
       "readOnlyToken": true
@@ -1685,6 +1694,24 @@
       "auth": "org",
       "runtimeFlags": [
         "agents.hosted_ai"
+      ]
+    },
+    "POST /api/v1/ai/watches": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_watches"
+      ]
+    },
+    "POST /api/v1/ai/watches/:id/stop": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_watches"
       ]
     },
     "POST /api/v1/artifacts": {

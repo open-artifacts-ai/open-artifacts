@@ -6,16 +6,24 @@ import {
   endWatch,
   enqueueWatchEvent,
   insertWatch,
+  MAX_ACTIVE_WATCHES,
   ownerWatches,
   runningWatch,
   settleWatch,
   type WatchInput,
 } from "../src/ai/watch-store.js";
+import { applyGroupDiff } from "../src/directory/apply.js";
+import { disconnectGithubApp } from "../src/services/github-app.js";
 import {
   restoreMember,
   SYSTEM_ACTOR,
   setUserStatus,
 } from "../src/services/members.js";
+import {
+  deleteRestrictedGroup,
+  putRestrictedGroup,
+  setMemberRestricted,
+} from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
 
@@ -208,5 +216,110 @@ describe("personal watch limits (#5368)", () => {
     expect(await enqueueWatchEvent(db, paused.id, "later", now, now)).toBe(
       false,
     );
+  });
+});
+it("atomically caps racing creates, prevents duplicates and keeps active controls above history", async () => {
+  const f = await fixture();
+  const create = () =>
+    insertWatch(
+      db,
+      f.owner,
+      { ...f.input, operation: newId(), source: newId() },
+      now,
+    );
+  await expect(
+    insertWatch(db, f.owner, { ...f.input, operation: newId() }, now),
+  ).rejects.toMatchObject({ code: "conflict" });
+  const results = await Promise.allSettled(
+    Array.from({ length: MAX_ACTIVE_WATCHES + 2 }, create),
+  );
+  expect(results.filter((x) => x.status === "fulfilled")).toHaveLength(
+    MAX_ACTIVE_WATCHES - 1,
+  );
+  expect((await insertWatch(db, f.owner, f.input, now)).id).toBe(f.id);
+  const first = (await ownerWatches(db, f.owner, now)).find(
+    (x) => x.id !== f.id,
+  );
+  if (!first) throw Error("missing second task");
+  await endWatch(db, f.owner, first.id, "stopped");
+  for (let i = 0; i < 15; i++) {
+    const w = await insertWatch(
+      db,
+      f.owner,
+      { ...f.input, operation: newId(), source: newId() },
+      now + 1 + i,
+    );
+    await endWatch(db, f.owner, w.id, "stopped");
+  }
+  const rows = await ownerWatches(db, f.owner, now + 20, first.operation);
+  expect(rows).toHaveLength(MAX_ACTIVE_WATCHES + 5);
+  expect(
+    rows.slice(0, MAX_ACTIVE_WATCHES - 1).every((r) => r.state === "watching"),
+  ).toBe(true);
+  expect(rows.some((r) => r.id === f.id)).toBe(true);
+  expect(rows.some((r) => r.id === first.id)).toBe(true);
+});
+it("expires an old save even when retried before listing", async () => {
+  const f = await fixture();
+  expect(await insertWatch(db, f.owner, f.input, f.expires)).toMatchObject({
+    id: f.id,
+    state: "expired",
+  });
+});
+it.each(["manual", "group", "membership"])(
+  "permanently stops on %s restriction",
+  async (mode) => {
+    const f = await fixture();
+    const admin = await login(`admin-${newId().toLowerCase()}@x.com`, "admin");
+    const actor = await getUser(env, admin.userId);
+    if (!actor) throw Error("no admin");
+    const google = { ...env, FEATURES: "spaces,sync_google" };
+    const group = newId();
+    const sync = { kind: "sync", id: null } as const;
+    await db
+      .prepare("insert into directory_groups (group_id,email) values (?,?)")
+      .bind(group, group.toLowerCase() + "@x.com")
+      .run();
+    if (mode === "manual") await setMemberRestricted(env, actor, f.owner, true);
+    else {
+      if (mode === "group")
+        await db
+          .prepare(
+            "insert into directory_members (group_id,user_id) values (?,?)",
+          )
+          .bind(group, f.owner)
+          .run();
+      await putRestrictedGroup(google, actor, group);
+      if (mode === "membership")
+        await applyGroupDiff(google, group, [f.owner], [], sync);
+    }
+    await expect(
+      insertWatch(db, f.owner, { ...f.input, operation: newId() }, now),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    if (mode === "manual")
+      await setMemberRestricted(env, actor, f.owner, false);
+    else await deleteRestrictedGroup(google, actor, group);
+    expect(await insertWatch(db, f.owner, f.input, now)).toMatchObject({
+      state: "access",
+    });
+  },
+);
+it("disconnect stops only repository watches", async () => {
+  const f = await fixture();
+  const actor = await getUser(env, f.owner);
+  if (!actor) throw Error("no member");
+  const input = {
+    ...f.input,
+    operation: newId(),
+    source: "demo/private",
+    event: "pr_merged" as const,
+  };
+  await insertWatch(db, f.owner, input, now);
+  await disconnectGithubApp(env, actor);
+  expect(await insertWatch(db, f.owner, input, now)).toMatchObject({
+    state: "access",
+  });
+  expect(await insertWatch(db, f.owner, f.input, now)).toMatchObject({
+    state: "watching",
   });
 });

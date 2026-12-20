@@ -193,6 +193,7 @@ export const HOSTED_AI_FLAG = "agents.hosted_ai" as const;
 export const AI_CONNECTORS_FLAG = "ai.connectors" as const;
 export const AI_ASK_RESUME_FLAG = "ai.ask_resume" as const;
 export const AI_WORKSPACE_READS_FLAG = "ai.workspace_reads" as const;
+export const AI_ASSISTANT_WATCHES_FLAG = "ai.assistant_watches" as const;
 export const AI_GUARDED_AUTHORING_FLAG = "ai.guarded_authoring" as const;
 
 export const RUNTIME_FLAGS = [
@@ -256,6 +257,7 @@ export const RUNTIME_FLAGS = [
   AI_CONNECTORS_FLAG,
   AI_ASK_RESUME_FLAG,
   AI_WORKSPACE_READS_FLAG,
+  AI_ASSISTANT_WATCHES_FLAG,
   AI_GUARDED_AUTHORING_FLAG,
 ] as const;
 
@@ -347,6 +349,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_CONNECTORS_FLAG]: false,
   [AI_ASK_RESUME_FLAG]: false,
   [AI_WORKSPACE_READS_FLAG]: false,
+  [AI_ASSISTANT_WATCHES_FLAG]: false,
   [AI_GUARDED_AUTHORING_FLAG]: false,
 };
 
@@ -417,6 +420,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_CONNECTORS_FLAG]: z.boolean().default(false),
   [AI_ASK_RESUME_FLAG]: z.boolean().default(false),
   [AI_WORKSPACE_READS_FLAG]: z.boolean().default(false),
+  [AI_ASSISTANT_WATCHES_FLAG]: z.boolean().default(false),
   [AI_GUARDED_AUTHORING_FLAG]: z.boolean().default(false),
 });
 
@@ -623,6 +627,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_CONNECTORS_FLAG]: { tier: "internal" },
   [AI_ASK_RESUME_FLAG]: { tier: "internal" },
   [AI_WORKSPACE_READS_FLAG]: { tier: "internal" },
+  [AI_ASSISTANT_WATCHES_FLAG]: { tier: "internal" },
   [AI_GUARDED_AUTHORING_FLAG]: { tier: "internal" },
 };
 
