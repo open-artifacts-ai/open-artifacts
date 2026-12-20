@@ -16,7 +16,7 @@ export type HostedAiMeterReserveInput = {
 };
 
 export type HostedAiMeterReservation =
-  | { allowed: true; reservationId: string }
+  | { allowed: true; reservationId: string; reservedMicroUsd?: number }
   | {
       allowed: false;
       reason: "insufficient_credits" | "meter_unavailable";

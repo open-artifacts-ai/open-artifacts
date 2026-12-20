@@ -462,6 +462,7 @@ export {
   broadcastAiStatus,
   assistantFollowsThread,
   enqueueHostedAiCommentReply,
+  pauseHostedAi,
   type HostedAiStatusFrame,
   mintHostedAiJobCaller,
   readLiveDocText,
