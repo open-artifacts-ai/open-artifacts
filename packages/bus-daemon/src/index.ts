@@ -175,7 +175,11 @@ import {
   trimAway,
   writeCodexAway,
 } from "./codex-away.ts";
-import { MAX_CONTROL_READS, readCodexControlThreads } from "./codex-control.ts";
+import {
+  MAX_CONTROL_READS,
+  managedCodexPid,
+  readCodexControlThreads,
+} from "./codex-control.ts";
 import { type CodexThreadName, codexThreadNames } from "./codex-names.ts";
 import { codexPaneStarts } from "./codex-pane.ts";
 import { AckTracker, replayAcks, TakenWatch } from "./codex-taken.ts";
@@ -4968,6 +4972,22 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           };
         }),
       );
+      const writers = live.filter(
+        (a) =>
+          a.kind === "codex" &&
+          isValidPid(a.pid) &&
+          (!req.cwd || a.namespace === only),
+      );
+      const managed = writers.length
+        ? await managedCodexPid(cxHome)
+        : undefined;
+      const inProcess = [
+        ...new Set(
+          writers
+            .filter((a) => managed !== undefined && a.pid !== managed)
+            .map((a) => stripTerminalControls(a.busName)),
+        ),
+      ];
       const config_files = configFiles(
         undefined,
         req.caps?.includes(ADAPTER_CAPS.pending),
@@ -5002,6 +5022,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? {}
           : { hub_since: main.droppedAt }),
         link: true,
+        ...(inProcess.length ? { codex_in_process: inProcess } : {}),
         claude_sessions: live
           .filter((a) => a.kind === "claude-code")
           .map((a) => {

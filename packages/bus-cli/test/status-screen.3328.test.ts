@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { saveInstance } from "@oa/bus-daemon";
 import { stripTerminalControls } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
+import { doctor } from "../src/commands/doctor.ts";
 import { status as statusCmd } from "../src/commands/status.ts";
 import { cols } from "../src/copy.ts";
 import { detectStyle, type Style } from "../src/term.ts";
@@ -475,5 +476,81 @@ describe("oa-bus status default screen (#3328 S1)", () => {
     // Permission waits rank above waiting_on_owner even when waiting_on_owner is newer.
     expect(text.indexOf("Builder")).toBeLessThan(text.indexOf("OwnerWaiter"));
     expect(text.indexOf("Reviewer")).toBeLessThan(text.indexOf("OwnerWaiter"));
+  });
+});
+
+describe("Codex steering guidance (#5275)", () => {
+  const cleanLine = (line: string) =>
+    line.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "");
+  const hostile = "De\x07s\nig\rn\t\u202e\u2028\u2029";
+  const st = status({
+    codex_in_process: [hostile, "書".repeat(75)],
+    namespaces: [
+      {
+        namespace: NS,
+        agents: [
+          { name: "Design", kind: "codex", machine: "local", state: "live" },
+        ],
+      },
+    ],
+  });
+  const healthy = async () => Response.json({ ok: true });
+
+  it.each([80, 120])(
+    "wraps sanitized hints at %i columns without moving the banner",
+    async (columns) => {
+      for (const agents of [false, true]) {
+        const ctx = setup({ st, columns, fetch: healthy });
+        expect(await statusCmd(ctx, { agents })).toBe(0);
+        const lines = ctx.out();
+        expect(lines[0]).toMatch(
+          agents ? /^Agents / : /^oa-bus 0\.262\.0 · ● working/,
+        );
+        const first = lines.findIndex((line) =>
+          line.startsWith("  Codex runs in-process for Design,"),
+        );
+        expect(first).toBeGreaterThan(0);
+        if (agents) expect(lines[first - 1]).toBe("");
+        expect(lines.join(" ").replace(/\s+/g, " ")).toContain(
+          "Mid-turn steering is unavailable. Restart on the managed daemon without --no-daemon or --dangerously-bypass-hook-trust.",
+        );
+        for (const line of lines) {
+          expect(line).toBe(cleanLine(line));
+          expect(cols(line)).toBeLessThanOrEqual(columns);
+        }
+      }
+    },
+  );
+
+  it("formats a warning after daemon health without failing doctor", async () => {
+    const ctx = setup({ st, fetch: healthy });
+    expect(await doctor(ctx)).toBe(0);
+    const lines = ctx.out();
+    const at = lines.findIndex((line) =>
+      line.startsWith("!  Codex runs in-process for Design,"),
+    );
+    expect(at).toBeGreaterThan(
+      lines.findIndex((line) => line.includes("Daemon running")),
+    );
+    expect(lines[at + 1]).toMatch(/^ {3}Mid-turn steering is unavailable/);
+    expect(lines[at + 2]).toBe(
+      "   without --no-daemon or --dangerously-bypass-hook-trust.",
+    );
+    for (const line of lines.slice(at, at + 3)) {
+      expect(line).toBe(cleanLine(line));
+      expect(cols(line)).toBeLessThanOrEqual(80);
+    }
+  });
+
+  it("leaves managed sessions and the status JSON contract unchanged", async () => {
+    for (const command of [statusCmd, doctor]) {
+      const ctx = setup({ st: { namespaces: st.namespaces }, fetch: healthy });
+      expect(await command(ctx)).toBe(0);
+      expect(ctx.raw()).not.toContain("Mid-turn steering");
+    }
+    const ctx = setup({ st, fetch: healthy });
+    expect(await statusCmd(ctx, { json: true })).toBe(0);
+    expect(JSON.parse(ctx.raw())).not.toHaveProperty("codex_in_process");
+    expect(ctx.raw()).not.toContain("Mid-turn steering");
   });
 });

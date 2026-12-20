@@ -1,6 +1,7 @@
 import { connect } from "node:net";
+import { isValidPid } from "@oa/bus-ipc";
 import WebSocket from "ws";
-import { codexControlSocket } from "../codex-control.ts";
+import { codexControlSocket, managedCodexPid } from "../codex-control.ts";
 
 /**
  * Outcome of delivering text to a Codex thread over `app-server-control.sock`:
@@ -8,11 +9,18 @@ import { codexControlSocket } from "../codex-control.ts";
  * - `steered`: active turn accepted the text via `turn/steer` (will process after current step).
  * - `uncertain`: request went out (`turn/steer` or `turn/start`) and the reply was lost/ambiguous;
  *   never fall back to `codex queue` so the message cannot be delivered twice.
- * - `fallback`: socket unavailable or request cleanly rejected before delivery; fall back to `codex queue`.
+ * - Structured fallback: socket unavailable or request cleanly rejected before delivery; fall back to `codex queue`.
  */
-export type SteerResult = "fallback" | "steered" | "started" | "uncertain";
+type Fallback = {
+  reason: "no_socket" | "in_process_writer" | "rpc_error";
+  step: Step | "writer" | "socket";
+  code?: number;
+};
+
+export type SteerResult = Fallback | "steered" | "started" | "uncertain";
 
 export type SteerOptions = {
+  writerPid?: number;
   /** Overall RPC deadline in ms; default 5000 ms (enough for `thread/resume` + `turn/start`). */
   timeoutMs?: number;
 };
@@ -35,7 +43,7 @@ type Step =
  * - Active turn (`inProgress`): `turn/steer` -> `"steered"`.
  * - Idle or unloaded thread (or a turn that finished before `turn/steer` landed):
  *   `thread/resume { excludeTurns: true }` + `turn/start` -> `"started"`.
- * A stdio-only host has no control socket and returns `"fallback"`.
+ * A stdio-only host has no control socket and returns `no_socket`.
  */
 export async function steerCodex(
   home: string,
@@ -43,8 +51,13 @@ export async function steerCodex(
   text: string,
   opts?: SteerOptions,
 ): Promise<SteerResult> {
+  if (opts?.writerPid !== undefined && isValidPid(opts.writerPid)) {
+    const managed = await managedCodexPid(home);
+    if (managed !== undefined && managed !== opts.writerPid)
+      return { reason: "in_process_writer", step: "writer" };
+  }
   const path = await codexControlSocket(home);
-  if (!path) return "fallback";
+  if (!path) return { reason: "no_socket", step: "socket" };
   return new Promise((resolve) => {
     const ws = new WebSocket("ws://localhost/", {
       createConnection: () => connect(path),
@@ -98,10 +111,15 @@ export async function steerCodex(
         input: [{ type: "text", text }],
       });
     };
+    const rpcError = (code?: number): Fallback => ({
+      reason: "rpc_error",
+      step,
+      ...(code === undefined ? {} : { code }),
+    });
     // A lost response after sending turn/steer or turn/start is ambiguous. A
     // queue fallback would deliver twice; the rollout watcher still confirms it.
     const disconnected = () =>
-      finish(step === "steer" || step === "start" ? "uncertain" : "fallback");
+      finish(step === "steer" || step === "start" ? "uncertain" : rpcError());
 
     const timer = setTimeout(
       disconnected,
@@ -118,7 +136,7 @@ export async function steerCodex(
     ws.on("message", (raw) => {
       let msg: {
         id?: number;
-        error?: { code: number };
+        error?: { code: number; message?: string };
         result?: {
           data?: { id?: string; status?: string }[];
           turnId?: string;
@@ -136,24 +154,30 @@ export async function steerCodex(
       if (msg.error) {
         const code = msg.error.code;
         if (
+          /thread-store conflict|already has an active writer/i.test(
+            msg.error.message ?? "",
+          )
+        )
+          return finish({ reason: "in_process_writer", step, code });
+        if (
           step === "init" ||
           step === "resume" ||
           step === "list_after_resume"
         )
-          return finish("fallback");
+          return finish(rpcError(code));
         if (step === "list") {
           // An unloaded thread (or older list method) can still be woken via thread/resume.
-          if (code === -32001) return finish("fallback");
+          if (code === -32001) return finish(rpcError(code));
           return startResume();
         }
         if (step === "steer") {
           // Turn finished between thread/turns/list and turn/steer: wake it directly on this socket.
           if (!resumed && STEER_FINISHED_ERRORS.has(code)) return startResume();
-          if (PRE_DELIVERY_ERRORS.has(code)) return finish("fallback");
+          if (PRE_DELIVERY_ERRORS.has(code)) return finish(rpcError(code));
           return finish("uncertain");
         }
         // step === "start"
-        if (PRE_DELIVERY_ERRORS.has(code)) return finish("fallback");
+        if (PRE_DELIVERY_ERRORS.has(code)) return finish(rpcError(code));
         return finish("uncertain");
       }
 
@@ -184,7 +208,7 @@ export async function steerCodex(
         finish(msg.result?.turnId === turn ? "steered" : "uncertain");
       } else if (step === "resume") {
         const statusType = msg.result?.thread?.status?.type;
-        if (statusType === "systemError") return finish("fallback");
+        if (statusType === "systemError") return finish(rpcError());
         if (statusType === "active") {
           // A turn started concurrently before resume: list once and steer it cleanly.
           sendReq("list_after_resume", "thread/turns/list", {
