@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.558.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.557.1...v0.558.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** restrict hosted watch controls to verified tasks and owners ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5388](https://github.com/open-artifacts-ai/open-artifacts/issues/5388)) ([9880633](https://github.com/open-artifacts-ai/open-artifacts/commit/988063386cfa3873a451e6d0451d3315192f7468))
+
 ## [0.557.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.557.0...v0.557.1) (2026-12-20)
 
 
