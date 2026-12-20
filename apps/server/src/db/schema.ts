@@ -402,15 +402,6 @@ export const artifacts = sqliteTable(
      */
     commentAccess: text("comment_access").notNull().default("everyone"),
     /**
-     * #3624: whether the page has a chat with its agent. Null follows the
-     * comments setting (so an app page can have chat without comments).
-     */
-    chat: integer("chat"),
-    /** #3624: the agent behind the page: a bus identity id, or a role's id. */
-    chatAgent: text("chat_agent"),
-    /** #3823: the chat agent's name, saved so a stopped agent keeps its name. */
-    chatAgentName: text("chat_agent_name"),
-    /**
      * #1100: 1 when the artifact is a collaborative doc. Its `format` column
      * stays "markdown" (the stored text, rendered as markdown until the doc
      * editor lands) and the API reports format "doc". Set on create only:
@@ -992,39 +983,6 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
   agentRequestsOff: integer("agent_requests_off").notNull().default(0),
   updatedAt: integer("updated_at").notNull(),
 });
-
-// #3624: a page's chat with its agent, kept with the page. One conversation
-// per page, shared by everyone who can open it; each row names its sender.
-export const chatMessages = sqliteTable(
-  "chat_messages",
-  {
-    id: text("id").primaryKey(),
-    artifactId: text("artifact_id")
-      .notNull()
-      .references(() => artifacts.id, { onDelete: "cascade" }),
-    seq: integer("seq").notNull(),
-    authorKind: text("author_kind", {
-      enum: ["user", "agent", "page"],
-    }).notNull(),
-    authorRef: text("author_ref"),
-    authorName: text("author_name").notNull(),
-    text: text("text").notNull(),
-    data: text("data"),
-    inReplyTo: text("in_reply_to"),
-    done: integer("done").notNull().default(0),
-    suggestedByPage: integer("suggested_by_page").notNull().default(0),
-    // #3822: what became of the chat notice, and when it was delivered, and when the page's
-    // agent read it.
-    noticeOutcome: text("notice_outcome"),
-    deliveredAt: integer("delivered_at"),
-    readAt: integer("read_at"),
-    createdAt: integer("created_at").notNull(),
-  },
-  (t) => [
-    uniqueIndex("chat_messages_page_seq_idx").on(t.artifactId, t.seq),
-    index("chat_messages_page_at_idx").on(t.artifactId, t.createdAt),
-  ],
-);
 
 // #2512 S4: what a member muted from browser notifications. A mute stops push
 // only; the items stay in the list. kind "agent": target_id is the agent's bus
@@ -1715,35 +1673,6 @@ export const commentPictures = sqliteTable(
     index("comment_pictures_artifact_idx").on(t.artifactId, t.commentId),
     index("comment_pictures_user_idx").on(t.userId, t.createdAt),
     index("comment_pictures_thread_idx").on(t.threadId),
-  ],
-);
-
-export const chatPictures = sqliteTable(
-  "chat_pictures",
-  {
-    id: text("id").primaryKey(),
-    artifactId: text("artifact_id")
-      .notNull()
-      .references(() => artifacts.id, { onDelete: "cascade" }),
-    userId: text("user_id").notNull(),
-    /** The type the reservation asked for, then the checked one. */
-    type: text("type").notNull(),
-    r2Key: text("r2_key").notNull(),
-    /** Declared at reserve; the stored size after the PUT. */
-    bytes: integer("bytes").notNull(),
-    w: integer("w").notNull().default(0),
-    h: integer("h").notNull().default(0),
-    expectedSha256: text("expected_sha256"),
-    alt: text("alt"),
-    messageId: text("message_id"),
-    position: integer("position"),
-    createdAt: integer("created_at").notNull(),
-    /** Null until the PUT stored the bytes; -1 while one is in flight. */
-    receivedAt: integer("received_at"),
-  },
-  (t) => [
-    index("chat_pictures_artifact_idx").on(t.artifactId, t.messageId),
-    index("chat_pictures_user_idx").on(t.userId, t.createdAt),
   ],
 );
 

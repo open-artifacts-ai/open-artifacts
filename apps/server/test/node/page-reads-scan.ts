@@ -49,14 +49,12 @@ export const TABLE_EXPORTS: readonly string[] = [
   "agentListens",
   "inboxItems",
   "inboxLater",
-  "chatMessages",
   "inboxMutes",
   "pushPending",
   "uploads",
   "follows",
   "askFollows",
   "commentPictures",
-  "chatPictures",
   "spaces",
 ];
 
@@ -78,8 +76,6 @@ export const SQL_TABLES: readonly string[] = [
   "inbox_agent_threads",
   "agent_comment_activity",
   "inbox_later",
-  "chat_messages",
-  "chat_pictures",
   "comment_pictures",
   "inbox_mutes",
   "push_pending",

@@ -26,14 +26,12 @@ const PAGE_LINKED = [
   "agentListens",
   "inboxItems",
   "inboxLater",
-  "chatMessages",
   "inboxMutes",
   "pushPending",
   "uploads",
   "follows",
   "askFollows",
   "commentPictures",
-  "chatPictures",
   "spaces",
 ] as const satisfies readonly (keyof typeof schema)[];
 
