@@ -139,6 +139,7 @@ const API = [
   "backfillInboxThreads",
   "backfillProjectLink",
   "broadcastAiStatus",
+  "assistantFollowsThread",
   "enqueueHostedAiCommentReply",
   "buildSignatureRequestCreateStmts",
   "callerOfProof",

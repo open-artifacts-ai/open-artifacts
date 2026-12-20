@@ -4596,9 +4596,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
   /** #2035: the participant agents of `threadIds`, removed ones included (the service decides what shows). */
   commentsParticipants(a: {
     threadIds: string[];
+    openOnly?: boolean;
   }): [string, ParticipantRow[]][] {
     this.ensureSchema();
-    return [...participantsOf(this.sql, a.threadIds)];
+    return [...participantsOf(this.sql, a.threadIds, a.openOnly)];
   }
 
   /** #2035: removes or puts back one participant. False when the thread has no such agent. */

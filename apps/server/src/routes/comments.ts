@@ -58,6 +58,7 @@ import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
 import { logWarn } from "../log.js";
 import {
+  assistantFollowsThread,
   authorizePage,
   findMemoryAlwaysOnProposalByCard,
   isDiscardedV1ProposalOption,
@@ -968,9 +969,16 @@ export function mountComments(app: AppType): void {
       who.kind === "guest" && raw.data.guestName !== undefined
         ? { ...who, name: raw.data.guestName }
         : who;
-    const { mentions: rawMentions, people, requestCommentId } = raw.data;
+    const { people, requestCommentId, notify } = raw.data;
+    // An unchecked Assistant must stay off even if its name remains in the text.
+    const selected =
+      notify === undefined || notify.some((m) => isHostedAiAgentKey(m.key));
+    const rawMentions = selected
+      ? raw.data.mentions
+      : raw.data.mentions?.filter((m) => !isHostedAiAgentKey(m.key));
     const user = c.var.user;
     const eligibleForHostedAi =
+      selected &&
       Boolean(user) &&
       !c.var.tokenId &&
       Boolean(user && !isGuestUser(user) && !isOutsideUser(c.env, user));
@@ -983,9 +991,11 @@ export function mountComments(app: AppType): void {
       bodyMentionsHostedAi(raw.data.body);
     const hostedAiOn =
       eligibleForHostedAi &&
-      (explicitHostedMention || bodyHostedMention) &&
       user !== null &&
-      (await isHostedAiEnabled(c.env, user, execCtx(c)));
+      (await isHostedAiEnabled(c.env, user, execCtx(c))) &&
+      (explicitHostedMention ||
+        bodyHostedMention ||
+        (await assistantFollowsThread(c.env, proof, threadId, user.id)));
     const canAppendHostedMention =
       (rawMentions?.length ?? 0) + (people?.length ?? 0) < MENTIONS_MAX;
     const mentions =
@@ -1032,7 +1042,8 @@ export function mountComments(app: AppType): void {
         artifactId: id,
         threadId,
         commentId: out.id,
-        prompt: raw.data.body,
+        prompt:
+          raw.data.body || "Review the pictures attached to this thread reply.",
         exec: execCtx(c),
       });
     }

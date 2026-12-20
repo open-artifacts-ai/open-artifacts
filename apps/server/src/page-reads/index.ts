@@ -460,6 +460,7 @@ export { matchesLiveQuote, readDocState } from "./doc-state.js";
 export { applyLivePresentationAction } from "./live-presentation.js";
 export {
   broadcastAiStatus,
+  assistantFollowsThread,
   enqueueHostedAiCommentReply,
   type HostedAiStatusFrame,
   mintHostedAiJobCaller,
