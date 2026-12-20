@@ -1389,6 +1389,7 @@ export function AskBlock({
   const onAnswerErrorRef = useRef(onAnswerError);
   onAnswerErrorRef.current = onAnswerError;
   const plain = useAnswerAsk(artifactId, {
+    oneShot: !!ask?.connectorApproval,
     onError: (e) => {
       onAnswerErrorRef.current?.(answerError(e, errCtxRef.current));
     },

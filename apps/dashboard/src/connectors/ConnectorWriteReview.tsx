@@ -87,7 +87,7 @@ export function ConnectorWriteReview({
   const connectors = useFlag("ai.connectors");
   const assistant = useFlag("agents.hosted_ai");
   const q = useQueryClient();
-  const answer = useAnswerAsk(artifactId, { inline: true });
+  const answer = useAnswerAsk(artifactId, { inline: true, oneShot: true });
   const [checking, setChecking] = useState(false);
   const locked = useRef(false);
   const [now, setNow] = useState(Date.now);
@@ -126,17 +126,21 @@ export function ConnectorWriteReview({
     !ask.options.some((o) => o.id === a.options.cancel)
   )
     return <PrivateRequest />;
-  const state: ConnectorReview["state"] = answer.isPending
-    ? "applying"
-    : review.state !== "proposal"
-      ? review.state
-      : ask.answer || answer.isError
-        ? "unknown"
-        : ask.closed
-          ? "changed"
-          : now >= review.expiresAt
-            ? "expired"
-            : "proposal";
+  const cancelling =
+    answer.isPending && answer.variables?.optionId === a.options.cancel;
+  const state: ConnectorReview["state"] = cancelling
+    ? "proposal"
+    : answer.isPending && answer.variables?.optionId === a.options.approveOnce
+      ? "applying"
+      : review.state !== "proposal"
+        ? review.state
+        : ask.answer || answer.isError
+          ? "unknown"
+          : ask.closed
+            ? "changed"
+            : now >= review.expiresAt
+              ? "expired"
+              : "proposal";
   const open = state === "proposal";
   const result = state === "proposal" ? null : results[state];
   const style =
@@ -229,13 +233,23 @@ export function ConnectorWriteReview({
         Request {a.approvalId}
       </div>
       <PrivateLabel />
+      {cancelling && (
+        <span className="sr-only" role="status">
+          Cancelling…
+        </span>
+      )}
       {open ? (
-        <footer>
-          <button type="button" onClick={() => pick(a.options.cancel)}>
+        <footer aria-busy={cancelling}>
+          <button
+            type="button"
+            disabled={cancelling}
+            onClick={() => pick(a.options.cancel)}
+          >
             Cancel
           </button>
           <button
             type="button"
+            disabled={cancelling}
             className="verify"
             onClick={() => pick(a.options.approveOnce)}
           >

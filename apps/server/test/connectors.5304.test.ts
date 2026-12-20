@@ -481,6 +481,23 @@ it.each([
       (await request(answer, "POST", { optionId }, bob.cookie)).status,
     ).toBe(403);
     if (!shared) {
+      // A pre-rollout request may still include the old permission option.
+      // Refuse the stale grant without spending the original request.
+      expect(
+        (
+          await request(
+            answer,
+            "POST",
+            { optionId: "approve_and_allow" },
+            alice.cookie,
+            {
+              ...on,
+              FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true`,
+            },
+          )
+        ).status,
+      ).toBe(404);
+      expect(calls).toEqual([]);
       expect(isImmediateAsk({ connectorApproval: {}, options: [] })).toBe(true);
       for (const [path, method, body] of [
         [R.comment(id, data.threadId, cid), "PATCH", { body: "Edited" }],
