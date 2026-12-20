@@ -1961,7 +1961,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     padding: 0 2px;
   }
 }
-.oa-slide-row[data-tight] :is(i, button b) {
+.oa-slide-row[data-tight="secondary"] button:not(.ink) i,
+.oa-slide-row[data-tight="all"] :is(i, button b) {
   display: none;
 }
 @media (pointer: coarse) {

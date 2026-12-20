@@ -443,6 +443,41 @@ async function wireSlidesMock(
 }
 
 test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
+  for (const hosted of [false, true]) {
+    test(`12 slides keep reading and presentation labels at 390px (hosted=${hosted})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const extra = Array.from({ length: 9 }, (_, index) => ({
+        id: `extra-${index}`,
+        title: "Extra",
+        text: "",
+        alt: [],
+      }));
+      await wireSlidesMock(page, {
+        manualEdit: false,
+        manifest: {
+          ...SAMPLE_MANIFEST,
+          slides: [...SAMPLE_MANIFEST.slides, ...extra],
+        },
+        html: SAMPLE_DECK_HTML.replace(
+          "</div></div>",
+          `${extra
+            .map(
+              ({ id }) =>
+                `<div class="os-page" hidden><main data-slide-id="${id}">Extra</main></div>`,
+            )
+            .join("")}$&`,
+        ),
+      });
+      await page.goto(`/a/${DECK_ID}${hosted ? "?hosted=1" : ""}`);
+      const row = page.locator(".oa-slide-row");
+      await expect(row.getByText("1 / 12")).toBeVisible();
+      await expect(row.getByText("Present", { exact: true })).toBeVisible();
+      await row.getByText("Read slide text").click();
+      await expect(row.getByText("Back to slides")).toBeVisible();
+    });
+  }
   test("flag OFF: zero edit chrome and baseline playback controls work", async ({
     page,
   }) => {

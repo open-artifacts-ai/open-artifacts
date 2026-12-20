@@ -180,20 +180,33 @@ export function SlidesControls({
   }, [expanded, live?.mine, broadcasting]);
 
   // Measure the actual labels, including translated text and substituted fonts.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Row content can change without resizing the observed bar.
   useLayoutEffect(() => {
     const bar = row.current;
     if (!bar || typeof ResizeObserver === "undefined") return;
     function fitLabels() {
       if (!bar) return;
       bar.removeAttribute("data-tight");
-      if (bar.scrollWidth > bar.clientWidth) bar.setAttribute("data-tight", "");
+      if (bar.scrollWidth <= bar.clientWidth) return;
+      bar.dataset.tight = "secondary";
+      if (bar.scrollWidth > bar.clientWidth) bar.dataset.tight = "all";
     }
     const observer = new ResizeObserver(fitLabels);
     observer.observe(bar);
-    for (const child of bar.children) observer.observe(child);
     fitLabels();
     return () => observer.disconnect();
-  });
+  }, [
+    position,
+    watching,
+    reading,
+    presenting,
+    broadcasting,
+    !!live,
+    !!live?.mine,
+    !!deck,
+    !!problem,
+    canPresenter,
+  ]);
 
   return (
     <>
@@ -281,7 +294,7 @@ export function SlidesControls({
             </>
           )}
           <div className="push" />
-          {live ? (
+          {live && !reading && (!problem || broadcasting) ? (
             broadcasting ? (
               <button
                 type="button"
@@ -304,6 +317,7 @@ export function SlidesControls({
                 label="Go live"
                 disabled={!live.ready || !!live.busy}
                 onClick={() => {
+                  onInteract();
                   if (!presenting) onPresent();
                   live.start();
                 }}
@@ -316,7 +330,13 @@ export function SlidesControls({
             !presenting && (
               <Control
                 ref={readingButton}
-                className={current && current.count > 10 ? "alt" : "extra"}
+                className={
+                  reading
+                    ? undefined
+                    : current && current.count >= 100
+                      ? "alt"
+                      : "extra"
+                }
                 label={reading ? "Back to slides" : "Read slide text"}
                 aria-expanded={reading}
                 onClick={() => {
