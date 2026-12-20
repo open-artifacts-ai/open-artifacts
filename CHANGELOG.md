@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.573.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.572.0...v0.573.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** add personal GitHub read access for self-hosted Assistant ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5444](https://github.com/open-artifacts-ai/open-artifacts/issues/5444)) ([86defa6](https://github.com/open-artifacts-ai/open-artifacts/commit/86defa6b4bce29eb6b33b8c34d14b19f98b22ac7))
+* **ai:** share typed Live Doc operations and route edits through MCP ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5451](https://github.com/open-artifacts-ai/open-artifacts/issues/5451)) ([361857f](https://github.com/open-artifacts-ai/open-artifacts/commit/361857f2d399eca9de94ba039caf37b6cafca5e4))
+
 ## [0.572.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.571.0...v0.572.0) (2026-12-20)
 
 
