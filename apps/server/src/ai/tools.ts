@@ -55,6 +55,7 @@ import {
 import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
 import type { AiToolDefinition } from "./workers-ai.js";
+import { isWorkspaceRead, workspaceRead } from "./workspace-reads.js";
 
 /**
  * Strict allowlist of internal OA tools exposed to the hosted built-in agent (#5211).
@@ -129,6 +130,8 @@ export function statusForTool(toolName: string): {
   phase: HostedAiStatusPhase;
   label: string;
 } {
+  if (isWorkspaceRead(toolName))
+    return { phase: "searching_workspace", label: "Reading workspace..." };
   switch (toolName) {
     case "load_memory":
     case "memory_search":
@@ -557,6 +560,19 @@ export async function executeHostedAiTool(
   toolName: string,
   rawArgs: Record<string, unknown>,
 ): Promise<HostedAiToolOutcome> {
+  if (isWorkspaceRead(toolName)) {
+    try {
+      const result = await workspaceRead(ctx, toolName, rawArgs);
+      return {
+        ok: true,
+        output: {
+          content: wrapUntrustedContent(toolName, JSON.stringify(result)),
+        },
+      };
+    } catch (error) {
+      return formatError(error);
+    }
+  }
   if (!ALLOWED_SET.has(toolName)) {
     return {
       ok: false,

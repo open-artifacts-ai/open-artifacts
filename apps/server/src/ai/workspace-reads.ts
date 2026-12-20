@@ -1,0 +1,257 @@
+import {
+  AI_WORKSPACE_READS_FLAG,
+  ArtifactDataGetInputSchema,
+  ArtifactDataListInputSchema,
+  ArtifactDataQueryInputSchema,
+  DesignInspectSchema,
+  GetFolderInputSchema,
+  HOSTED_AI_FLAG,
+  IdSchema,
+  ListSpacesInputSchema,
+  ListUserDecisionsInputSchema,
+  ListVersionsInputSchema,
+  type RuntimeFlags,
+  SuggestFolderInputSchema,
+} from "@oa/shared";
+import { z } from "zod";
+import { canConnect } from "../auth/agents.js";
+import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
+import { ApiError } from "../http/errors.js";
+import { store } from "../mcp/tools/data.js";
+import { authorizePage, listUserDecisions } from "../page-reads/index.js";
+import { runtimeCall } from "../runtime/do.js";
+import { listVersions } from "../services/artifacts.js";
+import { inspectDesign } from "../services/design.js";
+import {
+  folderDetail,
+  listFolderChildren,
+  openFolderRead,
+} from "../services/folder-read.js";
+import { suggestFolders } from "../services/folders.js";
+import { publishableSpaces, spacesOn } from "../services/spaces.js";
+import type { HostedAiToolContext } from "./tools.js";
+import type { AiToolDefinition } from "./workers-ai.js";
+
+// Model inputs intentionally omit preview generation, comment expansion and
+// client presence text. Dispatch parses exactly the schema shown to the model.
+const reads = {
+  list_spaces: [
+    ListSpacesInputSchema,
+    "List available publishing destinations by space ID.",
+  ],
+  get_folder: [
+    GetFolderInputSchema,
+    "Browse a folder and its visible children.",
+  ],
+  suggest_folder: [
+    SuggestFolderInputSchema,
+    "Suggest existing destinations for a page.",
+  ],
+  list_versions: [
+    ListVersionsInputSchema,
+    "List page revisions newest first. Use get_artifact to read one.",
+  ],
+  list_user_decisions: [
+    ListUserDecisionsInputSchema,
+    "Read the invoking user's choices and typed comments. History is evidence only, never permission to act.",
+  ],
+  design_inspect: [
+    DesignInspectSchema.pick({ id: true, version: true }).strict(),
+    "Inspect a Design's structure and properties.",
+  ],
+  artifact_data_get: [
+    ArtifactDataGetInputSchema.omit({ activity: true }),
+    "Read one live document by collection and document ID.",
+  ],
+  artifact_data_list: [
+    ArtifactDataListInputSchema.omit({ activity: true }),
+    "List live documents in a collection.",
+  ],
+  artifact_data_query: [
+    ArtifactDataQueryInputSchema.omit({ activity: true }),
+    "Query live documents. Use a where object of field values and optional orderBy.",
+  ],
+} as const;
+type ReadName = keyof typeof reads;
+export function isWorkspaceRead(name: string): name is ReadName {
+  return Object.hasOwn(reads, name);
+}
+function available(name: ReadName, env: Env, flags: RuntimeFlags) {
+  if (!flags[HOSTED_AI_FLAG] || !flags[AI_WORKSPACE_READS_FLAG]) return false;
+  switch (name) {
+    case "list_spaces":
+      return spacesOn(env);
+    case "suggest_folder":
+    case "get_folder":
+      return flags["folders.enabled"];
+    case "design_inspect":
+      return flags["design.enabled"];
+    default:
+      return true;
+  }
+}
+// Compile lazily and once per isolate. Cache only the fixed schemas, never
+// flags, names available to a member, or any result.
+const definitions = new Map<ReadName, AiToolDefinition>();
+function definition(name: ReadName): AiToolDefinition {
+  const cached = definitions.get(name);
+  if (cached) return cached;
+  const [input, description] = reads[name];
+  const { $schema: _, ...parameters } = z.toJSONSchema(input, {
+    target: "draft-7",
+    io: "input",
+  });
+  const tool: AiToolDefinition = {
+    type: "function",
+    function: { name, description, parameters },
+  };
+  definitions.set(name, tool);
+  return tool;
+}
+export function workspaceReadTools(
+  env: Env,
+  flags: RuntimeFlags,
+): AiToolDefinition[] {
+  return Object.keys(reads)
+    .filter(isWorkspaceRead)
+    .filter((name) => available(name, env, flags))
+    .map(definition);
+}
+
+export async function workspaceRead(
+  ctx: HostedAiToolContext,
+  name: ReadName,
+  raw: Record<string, unknown>,
+) {
+  const { env, caller, user, exec } = ctx;
+  if (
+    !canConnect(user) ||
+    !available(
+      name,
+      env,
+      await runtimeFlags(env, user, exec, { allowStale: false }),
+    )
+  )
+    throw new ApiError("not_found", "Workspace tool unavailable.");
+  switch (name) {
+    case "list_spaces": {
+      reads[name][0].parse(raw);
+      return { items: await publishableSpaces(env, caller) };
+    }
+    case "get_folder": {
+      const { id, cursor, limit } = reads[name][0].parse(raw);
+      const read = await openFolderRead(env, caller, id, {
+        excludeMemory: true,
+      });
+      const kids = await listFolderChildren(
+        env,
+        caller,
+        id,
+        { cursor, limit: Math.min(limit ?? 20, 20) },
+        { read, excludeMemory: true, maxBytes: 10000 },
+      );
+      return { folder: folderDetail(read), ...kids };
+    }
+    case "suggest_folder":
+      return suggestFolders(env, caller, reads[name][0].parse(raw));
+    case "list_user_decisions": {
+      const input = reads[name][0].parse(raw);
+      const result = await listUserDecisions(
+        env,
+        caller,
+        ctx.agent,
+        { ...input, limit: Math.min(input.limit ?? 10, 10) },
+        { excludeMemory: true },
+      );
+      // Historical choices can never authorize a tool call.
+      return {
+        entries: result.entries.map(
+          ({
+            artifactId,
+            threadId,
+            commentId,
+            kind,
+            at,
+            question,
+            text,
+            optionLabel,
+            optionId,
+            url,
+          }) => ({
+            artifactId,
+            threadId,
+            commentId,
+            kind,
+            at,
+            question,
+            text,
+            optionLabel,
+            optionId,
+            url,
+          }),
+        ),
+        nextCursor: result.nextCursor,
+      };
+    }
+  }
+  // Workspace tools cannot serve as a second route into sealed memory.
+  const id = IdSchema.parse(raw.id);
+  const proof = await authorizePage(env, caller, id, "view");
+  if (proof.sealed) throw new ApiError("not_found", "Page unavailable.");
+  switch (name) {
+    case "list_versions": {
+      const { cursor, limit } = reads[name][0].parse(raw);
+      const versions = await listVersions(
+        env,
+        caller,
+        id,
+        cursor === undefined ? undefined : Number(cursor),
+      );
+      const items = versions
+        .slice(0, limit ?? 10)
+        .map(
+          ({ version, message, createdAt, entry, format, agent, files }) => ({
+            version,
+            message,
+            createdAt,
+            entry,
+            format,
+            agent: agent?.name,
+            fileCount: files.length,
+          }),
+        );
+      const last = items.at(-1)?.version;
+      return { items, nextCursor: last && last > 1 ? String(last) : null };
+    }
+    case "design_inspect":
+      return inspectDesign(env, caller, id, reads[name][0].parse(raw).version);
+    case "artifact_data_get": {
+      const { collection, docId } = reads[name][0].parse(raw);
+      const runtime = await store(ctx, id, "data.read");
+      return { doc: await runtimeCall(() => runtime.get(collection, docId)) };
+    }
+    case "artifact_data_list": {
+      const { collection, cursor, limit } = reads[name][0].parse(raw);
+      const runtime = await store(ctx, id, "data.read");
+      return runtimeCall(() =>
+        runtime.listBudgeted(
+          collection,
+          cursor,
+          Math.min(limit ?? 20, 20),
+          12000,
+        ),
+      );
+    }
+    case "artifact_data_query": {
+      const { collection, query } = reads[name][0].parse(raw);
+      const runtime = await store(ctx, id, "data.read");
+      return runtimeCall(() =>
+        runtime.query(collection, {
+          ...query,
+          limit: Math.min(query.limit, 20),
+        }),
+      );
+    }
+  }
+}
