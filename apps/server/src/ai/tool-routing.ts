@@ -66,7 +66,7 @@ function localCatalog(
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
     if (t.registry === "memory" && t.name === "save_memory")
-      return flags["memory.enabled"]
+      return searchEnabled(flags) && flags["memory.enabled"]
         ? [
             {
               ...t,

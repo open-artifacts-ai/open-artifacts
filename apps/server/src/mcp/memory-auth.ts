@@ -5,8 +5,11 @@ import {
   type TokenScope,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
+import { capOfCaller } from "../auth/authz.js";
+import { billingCreateEntitlementSql } from "../billing/memory.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { mintHostedAiJobCaller } from "../page-reads/index.js";
 import { getUserWithEpoch } from "../services/users.js";
 import {
   DESKTOP_ACTIVE,
@@ -196,6 +199,10 @@ export type MemoryReadCredentialOptions = {
   allowWorkspace?: boolean;
 };
 
+type MemoryIntent =
+  | { operation: "save_memory"; target: string | null }
+  | { operation: "forget_memory"; target: string };
+
 function buildCredentialGuardSql(
   env: Env,
   userId: string,
@@ -206,7 +213,8 @@ function buildCredentialGuardSql(
   const allowWorkspace = opts?.allowWorkspace === true;
   if (cred.kind === "assistant_read" || cred.kind === "assistant_save") {
     if (
-      readOnlyOperation !== (cred.kind === "assistant_read") ||
+      !readOnlyOperation ||
+      cred.kind !== "assistant_read" ||
       userId !== cred.userId
     )
       return { sql: "0", params: [] };
@@ -289,7 +297,21 @@ export function memoryCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
+  intent?: MemoryIntent,
 ): MemoryWriteGuard {
+  if (cred.kind === "assistant_save") {
+    if (
+      cred.userId !== userId ||
+      intent?.operation !== "save_memory" ||
+      intent.target !== cred.target
+    )
+      return { sql: "0", params: [] };
+    const plan = billingCreateEntitlementSql(env, true);
+    return {
+      sql: `exists (select 1 from users mu where mu.id=? and mu.status='active' and mu.session_epoch=?${plan.sql})`,
+      params: [userId, cred.sessionEpoch, ...plan.params],
+    };
+  }
   return buildCredentialGuardSql(env, userId, cred, false);
 }
 
@@ -339,7 +361,8 @@ async function verifyMemoryCredential(
 
   if (cred.kind === "assistant_read" || cred.kind === "assistant_save") {
     if (
-      readOnlyOperation !== (cred.kind === "assistant_read") ||
+      !readOnlyOperation ||
+      cred.kind !== "assistant_read" ||
       cred.userId !== userId ||
       row.sessionEpoch !== cred.sessionEpoch
     )
@@ -429,7 +452,25 @@ export async function verifyMemoryWriteCredential(
   env: Env,
   userId: string,
   cred: MemoryCredential,
+  intent?: MemoryIntent,
 ): Promise<Member> {
+  if (cred.kind === "assistant_save") {
+    const live = await mintHostedAiJobCaller(env, userId);
+    if (
+      !live ||
+      !canConnect(live.user) ||
+      capOfCaller(live.caller) !== null ||
+      live.sessionEpoch !== cred.sessionEpoch ||
+      cred.userId !== userId ||
+      intent?.operation !== "save_memory" ||
+      intent.target !== cred.target
+    )
+      throw new ApiError(
+        "unauthorized",
+        "This assistant operation is unavailable.",
+      );
+    return live.user;
+  }
   return await verifyMemoryCredential(env, userId, cred, false);
 }
 
