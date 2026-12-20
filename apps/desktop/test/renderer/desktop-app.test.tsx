@@ -1584,4 +1584,203 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       "https://acme.open-artifacts.app",
     );
   });
+
+  it("hydrates liveAgents, updates on state-changed push, opens /agents tab, and reuses existing /agents tab (#5236)", async () => {
+    const stateListeners: Array<(payload: unknown) => void> = [];
+    const open = vi.fn().mockResolvedValue({ ok: true });
+    const activate = vi.fn().mockResolvedValue({ ok: true });
+    const initialSnapshot = {
+      homeTab: {
+        id: "tab_home",
+        url: "https://hq.open-artifacts.app/",
+        title: "Home",
+        zone: "server",
+        pinned: true,
+        dirty: false,
+      },
+      visibleTabs: [
+        {
+          id: "t1",
+          url: "https://hq.open-artifacts.app/a/spec",
+          title: "Spec",
+          zone: "server",
+          pinned: false,
+          dirty: false,
+        },
+      ],
+      overflowTabs: [],
+      activeTabId: "t1",
+      dirtyTabIds: [],
+    };
+    const listTabs = vi.fn().mockResolvedValue(initialSnapshot);
+
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: listTabs,
+        open,
+        close: vi.fn().mockResolvedValue({ ok: true }),
+        activate,
+      },
+      auth: {
+        startSignIn: vi.fn().mockResolvedValue({ ok: true }),
+        signOut: vi.fn().mockResolvedValue({ ok: true }),
+        status: vi.fn().mockResolvedValue({
+          signedIn: true,
+          instanceOrigin: "https://hq.open-artifacts.app",
+        }),
+      },
+      connectors: {
+        detect: vi.fn().mockResolvedValue([]),
+        connect: vi.fn().mockResolvedValue({ ok: true }),
+        updateAll: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      folders: {
+        pickAndAdd: vi.fn().mockResolvedValue({ ok: true }),
+        list: vi.fn().mockResolvedValue([]),
+        remove: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      app: {
+        status: vi.fn().mockResolvedValue({
+          offline: false,
+          busStatus: { state: "running", hubConnected: true },
+          liveAgentCount: 2,
+          liveAgents: [
+            {
+              id: "a1",
+              name: "Manager",
+              product: "Claude Code",
+              namespace: "open-artifacts",
+              state: "idle",
+            },
+            {
+              id: "a2",
+              name: "Design",
+              product: "Antigravity",
+              namespace: "open-artifacts",
+              state: "idle",
+            },
+          ],
+        }),
+        checkUpdates: vi.fn().mockResolvedValue({ status: "idle" }),
+        restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      events: {
+        onQuitGuard: () => () => {},
+        onStateChanged: (listener) => {
+          stateListeners.push(listener);
+          return () => {};
+        },
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTitle("Desktop helper")).toHaveTextContent(
+        "2 agents live · Synced",
+      );
+    });
+
+    fireEvent.click(screen.getByTitle("Desktop helper"));
+    let dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    expect(dialog).toHaveTextContent("Design");
+    expect(dialog).toHaveTextContent("Manager");
+
+    // Live push flips Manager to working without count changing.
+    act(() => {
+      for (const listener of stateListeners) {
+        listener({
+          liveAgentCount: 2,
+          liveAgents: [
+            {
+              id: "a1",
+              name: "Manager",
+              product: "Claude Code",
+              namespace: "open-artifacts",
+              state: "working",
+            },
+            {
+              id: "a2",
+              name: "Design",
+              product: "Antigravity",
+              namespace: "open-artifacts",
+              state: "idle",
+            },
+          ],
+        });
+      }
+    });
+    dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    const firstRow = dialog.querySelector(".oa-hp-agent-row");
+    expect(firstRow?.querySelector(".oa-hp-ar-name")).toHaveTextContent(
+      "Manager",
+    );
+    expect(firstRow?.querySelector(".oa-hp-ar-state")).toHaveTextContent(
+      "working",
+    );
+
+    // Clicking "View all agents" opens /agents when no /agents tab exists.
+    fireEvent.click(screen.getByRole("button", { name: /View all agents/ }));
+    expect(open).toHaveBeenCalledWith("https://hq.open-artifacts.app/agents");
+    expect(screen.queryByRole("dialog", { name: "Desktop helper" })).toBeNull();
+
+    // When /agents tab is already open, clicking reuses it instead of opening a duplicate.
+    listTabs.mockResolvedValue({
+      ...initialSnapshot,
+      visibleTabs: [
+        ...initialSnapshot.visibleTabs,
+        {
+          id: "tab_agents",
+          url: "https://hq.open-artifacts.app/agents",
+          title: "Agents",
+          zone: "server",
+          pinned: false,
+          dirty: false,
+        },
+      ],
+      activeTabId: "t1",
+    });
+    act(() => {
+      for (const listener of stateListeners) {
+        listener({
+          tabs: {
+            ...initialSnapshot,
+            visibleTabs: [
+              ...initialSnapshot.visibleTabs,
+              {
+                id: "tab_agents",
+                url: "https://hq.open-artifacts.app/agents",
+                title: "Agents",
+                zone: "server",
+                pinned: false,
+                dirty: false,
+              },
+            ],
+            activeTabId: "t1",
+          },
+        });
+      }
+    });
+    fireEvent.click(screen.getByTitle("Desktop helper"));
+    fireEvent.click(screen.getByRole("button", { name: /View all agents/ }));
+    expect(activate).toHaveBeenCalledWith("tab_agents");
+    expect(open).toHaveBeenCalledTimes(1);
+
+    // Partial/legacy payload changing liveAgentCount without liveAgents clears stale rows.
+    act(() => {
+      for (const listener of stateListeners) {
+        listener({ liveAgentCount: 1 });
+      }
+    });
+    expect(screen.getByTitle("Desktop helper")).toHaveTextContent(
+      "1 agent live · Synced",
+    );
+    fireEvent.click(screen.getByTitle("Desktop helper"));
+    dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+    expect(dialog).toHaveTextContent("1 live");
+    expect(dialog).not.toHaveTextContent("Manager");
+    expect(dialog).not.toHaveTextContent("Design");
+    expect(dialog).toHaveTextContent(
+      "1 live agent connected. Open Agents to view details.",
+    );
+  });
 });

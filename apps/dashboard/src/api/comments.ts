@@ -80,6 +80,7 @@ import {
   type ErrorContext,
   errorCopy,
 } from "./errorCopy";
+import { beginTriage } from "./inbox-optimistic";
 import { inboxSearchKeys } from "./inbox-search";
 import { qk } from "./queries";
 
@@ -256,7 +257,28 @@ export const useThreads = (id: string, enabled: boolean, guest = false) => {
   return data === q.data ? q : { ...q, data };
 };
 
-type Snapshot = { prev: CommentList | undefined };
+const THREAD_INBOX_KINDS = new Set(["mention", "reply", "comment", "decision"]);
+
+function matchesThreadInboxItem(
+  item: { artifact?: { id: string } | null; kind: string; href: string },
+  artifactId: string,
+  threadId: string,
+): boolean {
+  if (item.artifact?.id !== artifactId) return false;
+  if (!THREAD_INBOX_KINDS.has(item.kind)) return false;
+  if (!item.href) return false;
+  try {
+    return (
+      new URL(item.href, location.origin).searchParams.get("thread") ===
+      threadId
+    );
+  } catch {
+    return false;
+  }
+}
+
+type TriageEdit = ReturnType<typeof beginTriage>;
+type Snapshot = { prev: CommentList | undefined; triage?: TriageEdit };
 
 /**
  * What an optimistic action changed, and how to put back only that: `apply`
@@ -269,6 +291,7 @@ type Patch<V> = {
   before?: (qc: QueryClient, v: V) => Promise<void>;
   apply: (list: CommentList, v: V, me: Comment["author"]) => CommentList;
   undo: (list: CommentList, v: V, prev: CommentList) => CommentList;
+  triage?: (qc: QueryClient, v: V) => TriageEdit | undefined;
 };
 
 /**
@@ -299,11 +322,13 @@ const useRefetching = <V, T>(
               commentsKey(id),
               patch.apply(prev, v, viewerAuthor(qc, guest)),
             );
-          return { prev };
+          const triage = patch.triage?.(qc, v);
+          return { prev, triage };
         }
       : undefined,
     onError: patch
       ? (_e, v, ctx) => {
+          ctx?.triage?.reconcile();
           const prev = ctx?.prev;
           if (!prev) return;
           qc.setQueryData<CommentList>(commentsKey(id), (cur) =>
@@ -312,7 +337,15 @@ const useRefetching = <V, T>(
         }
       : undefined,
     // Settled, not success: a 404 or 403 means the list is stale too.
-    onSettled: () => refreshComments(qc, id),
+    onSettled: (_data, _error, _v, ctx) => {
+      if (ctx?.triage) {
+        ctx.triage.finish();
+        void invalidateAskSlots(qc);
+        void qc.invalidateQueries({ queryKey: decisionsKey });
+        return qc.invalidateQueries({ queryKey: commentsKey(id) });
+      }
+      return refreshComments(qc, id);
+    },
   });
 };
 
@@ -323,6 +356,7 @@ function refreshComments(qc: QueryClient, id: string) {
   void qc.invalidateQueries({ queryKey: inboxKey });
   void qc.invalidateQueries({ queryKey: decisionsKey });
   void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+  void qc.invalidateQueries({ queryKey: inboxSearchKeys.allFacets() });
   void qc.invalidateQueries({ queryKey: qk.me, exact: true });
   return qc.invalidateQueries({ queryKey: commentsKey(id) });
 }
@@ -1399,6 +1433,15 @@ export const useSetThreadStatus = (
         onResolving?.();
       },
       apply: (list, v) => withOpen(list, setStatus(list, v.thread, v.status)),
+      triage: (qc, v) =>
+        !guest && v.status === "resolved"
+          ? beginTriage(
+              qc,
+              inboxSearchKeys.lists(),
+              { action: "done", artifactId: id },
+              (item) => matchesThreadInboxItem(item, id, v.thread),
+            )
+          : undefined,
       // Only this thread's status goes back.
       undo: (list, v, prev) => {
         const was = prev.threads.find((t) => t.id === v.thread);

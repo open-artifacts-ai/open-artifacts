@@ -432,6 +432,9 @@ describe("skill.md drift", () => {
       );
       expect(sections.has("bus_role_propose"), label).toBe(expectBus);
       const core = await skill(e);
+      expect(core, label).toContain(
+        "No confirmation/dispatch replies on answered Asks.",
+      );
       expect(core.includes("bus_role_propose"), label).toBe(expectBus);
       if (expectBus) {
         for (const text of [

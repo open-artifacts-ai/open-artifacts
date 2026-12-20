@@ -9,6 +9,9 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_DEFAULT_REASONING_EFFORT,
   HOSTED_AI_FLAG,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_KIND,
+  HOSTED_AI_IDENTITY_NAMESPACE,
   HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
   type HostedAiAskResult,
   type HostedAiDraftResult,
@@ -41,6 +44,9 @@ import {
   mintHostedAiJobCaller,
   readLiveDocText,
 } from "../src/page-reads/index.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { agentKey } from "../src/services/comment-agents.js";
+import { ownThreadAgentIdentity } from "../src/services/comments.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -2511,6 +2517,515 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       });
       expect(budgetRes.stoppedReason).toBe("token_budget");
       expect(budgetAi.calls).toHaveLength(1);
+    });
+  });
+
+  describe("Hosted AI thread participants & legacy deduplication (#5253)", () => {
+    const clearQueuedHostedAiJob = async (
+      targetEnv: Env,
+      artifactId: string,
+      threadId: string,
+    ) => {
+      await runInDurableObject(
+        runtimeStub(
+          targetEnv,
+          artifactId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        async (_i, state) => {
+          state.storage.sql.exec(
+            "delete from hosted_ai_jobs where thread_id = ?",
+            threadId,
+          );
+          await state.storage.deleteAlarm();
+        },
+      );
+    };
+
+    it("canonicalizes @Assistant reply participant to HOSTED_AI_AGENT_KEY and exposes hosted: true on thread.agents and mentions", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [
+          {
+            message: { content: "All set." },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 12 },
+      }));
+      const onEnv = envWith({
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+        AI: mock.AI,
+      });
+
+      const post = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "@Assistant please confirm",
+          },
+        },
+        onEnv,
+      );
+      expect(post.status).toBe(201);
+      const created = (await post.json()) as { id: string };
+      await clearQueuedHostedAiJob(onEnv, alicePrivateId, created.id);
+      const ran = await executeHostedAiCommentReplyJob({
+        env: onEnv,
+        artifactId: alicePrivateId,
+        threadId: created.id,
+        userId: alice.userId,
+        prompt: "@Assistant please confirm",
+      });
+      expect(ran).toBe(true);
+
+      const listRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      expect(listRes.status).toBe(200);
+      const list = (await listRes.json()) as CommentList;
+      const thread = list.threads.find((t) => t.id === created.id);
+      expect(thread).toBeDefined();
+      expect(thread?.comments).toHaveLength(2);
+      expect(thread?.agents).toHaveLength(1);
+      expect(thread?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+      expect(thread?.comments[0]?.mentions).toHaveLength(1);
+      expect(thread?.comments[0]?.mentions?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+      expect(thread?.comments[1]?.author).toMatchObject({
+        kind: "agent",
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+
+      // Also verify notified on a subsequent human reply carries hosted: true and keeps 1 agent.
+      const followUp = await api(
+        app as never,
+        R.commentReplies(alicePrivateId, created.id),
+        alice.cookie,
+        {
+          method: "POST",
+          body: { body: "Thanks!" },
+        },
+        onEnv,
+      );
+      expect(followUp.status).toBe(201);
+      const afterRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const afterThread = ((await afterRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(afterThread?.agents).toHaveLength(1);
+      expect(afterThread?.agents?.[0]?.key).toBe(HOSTED_AI_AGENT_KEY);
+      expect(afterThread?.agents?.[0]?.hosted).toBe(true);
+      const notified = afterThread?.comments[2]?.notified;
+      expect(notified).toHaveLength(1);
+      expect(notified?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        hosted: true,
+      });
+    });
+
+    it("deduplicates legacy hashed-key participant alongside hosted:assistant and removes both", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [
+          {
+            message: { content: "Legacy check reply." },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 90, completion_tokens: 10 },
+      }));
+      const onEnv = envWith({
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+        AI: mock.AI,
+      });
+
+      const post = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "@Assistant check legacy duplicate",
+          },
+        },
+        onEnv,
+      );
+      expect(post.status).toBe(201);
+      const created = (await post.json()) as { id: string };
+      await clearQueuedHostedAiJob(onEnv, alicePrivateId, created.id);
+      const ran = await executeHostedAiCommentReplyJob({
+        env: onEnv,
+        artifactId: alicePrivateId,
+        threadId: created.id,
+        userId: alice.userId,
+        prompt: "@Assistant check legacy duplicate",
+      });
+      expect(ran).toBe(true);
+
+      const legacyKey = await agentKey(alicePrivateId, alice.userId, {
+        namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+        name: HOSTED_AI_AGENT_NAME,
+      });
+      await runInDurableObject(
+        runtimeStub(
+          onEnv,
+          alicePrivateId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
+             values (?, ?, ?, ?, ?, 0, ?, ?)`,
+            created.id,
+            legacyKey,
+            HOSTED_AI_AGENT_NAME,
+            alice.userId,
+            HOSTED_AI_IDENTITY_NAMESPACE,
+            JSON.stringify({
+              identityId: HOSTED_AI_IDENTITY_ID,
+              kind: HOSTED_AI_IDENTITY_KIND,
+            }),
+            new Date().toISOString(),
+          );
+        },
+      );
+
+      const listRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      expect(listRes.status).toBe(200);
+      const thread = ((await listRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(thread?.agents).toHaveLength(1);
+      expect(thread?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+
+      // Removing HOSTED_AI_AGENT_KEY marks both canonical and legacy rows removed so neither pops back.
+      const del = await api(
+        app as never,
+        R.commentThreadAgent(alicePrivateId, created.id, HOSTED_AI_AGENT_KEY),
+        alice.cookie,
+        { method: "DELETE" },
+        onEnv,
+      );
+      expect(del.status).toBe(204);
+      const afterDelRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const afterDel = ((await afterDelRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(afterDel?.agents).toHaveLength(1);
+      expect(afterDel?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        hosted: true,
+        removed: true,
+      });
+    });
+
+    it("canonicalizes a legacy-only hashed-key participant row and lets callers remove it by HOSTED_AI_AGENT_KEY", async () => {
+      const onEnv = envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` });
+      const post = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "Plain thread for legacy-only hosted row",
+          },
+        },
+        onEnv,
+      );
+      expect(post.status).toBe(201);
+      const created = (await post.json()) as { id: string };
+
+      const legacyKey = await agentKey(alicePrivateId, alice.userId, {
+        namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+        name: HOSTED_AI_AGENT_NAME,
+      });
+      await runInDurableObject(
+        runtimeStub(
+          onEnv,
+          alicePrivateId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
+             values (?, ?, ?, ?, ?, 0, ?, ?)`,
+            created.id,
+            legacyKey,
+            HOSTED_AI_AGENT_NAME,
+            alice.userId,
+            HOSTED_AI_IDENTITY_NAMESPACE,
+            JSON.stringify({
+              identityId: HOSTED_AI_IDENTITY_ID,
+              kind: HOSTED_AI_IDENTITY_KIND,
+            }),
+            new Date().toISOString(),
+          );
+        },
+      );
+
+      const listRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const thread = ((await listRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(thread?.agents).toHaveLength(1);
+      expect(thread?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        name: HOSTED_AI_AGENT_NAME,
+        hosted: true,
+      });
+
+      const del = await api(
+        app as never,
+        R.commentThreadAgent(alicePrivateId, created.id, HOSTED_AI_AGENT_KEY),
+        alice.cookie,
+        { method: "DELETE" },
+        onEnv,
+      );
+      expect(del.status).toBe(204);
+      const afterDelRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const afterDel = ((await afterDelRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(afterDel?.agents).toHaveLength(1);
+      expect(afterDel?.agents?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        hosted: true,
+        removed: true,
+      });
+    });
+
+    it("handles legacy duplicate edge cases: plain/mention threadReply, active legacy alongside removed canonical, and ownThreadAgentIdentity (#5253)", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [
+          {
+            message: { content: "Edge case reply." },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 90, completion_tokens: 10 },
+      }));
+      const onEnv = envWith({
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+        AI: mock.AI,
+      });
+
+      // Seed a thread with BOTH canonical hosted:assistant AND legacy hashed key.
+      const post = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "@Assistant seed duplicate thread",
+          },
+        },
+        onEnv,
+      );
+      expect(post.status).toBe(201);
+      const created = (await post.json()) as { id: string };
+      await clearQueuedHostedAiJob(onEnv, alicePrivateId, created.id);
+      const ranSeed = await executeHostedAiCommentReplyJob({
+        env: onEnv,
+        artifactId: alicePrivateId,
+        threadId: created.id,
+        userId: alice.userId,
+        prompt: "@Assistant seed duplicate thread",
+      });
+      expect(ranSeed).toBe(true);
+
+      const legacyKey = await agentKey(alicePrivateId, alice.userId, {
+        namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+        name: HOSTED_AI_AGENT_NAME,
+      });
+      await runInDurableObject(
+        runtimeStub(
+          onEnv,
+          alicePrivateId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
+             values (?, ?, ?, ?, ?, 0, ?, ?)`,
+            created.id,
+            legacyKey,
+            HOSTED_AI_AGENT_NAME,
+            alice.userId,
+            HOSTED_AI_IDENTITY_NAMESPACE,
+            JSON.stringify({
+              identityId: HOSTED_AI_IDENTITY_ID,
+              kind: HOSTED_AI_IDENTITY_KIND,
+            }),
+            new Date().toISOString(),
+          );
+        },
+      );
+
+      // 2a-i: Plain reply on a legacy duplicate thread notifies under HOSTED_AI_AGENT_KEY (not legacy hashed key).
+      const plainReply = await api(
+        app as never,
+        R.commentReplies(alicePrivateId, created.id),
+        alice.cookie,
+        { method: "POST", body: { body: "Plain follow-up" } },
+        onEnv,
+      );
+      expect(plainReply.status).toBe(201);
+
+      // 2a-ii: Explicit @Assistant reply on a legacy duplicate thread does NOT also record the legacy row in notified.
+      const mentionReply = await api(
+        app as never,
+        R.commentReplies(alicePrivateId, created.id),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            body: "@Assistant explicit follow-up",
+            mentions: [{ key: HOSTED_AI_AGENT_KEY }],
+          },
+        },
+        onEnv,
+      );
+      expect(mentionReply.status).toBe(201);
+      await clearQueuedHostedAiJob(onEnv, alicePrivateId, created.id);
+
+      const listRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const thread = ((await listRes.json()) as CommentList).threads.find(
+        (t) => t.id === created.id,
+      );
+      expect(thread?.agents).toHaveLength(1);
+      const plainMsg = thread?.comments.find(
+        (c) => c.body === "Plain follow-up",
+      );
+      expect(plainMsg?.notified).toHaveLength(1);
+      expect(plainMsg?.notified?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        hosted: true,
+      });
+      const mentionMsg = thread?.comments.find(
+        (c) => c.body === "@Assistant explicit follow-up",
+      );
+      expect(mentionMsg?.mentions).toHaveLength(1);
+      expect(mentionMsg?.mentions?.[0]).toMatchObject({
+        key: HOSTED_AI_AGENT_KEY,
+        hosted: true,
+      });
+      expect(mentionMsg?.notified ?? []).toHaveLength(0);
+
+      // 2b: Canonical removed=1 alongside active legacy removed=0 must report removed=false (do not drop active row).
+      await runInDurableObject(
+        runtimeStub(
+          onEnv,
+          alicePrivateId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            "update comment_participants set removed = 1 where thread_id = ? and key = ?",
+            created.id,
+            HOSTED_AI_AGENT_KEY,
+          );
+          state.storage.sql.exec(
+            "update comment_participants set removed = 0 where thread_id = ? and key = ?",
+            created.id,
+            legacyKey,
+          );
+        },
+      );
+      const activeRes = await api(
+        app as never,
+        R.comments(alicePrivateId),
+        alice.cookie,
+        {},
+        onEnv,
+      );
+      const activeThread = (
+        (await activeRes.json()) as CommentList
+      ).threads.find((t) => t.id === created.id);
+      expect(activeThread?.agents).toHaveLength(1);
+      expect(activeThread?.agents?.[0]?.key).toBe(HOSTED_AI_AGENT_KEY);
+      expect(activeThread?.agents?.[0]?.removed).toBeUndefined();
+
+      // 2c: ownThreadAgentIdentity resolves HOSTED_AI_AGENT_KEY on a legacy-only hosted row (Mute no longer 404s).
+      await runInDurableObject(
+        runtimeStub(
+          onEnv,
+          alicePrivateId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            "delete from comment_participants where thread_id = ? and key = ?",
+            created.id,
+            HOSTED_AI_AGENT_KEY,
+          );
+        },
+      );
+      const own = await ownThreadAgentIdentity(
+        onEnv,
+        alicePrivateId,
+        created.id,
+        HOSTED_AI_AGENT_KEY,
+        alice.userId,
+      );
+      expect(own).toEqual({
+        identityId: HOSTED_AI_IDENTITY_ID,
+        name: HOSTED_AI_AGENT_NAME,
+      });
     });
   });
 });

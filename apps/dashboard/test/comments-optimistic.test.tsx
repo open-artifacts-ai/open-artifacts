@@ -36,11 +36,14 @@ import {
   overlayPending,
   useAnswerAsk,
   useDeleteComment,
+  useSetThreadStatus,
   useThreadAgent,
   useThreads,
 } from "../src/api/comments";
+import { inboxSearchKeys } from "../src/api/inbox-search";
 import { qk } from "../src/api/queries";
 import { decisionsKey, useDecisions } from "../src/decisions/api";
+import { inboxKey, inboxUnreadKey } from "../src/foryou/api";
 import { isSendingAnswer } from "../src/viewer/comments/askState";
 import { lostKey, putLost } from "../src/viewer/comments/lostPosts";
 import { installClock, settle } from "./clock";
@@ -2909,5 +2912,294 @@ describe("lostPosts", () => {
       await within(c).findByRole("textbox", { name: "Reply" }),
     ).toHaveValue("first reply\n\nsecond reply");
     dropLost(key);
+  });
+});
+
+describe("#5258 resolving a thread optimistically marks its Inbox items Done", () => {
+  const mkSearchPage = (
+    items: Record<string, unknown>[],
+    scope = "updates",
+  ) => ({
+    items,
+    total: items.length,
+    page: 1,
+    pageSize: 20,
+    hasMore: false,
+    scope,
+    group: "date",
+    sort: "newest",
+    parsed: {
+      raw: "",
+      text: "",
+      filters: {
+        is: [],
+        notIs: [],
+        type: [],
+        artifact: [],
+        project: [],
+        folder: [],
+        author: [],
+        agent: [],
+        mentions: [],
+        since: null,
+        before: null,
+      },
+    },
+  });
+
+  const makeInboxItem = (
+    id: string,
+    artifactId: string,
+    threadId: string | null,
+    kind: "reply" | "mention" | "comment" | "share" = "reply",
+    readAt: string | null = null,
+  ) => ({
+    id,
+    kind,
+    level: "update" as const,
+    actor: { kind: "user" as const, name: "Owner" },
+    excerpt: `excerpt-${id}`,
+    artifact: { id: artifactId, title: "Doc" },
+    href: threadId ? `/a/${artifactId}?thread=${threadId}` : `/a/${artifactId}`,
+    createdAt: "2026-12-20T00:00:00Z",
+    readAt,
+    doneAt: null,
+  });
+
+  const seedInboxCaches = (qc: QueryClient, artifactId: string) => {
+    const t1Unread = makeInboxItem("i-t1-unread", artifactId, "t1", "reply");
+    const t1Read = makeInboxItem(
+      "i-t1-read",
+      artifactId,
+      "t1",
+      "mention",
+      "2026-12-19T12:00:00Z",
+    );
+    const t2Unread = makeInboxItem("i-t2-unread", artifactId, "t2", "reply");
+    const shareUnread = makeInboxItem("i-share", artifactId, null, "share");
+
+    qc.setQueryData(qk.me, {
+      user: { id: "u1", email: "leo@x.com", name: "Leo", role: "owner" },
+      inbox: { needsYou: 0, unreadUpdates: 3, openDecisions: 0 },
+    });
+    qc.setQueryData(inboxKey, {
+      pageParams: [null],
+      pages: [
+        {
+          needsYou: [],
+          later: [],
+          updates: [t1Unread, t1Read, t2Unread, shareUnread],
+          counts: { needsYou: 0, unreadUpdates: 3 },
+          cursor: null,
+        },
+      ],
+    });
+    qc.setQueryData(inboxUnreadKey, {
+      pageParams: [null],
+      pages: [
+        {
+          needsYou: [],
+          later: [],
+          updates: [t1Unread, t2Unread, shareUnread],
+          counts: { needsYou: 0, unreadUpdates: 3 },
+          cursor: null,
+        },
+      ],
+    });
+    const searchParams = {
+      q: "",
+      scope: "updates" as const,
+      group: "date" as const,
+      page: 1,
+    };
+    const searchKey = inboxSearchKeys.search(searchParams);
+    qc.setQueryData(
+      searchKey,
+      mkSearchPage([t1Unread, t1Read, t2Unread, shareUnread]),
+    );
+    qc.setQueryData(
+      commentsKey(artifactId),
+      list([note("t1", [mine("c1", "hi")]), note("t2", [mine("c2", "yo")])]),
+    );
+    return { searchKey };
+  };
+
+  it("removes only the resolved thread's items, decrements unread badge once per unread item, and invalidates all inbox queries", async () => {
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const { searchKey } = seedInboxCaches(qc, OWNED);
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    let releasePatch!: (res: Response) => void;
+    server.use(
+      http.patch(
+        `*${R.commentThread(OWNED, "t1")}`,
+        () =>
+          new Promise<Response>((resolve) => {
+            releasePatch = resolve;
+          }),
+      ),
+    );
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useSetThreadStatus(OWNED), { wrapper });
+
+    act(() => {
+      result.current.mutate({ thread: "t1", status: "resolved" });
+    });
+
+    await waitFor(() => expect(releasePatch).toBeTypeOf("function"));
+
+    // Optimistically removed from inbox, unread inbox, and search list; t2 & share untouched.
+    const leg = qc.getQueryData<{
+      pages: { updates: { id: string }[]; counts: { unreadUpdates: number } }[];
+    }>(inboxKey);
+    expect(leg?.pages[0]?.updates.map((x) => x.id)).toEqual([
+      "i-t2-unread",
+      "i-share",
+    ]);
+    expect(leg?.pages[0]?.counts.unreadUpdates).toBe(2);
+
+    const unread = qc.getQueryData<{
+      pages: { updates: { id: string }[]; counts: { unreadUpdates: number } }[];
+    }>(inboxUnreadKey);
+    expect(unread?.pages[0]?.updates.map((x) => x.id)).toEqual([
+      "i-t2-unread",
+      "i-share",
+    ]);
+    expect(unread?.pages[0]?.counts.unreadUpdates).toBe(2);
+
+    const search = qc.getQueryData<{
+      items: { id: string }[];
+      total: number;
+    }>(searchKey);
+    expect(search?.items.map((x) => x.id)).toEqual(["i-t2-unread", "i-share"]);
+    expect(search?.total).toBe(2);
+
+    // Only the 1 unread item on t1 (not the already-read mention, not duplicated across caches) decrements qk.me.
+    expect(
+      qc.getQueryData<{ inbox: { unreadUpdates: number } }>(qk.me)?.inbox
+        .unreadUpdates,
+    ).toBe(2);
+
+    act(() => {
+      releasePatch(
+        HttpResponse.json({
+          ...note("t1", [mine("c1", "hi")]),
+          status: "resolved",
+        }),
+      );
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const keys = invalidateSpy.mock.calls.map(([arg]) =>
+      JSON.stringify(arg?.queryKey),
+    );
+    expect(keys).toContain(JSON.stringify(inboxKey));
+    expect(keys).toContain(JSON.stringify(inboxSearchKeys.lists()));
+    expect(keys).toContain(JSON.stringify(inboxSearchKeys.allFacets()));
+    expect(keys).toContain(JSON.stringify(qk.me));
+  });
+
+  it("rolls back optimistic Inbox Done state cleanly when the resolve PATCH fails", async () => {
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const { searchKey } = seedInboxCaches(qc, OWNED);
+    let releasePatch!: (res: Response) => void;
+    server.use(
+      http.patch(
+        `*${R.commentThread(OWNED, "t1")}`,
+        () =>
+          new Promise<Response>((resolve) => {
+            releasePatch = resolve;
+          }),
+      ),
+    );
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useSetThreadStatus(OWNED), { wrapper });
+
+    act(() => {
+      result.current.mutate({ thread: "t1", status: "resolved" });
+    });
+
+    await waitFor(() => expect(releasePatch).toBeTypeOf("function"));
+    expect(
+      qc.getQueryData<{ inbox: { unreadUpdates: number } }>(qk.me)?.inbox
+        .unreadUpdates,
+    ).toBe(2);
+
+    act(() => {
+      releasePatch(new HttpResponse(null, { status: 500 }));
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(
+      qc
+        .getQueryData<{ pages: { updates: { id: string }[] }[] }>(inboxKey)
+        ?.pages[0]?.updates.map((x) => x.id),
+    ).toEqual(["i-t1-unread", "i-t1-read", "i-t2-unread", "i-share"]);
+    expect(
+      qc
+        .getQueryData<{ items: { id: string }[] }>(searchKey)
+        ?.items.map((x) => x.id),
+    ).toEqual(["i-t1-unread", "i-t1-read", "i-t2-unread", "i-share"]);
+    expect(
+      qc.getQueryData<{ inbox: { unreadUpdates: number } }>(qk.me)?.inbox
+        .unreadUpdates,
+    ).toBe(3);
+  });
+
+  it("does not optimistically clear Inbox items on reopen or guest resolve", async () => {
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    seedInboxCaches(qc, OWNED);
+    server.use(
+      http.patch(`*${R.commentThread(OWNED, "t1")}`, () =>
+        HttpResponse.json({
+          ...note("t1", [mine("c1", "hi")]),
+          status: "open",
+        }),
+      ),
+    );
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const reopenHook = renderHook(() => useSetThreadStatus(OWNED), { wrapper });
+    act(() => {
+      reopenHook.result.current.mutate({ thread: "t1", status: "open" });
+    });
+    expect(
+      qc
+        .getQueryData<{ pages: { updates: { id: string }[] }[] }>(inboxKey)
+        ?.pages[0]?.updates.map((x) => x.id),
+    ).toEqual(["i-t1-unread", "i-t1-read", "i-t2-unread", "i-share"]);
+    await waitFor(() => expect(reopenHook.result.current.isSuccess).toBe(true));
+
+    const guestHook = renderHook(() => useSetThreadStatus(OWNED, true), {
+      wrapper,
+    });
+    act(() => {
+      guestHook.result.current.mutate({ thread: "t1", status: "resolved" });
+    });
+    expect(
+      qc
+        .getQueryData<{ pages: { updates: { id: string }[] }[] }>(inboxKey)
+        ?.pages[0]?.updates.map((x) => x.id),
+    ).toEqual(["i-t1-unread", "i-t1-read", "i-t2-unread", "i-share"]);
+    await waitFor(() => expect(guestHook.result.current.isSuccess).toBe(true));
   });
 });

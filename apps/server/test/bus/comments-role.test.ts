@@ -10,6 +10,7 @@ import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import { publish } from "../../src/services/artifacts.js";
 import { resetNameClashCache } from "../../src/services/comments.js";
+import { pushSenderName } from "../../src/services/push.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { api } from "../helpers.js";
@@ -63,7 +64,7 @@ describe("a role on a page (#3132)", () => {
       hash: await sha256Hex(proof),
     } as never);
     await waitFor(d, "link_bound");
-    const { token } = await createPat(e, m.userId, "face");
+    const { token } = await createPat(e, m.userId, "Leo-Workstation");
     const c = await connect(token, {
       headers: { [LINK_PROOF_HEADER]: proof },
     });
@@ -95,6 +96,29 @@ describe("a role on a page (#3132)", () => {
 
     const made = await tool(c, "add_comment", { id, body: "Shipped." });
     expect(made.isError, JSON.stringify(made.content)).toBeFalsy();
+
+    // A reply Ask must retain the verified role even for a deferred push.
+    const ask = await tool(c, "add_comment", {
+      id,
+      threadId: made.structuredContent?.threadId,
+      body: "Ready?",
+      ask: {
+        question: "Ready?",
+        options: [
+          { id: "yes", label: "Ship" },
+          { id: "no", label: "Hold" },
+        ],
+        to: [{ key: "me" }],
+      },
+    });
+    expect(ask.isError, JSON.stringify(ask.content)).toBeFalsy();
+    const asker = await e.DB.prepare(
+      "select asker from artifact_asks where artifact_id = ? and addressee = ?",
+    )
+      .bind(id, m.userId)
+      .first<string>("asker");
+    if (!asker) throw new Error("Missing indexed asker");
+    expect(pushSenderName(JSON.parse(asker), m.userId)).toBe(role);
 
     const author = async (body = "Shipped.") => {
       resetNameClashCache();

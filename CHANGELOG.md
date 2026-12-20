@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.546.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.2...v0.546.0) (2026-12-20)
+
+
+### Features
+
+* **desktop:** upgrade titlebar pill to Unified Agents & Helper popover ([#5236](https://github.com/open-artifacts-ai/open-artifacts/issues/5236)) ([#5252](https://github.com/open-artifacts-ai/open-artifacts/issues/5252)) ([760456e](https://github.com/open-artifacts-ai/open-artifacts/commit/760456e7e04e255c3afab1dcf6e53c8b76d96c26))
+* **inbox,comments:** mark resolving user's Inbox items Done on thread resolve ([#5258](https://github.com/open-artifacts-ai/open-artifacts/issues/5258)) ([#5260](https://github.com/open-artifacts-ai/open-artifacts/issues/5260)) ([53a1ccc](https://github.com/open-artifacts-ai/open-artifacts/commit/53a1ccc8f5da0b075b73057481a96646e754aeac))
+
+## [0.545.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.1...v0.545.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ai,comments:** deduplicate @Assistant in thread participants and render HostedAiMark in PartyFace ([#5253](https://github.com/open-artifacts-ai/open-artifacts/issues/5253)) ([#5255](https://github.com/open-artifacts-ai/open-artifacts/issues/5255)) ([0a84153](https://github.com/open-artifacts-ai/open-artifacts/commit/0a841539fb2afdd28bc0405d73842e6c215c0ac6))
+
 ## [0.545.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.545.0...v0.545.1) (2026-12-19)
 
 
