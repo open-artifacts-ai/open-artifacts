@@ -38,7 +38,8 @@
       { "name": "DIRECTORY_SYNC", "class_name": "DirectorySync" },
       { "name": "BUS_HUB", "class_name": "BusHub" },
       { "name": "DOC_ROOM", "class_name": "DocRoom" },
-      { "name": "STREAM_HUB", "class_name": "StreamHub" }
+      { "name": "STREAM_HUB", "class_name": "StreamHub" },
+      { "name": "ASSISTANT_AGENT", "class_name": "AssistantAgent" }
     ]
   },
   "migrations": [
