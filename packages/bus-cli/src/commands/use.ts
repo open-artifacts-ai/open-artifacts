@@ -84,23 +84,26 @@ export async function use(
     );
   const answered = covering !== undefined || f.no[key] !== undefined;
   const save = (next: Folders) => writeFolders(next, ctx.home);
-
-  // A suggestion that changed after the folder was settled moves nothing: one note per new value.
-  if (suggestion !== undefined && answered && f.seen[key] !== suggestion) {
+  const changedSuggestion =
+    suggestion !== undefined && answered && f.seen[key] !== suggestion
+      ? suggestion
+      : undefined;
+  const noteChangedSuggestion = () => {
+    if (changedSuggestion === undefined) return;
     say(
       ctx,
-      `This repo now suggests ${showAddress(suggestion)}. Nothing changed: this folder keeps its answer.`,
+      `This repo now suggests ${showAddress(changedSuggestion)}. Nothing changed: this folder keeps its answer.`,
     );
-    f.seen[key] = suggestion;
-    save(f);
-  }
+    f.seen[key] = changedSuggestion;
+  };
   const open =
     suggestion !== undefined && !answered && f.no[key] !== suggestion
       ? suggestion
       : undefined;
 
   if (opts.none) {
-    setFolderMapping(f, key, NO_INSTANCE, ctx.cwd);
+    noteChangedSuggestion();
+    const writtenKey = setFolderMapping(f, key, NO_INSTANCE, ctx.cwd);
     if (open !== undefined) {
       f.no[key] = open;
       f.seen[key] = open;
@@ -110,19 +113,60 @@ export async function use(
     if (!("unmapped" in after && after.reason === "none")) {
       sayErr(
         ctx,
-        `Saved opt-out at ${clean(key)}, but ${clean(ctx.cwd)} did not resolve as opted out.`,
+        `Saved opt-out at ${clean(writtenKey)}, but ${clean(ctx.cwd)} did not resolve as opted out.`,
       );
       return 1;
     }
     if (open !== undefined) {
       say(
         ctx,
-        `Done. ${clean(key)} will not use any instance. This repo's suggestion will not be offered here again.`,
+        `Done. ${clean(writtenKey)} will not use any instance. This repo's suggestion will not be offered here again.`,
       );
       return 0;
     }
-    say(ctx, `Done. ${clean(key)} will not use any instance.`);
+    say(ctx, `Done. ${clean(writtenKey)} will not use any instance.`);
     return 0;
+  }
+
+  const validateSelection = (name: string): string | undefined => {
+    const named = list.find((i) => i.name === name);
+    if (!named) {
+      return `Nothing changed: there is no instance named ${name} on this computer. Run ${ctx.busCmd} use to see them.`;
+    }
+    if (name === MAIN_INSTANCE && !isMainEnrolled(ctx.home)) {
+      return `Nothing changed: the main instance is not enrolled on this computer. Run ${ctx.busCmd} install first.`;
+    }
+    if (canonicalAddress(named.hub) === undefined) {
+      return `Nothing changed: the address of ${name} can't be read, so it can't connect. Run ${ctx.busCmd} add again.`;
+    }
+    return undefined;
+  };
+
+  const pick = (name: string): number => {
+    const err = validateSelection(name);
+    if (err !== undefined) {
+      sayErr(ctx, err);
+      return 1;
+    }
+    noteChangedSuggestion();
+    const writtenKey = setFolderMapping(f, key, name, ctx.cwd);
+    if (open !== undefined) f.seen[key] = open;
+    delete f.no[key];
+    save(f);
+    const after = resolveFolderHome(ctx.cwd, ctx.home);
+    if (!("instance" in after && after.instance === name)) {
+      sayErr(
+        ctx,
+        `Saved ${name} at ${clean(writtenKey)}, but ${clean(ctx.cwd)} did not resolve to ${name}.`,
+      );
+      return 1;
+    }
+    say(ctx, `Done. ${clean(writtenKey)} now uses ${name}.`);
+    return 0;
+  };
+
+  if (opts.name !== undefined) {
+    return pick(opts.name);
   }
 
   const added = open === undefined ? undefined : instanceAt(open, list);
@@ -131,49 +175,6 @@ export async function use(
       ctx,
       `This repo suggests ${showAddress(open)}, which this computer hasn't added. Run ${ctx.busCmd} add yourself if you trust it.`,
     );
-
-  const pick = (name: string): number => {
-    if (name === MAIN_INSTANCE && !isMainEnrolled(ctx.home)) {
-      sayErr(
-        ctx,
-        `Nothing changed: the main instance is not enrolled on this computer. Run ${ctx.busCmd} install first.`,
-      );
-      return 1;
-    }
-    setFolderMapping(f, key, name, ctx.cwd);
-    if (open !== undefined) f.seen[key] = open;
-    delete f.no[key];
-    save(f);
-    const after = resolveFolderHome(ctx.cwd, ctx.home);
-    if (!("instance" in after && after.instance === name)) {
-      sayErr(
-        ctx,
-        `Saved ${name} at ${clean(key)}, but ${clean(ctx.cwd)} did not resolve to ${name}.`,
-      );
-      return 1;
-    }
-    say(ctx, `Done. ${clean(key)} now uses ${name}.`);
-    return 0;
-  };
-
-  if (opts.name !== undefined) {
-    if (!list.some((i) => i.name === opts.name)) {
-      sayErr(
-        ctx,
-        `Nothing changed: there is no instance named ${opts.name} on this computer. Run ${ctx.busCmd} use to see them.`,
-      );
-      return 1;
-    }
-    const named = list.find((i) => i.name === opts.name);
-    if (named && canonicalAddress(named.hub) === undefined) {
-      sayErr(
-        ctx,
-        `Nothing changed: the address of ${opts.name} can't be read, so it can't connect. Run ${ctx.busCmd} add again.`,
-      );
-      return 1;
-    }
-    return pick(opts.name);
-  }
 
   const shown = list.map((i) => {
     const canon = canonicalAddress(i.hub);
@@ -185,6 +186,12 @@ export async function use(
       "Nothing changed: an address is too long to show in full, so it is not offered.",
     );
     return 1;
+  }
+  if (changedSuggestion !== undefined) {
+    say(
+      ctx,
+      `This repo now suggests ${showAddress(changedSuggestion)}. Nothing changed: this folder keeps its answer.`,
+    );
   }
   say(ctx, `Which instance should ${clean(key)} use?`, "");
   // A suggestion that changed after the folder was settled is marked too, so
@@ -205,6 +212,10 @@ export async function use(
       Promise.resolve(""))
   ).trim();
   if (answer === "") {
+    if (changedSuggestion !== undefined) {
+      f.seen[key] = changedSuggestion;
+      save(f);
+    }
     say(ctx, "Nothing changed.");
     return 0;
   }
@@ -215,12 +226,24 @@ export async function use(
     sayErr(ctx, "That is not on the list. Nothing changed.");
     return 1;
   }
-  if (canonicalAddress(chosen.hub) === undefined) {
+  const err = validateSelection(chosen.name);
+  if (err !== undefined) {
+    sayErr(ctx, err);
+    return 1;
+  }
+  if (changedSuggestion !== undefined) f.seen[key] = changedSuggestion;
+  const writtenKey = setFolderMapping(f, key, chosen.name, ctx.cwd);
+  if (open !== undefined) f.seen[key] = open;
+  delete f.no[key];
+  save(f);
+  const after = resolveFolderHome(ctx.cwd, ctx.home);
+  if (!("instance" in after && after.instance === chosen.name)) {
     sayErr(
       ctx,
-      `Nothing changed: the address of ${chosen.name} can't be read, so it can't connect. Run ${ctx.busCmd} add again.`,
+      `Saved ${chosen.name} at ${clean(writtenKey)}, but ${clean(ctx.cwd)} did not resolve to ${chosen.name}.`,
     );
     return 1;
   }
-  return pick(chosen.name);
+  say(ctx, `Done. ${clean(writtenKey)} now uses ${chosen.name}.`);
+  return 0;
 }

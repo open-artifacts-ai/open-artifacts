@@ -409,6 +409,47 @@ describe("folderHomeLookup (#2793 S2)", () => {
             reason: "unusable",
           });
         }
+        // B1 R4: truncated gitdir paths, non-directory target (README), empty
+        // backlink with unrelated mapping, and empty pointer with empty map all fail closed.
+        const worktreesDir = join(primary, ".git", "worktrees");
+        for (const badTarget of [
+          `${worktreesDir}/`,
+          join(primary, ".git", "worktr"),
+          readme,
+        ]) {
+          writeFileSync(pointer, `gitdir: ${badTarget}\n`, { mode: 0o600 });
+          expect(resolveFolderHome(nested, h)).toEqual({
+            unmapped: true,
+            reason: "unusable",
+          });
+        }
+        // Empty backlink fails closed even when folders.json only has an unrelated mapping.
+        writeFileSync(pointer, savedPointer, { mode: 0o600 });
+        writeFileSync(backlink, "", { mode: 0o600 });
+        writeFolders({ map: { [scratch()]: "work" }, no: {}, seen: {} }, h);
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+        // Empty pointer fails closed even when folders.json has an empty map.
+        writeFileSync(backlink, savedBacklink, { mode: 0o600 });
+        writeFileSync(pointer, "", { mode: 0o600 });
+        writeFolders({ map: {}, no: {}, seen: {} }, h);
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+        // Legitimate non-worktree gitdir (submodule / --separate-git-dir) still falls back to main.
+        const sepGitDir = scratch();
+        writeFileSync(join(sepGitDir, "HEAD"), "ref: refs/heads/main\n", {
+          mode: 0o600,
+        });
+        mkdirSync(join(sepGitDir, "objects"));
+        writeFileSync(pointer, `gitdir: ${sepGitDir}\n`, { mode: 0o600 });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          instance: "main",
+          source: "default",
+        });
       } finally {
         writeFileSync(pointer, savedPointer, { mode: 0o600 });
         writeFileSync(backlink, savedBacklink, { mode: 0o600 });

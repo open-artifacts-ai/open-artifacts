@@ -301,9 +301,9 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
     await h.barrier();
     expect(h.of("link_bind")).toEqual([]);
     const st = await daemonStatus({ path: h.socketPath, timeoutMs: 3000 });
-    expect(st.claude_sessions?.find((s) => s.cwd === dir)?.state).not.toBe(
-      "linked",
-    );
+    const optSession = st.claude_sessions?.find((s) => s.cwd === dir);
+    expect(optSession).toBeDefined();
+    expect(optSession?.state).not.toBe("linked");
     expect(st.unbound_proofs).toContainEqual(
       expect.objectContaining({ pid: 4545, cause: "unmapped_folder" }),
     );

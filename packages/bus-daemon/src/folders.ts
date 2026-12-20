@@ -215,36 +215,62 @@ function coveringEntryResult(f: Folders, real: string): CoveringResult {
 }
 
 /**
- * Sets `f.map[key] = value` while removing any existing keys that normalize to
- * the same directory (e.g. `/tmp/` vs `/tmp`, or Windows casing/separator
- * variants). When `coveringCwd` is provided, also clears any existing keys
- * strictly deeper than `key` that cover `coveringCwd` so an earlier nested
- * mapping (e.g. recorded when git discovery was off) cannot shadow the new
- * choice at the repo root.
+ * Sets a folder mapping while removing equivalent normalized keys (e.g. `/tmp/`
+ * vs `/tmp`). When `coveringCwd` is provided:
+ * - If no strictly deeper key covers `coveringCwd`, writes at `key`.
+ * - If the ONLY strictly deeper key covering `coveringCwd` is `coveringCwd`
+ *   itself (with no intermediate ancestor mappings between `key` and
+ *   `coveringCwd`), clears that deeper key and writes at `key` (repo root).
+ * - Otherwise (an intermediate ancestor mapping exists, such as
+ *   `/repo/packages -> :none`, or a strictly deeper ancestor covers
+ *   `coveringCwd`), preserves all intermediate ancestor mappings intact and
+ *   writes at `coveringCwd` (updating any existing key at `coveringCwd` in
+ *   place) so sibling folders keep their inherited mappings.
+ * Returns the key that was written.
  */
 export function setFolderMapping(
   f: Folders,
   key: string,
   value: string,
   coveringCwd?: string,
-): void {
+): string {
   const norm = normalizeDirKey(key);
-  const normCwd =
+  const canonCwd =
     coveringCwd !== undefined
-      ? normalizeDirKey(canonicalizePath(coveringCwd) ?? coveringCwd)
+      ? (canonicalizePath(coveringCwd) ?? resolve(coveringCwd))
       : undefined;
-  for (const existing of Object.keys(f.map)) {
-    const existingNorm = normalizeDirKey(existing);
-    if (
-      existingNorm === norm ||
-      (normCwd !== undefined &&
+  const normCwd =
+    canonCwd !== undefined ? normalizeDirKey(canonCwd) : undefined;
+
+  if (normCwd !== undefined && normCwd !== norm) {
+    const deeperCovering = Object.keys(f.map).filter((existing) => {
+      const existingNorm = normalizeDirKey(existing);
+      return (
+        existingNorm !== norm &&
         inside(norm, existingNorm) &&
-        inside(existingNorm, normCwd))
-    ) {
-      delete f.map[existing];
+        inside(existingNorm, normCwd)
+      );
+    });
+    if (deeperCovering.length > 0) {
+      const hasIntermediateAncestor = deeperCovering.some(
+        (existing) => normalizeDirKey(existing) !== normCwd,
+      );
+      if (hasIntermediateAncestor) {
+        for (const existing of Object.keys(f.map)) {
+          if (normalizeDirKey(existing) === normCwd) delete f.map[existing];
+        }
+        f.map[canonCwd as string] = value;
+        return canonCwd as string;
+      }
+      for (const existing of deeperCovering) delete f.map[existing];
     }
   }
+
+  for (const existing of Object.keys(f.map)) {
+    if (normalizeDirKey(existing) === norm) delete f.map[existing];
+  }
   f.map[key] = value;
+  return key;
 }
 
 /** The map entry that covers `real` (deepest normalized prefix wins), or undefined. */
@@ -312,14 +338,30 @@ function parseGitdirPointer(text: string): string | undefined {
   return raw;
 }
 
+/** Positively validates a legitimate non-worktree gitdir (submodule or --separate-git-dir). */
+function isValidNonWorktreeGitDir(dir: string): boolean {
+  try {
+    if (!lstatSync(join(dir, "HEAD")).isFile()) return false;
+    try {
+      if (lstatSync(join(dir, "objects")).isDirectory()) return true;
+    } catch {}
+    try {
+      if (lstatSync(join(dir, "commondir")).isFile()) return true;
+    } catch {}
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Check the backlink in Git's worktree registry before inheriting a mapping.
- * Distinguishes absent inheritance (`none`) from untrusted/unverifiable
- * worktree metadata (`untrusted`, e.g. group-writable `.git` pointer or
- * registry backlink, missing/empty/malformed backlink or pointer, or unreadable
- * registry directory) so callers fail closed instead of defaulting to `main`.
- * Accepts a mismatched backlink as a copied pointer ONLY after verifying that
- * it identifies another legitimate checkout's `.git` file referencing the same
+ * Validates discovered `.git` metadata BEFORE any mapping-dependent early
+ * returns, rejects unverifiable/truncated pointer targets (e.g. `.../.git/worktr`,
+ * `.../.git/worktrees/`, or `README`), positively validates legitimate
+ * non-worktree gitdirs (submodules or `--separate-git-dir`), and accepts a
+ * mismatched backlink as a copied pointer ONLY after verifying that it
+ * identifies another legitimate checkout's `.git` file referencing the same
  * registry entry.
  */
 function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
@@ -336,20 +378,19 @@ function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
   let admin: string;
   try {
     admin = realpathSync(adminPath);
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") return { state: "untrusted" };
-    if (basename(dirname(adminPath)) === "worktrees")
-      return { state: "untrusted" };
-    return { state: "none" };
+    if (!lstatSync(admin).isDirectory()) return { state: "untrusted" };
+  } catch {
+    return { state: "untrusted" };
   }
   const registry = dirname(admin);
   const common = dirname(registry);
-  if (basename(registry) !== "worktrees") return { state: "none" };
-  const primary = basename(common) === ".git" ? dirname(common) : common;
-  const mapped = coveringEntryResult(folders, primary);
-  if (mapped.state === "ambiguous") return { state: "untrusted" };
-  if (mapped.state === "none") return { state: "none" };
+  if (basename(registry) !== "worktrees") {
+    return isValidNonWorktreeGitDir(admin)
+      ? { state: "none" }
+      : { state: "untrusted" };
+  }
+  // Validate the registry backlink before checking primary mappings so malformed
+  // worktree metadata fails closed regardless of what is in folders.json.
   const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
     maxBytes: 8192,
   });
@@ -357,25 +398,33 @@ function worktreeEntry(folders: Folders, target: string): WorktreeLookup {
   const rawBacklink = backlink.text.replace(/\r?\n$/, "");
   if (!rawBacklink.trim() || /[\r\n\0]/.test(rawBacklink))
     return { state: "untrusted" };
+  let isThisWorktree = false;
   try {
     const backlinkTarget = realpathSync(resolve(admin, rawBacklink));
     const realPointer = realpathSync(pointer);
-    if (backlinkTarget === realPointer)
-      return { state: "hit", entry: mapped.entry };
-    // Only accept a mismatched backlink as a copied pointer if it actually
-    // names another legitimate checkout's `.git` file pointing to this exact
-    // worktree registry entry.
-    if (basename(backlinkTarget) !== ".git") return { state: "untrusted" };
-    const other = readOwnFile(backlinkTarget, undefined, { maxBytes: 8192 });
-    if (other.state !== "ok") return { state: "untrusted" };
-    const otherGitDir = parseGitdirPointer(other.text);
-    if (otherGitDir === undefined) return { state: "untrusted" };
-    if (realpathSync(resolve(dirname(backlinkTarget), otherGitDir)) !== admin)
-      return { state: "untrusted" };
-    return { state: "none" };
+    if (backlinkTarget === realPointer) {
+      isThisWorktree = true;
+    } else {
+      // Only accept a mismatched backlink as a copied pointer if it actually
+      // names another legitimate checkout's `.git` file pointing to this exact
+      // worktree registry entry.
+      if (basename(backlinkTarget) !== ".git") return { state: "untrusted" };
+      const other = readOwnFile(backlinkTarget, undefined, { maxBytes: 8192 });
+      if (other.state !== "ok") return { state: "untrusted" };
+      const otherGitDir = parseGitdirPointer(other.text);
+      if (otherGitDir === undefined) return { state: "untrusted" };
+      if (realpathSync(resolve(dirname(backlinkTarget), otherGitDir)) !== admin)
+        return { state: "untrusted" };
+    }
   } catch {
     return { state: "untrusted" };
   }
+  if (!isThisWorktree) return { state: "none" };
+  const primary = basename(common) === ".git" ? dirname(common) : common;
+  const mapped = coveringEntryResult(folders, primary);
+  if (mapped.state === "ambiguous") return { state: "untrusted" };
+  if (mapped.state === "none") return { state: "none" };
+  return { state: "hit", entry: mapped.entry };
 }
 
 /** Whether the main instance in `h` has valid, non-revoked credentials. */
@@ -417,31 +466,27 @@ export function resolveFolderHome(
   const real = canonicalizePath(cwd);
   if (real === undefined) return { unmapped: true, reason: "unusable" };
 
-  if (Object.keys(folders.map).length > 0) {
-    const cov = coveringEntryResult(folders, real);
-    if (cov.state === "ambiguous")
-      return { unmapped: true, reason: "unusable" };
-    let hit = cov.state === "hit" ? cov.entry : undefined;
-    if (!hit) {
-      const wt = worktreeEntry(folders, real);
-      if (wt.state === "untrusted")
-        return { unmapped: true, reason: "unusable" };
-      if (wt.state === "hit") hit = wt.entry;
-    }
-    if (hit) {
-      if (hit.name === NO_INSTANCE) return { unmapped: true, reason: "none" };
-      const valid =
-        hit.name === MAIN_INSTANCE
-          ? mainEnrolled
-          : list.some((i) => i.name === hit.name);
-      if (valid)
-        return {
-          instance: hit.name,
-          source:
-            singleMain && hit.name === MAIN_INSTANCE ? "single" : "explicit",
-        };
-      return { unmapped: true, reason: "stale", staleName: hit.name };
-    }
+  const cov = coveringEntryResult(folders, real);
+  if (cov.state === "ambiguous") return { unmapped: true, reason: "unusable" };
+  let hit = cov.state === "hit" ? cov.entry : undefined;
+  if (!hit) {
+    const wt = worktreeEntry(folders, real);
+    if (wt.state === "untrusted") return { unmapped: true, reason: "unusable" };
+    if (wt.state === "hit") hit = wt.entry;
+  }
+  if (hit) {
+    if (hit.name === NO_INSTANCE) return { unmapped: true, reason: "none" };
+    const valid =
+      hit.name === MAIN_INSTANCE
+        ? mainEnrolled
+        : list.some((i) => i.name === hit.name);
+    if (valid)
+      return {
+        instance: hit.name,
+        source:
+          singleMain && hit.name === MAIN_INSTANCE ? "single" : "explicit",
+      };
+    return { unmapped: true, reason: "stale", staleName: hit.name };
   }
 
   if (singleMain) return { instance: MAIN_INSTANCE, source: "single" };

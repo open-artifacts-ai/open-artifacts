@@ -69,6 +69,11 @@ describe("oa-bus use (#2793 S2)", () => {
   it("parses use, use <name> and use --none", () => {
     expect(parse(["use"])).toMatchObject({ cmd: "use", none: false });
     expect(parse(["use", "work"])).toMatchObject({ cmd: "use", name: "work" });
+    expect(parse(["use", ""])).toMatchObject({
+      cmd: "use",
+      name: "",
+      none: false,
+    });
     expect(parse(["use", "--none"])).toMatchObject({ cmd: "use", none: true });
     expect(() => parse(["use", "work", "--none"])).toThrow(/usage/);
     expect(() => parse(["use", "--yes"])).toThrow(/does not apply/);
@@ -125,8 +130,9 @@ describe("oa-bus use (#2793 S2)", () => {
     );
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-solo-")));
     (solo as { cwd: string }).cwd = dir;
-    // Unknown instance name is rejected even in single-instance mode.
+    // Unknown or empty instance name is rejected even in single-instance mode.
     expect(await use({ name: "nope", none: false }, solo)).toBe(1);
+    expect(await use({ name: "", none: false }, solo)).toBe(1);
     expect(existsSync(foldersFile(solo.home))).toBe(false);
     expect(await use({ name: "main", none: false }, solo)).toBe(0);
     expect(solo.out().join("\n")).toContain("this folder already uses it");
@@ -215,6 +221,50 @@ describe("oa-bus use (#2793 S2)", () => {
       instance: "main",
       source: "explicit",
     });
+
+    // H2 R4: intermediate ancestor opt-out (/repo/packages -> :none) must be
+    // preserved when updating a nested package (/repo/packages/bus-daemon -> main),
+    // keeping sibling /repo/packages/bus-ipc opted out.
+    const pkgs = join(repo, "packages");
+    const busDaemon = join(pkgs, "bus-daemon");
+    const busIpc = join(pkgs, "bus-ipc");
+    mkdirSync(busDaemon, { recursive: true });
+    mkdirSync(busIpc, { recursive: true });
+    writeFolders(
+      { map: { [pkgs]: NO_INSTANCE, [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    (s.ctx as { cwd: string }).cwd = busDaemon;
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(0);
+    expect(resolveFolderHome(busDaemon, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+    expect(resolveFolderHome(pkgs, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+    expect(resolveFolderHome(busIpc, s.ctx.home)).toEqual({
+      unmapped: true,
+      reason: "none",
+    });
+  });
+
+  it("does not persist seen[key] suggestion history when a selection is rejected (#5288 R4)", async () => {
+    const s = setup();
+    writeFolders({ map: { [s.dir]: "work" }, no: {}, seen: {} }, s.ctx.home);
+    s.writeSuggest({ instance: "https://new.example.com" });
+    // Rejected unknown name leaves seen untouched.
+    expect(await use({ name: "nope", none: false }, s.ctx)).toBe(1);
+    expect(readFolders(s.ctx.home).seen).toEqual({});
+    // Rejected unenrolled main leaves seen untouched.
+    writeFileSync(
+      join(s.ctx.home, "machine.json"),
+      JSON.stringify({ hub: "https://main.example.com" }),
+      { mode: 0o600 },
+    );
+    expect(await use({ name: "main", none: false }, s.ctx)).toBe(1);
+    expect(readFolders(s.ctx.home).seen).toEqual({});
   });
 
   it("refuses selecting main when main is not enrolled (named and interactive) (#5288 R3)", async () => {
