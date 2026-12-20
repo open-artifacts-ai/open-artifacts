@@ -5,7 +5,9 @@ import {
   modelWeightOf,
   useAiCredits,
 } from "../api/ai";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
+import { AssistantConnectors } from "../connectors/AssistantConnectors";
 import { AppLink } from "../library/AppLink";
 import { SettingsCard } from "../settings/ui";
 import { HostedAiMark } from "./HostedAiBits";
@@ -14,11 +16,12 @@ import "./hostedAi.css";
 /**
  * Settings -> Agents / Assistant configuration card ported from DoR v8 Section 3.
  * Phase 1 runs DeepSeek v4.1 Flash under @Assistant; custom handles, frontier models,
- * instructions, and outbound connectors are displayed honestly as Coming soon.
+ * and instructions are displayed as Coming soon. Connectors roll out independently.
  * Self-hosted installs also display their unmetered Built-in AI info here so admins
  * can always reach it cleanly without needing a Plan & Billing tab.
  */
 export function HostedAssistantSettingsCard() {
+  const connectorsOn = useFlag("ai.connectors");
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const hosted = me?.instance.hosted === true;
@@ -204,18 +207,22 @@ export function HostedAssistantSettingsCard() {
           </div>
         )}
 
-        <div className="oa-ai-conn-strip" data-hosted-ai-connectors="">
-          <div className="oa-ai-conn-head">
-            <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
-              Connectors
-            </span>
-            <span className="oa-ai-model-tag">Coming soon</span>
+        {connectorsOn && me.user.role !== "guest" ? (
+          <AssistantConnectors />
+        ) : (
+          <div className="oa-ai-conn-strip" data-hosted-ai-connectors="">
+            <div className="oa-ai-conn-head">
+              <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
+                Connectors
+              </span>
+              <span className="oa-ai-model-tag">Coming soon</span>
+            </div>
+            <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+              Outbound app connectors (such as issue trackers and repositories)
+              will appear here soon.
+            </p>
           </div>
-          <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-            Outbound app connectors (such as issue trackers and repositories)
-            will appear here soon.
-          </p>
-        </div>
+        )}
 
         <div className="oa-ai-inst-field">
           <label htmlFor="oa-assistant-instructions">
