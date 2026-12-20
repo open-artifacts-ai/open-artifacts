@@ -4,6 +4,7 @@ import {
   R,
 } from "@oa/shared";
 import { runHostedAiAsk, runHostedAiDraft } from "../ai/dispatch.js";
+import { interactiveSession } from "../auth/authz.js";
 import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
@@ -54,6 +55,7 @@ export function mountAi(app: AppType): void {
       user,
       caller,
       proof,
+      interactive: interactiveSession(c),
       input,
       exec: execCtx(c),
     });
