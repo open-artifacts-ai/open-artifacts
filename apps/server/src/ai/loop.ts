@@ -44,6 +44,7 @@ import {
   isInstanceConfigTool,
 } from "./instance-config-tools.js";
 import { executeCommentTool, isCommentTool } from "./mcp-comment-tools.js";
+import { executeMemorySave } from "./mcp-memory.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
 import {
   getHostedAiMeter,
@@ -872,6 +873,10 @@ export async function runHostedAiTurn(
           )
         ) {
           content = "A new user request is required before making changes.";
+        } else if (route?.kind === "local" && action.name === "save_memory") {
+          content = serializeToolResult(
+            await executeMemorySave(ctx, action.arguments),
+          );
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
           content = serializeToolResult(
             await executeCommentTool(ctx, action.name, action.arguments),

@@ -1318,6 +1318,14 @@ export async function saveMemoryCore(
   const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard, {
     requireCreate: true,
   });
+  // Updating an active rule would turn it off immediately, even if a new
+  // proposal follows. Leave that setting to its owner. Recheck at commit in
+  // case a pending rule was approved while the Assistant was saving.
+  if (opts?.credential?.kind === "assistant_save" && id !== undefined) {
+    guard.sql +=
+      " and not exists (select 1 from memory_meta where artifact_id = ? and always_on = 1)";
+    guard.params.push(id);
+  }
   const scope = project === undefined ? "global" : "project";
   const files = { [MEMORY_FILE]: body };
   const content = {

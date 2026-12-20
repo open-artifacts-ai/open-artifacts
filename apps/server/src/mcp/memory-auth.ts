@@ -29,6 +29,13 @@ import { type McpEndpoint, mcpResource } from "./server.js";
 export type MemoryCredential =
   // In-process only. Never parsed from a request, never valid for writes.
   | { kind: "assistant_read"; userId: string; sessionEpoch: number }
+  // Internal save only. Null binds a create. An update pins one existing note.
+  | {
+      kind: "assistant_save";
+      userId: string;
+      sessionEpoch: number;
+      target: string | null;
+    }
   | {
       kind: "oauth_grant";
       grantId: string | null;
@@ -197,8 +204,11 @@ function buildCredentialGuardSql(
   opts?: MemoryReadCredentialOptions,
 ): MemoryWriteGuard {
   const allowWorkspace = opts?.allowWorkspace === true;
-  if (cred.kind === "assistant_read") {
-    if (!readOnlyOperation || userId !== cred.userId)
+  if (cred.kind === "assistant_read" || cred.kind === "assistant_save") {
+    if (
+      readOnlyOperation !== (cred.kind === "assistant_read") ||
+      userId !== cred.userId
+    )
       return { sql: "0", params: [] };
     return {
       sql: "exists (select 1 from users ar where ar.id = ? and ar.status = 'active' and ar.session_epoch = ?)",
@@ -327,13 +337,16 @@ async function verifyMemoryCredential(
     );
   }
 
-  if (cred.kind === "assistant_read") {
+  if (cred.kind === "assistant_read" || cred.kind === "assistant_save") {
     if (
-      !readOnlyOperation ||
+      readOnlyOperation !== (cred.kind === "assistant_read") ||
       cred.userId !== userId ||
       row.sessionEpoch !== cred.sessionEpoch
     )
-      throw new ApiError("unauthorized", "This assistant read is unavailable.");
+      throw new ApiError(
+        "unauthorized",
+        "This assistant operation is unavailable.",
+      );
     return row.user;
   }
   if (cred.kind === "machine") {

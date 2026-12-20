@@ -243,6 +243,14 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     fn: () => Promise<CallToolResult>,
   ): Promise<CallToolResult> => {
     try {
+      if (
+        ctx.credential.kind === "assistant_save" &&
+        (toolName !== "save_memory" || !ctx.agent?.hosted)
+      )
+        throw new ApiError(
+          "insufficient_scope",
+          "Only the requested note can be saved.",
+        );
       if (ctx.tokenScope === "read" && !MEMORY_READONLY_TOOLS.has(toolName)) {
         throw new ApiError(
           "insufficient_scope",
@@ -264,7 +272,8 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   // #4447: the caller's verified bus session namespace (auto-default for project key).
   // Hosted attribution is not a verified project namespace.
   const busNamespace =
-    ctx.credential.kind === "assistant_read"
+    ctx.credential.kind === "assistant_read" ||
+    ctx.credential.kind === "assistant_save"
       ? undefined
       : ctx.agent?.identity?.namespace;
   const resolvedFlags = ctx.flags ?? offlineFlags(ctx.env);
@@ -335,6 +344,14 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     MEMORY_TOOL_DEFS.save_memory,
     (input, extra) =>
       runTool("save_memory", async () => {
+        if (
+          ctx.credential.kind === "assistant_save" &&
+          (input.id ?? null) !== ctx.credential.target
+        )
+          throw new ApiError(
+            "insufficient_scope",
+            "Only the requested note can be saved.",
+          );
         // #3895: verify the caller's grant/token and canConnect are still live
         // BEFORE any side effect, AND pass an atomic SQL writeGuard into the D1 batch.
         const liveUser = await verifyMemoryWriteCredential(

@@ -13,6 +13,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
+import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import { executeMemorySave } from "../src/ai/mcp-memory.js";
 import { executeMcpRead } from "../src/ai/mcp-reads.js";
 import { turnCatalog } from "../src/ai/tool-routing.js";
 import {
@@ -32,6 +34,7 @@ import {
   verifyMemoryReadCredential,
   verifyMemoryWriteCredential,
 } from "../src/mcp/memory-auth.js";
+import { createMemoryServer } from "../src/mcp/memory-server.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { createDesign } from "../src/services/design.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
@@ -264,6 +267,153 @@ describe("Assistant workspace reads", () => {
       ).toBe(expected);
     }
   });
+  it.each([false, true])(
+    "saves via the registered memory handler without silently changing rules (hosted=%s, #5429)",
+    async (hosted) => {
+      const account = await login(
+        `memsave-${newId().toLowerCase()}@x.com`,
+        "member",
+      );
+      const row = await getUserWithEpoch(env, account.userId);
+      if (!row) throw new Error("Missing member");
+      const { user, sessionEpoch } = row;
+      const flags = `${on},ai.tool_search=true,memory.enabled=true`;
+      const ctx = context(user, flags, hosted);
+      if (hosted) ctx.env.TIER = "team";
+      const catalog = turnCatalog(ctx, await runtimeFlags(ctx.env, user), []);
+      expect(catalog.allowed.has("forget_memory")).toBe(false);
+      const schema = catalog.tools.find(
+        (t) => t.function.name === "save_memory",
+      )?.function.parameters;
+      expect(schema?.properties).toMatchObject({
+        requireBoundProject: { type: "boolean" },
+        confirmNew: { type: "boolean" },
+        sources: { type: "array" },
+      });
+      expect(JSON.stringify(schema)).not.toMatch(
+        /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+      );
+      const note = {
+        title: "Coast",
+        summary: "Choose a colour",
+        body: "Look for the amber macaw",
+      };
+      const saved = await executeMemorySave(ctx, note);
+      expect(saved).toMatchObject({ ok: true, output: { version: 1 } });
+      const id = String(saved.output.id);
+      expect(
+        (await executeMcpRead(ctx, "load_memory", {})).output.content,
+      ).toContain("Coast");
+      const revision = {
+        ...note,
+        id,
+        expectedVersion: 1,
+        body: "The lighthouse is green.",
+      };
+      expect(
+        (await executeMemorySave(context(stranger, flags, hosted), revision))
+          .ok,
+      ).toBe(false);
+      expect(
+        await executeMemorySave(ctx, { ...revision, alwaysOn: true }),
+      ).toMatchObject({
+        ok: true,
+        output: {
+          id,
+          version: 2,
+          alwaysOnProposal: { status: "pending", artifactId: id },
+        },
+      });
+      const stale = await executeMemorySave(ctx, revision);
+      expect(stale.ok).toBe(false);
+      expect(JSON.stringify(stale)).not.toContain("lighthouse");
+      const rule = () =>
+        env.DB.prepare("select always_on from memory_meta where artifact_id=?")
+          .bind(id)
+          .first("always_on");
+      expect(await rule()).toBe(0);
+      await env.DB.prepare(
+        "update memory_meta set always_on=1,always_on_version=2,always_on_title=? where artifact_id=?",
+      )
+        .bind(note.title, id)
+        .run();
+      expect(
+        (
+          await executeMemorySave(ctx, {
+            ...revision,
+            expectedVersion: 2,
+            alwaysOn: false,
+          })
+        ).ok,
+      ).toBe(false);
+      expect(await rule()).toBe(1);
+      expect(ctx.effects.savedMemories).toBe(2);
+
+      const credential = {
+        kind: "assistant_save" as const,
+        userId: user.id,
+        sessionEpoch,
+        target: id,
+      };
+      const server = createMemoryServer({
+        env: ctx.env,
+        user,
+        caller: ctx.caller,
+        agent: ctx.agent,
+        credential,
+      });
+      for (const [name, args] of [
+        ["forget_memory", { id, expectedVersion: 2 }],
+        ["load_memory", {}],
+        ["save_memory", { ...note, title: "Wrong target" }],
+      ] as const)
+        expect(await callRegisteredTool(server, name, args)).toBeNull();
+      expect(
+        (await verifyMemoryWriteCredential(ctx.env, user.id, credential)).id,
+      ).toBe(user.id);
+      await expect(
+        verifyMemoryReadCredential(ctx.env, user.id, credential),
+      ).rejects.toMatchObject({ code: "unauthorized" });
+      for (const [member, cred] of [
+        [stranger, credential],
+        [user, { ...credential, sessionEpoch: sessionEpoch + 1 }],
+      ] as const) {
+        await expect(
+          verifyMemoryWriteCredential(ctx.env, member.id, cred),
+        ).rejects.toMatchObject({ code: "unauthorized" });
+        const guard = memoryCredentialGuardSql(ctx.env, member.id, cred);
+        const stmt = env.DB.prepare(`select 1 as ok where ${guard.sql}`);
+        expect(
+          await (guard.params.length
+            ? stmt.bind(...guard.params)
+            : stmt
+          ).first(),
+        ).toBeNull();
+      }
+      for (const off of [
+        "memory.enabled",
+        "ai.tool_search",
+        "agents.hosted_ai",
+      ]) {
+        const disabled = context(
+          user,
+          flags.replace(`${off}=true`, `${off}=false`),
+          hosted,
+        );
+        expect(
+          (await executeMemorySave(disabled, { ...note, title: newId() })).ok,
+        ).toBe(false);
+      }
+      expect(
+        (
+          await executeMemorySave(
+            context(withCap({ ...user }, "restricted"), flags, hosted),
+            note,
+          )
+        ).ok,
+      ).toBe(false);
+    },
+  );
   it("routes private memory and decision reads through the scoped registries (#5429)", async () => {
     const flags = `${on},ai.tool_search=true,memory.enabled=true`;
     const account = await login(

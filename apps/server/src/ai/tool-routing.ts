@@ -65,6 +65,16 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "memory" && t.name === "save_memory")
+      return flags["memory.enabled"]
+        ? [
+            {
+              ...t,
+              summary:
+                "Save a private note. Omit project for global or specify a project key. For updates supply id and expectedVersion. Always-on proposals require owner confirmation. Manage active rules in Memory.",
+            },
+          ]
+        : [];
     if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
     if (t.registry === "mcp" && commentToolAvailable(flags, t.name)) return [t];
     if (usesMcpRead(t.name))
@@ -103,9 +113,10 @@ export function turnCatalog(
           function: {
             name: t.name,
             description: t.summary,
-            parameters: usesMcpRead(t.name)
-              ? inlineParameters(t.schema())
-              : t.schema(),
+            parameters:
+              t.name === "save_memory" || usesMcpRead(t.name)
+                ? inlineParameters(t.schema())
+                : t.schema(),
           },
         }),
       ),
