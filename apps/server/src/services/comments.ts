@@ -2716,7 +2716,12 @@ const announce = async (
       )
         return;
       const direct = new Set(
-        [...(comment.mentions ?? []), ...(comment.notified ?? [])]
+        [
+          ...(comment.mentions ?? []).filter(
+            (a) => a.key !== comment.pageAgentKey,
+          ),
+          ...(comment.notified ?? []),
+        ]
           .filter((a) => a.identity?.identityId === HOSTED_AI_IDENTITY_ID)
           .map((a) => a.owner),
       );
@@ -3868,7 +3873,11 @@ async function addThreadInner(
     }
   }
   if (page) {
-    r0.extras = { ...r0.extras, mentions: [storedAgent(page)] };
+    r0.extras = {
+      ...r0.extras,
+      mentions: [storedAgent(page)],
+      pageAgentKey: page.key,
+    };
     r0.agents.push({ agent: page, kind: "mention" });
     r0.mentions.push(page.key);
   }
