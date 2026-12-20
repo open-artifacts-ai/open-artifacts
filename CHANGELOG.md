@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.552.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.2...v0.552.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **onboarding,email,landing:** remove internal guidance, label hosted mail and offer browser signup ([#5340](https://github.com/open-artifacts-ai/open-artifacts/issues/5340)) ([ac1fdc5](https://github.com/open-artifacts-ai/open-artifacts/commit/ac1fdc5b01f1604a951831241039c5d69f8290c4))
+* **security:** harden browser 429, recall settlement/quotas, PKCE and prod CI ([#5311](https://github.com/open-artifacts-ai/open-artifacts/issues/5311)) ([#5336](https://github.com/open-artifacts-ai/open-artifacts/issues/5336)) ([d5df599](https://github.com/open-artifacts-ai/open-artifacts/commit/d5df599fa7b00c9440d99dd304e8a82cf0b21b22))
+
 ## [0.552.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.1...v0.552.2) (2026-12-20)
 
 
