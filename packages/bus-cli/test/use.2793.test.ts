@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
@@ -19,6 +20,7 @@ import {
   writeFolders,
 } from "@oa/bus-daemon";
 import { describe, expect, it, vi } from "vitest";
+import { skill } from "../src/commands/skill.ts";
 import { use } from "../src/commands/use.ts";
 import { parse } from "../src/index.ts";
 import { fakeCtx, TOKEN } from "./fake.ts";
@@ -571,5 +573,76 @@ describe("oa-bus use (#2793 S2)", () => {
     expect(await use({ none: false }, s.ctx)).toBe(1);
     expect(s.readLine).not.toHaveBeenCalled();
     expect(existsSync(foldersFile(s.ctx.home))).toBe(false);
+  });
+});
+
+describe("shared skills follow folder selection (#5308)", () => {
+  function shared() {
+    const { ctx } = setup({ answers: ["2"] });
+    const root = join(ctx.userHome, ".agents", "skills");
+    const file = (name: string) =>
+      join(root, `open-artifacts-${name}`, "SKILL.md");
+    mkdirSync(join(root, "open-artifacts-personal"), { recursive: true });
+    writeFileSync(file("personal"), "handwritten");
+    let version = 1;
+    ctx.fetch = vi.fn(async (url: string | URL | Request) => {
+      const host = new URL(String(url)).hostname;
+      return new Response(
+        `---\nname: open-artifacts-${host.split(".")[0]}\n---\n${host} v${version}\n`,
+        { headers: { "content-type": "text/markdown" } },
+      );
+    }) as unknown as typeof fetch;
+    return { ctx, file, upgrade: () => version++ };
+  }
+
+  it("switches, opts out without a fetch, and restores main without touching unrelated files", async () => {
+    const { ctx, file } = shared();
+    expect(await skill({ check: false }, ctx)).toBe(0);
+    expect(readFileSync(file("main"), "utf8")).toContain("main.example.com");
+    expect(await use({ name: "work", none: false }, ctx)).toBe(0);
+    expect(existsSync(file("main"))).toBe(false);
+    expect(readFileSync(file("work"), "utf8")).toContain("work.example.com");
+    vi.mocked(ctx.fetch).mockClear();
+    expect(await use({ none: true }, ctx)).toBe(0);
+    expect(existsSync(file("work"))).toBe(false);
+    expect(await skill({ check: false }, ctx)).toBe(1);
+    expect(ctx.fetch).not.toHaveBeenCalled();
+    expect(await use({ name: "main", none: false }, ctx)).toBe(0);
+    expect(existsSync(file("main"))).toBe(true);
+    expect(readFileSync(file("personal"), "utf8")).toBe("handwritten");
+  });
+
+  it("does not resurrect a retired skill when a daemon fetch finishes late", async () => {
+    const { ctx, file } = shared();
+    expect(await skill({ check: false }, ctx)).toBe(0);
+    const serve = ctx.fetch;
+    const hub = "https://main.example.com";
+    ctx.fetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url) === `${hub}/skill.md?harness=pi`)
+        await use({ name: "work", none: false }, ctx);
+      return serve(url);
+    }) as unknown as typeof fetch;
+    await skill({ check: false, refresh: true, hub }, ctx);
+    expect(existsSync(file("main"))).toBe(false);
+    expect(existsSync(file("work"))).toBe(true);
+  });
+
+  it("repairs a stale copy after an interactive choice, even with no harness on PATH", async () => {
+    const { ctx, file, upgrade } = shared();
+    expect(await use({ none: false }, ctx)).toBe(0);
+    expect(readFileSync(file("work"), "utf8")).toContain("work.example.com v1");
+    const hub = "https://main.example.com";
+    ctx.which = (name) => name === "pi";
+    expect(await skill({ check: false, hub }, ctx)).toBe(0);
+    ctx.which = () => false;
+    ctx.env.OA_BUS_INSTANCE = hub;
+    upgrade();
+    expect(await skill({ check: true }, ctx)).toBe(0);
+    expect(existsSync(file("main"))).toBe(true);
+    expect(await skill({ check: false }, ctx)).toBe(0);
+    expect(existsSync(file("main"))).toBe(false);
+    expect(await skill({ check: false, refresh: true, hub }, ctx)).toBe(0);
+    expect(existsSync(file("main"))).toBe(false);
+    expect(readFileSync(file("work"), "utf8")).toContain("work.example.com v2");
   });
 });

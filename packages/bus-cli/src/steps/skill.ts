@@ -57,6 +57,8 @@ export type SkillDeps = {
   fetchSkill: (url: string) => Promise<string>;
   /** `codex --version`, when it could be read: 0.76 or later gets a skill file. */
   codexVersion?: string;
+  /** Folder selection replaces stale shared copies. Daemon lanes only update existing files. */
+  sharedMode?: "active" | "refresh";
 };
 
 /** The Codex skill file for a skill folder name: under $CODEX_HOME/skills. */
@@ -519,6 +521,33 @@ const installCodex = (
   }
 };
 
+/** Only retire marked regular files in the shared directory. Keep sibling files and links. */
+export function retireSharedSkills(home: string, keep?: string) {
+  const base = skillDir({ home }, "pi");
+  if (!existsSync(base)) return;
+  for (const entry of readdirSync(base, { withFileTypes: true })) {
+    if (
+      !entry.isDirectory() ||
+      entry.name === keep ||
+      !entry.name.startsWith("open-artifacts")
+    )
+      continue;
+    const dir = join(base, entry.name);
+    const file = join(dir, "SKILL.md");
+    if (
+      !lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
+      !ourSkillFile(file, entry.name)
+    )
+      continue;
+    rmSync(file);
+    try {
+      rmdirSync(dir);
+    } catch {
+      // Leave nonempty directories in place.
+    }
+  }
+}
+
 /**
  * Writes the skill for each configured harness. A file without our marker is
  * never replaced; a failed fetch writes nothing and reports the URL.
@@ -572,6 +601,10 @@ export async function installSkill(
     const profile = isStdioHarness(h) ? stdioPaths(deps, h) : undefined;
     const base = profile?.skills ?? skillDir(deps, h);
     const path = join(base, folder, "SKILL.md");
+    const shared = h === "pi" || h === "omp";
+    // A switch may have retired this lane while its fetch was in flight.
+    if (shared && deps.sharedMode === "refresh" && !ourSkillFile(path, folder))
+      continue;
     if (profile) {
       try {
         checkStdioDir(profile, dirname(path));
@@ -608,7 +641,10 @@ export async function installSkill(
       notes.push(
         `Could not write ${writing}: ${e instanceof Error ? e.message : String(e)}`,
       );
+      continue;
     }
+    if (shared && deps.sharedMode === "active")
+      retireSharedSkills(deps.home, folder);
   }
   return { written, notes };
 }
@@ -765,7 +801,7 @@ export const savedSkill = (
   if (h === "codex") {
     if (folder) {
       // When Codex shares its skills folder with pi/omp, installCodex writes to
-      // AGENTS.md instead — never mistake pi/omp's file there for Codex's copy.
+      // AGENTS.md instead. Never mistake pi/omp's file there for Codex's copy.
       if (!codexSkillsShared(deps)) {
         const file = codexSkillFile(deps, folder);
         if (ourSkillFile(targetOf(file), folder)) return file;

@@ -37,11 +37,12 @@ import { notSealedRaw } from "./sealed.js";
 
 // Each term gets one vote, including all its inflections and any final
 // prefix. Separate EXISTS probes preserve the (entry_id,guest,term) index.
-function keywordProbes(query: string, guest: boolean) {
-  const terms = queryKeywords(query);
-  if (!terms.length) throw new ApiError("bad_request", "q needs a keyword.");
+function keywordProbes(query: string, guest: boolean, exactId?: string) {
   const probe = (condition: SQL) =>
     sql`exists (select 1 from user_words_search k where k.entry_id=w.id and k.guest=${guest ? sql`1` : sql`0`} and ${condition})`;
+  if (exactId) return [probe(sql`k.term = ${exactId}`)];
+  const terms = queryKeywords(query);
+  if (!terms.length) throw new ApiError("bad_request", "q needs a keyword.");
   return terms.map(({ forms, prefix }) => {
     const exact = forms.filter((f) => !prefix || !f.startsWith(prefix)).sort();
     const checks: SQL[] = [];
@@ -364,7 +365,10 @@ async function rankedHits(
   const offset = rankedOffset(i.cursor);
   const limit = i.limit ?? 25;
   const scope = wordScope(caller, i, opts);
-  const probes = keywordProbes(i.q, scope.guest);
+  // A standalone issue number is an identifier. Neither prefixes nor
+  // semantic neighbors are matches, even when recall is available.
+  const exactId = /^#?(\d+)$/.exec(i.q.trim())?.[1];
+  const probes = keywordProbes(i.q, scope.guest, exactId);
   // The result limit comes after ranking. Bound the work first, using only
   // the user/date covering index. Carry these IDs into the authorized read
   // so concurrent inserts cannot expand the set between the two statements.
@@ -387,8 +391,8 @@ async function rankedHits(
   });
   let mode: "hybrid" | "keyword" = "keyword";
   let meaning: Candidate[] = [];
-  const recall = await recallAccess(env);
-  if (recall.mode === "hybrid") {
+  const recall = exactId ? undefined : await recallAccess(env);
+  if (recall?.mode === "hybrid") {
     try {
       meaning = await meaningHits(env, recall, scope, i);
       mode = "hybrid";
@@ -407,7 +411,7 @@ async function rankedHits(
           reason: fallbackReason(e),
         });
     }
-  } else {
+  } else if (recall) {
     logInfo("user_words_recall_fallback", { reason: recall.reason });
   }
   const fused = fuseRanks([keyword, meaning]).slice(0, MAX_RANKED);

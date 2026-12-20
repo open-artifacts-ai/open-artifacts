@@ -17,7 +17,9 @@ import {
   writeFolders,
 } from "@oa/bus-daemon";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
+import { retireSharedSkills } from "../steps/skill.ts";
 import { showAddress } from "./add.ts";
+import { syncSharedSkill } from "./skill.ts";
 
 const SHOWN_MAX = 120;
 
@@ -69,7 +71,7 @@ export async function use(
       ctx,
       `Only the main instance is set up on this computer, and this folder already uses it. Add another with ${ctx.busCmd} add <address>, or run ${ctx.busCmd} use --none to opt this folder out.`,
     );
-    return 0;
+    return opts.name ? syncSharedSkill(ctx) : 0;
   }
   const found = readSuggestion(
     ctx.cwd,
@@ -122,6 +124,7 @@ export async function use(
       );
       return 1;
     }
+    retireSharedSkills(ctx.userHome);
     if (open !== undefined) {
       say(
         ctx,
@@ -147,7 +150,7 @@ export async function use(
     return undefined;
   };
 
-  const pick = (name: string): number => {
+  const pick = (name: string) => {
     const err = validateSelection(name);
     if (err !== undefined) {
       sayErr(ctx, err);
@@ -167,7 +170,7 @@ export async function use(
       return 1;
     }
     say(ctx, `Done. ${clean(writtenKey)} now uses ${name}.`);
-    return 0;
+    return syncSharedSkill(ctx);
   };
 
   if (opts.name !== undefined) {
@@ -279,5 +282,5 @@ export async function use(
     return 1;
   }
   say(ctx, `Done. ${clean(writtenKey)} now uses ${chosen.name}.`);
-  return 0;
+  return syncSharedSkill(ctx);
 }
