@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.559.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.558.0...v0.559.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** preserve page bundles with version-checked Assistant edits ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5392](https://github.com/open-artifacts-ai/open-artifacts/issues/5392)) ([47f25df](https://github.com/open-artifacts-ai/open-artifacts/commit/47f25df9e7f6f4d83993140f3029db7b6b3402fd))
+
 ## [0.558.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.557.1...v0.558.0) (2026-12-20)
 
 
