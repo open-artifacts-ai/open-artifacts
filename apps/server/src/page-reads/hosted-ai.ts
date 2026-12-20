@@ -114,11 +114,11 @@ export async function assistantFollowsThread(
     openOnly: true,
   });
   const participants = new Map(rows).get(threadId) ?? [];
-  const active = participants.filter(
-    (p) =>
-      !p.removed &&
-      (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)),
-  );
+  const canonical = participants.find((p) => isHostedAiAgentKey(p.key));
+  if (canonical?.removed) return false;
+  const active = canonical
+    ? [canonical]
+    : participants.filter((p) => !p.removed && isHostedAiIdentity(p.identity));
   if (!active.length) return false;
   const { agents } = await mutedSet(env, userId);
   return (

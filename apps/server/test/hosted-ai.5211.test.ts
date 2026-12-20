@@ -66,10 +66,15 @@ import { ApiError } from "../src/http/errors.js";
 import { type SharedEnv, withTenantEnv } from "../src/multitenant/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
+  assistantFollowsThread,
   authorizePage,
   mintHostedAiJobCaller,
   readLiveDocText,
 } from "../src/page-reads/index.js";
+import {
+  addParticipants,
+  setParticipantRemoved,
+} from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { installDelivery } from "../src/services/bus-delivery.js";
 import { agentKey } from "../src/services/comment-agents.js";
@@ -4149,7 +4154,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       });
       expect(mentionMsg?.notified ?? []).toHaveLength(0);
 
-      // 2b: Canonical removed=1 alongside active legacy removed=0 must report removed=false (do not drop active row).
+      // 2b: Canonical removed=1 alongside active legacy removed=0 must stay removed=true (never resurrect, #5415).
       await runInDurableObject(
         runtimeStub(
           onEnv,
@@ -4180,15 +4185,93 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       ).threads.find((t) => t.id === created.id);
       expect(activeThread?.agents).toHaveLength(1);
       expect(activeThread?.agents?.[0]?.key).toBe(HOSTED_AI_AGENT_KEY);
-      expect(activeThread?.agents?.[0]?.removed).toBeUndefined();
+      expect(activeThread?.agents?.[0]?.removed).toBe(true);
 
-      // 2c: ownThreadAgentIdentity resolves HOSTED_AI_AGENT_KEY on a legacy-only hosted row (Mute no longer 404s).
+      // assistantFollowsThread must also honor canonical removed=1 over a stale active legacy row (#5415).
+      const aliceMember = await getUser(onEnv, alice.userId);
+      if (!aliceMember) throw new Error("Expected alice user");
+      // Ensure Alice is not muted from an earlier test in this suite so false proves canonical removed=1 won.
+      await onEnv.DB.prepare("DELETE FROM inbox_mutes WHERE user_id = ?")
+        .bind(alice.userId)
+        .run();
+      const proof = await authorizePage(
+        onEnv,
+        mintRequestCaller(callerOf(aliceMember)),
+        alicePrivateId,
+        "comments.write",
+      );
+      expect(
+        await assistantFollowsThread(onEnv, proof, created.id, alice.userId),
+      ).toBe(false);
+
+      // 2c: setParticipantRemoved(HOSTED_AI_AGENT_KEY, true) marks BOTH canonical and legacy rows removed atomically.
       await runInDurableObject(
         runtimeStub(
           onEnv,
           alicePrivateId,
         ) as unknown as DurableObjectStub<ArtifactRuntime>,
         (_i, state) => {
+          state.storage.sql.exec(
+            "update comment_participants set removed = 0 where thread_id = ?",
+            created.id,
+          );
+          expect(
+            setParticipantRemoved(
+              state.storage.sql,
+              created.id,
+              HOSTED_AI_AGENT_KEY,
+              true,
+            ),
+          ).toBe(true);
+          const rows = state.storage.sql
+            .exec<{ key: string; removed: number }>(
+              "select key, removed from comment_participants where thread_id = ? order by key",
+              created.id,
+            )
+            .toArray();
+          expect(rows).toEqual(
+            [
+              { key: HOSTED_AI_AGENT_KEY, removed: 1 },
+              { key: legacyKey, removed: 1 },
+            ].sort((a, b) => a.key.localeCompare(b.key)),
+          );
+        },
+      );
+
+      // 2d: ownThreadAgentIdentity resolves HOSTED_AI_AGENT_KEY on a legacy-only hosted row (Mute no longer 404s),
+      // and a non-readd canonical write (e.g. an in-flight error reply) keeps removed=1 (#5415).
+      await runInDurableObject(
+        runtimeStub(
+          onEnv,
+          alicePrivateId,
+        ) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => {
+          state.storage.sql.exec(
+            "delete from comment_participants where thread_id = ? and key = ?",
+            created.id,
+            HOSTED_AI_AGENT_KEY,
+          );
+          addParticipants(state.storage.sql, created.id, [
+            {
+              kind: "agent",
+              key: HOSTED_AI_AGENT_KEY,
+              name: HOSTED_AI_AGENT_NAME,
+              owner: alice.userId,
+              namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+              identity: {
+                identityId: HOSTED_AI_IDENTITY_ID,
+                kind: HOSTED_AI_IDENTITY_KIND,
+              },
+            },
+          ]);
+          const canonicalRow = state.storage.sql
+            .exec<{ removed: number }>(
+              "select removed from comment_participants where thread_id = ? and key = ?",
+              created.id,
+              HOSTED_AI_AGENT_KEY,
+            )
+            .toArray()[0];
+          expect(canonicalRow?.removed).toBe(1);
           state.storage.sql.exec(
             "delete from comment_participants where thread_id = ? and key = ?",
             created.id,
@@ -4208,5 +4291,92 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         name: HOSTED_AI_AGENT_NAME,
       });
     });
+
+    it.each(["1", undefined] as const)(
+      "keeps @Assistant removed across plain replies and legacy duplicates, and only re-adds on explicit mention (HOSTED=%s, #5415)",
+      async (mode) => {
+        const { id, threadId, hosted, reply, key } =
+          await assistantThread(mode);
+        // Clear any Assistant mute left by earlier tests in this suite.
+        await hosted.DB.prepare("DELETE FROM inbox_mutes WHERE user_id = ?")
+          .bind(alice.userId)
+          .run();
+        const legacyKey = await agentKey(id, alice.userId, {
+          namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+          name: HOSTED_AI_AGENT_NAME,
+        });
+        await runInDurableObject(
+          runtimeStub(
+            hosted,
+            id,
+          ) as unknown as DurableObjectStub<ArtifactRuntime>,
+          (_i, state) => {
+            state.storage.sql.exec(
+              `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
+               values (?, ?, ?, ?, ?, 0, ?, ?)`,
+              threadId,
+              legacyKey,
+              HOSTED_AI_AGENT_NAME,
+              alice.userId,
+              HOSTED_AI_IDENTITY_NAMESPACE,
+              JSON.stringify({
+                identityId: HOSTED_AI_IDENTITY_ID,
+                kind: HOSTED_AI_IDENTITY_KIND,
+              }),
+              new Date().toISOString(),
+            );
+          },
+        );
+        const del = await api(
+          app as never,
+          R.commentThreadAgent(id, threadId, key),
+          alice.cookie,
+          { method: "DELETE" },
+          hosted,
+        );
+        expect(del.status).toBe(204);
+        await reply("Plain after remove", false);
+        const afterRemove = await api(
+          app as never,
+          R.comments(id),
+          alice.cookie,
+          {},
+          hosted,
+        );
+        const removedThread = (
+          (await afterRemove.json()) as CommentList
+        ).threads.find((t) => t.id === threadId);
+        expect(removedThread?.agents).toEqual([
+          expect.objectContaining({ key, removed: true }),
+        ]);
+        // Explicit @Assistant re-mention puts canonical row back to removed=false and runs it.
+        const reMention = await api(
+          app as never,
+          R.commentReplies(id, threadId),
+          alice.cookie,
+          {
+            method: "POST",
+            body: { body: "@Assistant jump back in", mentions: [{ key }] },
+          },
+          hosted,
+        );
+        expect(reMention.status).toBe(201);
+        await clearQueuedHostedAiJob(hosted, id, threadId);
+        const afterMention = await api(
+          app as never,
+          R.comments(id),
+          alice.cookie,
+          {},
+          hosted,
+        );
+        const restoredThread = (
+          (await afterMention.json()) as CommentList
+        ).threads.find((t) => t.id === threadId);
+        expect(restoredThread?.agents).toHaveLength(1);
+        expect(restoredThread?.agents?.[0]?.key).toBe(key);
+        expect(restoredThread?.agents?.[0]?.removed).toBeUndefined();
+        await reply("Plain after re-mention", true);
+      },
+    );
   });
 });

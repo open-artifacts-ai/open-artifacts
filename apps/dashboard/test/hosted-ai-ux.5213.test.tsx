@@ -329,9 +329,11 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
 
   describe("CommentsBody & MentionMenu integration (flag ON + viewer_presence ON)", () => {
     it.each(["active", "muted", "removed", "resolved"])(
-      "respects %s Assistant participation and per-reply selection (#5360)",
+      "respects %s Assistant participation and removes persistently when unticked (#5360, #5415)",
       async (state) => {
         const sent = vi.fn();
+        const deleted = vi.fn();
+        const restored = vi.fn();
         let finish!: () => void;
         const pending = new Promise<void>((resolve) => {
           finish = resolve;
@@ -352,6 +354,20 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
                 return HttpResponse.json(makeExhaustedThread().comments[0], {
                   status: 201,
                 });
+              },
+            ),
+            http.delete(
+              `*/api/v1/artifacts/art_1/comments/th_1/agents/${encodeURIComponent(HOSTED_AI_AGENT_KEY)}`,
+              () => {
+                deleted();
+                return new HttpResponse(null, { status: 204 });
+              },
+            ),
+            http.put(
+              `*/api/v1/artifacts/art_1/comments/th_1/agents/${encodeURIComponent(HOSTED_AI_AGENT_KEY)}`,
+              () => {
+                restored();
+                return new HttpResponse(null, { status: 204 });
               },
             ),
             http.get("*/api/v1/artifacts/art_1/agents", () =>
@@ -412,6 +428,12 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
           name: /Assistant.*mentioned/,
         });
         expect(item.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
+        // Unticking a fresh explicit @Assistant mention stays ephemeral (never DELETEs the follower).
+        fireEvent.click(item);
+        expect(item.getAttribute("aria-checked")).toBe("false");
+        expect(deleted).not.toHaveBeenCalled();
+        fireEvent.click(item);
+        expect(item.getAttribute("aria-checked")).toBe("true");
         fireEvent.keyDown(item, { key: "Escape" });
         fireEvent.change(box, { target: { value: "Thanks" } });
         const plain = await openMenu();
@@ -425,8 +447,11 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         });
         expect(follower.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
         expect(follower.getAttribute("aria-checked")).toBe("true");
+        // Unticking @Assistant as a thread follower removes it persistently (#5415).
         fireEvent.click(follower);
         expect(follower.getAttribute("aria-checked")).toBe("false");
+        await waitFor(() => expect(deleted).toHaveBeenCalledTimes(1));
+        expect(restored).not.toHaveBeenCalled();
         fireEvent.keyDown(follower, { key: "Escape" });
         fireEvent.click(screen.getByRole("button", { name: "Reply" }));
         await waitFor(() =>
@@ -435,22 +460,108 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
             notify: [{ key: LOCAL_AGENT.key }],
           }),
         );
-        // A new draft starts checked before the first request finishes.
+        // After removal + submit, @Assistant does NOT bounce back on the next draft.
         fireEvent.change(box, { target: { value: "Second reply" } });
         const next = (await openMenu()).getByRole("menuitemcheckbox", {
           name: /Assistant.*gets replies/,
         });
-        expect(next.getAttribute("aria-checked")).toBe("true");
+        expect(next.getAttribute("aria-checked")).toBe("false");
+        // Re-ticking restores it persistently.
         fireEvent.click(next);
+        await waitFor(() => expect(restored).toHaveBeenCalledTimes(1));
         finish();
         await waitFor(() => expect(lastClient.isMutating()).toBe(0));
         expect(
           screen
             .getByRole("menuitemcheckbox", { name: /Assistant.*gets replies/ })
             .getAttribute("aria-checked"),
-        ).toBe("false");
+        ).toBe("true");
       },
     );
+
+    it("keeps unticking @Assistant per-reply when canRemove is false (multi-user non-owner, #5415)", async () => {
+      const sent = vi.fn();
+      const deleted = vi.fn();
+      mountHosted(
+        "/",
+        { billing: PAID_BILLING },
+        (m) => ({
+          ...m,
+          flags: { ...m.flags, [HOSTED_AI_FLAG]: true },
+        }),
+        [
+          http.post(
+            "*/api/v1/artifacts/art_1/comments/th_1/replies",
+            async ({ request }) => {
+              sent(await request.json());
+              return HttpResponse.json(makeExhaustedThread().comments[0], {
+                status: 201,
+              });
+            },
+          ),
+          http.delete(
+            `*/api/v1/artifacts/art_1/comments/th_1/agents/${encodeURIComponent(HOSTED_AI_AGENT_KEY)}`,
+            () => {
+              deleted();
+              return new HttpResponse(null, { status: 403 });
+            },
+          ),
+          http.get("*/api/v1/artifacts/art_1/agents", () =>
+            HttpResponse.json([HOSTED_AGENT, LOCAL_AGENT]),
+          ),
+          http.post("*/api/v1/artifacts/art_1/mention-candidates", () =>
+            HttpResponse.json({ people: [] }),
+          ),
+        ],
+      );
+      await screen.findByRole("heading", { name: "Library" });
+      const thread = makeExhaustedThread("Shared thread");
+      thread.agents = [
+        {
+          key: HOSTED_AI_AGENT_KEY,
+          name: "Assistant",
+          hosted: true,
+          canRemove: false,
+        },
+        { key: LOCAL_AGENT.key, name: LOCAL_AGENT.name, canRemove: true },
+      ];
+      render(
+        <CommentsProvider
+          value={
+            makeFakeCommentsApi([thread], {
+              active: thread.id,
+            }) as never
+          }
+        >
+          <CommentsBody />
+        </CommentsProvider>,
+        { wrapper },
+      );
+      const box = screen.getByRole("textbox", { name: "Reply" });
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: "Just checking in" } });
+      const trigger = box
+        .closest("[data-oa-composer]")
+        ?.querySelector("[data-notify-trigger]");
+      if (!trigger) throw new Error("Missing reply notification trigger");
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+      const menu = within(await screen.findByRole("menu"));
+      const follower = menu.getByRole("menuitemcheckbox", {
+        name: /Assistant.*gets replies/,
+      });
+      fireEvent.click(follower);
+      expect(follower.getAttribute("aria-checked")).toBe("false");
+      expect(deleted).not.toHaveBeenCalled();
+      fireEvent.keyDown(follower, { key: "Escape" });
+      fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+      await waitFor(() =>
+        expect(sent).toHaveBeenCalledWith({
+          body: "Just checking in",
+          notify: [{ key: LOCAL_AGENT.key }],
+        }),
+      );
+      expect(deleted).not.toHaveBeenCalled();
+    });
 
     it("keeps @Assistant visible at index 0 with presence ON, selects matching option on ArrowDown/ArrowUp/Enter, and renders exhausted recovery on exact server message", async () => {
       mountHosted(
