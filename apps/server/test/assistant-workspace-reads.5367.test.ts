@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import {
+  AI_CONNECTORS_FLAG,
   AI_WORKSPACE_READS_FLAG,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
@@ -27,6 +28,17 @@ import { createSealedFolder, makeFolder } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
+const workspaceReadNames = [
+  "list_spaces",
+  "get_folder",
+  "suggest_folder",
+  "list_versions",
+  "list_user_decisions",
+  "design_inspect",
+  "artifact_data_get",
+  "artifact_data_list",
+  "artifact_data_query",
+];
 const on = `${HOSTED_AI_FLAG}=true,${AI_WORKSPACE_READS_FLAG}=true,folders.enabled=true,design.enabled=true`;
 function context(
   user: Member,
@@ -162,22 +174,34 @@ describe("Assistant workspace reads", () => {
             properties: { limit: { maximum: 20 }, where: { type: "object" } },
           },
         });
-        expect(tools.map((t) => t.function.name)).toEqual([
-          "list_spaces",
-          "get_folder",
-          "suggest_folder",
-          "list_versions",
-          "list_user_decisions",
-          "design_inspect",
-          "artifact_data_get",
-          "artifact_data_list",
-          "artifact_data_query",
-        ]);
+        expect(tools.map((t) => t.function.name)).toEqual(workspaceReadNames);
         expect(result.ok).toBe(true);
         expect(result.output.content).toContain('"version":1');
       }
     },
   );
+  it("advertises all workspace reads when connectors are enabled but AssistantAgent is unbound", async () => {
+    const ctx = context(owner, `${on},${AI_CONNECTORS_FLAG}=true`);
+    const names: string[] = [];
+    const AI = {
+      async run(
+        _model: string,
+        input: { tools: Array<{ function: { name: string } }> },
+      ) {
+        names.push(...input.tools.map((tool) => tool.function.name));
+        return { response: "Ready." };
+      },
+    } as unknown as Ai;
+    await runHostedAiTurn({
+      user: owner,
+      caller: ctx.caller,
+      env: { ...ctx.env, AI, ASSISTANT_AGENT: undefined },
+      prompt: "Check the history.",
+      entryPoint: "doc_ask",
+      artifactId: id,
+    });
+    expect(names).toEqual(expect.arrayContaining(workspaceReadNames));
+  });
   it("advertises only the enabled reads to the model and clips large records", async () => {
     const ctx = context(owner);
     let count = 0;

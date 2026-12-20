@@ -49,7 +49,8 @@
           // #1100: bound one release after the class shipped unbound (tag v5).
           { "name": "DOC_ROOM", "class_name": "DocRoom" },
           // #3998: live telemetry streams DO, gated behind Quonfig artifacts.streams (tag v6).
-          { "name": "STREAM_HUB", "class_name": "StreamHub" }
+          { "name": "STREAM_HUB", "class_name": "StreamHub" },
+          { "name": "ASSISTANT_AGENT", "class_name": "AssistantAgent" }
         ]
       },
       "migrations": [
@@ -64,7 +65,7 @@
         { "tag": "v5", "new_sqlite_classes": ["DocRoom"] },
         // #1315: v0.372.3 shipped StreamHub unbound before STREAM_HUB was restored.
         { "tag": "v6", "new_sqlite_classes": ["StreamHub"] },
-        // #1315: ship the v7 migration unbound before restoring ASSISTANT_AGENT.
+        // #1315: v7 shipped unbound before restoring ASSISTANT_AGENT.
         { "tag": "v7", "new_sqlite_classes": ["AssistantAgent"] }
       ],
       // Browser Run (server-side thumbnails). Workers edit suffices to deploy.
