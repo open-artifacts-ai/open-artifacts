@@ -648,6 +648,9 @@
 .oa-setup .oa-switch:disabled {
   cursor: default;
 }
+.oa-setup .oa-switch:disabled:not([data-busy="true"]) {
+  opacity: 0.45;
+}
 .oa-setup [data-setup-row]:focus-visible {
   outline: 2px solid var(--oa-focus);
   outline-offset: -2px;
@@ -792,9 +795,7 @@
   min-height: 38px;
   font-size: 12.5px;
 }
-.oa-setup .oa-btn.sm {
-  min-height: 28px;
-}
+
 @container (max-width: 520px) {
   .oa-setup .oa-row-wrap .oa-connector,
   .oa-setup .oa-onboard-box-h {
@@ -815,14 +816,13 @@
   .oa-setup .oa-row-bar {
     margin: 0 12px 10px;
   }
-  .oa-setup button.oa-btn,
-  .oa-setup .oa-btn.sm,
-  .oa-setup button.oa-disclosure,
-  .oa-connectors button.btn,
-  .oa-connectors button.link,
-  .oa-setup button.oa-switch {
-    min-height: 44px;
-    min-width: 44px;
+  .oa-setup .oa-connector .oa-btn.sm {
+    position: relative;
+  }
+  .oa-setup .oa-connector .oa-btn.sm::after {
+    content: "";
+    position: absolute;
+    inset: -11px 0;
   }
   .oa-setup .oa-connection-link {
     justify-content: center;

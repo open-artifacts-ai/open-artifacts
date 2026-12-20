@@ -36,7 +36,7 @@ describe.each(["Onboarding", "Connectors"])("%s supported apps", (surface) => {
     return surface === "Onboarding" ? (
       <OnboardingConnectView
         {...common}
-        os="mac"
+        os={common.os}
         workspaceHost={host}
         onOpenWorkspace={vi.fn()}
         onCopyMcpUrl={vi.fn()}
@@ -45,10 +45,41 @@ describe.each(["Onboarding", "Connectors"])("%s supported apps", (surface) => {
       <ConnectorsPanel {...common} />
     );
   };
+  it("excludes stale T3 Code detection and offers no Windows setup or retries", () => {
+    const { container } = render(view({ os: "win", guided: ["t3code", "pi"] }));
+    expect(screen.getByText("1 AI app detected")).toBeVisible();
+    expect(screen.queryByText("T3 Code")).toBeNull();
+    fireEvent.click(button("Show all supported apps"));
+    const row = container.querySelector('[data-setup-row="t3code"]');
+    expect(row).toHaveTextContent("Unavailable on Windows");
+    expect(row).toHaveTextContent(
+      "Run T3 Code and oa-bus together on Linux or macOS.",
+    );
+    expect(row).not.toHaveTextContent(/Check that|Couldn’t find/);
+    expect(row?.querySelector("button, [role=alert]")).toBeNull();
+  });
+  it("counts only verifiable connections even with both guided apps detected", () => {
+    render(
+      view(
+        { guided: ["t3code", "pi"] },
+        apps.map((app) => ({
+          ...app,
+          status: "connected",
+          localVerified: true,
+        })),
+      ),
+    );
+    expect(
+      screen.getByText(`${apps.length} of ${apps.length} connected`),
+    ).toBeVisible();
+  });
   it("keeps the empty disclosure and keyboard focus while checking, and reports failure", () => {
-    const { rerender } = render(view({ checkingApps: true }));
+    const { rerender, container } = render(view({ checkingApps: true }));
+    const card = container.querySelector(".oa-solo-card");
+    if (surface === "Onboarding") expect(card).toHaveClass("onboard-full");
     expect(screen.queryByText("Show all supported apps")).toBeNull();
     rerender(view());
+    if (surface === "Onboarding") expect(card).toHaveClass("onboard-full");
     expect(screen.getByText(/^No desktop AI apps found/)).toBeVisible();
     const toggle = button("Show all supported apps");
     const panel = document.getElementById(
@@ -125,6 +156,13 @@ describe.each(["Onboarding", "Connectors"])("%s supported apps", (surface) => {
       name: "Publish and receive comments",
     });
     expect(within(group).getByText(name)).toBeVisible();
+    fireEvent.click(button(`Set up ${name}`));
+    expect(screen.getByText(/Install CLI tools/)).toBeVisible();
+    expect(screen.queryByText(`Re-check ${name}`)).toBeNull();
+    expect(button("Done")).toHaveFocus();
+    fireEvent.click(button("Done"));
+    expect(button(`Set up ${name}`)).toHaveFocus();
+    expect(screen.queryByText("oa-bus doctor")).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(screen.queryByRole("switch", { name: `Toggle ${name}` })).toBeNull();
     expect(onConnect).not.toHaveBeenCalled();

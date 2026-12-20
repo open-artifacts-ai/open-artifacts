@@ -46,10 +46,6 @@ export function OnboardingConnectView({
   helperTriggerRef,
   ...props
 }: OnboardingConnectViewProps) {
-  const empty =
-    !props.scanFailed &&
-    !props.guided?.length &&
-    !connectors.some((c) => c.detected && c.status !== "remote_only");
   const ready = busState === "running" && !offline;
   const starting = busState === "starting" || busState === "restarting";
   return (
@@ -58,8 +54,7 @@ export function OnboardingConnectView({
       theme={theme}
       label="Connect your AI apps"
       className="onboard-wide"
-      wide={empty}
-      full={!empty}
+      full
       onWindowMinimize={onWindowMinimize}
       onWindowMaximize={onWindowMaximize}
       onWindowClose={onWindowClose}

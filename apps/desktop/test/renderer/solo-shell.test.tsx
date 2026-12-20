@@ -64,7 +64,7 @@ describe("SoloShell (Companion DoR v5: one card in the real OS window)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("holds Sign-In in the 440px card and the empty onboarding in the wide card", () => {
+  it("holds Sign-In in the 440px card and the empty onboarding in the full card", () => {
     const signIn = render(
       <SignInView
         os="mac"
@@ -102,7 +102,7 @@ describe("SoloShell (Companion DoR v5: one card in the real OS window)", () => {
       />,
     );
     const emptyCard = empty.container.querySelector(".oa-solo-card");
-    expect(emptyCard).toHaveClass("wide");
+    expect(emptyCard).toHaveClass("onboard-full");
     expect(emptyCard).toHaveTextContent(
       "No desktop AI apps found on this computer",
     );

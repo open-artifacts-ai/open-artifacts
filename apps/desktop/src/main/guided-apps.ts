@@ -1,13 +1,17 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { resolveT3CodeHome } from "@oa/bus-adapter-claude-code";
 import { GUIDED_APPS } from "@oa/desktop-core/connector-registry";
 
 // Match the bus installer prerequisites. Never run a discovered executable.
-export function guidedApps(home: string, env: NodeJS.ProcessEnv = process.env) {
-  const windows = process.platform === "win32";
+export function guidedApps(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+) {
+  const windows = platform === "win32";
   function hasCommand(name: string) {
-    return (env.PATH ?? "").split(delimiter).some(
+    return (env.PATH ?? env.Path ?? "").split(windows ? ";" : ":").some(
       (dir) =>
         dir &&
         (windows ? [".exe", ".cmd", ".bat"] : [""]).some((ext) => {
@@ -30,6 +34,9 @@ export function guidedApps(home: string, env: NodeJS.ProcessEnv = process.env) {
   }
   return GUIDED_APPS.map(({ id }) => ({
     id,
-    detected: id === "pi" ? hasCommand("pi") : hasCommand("t3") || hasT3Home(),
+    detected:
+      id === "pi"
+        ? hasCommand("pi")
+        : !windows && (hasCommand("t3") || hasT3Home()),
   }));
 }

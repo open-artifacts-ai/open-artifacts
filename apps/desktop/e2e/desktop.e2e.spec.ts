@@ -3771,14 +3771,32 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await panel
         .getByRole("button", { name: "Show all supported apps" })
         .click();
-      await panel.getByRole("button", { name: "Set up T3 Code" }).click();
-      mkdirSync(join(homeDir, ".t3"), { recursive: true });
-      await panel.getByRole("button", { name: "Re-check T3 Code" }).click();
-      const t3 = panel.locator('.oa-app-group [data-setup-row="t3code"]');
-      await expect(
-        t3.getByRole("button", { name: "Set up T3 Code" }),
-      ).toBeFocused();
-      await expect(t3.getByRole("switch")).toHaveCount(0);
+      if (process.platform === "win32") {
+        const row = panel.locator('[data-setup-row="t3code"]');
+        await expect(row.getByText("Unavailable on Windows")).toBeVisible();
+        await expect(row).toContainText(
+          "Run T3 Code and oa-bus together on Linux or macOS.",
+        );
+        await expect(row.locator("button, [role=alert]")).toHaveCount(0);
+      } else {
+        await panel.getByRole("button", { name: "Set up T3 Code" }).click();
+        mkdirSync(join(homeDir, ".t3"), { recursive: true });
+        await panel.getByRole("button", { name: "Re-check T3 Code" }).click();
+        const t3 = panel.locator('.oa-app-group [data-setup-row="t3code"]');
+        await expect(
+          t3.getByRole("button", { name: "Set up T3 Code" }),
+        ).toBeFocused();
+        await expect(t3.getByRole("switch")).toHaveCount(0);
+        await t3.getByRole("button", { name: "Set up T3 Code" }).click();
+        await expect(t3).toContainText("Install CLI tools");
+        await expect(t3.getByText("Re-check T3 Code")).toHaveCount(0);
+        const done = t3.getByRole("button", { name: "Done" });
+        await expect(done).toBeFocused();
+        await done.press("Enter");
+        await expect(
+          t3.getByRole("button", { name: "Set up T3 Code" }),
+        ).toBeFocused();
+      }
       await panel.getByRole("button", { name: "Hide other apps" }).click();
       await review.click();
       await expect(confirm).toBeVisible();

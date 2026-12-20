@@ -180,6 +180,18 @@ function GuidedRow({
   useEffect(() => {
     if (step === "guide") retry.current?.focus();
   }, [step]);
+  if (id === "t3code" && os === "win") {
+    return (
+      <div className="oa-row-wrap" data-setup-row={id}>
+        <div className="oa-connector">
+          <AppIdentity app={app} theme={theme} note="Unavailable on Windows" />
+        </div>
+        <div className="oa-app-message">
+          Run T3 Code and oa-bus together on Linux or macOS.
+        </div>
+      </div>
+    );
+  }
   const failed = step === "failed";
   const label = failed ? "Try again" : "Set up";
   return (
@@ -221,32 +233,34 @@ function GuidedRow({
                 a terminal.
               </>
             )}
-            {id === "t3code" &&
-              (os === "win" ? (
-                "T3 Code setup is unavailable on Windows."
-              ) : (
-                <>
-                  Start T3 Code, then run{" "}
-                  <code>oa-bus install --t3code-oauth</code> and{" "}
-                  <code>oa-bus doctor</code> in a terminal.
-                </>
-              ))}
+            {id === "t3code" && (
+              <>
+                Start T3 Code, then run{" "}
+                <code>oa-bus install --t3code-oauth</code> and{" "}
+                <code>oa-bus doctor</code> in a terminal.
+              </>
+            )}{" "}
+            If <code>oa-bus</code> isn’t on your PATH, use Settings → Advanced →
+            Install CLI tools first.
           </span>
+          {!found && (
+            <button
+              ref={retry}
+              type="button"
+              className="oa-btn sm"
+              aria-busy={checkingApps}
+              onClick={() => {
+                if (!checkingApps) {
+                  setStep("checking");
+                  onRedetect();
+                }
+              }}
+            >
+              Re-check {name}
+            </button>
+          )}
           <button
-            ref={retry}
-            type="button"
-            className="oa-btn sm"
-            aria-busy={checkingApps}
-            onClick={() => {
-              if (!checkingApps) {
-                setStep("checking");
-                onRedetect();
-              }
-            }}
-          >
-            Re-check {name}
-          </button>
-          <button
+            ref={found ? retry : undefined}
             type="button"
             className="oa-btn sm"
             onClick={() => {
@@ -254,7 +268,7 @@ function GuidedRow({
               action.current?.focus();
             }}
           >
-            Cancel
+            {found ? "Done" : "Cancel"}
           </button>
         </div>
       )}
@@ -583,7 +597,10 @@ export function ConnectorSetup({
   const connected = detected.filter(verified);
   const itemFor = (app: LocalApp) => detected.find((c) => c.id === app.id);
   const found = localApps.filter(
-    (app) => itemFor(app) || guided.some((id) => id === app.id),
+    (app) =>
+      itemFor(app) ||
+      (guided.some((id) => id === app.id) &&
+        !(props.os === "win" && app.id === "t3code")),
   );
   const missing = localApps.filter((app) => !found.includes(app));
   const groups = [true, false]
@@ -710,7 +727,7 @@ export function ConnectorSetup({
                 : scanFailed
                   ? "Scan incomplete"
                   : connected.length
-                    ? `${connected.length} of ${found.length} connected`
+                    ? `${connected.length} of ${detected.length} connected`
                     : `${found.length} AI ${found.length === 1 ? "app" : "apps"} detected`}
             </span>
           </div>
