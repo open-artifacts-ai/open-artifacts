@@ -730,6 +730,89 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         expect(releaseTurn).toHaveBeenCalledTimes(committed ? 0 : 1);
       },
     );
+
+    it("skips design_apply preview at cutoff while persisting design_apply apply (#5427)", async () => {
+      const b = await board();
+      let clock = 0;
+      const runPreview = vi.fn(async () => {
+        if (runPreview.mock.calls.length === 1) {
+          clock = 130_000;
+          return {
+            tool_calls: [{ name: "design_apply", arguments: b.preview }],
+            usage: { prompt_tokens: 50, completion_tokens: 10 },
+          };
+        }
+        return { response: "" };
+      });
+      const previewTurn = await runHostedAiTurn({
+        env: { ...b.ctx.env, AI: { run: runPreview } as unknown as Ai },
+        user: b.ctx.user,
+        caller: b.ctx.caller,
+        prompt: "Preview design change",
+        entryPoint: "comment_mention",
+        artifactId: b.id,
+        wallClockBudgetMs: 120_000,
+        now: () => clock,
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: "res_p" }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(previewTurn.stoppedReason).toBe("timeout");
+      expect(previewTurn.toolCalls).toEqual([]);
+      expect((await b.read()).version).toBe(1);
+
+      let applyClock = 0;
+      const runApply = vi.fn(
+        async (_model: string, input: { messages: { content: string }[] }) => {
+          if (runApply.mock.calls.length === 1) {
+            return {
+              tool_calls: [{ name: "design_apply", arguments: b.preview }],
+              usage: { prompt_tokens: 50, completion_tokens: 10 },
+            };
+          }
+          if (runApply.mock.calls.length === 2) {
+            const raw = input.messages.at(-1)?.content ?? "";
+            const { output } = JSON.parse(raw);
+            const plan = JSON.parse(output.content.split("\n")[1]);
+            applyClock = 130_000;
+            return {
+              tool_calls: [
+                {
+                  name: "design_apply",
+                  arguments: {
+                    id: b.id,
+                    mode: "apply",
+                    previewId: plan.previewId,
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 60, completion_tokens: 10 },
+            };
+          }
+          return { response: "Applied v2." };
+        },
+      );
+      const applyTurn = await runHostedAiTurn({
+        env: { ...b.ctx.env, AI: { run: runApply } as unknown as Ai },
+        user: b.ctx.user,
+        caller: b.ctx.caller,
+        prompt: "Apply design change",
+        entryPoint: "comment_mention",
+        artifactId: b.id,
+        wallClockBudgetMs: 120_000,
+        now: () => applyClock,
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: "res_a" }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(applyTurn.stoppedReason).toBe("timeout");
+      expect(applyTurn.toolCalls).toEqual(["design_apply", "design_apply"]);
+      expect((await b.read()).version).toBe(2);
+    });
   }
   it("hides the Design schema while disabled and consumes a pending preview on denial", async () => {
     const b = await board();

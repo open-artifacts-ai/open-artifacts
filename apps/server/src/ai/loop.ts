@@ -56,6 +56,7 @@ import {
 } from "./tools.js";
 import {
   type AiMessage,
+  type AiToolCall,
   invokeWorkersAiChat,
   type WorkersAiChatInput,
 } from "./workers-ai.js";
@@ -79,6 +80,9 @@ export const SYNC_HTTP_TOKEN_BUDGET = 128_000;
 /** Per-user turns allowed per minute. */
 export const HOSTED_AI_TURNS_PER_MIN = 20;
 
+/** Max already-emitted local commit tools allowed to execute past a cutoff per batch (#5427). */
+export const MAX_CUTOFF_COMMIT_TOOLS = 3;
+
 const LOCAL_COMMIT_TOOLS: ReadonlySet<string> = new Set([
   "publish_artifact",
   "edit_doc",
@@ -86,11 +90,12 @@ const LOCAL_COMMIT_TOOLS: ReadonlySet<string> = new Set([
   "save_memory",
   "create_folder",
   "rename_folder",
-  "design_apply",
 ]);
 
-function isLocalCommitTool(name: string): boolean {
-  return LOCAL_COMMIT_TOOLS.has(name);
+function isLocalCommitTool(tc: AiToolCall, isDraft: boolean): boolean {
+  if (isDraft) return tc.name === "publish_artifact";
+  if (tc.name === "design_apply") return tc.arguments.mode === "apply";
+  return LOCAL_COMMIT_TOOLS.has(tc.name);
 }
 
 export type HostedAiStatusUpdate = {
@@ -230,6 +235,7 @@ export function createDefaultCreditsMeter(
         userId: input.userId,
         model: input.model,
         now: now(),
+        ...(input.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),
       });
       if (res.unmetered || !res.reservationId) {
         return { allowed: true, reservationId: UNMETERED_RESERVATION_ID };
@@ -378,6 +384,7 @@ export async function runHostedAiTurn(
       turnId,
       estimatedMaxTokens: tokenBudget,
       entryPoint,
+      ttlMs: Math.max(180_000, Math.min(660_000, wallClockBudgetMs + 60_000)),
       ...(artifactId ? { artifactId } : {}),
     });
     if (!reserved.allowed) {
@@ -652,6 +659,7 @@ export async function runHostedAiTurn(
 
       let hitCap = false;
       let capReason: "timeout" | "max_steps" | null = null;
+      let cutoffCommitsExecuted = 0;
       for (let i = 0; i < res.toolCalls.length; i++) {
         const tc = res.toolCalls[i];
         const toolElapsedMs = now() - startedAt;
@@ -667,8 +675,11 @@ export async function runHostedAiTurn(
         if (capReason !== null) {
           hitCap = true;
           // Never discard an already-emitted fast local commit tool when a
-          // turn crosses its reserve or tool-call boundary (#5427).
-          if (!isLocalCommitTool(tc.name)) {
+          // turn crosses its reserve or tool-call boundary, bounded per batch (#5427).
+          if (
+            !isLocalCommitTool(tc, Boolean(draft)) ||
+            cutoffCommitsExecuted >= MAX_CUTOFF_COMMIT_TOOLS
+          ) {
             if (stoppedReason === "completed") {
               stoppedReason = capReason;
             }
@@ -691,6 +702,7 @@ export async function runHostedAiTurn(
             });
             continue;
           }
+          cutoffCommitsExecuted += 1;
           if (stoppedReason === "completed") {
             stoppedReason = capReason;
           }
@@ -861,8 +873,9 @@ export async function runHostedAiTurn(
           ? "Saved your changes before reaching the time limit for this turn. Please follow up if you'd like me to continue."
           : "Reached the time limit for this turn before finishing. Please follow up to continue.";
       } else if (stoppedReason === "token_budget") {
-        finalReply =
-          "Reached the token budget for this turn before finishing. Please follow up to continue.";
+        finalReply = savedPage
+          ? "Saved your changes before reaching the token budget for this turn. Please follow up if you'd like me to continue."
+          : "Reached the token budget for this turn before finishing. Please follow up to continue.";
       } else {
         stoppedReason = "unavailable";
         finalReply = "I couldn't finish this request. Please try again.";

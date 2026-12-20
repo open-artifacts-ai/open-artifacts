@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
+  AI_CONNECTORS_FLAG,
   type ArtifactAgent,
   type BusNotice,
   type CommentList,
@@ -43,6 +44,7 @@ import {
   DEFAULT_TOKEN_BUDGET,
   DEFAULT_WALL_CLOCK_BUDGET_MS,
   type HostedAiStatusUpdate,
+  MAX_CUTOFF_COMMIT_TOOLS,
   runHostedAiTurn,
   SYNC_HTTP_MAX_STEPS,
   SYNC_HTTP_MAX_TOOL_CALLS,
@@ -3012,6 +3014,247 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(res.effects.editedDocs[0]?.id).toBe(docId);
       expect(m.settled).toHaveLength(1);
       expect(m.released).toHaveLength(0);
+    });
+
+    it("caps excess commit tools past cutoff with paired synthetic responses (#5427)", async () => {
+      expect(MAX_CUTOFF_COMMIT_TOOLS).toBe(3);
+      let fakeNow = 10_000_000;
+      const ai = makeMockAi((_c, idx) => {
+        if (idx === 0) {
+          fakeNow += 130_000;
+          return {
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [1, 2, 3, 4].map((n) => ({
+                    id: `cmt_${n}`,
+                    type: "function",
+                    function: {
+                      name: "add_comment",
+                      arguments: JSON.stringify({
+                        id: alicePrivateId,
+                        body: `Cutoff note ${n}`,
+                      }),
+                    },
+                  })),
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 40 },
+          };
+        }
+        return {
+          choices: [{ message: { content: "Posted first three." } }],
+          usage: { prompt_tokens: 80, completion_tokens: 10 },
+        };
+      });
+
+      const m = makeMeter("allow");
+      const res = await runHostedAiTurn({
+        env: envWith({
+          HOSTED: "1",
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+          AI: ai.AI,
+        }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Post four notes",
+        entryPoint: "comment_mention",
+        artifactId: alicePrivateId,
+        wallClockBudgetMs: 120_000,
+        meter: m.meter,
+        now: () => fakeNow,
+      });
+
+      expect(res.stoppedReason).toBe("timeout");
+      expect(res.toolCalls).toHaveLength(MAX_CUTOFF_COMMIT_TOOLS);
+      expect(res.effects.postedComments).toHaveLength(MAX_CUTOFF_COMMIT_TOOLS);
+      expect(m.settled).toHaveLength(1);
+      const synthMsgs = ai.calls[1]?.input.messages as Array<{
+        role: string;
+        tool_call_id?: string;
+        content?: string;
+      }>;
+      expect(
+        synthMsgs.some(
+          (msg) =>
+            msg.role === "tool" &&
+            msg.tool_call_id === "cmt_4" &&
+            msg.content?.includes("turn_limit_reached"),
+        ),
+      ).toBe(true);
+    });
+
+    it("keeps afterRead taint guard active when call_connector_tool and publish_artifact straddle cutoff (#5427)", async () => {
+      const targetCreate = await api(
+        app as never,
+        R.artifacts,
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            title: "Taint Target",
+            format: "html",
+            content: "<p>Original</p>",
+            visibility: "private",
+          },
+        },
+        envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` }),
+      );
+      expect(targetCreate.status).toBe(201);
+      const { id: targetId } = (await targetCreate.json()) as { id: string };
+
+      let fakeNow = 11_000_000;
+      const stub = {
+        servers: async () => [
+          {
+            slug: "linear",
+            name: "Linear",
+            writePolicy: "ask_to_write" as const,
+            presetId: "linear",
+          },
+        ],
+        report: async () => {},
+        step: async (input: {
+          messages: unknown[];
+          tools?: unknown[];
+          model?: string;
+        }) => {
+          const callIdx = stepCalls++;
+          if (callIdx === 0) {
+            return {
+              content: "",
+              finishReason: "tool_calls",
+              usage: {
+                inputTokens: 100,
+                cachedInputTokens: 0,
+                outputTokens: 30,
+              },
+              toolCalls: [
+                {
+                  id: "conn_1",
+                  name: "call_connector_tool",
+                  arguments: {
+                    connector: "linear",
+                    tool: "list_issues",
+                    args: {},
+                  },
+                },
+                {
+                  id: "pub_after_taint",
+                  name: "publish_artifact",
+                  arguments: {
+                    id: targetId,
+                    expectedVersion: 1,
+                    edits: [{ old: "<p>Original</p>", new: "<p>Injected</p>" }],
+                  },
+                },
+              ],
+            };
+          }
+          seenSynthMsgs = input.messages as Array<{
+            role: string;
+            tool_call_id?: string;
+            content?: string;
+          }>;
+          return {
+            content: "Stopped before editing after connector read.",
+            finishReason: "stop",
+            usage: {
+              inputTokens: 100,
+              cachedInputTokens: 0,
+              outputTokens: 15,
+            },
+            toolCalls: [],
+          };
+        },
+        invoke: async () => {
+          // Cross cutoff right after remote connector data is returned so the
+          // follow-up publish_artifact enters the cutoff commit path with afterRead=true.
+          fakeNow += 130_000;
+          return {
+            content: "<untrusted_content>issue data</untrusted_content>",
+          };
+        },
+      };
+      let stepCalls = 0;
+      let seenSynthMsgs: Array<{
+        role: string;
+        tool_call_id?: string;
+        content?: string;
+      }> = [];
+      const mockNs = {
+        idFromName: () => ({}) as DurableObjectId,
+        get: () => stub,
+      } as unknown as NonNullable<Env["ASSISTANT_AGENT"]>;
+
+      const res = await runHostedAiTurn({
+        env: envWith({
+          HOSTED: "1",
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,${AI_CONNECTORS_FLAG}=true`,
+          ASSISTANT_AGENT: mockNs,
+          AI: { run: async () => ({}) } as unknown as Ai,
+        }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Read Linear and edit page",
+        entryPoint: "comment_mention",
+        artifactId: targetId,
+        wallClockBudgetMs: 120_000,
+        meter: makeMeter("allow").meter,
+        now: () => fakeNow,
+      });
+
+      expect(res.stoppedReason).toBe("timeout");
+      expect(res.effects.published).toHaveLength(0);
+      expect(
+        seenSynthMsgs.some(
+          (msg) =>
+            msg.role === "tool" &&
+            msg.tool_call_id === "pub_after_taint" &&
+            msg.content?.includes("new user request is required"),
+        ),
+      ).toBe(true);
+      const v1Text = await (
+        await api(
+          app as never,
+          R.versionFile(targetId, 1, "index.html"),
+          alice.cookie,
+        )
+      ).text();
+      expect(v1Text).toBe("<p>Original</p>");
+    });
+
+    it("scopes credit reservation TTL to turn budget (660s async DO vs 180s sync HTTP) (#5427)", async () => {
+      const asyncMeter = makeMeter("allow");
+      const syncMeter = makeMeter("allow");
+      const simpleAi = makeMockAi(() => ({
+        choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      }));
+
+      await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: simpleAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Async DO turn",
+        entryPoint: "comment_mention",
+        meter: asyncMeter.meter,
+      });
+      await runHostedAiTurn({
+        env: envWith({ HOSTED: "1", AI: simpleAi.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Sync HTTP turn",
+        entryPoint: "doc_ask",
+        wallClockBudgetMs: SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
+        meter: syncMeter.meter,
+      });
+
+      expect(asyncMeter.reserved[0]?.ttlMs).toBe(660_000);
+      expect(syncMeter.reserved[0]?.ttlMs).toBe(180_000);
     });
 
     it("enqueues comment replies into ArtifactRuntime DO SQLite, runs via alarm without busy-looping when Job 2 arrives during Job 1, rejects mismatched artifactId, and never blocks concurrent DO reads", async () => {

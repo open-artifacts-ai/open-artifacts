@@ -625,6 +625,45 @@ describe("meter consumption, cycle reset, concurrency, and burst limits", () => 
         })
       ).availableMicroUsd,
     ).toBe(50_000);
+    expect(r1.expiresAt).toBe(DEC_2026 + 30_000);
+
+    // Default TTL stays 180s for short/sync turns; per-turn ttlMs clamps to 1s..660s (#5427).
+    const defaultMeter = createHostedAiMeter(E);
+    const d1 = await defaultMeter.reserveTurn({
+      userId: owner.userId,
+      estimatedMicroUsd: 1_000,
+      now: DEC_2026 + 2_000,
+      tierOverride: "free",
+    });
+    expect(d1.expiresAt).toBe(DEC_2026 + 2_000 + 180_000);
+    const d2 = await defaultMeter.reserveTurn({
+      userId: owner.userId,
+      estimatedMicroUsd: 1_000,
+      now: DEC_2026 + 2_000,
+      ttlMs: 660_000,
+      tierOverride: "free",
+    });
+    expect(d2.expiresAt).toBe(DEC_2026 + 2_000 + 660_000);
+    const d3 = await defaultMeter.reserveTurn({
+      userId: owner.userId,
+      estimatedMicroUsd: 1_000,
+      now: DEC_2026 + 2_000,
+      ttlMs: 9_999_999,
+      tierOverride: "free",
+    });
+    expect(d3.expiresAt).toBe(DEC_2026 + 2_000 + 660_000);
+    await defaultMeter.releaseTurn(d1.reservationId, DEC_2026 + 3_000);
+    await defaultMeter.releaseTurn(d2.reservationId, DEC_2026 + 3_000);
+    await defaultMeter.releaseTurn(d3.reservationId, DEC_2026 + 3_000);
+    const dLow = await defaultMeter.reserveTurn({
+      userId: owner.userId,
+      estimatedMicroUsd: 1_000,
+      now: DEC_2026 + 2_000,
+      ttlMs: 5,
+      tierOverride: "free",
+    });
+    expect(dLow.expiresAt).toBe(DEC_2026 + 2_000 + 1_000);
+    await defaultMeter.releaseTurn(dLow.reservationId, DEC_2026 + 3_000);
 
     await meter.reserveTurn({
       userId: owner.userId,
