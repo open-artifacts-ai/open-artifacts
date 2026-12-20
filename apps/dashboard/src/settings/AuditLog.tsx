@@ -582,7 +582,9 @@ function TargetPicker({
             }}
             className="flex w-full cursor-pointer items-center justify-between rounded-sm px-2 py-1.5 text-left text-[length:var(--oa-text-sm)] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-muted aria-selected:font-medium"
           >
-            <span className="truncate">{opt.label}</span>
+            <span className="truncate" title={opt.label}>
+              {opt.label}
+            </span>
           </button>
         ))}
       </div>
@@ -600,7 +602,7 @@ function TargetPicker({
           className={`justify-start gap-1.5 font-normal ${TEXT_SM} ${selected ? "text-foreground" : "text-muted-foreground"} ${className ?? ""}`}
         >
           <SearchIcon className="size-3.5 flex-none" aria-hidden="true" />
-          <span className="truncate">
+          <span className="truncate" title={selected?.label}>
             {selected ? selected.label : "Find a page or person"}
           </span>
         </Button>
@@ -610,6 +612,16 @@ function TargetPicker({
           <Input
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowDown") return;
+              const first = e.currentTarget
+                .closest("[data-slot='popover-content']")
+                ?.querySelector<HTMLButtonElement>('[role="option"]');
+              if (first) {
+                e.preventDefault();
+                first.focus();
+              }
+            }}
             placeholder="Filter pages, shared folders, people…"
             aria-label="Filter pages, shared folders, or people"
             className={`h-8 ${TEXT_SM}`}
@@ -618,6 +630,35 @@ function TargetPicker({
             role="listbox"
             aria-label="Pages, shared folders, and people"
             className="max-h-[240px] overflow-y-auto"
+            onKeyDown={(e) => {
+              if (
+                e.key !== "ArrowDown" &&
+                e.key !== "ArrowUp" &&
+                e.key !== "Home" &&
+                e.key !== "End"
+              )
+                return;
+              const items = Array.from(
+                e.currentTarget.querySelectorAll<HTMLButtonElement>(
+                  '[role="option"]',
+                ),
+              );
+              if (items.length === 0) return;
+              const idx = items.indexOf(
+                document.activeElement as HTMLButtonElement,
+              );
+              e.preventDefault();
+              let next = 0;
+              if (e.key === "ArrowDown")
+                next = idx < 0 ? 0 : (idx + 1) % items.length;
+              else if (e.key === "ArrowUp")
+                next =
+                  idx < 0
+                    ? items.length - 1
+                    : (idx - 1 + items.length) % items.length;
+              else if (e.key === "End") next = items.length - 1;
+              items[next]?.focus();
+            }}
           >
             {value ? (
               <button

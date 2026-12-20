@@ -307,10 +307,15 @@ function SeatStep({
                 : "Whole numbers from 1 to 10,000."}
           </p>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onCancel}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onCancel}
+            >
               Cancel
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" size="sm" disabled={busy}>
               Continue
             </Button>
           </DialogFooter>
@@ -405,7 +410,7 @@ export function PlanCompare({
               <div className="flex min-h-7 flex-wrap items-center gap-[var(--oa-space-2)]">
                 <h3
                   id={`plan-${c}`}
-                  className="m-0 text-[length:var(--oa-text-base)] font-semibold"
+                  className="m-0 text-[length:var(--oa-text-lg)] font-semibold"
                 >
                   {NAMES[c]}
                 </h3>
@@ -424,7 +429,9 @@ export function PlanCompare({
               <p className={`m-0 ${muted}`}>{WHO[c]}</p>
               <div>
                 <p className="m-0">
-                  <b className="text-[length:var(--oa-text-xl)]">{p.amount}</b>{" "}
+                  <b className="text-[length:var(--oa-text-xl)] tabular-nums">
+                    {p.amount}
+                  </b>{" "}
                   <span className={muted}>{p.unit}</span>
                 </p>
                 {p.lines.map((l) => (
@@ -435,17 +442,18 @@ export function PlanCompare({
               </div>
               {upgrade &&
                 (current && !trial ? (
-                  <Button variant="outline" disabled>
+                  <Button variant="outline" size="sm" disabled>
                     Current plan
                   </Button>
                 ) : i > rank && c === "business" ? (
                   // #2404: Business has no checkout; it is by contact only.
-                  <Button variant="outline" asChild>
+                  <Button variant="outline" size="sm" asChild>
                     <a href={contactHref}>Contact us</a>
                   </Button>
                 ) : i > rank && c === "team" ? (
                   <Button
                     variant="default"
+                    size="sm"
                     disabled={busy}
                     onClick={(e) => {
                       opener.current = e.currentTarget;
@@ -531,7 +539,7 @@ export function PlanCompare({
                           className={`text-center ${c === "team" ? TINT : ""}`}
                         >
                           {text ? (
-                            <span className="font-medium text-[var(--oa-success)]">
+                            <span className="font-medium text-[var(--oa-success)] tabular-nums">
                               {text}
                             </span>
                           ) : r.on?.includes(c) ? (

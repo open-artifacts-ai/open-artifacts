@@ -288,19 +288,24 @@ export function Plan() {
               to pay or manage here.
             </span>
           ) : portal ? (
-            <Button disabled={busy} onClick={() => go.mutate("portal")}>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => go.mutate("portal")}
+            >
               Manage billing
             </Button>
           ) : lapsedPaid ? (
             (["team", "business"] as const).map((t) =>
               t === "business" ? (
                 // #2404: Business has no checkout; it is by contact only.
-                <Button key={t} variant="outline" asChild>
+                <Button key={t} size="sm" variant="outline" asChild>
                   <a href={businessContactHref(me)}>Contact us</a>
                 </Button>
               ) : (
                 <Button
                   key={t}
+                  size="sm"
                   variant={t === billing.tier ? "default" : "outline"}
                   disabled={busy}
                   onClick={() => go.mutate({ tier: t })}
@@ -314,7 +319,11 @@ export function Plan() {
           ) : (
             <>
               {column === "solo" && soloPaid && (
-                <Button disabled={busy} onClick={() => go.mutate("portal")}>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => go.mutate("portal")}
+                >
                   Manage billing
                 </Button>
               )}
@@ -326,6 +335,7 @@ export function Plan() {
               {column === "solo" && !soloPaid && (
                 <>
                   <Button
+                    size="sm"
                     disabled={busy}
                     onClick={() =>
                       go.mutate({ tier: "solo", interval: "month" })
@@ -334,6 +344,7 @@ export function Plan() {
                     Pay $1/month
                   </Button>
                   <Button
+                    size="sm"
                     variant="outline"
                     disabled={busy}
                     onClick={() =>
