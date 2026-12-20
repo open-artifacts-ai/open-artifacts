@@ -191,10 +191,34 @@ export function SlidesControls({
       bar.dataset.tight = "secondary";
       if (bar.scrollWidth > bar.clientWidth) bar.dataset.tight = "all";
     }
-    const observer = new ResizeObserver(fitLabels);
-    observer.observe(bar);
-    fitLabels();
-    return () => observer.disconnect();
+    // A font change can resize the labels without resizing the row. Measure
+    // outside observer delivery and ignore sizes produced by our own collapse.
+    const targets = [bar, ...bar.querySelectorAll("button > span, output")];
+    const widths = () => targets.map((el) => el.getBoundingClientRect().width);
+    let fitted: number[];
+    function measure() {
+      fitLabels();
+      fitted = widths();
+    }
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame || widths().every((width, i) => width === fitted[i])) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    });
+    measure();
+    for (const target of targets) observer.observe(target);
+    let disposed = false;
+    document.fonts?.ready.then(() => {
+      if (!disposed) measure();
+    });
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [
     position,
     watching,

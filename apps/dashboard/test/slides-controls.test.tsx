@@ -324,7 +324,8 @@ it("marks interaction before presenting and going live", () => {
   expect(props.onPresent).toHaveBeenCalledBefore(live.start);
 });
 
-it("observes only the row and collapses secondary labels before the primary action", () => {
+it("observes row and label widths and collapses secondary labels before the primary action", () => {
+  vi.useFakeTimers();
   const observe = vi.fn();
   const disconnect = vi.fn();
   let resize = () => {};
@@ -340,22 +341,42 @@ it("observes only the row and collapses secondary labels before the primary acti
   );
   const props = footerProps();
   const { rerender } = render(<SlidesControls {...props} />);
-  expect(observe).toHaveBeenCalledOnce();
+
   const row = observe.mock.calls[0][0] as HTMLElement;
   expect(row).toHaveClass("oa-slide-row");
+  const label = row.querySelector("button > span") as HTMLElement;
+  expect(observe).toHaveBeenCalledWith(label);
+  expect(observe).toHaveBeenCalledWith(row.querySelector("output"));
   let width = 390;
+  let labelWidth = 100;
+  vi.spyOn(row, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, width),
+  );
+  vi.spyOn(label, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, row.dataset.tight ? 44 : labelWidth),
+  );
   Object.defineProperties(row, {
     clientWidth: { get: () => width },
-    scrollWidth: { get: () => (row.dataset.tight ? 360 : 400) },
+    scrollWidth: { get: () => (row.dataset.tight ? 360 : 280 + labelWidth) },
   });
   resize();
+  vi.advanceTimersToNextFrame();
+  expect(row.dataset.tight).toBeUndefined();
+  labelWidth = 120;
+  resize();
+  vi.advanceTimersToNextFrame();
   expect(row.dataset.tight).toBe("secondary");
+  const frames = vi.getTimerCount();
+  resize();
+  expect(vi.getTimerCount()).toBe(frames);
   rerender(<SlidesControls {...props} onInteract={vi.fn()} />);
   expect(disconnect).not.toHaveBeenCalled();
   width = 340;
   resize();
+  vi.advanceTimersToNextFrame();
   expect(row.dataset.tight).toBe("all");
   width = 410;
   resize();
+  vi.advanceTimersToNextFrame();
   expect(row.dataset.tight).toBeUndefined();
 });

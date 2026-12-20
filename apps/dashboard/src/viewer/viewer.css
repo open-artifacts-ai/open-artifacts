@@ -1871,6 +1871,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   margin-left: auto;
 }
 .oa-slide-row button {
+  flex-shrink: 0;
   display: grid;
   place-items: center;
   background: transparent;
@@ -1923,6 +1924,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   border-radius: 50%;
 }
 .oa-slide-row output {
+  flex-shrink: 0;
   margin: 0 6px;
   color: var(--oa-text-2);
 }
