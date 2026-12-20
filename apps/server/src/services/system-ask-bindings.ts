@@ -68,13 +68,17 @@ export const configChangePayload = base.extend({
   diff: InstanceConfigDiffSchema,
   connectorOp: z
     .strictObject({
-      action: z.enum(["toggle", "disconnect"]),
-      connectorId: z.string().min(1).max(80),
+      action: z.enum(["toggle", "disconnect", "start_oauth"]),
+      connectorId: z.string().min(1).max(80).optional(),
       assistantKey: z.string().min(1).max(128).optional(),
       enabled: z.boolean().optional(),
       writePolicy: z
         .enum(["read_only", "ask_to_write", "allow_writes"])
         .optional(),
+      presetId: z.string().min(1).max(80).optional(),
+      name: z.string().min(1).max(80).optional(),
+      serverUrl: z.string().min(1).max(2048).optional(),
+      returnTo: z.string().max(2048).optional(),
     })
     .optional(),
 });

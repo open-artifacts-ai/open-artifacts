@@ -11,6 +11,7 @@ import { TOOL_DEFS } from "../mcp/tool-defs.js";
 import {
   assertNoSecretFields,
   inspectInstanceConfig,
+  isInstanceConfigEnabled,
   manageConnectors,
   proposeInstanceChange,
 } from "../services/instance-config.js";
@@ -90,6 +91,13 @@ export async function executeInstanceConfigTool(
   opts: { afterRead: boolean },
 ): Promise<HostedAiToolOutcome> {
   try {
+    // Flag check FIRST so disabled instances leak zero validation or secret-field details.
+    if (!(await isInstanceConfigEnabled(ctx.env, ctx.exec, ctx.user))) {
+      throw new ApiError(
+        "not_found",
+        "Instance configuration tools are not enabled on this instance.",
+      );
+    }
     assertNoSecretFields(rawArgs);
     const callOpts = {
       exec: ctx.exec,
@@ -117,15 +125,16 @@ export async function executeInstanceConfigTool(
         if (!parsed.success) {
           throw new ApiError("bad_request", "Invalid connector arguments.");
         }
-        return {
-          ok: true,
-          output: await manageConnectors(
-            ctx.env,
-            ctx.user,
-            parsed.data,
-            callOpts,
-          ),
-        };
+        const output = await manageConnectors(
+          ctx.env,
+          ctx.user,
+          parsed.data,
+          callOpts,
+        );
+        if (parsed.data.action !== "list") {
+          ctx.effects.workspaceWrites = (ctx.effects.workspaceWrites ?? 0) + 1;
+        }
+        return { ok: true, output };
       }
       case "propose_instance_change": {
         const parsed = ProposeInstanceChangeInputSchema.safeParse(rawArgs);
@@ -135,15 +144,14 @@ export async function executeInstanceConfigTool(
             "Invalid configuration change arguments.",
           );
         }
-        return {
-          ok: true,
-          output: await proposeInstanceChange(
-            ctx.env,
-            ctx.user,
-            parsed.data,
-            callOpts,
-          ),
-        };
+        const output = await proposeInstanceChange(
+          ctx.env,
+          ctx.user,
+          parsed.data,
+          callOpts,
+        );
+        ctx.effects.workspaceWrites = (ctx.effects.workspaceWrites ?? 0) + 1;
+        return { ok: true, output };
       }
       default:
         throw new ApiError("not_found", "Unknown configuration tool.");

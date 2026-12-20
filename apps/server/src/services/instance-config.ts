@@ -13,12 +13,12 @@ import {
   type Member,
   newId,
   type ProposeInstanceChangeInput,
-  SECRET_FIELD_NAMES,
+  SECRET_FIELD_NAMES_LOWER,
 } from "@oa/shared";
 import { assistant } from "../ai/assistant-stub.js";
 import { getAiCreditsView } from "../ai/credits.js";
 import { connectorUrl } from "../ai/ssrf.js";
-import { callerOf, capOfCaller } from "../auth/authz.js";
+import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import { insertSystemAsks, systemRows } from "../db/system-asks.js";
@@ -101,18 +101,36 @@ function refuseGuest(user: Member): void {
   }
 }
 
-/** Defensive runtime check rejecting any secret-bearing keys passed via MCP. */
+function requireMcpConnect(user: Member): void {
+  const caller = callerOf(user);
+  if (
+    !orgCan(user, "mcp.connect", {
+      cap: capOfCaller(caller),
+      suspended: suspendedMember(user),
+    })
+  ) {
+    throw new ApiError(
+      "forbidden",
+      "You do not have permission to manage connectors.",
+    );
+  }
+}
+
+/** Defensive recursive runtime check rejecting any secret-bearing keys (objects & arrays, case-insensitive). */
 export function assertNoSecretFields(raw: unknown): void {
   if (!raw || typeof raw !== "object") return;
-  for (const key of Object.keys(raw as Record<string, unknown>)) {
-    if (SECRET_FIELD_NAMES.has(key)) {
+  if (Array.isArray(raw)) {
+    for (const item of raw) assertNoSecretFields(item);
+    return;
+  }
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (SECRET_FIELD_NAMES_LOWER.has(key.toLowerCase())) {
       throw new ApiError(
         "bad_request",
         "Secrets cannot be sent through MCP. Use stage_custom to enter credentials in your browser.",
       );
     }
-    const val = (raw as Record<string, unknown>)[key];
-    if (val && typeof val === "object" && !Array.isArray(val)) {
+    if (val && typeof val === "object") {
       assertNoSecretFields(val);
     }
   }
@@ -213,6 +231,7 @@ export async function inspectInstanceConfig(
       };
     }
     case "connectors": {
+      requireMcpConnect(user);
       const flags = await runtimeFlags(env, user, opts.exec, {
         allowStale: false,
       });
@@ -402,18 +421,46 @@ async function stageConfigAsk(
     patch: ProposeInstanceChangeInput["patch"];
     diff: InstanceConfigDiff;
     connectorOp?: {
-      action: "toggle" | "disconnect";
-      connectorId: string;
+      action: "toggle" | "disconnect" | "start_oauth";
+      connectorId?: string;
       assistantKey?: string;
       enabled?: boolean;
       writePolicy?: "read_only" | "ask_to_write" | "allow_writes";
+      presetId?: string;
+      name?: string;
+      serverUrl?: string;
+      returnTo?: string;
     };
     now: number;
   },
 ): Promise<Record<string, unknown>> {
-  const row = configChangeBinding(user.id, args, args.now);
-  await insertSystemAsks(env, [row]).run();
-  const stored = (await systemRows(env, user.id, [row.id])).get(row.id) ?? row;
+  // Scope the SystemAsk id by actorId so one user's requestId can never
+  // collide with or DoS another user's ask_ref.
+  const scopedRequestId = (
+    await sha256Hex(`${user.id}:${args.requestId}`)
+  ).slice(0, 32);
+  const row = configChangeBinding(
+    user.id,
+    { ...args, requestId: scopedRequestId },
+    args.now,
+  );
+  const inserted = await insertSystemAsks(env, [row]).run();
+  const stored = (await systemRows(env, user.id, [row.id])).get(row.id);
+  if (!inserted.meta.changes) {
+    if (
+      stored?.status !== "pending" ||
+      stored.expiresAt <= args.now ||
+      stored.payloadJson !== row.payloadJson
+    ) {
+      throw new ApiError(
+        "conflict",
+        "This requestId is already used by a different or closed confirmation.",
+      );
+    }
+  }
+  if (!stored) {
+    throw new ApiError("conflict", "Could not stage confirmation card.");
+  }
   return {
     status: "confirmation_required",
     systemAskId: stored.id,
@@ -435,6 +482,7 @@ export async function manageConnectors(
 ): Promise<Record<string, unknown>> {
   await requireEnabled(env, opts.exec, user);
   refuseGuest(user);
+  requireMcpConnect(user);
   assertNoSecretFields(input);
   const now = opts.now ?? Date.now();
   const flags = await runtimeFlags(env, user, opts.exec, { allowStale: false });
@@ -469,12 +517,6 @@ export async function manageConnectors(
       };
     }
     case "start_oauth": {
-      if (!env.ASSISTANT_AGENT) {
-        throw new ApiError(
-          "ai_unavailable",
-          "Connectors are currently unavailable.",
-        );
-      }
       if (input.serverUrl) {
         connectorUrl(input.serverUrl, false);
       }
@@ -482,6 +524,44 @@ export async function manageConnectors(
         throw new ApiError(
           "bad_request",
           "Provide presetId, connectorId, or serverUrl to start OAuth.",
+        );
+      }
+      if (opts.afterRead) {
+        return stageConfigAsk(env, user, {
+          requestId: newId(),
+          question: `Start OAuth connection for ${input.name ?? input.presetId ?? input.connectorId ?? "connector"}?`,
+          section: "connectors",
+          operation: "connectors.start_oauth",
+          targetId: input.connectorId ?? null,
+          patch: {},
+          diff: {
+            section: "connectors",
+            operation: "connectors.start_oauth",
+            targetId: input.connectorId ?? null,
+            before: {},
+            after: {
+              ...(input.presetId ? { presetId: input.presetId } : {}),
+              ...(input.connectorId ? { connectorId: input.connectorId } : {}),
+              ...(input.serverUrl ? { serverUrl: input.serverUrl } : {}),
+              ...(input.name ? { name: input.name } : {}),
+            },
+            reason: "Requested after reading untrusted content.",
+          },
+          connectorOp: {
+            action: "start_oauth",
+            ...(input.presetId ? { presetId: input.presetId } : {}),
+            ...(input.connectorId ? { connectorId: input.connectorId } : {}),
+            ...(input.serverUrl ? { serverUrl: input.serverUrl } : {}),
+            ...(input.name ? { name: input.name } : {}),
+            ...(input.returnTo ? { returnTo: input.returnTo } : {}),
+          },
+          now,
+        });
+      }
+      if (!env.ASSISTANT_AGENT) {
+        throw new ApiError(
+          "ai_unavailable",
+          "Connectors are currently unavailable.",
         );
       }
       const res = await assistant(env, user.id).manage({
@@ -562,6 +642,12 @@ export async function manageConnectors(
         throw new ApiError(
           "bad_request",
           "Provide assistantKey and enabled, or writePolicy.",
+        );
+      }
+      if (input.assistantKey !== undefined && input.writePolicy !== undefined) {
+        throw new ApiError(
+          "bad_request",
+          "Update assistant attachment and writePolicy in separate calls.",
         );
       }
       if (input.assistantKey !== undefined && input.enabled === undefined) {
@@ -713,13 +799,18 @@ export async function proposeInstanceChange(
     );
   }
 
-  const diff = await validateAndComputeDiff(env, user, {
-    section: input.section,
-    operation: input.operation,
-    targetId: input.targetId ?? null,
-    patch: input.patch,
-    reason: input.reason,
-  });
+  const diff = await validateAndComputeDiff(
+    env,
+    user,
+    {
+      section: input.section,
+      operation: input.operation,
+      targetId: input.targetId ?? null,
+      patch: input.patch,
+      reason: input.reason,
+    },
+    opts.exec,
+  );
 
   // Tier 2 ALWAYS requires SystemAsk + confirm: "passkey".
   // Tier 1 requires SystemAsk when tainted by untrusted content reads.
@@ -797,8 +888,8 @@ export async function getConnectorHandoff(
 
 /**
  * Browser-only completion of a staged custom connector handoff.
- * Atomically consumes the one-time token (CAS), re-checks SSRF, and forwards
- * human-entered secrets directly to the connector store (never stored in D1).
+ * Checks runtime availability, re-checks SSRF, atomically consumes the one-time
+ * token (CAS), and forwards human-entered secrets directly to the connector store.
  */
 export async function completeConnectorHandoff(
   env: Env,
@@ -809,6 +900,20 @@ export async function completeConnectorHandoff(
   now = Date.now(),
 ) {
   await requireEnabled(env, exec, user);
+  requireMcpConnect(user);
+  const flags = await runtimeFlags(env, user, exec, { allowStale: false });
+  if (!flags[AI_CONNECTORS_FLAG]) {
+    throw new ApiError(
+      "not_found",
+      "Connectors are not enabled on this instance.",
+    );
+  }
+  if (!env.ASSISTANT_AGENT) {
+    throw new ApiError(
+      "ai_unavailable",
+      "Connectors are currently unavailable.",
+    );
+  }
   const parsedToken = ConnectorHandoffTokenSchema.safeParse(rawToken);
   if (!parsedToken.success) {
     throw new ApiError("not_found", "Handoff not found.");

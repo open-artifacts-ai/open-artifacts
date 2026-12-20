@@ -2,7 +2,9 @@ import {
   AI_CREDIT_AUTO_RELOAD_DEFAULTS,
   type AssistantPrefs,
   CONFIG_OP,
+  DisplayNameSchema,
   HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
   type HostedAiModel,
   HostedAiModelSchema,
   type InstanceConfigDiff,
@@ -10,12 +12,15 @@ import {
   isAiCreditPackUsd,
   type Member,
   MICRO_USD_PER_USD,
+  OPERATION_SECTION,
+  SpaceNameSchema,
+  spaceNameReserved,
   TIER1_OPERATIONS,
   TIER2_OPERATIONS,
   TIER3_EXCLUDED_OPERATIONS,
 } from "@oa/shared";
 import { getAiCreditsView, updateAutoReloadConfig } from "../ai/credits.js";
-import { callerOf } from "../auth/authz.js";
+import { callerOf, capOfCaller, planOfMember } from "../auth/authz.js";
 import {
   isAdminOrOwnerRole,
   isAdminRole,
@@ -23,8 +28,11 @@ import {
   isOwnerRole,
   orgCan,
 } from "../auth/policy.js";
+import { syncAutoReloadToBilling } from "../billing/ai-credits-sync.js";
+import { billingActive, requireTeamPlan } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { userActor } from "./audit.js";
 import {
@@ -41,6 +49,7 @@ import {
   getSpace,
   patchSpace,
   putSpaceMember,
+  requireSpaces,
   spacesOn,
 } from "./spaces.js";
 import { getProfile, setDisplayName } from "./users.js";
@@ -114,6 +123,60 @@ export function classifyOperation(operation: string): 1 | 2 {
     "bad_request",
     `Unsupported configuration operation: ${operation}`,
   );
+}
+
+/** Reject section/operation mismatches so Ask cards and diffs always match. */
+export function assertOperationSection(
+  section: string,
+  operation: string,
+): void {
+  const expected = OPERATION_SECTION[operation];
+  if (expected && section !== expected) {
+    throw new ApiError(
+      "bad_request",
+      `Operation ${operation} belongs to section "${expected}", not "${section}".`,
+    );
+  }
+}
+
+function parseDisplayName(raw: string): string {
+  const parsed = DisplayNameSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError(
+      "bad_request",
+      parsed.error.issues[0]?.message ?? "Invalid display name.",
+    );
+  }
+  return parsed.data;
+}
+
+function parseSpaceName(raw: string): string {
+  const parsed = SpaceNameSchema.safeParse(raw);
+  if (!parsed.success) {
+    if (
+      spaceNameReserved(
+        parsed.error.issues.map((i) => ({ ...i, path: ["name"] })),
+      )
+    ) {
+      throw new ApiError("space_name_reserved", "That space name is reserved.");
+    }
+    throw new ApiError("bad_request", "Invalid space name.");
+  }
+  return parsed.data;
+}
+
+async function requireHostedAiBillingEnabled(
+  env: Env,
+  user: Member,
+  exec?: Pick<ExecutionContext, "waitUntil">,
+): Promise<void> {
+  const flags = await runtimeFlags(env, user, exec, { allowStale: false });
+  if (!flags[HOSTED_AI_FLAG]) {
+    throw new ApiError(
+      "not_found",
+      "AI billing settings are not enabled on this instance.",
+    );
+  }
 }
 
 export function assertCanPerformConfigOperation(
@@ -249,13 +312,17 @@ export async function validateAndComputeDiff(
     patch: InstanceConfigPatch;
     reason: string;
   },
+  exec?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<InstanceConfigDiff> {
   const { section, operation, targetId = null, patch, reason } = input;
+  const caller = callerOf(user);
+  const cap = capOfCaller(caller);
+  assertOperationSection(section, operation);
   const before: Record<string, unknown> = {};
   const after: Record<string, unknown> = {};
 
   switch (operation) {
-    case "profile.update": {
+    case CONFIG_OP.PROFILE_UPDATE: {
       const profile = await getProfile(env, user.id);
       if (
         patch.displayName === undefined &&
@@ -269,7 +336,7 @@ export async function validateAndComputeDiff(
       }
       if (patch.displayName !== undefined) {
         before.displayName = profile.displayName ?? null;
-        after.displayName = patch.displayName;
+        after.displayName = parseDisplayName(patch.displayName);
       }
       if (patch.handle !== undefined) {
         before.handle = profile.handle ?? null;
@@ -281,7 +348,7 @@ export async function validateAndComputeDiff(
       }
       break;
     }
-    case "notifications.update": {
+    case CONFIG_OP.NOTIFICATIONS_UPDATE: {
       const [profile, prefs] = await Promise.all([
         getProfile(env, user.id),
         getPrefs(env, user.id),
@@ -305,7 +372,7 @@ export async function validateAndComputeDiff(
       }
       break;
     }
-    case "assistant.update": {
+    case CONFIG_OP.ASSISTANT_UPDATE: {
       const current = await getAssistantPrefs(env, user.id);
       if (patch.model === undefined && patch.customInstructions === undefined) {
         throw new ApiError(
@@ -324,20 +391,24 @@ export async function validateAndComputeDiff(
       break;
     }
     case CONFIG_OP.SPACES_CREATE: {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
       if (!patch.name) {
         throw new ApiError("bad_request", "Provide a space name.");
       }
       before.space = null;
-      after.name = patch.name;
+      after.name = parseSpaceName(patch.name);
       if (patch.publicLinks !== undefined)
         after.publicLinks = patch.publicLinks;
       break;
     }
     case CONFIG_OP.SPACES_UPDATE: {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
       if (!targetId) {
         throw new ApiError("bad_request", "Provide targetId for the space.");
       }
-      const space = await getSpace(env, callerOf(user), targetId);
+      const space = await getSpace(env, caller, targetId);
       if (patch.name === undefined && patch.publicLinks === undefined) {
         throw new ApiError(
           "bad_request",
@@ -346,7 +417,7 @@ export async function validateAndComputeDiff(
       }
       if (patch.name !== undefined) {
         before.name = space.name;
-        after.name = patch.name;
+        after.name = parseSpaceName(patch.name);
       }
       if (patch.publicLinks !== undefined) {
         before.publicLinks = space.publicLinks;
@@ -355,28 +426,33 @@ export async function validateAndComputeDiff(
       break;
     }
     case CONFIG_OP.SPACES_SET_MEMBER: {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
       if (!targetId || !patch.userId || !patch.spaceRole) {
         throw new ApiError(
           "bad_request",
           "Provide targetId, patch.userId, and patch.spaceRole.",
         );
       }
-      await getSpace(env, callerOf(user), targetId);
+      await getSpace(env, caller, targetId);
       before.userId = patch.userId;
       after.userId = patch.userId;
       after.spaceRole = patch.spaceRole;
       break;
     }
     case CONFIG_OP.SPACES_REMOVE_MEMBER: {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
       if (!targetId || !patch.userId) {
         throw new ApiError("bad_request", "Provide targetId and patch.userId.");
       }
-      await getSpace(env, callerOf(user), targetId);
+      await getSpace(env, caller, targetId);
       before.userId = patch.userId;
       after.removed = true;
       break;
     }
     case CONFIG_OP.MEMBERS_INVITE: {
+      requireTeamPlan(planOfMember(user), { invite: true });
       if (!patch.email || !patch.role) {
         throw new ApiError(
           "bad_request",
@@ -410,9 +486,15 @@ export async function validateAndComputeDiff(
       const members = await listMembers(env);
       const target = members.find((m) => m.id === targetId);
       if (!target) throw new ApiError("not_found", "Member not found.");
+      if (isOwnerRole(target.role)) {
+        throw new ApiError(
+          "forbidden",
+          "Workspace ownership changes require direct browser security controls.",
+        );
+      }
       if (
-        !orgCan(user, "members.manageAdmins") &&
-        (isAdminRole(patch.role) || isAdminRole(target.role))
+        !orgCan(user, "members.manageAdmins", { cap }) &&
+        (isAdminRole(patch.role) || isAdminOrOwnerRole(target.role))
       ) {
         throw new ApiError(
           "forbidden",
@@ -423,7 +505,7 @@ export async function validateAndComputeDiff(
       after.role = patch.role;
       break;
     }
-    case "sharing.update_settings": {
+    case CONFIG_OP.SHARING_UPDATE_SETTINGS: {
       const current = await settingsView(env, spacesOn(env));
       if (
         patch.defaultVisibility === undefined &&
@@ -444,10 +526,22 @@ export async function validateAndComputeDiff(
       }
       break;
     }
-    case "billing.update_auto_reload": {
+    case CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD: {
+      await requireHostedAiBillingEnabled(env, user, exec);
       const credits = await getAiCreditsView(env);
       const cur = credits.autoReload;
       const nextEnabled = patch.autoReloadEnabled ?? cur.enabled;
+      if (
+        nextEnabled &&
+        patch.packUsd === undefined &&
+        !isAiCreditPackUsd(cur.packUsd)
+      ) {
+        throw new ApiError(
+          "bad_request",
+          "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
+          { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+        );
+      }
       const nextPackUsd = patch.packUsd ?? cur.packUsd;
       const nextThreshold = patch.thresholdMicroUsd ?? cur.thresholdMicroUsd;
       const nextCap = patch.monthlyCapMicroUsd ?? cur.monthlyCapMicroUsd;
@@ -494,14 +588,17 @@ export async function applyInstanceConfigOperation(
   exec?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Record<string, unknown>> {
   const caller = callerOf(user);
-  assertCanPerformConfigOperation(user, operation, patch, null);
+  const cap = capOfCaller(caller);
+  assertCanPerformConfigOperation(user, operation, patch, cap);
 
   switch (operation) {
-    case "profile.update": {
+    case CONFIG_OP.PROFILE_UPDATE: {
+      const displayName =
+        patch.displayName !== undefined
+          ? parseDisplayName(patch.displayName)
+          : undefined;
       await setDisplayName(env, user.id, {
-        ...(patch.displayName !== undefined
-          ? { displayName: patch.displayName }
-          : {}),
+        ...(displayName !== undefined ? { displayName } : {}),
         ...(patch.handle !== undefined ? { handle: patch.handle } : {}),
         ...(patch.commentEmail !== undefined
           ? { commentEmail: patch.commentEmail }
@@ -514,7 +611,7 @@ export async function applyInstanceConfigOperation(
         commentEmail: updated.commentEmail,
       };
     }
-    case "notifications.update": {
+    case CONFIG_OP.NOTIFICATIONS_UPDATE: {
       if (patch.emailEnabled !== undefined) {
         await setDisplayName(env, user.id, {
           commentEmail: patch.emailEnabled,
@@ -536,7 +633,7 @@ export async function applyInstanceConfigOperation(
         pushNeedsYou: prefs.needsYou.browser,
       };
     }
-    case "assistant.update": {
+    case CONFIG_OP.ASSISTANT_UPDATE: {
       const saved = await putAssistantPrefs(env, user.id, {
         ...(patch.model !== undefined ? { model: patch.model } : {}),
         ...(patch.customInstructions !== undefined
@@ -546,8 +643,10 @@ export async function applyInstanceConfigOperation(
       return saved as unknown as Record<string, unknown>;
     }
     case CONFIG_OP.SPACES_CREATE: {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
       const space = await createSpace(env, caller, {
-        name: patch.name ?? "",
+        name: parseSpaceName(patch.name ?? ""),
         allMembersRole: null,
         publicLinks: patch.publicLinks ?? true,
         addMe: true,
@@ -555,13 +654,17 @@ export async function applyInstanceConfigOperation(
       return { space };
     }
     case CONFIG_OP.SPACES_UPDATE: {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
       if (!targetId) throw new ApiError("bad_request", "Missing space id.");
       const space = await patchSpace(
         env,
         caller,
         targetId,
         {
-          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.name !== undefined
+            ? { name: parseSpaceName(patch.name) }
+            : {}),
           ...(patch.publicLinks !== undefined
             ? { publicLinks: patch.publicLinks }
             : {}),
@@ -571,6 +674,8 @@ export async function applyInstanceConfigOperation(
       return { space };
     }
     case CONFIG_OP.SPACES_SET_MEMBER: {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
       if (!targetId || !patch.userId || !patch.spaceRole)
         throw new ApiError("bad_request", "Missing space member details.");
       const member = await putSpaceMember(
@@ -584,12 +689,15 @@ export async function applyInstanceConfigOperation(
       return { member };
     }
     case CONFIG_OP.SPACES_REMOVE_MEMBER: {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
       if (!targetId || !patch.userId)
         throw new ApiError("bad_request", "Missing space member details.");
       await deleteSpaceMember(env, caller, targetId, patch.userId, exec);
       return { removed: true, spaceId: targetId, userId: patch.userId };
     }
     case CONFIG_OP.MEMBERS_INVITE: {
+      requireTeamPlan(planOfMember(user), { invite: true });
       if (!patch.email || !patch.role || isOwnerRole(patch.role)) {
         throw new ApiError("bad_request", "Invalid member invite details.");
       }
@@ -608,6 +716,24 @@ export async function applyInstanceConfigOperation(
       ) {
         throw new ApiError("bad_request", "Invalid role update details.");
       }
+      const members = await listMembers(env);
+      const target = members.find((m) => m.id === targetId);
+      if (!target) throw new ApiError("not_found", "Member not found.");
+      if (isOwnerRole(target.role)) {
+        throw new ApiError(
+          "forbidden",
+          "Workspace ownership changes require direct browser security controls.",
+        );
+      }
+      if (
+        !orgCan(user, "members.manageAdmins", { cap }) &&
+        (isAdminRole(patch.role) || isAdminOrOwnerRole(target.role))
+      ) {
+        throw new ApiError(
+          "forbidden",
+          "Only the workspace owner can change admin roles.",
+        );
+      }
       const updated = await patchMember(
         env,
         targetId,
@@ -617,7 +743,7 @@ export async function applyInstanceConfigOperation(
       );
       return { member: updated };
     }
-    case "sharing.update_settings": {
+    case CONFIG_OP.SHARING_UPDATE_SETTINGS: {
       const updated = await patchSettings(
         env,
         {
@@ -632,13 +758,52 @@ export async function applyInstanceConfigOperation(
       );
       return { settings: updated };
     }
-    case "billing.update_auto_reload": {
+    case CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD: {
+      await requireHostedAiBillingEnabled(env, user, exec);
       const credits = await getAiCreditsView(env);
+      const currentPackUsd = credits.autoReload.packUsd;
+      const nextEnabled = patch.autoReloadEnabled ?? credits.autoReload.enabled;
+      if (
+        nextEnabled &&
+        patch.packUsd === undefined &&
+        !isAiCreditPackUsd(currentPackUsd)
+      ) {
+        throw new ApiError(
+          "bad_request",
+          "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
+          { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+        );
+      }
+      const nextPackUsd = patch.packUsd ?? currentPackUsd;
+      const nextThreshold =
+        patch.thresholdMicroUsd ?? credits.autoReload.thresholdMicroUsd;
+      const nextMonthlyCap =
+        patch.monthlyCapMicroUsd ?? credits.autoReload.monthlyCapMicroUsd;
+      if (nextEnabled && nextMonthlyCap < nextPackUsd * MICRO_USD_PER_USD) {
+        throw new ApiError(
+          "bad_request",
+          "monthlyCapMicroUsd must be at least one reload pack",
+          { path: "monthlyCapMicroUsd" },
+        );
+      }
+      // Keep retired $5/$20 rows wire-safe on disable (matching routes/billing.ts, #5420).
+      if (billingActive(env)) {
+        const wirePackUsd = isAiCreditPackUsd(nextPackUsd)
+          ? nextPackUsd
+          : AI_CREDIT_AUTO_RELOAD_DEFAULTS.packUsd;
+        await syncAutoReloadToBilling(env, {
+          enabled: nextEnabled,
+          thresholdMicroUsd: nextThreshold,
+          packUsd: wirePackUsd,
+          monthlyCapMicroUsd: nextMonthlyCap,
+          userId: user.id,
+        });
+      }
       const saved = await updateAutoReloadConfig(env, {
-        enabled: patch.autoReloadEnabled ?? credits.autoReload.enabled,
-        packUsd: patch.packUsd,
-        thresholdMicroUsd: patch.thresholdMicroUsd,
-        monthlyCapMicroUsd: patch.monthlyCapMicroUsd,
+        enabled: nextEnabled,
+        thresholdMicroUsd: nextThreshold,
+        ...(patch.packUsd !== undefined ? { packUsd: patch.packUsd } : {}),
+        monthlyCapMicroUsd: nextMonthlyCap,
       });
       return { autoReload: saved };
     }

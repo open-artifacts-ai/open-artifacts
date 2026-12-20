@@ -60,6 +60,9 @@ export function registerInstanceConfigTools(
         const res = await proposeInstanceChange(t.env, t.user, input, {
           exec: t.exec,
           isBuiltinAssistant: false,
+          ...(t.oauthScopes !== undefined
+            ? { oauthScopes: t.oauthScopes }
+            : {}),
         });
         const status = typeof res.status === "string" ? res.status : "done";
         return ok(`Configuration change ${input.operation}: ${status}.`, res);

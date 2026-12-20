@@ -85,6 +85,8 @@ export type McpContext = {
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
   tokenScope?: TokenScope;
+  /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
+  oauthScopes?: readonly string[];
   /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
   credential?: MemoryCredential;
   /** Validated harness kind from X-OA-Agent-Link-Kind (if present on linked proxy calls). */

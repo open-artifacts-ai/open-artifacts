@@ -697,4 +697,255 @@ describe("OA Instance Config MCP (#5431)", () => {
       );
     }
   });
+
+  it("R2 security regressions: actor-scoped requestId, owner target refusal, pre-validation flag gate, workspaceWrites, start_oauth taint, dual toggle, secrets in arrays, name validation, section match, and OAuth scopes", async () => {
+    const { user: ownerA } = await makeUser("owner");
+    const { user: ownerB } = await makeUser("owner");
+    const { user: member } = await makeUser("member");
+
+    // 1. Cross-user requestId isolation + same-user conflicting reuse -> 409.
+    const sharedReqId = `shared_${newId()}`;
+    const askA = await proposeInstanceChange(envOn, ownerA, {
+      section: "sharing",
+      operation: "sharing.update_settings",
+      patch: { defaultVisibility: "team" },
+      reason: "owner A change",
+      requestId: sharedReqId,
+    });
+    const askB = await proposeInstanceChange(envOn, ownerB, {
+      section: "sharing",
+      operation: "sharing.update_settings",
+      patch: { defaultVisibility: "private" },
+      reason: "owner B change",
+      requestId: sharedReqId,
+    });
+    expect(askA.systemAskId).not.toBe(askB.systemAskId);
+    await expectApiError(
+      proposeInstanceChange(envOn, ownerA, {
+        section: "sharing",
+        operation: "sharing.update_settings",
+        patch: { defaultVisibility: "private" },
+        reason: "conflicting reuse",
+        requestId: sharedReqId,
+      }),
+      "conflict",
+    );
+
+    // 2. members.set_role targeting an owner is Tier 3 forbidden.
+    await expectApiError(
+      proposeInstanceChange(envOn, ownerA, {
+        section: "members",
+        operation: "members.set_role",
+        targetId: ownerB.id,
+        patch: { role: "member" },
+        reason: "cannot demote owner",
+        requestId: `req_own_${newId()}`,
+      }),
+      "forbidden",
+    );
+
+    // 3. Section/operation mismatch rejected.
+    await expectApiError(
+      proposeInstanceChange(envOn, ownerA, {
+        section: "profile",
+        operation: "sharing.update_settings",
+        patch: { defaultVisibility: "private" },
+        reason: "wrong section",
+        requestId: `req_sec_${newId()}`,
+      }),
+      "bad_request",
+    );
+
+    // 4. DisplayNameSchema & SpaceNameSchema enforced.
+    await expectApiError(
+      proposeInstanceChange(envOn, member, {
+        section: "profile",
+        operation: "profile.update",
+        patch: { displayName: "Alex\u202e" },
+        reason: "bidi char",
+        requestId: `req_dn_${newId()}`,
+      }),
+      "bad_request",
+    );
+    await expectApiError(
+      proposeInstanceChange(envOn, ownerA, {
+        section: "spaces",
+        operation: "spaces.create",
+        patch: { name: "Personal" },
+        reason: "reserved space name",
+        requestId: `req_sp_${newId()}`,
+      }),
+      "space_name_reserved",
+    );
+
+    // 5. Dual connector toggle rejected.
+    await expectApiError(
+      manageConnectors(envOn, member, {
+        action: "toggle",
+        connectorId: "conn_1",
+        assistantKey: "hosted:assistant",
+        enabled: true,
+        writePolicy: "read_only",
+      }),
+      "bad_request",
+    );
+
+    // 6. start_oauth escalates to passkey SystemAsk when afterRead === true.
+    const oauthTainted = await manageConnectors(
+      envOn,
+      member,
+      {
+        action: "start_oauth",
+        presetId: "linear",
+      },
+      { afterRead: true },
+    );
+    expect(oauthTainted.status).toBe("confirmation_required");
+    expect(oauthTainted.confirm).toBe("passkey");
+
+    // 7. assertNoSecretFields recurses arrays and matches case-insensitively.
+    expect(() =>
+      assertNoSecretFields({ items: [{ APIKEY: "secret-123" }] }),
+    ).toThrow(ApiError);
+    expect(() => assertNoSecretFields({ BearerToken: "tok" })).toThrow(
+      ApiError,
+    );
+
+    // 8. Pre-validation flag-off check hides secret/schema errors behind not_found.
+    const offEffects = {
+      postedComments: [],
+      published: [],
+      editedDocs: [],
+      savedMemories: 0,
+      workspaceWrites: 0,
+    };
+    const offRes = await executeInstanceConfigTool(
+      {
+        env: envOff,
+        user: ownerA,
+        caller: { kind: "user", user: ownerA, via: "session", cap: null },
+        agent: { label: "Assistant", product: "Assistant", version: null },
+        images: { add: () => undefined, flush: () => undefined },
+        effects: offEffects,
+      } as unknown as Parameters<typeof executeInstanceConfigTool>[0],
+      "manage_connectors",
+      { action: "stage_custom", bearerToken: "sk-leak-probe" },
+      { afterRead: false },
+    );
+    expect(offRes.ok).toBe(false);
+    expect(offRes.output.error).toBe("not_found");
+    expect(offEffects.workspaceWrites).toBe(0);
+
+    // 9. workspaceWrites increments ONLY on successful mutating/staging calls.
+    const onEffects = {
+      postedComments: [],
+      published: [],
+      editedDocs: [],
+      savedMemories: 0,
+      workspaceWrites: 0,
+    };
+    const toolCtx = {
+      env: envOn,
+      user: ownerA,
+      caller: { kind: "user", user: ownerA, via: "session", cap: null },
+      agent: { label: "Assistant", product: "Assistant", version: null },
+      images: { add: () => undefined, flush: () => undefined },
+      effects: onEffects,
+    } as unknown as Parameters<typeof executeInstanceConfigTool>[0];
+
+    const readRes = await executeInstanceConfigTool(
+      toolCtx,
+      "inspect_instance_config",
+      { section: "profile" },
+      { afterRead: false },
+    );
+    expect(readRes.ok).toBe(true);
+    expect(onEffects.workspaceWrites).toBe(0);
+
+    const listRes = await executeInstanceConfigTool(
+      toolCtx,
+      "manage_connectors",
+      { action: "list" },
+      { afterRead: false },
+    );
+    expect(listRes.ok).toBe(true);
+    expect(onEffects.workspaceWrites).toBe(0);
+
+    const failRes = await executeInstanceConfigTool(
+      toolCtx,
+      "propose_instance_change",
+      {
+        section: "security",
+        operation: "member.erase",
+        patch: {},
+        reason: "should fail",
+        requestId: `req_fail_${newId()}`,
+      },
+      { afterRead: false },
+    );
+    expect(failRes.ok).toBe(false);
+    expect(onEffects.workspaceWrites).toBe(0);
+
+    const stageRes = await executeInstanceConfigTool(
+      toolCtx,
+      "propose_instance_change",
+      {
+        section: "sharing",
+        operation: "sharing.update_settings",
+        patch: { defaultVisibility: "team" },
+        reason: "should count write",
+        requestId: `req_wr_${newId()}`,
+      },
+      { afterRead: false },
+    );
+    expect(stageRes.ok).toBe(true);
+    expect(onEffects.workspaceWrites).toBe(1);
+
+    // 10. External OAuth scopes check admin:config vs missing scope.
+    await expectApiError(
+      proposeInstanceChange(
+        envOn,
+        ownerA,
+        {
+          section: "sharing",
+          operation: "sharing.update_settings",
+          patch: { defaultVisibility: "private" },
+          reason: "missing admin scope",
+          requestId: `req_nosc_${newId()}`,
+        },
+        { isBuiltinAssistant: false, oauthScopes: ["mcp:read"] },
+      ),
+      "insufficient_scope",
+    );
+    const withScope = await proposeInstanceChange(
+      envOn,
+      ownerA,
+      {
+        section: "sharing",
+        operation: "sharing.update_settings",
+        patch: { defaultVisibility: "private" },
+        reason: "has admin:config scope",
+        requestId: `req_yesc_${newId()}`,
+      },
+      { isBuiltinAssistant: false, oauthScopes: ["admin:config"] },
+    );
+    expect(withScope.status).toBe("confirmation_required");
+
+    // 11. Billing auto-reload requires agents.hosted_ai ON.
+    const envNoAi = {
+      ...envOn,
+      FLAG_OVERRIDES:
+        "mcp.instance_config=true,asks.system=true,ai.connectors=true,agents.hosted_ai=false",
+    };
+    await expectApiError(
+      proposeInstanceChange(envNoAi, ownerA, {
+        section: "billing",
+        operation: "billing.update_auto_reload",
+        patch: { autoReloadEnabled: true, packUsd: 10 },
+        reason: "hosted ai off",
+        requestId: `req_noai_${newId()}`,
+      }),
+      "not_found",
+    );
+  });
 });

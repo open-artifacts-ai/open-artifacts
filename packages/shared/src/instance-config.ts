@@ -138,6 +138,25 @@ export const SECRET_FIELD_NAMES: ReadonlySet<string> = new Set([
   "refresh_token",
 ]);
 
+export const SECRET_FIELD_NAMES_LOWER: ReadonlySet<string> = new Set(
+  [...SECRET_FIELD_NAMES].map((k) => k.toLowerCase()),
+);
+
+/** Canonical section for each supported Tier 1/2 operation. */
+export const OPERATION_SECTION: Readonly<Record<string, string>> = {
+  [CONFIG_OP.PROFILE_UPDATE]: "profile",
+  [CONFIG_OP.NOTIFICATIONS_UPDATE]: "notifications",
+  [CONFIG_OP.ASSISTANT_UPDATE]: "assistant",
+  [CONFIG_OP.SPACES_CREATE]: "spaces",
+  [CONFIG_OP.SPACES_UPDATE]: "spaces",
+  [CONFIG_OP.SPACES_SET_MEMBER]: "spaces",
+  [CONFIG_OP.SPACES_REMOVE_MEMBER]: "spaces",
+  [CONFIG_OP.MEMBERS_INVITE]: "members",
+  [CONFIG_OP.MEMBERS_SET_ROLE]: "members",
+  [CONFIG_OP.SHARING_UPDATE_SETTINGS]: "sharing",
+  [CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD]: "billing",
+};
+
 const RequestIdSchema = z
   .string()
   .trim()
@@ -200,7 +219,6 @@ export const InstanceConfigPatchSchema = z.strictObject({
   // notifications
   emailEnabled: z.boolean().optional(),
   pushNeedsYou: z.boolean().optional(),
-  pushUpdates: z.boolean().optional(),
   // assistant
   model: HostedAiModelSchema.optional(),
   customInstructions: z.string().max(ASSISTANT_INSTRUCTIONS_MAX).optional(),
