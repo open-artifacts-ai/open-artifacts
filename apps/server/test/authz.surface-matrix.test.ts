@@ -890,6 +890,7 @@ describe("personal connectors and watches require a browser session", () => {
               BASE +
                 path
                   .replace(":id", "test")
+                  .replace(":token", "probe_token_1234567890123456")
                   .replace(":assistantKey", "hosted%3Aassistant"),
               {
                 method,
