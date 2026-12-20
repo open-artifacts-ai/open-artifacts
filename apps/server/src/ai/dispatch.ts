@@ -1,5 +1,7 @@
 import {
+  type AnchorInput,
   COMMENT_BODY_MAX,
+  COMMENT_DELETED_BODY,
   HOSTED_AI_DEFAULT_MODEL,
   type HostedAiAskInput,
   type HostedAiAskResult,
@@ -7,8 +9,16 @@ import {
   type HostedAiDraftResult,
   type Member,
 } from "@oa/shared";
-import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
+import {
+  callerOf,
+  canCtx,
+  capOfCaller,
+  meetsLevel,
+  planOfMember,
+  publishTarget,
+} from "../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
@@ -16,6 +26,7 @@ import {
   authorizePage,
   broadcastAiStatus,
   enqueueHostedAiCommentReply,
+  folderTarget,
   mintHostedAiJobCaller,
   type PageProof,
   type RequestCaller,
@@ -26,12 +37,16 @@ import {
   addThread,
   type CommentViewer,
   type CommentWho,
+  listThread,
 } from "../services/comments.js";
+import { isFoldersEnabled } from "../services/folders.js";
 import { isOutsideUser } from "../services/mention-guards.js";
+import { requireSpaces } from "../services/spaces.js";
+import { BUS_ACK, type BusPeerMessage, busCaller } from "./bus.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import { type HostedAiStatusUpdate, runHostedAiTurn } from "./loop.js";
 import type { HostedAiMeter } from "./meter-types.js";
-import { wrapUntrustedContent } from "./tools.js";
+import { type HostedAiToolSideEffects, wrapUntrustedContent } from "./tools.js";
 
 /** Optional test-only callback sink for observing waitUntil tasks without storing Promises in module scope. */
 let taskObserver: ((task: Promise<unknown>) => void) | null = null;
@@ -57,7 +72,7 @@ export function trackHostedAiTask(
 
 function clipCommentBody(text: string): string {
   const trimmed = text.trim();
-  if (!trimmed) return "Done.";
+  if (!trimmed) return "I couldn't finish this request. Please try again.";
   return trimmed.length <= COMMENT_BODY_MAX
     ? trimmed
     : `${trimmed.slice(0, COMMENT_BODY_MAX - 1)}…`;
@@ -68,6 +83,92 @@ function deriveDraftTitle(prompt: string): string {
   const cleaned = firstLine.replace(/^#+\s*/, "").trim();
   if (!cleaned) return "Untitled Draft";
   return cleaned.length <= 80 ? cleaned : `${cleaned.slice(0, 77).trim()}...`;
+}
+
+// Read exactly the active thread through the agent view. A later comment can
+// already be present when a queued job starts. Never turn it into this request.
+async function threadContext(args: {
+  env: Env;
+  user: Member;
+  caller: RequestCaller;
+  artifactId: string;
+  threadId: string;
+  commentId?: string;
+  anchor?: AnchorInput;
+  model?: string;
+  prompt: string;
+}): Promise<string[]> {
+  const { env, user, caller, artifactId, threadId, commentId, prompt } = args;
+  const proof = await authorizePage(env, caller, artifactId, "comments.read");
+  if (proof.artifact.comments !== 1)
+    throw new ApiError("comments_off", "Comments are off for this page.");
+  const viewer: CommentViewer = {
+    userId: user.id,
+    short: null,
+    agent: hostedAiAgentAttr(args.model),
+    caller,
+    capped: capsReads(capOfCaller(caller)),
+    guest: false,
+    moderator: can(
+      proof.level,
+      "comments.moderate",
+      canCtx(caller, proof.artifact),
+    ),
+  };
+  const { threads } = await listThread(
+    env,
+    artifactId,
+    viewer,
+    threadId,
+    undefined,
+    { skipBus: true },
+  );
+  const thread = threads[0];
+  if (!thread) throw new ApiError("not_found", "Thread unavailable.");
+  const comments = thread.comments;
+  let end = comments.length;
+  if (commentId) {
+    end = comments.findIndex((c) => c.id === commentId);
+    if (
+      end < 0 ||
+      (comments[end].body === COMMENT_DELETED_BODY && !comments[end].typed)
+    )
+      throw new ApiError("not_found", "Comment unavailable.");
+  } else {
+    // Older queued jobs did not store their triggering comment ID.
+    for (let i = comments.length - 1; i >= 0; i--) {
+      const c = comments[i];
+      if (c.author.kind === "user" && c.author.me && c.body === prompt) {
+        end = i;
+        break;
+      }
+    }
+  }
+  const recent = comments.slice(Math.max(0, end - 6), end).map((c) => ({
+    id: c.id,
+    author: c.author.name,
+    kind: c.author.kind,
+    me: c.author.me,
+    typed: c.typed,
+    body: c.body.slice(0, 1200),
+    truncated: c.body.length > 1200,
+  }));
+  return [
+    "Your final text posts once in this thread. Use add_comment only for an Ask, an authorized mention or a separate requested thread. Use list_comments with this thread ID if more context is needed.",
+    "Invoking user: " +
+      wrapUntrustedContent("user_name", user.name || user.handle || "Member"),
+    "Selection or pin: " +
+      wrapUntrustedContent(
+        "thread_anchor",
+        JSON.stringify(args.anchor ?? thread.anchor),
+      ),
+    ...(recent.length
+      ? [
+          "Prior comments, oldest first: " +
+            wrapUntrustedContent("thread_history", JSON.stringify(recent)),
+        ]
+      : []),
+  ];
 }
 
 /**
@@ -82,6 +183,7 @@ export async function runHostedAiAsk(args: {
   caller: RequestCaller;
   proof: PageProof<"comments.write">;
   input: HostedAiAskInput;
+  interactive?: boolean;
   exec?: Pick<ExecutionContext, "waitUntil">;
   meter?: HostedAiMeter | null;
   now?: () => number;
@@ -116,7 +218,7 @@ export async function runHostedAiAsk(args: {
     kind: "user",
     id: user.id,
     agent: null,
-    typed: true,
+    typed: args.interactive === true,
   };
   const after = {
     version: artifact.currentVersion,
@@ -125,8 +227,9 @@ export async function runHostedAiAsk(args: {
 
   // Record the user's prompt in the thread.
   let threadId = input.threadId;
+  let commentId: string | undefined;
   if (threadId) {
-    await addReply(
+    const trigger = await addReply(
       env,
       artifact.id,
       threadId,
@@ -136,6 +239,7 @@ export async function runHostedAiAsk(args: {
       {},
       { moderator, after },
     );
+    commentId = trigger.id;
   } else {
     const created = await addThread(
       env,
@@ -150,6 +254,7 @@ export async function runHostedAiAsk(args: {
       { moderator, after },
     );
     threadId = created.id;
+    commentId = created.comments[0]?.id;
   }
 
   const turn = await runHostedAiTurn({
@@ -162,6 +267,7 @@ export async function runHostedAiAsk(args: {
     exec,
     artifactId: artifact.id,
     imagePage: artifact.format === "image",
+    triggerId: commentId,
     threadId,
     meter,
     now,
@@ -170,7 +276,18 @@ export async function runHostedAiAsk(args: {
       `- Target page title: ${wrapUntrustedContent("page_title", artifact.title)}`,
       `- Target page format: ${artifact.format}`,
       `- Active comment thread ID: ${threadId}`,
-      "- Use `get_artifact` to inspect the page if needed, `edit_doc` for Live Doc edits, and `add_comment` if you want to post an Ask card.",
+      ...(await threadContext({
+        env,
+        user,
+        caller,
+        artifactId: artifact.id,
+        threadId,
+        commentId,
+        anchor: input.anchor,
+        model: input.model,
+        prompt: input.prompt,
+      })),
+      "Read the selection in context. Suggest edits to existing prose with suggest:true. Draft directly in an empty Doc.",
     ],
     onStatus: (status) => broadcastAiStatus(env, proof, status),
   });
@@ -240,10 +357,31 @@ export async function runHostedAiDraft(args: {
       "Only team members can draft with @Assistant.",
     );
   }
+  // Check explicit destinations before spending credits. Publish still
+  // checks the live rights and destination at the actual write.
+  let spaceId = input.spaceId;
+  if (input.folderId) {
+    if (!(await isFoldersEnabled(env, callerOf(user), exec)))
+      throw new ApiError("not_found", "Not found");
+    spaceId = (await folderTarget(env, user, input.folderId, spaceId)).spaceId;
+  }
+  if (spaceId && spaceId !== user.id) {
+    requireSpaces(env);
+    requireTeamPlan(planOfMember(user));
+    await publishTarget(env, callerOf(user), spaceId, "create");
+  }
   const requestedFormat = input.format ?? "markdown";
   const requestedVisibility = input.visibility ?? "private";
   const titleHint = input.title ?? deriveDraftTitle(input.prompt);
 
+  const draftTarget = {
+    title: titleHint,
+    format: requestedFormat,
+    visibility: requestedVisibility,
+    ...(spaceId ? { spaceId } : {}),
+    ...(input.folderId ? { folderId: input.folderId } : {}),
+    message: "Drafted with @Assistant",
+  };
   const turn = await runHostedAiTurn({
     env,
     user,
@@ -251,35 +389,36 @@ export async function runHostedAiDraft(args: {
     prompt: input.prompt,
     model: input.model,
     entryPoint: "draft",
+    draftTarget,
     exec,
     meter,
     now,
     contextLines: [
       `- Task: Draft a new v1 page for the invoking user.`,
       `- Requested format: ${requestedFormat}`,
-      `- Suggested title: ${titleHint}`,
+      `- Suggested title: ${wrapUntrustedContent("draft_title", titleHint)}`,
       `- Visibility: ${requestedVisibility} (never public)`,
       ...(input.spaceId ? [`- Target spaceId: ${input.spaceId}`] : []),
       ...(input.folderId ? [`- Target folderId: ${input.folderId}`] : []),
-      "- You may consult the user's Private Memory or existing workspace pages first, then call `publish_artifact` to create the v1 page or return the drafted content directly.",
+      "- Call publish_artifact with the page content. Without tool calls you may instead return only the raw page content. Omit chat, preambles and code fences.",
     ],
   });
 
   let created = turn.effects.published[0];
   if (!created) {
+    // Once tools participate, the closing reply can be an error, a refusal
+    // or a summary. Only a successful explicit create can finish that draft.
+    if (turn.stoppedReason !== "completed" || turn.toolCalls.length) {
+      throw new ApiError(
+        "ai_unavailable",
+        "The draft was incomplete. Please try again.",
+      );
+    }
     const agentAttr = hostedAiAgentAttr(turn.model);
     const pub = await publish(
       env,
       user,
-      {
-        title: titleHint,
-        format: requestedFormat,
-        content: turn.reply,
-        visibility: requestedVisibility,
-        ...(input.spaceId ? { spaceId: input.spaceId } : {}),
-        ...(input.folderId ? { folderId: input.folderId } : {}),
-        message: "Drafted with @Assistant",
-      },
+      { ...draftTarget, content: turn.reply },
       agentAttr,
       exec,
       "any",
@@ -316,6 +455,7 @@ export async function executeHostedAiCommentReplyJob(args: {
   env: Env;
   artifactId: string;
   threadId: string;
+  commentId?: string;
   userId: string;
   prompt: string;
   exec?: Pick<ExecutionContext, "waitUntil">;
@@ -340,19 +480,9 @@ export async function executeHostedAiCommentReplyJob(args: {
     return false;
   }
   if (proof.artifact.comments !== 1) return false;
-  const moderator = can(
-    proof.level,
-    "comments.moderate",
-    canCtx(caller, proof.artifact),
-  );
-  const after = {
-    version: proof.artifact.currentVersion,
-    ...(exec ? { ctx: exec } : {}),
-  };
-
   let replyText: string;
   let model: string = HOSTED_AI_DEFAULT_MODEL;
-  let postedAlready = false;
+  const postedComments: HostedAiToolSideEffects["postedComments"] = [];
 
   try {
     const turn = await runHostedAiTurn({
@@ -361,7 +491,9 @@ export async function executeHostedAiCommentReplyJob(args: {
       caller,
       prompt,
       entryPoint: "comment_mention",
+      postedComments,
       imagePage: proof.artifact.format === "image",
+      triggerId: args.commentId,
       exec,
       artifactId,
       threadId,
@@ -370,48 +502,117 @@ export async function executeHostedAiCommentReplyJob(args: {
       contextLines: [
         `- Mentioned in comment thread ${threadId} on page ${artifactId} (format: ${proof.artifact.format}).`,
         `- Page title: ${wrapUntrustedContent("page_title", proof.artifact.title)}`,
-        "- Use tools as needed to read the page, edit the Live Doc, check memory, or post an Ask card.",
+        ...(await threadContext({
+          env,
+          user,
+          caller,
+          artifactId,
+          threadId,
+          commentId: args.commentId,
+          prompt,
+        })),
       ],
       onStatus:
         args.onStatus ?? ((status) => broadcastAiStatus(env, proof, status)),
     });
     replyText = turn.reply;
     model = turn.model;
-    postedAlready = turn.effects.postedComments.some(
-      (c) => c.artifactId === artifactId && c.threadId === threadId,
-    );
   } catch (err) {
     if (
       err instanceof ApiError &&
-      (err.code === "ai_unavailable" ||
-        err.code === "insufficient_credits" ||
-        err.code === "hosted_ai_credits_exhausted")
-    ) {
-      replyText = err.message;
-    } else {
-      logWarn("hosted_ai_comment_reply_failed", err, {
-        artifactId,
-        threadId,
-      });
+      ["forbidden", "not_found", "comments_off", "unauthorized"].includes(
+        err.code,
+      )
+    )
       return false;
+    if (
+      err instanceof ApiError &&
+      (err.code === "insufficient_credits" ||
+        err.code === "hosted_ai_credits_exhausted" ||
+        err.code === "ai_unavailable")
+    ) {
+      replyText =
+        err.code === "ai_unavailable"
+          ? "Assistant is temporarily unavailable. Try again in a moment."
+          : "There are not enough AI credits for this request. Check the workspace balance before trying again.";
+    } else if (err instanceof ApiError && err.code === "rate_limited") {
+      replyText = "Too many requests. Wait a minute and try again.";
+    } else {
+      logWarn(
+        "hosted_ai_comment_reply_failed",
+        err instanceof Error ? err.name : "unknown",
+        { artifactId, threadId },
+      );
+      replyText =
+        "I couldn't finish this request. Check for changes before trying again.";
     }
   }
 
-  if (postedAlready) return true;
+  if (
+    postedComments.some(
+      (c) => c.artifactId === artifactId && c.threadId === threadId,
+    )
+  )
+    return true;
 
+  return postJobReply(
+    { env, userId, artifactId, threadId, exec },
+    model,
+    replyText,
+  );
+}
+
+async function postJobReply(
+  target: {
+    env: Env;
+    userId: string;
+    artifactId: string;
+    threadId: string;
+    exec?: Pick<ExecutionContext, "waitUntil">;
+  },
+  model: string,
+  replyText: string,
+): Promise<boolean> {
+  const { env, userId, artifactId, threadId, exec } = target;
+  // A turn may outlive access or the feature flag. Never write an error (or
+  // a successful answer) using the stale permission snapshot.
+  const current = await mintHostedAiJobCaller(env, userId);
+  if (!current || !(await isHostedAiEnabled(env, current.user, exec)))
+    return false;
+  let proof: PageProof<"comments.write">;
+  try {
+    proof = await authorizePage(
+      env,
+      current.caller,
+      artifactId,
+      "comments.write",
+    );
+  } catch {
+    return false;
+  }
+  if (proof.artifact.comments !== 1) return false;
+  const moderator = can(
+    proof.level,
+    "comments.moderate",
+    canCtx(current.caller, proof.artifact),
+  );
+  const after = {
+    version: proof.artifact.currentVersion,
+    ...(exec ? { ctx: exec } : {}),
+  };
   const agentAttr = hostedAiAgentAttr(model);
   const agentWho: CommentWho = {
     kind: "user",
-    id: user.id,
+    id: userId,
     agent: agentAttr,
   };
   const agentViewer: CommentViewer = {
-    userId: user.id,
+    userId,
     short: null,
     guest: false,
-    capped: capsReads(capOfCaller(caller)),
+    capped: capsReads(capOfCaller(current.caller)),
     moderator,
-    caller,
+    caller: current.caller,
     agent: agentAttr,
   };
   await addReply(
@@ -439,6 +640,7 @@ export function scheduleHostedAiCommentReply(args: {
   caller: RequestCaller;
   artifactId: string;
   threadId: string;
+  commentId?: string;
   prompt: string;
   exec?: Pick<ExecutionContext, "waitUntil">;
 }): void {
@@ -447,10 +649,27 @@ export function scheduleHostedAiCommentReply(args: {
     artifactId,
     threadId,
     userId: user.id,
+    commentId: args.commentId,
     prompt,
   });
   if (enqueued) {
-    trackHostedAiTask(enqueued, exec);
+    // An RPC error can mean a lost response. Report uncertainty without
+    // retrying a possibly committed turn or charging for another model call.
+    trackHostedAiTask(
+      enqueued.catch(async (err) => {
+        logWarn(
+          "hosted_ai_enqueue_failed",
+          err instanceof Error ? err.name : "unknown",
+          { artifactId, threadId },
+        );
+        await postJobReply(
+          { env, userId: user.id, artifactId, threadId, exec },
+          HOSTED_AI_DEFAULT_MODEL,
+          "I couldn't confirm this request was queued. Check for a reply before trying again.",
+        );
+      }),
+      exec,
+    );
     return;
   }
   const fallback = executeHostedAiCommentReplyJob({
@@ -458,8 +677,75 @@ export function scheduleHostedAiCommentReply(args: {
     artifactId,
     threadId,
     userId: user.id,
+    commentId: args.commentId,
     prompt,
     exec,
   });
   trackHostedAiTask(fallback, exec);
+}
+
+/** One terminal hop. Only server-held correlation can select a destination.
+ * No peer-supplied argument (including an apparent Ask answer) is dispatched. */
+export async function runBusPeerTurn(
+  env: Env,
+  auth: NonNullable<Awaited<ReturnType<typeof mintHostedAiJobCaller>>>,
+  message: BusPeerMessage,
+  origin: { artifactId: string; threadId: string },
+  onAdmitted: () => void,
+) {
+  const { user, caller } = auth;
+  const turn = await runHostedAiTurn({
+    env,
+    user,
+    caller,
+    entryPoint: "bus_peer",
+    prompt: wrapUntrustedContent(`bus_peer:${message.from}`, message.text),
+    artifactId: origin.artifactId,
+    threadId: origin.threadId,
+    reasoningEffort: "low",
+    maxSteps: 1,
+    tokenBudget: 4096,
+    wallClockBudgetMs: 20000,
+    onAdmitted,
+  });
+  if (
+    turn.stoppedReason !== "completed" ||
+    /^SKIP[.! ]*$/i.test(turn.reply) ||
+    BUS_ACK.test(turn.reply)
+  )
+    return;
+  const fresh = await busCaller(env, user.id);
+  if (!fresh) return;
+  const { artifactId, threadId } = origin;
+  const proof = await authorizePage(
+    env,
+    fresh.caller,
+    artifactId,
+    "comments.write",
+  );
+  if (proof.artifact.comments !== 1) return;
+  const moderator = can(
+    proof.level,
+    "comments.moderate",
+    canCtx(fresh.caller, proof.artifact),
+  );
+  const agent = hostedAiAgentAttr(turn.model);
+  await addReply(
+    env,
+    artifactId,
+    threadId,
+    { kind: "user", id: user.id, agent },
+    {
+      userId: user.id,
+      short: null,
+      guest: false,
+      capped: capsReads(capOfCaller(fresh.caller)),
+      moderator,
+      caller: fresh.caller,
+      agent,
+    },
+    clipCommentBody(`Update from ${message.from}: ${turn.reply}`),
+    {},
+    { moderator, after: { version: proof.artifact.currentVersion } },
+  );
 }

@@ -1,5 +1,6 @@
 import {
   AGENT_ACTIONS_FLAG,
+  AI_ASSISTANT_WATCHES_FLAG,
   AI_CONNECTORS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
@@ -526,6 +527,18 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "POST /api/v1/artifacts": {
     org: "artifact.create",
+  },
+  "GET /api/v1/ai/watches": {
+    org: "mcp.connect",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_ASSISTANT_WATCHES_FLAG],
+  },
+  "POST /api/v1/ai/watches": {
+    org: "mcp.connect",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_ASSISTANT_WATCHES_FLAG],
+  },
+  "POST /api/v1/ai/watches/:id/stop": {
+    org: "mcp.connect",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_ASSISTANT_WATCHES_FLAG],
   },
   "GET /api/v1/ai/connectors": {
     org: "mcp.connect",
@@ -1166,6 +1179,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
  * that compare the route gate's exact fields.
  */
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
+  "GET /api/v1/ai/watches",
+  "POST /api/v1/ai/watches",
+  "POST /api/v1/ai/watches/:id/stop",
   "GET /api/v1/ai/connectors",
   "POST /api/v1/ai/connectors",
   "POST /api/v1/ai/connectors/test",

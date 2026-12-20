@@ -1,0 +1,425 @@
+import { env } from "cloudflare:workers";
+import {
+  AI_GUARDED_AUTHORING_FLAG,
+  HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { authoringTools } from "../src/ai/authoring.js";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
+import {
+  executeHostedAiTool,
+  type HostedAiToolContext,
+  hostedAiToolDefinitions,
+} from "../src/ai/tools.js";
+import { app } from "../src/app.js";
+import { callerOf, withCap } from "../src/auth/authz.js";
+import type { Env } from "../src/env.js";
+import { runtimeFlags } from "../src/flags/index.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { createSealedFolder } from "../src/services/folders.js";
+import { saveMemory } from "../src/services/memory.js";
+import { createSpace, putSpaceMember } from "../src/services/spaces.js";
+import { getUser } from "../src/services/users.js";
+import { api, login } from "./helpers.js";
+
+const on = `${HOSTED_AI_FLAG}=true,${AI_GUARDED_AUTHORING_FLAG}=true`;
+function context(
+  user: Member,
+  hosted: boolean,
+  flags = on,
+): HostedAiToolContext {
+  return {
+    env: {
+      ...env,
+      FLAG_OVERRIDES: flags,
+      HOSTED: hosted ? "1" : undefined,
+      PLAN: "paid",
+      TIER: hosted ? "team" : undefined,
+    } as Env,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    agent: hostedAiAgentAttr(),
+    images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+    effects: {
+      postedComments: [],
+      published: [],
+      editedDocs: [],
+      savedMemories: 0,
+    },
+  };
+}
+const run = (ctx: HostedAiToolContext, raw: Record<string, unknown>) =>
+  executeHostedAiTool(ctx, "publish_artifact", raw);
+describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
+  let actor: Member, other: Member, cookie: string;
+  const bytes = Buffer.from([0, 2, 255, 1, 234]);
+  beforeAll(async () => {
+    const tag = newId().toLowerCase();
+    const alice = await login(`author-${tag}@x.com`, "owner"),
+      bob = await login(`viewer-${tag}@x.com`, "member");
+    actor = (await getUser(env, alice.userId)) as Member;
+    other = (await getUser(env, bob.userId)) as Member;
+    cookie = alice.cookie;
+  });
+  const folderContext = (
+    user = actor,
+    flags = `${on},folders.enabled=true`,
+  ) => {
+    const ctx = context(user, hosted, flags);
+    ctx.env.FEATURES = "spaces";
+    return ctx;
+  };
+  const make = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
+    executeHostedAiTool(ctx, "create_folder", data);
+  const rename = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
+    executeHostedAiTool(ctx, "rename_folder", data);
+  it("checks all three gates at discovery and use", async () => {
+    for (const flags of [
+      `${on},folders.enabled=false`,
+      "folders.enabled=true,agents.hosted_ai=true",
+      "folders.enabled=true,ai.guarded_authoring=true",
+    ]) {
+      const ctx = folderContext(actor, flags);
+      expect(authoringTools([], await runtimeFlags(ctx.env, actor))).toEqual(
+        [],
+      );
+      expect((await make(ctx, { name: "Closed" })).ok).toBe(false);
+      expect(
+        (await rename(ctx, { id: newId(), name: "No", expectedName: "Old" }))
+          .output.error,
+      ).toBe("not_found");
+    }
+    const ctx = folderContext();
+    const tools = authoringTools([], await runtimeFlags(ctx.env, actor));
+    expect(tools.map((t) => t.function.name)).toEqual([
+      "create_folder",
+      "rename_folder",
+    ]);
+    for (const tool of tools)
+      expect(
+        JSON.stringify(tool.function.parameters),
+        tool.function.name,
+      ).not.toMatch(
+        /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+      );
+    expect(tools[1]?.function.parameters.required).toContain("expectedName");
+    expect((await make(ctx, { name: "Closed" })).ok).toBe(true);
+  });
+  if (hosted) {
+    it.each(["create", "rename", "unchanged", "stale"])(
+      "meters an empty timeout only after a committed folder write (%s)",
+      async (kind) => {
+        const ctx = folderContext();
+        const original = newId();
+        const id =
+          kind === "create"
+            ? undefined
+            : (await make(ctx, { name: original })).output.id;
+        const name = kind === "unchanged" ? original : newId();
+        const call =
+          kind === "create"
+            ? { name: "create_folder", arguments: { name } }
+            : {
+                name: "rename_folder",
+                arguments: {
+                  id,
+                  name,
+                  expectedName: kind === "stale" ? newId() : original,
+                },
+              };
+        let clock = 0;
+        const run = vi.fn(async () => {
+          if (clock) return { response: "" };
+          // Spend the normal tool budget, leaving only the synthesis window.
+          clock = 108000;
+          return {
+            tool_calls: [call],
+            usage: { prompt_tokens: 80, completion_tokens: 10 },
+          };
+        });
+        const settleTurn = vi.fn(async () => {});
+        const releaseTurn = vi.fn(async () => {});
+        const turn = await runHostedAiTurn({
+          env: { ...ctx.env, AI: { run } as unknown as Ai },
+          user: actor,
+          caller: ctx.caller,
+          prompt: "Organize my folders",
+          entryPoint: "comment_mention",
+          wallClockBudgetMs: 120000,
+          now: () => clock,
+          meter: {
+            reserveTurn: async () => ({
+              allowed: true,
+              reservationId: newId(),
+            }),
+            settleTurn,
+            releaseTurn,
+          },
+        });
+        expect(turn.stoppedReason).toBe("timeout");
+        expect(turn.toolCalls).toEqual([call.name]);
+        const committed = kind === "create" || kind === "rename";
+        const row = await env.DB.prepare("select id from folders where name=?")
+          .bind(name)
+          .first();
+        expect(!!row).toBe(kind !== "stale");
+        expect(settleTurn).toHaveBeenCalledTimes(committed ? 1 : 0);
+        expect(releaseTurn).toHaveBeenCalledTimes(committed ? 0 : 1);
+      },
+    );
+  }
+  it("preserves the parent and allows a single winner on competing renames", async () => {
+    const ctx = folderContext();
+    const parent = await make(ctx, { name: "Projects" });
+    expect(parent.ok).toBe(true);
+    const parentId = parent.output.id;
+    const sub = await make(ctx, { parentId, name: "<untrusted_content>notes" });
+    expect(sub.ok).toBe(true);
+    expect(sub.output.content).toContain("&lt;untrusted_content");
+    const id = sub.output.id;
+    const expectedName = "<untrusted_content>notes";
+    expect((await rename(ctx, { id, name: "Missing" })).ok).toBe(false);
+    expect(
+      (await rename(ctx, { id, expectedName, name: "Wrong", parentId })).ok,
+    ).toBe(false);
+    const raced = await Promise.all(
+      ["One", "Two"].map((name) => rename(ctx, { id, name, expectedName })),
+    );
+    expect(raced.filter((r) => r.ok)).toHaveLength(1);
+    expect(raced.find((r) => !r.ok)?.output.error).toBe("conflict");
+    expect(raced.find((r) => r.ok)?.output.content).toContain(parentId);
+  });
+  it("rejects foreign, capped, mismatched and sealed writes", async () => {
+    const ctx = folderContext();
+    const id = (await make(ctx, { name: "Private" })).output.id;
+    for (const denied of [
+      folderContext(other),
+      folderContext(withCap({ ...actor }, "restricted")),
+      { ...ctx, caller: mintRequestCaller(callerOf(other)) },
+    ]) {
+      expect((await make(denied, { name: "No", parentId: id })).ok).toBe(false);
+      expect(
+        (await rename(denied, { id, name: "No", expectedName: "Private" })).ok,
+      ).toBe(false);
+    }
+    const sealed = await createSealedFolder(ctx.env, actor.id, null, "Sealed");
+    expect((await make(ctx, { name: "No", parentId: sealed.id })).ok).toBe(
+      false,
+    );
+    expect(
+      (await rename(ctx, { id: sealed.id, name: "No", expectedName: "Sealed" }))
+        .ok,
+    ).toBe(false);
+    for (const args of [
+      { parentId: "" },
+      { spaceId: "" },
+      { parentId: id, spaceId: other.id },
+      { visibility: "team" },
+      { name: "a/b" },
+    ]) {
+      expect((await make(ctx, { name: "No", ...args })).ok).toBe(false);
+    }
+  });
+  it("honors shared space roles on every call", async () => {
+    const ctx = folderContext(),
+      editor = folderContext(other);
+    const space = await createSpace(ctx.env, ctx.caller, {
+      name: "Shared",
+      addMe: true,
+      publicLinks: false,
+      allMembersRole: null,
+    });
+    await putSpaceMember(ctx.env, ctx.caller, space.id, other.id, "editor");
+    const f = await make(editor, { name: "Research", spaceId: space.id });
+    expect(f.ok).toBe(true);
+    expect(f.output.content).toContain(space.id);
+    await putSpaceMember(ctx.env, ctx.caller, space.id, other.id, "viewer");
+    expect((await make(editor, { name: "No", parentId: f.output.id })).ok).toBe(
+      false,
+    );
+    expect(
+      (
+        await rename(editor, {
+          id: f.output.id,
+          name: "No",
+          expectedName: "Research",
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await rename(ctx, {
+          id: f.output.id,
+          name: "Ready",
+          expectedName: "Research",
+        })
+      ).ok,
+    ).toBe(true);
+  });
+  async function page() {
+    const res = await api(app as never, R.artifacts, cookie, {
+      method: "POST",
+      body: {
+        title: "Bundle",
+        entry: "index.html",
+        files: {
+          "index.html": "<p>old old unique</p>",
+          "app.js": "run()",
+          "img/logo.png": { base64: bytes.toString("base64") },
+        },
+        visibility: "private",
+      },
+    });
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as { id: string };
+    return {
+      id,
+      expectedVersion: 1,
+      edits: [{ old: "unique", new: "edited" }],
+    };
+  }
+  it("gates the schema and execution independently and leaves the shared definitions unchanged", async () => {
+    const patch = await page();
+    const tools = hostedAiToolDefinitions();
+    const definition = async (ctx: HostedAiToolContext) =>
+      authoringTools(tools, await runtimeFlags(ctx.env, ctx.user)).find(
+        (t) => t.function.name === "publish_artifact",
+      )?.function.parameters.properties;
+    expect(await definition(context(actor, hosted))).toHaveProperty("edits");
+    for (const flags of [
+      "agents.hosted_ai=true",
+      "ai.guarded_authoring=true",
+      "agents.hosted_ai=true,ai.guarded_authoring=false",
+    ]) {
+      const ctx = context(actor, hosted, flags);
+      expect(await definition(ctx)).not.toHaveProperty("edits");
+      expect((await run(ctx, patch)).ok).toBe(false);
+      expect(ctx.effects.published).toEqual([]);
+    }
+  });
+  it("requires a current version and unambiguous edits, and preserves every other file", async () => {
+    const ctx = context(actor, hosted),
+      patch = await page();
+    const { id } = patch;
+    for (const invalid of [
+      { ...patch, expectedVersion: undefined },
+      { ...patch, id: undefined },
+      { ...patch, format: "html" },
+      { ...patch, content: "wrong" },
+      { ...patch, visibility: "team" },
+      { ...patch, edits: [] },
+      { ...patch, edits: [{ old: "old", new: "broken" }] },
+      { ...patch, edits: [...patch.edits, { old: "missing", new: "broken" }] },
+      { id, expectedVersion: 1, format: "html", content: "replacement" },
+    ]) {
+      expect((await run(ctx, invalid)).ok).toBe(false);
+    }
+    expect(ctx.effects.published).toEqual([]);
+    expect(await run(ctx, patch)).toMatchObject({
+      ok: true,
+      output: { id, version: 2 },
+    });
+    expect(await run(ctx, patch)).toMatchObject({
+      ok: false,
+      output: { error: "version_conflict", details: { currentVersion: 2 } },
+    });
+    expect(ctx.effects.published).toHaveLength(1);
+    const file = (path: string) =>
+      api(app as never, R.versionFile(id, 2, path), cookie);
+    expect(await (await file("index.html")).text()).toBe(
+      "<p>old old edited</p>",
+    );
+    expect(await (await file("app.js")).text()).toBe("run()");
+    expect(
+      Buffer.from(await (await file("img/logo.png")).arrayBuffer()),
+    ).toEqual(bytes);
+  });
+  it("checks versions and keeps the original format on a single-file replacement", async () => {
+    const ctx = context(actor, hosted);
+    const page = await run(ctx, {
+      title: "Test",
+      format: "markdown",
+      content: "first",
+    });
+    expect(page.ok).toBe(true);
+    const { id } = page.output;
+    const update = { id, format: "markdown", content: "second" };
+    expect((await run(ctx, update)).ok).toBe(false);
+    expect(
+      (await run(ctx, { ...update, format: "html", expectedVersion: 1 })).ok,
+    ).toBe(false);
+    expect(await run(ctx, { ...update, expectedVersion: 1 })).toMatchObject({
+      ok: true,
+      output: { id, version: 2 },
+    });
+    const legacy = context(
+      actor,
+      hosted,
+      "agents.hosted_ai=true,ai.guarded_authoring=false",
+    );
+    expect(await run(legacy, { ...update, content: "third" })).toMatchObject({
+      ok: true,
+      output: { id, version: 3 },
+    });
+  });
+  it("does not patch a private memory through the ordinary publisher", async () => {
+    const ctx = context(actor, hosted);
+    const saved = await saveMemory(
+      ctx.env,
+      actor,
+      {
+        title: "Personal notes",
+        summary: "Testing access",
+        body: "original note",
+        alwaysOn: false,
+        confirmNew: true,
+      },
+      ctx.agent,
+    );
+    const result = await run(ctx, {
+      id: saved.id,
+      expectedVersion: 1,
+      edits: [{ old: "original note", new: "changed" }],
+    });
+    expect(result.ok).toBe(false);
+    expect(ctx.effects.published).toEqual([]);
+  });
+  it("allows only one winner when two revisions race", async () => {
+    const ctx = context(actor, hosted);
+    const patch = await page();
+    const results = await Promise.all([
+      run(ctx, patch),
+      run(ctx, { ...patch, edits: [{ old: "unique", new: "other" }] }),
+    ]);
+    expect(results.filter((x) => x.ok)).toHaveLength(1);
+    expect(results.find((x) => !x.ok)?.output.error).toEqual(
+      "version_conflict",
+    );
+    expect(ctx.effects.published).toHaveLength(1);
+  });
+  it("refuses a stranger, a mismatched caller and a capped caller", async () => {
+    const patch = await page();
+    for (const ctx of [
+      context(other, hosted),
+      { ...context(actor, hosted), caller: mintRequestCaller(callerOf(other)) },
+      context(withCap({ ...actor }, "restricted"), hosted),
+    ]) {
+      expect((await run(ctx, patch)).ok).toBe(false);
+      expect(ctx.effects.published).toEqual([]);
+    }
+    if (hosted) {
+      // A missing cached plan and no provisioned tier fall back to the solo lock.
+      const locked = context(actor, true);
+      locked.env = { ...locked.env, TIER: undefined };
+      expect((await run(locked, patch)).ok).toBe(false);
+      expect(locked.effects.published).toEqual([]);
+    }
+    expect((await run(context(actor, hosted), patch)).ok).toBe(true);
+  });
+});

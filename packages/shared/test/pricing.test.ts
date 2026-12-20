@@ -4,7 +4,7 @@ import { PLAN_PRICES, planPriceDisplay } from "../src/index.js";
 describe("PLAN_PRICES", () => {
   it("holds the cents, per creator for Team and Business", () => {
     expect(PLAN_PRICES).toEqual({
-      solo: { month: 100, year: 1000 },
+      solo: { month: 500, year: 5000 },
       team: { month: 1000, year: 10_000 },
       business: { month: 2500, year: 25_000 },
     });
@@ -14,7 +14,7 @@ describe("PLAN_PRICES", () => {
 describe("planPriceDisplay", () => {
   it("monthly shows the monthly price", () => {
     expect(planPriceDisplay("solo", "month")).toEqual({
-      big: "$1",
+      big: "$5",
       unit: "a month",
       sub: null,
     });
@@ -30,9 +30,9 @@ describe("planPriceDisplay", () => {
 
   it("yearly shows the per-month figure rounded down, and what is billed", () => {
     expect(planPriceDisplay("solo", "year")).toEqual({
-      big: "$0.83",
+      big: "$4.16",
       unit: "a month",
-      sub: "$10 billed yearly",
+      sub: "$50 billed yearly",
     });
     expect(planPriceDisplay("team", "year")).toEqual({
       big: "$8.33",

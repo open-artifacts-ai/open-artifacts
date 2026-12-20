@@ -4,7 +4,7 @@ import { sweepLoginCodes } from "./auth/codes.js";
 import { sweepRevokedSessions } from "./auth/session.js";
 import { usageTick } from "./billing/creators.js";
 import { planNow, withPlanScope } from "./billing/features.js";
-import { billingActive } from "./billing/plan.js";
+import { billingActive, billingOn } from "./billing/plan.js";
 import { reportSeats } from "./billing/seats.js";
 import { billingTick } from "./billing/store.js";
 import { stmt } from "./db/stmt.js";
@@ -174,6 +174,12 @@ async function run(
   await planNow(env);
   if (event.cron?.startsWith(SYSTEM_JOB_PREFIX)) {
     if (event.cron === DIRECTORY_SYNC_CRON) {
+      if (billingOn(env))
+        ctx.waitUntil(
+          import("./ai/watch-run.js")
+            .then(({ drainWatches }) => drainWatches(env))
+            .catch((e) => logError("cron_task_failed", e)),
+        );
       ctx.waitUntil(
         sweepLostIndexJobs(env, Date.now(), "tick").catch((e) =>
           logError("cron_task_failed", e),

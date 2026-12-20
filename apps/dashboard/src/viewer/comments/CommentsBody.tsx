@@ -693,6 +693,7 @@ function CommentComposer({
   notifyBase?: {
     recipients: readonly NotifyRecipient[];
     excluded: ReadonlySet<string>;
+    cannotRemove?: ReadonlySet<string>;
     onToggle: (key: string) => void;
   };
   /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
@@ -961,8 +962,11 @@ function CommentComposer({
   );
   // An explicit mention can also be the page agent or a thread follower.
   // Its checkbox and the submitted request must use the same opt-out.
+  // A fresh explicit @Assistant mention overrides a prior follower removal (#5415).
   const notifyExcluded = new Set([
-    ...(notifyBase?.excluded ?? []),
+    ...[...(notifyBase?.excluded ?? [])].filter(
+      (k) => !(k === HOSTED_AI_AGENT_KEY && mentionedNow.includes(k)),
+    ),
     ...mentionExcluded,
   ]);
   const unreadablePicked = picked.filter(
@@ -1045,10 +1049,22 @@ function CommentComposer({
     ),
   ];
   const toggleNotify = (key: string) => {
-    if (
-      key !== HOSTED_AI_AGENT_KEY &&
-      notifyBase?.recipients.some((r) => r.key === key)
-    ) {
+    const isEphemeralHostedMention =
+      key === HOSTED_AI_AGENT_KEY && mentionedNow.includes(key);
+    if (mentionExcluded.has(key)) {
+      setMentionExcluded((cur) => {
+        const next = new Set(cur);
+        next.delete(key);
+        return next;
+      });
+      if (!isEphemeralHostedMention && notifyBase?.excluded.has(key))
+        notifyBase.onToggle(key);
+      return;
+    }
+    const ephemeralHosted =
+      isEphemeralHostedMention ||
+      (key === HOSTED_AI_AGENT_KEY && notifyBase?.cannotRemove?.has(key));
+    if (!ephemeralHosted && notifyBase?.recipients.some((r) => r.key === key)) {
       notifyBase.onToggle(key);
       return;
     }
@@ -1180,7 +1196,13 @@ function CommentComposer({
     if (atCap) return;
     const person = candidates.find((p) => personKey(p) === a.key);
     if (isPersonKey(a.key) && !person) return;
-    if (mentionExcluded.has(a.key)) toggleNotify(a.key);
+    if (mentionExcluded.has(a.key)) {
+      setMentionExcluded((cur) => {
+        const next = new Set(cur);
+        next.delete(a.key);
+        return next;
+      });
+    }
     recordRecentMentions(api.artifactId, api.viewerId, [a.key]);
     setRecencyTick((n) => n + 1);
     insertMention(a.name, true, person);
@@ -2555,8 +2577,7 @@ function ThreadCard({
       (hostedAiOn &&
         !resolved &&
         !a.muted &&
-        !a.removed &&
-        a.key !== rm.gone?.key),
+        (!a.removed || a.key === rm.gone?.key)),
   );
   const notifyBase =
     !api.guest && !api.capped
@@ -2582,6 +2603,11 @@ function ThreadCard({
           excluded: new Set<string>(
             followers
               .filter((a) => a.removed === true || a.key === rm.gone?.key)
+              .map((a) => a.key),
+          ),
+          cannotRemove: new Set<string>(
+            followers
+              .filter((a) => isHostedAiAgent(a) && a.canRemove === false)
               .map((a) => a.key),
           ),
           onToggle: (key: string) => {

@@ -1,3 +1,4 @@
+import { billingOn } from "../billing/plan.js";
 import { BoundedMemo } from "../util/bounded-memo.js";
 // #2619 Step 1: GitHub App webhook ingestion, repo access scoping, PR/release
 // follows, and fixed-template bus notices.
@@ -262,6 +263,31 @@ function toRepoView(
   };
 }
 
+// A later grant never revives a subscription. Apply the stop in the same
+// batch as the access change, including when a repository disappears.
+function stopLostWatches(env: Env, repo: string) {
+  return stmt(
+    env.DB,
+    `update assistant_watches set state='access'
+  where source=?1 and event in ('pr_opened','pr_merged') and state='watching'
+  and not exists (select 1 from github_repos r where r.repo=?1 and r.suspended_at is null
+    and (r.visibility='public' or exists (select 1 from github_repo_access a
+     where a.repo=r.repo and a.user_id=assistant_watches.owner)))`,
+  ).bind(repo);
+}
+function stopChangedInstallation(
+  env: Env,
+  repo: string,
+  installationId: number | null,
+) {
+  return stmt(
+    env.DB,
+    `update assistant_watches set state='access'
+   where source=?1 and event in ('pr_opened','pr_merged') and state='watching'
+   and exists (select 1 from github_repos where repo=?1 and installation_id is not ?2)`,
+  ).bind(repo, installationId);
+}
+
 /** Owner/admin: connect or update a GitHub repository configuration. */
 export async function putGithubRepo(
   env: Env,
@@ -295,9 +321,11 @@ export async function putGithubRepo(
       ? input.installationId
       : (existing?.installationId ?? null);
 
-  await stmt(
-    env.DB,
-    `insert into github_repos
+  await env.DB.batch([
+    stopChangedInstallation(env, repo, installationId),
+    stmt(
+      env.DB,
+      `insert into github_repos
        (repo, visibility, installation_id, insider_logins, added_by, suspended_at, created_at, updated_at)
      values (?1, ?2, ?3, ?4, ?5, null, ?6, ?6)
      on conflict(repo) do update set
@@ -306,9 +334,9 @@ export async function putGithubRepo(
        insider_logins = excluded.insider_logins,
        suspended_at = null,
        updated_at = excluded.updated_at`,
-  )
-    .bind(repo, input.visibility, installationId, loginsJson, actor.id, now)
-    .run();
+    ).bind(repo, input.visibility, installationId, loginsJson, actor.id, now),
+    stopLostWatches(env, repo),
+  ]);
 
   if (input.allowedUserIds !== undefined) {
     await replaceRepoAccessList(env, repo, actor.id, input.allowedUserIds, now);
@@ -383,14 +411,16 @@ export async function patchGithubRepo(
       : existing.insiderLogins;
   const now = Date.now();
 
-  await stmt(
-    env.DB,
-    `update github_repos
+  await env.DB.batch([
+    stopChangedInstallation(env, repo, nextInstId),
+    stmt(
+      env.DB,
+      `update github_repos
      set visibility = ?2, installation_id = ?3, insider_logins = ?4, updated_at = ?5
      where repo = ?1`,
-  )
-    .bind(repo, nextVisibility, nextInstId, nextLogins, now)
-    .run();
+    ).bind(repo, nextVisibility, nextInstId, nextLogins, now),
+    stopLostWatches(env, repo),
+  ]);
 
   if (nextVisibility === "private") {
     await enforceGithubRepoPrivate(env, repo, now);
@@ -452,6 +482,7 @@ async function replaceRepoAccessList(
          values (?1, ?2, ?3, ?4)`,
       ).bind(repo, uid, grantedBy, now),
     ),
+    stopLostWatches(env, repo),
   ]);
   await pruneUnauthorizedRepoFollows(env, repo);
   return validIds;
@@ -467,12 +498,13 @@ export async function enforceGithubRepoPrivate(
   repo: string,
   now = Date.now(),
 ): Promise<boolean> {
-  const upd = await stmt(
-    env.DB,
-    "update github_repos set visibility = 'private', updated_at = ?2 where repo = ?1 and visibility <> 'private'",
-  )
-    .bind(repo, now)
-    .run();
+  const [upd] = await env.DB.batch([
+    stmt(
+      env.DB,
+      "update github_repos set visibility = 'private', updated_at = ?2 where repo = ?1 and visibility <> 'private'",
+    ).bind(repo, now),
+    stopLostWatches(env, repo),
+  ]);
   await stmt(
     env.DB,
     "delete from github_read_cache where repo = ?1 and kind in ('file', 'diff')",
@@ -564,9 +596,10 @@ export async function deleteGithubRepo(
 ): Promise<boolean> {
   const repo = parseGithubRepoFullName(rawRepo);
   if (!repo) throw new ApiError("not_found", "Not found");
-  const r = await stmt(env.DB, "delete from github_repos where repo = ?1")
-    .bind(repo)
-    .run();
+  const [r] = await env.DB.batch([
+    stmt(env.DB, "delete from github_repos where repo = ?1").bind(repo),
+    stopLostWatches(env, repo),
+  ]);
   const removed = (r.meta.changes ?? 0) > 0;
   if (removed) {
     clearGithubAppCaches(env);
@@ -879,6 +912,10 @@ export async function revokeUserGithubFollows(
     stmt(env.DB, "delete from github_repo_access where user_id = ?1").bind(
       userId,
     ),
+    stmt(
+      env.DB,
+      "update assistant_watches set state='access' where owner=?1 and state='watching' and event in ('pr_opened','pr_merged')",
+    ).bind(userId),
   ]);
 }
 
@@ -1217,6 +1254,12 @@ async function suspendInstallationRepos(
       env.DB,
       "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1",
     ).bind(installationId, now),
+    stmt(
+      env.DB,
+      `update assistant_watches set state='access' where state='watching'
+     and event in ('pr_opened','pr_merged') and source in
+     (select repo from github_repos where installation_id=?1)`,
+    ).bind(installationId),
   ]);
   logInfo("github_installation_suspended", { installationId });
 }
@@ -1251,6 +1294,12 @@ async function suspendReposForInstallation(
       `update github_repos set suspended_at = ?3, updated_at = ?3
        where installation_id = ?1 and repo in (select value from json_each(?2))`,
     ).bind(installationId, json, now),
+    stmt(
+      env.DB,
+      `update assistant_watches set state='access' where state='watching'
+     and event in ('pr_opened','pr_merged') and source in
+     (select repo from github_repos where installation_id=?1 and repo in (select value from json_each(?2)))`,
+    ).bind(installationId, json),
   ]);
   logInfo("github_repos_removed_from_installation", {
     installationId,
@@ -1261,6 +1310,7 @@ async function suspendReposForInstallation(
 type WebhookJob =
   | {
       type: "pr_event";
+      occurred?: number;
       kind:
         | "pr_opened"
         | "pr_commits"
@@ -1325,11 +1375,16 @@ function buildWebhookJob(
     const pr = extractPullRequest(payload.pull_request, repoId, repoRow.repo);
     if (!pr) return null;
 
+    const raw = isObj(payload.pull_request) ? payload.pull_request : null;
+    const occurred = action === "opened" ? raw?.created_at : raw?.merged_at;
+    const when =
+      typeof occurred === "string" ? Date.parse(occurred) : undefined;
     if (action === "opened" || action === "synchronize") {
       const kind = action === "opened" ? "pr_opened" : "pr_commits";
       const insider = pr.isSameRepo || pr.authorInsider || senderTrusted;
       return {
         type: "pr_event",
+        occurred: when,
         kind,
         repoRow,
         deliveryId,
@@ -1357,6 +1412,7 @@ function buildWebhookJob(
         closedByMaintainer;
       return {
         type: "pr_event",
+        occurred: when,
         kind,
         repoRow,
         deliveryId,
@@ -1507,6 +1563,26 @@ async function executeWebhookJob(env: Env, job: WebhookJob): Promise<void> {
       pushed,
       receivedAt: job.now,
     });
+    if (
+      job.insider &&
+      job.occurred !== undefined &&
+      job.occurred <= job.now &&
+      (job.kind === "pr_opened" || job.kind === "pr_merged") &&
+      billingOn(env)
+    ) {
+      const event = job.kind;
+      const occurred = job.occurred;
+      await import("../ai/watch-events.js")
+        .then(({ collectWatchEvent }) =>
+          collectWatchEvent(env, {
+            source: job.repoRow.repo,
+            delivery: job.deliveryId,
+            occurred,
+            event,
+          }),
+        )
+        .catch((e) => logError("assistant_watch_event", e));
+    }
     return;
   }
 

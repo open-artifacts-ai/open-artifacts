@@ -462,6 +462,7 @@ export {
   broadcastAiStatus,
   assistantFollowsThread,
   enqueueHostedAiCommentReply,
+  pauseHostedAi,
   type HostedAiStatusFrame,
   mintHostedAiJobCaller,
   readLiveDocText,
@@ -471,3 +472,5 @@ export {
   transferDoSnapshot,
   type PageStores,
 } from "./tenant-stores.js";
+
+export { watchTasks, watchTask } from "./watch-tasks.js";

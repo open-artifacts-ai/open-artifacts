@@ -1,5 +1,97 @@
 # Changelog
 
+## [0.561.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.560.0...v0.561.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** create folders and guard renames against concurrent changes ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5399](https://github.com/open-artifacts-ai/open-artifacts/issues/5399)) ([9cfe60c](https://github.com/open-artifacts-ai/open-artifacts/commit/9cfe60c56ab2b6d45617834ced3caa001ede6660))
+* **ai:** deliver bounded event updates for explicit watches ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5397](https://github.com/open-artifacts-ai/open-artifacts/issues/5397)) ([4abe987](https://github.com/open-artifacts-ai/open-artifacts/commit/4abe987f5c70ac32ab5f2b6126f61e9fd4f4ba99))
+
+
+### Bug Fixes
+
+* **ai:** bind Draft with AI to one requested new page ([#5366](https://github.com/open-artifacts-ai/open-artifacts/issues/5366)) ([#5406](https://github.com/open-artifacts-ai/open-artifacts/issues/5406)) ([987e2db](https://github.com/open-artifacts-ai/open-artifacts/commit/987e2db6dfdea7b5a2719c01dc54821345731f58))
+
+## [0.560.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.559.0...v0.560.0) (2026-12-20)
+
+
+### Features
+
+* **dashboard:** add hosted Assistant watch controls and recovery ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5394](https://github.com/open-artifacts-ai/open-artifacts/issues/5394)) ([c924f0c](https://github.com/open-artifacts-ai/open-artifacts/commit/c924f0c47e40ce15ae9e053a91439d71e306d1c5))
+
+
+### Bug Fixes
+
+* **ai:** send the bound Assistant prompt as SDK instructions ([#5408](https://github.com/open-artifacts-ai/open-artifacts/issues/5408)) ([#5409](https://github.com/open-artifacts-ai/open-artifacts/issues/5409)) ([d9dc890](https://github.com/open-artifacts-ai/open-artifacts/commit/d9dc8902310a283e420a4a7dca885c44afd69230))
+
+## [0.559.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.558.0...v0.559.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** preserve page bundles with version-checked Assistant edits ([#5391](https://github.com/open-artifacts-ai/open-artifacts/issues/5391)) ([#5392](https://github.com/open-artifacts-ai/open-artifacts/issues/5392)) ([47f25df](https://github.com/open-artifacts-ai/open-artifacts/commit/47f25df9e7f6f4d83993140f3029db7b6b3402fd))
+
+## [0.558.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.557.1...v0.558.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** restrict hosted watch controls to verified tasks and owners ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5388](https://github.com/open-artifacts-ai/open-artifacts/issues/5388)) ([9880633](https://github.com/open-artifacts-ai/open-artifacts/commit/988063386cfa3873a451e6d0451d3315192f7468))
+
+## [0.557.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.557.0...v0.557.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ai:** ground hosted Assistant turns in the active thread and report failures ([#5372](https://github.com/open-artifacts-ai/open-artifacts/issues/5372)) ([a9fdd57](https://github.com/open-artifacts-ai/open-artifacts/commit/a9fdd573a344d6235fe84c84f22927fc6422d2a9))
+
+## [0.557.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.556.0...v0.557.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** resume a thread once on Assistant’s verified Ask answer ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5376](https://github.com/open-artifacts-ai/open-artifacts/issues/5376)) ([74e1fc9](https://github.com/open-artifacts-ai/open-artifacts/commit/74e1fc925491360b2a7805a640df0d1d843e9164))
+
+
+### Bug Fixes
+
+* **ai,wrangler:** fall back when AssistantAgent is unbound and restore v7 binding ([#5389](https://github.com/open-artifacts-ai/open-artifacts/issues/5389)) ([cea634f](https://github.com/open-artifacts-ai/open-artifacts/commit/cea634fd1061feead167457c76c8bee3ef9178ec))
+
+## [0.556.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.555.1...v0.556.0) (2026-12-20)
+
+
+### Features
+
+* **ai,bus:** enable oa_bus peer messaging for hosted @Assistant ([#5370](https://github.com/open-artifacts-ai/open-artifacts/issues/5370)) ([49c10bb](https://github.com/open-artifacts-ai/open-artifacts/commit/49c10bb1c7af97f29464323c7058a80e355ed919))
+* **ai:** persist owner watch limits and deduplicate events ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5379](https://github.com/open-artifacts-ai/open-artifacts/issues/5379)) ([41a42ff](https://github.com/open-artifacts-ai/open-artifacts/commit/41a42ff7bb59284265bf142c52aa268d214fde65))
+
+
+### Bug Fixes
+
+* **release:** publish the bus only for changed bus packages ([#5380](https://github.com/open-artifacts-ai/open-artifacts/issues/5380)) ([4fcc5b3](https://github.com/open-artifacts-ai/open-artifacts/commit/4fcc5b3fd1ecc40805e1d90b6227bc9c7411c5e1))
+
+## [0.555.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.555.0...v0.555.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ci:** verify hosted library exports in native Node ([#5377](https://github.com/open-artifacts-ai/open-artifacts/issues/5377)) ([00b719e](https://github.com/open-artifacts-ai/open-artifacts/commit/00b719e60f0c86fee09ea222a578f373580ccdfd))
+
+## [0.555.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.554.0...v0.555.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** add nine scoped workspace reads for hosted Assistant ([#5367](https://github.com/open-artifacts-ai/open-artifacts/issues/5367)) ([#5373](https://github.com/open-artifacts-ai/open-artifacts/issues/5373)) ([87b5e90](https://github.com/open-artifacts-ai/open-artifacts/commit/87b5e90439be38d5521592ab988b625e34dc5b18))
+
+## [0.554.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.553.0...v0.554.0) (2026-12-20)
+
+
+### Features
+
+* **desktop:** show all supported apps and T3 Code/Pi recovery in onboarding and connectors ([#5310](https://github.com/open-artifacts-ai/open-artifacts/issues/5310)) ([#5357](https://github.com/open-artifacts-ai/open-artifacts/issues/5357)) ([57aa252](https://github.com/open-artifacts-ai/open-artifacts/commit/57aa252129ee388b15838d7a311d376bd0912585))
+
 ## [0.553.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.552.6...v0.553.0) (2026-12-20)
 
 

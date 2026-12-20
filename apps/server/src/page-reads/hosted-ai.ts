@@ -18,6 +18,7 @@ import {
   planOfRaw,
 } from "../billing/plan.js";
 import type { Env } from "../env.js";
+import type { AnswerTask } from "../runtime/assistant-answer.js";
 import { runtimeStub } from "../runtime/do.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { mutedSet } from "../services/inbox-mutes.js";
@@ -113,11 +114,11 @@ export async function assistantFollowsThread(
     openOnly: true,
   });
   const participants = new Map(rows).get(threadId) ?? [];
-  const active = participants.filter(
-    (p) =>
-      !p.removed &&
-      (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)),
-  );
+  const canonical = participants.find((p) => isHostedAiAgentKey(p.key));
+  if (canonical?.removed) return false;
+  const active = canonical
+    ? [canonical]
+    : participants.filter((p) => !p.removed && isHostedAiIdentity(p.identity));
   if (!active.length) return false;
   const { agents } = await mutedSet(env, userId);
   return (
@@ -137,6 +138,7 @@ export function enqueueHostedAiCommentReply(
   input: {
     artifactId: string;
     threadId: string;
+    commentId?: string;
     userId: string;
     prompt: string;
   },
@@ -178,4 +180,21 @@ export async function readLiveDocText(
   } catch {
     return null;
   }
+}
+
+export async function pauseHostedAi(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  task: AnswerTask,
+  prompt: string,
+) {
+  const id = pageOf(proof, "comments.write");
+  if (
+    proof.sealed ||
+    proof.artifact.comments !== 1 ||
+    proof.caller.kind !== "user" ||
+    proof.caller.user.id !== task.userId
+  )
+    return;
+  await runtimeStub(env, id).pauseHostedAi(task, prompt);
 }

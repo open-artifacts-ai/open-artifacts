@@ -636,6 +636,8 @@ describe("RPC surface", () => {
       "activeWaitingKeys",
       "agentByNativeRef",
       "agentByProof",
+      "assistantListAgents",
+      "assistantSendMessage",
       "assistantStatus",
       "awaitProofLink",
       "busyOf",

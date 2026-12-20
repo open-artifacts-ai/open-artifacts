@@ -126,6 +126,9 @@ jobs:
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - run: pnpm typecheck
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
+      - name: Import hosted contracts in native Node
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
+        run: node scripts/ci/node-contracts.mjs
   # Six server shards, two dashboard shards and one for the root suite and
   # every other workspace package (including new ones). CPU budgets keep a
   # runner to themselves. The required `test` job gates on the whole matrix.

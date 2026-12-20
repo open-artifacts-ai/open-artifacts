@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Staging and template checks verify the binding after the v7 migration. Assistant turns use direct Workers AI without the binding and AssistantAgent when bound with connectors enabled.",
+  "changes": ["add bindings ASSISTANT_AGENT"]
+}

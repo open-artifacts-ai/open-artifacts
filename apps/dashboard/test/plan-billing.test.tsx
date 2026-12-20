@@ -141,7 +141,7 @@ it("a paused Solo owner sees the paused prompt and no upload control", async () 
   const banner = within(await screen.findByTestId("plan-banner"));
   expect(
     banner.getByText(
-      "Your Solo plan is paused. Keep publishing for $1/month or $10/year.",
+      "Your Solo plan is paused. Keep publishing for $5/month or $50/year.",
     ),
   ).toBeVisible();
   expect(banner.getByRole("link", { name: "Plan and billing" })).toBeVisible();
@@ -195,7 +195,7 @@ it("Plan and billing: a Solo trial shows its end and the two upgrades", async ()
   expect(screen.queryByText("Trial")).toBeNull();
   expect(
     screen.getByText(
-      "Your free month ends Dec 1, 2026. Then $1/month or $10/year.",
+      "Your free month ends Dec 1, 2026. Then $5/month or $50/year.",
     ),
   ).toBeVisible();
   // Solo is a flat price per instance: no creator count.
@@ -277,14 +277,14 @@ it("Plan and billing: a solo plan with no customer still offers Checkout", async
 describe("Plan and billing: Manage billing for Solo (#2127)", () => {
   const PAID = { ...TRIAL, soloTrialEndsAt: null, hasCustomer: true };
   const manage = () => screen.queryByRole("button", { name: "Manage billing" });
-  const pay = () => screen.queryByRole("button", { name: "Pay $1/month" });
+  const pay = () => screen.queryByRole("button", { name: "Pay $5/month" });
   // Pin Date per test so cleanup cannot leave later cancellation checks on real time.
   beforeEach(pinNovember);
   const payShown = async () => {
     expect(
-      await screen.findByRole("button", { name: "Pay $1/month" }),
+      await screen.findByRole("button", { name: "Pay $5/month" }),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Pay $10/year" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Pay $50/year" })).toBeVisible();
     expect(manage()).toBeNull();
   };
   it("paid Solo (customer, active, no free month): only Manage billing, primary", async () => {
@@ -293,7 +293,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
     expect(b).toBeVisible();
     expect(b.className).toContain("bg-primary");
     expect(pay()).toBeNull();
-    expect(screen.queryByRole("button", { name: "Pay $10/year" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pay $50/year" })).toBeNull();
     expect(screen.queryByText(/set up this plan for you/)).toBeNull();
   });
   it("a Solo in its free month with soloCheckedOut: Manage billing and the first charge date, no Pay", async () => {
@@ -305,9 +305,9 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
     ).toBeVisible();
     expect(screen.getByText("First charge on Dec 1, 2026.")).toBeVisible();
     expect(screen.getByText("Your free month ends Dec 1, 2026.")).toBeVisible();
-    expect(screen.queryByText(/Then \$1\/month/)).toBeNull();
+    expect(screen.queryByText(/Then \$5\/month/)).toBeNull();
     expect(pay()).toBeNull();
-    expect(screen.queryByRole("button", { name: "Pay $10/year" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pay $50/year" })).toBeNull();
   });
   it("a free-month Solo with soloCheckedOut false or absent keeps Pay and no charge date", async () => {
     for (const extra of [{ soloCheckedOut: false }, {}]) {
@@ -338,7 +338,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
       expect(screen.queryByText(/Your free month ends/)).toBeNull();
       expect(screen.queryByText(/First charge on/)).toBeNull();
       expect(screen.queryByText(/^Ends on /)).toBeNull();
-      expect(screen.queryByText(/Then \$1\/month/)).toBeNull();
+      expect(screen.queryByText(/Then \$5\/month/)).toBeNull();
       expect(
         screen.getByRole("button", { name: "Manage billing" }),
       ).toBeVisible();
@@ -413,7 +413,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
         },
       });
       await screen.findByRole("button", { name: "Manage billing" });
-      expect(priceRow()).toHaveTextContent("$10 a year, renews Dec 1, 2027");
+      expect(priceRow()).toHaveTextContent("$50 a year, renews Dec 1, 2027");
     });
     it("a paid Solo on the monthly interval", async () => {
       mountHosted("/settings/plan", {
@@ -425,7 +425,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
         },
       });
       await screen.findByRole("button", { name: "Manage billing" });
-      expect(priceRow()).toHaveTextContent("$1 a month, renews Dec 1, 2026");
+      expect(priceRow()).toHaveTextContent("$5 a month, renews Dec 1, 2026");
     });
     it("a free-month Solo with a card on file (soloCheckedOut)", async () => {
       mountHosted("/settings/plan", {
@@ -438,7 +438,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
         },
       });
       await screen.findByRole("button", { name: "Manage billing" });
-      expect(priceRow()).toHaveTextContent("$10 a year");
+      expect(priceRow()).toHaveTextContent("$50 a year");
       expect(screen.queryByText(/renews/)).toBeNull();
       expect(screen.getByText("First charge on Dec 1, 2026.")).toBeVisible();
     });
@@ -462,7 +462,7 @@ describe("Plan and billing: Manage billing for Solo (#2127)", () => {
         billing: { ...TRIAL, interval: "month", renewsAt: RENEWS },
       });
       await payShown();
-      expect(priceRow()).toHaveTextContent("$1 a month or $10 a year");
+      expect(priceRow()).toHaveTextContent("$5 a month or $50 a year");
       expect(screen.queryByText(/renews/)).toBeNull();
     });
     it("Team and Business show the per-creator price and interval", async () => {
@@ -631,18 +631,18 @@ it("Plan and billing: a paused Solo says so and offers the upgrades", async () =
   expect(await screen.findByText("Paused")).toBeVisible();
   expect(
     within(screen.getByTestId("plan-banner")).getByText(
-      "Your Solo plan is paused. Keep publishing for $1/month or $10/year.",
+      "Your Solo plan is paused. Keep publishing for $5/month or $50/year.",
     ),
   ).toBeVisible();
-  expect(screen.getByRole("button", { name: "Pay $1/month" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "Pay $10/year" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Pay $5/month" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Pay $50/year" })).toBeVisible();
   expect(screen.getByRole("button", { name: "Upgrade to Team" })).toBeVisible();
 });
 
-it("Plan and billing: Pay $10/year starts Solo Checkout with the year interval", async () => {
+it("Plan and billing: Pay $50/year starts Solo Checkout with the year interval", async () => {
   const posts = calls("POST");
   mountHosted("/settings/plan", { billing: TRIAL });
-  fireEvent.click(await screen.findByRole("button", { name: "Pay $10/year" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Pay $50/year" }));
   await waitFor(() =>
     expect(lastRedirect).toHaveBeenCalledWith(
       "https://checkout.stripe.com/c/pay/cs_test_mock_checkout_solo_year",
@@ -720,15 +720,15 @@ it("Plan and billing: an ended trial is titled Trial ended, with no price row", 
   expect(within(card).queryByText("Price", { selector: "dt" })).toBeNull();
 });
 
-it("Plan and billing: Pay $1/month is the primary button, the rest are outline", async () => {
+it("Plan and billing: Pay $5/month is the primary button, the rest are outline", async () => {
   mountHosted("/settings/plan", { billing: TRIAL });
-  const month = await screen.findByRole("button", { name: "Pay $1/month" });
+  const month = await screen.findByRole("button", { name: "Pay $5/month" });
   const cls = (n: string) =>
     screen
       .getByRole(n === "Contact us" ? "link" : "button", { name: n })
       .getAttribute("data-variant");
   expect(month.getAttribute("data-variant")).toBe("default");
-  for (const n of ["Pay $10/year", "Contact us"])
+  for (const n of ["Pay $50/year", "Contact us"])
     expect(cls(n)).toBe("outline");
   // #2007: Team is the plan for most teams, so its card's button leads.
   expect(cls("Upgrade to Team")).toBe("default");
@@ -868,7 +868,7 @@ describe("the comparison table's scroll fade", () => {
   it("is absent when the table doesn't overflow", async () => {
     fit(300, 300);
     mountHosted("/settings/plan", { billing: TRIAL });
-    await screen.findByRole("button", { name: "Pay $1/month" });
+    await screen.findByRole("button", { name: "Pay $5/month" });
     expect(screen.queryByTestId("table-fade")).toBeNull();
   });
 
@@ -876,7 +876,7 @@ describe("the comparison table's scroll fade", () => {
     fit(300, 300);
     observers.length = 0;
     mountHosted("/settings/plan", { billing: TRIAL });
-    await screen.findByRole("button", { name: "Pay $1/month" });
+    await screen.findByRole("button", { name: "Pay $5/month" });
     expect(screen.queryByTestId("table-fade")).toBeNull();
     fit(600, 300);
     act(() => {
@@ -944,7 +944,7 @@ describe("planStatus: the Solo month and the Team trial are separate dates", () 
     // #1843: not "Trial", the Team trial's word.
     expect(r.pill.label).toBe("Free month");
     expect(r.note?.text).toBe(
-      "Your free month ends Dec 1, 2026. Then $1/month or $10/year.",
+      "Your free month ends Dec 1, 2026. Then $5/month or $50/year.",
     );
   });
 
@@ -996,16 +996,16 @@ describe("plan cards and comparison (#2007)", () => {
     const year = await screen.findByRole("button", { name: "Yearly" });
     expect(year).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("2 months free on Solo")).toBeVisible();
-    expect(card("solo")).toHaveTextContent("$0.83 a month");
-    expect(card("solo")).toHaveTextContent("$10 billed yearly");
+    expect(card("solo")).toHaveTextContent("$4.16 a month");
+    expect(card("solo")).toHaveTextContent("$50 billed yearly");
     expect(card("solo")).toHaveTextContent("2 months free");
     // No price checkout can't charge: Team and Business stay monthly.
     expect(card("team")).toHaveTextContent("$10 per creator a month");
     expect(card("business")).toHaveTextContent("$25 per creator a month");
     expect(screen.queryByText(/\$100|\$250|Proposed/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Monthly" }));
-    expect(card("solo")).toHaveTextContent("$1 a month");
-    expect(card("solo")).toHaveTextContent("or $10 a year");
+    expect(card("solo")).toHaveTextContent("$5 a month");
+    expect(card("solo")).toHaveTextContent("or $50 a year");
     expect(card("team")).toHaveTextContent("$10 per creator a month");
   });
 
@@ -1284,7 +1284,7 @@ describe("yearly Team and Business seat step", () => {
     // The yearly alternative is per creator on Team and Business, not on Solo.
     expect(card("team")).toHaveTextContent("or $100 per creator a year");
     expect(card("business")).toHaveTextContent("or $250 per creator a year");
-    expect(card("solo")).toHaveTextContent("or $10 a year");
+    expect(card("solo")).toHaveTextContent("or $50 a year");
     expect(card("solo")).not.toHaveTextContent("per creator a year");
     fireEvent.click(
       within(card("team")).getByRole("button", { name: "Upgrade to Team" }),
@@ -1367,7 +1367,7 @@ describe("hosted install with no billing answer", () => {
   it("hosted with billing is unchanged", async () => {
     mountHosted("/settings/plan", { billing: { ...TRIAL } });
     expect(
-      await screen.findByRole("button", { name: "Pay $1/month" }),
+      await screen.findByRole("button", { name: "Pay $5/month" }),
     ).toBeVisible();
     expect(screen.queryByText(LINE)).toBeNull();
   });

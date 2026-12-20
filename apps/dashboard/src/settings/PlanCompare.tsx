@@ -77,18 +77,24 @@ const POINTS: Record<Column, string[]> = {
     "Artifacts, versions and restore",
     "Comments, asks and live artifacts",
     "Share with anyone",
+    "200 AI credits / mo",
+    "Standard GDPR DPA and $0-overage cap",
   ],
   team: [
     "Everything in Solo",
     "Invite people; viewers are free",
     "Shared folders and company login",
     "Audit log (30 days)",
+    "400 AI credits / creator / mo",
+    "Standard GDPR DPA and $0-overage cap",
   ],
   business: [
     "Everything in Team",
     "Google group sync",
     "Audit log (400 days)",
     "Custom domain (coming)",
+    "1,000 AI credits / creator / mo",
+    "Standard GDPR DPA and $0-overage cap",
   ],
 };
 type CompareRow =
@@ -114,6 +120,14 @@ const GROUPS: { title: string; rows: CompareRow[] }[] = [
         row: "Agents that work together (the bus)",
         on: ["solo", "team", "business"],
       },
+      {
+        row: "Included AI credits",
+        cells: {
+          solo: "200 / mo",
+          team: "400 / creator",
+          business: "1,000 / creator",
+        },
+      },
     ],
   },
   {
@@ -131,6 +145,11 @@ const GROUPS: { title: string; rows: CompareRow[] }[] = [
   {
     title: "Admin and security",
     rows: [
+      { row: "Standard GDPR DPA", on: ["solo", "team", "business"] },
+      {
+        row: "Default $0-overage hard spend cap",
+        on: ["solo", "team", "business"],
+      },
       { row: "Google group sync", on: ["business"] },
       { row: "Audit log", cells: { team: "30 days", business: "400 days" } },
       { row: "Custom domain (coming)", on: ["business"] },
@@ -536,7 +555,7 @@ export function PlanCompare({
                       return (
                         <TableCell
                           key={c}
-                          className={`text-center ${c === "team" ? TINT : ""}`}
+                          className={`whitespace-normal text-center ${c === "team" ? TINT : ""}`}
                         >
                           {text ? (
                             <span className="font-medium text-[var(--oa-success)] tabular-nums">

@@ -120,7 +120,12 @@ export type ReleasePr = {
   parent: string;
   main: string;
 };
-type Snapshot = { pr?: ReleasePr; others: number; queued: boolean };
+type Snapshot = {
+  main: string;
+  pr?: ReleasePr;
+  others: number;
+  queued: boolean;
+};
 
 function rawFile(read: Read, repo: string, file: string, ref: string): string {
   return read([
@@ -172,7 +177,7 @@ function snapshot(read: Read, repo: string, checks = true): Snapshot {
   const listed = entries.some(
     (e) => e.pullRequest.headRefName === RELEASE_BRANCH,
   );
-  if (!nodes.length) return { others, queued: listed };
+  if (!nodes.length) return { main, others, queued: listed };
   const n = nodes[0];
   const commit = n?.commits?.nodes?.[0]?.commit;
   const oid = n?.headRefOid;
@@ -192,6 +197,7 @@ function snapshot(read: Read, repo: string, checks = true): Snapshot {
   const rollup = commit.statusCheckRollup;
   const contexts: Context[] = rollup?.contexts?.nodes ?? [];
   return {
+    main,
     others,
     queued,
     pr: {
@@ -518,13 +524,17 @@ const ENQUEUE = `mutation($id: ID!, $oid: GitObjectID!) {
 
 /** Used under the same release-please job lock as arm. A stale open-PR list
  * cannot authorize an edit when the queue still names the release branch. */
-export function canEdit(o: Opts): boolean {
+export function canEdit(o: Opts, expectedMain?: string): boolean {
   const { read } = ghReads(o.exec, o.wait);
-  const { queued, pr } = snapshot(read, o.repo, false);
+  const { main, queued, pr } = snapshot(read, o.repo, false);
+  // A delayed push can acquire the shared write lock after a newer run.
+  // Leave tag creation enabled, but let only current main edit the branch.
+  if (expectedMain !== undefined && main !== expectedMain) return false;
   if (queued || pr?.fork || pr?.draft) return false;
   if (!pr) return true;
   const now = current(read, o.repo, pr);
   return (
+    now.main === main &&
     now.state === "OPEN" &&
     !now.queued &&
     !now.isDraft &&
@@ -970,9 +980,12 @@ async function main(argv: string[]) {
     return 2;
   }
   if (mode === "edit") {
-    const edit = canEdit({ exec: realExec, repo });
+    const edit = canEdit({ exec: realExec, repo }, process.env.GITHUB_SHA);
     console.log(`can_edit=${edit}`);
-    if (!edit) console.error("deferring release PR edits while queued or held");
+    if (!edit)
+      console.error(
+        "deferring release PR edits while queued, held or superseded",
+      );
     return 0;
   }
   if (mode === "plan") {

@@ -5,7 +5,16 @@ import {
   newId,
   type CommentThread as Thread,
 } from "@oa/shared";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Env } from "../src/env.js";
 import type { AgentAttr } from "../src/services/agent-usage.js";
 import { publish } from "../src/services/artifacts.js";
@@ -417,6 +426,12 @@ describe("no-@ wakes: page agent, thread reply, follower notice", () => {
 
   it("an insider's 11th note in an hour wakes nothing and returns the notice", async () => {
     const s = await setup(LINKED);
+    // The limit counts one UTC hour. Keep all eleven notes in that hour
+    // even if the suite is running across a real clock boundary.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
     for (let i = 0; i < MENTIONS_PER_SENDER_PER_HOUR; i++) {
       const t = await note(E, s.id, editor);
       expect(t.comments[0]?.notice).toBeUndefined();

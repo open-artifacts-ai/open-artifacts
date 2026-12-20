@@ -457,7 +457,7 @@ export const R = {
   billingUsage: "/api/v1/billing/usage",
   /** Hosted Built-in Agents AI credits (#5212). GET -> AiCreditsView. Gated behind `agents.hosted_ai` (404 when off or off hosted). */
   billingAiCredits: "/api/v1/billing/ai-credits",
-  /** POST AiCreditsCheckoutInput -> AiCreditsCheckoutResponse (prepaid $5 / $20 credit pack via BillingGate). Gated behind `agents.hosted_ai`. */
+  /** POST AiCreditsCheckoutInput -> AiCreditsCheckoutResponse (prepaid $10 / $24 credit pack via BillingGate). Gated behind `agents.hosted_ai`. */
   billingAiCreditsCheckout: "/api/v1/billing/ai-credits/checkout",
   /** POST {} -> AiCreditsSyncResponse (idempotently ingests confirmed top-up grants from BillingGate GET /ai/topups). Gated behind `agents.hosted_ai`. */
   billingAiCreditsSync: "/api/v1/billing/ai-credits/sync",
@@ -844,6 +844,8 @@ export const R = {
     `/api/v1/ai/connectors/${seg(id)}/assistants/${seg(assistantKey)}`,
   aiConnectorRefresh: (id: string) =>
     `/api/v1/ai/connectors/${seg(id)}/refresh`,
+  aiWatches: "/api/v1/ai/watches",
+  aiWatchStop: (id: string) => `/api/v1/ai/watches/${seg(id)}/stop`,
   /** POST HostedAiDraftInput -> 201 HostedAiDraftResult (#5211): draft a v1 artifact via the hosted built-in agent (gated behind agents.hosted_ai). */
   aiDraft: "/api/v1/ai/draft",
   /** POST HostedAiAskInput -> 200 HostedAiAskResult (#5211): invoke the hosted built-in agent on an artifact or Live Doc (gated behind agents.hosted_ai). */

@@ -91,6 +91,7 @@ import {
   type AgentRunInput,
   AgentRuns,
 } from "./agent-runs.js";
+import { type AnswerTask, answerContext } from "./assistant-answer.js";
 import {
   ANSWER_LOCK_TTL_MS,
   acquireAnswerLock,
@@ -1365,6 +1366,36 @@ export class ArtifactRuntime extends DurableObject<Env> {
     q: DataQueryInput,
     touch?: AgentTouch,
   ): Page<DataDoc> {
+    return this.queryPage(collection, q, touch);
+  }
+
+  /** Bound the page inside the object. Preserve query ordering and keyset
+   * cursors even when a large record has to be summarized. */
+  queryBudgeted(
+    collection: string,
+    q: DataQueryInput,
+    maxBytes: number,
+  ): Page<DataDoc | OversizedDataDocSummary> {
+    return this.queryPage(collection, q, undefined, maxBytes);
+  }
+
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch: AgentTouch | undefined,
+  ): Page<DataDoc>;
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch: AgentTouch | undefined,
+    maxBytes: number,
+  ): Page<DataDoc | OversizedDataDocSummary>;
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch?: AgentTouch,
+    maxBytes?: number,
+  ): Page<DataDoc | OversizedDataDocSummary> {
     const c = dataName(collection, "collection");
     const parsed = DataQuerySchema.safeParse(q ?? {});
     if (!parsed.success) fail("bad_request", "invalid query");
@@ -1464,19 +1495,38 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
     }
     const dir = desc ? "desc" : "asc";
-    const rows = this.sql
-      .exec<DocRow & { sv: SqlStorageValue }>(
-        `select id, data, updated_at, updated_by, outsider, ${sv} as sv from docs
+    const rows = this.sql.exec<DocRow & { sv: SqlStorageValue }>(
+      `select id, data, updated_at, updated_by, outsider, ${sv} as sv from docs
          where ${conds.join(" and ")} order by sv ${dir}, id ${dir} limit ?`,
-        ...svp,
-        ...params,
-        limit + 1,
-      )
-      .toArray();
-    const items = rows.slice(0, limit);
-    const last = items[items.length - 1];
+      ...svp,
+      ...params,
+      limit + 1,
+    );
+    let last: (DocRow & { sv: SqlStorageValue }) | undefined;
+    let more = false;
+    const items: (DataDoc | OversizedDataDocSummary)[] = [];
+    // Leave room for the wrapper and a full encoded ordering cursor.
+    let used = 160 + MAX_CURSOR;
+    for (const row of rows) {
+      if (items.length === limit) {
+        more = true;
+        break;
+      }
+      const doc = toDoc(row);
+      if (maxBytes === undefined) items.push(doc);
+      else {
+        const bytes = enc.encode(JSON.stringify(doc)).length;
+        if (items.length && used + bytes > maxBytes) {
+          more = true;
+          break;
+        }
+        items.push(used + bytes > maxBytes ? summarizeOversizedDoc(doc) : doc);
+        used += bytes + 1;
+      }
+      last = row;
+    }
     let nextCursor: string | null = null;
-    if (rows.length > limit && last) {
+    if (more && last) {
       const lv = last.sv;
       if (lv !== null && typeof lv !== "number" && typeof lv !== "string")
         fail("internal", "unexpected sort value");
@@ -1494,7 +1544,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           : encodeCursor({ ...base, u: last.updated_at, h: sortHash(lv) });
     }
     this.touchWith(touch);
-    return { items: items.map(toDoc), nextCursor };
+    return { items, nextCursor };
   }
 
   set(
@@ -3232,6 +3282,59 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
   }
 
+  // Persist only the IDs, model and remaining limits. The row lives with its
+  // Ask so a late answer can get an expiry notice without keeping an alarm.
+  async pauseHostedAi(task: AnswerTask, prompt: string): Promise<void> {
+    this.ensureSchema();
+    const context = answerContext(this.sql, task);
+    if (!context || task.requestId || context.prompt.trim() !== prompt.trim())
+      return;
+    const queued = this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        "insert or ignore into assistant_asks(comment_id,task) values (?,?)",
+        task.commentId,
+        JSON.stringify({ ...task, requestId: context.requestId }),
+      );
+      // An answer can arrive before the first turn finishes settling.
+      return (
+        !!context.answer && this.queueAnswer(task.commentId, context.answer.at)
+      );
+    });
+    if (queued) await this.armAnswer();
+  }
+
+  private armAnswer() {
+    const now = this.now();
+    return this.armAt(
+      this.hostedAiDraining ? now + HOSTED_AI_JOB_LEASE_MS : now,
+    );
+  }
+
+  /** Called inside the pick transaction. Never store a second copy of the
+   * answer or send its text to the general-purpose mention job runner. */
+  private queueAnswer(commentId: string, at: string) {
+    const row = this.sql
+      .exec<{ task: string }>(
+        "update assistant_asks set consumed=1 where comment_id=? and consumed=0 returning task",
+        commentId,
+      )
+      .toArray()[0];
+    if (!row) return false;
+    const task = JSON.parse(row.task) as AnswerTask;
+    const now = this.now();
+    this.sql.exec(
+      "insert into hosted_ai_jobs (id,artifact_id,thread_id,user_id,prompt,created_at,state,due) values (?,?,?,?,?,?,'answer_ready',?)",
+      `answer:${commentId}`,
+      this.artifactId(),
+      task.threadId,
+      task.userId,
+      JSON.stringify({ task, at }),
+      now,
+      now,
+    );
+    return true;
+  }
+
   private hostedAiDraining = false;
 
   /**
@@ -3243,6 +3346,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     job: {
       artifactId: string;
       threadId: string;
+      commentId?: string;
       userId: string;
       prompt: string;
     },
@@ -3263,6 +3367,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       env,
       artifactId: job.artifactId,
       threadId: job.threadId,
+      commentId: job.commentId,
       userId: job.userId,
       prompt: job.prompt,
       exec,
@@ -3289,7 +3394,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.ensureSchema();
     const pendingRow = this.sql
       .exec<{ due: number | null }>(
-        "select min(due) as due from hosted_ai_jobs where state = 'pending'",
+        "select min(due) as due from hosted_ai_jobs where state in ('pending','answer_ready')",
       )
       .toArray()[0];
     const runningRow = this.sql
@@ -3320,7 +3425,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.ensureSchema();
     const row = this.sql
       .exec<{ n: number }>(
-        "select count(*) as n from hosted_ai_jobs where (state = 'pending' and due <= ?) or (state = 'running' and due <= ?)",
+        "select count(*) as n from hosted_ai_jobs where (state in ('pending','answer_ready') and due <= ?) or (state = 'running' and due <= ?)",
         now,
         now,
       )
@@ -3349,7 +3454,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         user_id: string;
         prompt: string;
       }>(
-        "select id, artifact_id, thread_id, user_id, prompt from hosted_ai_jobs where state = 'pending' and due <= ? order by created_at asc limit 1",
+        "select id, artifact_id, thread_id, user_id, prompt from hosted_ai_jobs where state in ('pending','answer_ready') and due <= ? order by created_at asc limit 1",
         now,
       )
       .toArray()[0];
@@ -3376,17 +3481,40 @@ export class ArtifactRuntime extends DurableObject<Env> {
         }
         if (!job) break;
         try {
-          await this.hostedAiJobRunner(
-            this.env,
-            {
-              artifactId: job.artifact_id,
-              threadId: job.thread_id,
-              userId: job.user_id,
-              prompt: job.prompt,
-            },
-            (status) => this.broadcastAiStatus(status),
-            this.ctx,
-          );
+          if (job.id.startsWith("answer:")) {
+            const { executeAnswer } = await import("../ai/answer.js");
+            const { task, at } = JSON.parse(job.prompt) as {
+              task: AnswerTask;
+              at: string;
+            };
+            const live = () => {
+              const context = answerContext(this.sql, task);
+              return context?.answer && context.answer.at === at
+                ? context
+                : null;
+            };
+            await executeAnswer(
+              this.env,
+              job.artifact_id,
+              task,
+              live,
+              this.ctx,
+            );
+          } else
+            await this.hostedAiJobRunner(
+              this.env,
+              {
+                artifactId: job.artifact_id,
+                threadId: job.thread_id,
+                commentId: job.id.startsWith("comment:")
+                  ? job.id.slice("comment:".length)
+                  : undefined,
+                userId: job.user_id,
+                prompt: job.prompt,
+              },
+              (status) => this.broadcastAiStatus(status),
+              this.ctx,
+            );
         } catch (err) {
           logWarn("hosted_ai_do_job_failed", err, {
             artifactId: job.artifact_id,
@@ -3437,6 +3565,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
   async enqueueHostedAiCommentReply(input: {
     artifactId: string;
     threadId: string;
+    commentId?: string;
     userId: string;
     prompt: string;
   }): Promise<{ queued: true; jobId: string }> {
@@ -3454,7 +3583,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
       fail("bad_request", "invalid hosted AI comment job");
     }
     this.ensureSchema();
-    const jobId = newId();
+    // Tie new turns to the exact trigger, even when two pending replies have
+    // identical text. Jobs queued by earlier versions have opaque random IDs.
+    const jobId = input.commentId ? `comment:${input.commentId}` : newId();
     const now = this.now();
     this.sql.exec(
       "insert into hosted_ai_jobs (id, artifact_id, thread_id, user_id, prompt, created_at, state, due, last_error) values (?, ?, ?, ?, ?, ?, 'pending', ?, null)",
@@ -3912,6 +4043,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     unchanged: boolean;
     decided: boolean;
   }> {
+    let queued = false;
     const out = await this.wordMutation(() => {
       if (!a.counted) this.countComment(a.rate, false);
       const nowMs = this.now();
@@ -4161,6 +4293,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         });
         if (isDecider && !keepTyped)
           setAnswer(this.sql, a.commentId, {
+            ...(a.notificationApproval
+              ? { notificationApproval: true as const }
+              : {}),
             ...(startedFromOptionId ? { startedFromOptionId } : {}),
             optionId: a.optionId,
             ...(words !== undefined ? { ownWords: words } : {}),
@@ -4177,13 +4312,33 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       if (a.lockId && !lockExpired)
         releaseAnswerLock(this.sql, a.commentId, a.lockId);
-      return {
-        comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
-        unchanged,
-        decided: isDecider && !keepTyped,
-      };
+      const comment = getComment(
+        this.sql,
+        a.threadId,
+        a.commentId,
+      ) as StoredComment;
+      const decided = isDecider && !keepTyped;
+      if (
+        decided &&
+        !unchanged &&
+        typedNow &&
+        !a.guest &&
+        !a.notificationApproval &&
+        !a.lockId &&
+        !a.addToAnswer &&
+        comment.author.agent?.hosted &&
+        comment.author.ref === a.by.ref &&
+        comment.ask?.answer &&
+        !r.ask.answer
+      )
+        queued = this.queueAnswer(a.commentId, comment.ask.answer.at);
+      return { comment, unchanged, decided };
     });
     if (!a.mobile || !out.unchanged) this.broadcastComments();
+    if (queued)
+      await this.armAnswer().catch(() =>
+        logWarn("hosted_ai_resume_failed", "queue"),
+      );
     return this.indexedWords(out);
   }
 
@@ -5241,6 +5396,7 @@ type RpcMethods =
   | "count"
   | "capUsage"
   | "query"
+  | "queryBudgeted"
   | "set"
   | "update"
   | "delete"
@@ -5307,6 +5463,7 @@ type RpcMethods =
   | "commentsImport"
   | "broadcastAiStatus"
   | "livePresentationAction"
+  | "pauseHostedAi"
   | "enqueueHostedAiCommentReply"
   | "destroy";
 

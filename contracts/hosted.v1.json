@@ -19,6 +19,10 @@
     "ASSETS": {
       "type": "assets"
     },
+    "ASSISTANT_AGENT": {
+      "className": "AssistantAgent",
+      "type": "durable_object_namespace"
+    },
     "AUDIT_TEAM_WINDOW_DAYS": {
       "type": "plain_text"
     },
@@ -301,7 +305,9 @@
     "0120_agent_comment_activity.sql": "additive-reviewed",
     "0121_artifacts_connection.sql": "additive-reviewed",
     "0122_user_words_held_owners.sql": "additive-reviewed",
-    "0123_hosted_ai_credits.sql": "additive-reviewed"
+    "0123_hosted_ai_credits.sql": "additive-reviewed",
+    "0124_assistant_watches.sql": "additive-reviewed",
+    "0125_offer_v2_ai_credit_packs.sql": "non-additive"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -918,6 +924,15 @@
       "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
+      ]
+    },
+    "GET /api/v1/ai/watches": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_watches"
       ]
     },
     "GET /api/v1/artifacts": {
@@ -1690,6 +1705,24 @@
       "auth": "org",
       "runtimeFlags": [
         "agents.hosted_ai"
+      ]
+    },
+    "POST /api/v1/ai/watches": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_watches"
+      ]
+    },
+    "POST /api/v1/ai/watches/:id/stop": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.assistant_watches"
       ]
     },
     "POST /api/v1/artifacts": {
@@ -2562,7 +2595,23 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "ai.ask_resume": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "ai.assistant_watches": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "ai.connectors": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "ai.guarded_authoring": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "ai.workspace_reads": {
       "defaultEnabled": false,
       "tier": "internal"
     },
