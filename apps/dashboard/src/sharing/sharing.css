@@ -434,6 +434,10 @@
     background: var(--oa-accent-soft);
     border-bottom-color: transparent;
   }
+  .x-feedback .btn:not(.accent):not(.dark):not(.danger),
+  .net-banner.allowed .btn:not(.accent):not(.dark):not(.danger) {
+    border-color: var(--oa-text-muted);
+  }
   .net-left {
     display: flex;
     align-items: flex-start;

@@ -516,6 +516,7 @@ function HostedSignIn({
               <Link
                 to={SIGN_IN_PAGE as string}
                 search={{ next }}
+                style={INLINE_LINK}
                 className={LINK_FOCUS}
               >
                 <span aria-hidden="true">‹ </span>Back to sign in
@@ -625,6 +626,7 @@ function HostedSignIn({
             <Link
               to={SIGN_IN_PAGE as string}
               search={{ next }}
+              style={INLINE_LINK}
               className={LINK_FOCUS}
             >
               <span aria-hidden="true">‹ </span>Back

@@ -57,6 +57,28 @@ function fillTone(pct: number): "" | " warn" | " danger" {
   return "";
 }
 
+function memoryActionError(
+  error: unknown,
+  action: "move" | "delete" | "alwaysOn",
+  title?: string,
+): string {
+  const target = title ? `"${title}"` : "this memory";
+  const fallback =
+    action === "move"
+      ? `Couldn't move ${target}. Check your connection and try again.`
+      : action === "delete"
+        ? `Couldn't delete ${target}. Check your connection and try again.`
+        : `Couldn't update Always-on for ${target}. Check your connection and try again.`;
+  if (!(error instanceof Error) || !error.message.trim()) return fallback;
+  const msg = error.message.trim();
+  if (
+    /^Unexpected response\b|\bHTTP\s*5\d\d\b|fetch failed|network/i.test(msg)
+  ) {
+    return fallback;
+  }
+  return msg;
+}
+
 type MemoryItemProps = {
   p: ArtifactSummary;
   scope: "global" | "project";
@@ -79,7 +101,7 @@ type MemoryItemProps = {
   ) => void;
   onDeleted: (item: ArtifactSummary) => void;
   /** #4478: a short notice under the list (an error from the server, or a confirmation). */
-  onNotice: (notice: { text: string; error?: boolean }) => void;
+  onNotice: (notice: { text: string; error?: boolean } | null) => void;
   /** The project folder's name, shown as `Project: <name>` on rows inside a project. */
   projectName?: string;
   /** #4441: id of the memory being dragged, to dim its source row. */
@@ -196,16 +218,17 @@ function MemoryItemRow({
   const moveMut = useMutation({
     mutationFn: (destFolderId: string) =>
       moveArtifactFolderRequest(p.id, { folderId: destFolderId }),
+    onMutate: () => {
+      onNotice(null);
+    },
     onSuccess: () => {
+      onNotice(null);
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
     },
     onError: (error) =>
       onNotice({
-        text:
-          error instanceof Error && error.message
-            ? error.message
-            : `Couldn't move "${p.title}". Try again.`,
+        text: memoryActionError(error, "move", p.title),
         error: true,
       }),
   });
@@ -221,6 +244,9 @@ function MemoryItemRow({
         { alwaysOn },
         MemoryAlwaysOnToggleOutputSchema,
       ),
+    onMutate: () => {
+      onNotice(null);
+    },
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
@@ -230,31 +256,30 @@ function MemoryItemRow({
         } as never);
       else if (!res.alwaysOn)
         onNotice({ text: `Removed ${p.title} from Always-on.` });
+      else onNotice(null);
     },
-    // The server's own words (memory_full, too_large, network errors).
+    // The server's own words (memory_full, too_large) or friendly retry copy.
     onError: (error) =>
       onNotice({
-        text:
-          error instanceof Error && error.message
-            ? error.message
-            : "Could not change Always-on. Try again.",
+        text: memoryActionError(error, "alwaysOn", p.title),
         error: true,
       }),
   });
 
   const deleteMut = useMutation({
     mutationFn: () => api.send("DELETE", R.artifact(p.id), undefined),
+    onMutate: () => {
+      onNotice(null);
+    },
     onSuccess: () => {
+      onNotice(null);
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       onDeleted(p);
     },
     onError: (error) =>
       onNotice({
-        text:
-          error instanceof Error && error.message
-            ? error.message
-            : `Couldn't delete "${p.title}". Try again.`,
+        text: memoryActionError(error, "delete", p.title),
         error: true,
       }),
   });
@@ -639,6 +664,7 @@ export function MemoryFolderView({
 
   const handleMoved = useCallback(
     (item: ArtifactSummary, _destFolderId: string, destName: string) => {
+      setNotice(null);
       setToast({ title: item.title, dest: destName });
     },
     [],
@@ -665,18 +691,21 @@ export function MemoryFolderView({
       artifactId: string;
       folderId: string;
     }) => moveArtifactFolderRequest(artifactId, { folderId }),
+    onMutate: () => {
+      setNotice(null);
+    },
     onSuccess: () => {
+      setNotice(null);
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
     },
-    onError: (error) =>
+    onError: (error, vars) => {
+      const item = pages.find((p) => p.id === vars.artifactId);
       setNotice({
-        text:
-          error instanceof Error && error.message
-            ? error.message
-            : "Couldn't move memory. Try again.",
+        text: memoryActionError(error, "move", item?.title),
         error: true,
-      }),
+      });
+    },
   });
 
   // Clear the drag here (after the drop is dispatched), never from a document
