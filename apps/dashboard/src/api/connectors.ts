@@ -1,10 +1,12 @@
 import {
   type Comment,
+  type ConnectorHandoffComplete,
   type ConnectorSummary,
   ConnectorSummarySchema,
   type ConnectorsListResponse,
   ConnectorsListResponseSchema,
   type ConnectorTestInput,
+  ConnectorWritePolicySchema,
   R,
 } from "@oa/shared";
 import {
@@ -195,6 +197,44 @@ export async function createConnector(
     result.extend({ authorizeUrl: z.string().optional() }),
   );
   if (response.authorizeUrl) authorize(response.authorizeUrl);
+}
+
+/** Staged zero-secret custom MCP handoff metadata (#5431). */
+export const ConnectorHandoffViewSchema = z.object({
+  name: z.string(),
+  serverUrl: z.string(),
+  authType: z.enum(["bearer", "none"]),
+  writePolicy: ConnectorWritePolicySchema,
+  attachToAssistants: z.array(z.string()),
+  expiresAt: z.string(),
+});
+export type ConnectorHandoffView = z.infer<typeof ConnectorHandoffViewSchema>;
+
+export function fetchConnectorHandoff(
+  token: string,
+  signal?: AbortSignal,
+): Promise<ConnectorHandoffView> {
+  return api.get(
+    R.aiConnectorHandoff(token),
+    ConnectorHandoffViewSchema,
+    signal,
+  );
+}
+
+export function completeConnectorHandoffApi(
+  token: string,
+  input: ConnectorHandoffComplete,
+) {
+  return api.send("POST", R.aiConnectorHandoffComplete(token), input, result);
+}
+
+export function cancelConnectorHandoffApi(token: string) {
+  return api.send(
+    "DELETE",
+    R.aiConnectorHandoff(token),
+    undefined,
+    z.object({ cancelled: z.boolean() }),
+  );
 }
 
 // A hosted turn can return activity before the refreshed comment includes it.
