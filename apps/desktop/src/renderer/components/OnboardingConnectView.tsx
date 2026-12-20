@@ -66,7 +66,7 @@ export function OnboardingConnectView({
           <div className="oa-app-tile">
             <UiIcon name="radio" size={26} />
           </div>
-          <h1 className="oa-solo-h" style={{ fontSize: 18 }}>
+          <h1 className="oa-solo-h" style={{ fontSize: "var(--oa-text-lg)" }}>
             No desktop AI apps found on this computer
           </h1>
           <p className="oa-solo-p">
@@ -83,14 +83,14 @@ export function OnboardingConnectView({
               justifyContent: "space-between",
               gap: 8,
               padding: "10px 12px",
-              borderRadius: 9,
+              borderRadius: "var(--oa-radius-lg)",
               border: "1px solid var(--oa-divider)",
               background: "var(--oa-surface-2)",
             }}
           >
             <code
               style={{
-                fontSize: 12,
+                fontSize: "var(--oa-text-xs)",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
