@@ -14,6 +14,11 @@ import {
   TEAM_ROUTES,
   TOOL_POLICY,
 } from "../../apps/server/src/auth/route-policy-table.ts";
+import {
+  DEFAULT_RUNTIME_FLAGS,
+  RUNTIME_FLAGS,
+  runtimeFlagTier,
+} from "../../packages/shared/dist/flags.js";
 import { TEST_HOOK_REFUSALS } from "../../packages/shared/dist/hosted/test-hooks.js";
 import {
   HOSTED_CONTRACT_MAX_BYTES,
@@ -28,8 +33,23 @@ import {
   type RateKeyId,
 } from "../../packages/shared/dist/rate-keys.js";
 import { MIN_UPGRADE_FROM } from "../setup/src/version-guard.ts";
+import {
+  ADDITIVE_REVIEWED_MARK,
+  migrationMarker,
+  migrationReviewError,
+  NON_ADDITIVE_MARK,
+  nonAdditiveReason,
+} from "./additive-sql.ts";
+import {
+  provenInvariants,
+  verifyHostedInvariants,
+} from "./hosted-invariants.ts";
 import { rateKeyUses } from "./hosted-rate-keys.ts";
-import { hostedTemplate } from "./hosted-template.ts";
+import {
+  checkOptionalBindings,
+  hostedTemplate,
+  tagVersion,
+} from "./hosted-template.ts";
 
 const root = join(import.meta.dirname, "../..");
 const contract = "contracts/hosted.v1.json";
@@ -155,23 +175,66 @@ function rateLimits(updates?: Map<string, string>) {
   );
 }
 
-// No inference about SQL safety here. The required released-migrations-frozen
-// and migrations-additive checks still classify SQL and enforce removals.
-export function migrationIds(dir = join(server, "migrations")) {
+const migrationsDir = join(server, "migrations");
+export function migrationIds(dir = migrationsDir) {
   return Object.fromEntries(
     readdirSync(dir)
       .filter((file) => file.endsWith(".sql"))
       .map((file) => {
-        const marker = readFileSync(join(dir, file), "utf8").split("\n", 1)[0];
-        const review =
-          marker === "-- oa:non-additive"
-            ? "non-additive"
-            : marker === "-- oa:additive-reviewed"
-              ? "additive-reviewed"
-              : "unmarked";
-        return [file, review];
+        const sql = readFileSync(join(dir, file), "utf8");
+        const marker = migrationMarker(sql);
+        if (marker === NON_ADDITIVE_MARK) return [file, "non-additive"];
+        if (marker === ADDITIVE_REVIEWED_MARK)
+          return [file, "additive-reviewed"];
+        return [
+          file,
+          nonAdditiveReason(sql) === null ? "additive-verified" : "unmarked",
+        ];
       }),
   );
+}
+
+function checkIntroductions(
+  base: HostedContract,
+  actual: HostedContract,
+  dir: string,
+) {
+  for (const [file, kind] of Object.entries(actual.migrations)) {
+    if (Object.hasOwn(base.migrations, file) || kind === "additive-verified")
+      continue;
+    const sql = readFileSync(join(dir, file), "utf8");
+    const error = migrationReviewError(sql);
+    if (error) throw new Error(`add migrations ${file}: ${error}`);
+  }
+
+  // Removal and changes to shipped tag/storage require an explicit
+  // non-additive disposition in the per-entry check below.
+  const shipped = new Set(
+    Object.values(base.durableObjects).map((row) => row.tag),
+  );
+  for (const [cls, { tag }] of Object.entries(actual.durableObjects)) {
+    if (Object.hasOwn(base.durableObjects, cls)) continue;
+    if (shipped.has(tag))
+      throw new Error(
+        `add durableObjects ${cls}: cannot reuse shipped migration tag ${tag}`,
+      );
+    const version = tagVersion(tag);
+    if (
+      version !== null &&
+      [...shipped].some((old) => (tagVersion(old) ?? 0n) >= version)
+    )
+      throw new Error(
+        `add durableObjects ${cls}: ${tag} must follow all shipped migration tags`,
+      );
+    for (const [name, binding] of Object.entries(actual.bindings))
+      if (
+        binding.type === "durable_object_namespace" &&
+        binding.className === cls
+      )
+        throw new Error(
+          `#1315: introduce ${cls} unbound in release 1, then add ${name} in release 2 until Phase 2 automates two-step WFP upload`,
+        );
+  }
 }
 
 export function generateHostedContract(
@@ -179,6 +242,16 @@ export function generateHostedContract(
 ): HostedContract {
   return HostedContractSchema.parse({
     schemaVersion: 1,
+    runtimeFlags: Object.fromEntries(
+      RUNTIME_FLAGS.map((key) => [
+        key,
+        {
+          defaultEnabled: DEFAULT_RUNTIME_FLAGS[key],
+          tier: runtimeFlagTier(key),
+        },
+      ]),
+    ),
+    provenInvariants,
     rateLimits: rateLimits(updates),
     routes: routePolicies(),
     contentRoutes: policies(CONTENT_POLICY),
@@ -210,12 +283,18 @@ export function render(value: unknown): string {
 }
 
 function entries(data: HostedContract) {
-  const { schemaVersion: _, hookRefusals, ...tables } = data;
+  const {
+    schemaVersion: _,
+    hookRefusals,
+    provenInvariants = [],
+    ...tables
+  } = data;
   const rows = new Map<string, string>();
   for (const [section, table] of Object.entries(tables))
-    for (const [id, row] of Object.entries(table))
+    for (const [id, row] of Object.entries(table ?? {}))
       rows.set(`${section} ${id}`, render(row));
   for (const code of hookRefusals) rows.set(`hookRefusals ${code}`, code);
+  for (const id of provenInvariants) rows.set(`provenInvariants ${id}`, id);
   return rows;
 }
 
@@ -240,6 +319,7 @@ export function checkHostedContract(
   committed: string,
   base: HostedContract | null,
   dispositions: unknown[],
+  dir = migrationsDir,
 ): void {
   const actual = parseHostedContract(committed);
   const drift = changes(actual, expected);
@@ -248,6 +328,7 @@ export function checkHostedContract(
       `stale ${contract}: ${drift.join(", ") || "noncanonical JSON"}. Run pnpm generate-hosted-contract`,
     );
 
+  if (base) checkIntroductions(base, actual, dir);
   const missing = new Set(changes(base, actual));
   for (const raw of dispositions) {
     const note = HostedDispositionSchema.parse(raw);
@@ -276,6 +357,8 @@ function git(...args: string[]) {
 }
 
 function check(expected: HostedContract) {
+  verifyHostedInvariants(readBounded);
+  checkOptionalBindings(readBounded("apps/server/src/env.ts"));
   // For a PR or merge group compare the tested merge tree to the event base.
   // Local runs and manual workflows use the branch point with main.
   const event = process.env.GITHUB_EVENT_NAME;

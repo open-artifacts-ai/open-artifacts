@@ -6,6 +6,7 @@
 // CI until the entry is removed.
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { HostedContractSchema } from "../src/hosted-contract.js";
 import {
   ApiErrorSchema,
   ArtifactSummarySchema,
@@ -135,6 +136,70 @@ const Strict = {
 
 /** Registers the hosted contract cases against `d`. */
 export function hostedContract(d: ContractDriver): ContractCases {
+  if (d.mock)
+    describe("hosted.v1 export", () => {
+      const rule = { auth: "user", runtimeFlags: ["test.flag"] };
+      const legacy = {
+        schemaVersion: 1,
+        rateLimits: {},
+        routes: { "GET /": rule },
+        contentRoutes: {},
+        tools: {},
+        hookRefusals: ["bad_input"],
+        bindings: {},
+        durableObjects: {},
+        upgrade: { minimumFrom: "0.1.0" },
+        migrations: {},
+      };
+      const flag = { defaultEnabled: false, tier: "beta" };
+      it("reads legacy bases and validates current flags, proof IDs and SQL classifications", () => {
+        HostedContractSchema.parse(legacy);
+        HostedContractSchema.parse({
+          ...legacy,
+          runtimeFlags: { "test.flag": flag },
+          provenInvariants: ["authz.coverage"],
+          migrations: { "0001_test.sql": "additive-verified" },
+        });
+        for (const invalid of [
+          { ...flag, tier: "preview" },
+          { ...flag, defaultEnabled: 0 },
+          { ...flag, extra: true },
+        ])
+          expect(
+            HostedContractSchema.safeParse({
+              ...legacy,
+              runtimeFlags: { "test.flag": invalid },
+            }).success,
+          ).toBe(false);
+        for (const provenInvariants of [
+          [],
+          ["a.b", "a.b"],
+          ["A.b"],
+          ["single"],
+          ["a..b"],
+          ["a.b-c"],
+          [`a.${"b".repeat(127)}`],
+        ])
+          expect(
+            HostedContractSchema.safeParse({ ...legacy, provenInvariants })
+              .success,
+          ).toBe(false);
+      });
+      it.each(["routes", "contentRoutes", "tools"])(
+        "checks flag references in %s",
+        (section) => {
+          const row = {
+            ...legacy,
+            routes: {},
+            [section]: { [section === "tools" ? "publish" : "GET /"]: rule },
+            runtimeFlags: {},
+          };
+          expect(() => HostedContractSchema.parse(row)).toThrow(
+            "Unknown runtime flag test.flag",
+          );
+        },
+      );
+    });
   const names: string[] = [];
   const mswOnly = new Map<string, string>();
   const t = (name: string, fn: () => Promise<void>, mockOnly?: string) => {

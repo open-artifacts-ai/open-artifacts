@@ -633,7 +633,7 @@ jobs:
   # live test hooks. Same release-only fast path as the other jobs: never skipped
   # via needs/if, so it can be a required check.
   # #2258: a migration that shipped in a release never changes (an edit, even a
-  # comment, never reaches a deployed database). Always runs; git only, no install.
+  # comment, never reaches a deployed database). Always runs without a package install.
   released-migrations-frozen:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -642,6 +642,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
       - run: bash scripts/ci/released-migrations-frozen.sh
   # #3711: a migration may remove or rename a column or table only when neither
   # this code nor the newest release names it (the two-release pattern), so no

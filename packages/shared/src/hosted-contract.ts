@@ -26,6 +26,15 @@ const className = z
 const version = z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/);
 const unique = (values: string[]) => new Set(values).size === values.length;
 
+const runtimeFlag = z.strictObject({
+  defaultEnabled: z.boolean(),
+  tier: z.enum(["internal", "beta", "ga"]),
+});
+const invariantId = z
+  .string()
+  .max(128)
+  .regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/);
+
 const rateLimit = z.strictObject({
   prefix: z
     .string()
@@ -99,6 +108,9 @@ const introduction = z.strictObject({
 export const HostedContractSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
+    // A v1 base from before the public checks has neither field.
+    runtimeFlags: z.record(name, runtimeFlag).optional(),
+    provenInvariants: z.array(invariantId).nonempty().refine(unique).optional(),
     rateLimits: z.record(name, rateLimit),
     routes: z.record(route, policy),
     contentRoutes: z.record(route, policy),
@@ -120,10 +132,29 @@ export const HostedContractSchema = z
         .string()
         .max(160)
         .regex(/^\d{4}_[a-z0-9_]+\.sql$/),
-      z.enum(["unmarked", "additive-reviewed", "non-additive"]),
+      z.enum([
+        "unmarked",
+        "additive-verified",
+        "additive-reviewed",
+        "non-additive",
+      ]),
     ),
   })
   .superRefine((data, ctx) => {
+    if (data.runtimeFlags) {
+      for (const section of ["routes", "contentRoutes", "tools"] as const) {
+        for (const [key, rule] of Object.entries(data[section])) {
+          for (const flag of rule.runtimeFlags ?? []) {
+            if (!Object.hasOwn(data.runtimeFlags, flag))
+              ctx.addIssue({
+                code: "custom",
+                path: [section, key, "runtimeFlags"],
+                message: `Unknown runtime flag ${flag}`,
+              });
+          }
+        }
+      }
+    }
     const prefixes = new Set<string>();
     for (const [id, row] of Object.entries(data.rateLimits)) {
       if (prefixes.has(row.prefix))

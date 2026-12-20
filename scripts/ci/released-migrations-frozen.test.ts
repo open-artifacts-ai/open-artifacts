@@ -114,7 +114,7 @@ describe("released-migrations-frozen.sh", () => {
     r.done();
   });
 
-  it("allows the 0054 backfill and insert-only triggers after additive review", () => {
+  it("allows the 0054 backfill and insert-only triggers with or without additive review", () => {
     const r = repo();
     r.tag("v1.0.0");
     const file = "0054_member_viewer_comments.sql";
@@ -124,8 +124,8 @@ describe("released-migrations-frozen.sh", () => {
       "utf8",
     );
     r.write(path, sql);
-    r.commit("unreviewed backfill");
-    expect(r.run().code).toBe(1);
+    r.commit("structurally additive backfill");
+    expect(r.run().code).toBe(0);
     r.write(path, `-- oa:additive-reviewed\n${sql}`);
     r.commit("missing verification plan");
     expect(r.run().err).toContain("-- oa:verify");

@@ -2,12 +2,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import {
   INTERACTIVE_ROUTES,
   ROUTE_POLICY,
 } from "../../apps/server/src/auth/route-policy-table.ts";
 import { parseTemplate } from "../../packages/bundle/src/template.ts";
+import {
+  DEFAULT_RUNTIME_FLAGS,
+  RUNTIME_FLAGS,
+  runtimeFlagTier,
+} from "../../packages/shared/dist/flags.js";
 import {
   HOSTED_CONTRACT_MAX_BYTES,
   type HostedContract,
@@ -22,8 +27,12 @@ import {
   render,
   routePolicies,
 } from "./hosted-contract.ts";
+import {
+  provenInvariants,
+  verifyHostedInvariants,
+} from "./hosted-invariants.ts";
 import { rateKeyUses } from "./hosted-rate-keys.ts";
-import { hostedTemplate } from "./hosted-template.ts";
+import { checkOptionalBindings, hostedTemplate } from "./hosted-template.ts";
 
 const read = (path: string) =>
   readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -287,28 +296,245 @@ describe("the public hosted contract", () => {
     ).toThrow("duplicate");
   });
 
-  it("names an unclassified migration, a new class before binding, and a hook refusal", () => {
-    const sql = structuredClone(current);
+  it("diffs proof IDs individually and compiled defaults by key against legacy bases", () => {
+    const old = structuredClone(current);
+    delete old.runtimeFlags;
+    delete old.provenInvariants;
+    expect(changes(parseHostedContract(render(old)), current)).toEqual(
+      [
+        ...RUNTIME_FLAGS.map((key) => `add runtimeFlags ${key}`),
+        ...provenInvariants.map((id) => `add provenInvariants ${id}`),
+      ].sort(),
+    );
+    expect(current.provenInvariants).toEqual(provenInvariants);
+    for (const key of RUNTIME_FLAGS)
+      expect(current.runtimeFlags?.[key]).toEqual({
+        defaultEnabled: DEFAULT_RUNTIME_FLAGS[key],
+        tier: runtimeFlagTier(key),
+      });
+    const changed = structuredClone(current);
+    const key = RUNTIME_FLAGS[0];
+    if (!changed.runtimeFlags) throw new Error("Missing runtime flags");
+    changed.runtimeFlags[key].defaultEnabled = !DEFAULT_RUNTIME_FLAGS[key];
+    unreviewed(current, changed, `change runtimeFlags ${key}`);
+  });
+
+  it("requires the CI jobs to block PRs and merge groups, including the hosted shard", () => {
+    const path = ".github/workflows/ci.yml";
+    const source = read(path);
+    verifyHostedInvariants(read);
+    const mutations: ((ci: ReturnType<typeof parse>) => void)[] = [
+      (ci) => delete ci.on.pull_request,
+      (ci) => delete ci.on.merge_group,
+      (ci) => {
+        ci.jobs["authz-matrix-shard"].strategy.matrix.suite = ["default"];
+      },
+      (ci) => {
+        ci.jobs["authz-matrix-shard"]["continue-on-error"] = true;
+      },
+      (ci) => {
+        ci.jobs["authz-matrix"].needs = [];
+      },
+      (ci) => {
+        ci.jobs.test.needs = [];
+      },
+      (ci) => {
+        ci.jobs.test.steps[0].run = "exit 0";
+      },
+      (ci) => {
+        ci.jobs["authz-matrix-shard"].steps.pop();
+      },
+      (ci) => {
+        ci.jobs["authz-matrix-shard"].steps.at(-1).if = "false";
+      },
+      (ci) => {
+        ci.jobs["migrations-additive"].steps.pop();
+      },
+      (ci) => {
+        ci.jobs["migrations-additive"].steps.at(-1)["continue-on-error"] = true;
+      },
+      (ci) => {
+        delete ci.jobs["migrations-additive"].steps.at(-1).env.BASE_SHA;
+      },
+    ];
+    for (const mutation of mutations) {
+      const ci = parse(source);
+      mutation(ci);
+      expect(() =>
+        verifyHostedInvariants((p) => (p === path ? stringify(ci) : read(p))),
+      ).toThrow(
+        /CI must|authz.hosted_matrix_required|contract.pr_check_required/,
+      );
+    }
+  });
+
+  it.each([
+    [
+      "authz.surface-matrix",
+      'describe("coverage',
+      "authz.surface_matrix_coverage",
+    ],
+    [
+      "authz.surface-matrix",
+      'it("each works at A',
+      "authz.foreign_pat_refused",
+    ],
+    ["skeleton", 'it("robots.txt on the app', "robots.app_guides_only"],
+    [
+      "skeleton",
+      'it("robots.txt on the content',
+      "robots.content_disallow_all",
+    ],
+    ["llms", 'it("content host: 404', "llms.app_host_only"],
+    ["llms", 'it("app host: 200', "llms.app_host_only"],
+    ["fixes", 'it("API paths 404', "routes.api_404_json"],
+  ])("rejects skipped evidence in %s (%s)", (name, start, id) => {
+    expect(() =>
+      verifyHostedInvariants((path) => {
+        const source = read(path);
+        return path.endsWith(`/${name}.test.ts`)
+          ? source.replace(start, start.replace("(", ".skip("))
+          : source;
+      }),
+    ).toThrow(id);
+  });
+
+  it("does not mistake the OAuth refusal for the foreign PAT refusal", () => {
+    expect(() =>
+      verifyHostedInvariants((path) =>
+        read(path).replace("at B`).toBe(401)", "at B`).toBe(200)"),
+      ),
+    ).toThrow("authz.foreign_pat_refused");
+  });
+
+  it("blocks unclassified SQL and missing verification even with a disposition", () => {
     const dir = mkdtempSync(join(tmpdir(), "hosted-migrations-"));
+    const file = "9999_fixture.sql";
+    const run = (text: string, expected: string) => {
+      writeFileSync(join(dir, file), text);
+      const next = structuredClone(current);
+      Object.assign(next.migrations, migrationIds(dir));
+      expect(next.migrations[file]).toBe(expected);
+      checkHostedContract(
+        next,
+        render(next),
+        current,
+        [{ ...note, changes: [`add migrations ${file}`] }],
+        dir,
+      );
+    };
     try {
-      writeFileSync(join(dir, "9999_unclassified.sql"), "DROP TABLE example;");
-      Object.assign(sql.migrations, migrationIds(dir));
+      run("CREATE TABLE example(x);", "additive-verified");
+      run(
+        "-- oa:additive-reviewed  \r\n-- oa:verify Check rows\nINSERT INTO example VALUES(1);",
+        "additive-reviewed",
+      );
+      expect(() => run("DROP TABLE example;", "unmarked")).toThrow(
+        /9999_fixture.sql: drop_table/,
+      );
+      expect(() =>
+        run(
+          "-- oa:non-additive\nUPDATE example SET x=0;\n-- oa:verify late",
+          "non-additive",
+        ),
+      ).toThrow("-- oa:verify");
+      run(
+        "-- oa:non-additive  \r\n-- oa:verify Check count\nDELETE FROM example;",
+        "non-additive",
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-    expect(sql.migrations["9999_unclassified.sql"]).toBe("unmarked");
-    unreviewed(current, sql, "add migrations 9999_unclassified.sql");
+  });
+
+  it("requires a fresh tag and a separate release before binding (#1315)", () => {
     const next = structuredClone(current);
-    next.durableObjects.NextRoom = { tag: "v7", storage: "sqlite" };
+    next.durableObjects.NextRoom = { tag: "v6", storage: "sqlite" };
+    const run = (base: HostedContract) =>
+      checkHostedContract(next, render(next), base, [
+        { ...note, changes: changes(base, next) },
+      ]);
+    expect(() => run(current)).toThrow("cannot reuse shipped migration tag v6");
+    next.durableObjects.NextRoom.tag = "v0";
+    expect(() => run(current)).toThrow(
+      "must follow all shipped migration tags",
+    );
+    next.durableObjects.NextRoom.tag = "v999";
+    run(current);
+    const unbound = structuredClone(next);
+    next.bindings.NEXT_ROOM = {
+      type: "durable_object_namespace",
+      className: "NextRoom",
+    };
+    expect(() => run(current)).toThrow("#1315");
+    run(unbound);
+  });
+
+  it("requires non-additive dispositions for changing or removing a shipped class", () => {
+    const base = structuredClone(current);
+    base.durableObjects.Example = { tag: "v123", storage: "sqlite" };
+    for (const row of [
+      undefined,
+      { tag: "v124", storage: "sqlite" },
+      { tag: "v123", storage: "kv" },
+    ] as const) {
+      const next = structuredClone(base);
+      if (row) next.durableObjects.Example = row;
+      else delete next.durableObjects.Example;
+      const run = (compatibility: string) =>
+        checkHostedContract(next, render(next), base, [
+          { ...note, compatibility, changes: changes(base, next) },
+        ]);
+      expect(() => checkHostedContract(next, render(next), base, [])).toThrow(
+        "durableObjects Example",
+      );
+      expect(() => run("additive")).toThrow("not additive");
+      run("breaking");
+    }
+  });
+
+  it.each([
+    "deleted_classes",
+    "renamed_classes",
+    "transferred_classes",
+    "deleted_sqlite_classes",
+  ])("refuses %s", (op) => {
+    expect(() =>
+      hostedTemplate(
+        JSON.stringify({ migrations: [{ tag: "v8", [op]: ["DocRoom"] }] }),
+      ),
+    ).toThrow(op);
+  });
+  it("refuses duplicate or decreasing migration tags", () => {
+    for (const tag of ["v10", "v9"])
+      expect(() =>
+        hostedTemplate(
+          JSON.stringify({
+            migrations: [
+              { tag: "v10", new_classes: ["A"] },
+              { tag, new_sqlite_classes: ["B"] },
+            ],
+          }),
+        ),
+      ).toThrow("migration tag");
+  });
+  it("requires optional Durable Object bindings except ARTIFACT_RUNTIME", () => {
+    checkOptionalBindings(read("apps/server/src/env.ts"));
+    const source =
+      "interface Env { ARTIFACT_RUNTIME: DurableObjectNamespace<A>; readonly NEXT?: DurableObjectNamespace<B> }";
+    checkOptionalBindings(source);
+    expect(() =>
+      checkOptionalBindings(source.replace("NEXT?", "NEXT")),
+    ).toThrow("NEXT must be optional");
+  });
+
+  it("names a new class before binding and a hook refusal", () => {
+    const next = structuredClone(current);
+    next.durableObjects.NextRoom = { tag: "v999", storage: "sqlite" };
     unreviewed(current, next, "add durableObjects NextRoom");
     const hook = structuredClone(current);
     hook.hookRefusals.push("another_refusal");
     unreviewed(current, hook, "add hookRefusals another_refusal");
-    expect(() =>
-      hostedTemplate(
-        '{"migrations":[{"tag":"v7","deleted_classes":["DocRoom"]}]}',
-      ),
-    ).toThrow("unclassified Durable Object migration");
   });
 
   it("blocks unreviewed removals and refuses to call them additive", () => {

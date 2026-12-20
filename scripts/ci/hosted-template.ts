@@ -1,3 +1,4 @@
+import ts from "typescript";
 import { parseTemplate } from "../../packages/bundle/src/template.ts";
 import type { HostedContract } from "../../packages/shared/dist/hosted-contract.js";
 
@@ -29,6 +30,11 @@ const settings = new Set([
   "define",
   "observability",
 ]);
+
+// Only vN tags encode an order. Other Wrangler tags are opaque.
+export function tagVersion(tag: string) {
+  return /^v[0-9]+$/.test(tag) ? BigInt(tag.slice(1)) : null;
+}
 
 /** Keep only a binding's name and kind. Fail on unfamiliar template sections
  * so a new family cannot be silently omitted. A class can precede its binding. */
@@ -67,6 +73,7 @@ export function hostedTemplate(jsonc: string) {
         });
     } else if (section === "migrations") {
       const tags = new Set<string>();
+      let previous = 0n;
       for (const step of value) {
         const { tag, ...operations } = step;
         if (
@@ -77,6 +84,16 @@ export function hostedTemplate(jsonc: string) {
           throw new Error(
             `invalid or duplicate Durable Object migration tag: ${String(tag)}`,
           );
+        // Wrangler executes these in template order. Check before the
+        // contract is canonicalized by class name and loses that order.
+        const version = tagVersion(tag);
+        if (version !== null) {
+          if (version <= previous)
+            throw new Error(
+              `non-monotonic Durable Object migration tag: ${tag}`,
+            );
+          previous = version;
+        }
         tags.add(tag);
         for (const [op, classes] of Object.entries(operations)) {
           if (
@@ -102,4 +119,29 @@ export function hostedTemplate(jsonc: string) {
     } else throw new Error(`unclassified template section: ${section}`);
   }
   return { bindings, durableObjects };
+}
+
+export function checkOptionalBindings(source: string) {
+  const file = ts.createSourceFile("env.ts", source, ts.ScriptTarget.Latest);
+  const env = file.statements
+    .filter(ts.isInterfaceDeclaration)
+    .filter((node) => node.name.text === "Env");
+  if (!env.length)
+    throw new Error("Missing Env interface in apps/server/src/env.ts");
+  for (const declaration of env) {
+    for (const field of declaration.members) {
+      if (!ts.isPropertySignature(field) || field.questionToken || !field.type)
+        continue;
+      const name = field.name.getText(file);
+      if (name === "ARTIFACT_RUNTIME") continue;
+      function visit(node: ts.Node) {
+        if (ts.isIdentifier(node) && node.text === "DurableObjectNamespace")
+          throw new Error(
+            `#1315: ${name} must be optional in env.ts (${name}?: DurableObjectNamespace)`,
+          );
+        ts.forEachChild(node, visit);
+      }
+      visit(field.type);
+    }
+  }
 }
