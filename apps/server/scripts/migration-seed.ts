@@ -981,7 +981,6 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
-  // #5062. Seed one scope per subscriber, including personal spaces.
   assistant_watches: {
     rows: (c) => c.count("assistant_watches"),
     row(i, c) {
@@ -1014,6 +1013,7 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  // #5062. Seed one scope per subscriber, including personal spaces.
   ask_follows: {
     rows: (c) => c.count("ask_follows"),
     row(i, c) {

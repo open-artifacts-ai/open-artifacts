@@ -32,4 +32,12 @@ CREATE TABLE assistant_watch_events (
   PRIMARY KEY(watch,delivery)
 );
 --> statement-breakpoint
-CREATE INDEX assistant_watch_pending ON assistant_watch_events(watch,claimed,occurred);
+CREATE INDEX assistant_watch_pending ON assistant_watch_events(watch,claimed,occurred,delivery);
+--> statement-breakpoint
+-- Cover directory updates as well as manual changes, even when restored before the next event.
+CREATE TRIGGER assistant_watch_access_lost
+AFTER UPDATE OF status, role ON users
+WHEN NEW.status != 'active' OR NEW.role = 'guest'
+BEGIN
+  UPDATE assistant_watches SET state = 'access' WHERE owner = NEW.id AND state = 'watching';
+END;

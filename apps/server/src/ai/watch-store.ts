@@ -65,7 +65,9 @@ export async function insertWatch(
     db,
     `insert into assistant_watches
     (id,owner,operation,destination,thread,request,source,event,created,expires,cap)
-    values (?,?,?,?,?,?,?,?,?,?,?) on conflict(owner,operation) do nothing returning *`,
+    select ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11 from users
+    where id=?2 and status='active' and role!='guest' and erased_at is null
+    on conflict(owner,operation) do nothing returning *`,
   )
     .bind(
       newId(),
@@ -88,8 +90,8 @@ export async function insertWatch(
   )
     .bind(owner, operation)
     .first<Watch>();
+  if (!prior) throw new ApiError("forbidden", "This watch cannot be started.");
   if (
-    !prior ||
     prior.destination !== destination ||
     prior.thread !== thread ||
     prior.request !== request ||
@@ -115,7 +117,7 @@ export async function endWatch(
   // incurred charge can still settle. No transition can reactivate this id.
   return stmt(
     db,
-    `update assistant_watches set state=?1 where id=?2 and owner=?3
+    `update assistant_watches set state=case when state='watching' then ?1 else state end where id=?2 and owner=?3
     and (state='watching' or ?1='stopped') returning *`,
   )
     .bind(state, id, owner)

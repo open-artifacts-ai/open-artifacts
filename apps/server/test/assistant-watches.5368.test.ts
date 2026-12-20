@@ -11,6 +11,11 @@ import {
   settleWatch,
   type WatchInput,
 } from "../src/ai/watch-store.js";
+import {
+  patchMember,
+  SYSTEM_ACTOR,
+  setUserStatus,
+} from "../src/services/members.js";
 import { login } from "./helpers.js";
 
 const start = 1_800_000_000_000;
@@ -19,7 +24,7 @@ const db = env.DB;
 async function fixture() {
   const { userId: owner } = await login(
     `watch-${newId().toLowerCase()}@x.com`,
-    "owner",
+    "member",
   );
   const input: WatchInput = {
     operation: newId(),
@@ -39,6 +44,43 @@ async function fixture() {
   };
 }
 describe("personal watch limits (#5368)", () => {
+  it.each(["guest", "suspended"] as const)(
+    "permanently pauses watches when the owner becomes %s",
+    async (state) => {
+      const { id, owner, input } = await fixture();
+      if (state === "guest")
+        // MemberPatch cannot set guest. Exercise the database transition directly.
+        await db
+          .prepare("update users set role='guest' where id=?")
+          .bind(owner)
+          .run();
+      else
+        await setUserStatus(
+          env,
+          owner,
+          "suspended",
+          "admin_suspend",
+          SYSTEM_ACTOR,
+        );
+      await expect(
+        insertWatch(db, owner, { ...input, operation: newId() }, now),
+      ).rejects.toMatchObject({ code: "forbidden" });
+      if (state === "guest")
+        await patchMember(env, owner, { role: "member" }, SYSTEM_ACTOR);
+      else
+        await setUserStatus(
+          env,
+          owner,
+          "active",
+          "admin_restore",
+          SYSTEM_ACTOR,
+        );
+      expect(await enqueueWatchEvent(db, id, "later", now, now)).toBe(false);
+      expect(await endWatch(db, owner, id, "stopped")).toMatchObject({
+        state: "access",
+      });
+    },
+  );
   it("binds the save to its owner and exact parameters without extending expiry", async () => {
     const { owner, input, id, expires } = await fixture();
     expect(await insertWatch(db, owner, input, now)).toMatchObject({
@@ -126,6 +168,9 @@ describe("personal watch limits (#5368)", () => {
     expect(await enqueueWatchEvent(db, id, "b", expires, expires)).toBe(false);
     expect(await claimWatchEvent(db, id, 100, expires)).toBeNull();
     expect((await ownerWatches(db, owner, expires))[0].state).toBe("expired");
+    expect(await endWatch(db, owner, id, "stopped")).toMatchObject({
+      state: "expired",
+    });
   });
   it("never restarts after access loss, unbounded pricing, an abandoned run or an insufficient cap", async () => {
     const { owner, id, cap } = await fixture();
@@ -133,6 +178,9 @@ describe("personal watch limits (#5368)", () => {
     await expect(claimWatchEvent(db, id, 0, now)).rejects.toThrow();
     expect(await claimWatchEvent(db, id, cap + 1, now)).toBeNull();
     expect((await ownerWatches(db, owner, now))[0].state).toBe("cap");
+    expect(await endWatch(db, owner, id, "stopped")).toMatchObject({
+      state: "cap",
+    });
     const other = await fixture();
     await enqueueWatchEvent(db, other.id, "one", now, now);
     await claimWatchEvent(db, other.id, 42, now);
