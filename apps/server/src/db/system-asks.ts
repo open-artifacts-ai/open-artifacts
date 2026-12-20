@@ -127,6 +127,7 @@ export function sweepSystemAsks(env: Env, now: number) {
      and ask_ref='system:'||id and coalesce(claim_until,0)<=?5 and expires_at<=?1
      and expires_at<=case kind when 'stream_key_mint' then ?1
        when 'bus_reach_link' then ?2 when 'bus_role_handover' then ?3
+       when 'instance_config_change' then ?3
        when 'held_agent_request' then ?4 end
      order by expires_at limit 1000)`)
     .bind(

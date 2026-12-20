@@ -307,7 +307,8 @@
     "0122_user_words_held_owners.sql": "additive-reviewed",
     "0123_hosted_ai_credits.sql": "additive-reviewed",
     "0124_assistant_watches.sql": "additive-reviewed",
-    "0125_offer_v2_ai_credit_packs.sql": "non-additive"
+    "0125_offer_v2_ai_credit_packs.sql": "non-additive",
+    "0126_instance_config_mcp.sql": "additive-verified"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -678,6 +679,15 @@
         "ai.connectors"
       ]
     },
+    "DELETE /api/v1/ai/connectors/handoffs/:token": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "ai.connectors",
+        "mcp.instance_config"
+      ]
+    },
     "DELETE /api/v1/artifacts/:id": {
       "action": "delete",
       "auth": "artifact",
@@ -916,6 +926,15 @@
       "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
+      ]
+    },
+    "GET /api/v1/ai/connectors/handoffs/:token": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "ai.connectors",
+        "mcp.instance_config"
       ]
     },
     "GET /api/v1/ai/connectors/oauth/callback": {
@@ -1684,6 +1703,15 @@
         "ai.connectors"
       ]
     },
+    "POST /api/v1/ai/connectors/handoffs/:token/complete": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "ai.connectors",
+        "mcp.instance_config"
+      ]
+    },
     "POST /api/v1/ai/connectors/oauth/start": {
       "action": "mcp.connect",
       "auth": "org",
@@ -2191,6 +2219,15 @@
       "interactive": true,
       "runtimeFlags": [
         "asks.system"
+      ]
+    },
+    "POST /api/v1/me/system-asks/:id/challenge": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "asks.system",
+        "mcp.instance_config"
       ]
     },
     "POST /api/v1/members": {
@@ -2775,6 +2812,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "mcp.instance_config": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "memory.enabled": {
       "defaultEnabled": false,
       "tier": "beta"
@@ -2961,6 +3002,12 @@
       "action": "github.read",
       "auth": "org"
     },
+    "inspect_instance_config": {
+      "auth": "user",
+      "runtimeFlags": [
+        "mcp.instance_config"
+      ]
+    },
     "list_artifacts": {
       "auth": "user"
     },
@@ -2977,6 +3024,13 @@
     "list_versions": {
       "action": "versions",
       "auth": "artifact"
+    },
+    "manage_connectors": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "mcp.instance_config"
+      ]
     },
     "memory_read": {
       "auth": "user",
@@ -3002,6 +3056,12 @@
     "place_ask": {
       "action": "publish",
       "auth": "artifact"
+    },
+    "propose_instance_change": {
+      "auth": "user",
+      "runtimeFlags": [
+        "mcp.instance_config"
+      ]
     },
     "publish_artifact": {
       "action": "artifact.create",

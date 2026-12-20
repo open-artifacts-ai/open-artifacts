@@ -40,6 +40,11 @@ import {
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import { TurnImages } from "./images.js";
 import {
+  executeInstanceConfigTool,
+  instanceConfigToolDefinitions,
+  isInstanceConfigTool,
+} from "./instance-config-tools.js";
+import {
   getHostedAiMeter,
   type HostedAiEntryPoint,
   type HostedAiMeter,
@@ -506,6 +511,7 @@ export async function runHostedAiTurn(
             flags,
           ),
           ...(flags ? workspaceReadTools(env, flags) : []),
+          ...instanceConfigToolDefinitions(flags),
           ...remote.tools,
         ];
     const tools = draft
@@ -747,6 +753,12 @@ export async function runHostedAiTurn(
             // Discovery returns schemas. Only a tool call returns remote data.
             if (tc.name === CALL && result.content) afterRead = true;
           }
+        } else if (isInstanceConfigTool(tc.name)) {
+          content = serializeToolResult(
+            await executeInstanceConfigTool(ctx, tc.name, tc.arguments, {
+              afterRead,
+            }),
+          );
         } else if (
           afterRead &&
           !isLocalRead(tc.name) &&

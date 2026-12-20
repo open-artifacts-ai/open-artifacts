@@ -1,6 +1,7 @@
 import type { Member, SystemAskAnswerBody } from "@oa/shared";
 import type { z } from "zod";
-import { type SystemRow, systemRef } from "../db/system-asks.js";
+import { assistant } from "../ai/assistant-stub.js";
+import { type SystemRow, systemRef, systemRows } from "../db/system-asks.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { readHeldAskStates } from "../page-reads/index.js";
@@ -15,6 +16,7 @@ import {
   viewBusLinkProposal,
   viewBusReachProposal,
 } from "./bus.js";
+import { applyInstanceConfigOperation } from "./instance-config-apply.js";
 import {
   decideStreamKeyRequest,
   REQUEST_TTL_MS,
@@ -22,6 +24,7 @@ import {
 } from "./stream-key-approval.js";
 import {
   busBinding,
+  configChangePayload,
   heldBinding,
   heldPayload,
   reachLinkPayload,
@@ -178,6 +181,52 @@ const held: Handler<z.infer<typeof heldPayload>, SystemContext> = async (
   return result;
 };
 
+const configChange: Handler<
+  z.infer<typeof configChangePayload>,
+  SystemContext
+> = async (env, c, e, pick) => {
+  if (pick === e.cancelOptionId) {
+    return { rejected: true, operation: e.payload.operation };
+  }
+  if (e.payload.connectorOp) {
+    const op = e.payload.connectorOp;
+    const stub = assistant(env, c.user.id);
+    if (op.action === "disconnect") {
+      const res = await stub.manage({ op: "delete", id: op.connectorId });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    if (op.assistantKey !== undefined && op.enabled !== undefined) {
+      const res = await stub.manage({
+        op: "attach",
+        id: op.connectorId,
+        key: op.assistantKey,
+        enabled: op.enabled,
+      });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    if (op.writePolicy !== undefined) {
+      const res = await stub.manage({
+        op: "patch",
+        id: op.connectorId,
+        input: { writePolicy: op.writePolicy },
+      });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    conflict();
+  }
+  const applied = await applyInstanceConfigOperation(
+    env,
+    c.user,
+    e.payload.operation,
+    e.payload.targetId,
+    e.payload.patch,
+  );
+  return { applied: true, operation: e.payload.operation, result: applied };
+};
+
 export const systemEffects = {
   stream_key_mint: systemEffect(
     streamPayload,
@@ -253,5 +302,14 @@ export const systemEffects = {
       if (r) return { card: await heldBinding(actor, r) };
     },
     held,
+  ),
+  instance_config_change: systemEffect(
+    configChangePayload,
+    async (env, actor, p) => {
+      const id = systemId(p);
+      const row = (await systemRows(env, actor, [id])).get(id);
+      if (row) return { card: row };
+    },
+    configChange,
   ),
 };

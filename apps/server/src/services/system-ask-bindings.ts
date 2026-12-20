@@ -2,6 +2,10 @@ import {
   ASK_QUESTION_MAX,
   type AskAction,
   type BusRoleProposal,
+  INSTANCE_CONFIG_ASK_TTL_MS,
+  type InstanceConfigDiff,
+  InstanceConfigDiffSchema,
+  InstanceConfigPatchSchema,
   type Member,
   type RoleCard,
   SYSTEM_ASKS_FLAG,
@@ -55,11 +59,31 @@ export const heldPayload = base.extend({
   artifactId: ref,
   revision: z.string().regex(/^[a-f0-9]{32}$/),
 });
+export const configChangePayload = base.extend({
+  source: z.literal("config"),
+  section: z.string().min(1).max(40),
+  operation: z.string().min(1).max(80),
+  targetId: z.string().nullable(),
+  patch: InstanceConfigPatchSchema,
+  diff: InstanceConfigDiffSchema,
+  connectorOp: z
+    .strictObject({
+      action: z.enum(["toggle", "disconnect"]),
+      connectorId: z.string().min(1).max(80),
+      assistantKey: z.string().min(1).max(128).optional(),
+      enabled: z.boolean().optional(),
+      writePolicy: z
+        .enum(["read_only", "ask_to_write", "allow_writes"])
+        .optional(),
+    })
+    .optional(),
+});
 const payloadSchema = z.discriminatedUnion("source", [
   streamPayload,
   rolePayload,
   reachLinkPayload,
   heldPayload,
+  configChangePayload,
 ]);
 type Payload = z.infer<typeof payloadSchema>;
 
@@ -91,6 +115,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  config: {
+    kind: "instance_config_change",
+    confirm: "approve",
+    label: "Approve with passkey",
+    cancel: "reject",
+    cancelLabel: "Reject",
   },
 } as const;
 
@@ -205,6 +236,33 @@ export async function heldBinding(
   });
 }
 
+export function configChangeBinding(
+  actorId: string,
+  input: {
+    requestId: string;
+    question: string;
+    section: string;
+    operation: string;
+    targetId: string | null;
+    patch: z.infer<typeof InstanceConfigPatchSchema>;
+    diff: InstanceConfigDiff;
+    connectorOp?: z.infer<typeof configChangePayload>["connectorOp"];
+  },
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + INSTANCE_CONFIG_ASK_TTL_MS, {
+    source: "config",
+    id: input.requestId,
+    question: input.question.slice(0, ASK_QUESTION_MAX),
+    section: input.section,
+    operation: input.operation,
+    targetId: input.targetId,
+    patch: input.patch,
+    diff: input.diff,
+    ...(input.connectorOp ? { connectorOp: input.connectorOp } : {}),
+  });
+}
+
 export function payloadOf(row: SystemRow): Payload {
   const parsed = payloadSchema.safeParse(JSON.parse(row.payloadJson));
   if (!parsed.success) throw new ApiError("conflict", "Invalid system Ask.");
@@ -235,9 +293,11 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     me: true,
   };
   const action: AskAction =
-    "action" in p && (p.action === "clear" || p.action === "unlink")
-      ? "delete"
-      : "share";
+    p.source === "config"
+      ? "command"
+      : "action" in p && (p.action === "clear" || p.action === "unlink")
+        ? "delete"
+        : "share";
   const answered = row.status === "committed" || row.status === "cancelled";
   const pick =
     answered && row.decidedAt !== null
@@ -253,6 +313,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     kind,
     artifactId: null,
     createdAt: new Date(row.createdAt).toISOString(),
+    ...(p.source === "config" ? { diff: p.diff } : {}),
     ask: {
       question: p.question,
       irreversible: true,
@@ -260,6 +321,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       role: "decide",
       to: [decider],
       expiresAt: new Date(row.expiresAt).toISOString(),
+      ...(p.source === "config" ? { confirm: "passkey" as const } : {}),
       options: [
         { id: confirm, label, action },
         { id: cancel, label: cancelLabel },

@@ -2366,6 +2366,28 @@ export const SURFACES: readonly Surface[] = [
     "reach",
     tool("stream_health", () => ({ stream: "probe" })),
   ),
+  // #5431: OA Instance Config MCP (gated behind Quonfig mcp.instance_config).
+  mcp(
+    "inspect_instance_config",
+    "reach",
+    tool("inspect_instance_config", () => ({ section: "profile" })),
+  ),
+  mcp(
+    "manage_connectors",
+    "reach",
+    tool("manage_connectors", () => ({ action: "list" })),
+  ),
+  mcp(
+    "propose_instance_change",
+    "reach",
+    tool("propose_instance_change", () => ({
+      section: "profile",
+      operation: "profile.update",
+      patch: { displayName: "Probe" },
+      reason: "probe",
+      requestId: "probe_req_1234",
+    })),
+  ),
 ];
 
 /**
@@ -3314,6 +3336,32 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   }),
   "POST /api/v1/ai/connectors/:id/refresh": connectorProbe({}),
   "DELETE /api/v1/ai/connectors/:id": connectorProbe({}),
+  "GET /api/v1/ai/connectors/handoffs/:token": {
+    real: {
+      req: () => ({
+        path: "/api/v1/ai/connectors/handoffs/probe_token_1234567890123456",
+      }),
+      allow: code("not_found"),
+    },
+  },
+  "POST /api/v1/ai/connectors/handoffs/:token/complete": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "/api/v1/ai/connectors/handoffs/probe_token_1234567890123456/complete",
+        body: {},
+      }),
+      allow: code("not_found"),
+    },
+  },
+  "DELETE /api/v1/ai/connectors/handoffs/:token": {
+    real: {
+      req: () => ({
+        path: "/api/v1/ai/connectors/handoffs/probe_token_1234567890123456",
+      }),
+      allow: code("not_found"),
+    },
+  },
   // #5211: Hosted AI "Draft with AI" (artifact.create, flag-gated; unbound AI returns ai_unavailable).
   "POST /api/v1/ai/draft": {
     refuse: invalid(),
@@ -3386,6 +3434,16 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       req: () => ({
         path: "/api/v1/me/system-asks/probe/answer",
         body: { optionId: "reject" },
+      }),
+      allow: noSystemAsk,
+    },
+  },
+  "POST /api/v1/me/system-asks/:id/challenge": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "/api/v1/me/system-asks/probe/challenge",
+        body: { optionId: "approve" },
       }),
       allow: noSystemAsk,
     },
@@ -4250,6 +4308,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ],
   ["POST /api/v1/ai/connectors/:id/refresh", org("mcp.connect")],
   ["DELETE /api/v1/ai/connectors/:id", org("mcp.connect")],
+  ["GET /api/v1/ai/connectors/handoffs/:token", org("mcp.connect")],
+  ["POST /api/v1/ai/connectors/handoffs/:token/complete", org("mcp.connect")],
+  ["DELETE /api/v1/ai/connectors/handoffs/:token", org("mcp.connect")],
   ["POST /api/v1/ai/draft", org("artifact.create")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
@@ -4262,6 +4323,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // #2577: held requests to the caller's agents. A browser session only.
   ["GET /api/v1/me/system-asks/:id", org("mcp.connect")],
   ["POST /api/v1/me/system-asks/:id/answer", org("mcp.connect")],
+  ["POST /api/v1/me/system-asks/:id/challenge", org("mcp.connect")],
   ["GET /api/v1/me/agent-asks/held", U, [200]],
   ["POST /api/v1/me/agent-asks/held/:id/allow", U],
   ["POST /api/v1/me/agent-asks/held/:id/allow/challenge", U],

@@ -163,6 +163,15 @@ export function statusForTool(toolName: string): {
       };
     case "call_connector_tool":
       return { phase: "thinking", label: "Using a connected tool..." };
+    case "inspect_instance_config":
+      return {
+        phase: "searching_workspace",
+        label: "Checking configuration...",
+      };
+    case "manage_connectors":
+      return { phase: "thinking", label: "Updating connectors..." };
+    case "propose_instance_change":
+      return { phase: "thinking", label: "Preparing configuration change..." };
     case "load_memory":
     case "memory_search":
     case "memory_read":
