@@ -6001,9 +6001,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               if (!lane.hub.open || lane.revoked) return linkError(lane);
             }
             if (reply?.type !== "roster") return undefined;
-            return reply.agents.find(
+            const row = reply.agents.find(
               (a) => a.name === me.busName && a.namespace === me.namespace,
             );
+            return { ...row, role: reply.self_role };
           });
         },
         setStatus: (f, ref, reply) => {

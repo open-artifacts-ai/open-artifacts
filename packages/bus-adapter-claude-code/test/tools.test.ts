@@ -48,8 +48,11 @@ describe("claude mcp tools", () => {
     expect(send).toContain("a different, unmentioned agent with work to do");
     expect(send).toContain("whose mentions[].delivery is gone in add_comment");
     expect(send).not.toContain("use @Name in the thread");
-    expect(TOOLS.find((t) => t.name === "set_status")?.description).toContain(
-      "without waking peers",
+    const status = TOOLS.find((t) => t.name === "set_status")?.description;
+    expect(status).toContain("without waking peers");
+    expect(status).toContain("never claims or transfers a role");
+    expect(status).toContain(
+      "bus_role_propose on the Open Artifacts MCP server",
     );
   });
 

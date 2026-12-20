@@ -93,6 +93,9 @@ type ToolDefShape = {
   readonly annotations: McpToolAnnotations;
 };
 
+export const ROLE_GUIDANCE =
+  "set_status only edits display text. It never claims or transfers roles. For either, call bus_role_propose on the Open Artifacts MCP server. Show the one-time `/bus/roles/confirm#<secret>` directly to the user in chat or have them confirm in /agents. Never publish it in an artifact, comment, or Ask card.";
+
 export const TOOL_DEFS = [
   {
     name: "design_create",
@@ -889,7 +892,7 @@ export const TOOL_DEFS = [
       idempotentHint: false,
       openWorldHint: false,
     },
-    description: `Open Artifacts: Propose a change to one of your bus role addresses: \`set\` points the role (\`namespace\`, \`name\`) at your open agent named \`agent\` there (creating the role, or re-pointing it), \`clear\` removes the role. Nothing changes until you confirm it: this returns a link to open in your browser, signed in, within ${BUS_ROLE_PROPOSAL_TTL_MS / 60_000} minutes; it works once. Give the link to the person, who confirms it after a fresh sign-in; no agent credential can. Only on an instance with the bus, for your own agents.`,
+    description: `Open Artifacts: Propose a change to one of your bus role addresses: \`set\` points the role (\`namespace\`, \`name\`) at your open agent named \`agent\` there (creating the role, or re-pointing it), \`clear\` removes the role. Nothing changes until you confirm it: this returns a link to open in your browser, signed in, within ${BUS_ROLE_PROPOSAL_TTL_MS / 60_000} minutes; it works once. ${ROLE_GUIDANCE} Only on an instance with the bus, for your own agents.`,
   },
   {
     name: "github_get_pr",
