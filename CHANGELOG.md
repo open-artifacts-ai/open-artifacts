@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.567.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.566.1...v0.567.0) (2026-12-20)
+
+
+### Features
+
+* **ai,viewer:** allow linking @Assistant and default unlinked pages when hosted AI is enabled ([#5428](https://github.com/open-artifacts-ai/open-artifacts/issues/5428)) ([08322e4](https://github.com/open-artifacts-ai/open-artifacts/commit/08322e40bcbf003b209507d13f49dfcc4e9c1ff5))
+
 ## [0.566.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.566.0...v0.566.1) (2026-12-20)
 
 
