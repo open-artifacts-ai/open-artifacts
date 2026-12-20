@@ -780,6 +780,16 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       fontSize: 18,
     });
   });
+  it("uses supported provider schema keywords for artifact_data_update", async () => {
+    const ctx = context(actor, hosted, designFlags);
+    const tool = authoringTools([], await runtimeFlags(ctx.env, actor)).find(
+      (t) => t.function.name === "artifact_data_update",
+    );
+    expect(tool).toBeDefined();
+    expect(JSON.stringify(tool?.function.parameters)).not.toMatch(
+      /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+    );
+  });
   async function live(dataWriters: "viewers" | "editors" = "editors") {
     const flags = `${on},ai.workspace_reads=true`;
     const ctx = context(actor, hosted, flags);
@@ -866,6 +876,9 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       { tags: false },
       { details: "x" },
       { foo: null },
+      { "bad.key": "x" },
+      { "1key": true },
+      { ["a".repeat(65)]: 3 },
       { status: [] },
       {},
       { constructor: "x" },

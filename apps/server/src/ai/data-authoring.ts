@@ -19,15 +19,16 @@ import { currentAuthor, unavailable } from "./author-access.js";
 import type { HostedAiToolContext } from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
+const scalar = z.union([z.string().max(1024), z.number(), z.boolean()]);
 const args = ArtifactDataUpdateInputSchema.omit({ activity: true }).extend({
-  expectedVersion: z.int().positive(),
+  expectedVersion: z.int().min(1),
   expectedUpdatedAt: z.string().min(1).max(64),
-  patch: z.record(
-    z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/),
-    z.union([z.string().max(1024), z.number(), z.boolean()]),
-  ),
+  patch: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/), scalar),
 });
-const { $schema: _, ...parameters } = z.toJSONSchema(args, {
+// Keep the runtime key pattern. Providers accept additionalProperties for
+// dynamic keys but may reject the propertyNames keyword from z.record.
+const advertised = args.extend({ patch: z.object({}).catchall(scalar) });
+const { $schema: _, ...parameters } = z.toJSONSchema(advertised, {
   target: "draft-7",
   io: "input",
 });
@@ -36,7 +37,7 @@ const definition: AiToolDefinition = {
   function: {
     name: "artifact_data_update",
     description:
-      "Update only requested top-level scalar fields of one existing live record. Read it with artifact_data_get in this turn, then pass its pageVersion as expectedVersion and doc.updatedAt as expectedUpdatedAt. Use 1 to 8 keys. On conflict read again. Never creates, clears or replaces a document.",
+      "Update only requested top-level scalar fields of one existing live record. Read it with artifact_data_get in this turn, then pass its pageVersion as expectedVersion and doc.updatedAt as expectedUpdatedAt. Use 1 to 8 keys of up to 64 ASCII letters, digits or underscores, starting with a letter or underscore. On conflict read again. Never creates, clears or replaces a document.",
     parameters,
   },
 };
