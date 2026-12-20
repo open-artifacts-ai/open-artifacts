@@ -3354,6 +3354,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     job: {
       artifactId: string;
       threadId: string;
+      commentId?: string;
       userId: string;
       prompt: string;
     },
@@ -3374,6 +3375,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       env,
       artifactId: job.artifactId,
       threadId: job.threadId,
+      commentId: job.commentId,
       userId: job.userId,
       prompt: job.prompt,
       exec,
@@ -3512,6 +3514,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
               {
                 artifactId: job.artifact_id,
                 threadId: job.thread_id,
+                commentId: job.id.startsWith("comment:")
+                  ? job.id.slice("comment:".length)
+                  : undefined,
                 userId: job.user_id,
                 prompt: job.prompt,
               },
@@ -3568,6 +3573,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
   async enqueueHostedAiCommentReply(input: {
     artifactId: string;
     threadId: string;
+    commentId?: string;
     userId: string;
     prompt: string;
   }): Promise<{ queued: true; jobId: string }> {
@@ -3585,7 +3591,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
       fail("bad_request", "invalid hosted AI comment job");
     }
     this.ensureSchema();
-    const jobId = newId();
+    // Tie new turns to the exact trigger, even when two pending replies have
+    // identical text. Jobs queued by earlier versions have opaque random IDs.
+    const jobId = input.commentId ? `comment:${input.commentId}` : newId();
     const now = this.now();
     this.sql.exec(
       "insert into hosted_ai_jobs (id, artifact_id, thread_id, user_id, prompt, created_at, state, due, last_error) values (?, ?, ?, ?, ?, ?, 'pending', ?, null)",

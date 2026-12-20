@@ -928,6 +928,7 @@ export function mountComments(app: AppType): void {
         caller: requestCaller(c),
         artifactId: id,
         threadId: t.id,
+        commentId: t.comments[0]?.id,
         prompt: raw.data.body,
         exec: execCtx(c),
       });
@@ -1040,6 +1041,7 @@ export function mountComments(app: AppType): void {
         caller: requestCaller(c),
         artifactId: id,
         threadId,
+        commentId: out.id,
         prompt:
           raw.data.body || "Review the pictures attached to this thread reply.",
         exec: execCtx(c),

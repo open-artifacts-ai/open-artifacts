@@ -205,6 +205,10 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     folderPaths: ["body.folderPath"],
     spaceField: "body.spaceId",
   },
+  "POST /api/v1/ai/watches": { targets: ["body.destination", "body.source"] },
+  "POST /api/v1/ai/watches/:id/stop": {
+    exempt: "Only stops the signed-in member's own watch",
+  },
   "POST /api/v1/ai/connectors": { exempt: "Personal connector settings only" },
   "POST /api/v1/ai/connectors/test": {
     exempt: "Personal connector settings only",

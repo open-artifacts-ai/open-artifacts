@@ -4,11 +4,13 @@ import {
   R,
 } from "@oa/shared";
 import { runHostedAiAsk, runHostedAiDraft } from "../ai/dispatch.js";
+import { interactiveSession } from "../auth/authz.js";
 import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { execCtx, requestCaller } from "../http/middleware.js";
 import { authorizePage } from "../page-reads/index.js";
+import { mountWatches } from "./ai-watches.js";
 import type { AppType } from "./index.js";
 
 const ARTIFACT_AI_ASK = "/api/v1/artifacts/:id/ai/ask";
@@ -18,6 +20,7 @@ const ARTIFACT_AI_ASK = "/api/v1/artifacts/:id/ai/ask";
  * Quonfig `agents.hosted_ai` in ROUTE_POLICY (404 when off).
  */
 export function mountAi(app: AppType): void {
+  mountWatches(app);
   // "Draft with AI": creates a v1 artifact/doc from a user prompt.
   app.post(R.aiDraft, async (c) => {
     const user = c.var.user;
@@ -52,6 +55,7 @@ export function mountAi(app: AppType): void {
       user,
       caller,
       proof,
+      interactive: interactiveSession(c),
       input,
       exec: execCtx(c),
     });
