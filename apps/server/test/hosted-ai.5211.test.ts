@@ -22,7 +22,9 @@ import {
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { executeHostedAiCommentReplyJob } from "../src/ai/dispatch.js";
 import {
+  DEFAULT_MAX_STEPS,
   DEFAULT_MAX_TOOL_CALLS,
+  DEFAULT_TOKEN_BUDGET,
   DEFAULT_WALL_CLOCK_BUDGET_MS,
   type HostedAiStatusUpdate,
   runHostedAiTurn,
@@ -1330,8 +1332,37 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(readContent.match(/<\/untrusted_content>/g)).toHaveLength(1);
     });
 
-    it("terminates cleanly at the 8-tool-call cap and wall-clock timeout without real sleeps", async () => {
-      // 1) Step cap (DEFAULT_MAX_TOOL_CALLS = 8): model keeps requesting list_artifacts.
+    it("sets the per-turn defaults for multi-page research", () => {
+      expect(DEFAULT_MAX_TOOL_CALLS).toBe(20);
+      expect(DEFAULT_MAX_STEPS).toBe(24);
+      expect(DEFAULT_TOKEN_BUDGET).toBe(128_000);
+    });
+
+    it("instructs the model to report unavailable capabilities without searching for them", async () => {
+      const mock = makeMockAi(() => ({
+        choices: [
+          { message: { content: "I can't message peers over the bus." } },
+        ],
+      }));
+      await runHostedAiTurn({
+        env: envWith({ AI: mock.AI }),
+        user: aliceMember,
+        caller: mintRequestCaller(callerOf(aliceMember)),
+        prompt: "Message a peer over the bus",
+        entryPoint: "doc_ask",
+      });
+      expect(mock.calls[0]?.input.messages).toContainEqual(
+        expect.objectContaining({
+          role: "system",
+          content: expect.stringMatching(
+            /none of your available tools.*say so immediately and briefly without calling tools to search/i,
+          ),
+        }),
+      );
+    });
+
+    it("terminates cleanly at the default tool-call cap and wall-clock timeout without real sleeps", async () => {
+      // 1) The model keeps requesting list_artifacts.
       const infiniteToolAi = makeMockAi((_c, idx) => ({
         choices: [
           {
