@@ -597,9 +597,17 @@ async function launchDesktopForTest(opts: {
     if (typeof v === "string") env[k] = v;
   }
   env.TEST_DESKTOP_ROOT = DESKTOP_ROOT;
-  // Connector discovery looks for OpenCode on PATH even without the daemon.
+  // Node's real bin directory can include developer-installed pi, t3 or agy.
+  const bin = join(opts.userDataDir, "test-bin");
+  mkdirSync(bin, { recursive: true });
+  const node = join(bin, process.platform === "win32" ? "node.exe" : "node");
+  if (!existsSync(node)) {
+    if (process.platform === "win32") copyFileSync(process.execPath, node);
+    else symlinkSync(process.execPath, node);
+  }
+  env.T3CODE_HOME = join(opts.homeDir ?? join(opts.userDataDir, "home"), ".t3");
   env.PATH = [
-    dirname(process.execPath),
+    bin,
     ...(process.platform === "win32"
       ? [join(env.SystemRoot ?? "C:\\Windows", "System32")]
       : ["/usr/bin", "/bin"]),
@@ -3684,6 +3692,19 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(
         win.getByRole("button", { name: "Switch workspace" }),
       ).toBeVisible();
+      const disclosure = win.getByRole("button", {
+        name: "Show all supported apps",
+      });
+      await disclosure.press("Enter");
+      await expect(disclosure).toHaveCount(0);
+      await win.getByRole("button", { name: "Set up Pi" }).click();
+      const retryPi = win.getByRole("button", { name: "Re-check Pi" });
+      await expect(retryPi).toBeFocused();
+      await retryPi.press("Enter");
+      await expect(
+        win.getByRole("button", { name: "Try again Pi" }),
+      ).toBeFocused();
+      await win.getByRole("button", { name: "Hide other apps" }).click();
       const repair = win
         .locator("[data-setup-row]", { hasText: "Claude Code" })
         .getByText(/Nothing was changed/);
@@ -3747,6 +3768,18 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         name: "Re-check",
         exact: true,
       });
+      await panel
+        .getByRole("button", { name: "Show all supported apps" })
+        .click();
+      await panel.getByRole("button", { name: "Set up T3 Code" }).click();
+      mkdirSync(join(homeDir, ".t3"), { recursive: true });
+      await panel.getByRole("button", { name: "Re-check T3 Code" }).click();
+      const t3 = panel.locator('.oa-app-group [data-setup-row="t3code"]');
+      await expect(
+        t3.getByRole("button", { name: "Set up T3 Code" }),
+      ).toBeFocused();
+      await expect(t3.getByRole("switch")).toHaveCount(0);
+      await panel.getByRole("button", { name: "Hide other apps" }).click();
       await review.click();
       await expect(confirm).toBeVisible();
 

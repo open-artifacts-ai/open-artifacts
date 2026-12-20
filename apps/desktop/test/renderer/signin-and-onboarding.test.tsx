@@ -382,7 +382,7 @@ describe("OnboardingConnectView (Variation A v4)", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Copy connection link" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Re-detect apps" }));
+    fireEvent.click(screen.getByRole("button", { name: "Re-check" }));
     fireEvent.click(screen.getByRole("button", { name: "Skip to workspace" }));
     expect(onCopyMcpUrl).toHaveBeenCalledWith(
       "https://artifacts.example.com/mcp",
