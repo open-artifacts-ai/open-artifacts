@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.548.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.548.0...v0.548.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **bus-daemon,codex:** allow parallel read-only oa_bus calls in one Codex exec ([#5265](https://github.com/open-artifacts-ai/open-artifacts/issues/5265)) ([62f2842](https://github.com/open-artifacts-ai/open-artifacts/commit/62f28427bd773556c09aed3fa293a98c3578405a))
+* **bus:** expose role ownership in self and clear stale transfer labels ([#5267](https://github.com/open-artifacts-ai/open-artifacts/issues/5267)) ([b89fb80](https://github.com/open-artifacts-ai/open-artifacts/commit/b89fb8051bd29cf9e751031053783f6d23e154c2))
+
 ## [0.548.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.547.0...v0.548.0) (2026-12-20)
 
 
