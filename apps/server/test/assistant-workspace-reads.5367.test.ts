@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import {
   AI_WORKSPACE_READS_FLAG,
+  HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
   type Member,
   newId,
@@ -8,6 +9,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import {
   executeHostedAiTool,
@@ -42,6 +44,7 @@ function context(
     user,
     caller: mintRequestCaller(callerOf(user)),
     agent: hostedAiAgentAttr(),
+    images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
     effects: {
       postedComments: [],
       published: [],
