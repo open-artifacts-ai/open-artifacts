@@ -62,6 +62,7 @@ import { BUS_TEXT_LIMIT, BusSend, MAX_BUS_SENDS } from "./bus.js";
 import { mentionReceipt, resolveRequestedMention } from "./comment-mentions.js";
 import { folderWrite, isFolderWrite } from "./folder-tools.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
+import { publishSlides } from "./slide-authoring.js";
 import { hostedAsk, hostedInputs } from "./tool-inputs.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 import { isWorkspaceRead, workspaceRead } from "./workspace-reads.js";
@@ -988,6 +989,8 @@ export async function executeHostedAiTool(
             },
           };
         }
+        if (rawArgs.format === "slides")
+          return await publishSlides(ctx, rawArgs);
         const parsed =
           rawArgs.edits !== undefined
             ? EntryPatch.parse(rawArgs)
