@@ -216,6 +216,9 @@ describe("recall by meaning", () => {
       );
     }
     expect(ai.queries()).toHaveLength(before);
+    const keywordClient = await client(owner, E);
+    const mixed = await find(keywordClient, { artifactId, q: "issue 525" });
+    expect(mixed.entries).toEqual([]);
     expect((await find(c, { artifactId, q: "release 5256" })).recall).toBe(
       "hybrid",
     );

@@ -69,7 +69,7 @@ export async function use(
   ) {
     say(
       ctx,
-      `Only the main instance is set up on this computer, and this folder already uses it. Add another with ${ctx.busCmd} add <address>, or run ${ctx.busCmd} use --none to opt this folder out.`,
+      `Only the main instance is set up on this computer, and this folder already uses it. No folder mapping changed. Add another with ${ctx.busCmd} add <address>, or run ${ctx.busCmd} use --none to opt this folder out.`,
     );
     return opts.name ? syncSharedSkill(ctx) : 0;
   }
@@ -124,7 +124,7 @@ export async function use(
       );
       return 1;
     }
-    retireSharedSkills(ctx.userHome);
+    for (const note of retireSharedSkills(ctx.userHome)) sayErr(ctx, note);
     if (open !== undefined) {
       say(
         ctx,

@@ -2,7 +2,7 @@
 // nothing else: no login, no daemon, no service, no harness wiring. It works
 // when the bus install was refused or failed, because it needs only the
 // instance's origin. `--check` reads and changes nothing.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { codexBinFile, listInstances, resolveFolderHome } from "@oa/bus-daemon";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
 import { originOf } from "../machine.ts";
@@ -14,6 +14,7 @@ import {
   installSkill,
   realOrResolved,
   type SkillDeps,
+  type SkillResult,
   savedSkill,
   skillDir,
   skillFolder,
@@ -47,8 +48,21 @@ function folderHub(ctx: Ctx, fallback?: string) {
   return listInstances(ctx.home).find((i) => i.name === binding.instance)?.hub;
 }
 
-const hasSharedDir = (ctx: Ctx) =>
-  existsSync(skillDir({ home: ctx.userHome }, "pi"));
+function hasSharedDir(ctx: Ctx): boolean {
+  try {
+    return statSync(skillDir({ home: ctx.userHome }, "pi")).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function reportSkillResult(ctx: Ctx, result: SkillResult) {
+  for (const note of result.notes) sayErr(ctx, note);
+  if (result.failedUrl) {
+    const reason = result.failedReason ? ` (${result.failedReason})` : "";
+    sayErr(ctx, `Could not fetch the skill from ${result.failedUrl}${reason}.`);
+  }
+}
 
 /** A confirmed switch updates the shared skill even without pi or omp on PATH. */
 export async function syncSharedSkill(ctx: Ctx): Promise<number> {
@@ -59,7 +73,13 @@ export async function syncSharedSkill(ctx: Ctx): Promise<number> {
   )
     return 0;
   const hub = folderHub(ctx);
-  if (!hub) return 1;
+  if (!hub) {
+    sayErr(
+      ctx,
+      `Cannot resolve this folder's instance for the shared skill. Run ${ctx.busCmd} use to check the selection.`,
+    );
+    return 1;
+  }
   const result = await installSkill(
     {
       home: ctx.userHome,
@@ -69,11 +89,11 @@ export async function syncSharedSkill(ctx: Ctx): Promise<number> {
     originOf(hub),
     [harnesses.includes("omp") && !harnesses.includes("pi") ? "omp" : "pi"],
   );
-  for (const note of result.notes) sayErr(ctx, note);
+  reportSkillResult(ctx, result);
   if (result.failedUrl || result.notes.length) {
     sayErr(
       ctx,
-      `Folder saved, but the shared skill could not be synced. Run ${ctx.busCmd} skill to retry.`,
+      `The shared skill could not be synced. Run ${ctx.busCmd} skill to retry.`,
     );
     return 1;
   }
@@ -97,7 +117,9 @@ export async function skill(opts: Opts, ctx: Ctx): Promise<number> {
     active &&
     !harnesses.includes("pi") &&
     !harnesses.includes("omp") &&
-    (hasSharedDir(ctx) || harnesses.includes("codex"))
+    (opts.check
+      ? savedSkill({ home: ctx.userHome }, "pi")
+      : hasSharedDir(ctx) || harnesses.includes("codex"))
   )
     harnesses.unshift("pi");
   let liveText: string | undefined;
@@ -165,15 +187,9 @@ export async function skill(opts: Opts, ctx: Ctx): Promise<number> {
   let failedUrl: string | undefined;
   if (!opts.check) {
     const r = await installSkill(deps, origin, harnesses);
-    for (const n of r.notes) sayErr(ctx, n);
+    reportSkillResult(ctx, r);
     failedUrl = r.failedUrl;
-    if (failedUrl)
-      sayErr(
-        ctx,
-        r.failedReason
-          ? `Could not fetch the skill from ${failedUrl} (${r.failedReason}).`
-          : `Could not fetch the skill from ${failedUrl}.`,
-      );
+    if (r.retired) harnesses = harnesses.filter((h) => h !== r.retired);
   }
   // Only this instance's own copy counts, so its folder name must be known.
   if (!liveText || !folder) {
@@ -218,7 +234,7 @@ export async function skill(opts: Opts, ctx: Ctx): Promise<number> {
       ok = false;
       sayErr(
         ctx,
-        `${h}: no Open Artifacts skill saved. Run ${ctx.busCmd} skill --instance ${origin} to save it.`,
+        `${h}: no Open Artifacts skill saved. Run ${ctx.busCmd} skill${active ? "" : ` --instance ${origin}`} to save it.`,
       );
     }
   }

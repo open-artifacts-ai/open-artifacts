@@ -1,10 +1,14 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,7 +24,8 @@ import {
   writeFolders,
 } from "@oa/bus-daemon";
 import { describe, expect, it, vi } from "vitest";
-import { skill } from "../src/commands/skill.ts";
+import { install } from "../src/commands/install.ts";
+import { skill, syncSharedSkill } from "../src/commands/skill.ts";
 import { use } from "../src/commands/use.ts";
 import { parse } from "../src/index.ts";
 import { fakeCtx, TOKEN } from "./fake.ts";
@@ -612,6 +617,150 @@ describe("shared skills follow folder selection (#5308)", () => {
     expect(readFileSync(file("personal"), "utf8")).toBe("handwritten");
   });
 
+  it("keeps the mapping and previous copy on download failure and explains how to retry", async () => {
+    const { ctx, file } = shared();
+    expect(await skill({ check: false }, ctx)).toBe(0);
+    const previous = readFileSync(file("main"), "utf8");
+    ctx.fetch = vi.fn(async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    expect(await use({ name: "work", none: false }, ctx)).toBe(1);
+    expect(resolveFolderHome(ctx.cwd, ctx.home)).toMatchObject({
+      instance: "work",
+    });
+    expect(readFileSync(file("main"), "utf8")).toBe(previous);
+    expect(ctx.err().join("\n")).toContain(
+      "https://work.example.com/skill.md?harness=pi (offline)",
+    );
+    expect(ctx.err().join("\n")).toContain(`Run ${ctx.busCmd} skill to retry.`);
+  });
+
+  it("leaves linked directories, linked files and siblings of retired skills intact", async () => {
+    const { ctx, file } = shared();
+    expect(await skill({ check: false }, ctx)).toBe(0);
+    const root = join(ctx.userHome, ".agents", "skills");
+    const sibling = join(root, "open-artifacts-main", "notes.md");
+    writeFileSync(sibling, "keep");
+    const original = readFileSync(file("main"), "utf8");
+    const target = join(ctx.userHome, "external");
+    mkdirSync(target);
+    symlinkSync(target, join(root, "open-artifacts-linked"), "dir");
+    writeFileSync(
+      file("linked"),
+      original.replace("open-artifacts-main", "open-artifacts-linked"),
+    );
+    mkdirSync(join(root, "open-artifacts-file"));
+    const external = join(ctx.userHome, "other.md");
+    writeFileSync(
+      external,
+      original.replace("open-artifacts-main", "open-artifacts-file"),
+    );
+    symlinkSync(external, file("file"));
+    expect(await use({ name: "work", none: false }, ctx)).toBe(0);
+    expect(existsSync(file("main"))).toBe(false);
+    expect(readFileSync(sibling, "utf8")).toBe("keep");
+    expect(
+      lstatSync(join(root, "open-artifacts-linked")).isSymbolicLink(),
+    ).toBe(true);
+    expect(lstatSync(file("file")).isSymbolicLink()).toBe(true);
+    expect(existsSync(file("linked"))).toBe(true);
+    expect(existsSync(external)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reports a read-only stale copy and still installs later harnesses and opts out",
+    async () => {
+      const { ctx, file } = shared();
+      expect(await skill({ check: false }, ctx)).toBe(0);
+      const old = join(
+        ctx.userHome,
+        ".agents",
+        "skills",
+        "open-artifacts-main",
+      );
+      chmodSync(old, 0o500);
+      try {
+        expect(await use({ name: "work", none: false }, ctx)).toBe(1);
+        expect(ctx.err().join("\n")).toContain(`Left ${file("main")} alone`);
+        ctx.which = (name) => name === "claude";
+        await skill({ check: false }, ctx);
+        expect(
+          existsSync(
+            join(
+              ctx.userHome,
+              ".claude",
+              "skills",
+              "open-artifacts-work",
+              "SKILL.md",
+            ),
+          ),
+        ).toBe(true);
+        expect(await use({ none: true }, ctx)).toBe(0);
+        expect(existsSync(file("work"))).toBe(false);
+        expect(existsSync(file("main"))).toBe(true);
+        expect(resolveFolderHome(ctx.cwd, ctx.home)).toMatchObject({
+          reason: "none",
+        });
+      } finally {
+        chmodSync(old, 0o700);
+      }
+    },
+  );
+
+  it("explains a missing hub if the folder becomes unmapped before sync", async () => {
+    const { ctx } = shared();
+    expect(await use({ none: true }, ctx)).toBe(0);
+    expect(await syncSharedSkill(ctx)).toBe(1);
+    expect(ctx.err().join("\n")).toContain(
+      "Cannot resolve this folder's instance",
+    );
+    expect(ctx.fetch).not.toHaveBeenCalled();
+  });
+
+  it("ignores a regular file at the shared directory path for use, skill and opt-out", async () => {
+    const { ctx } = shared();
+    const root = join(ctx.userHome, ".agents", "skills");
+    renameSync(root, `${root}-saved`);
+    writeFileSync(root, "keep");
+    ctx.which = (name) => name === "claude";
+    expect(await use({ name: "work", none: false }, ctx)).toBe(0);
+    expect(ctx.fetch).not.toHaveBeenCalled();
+    expect(await skill({ check: false }, ctx)).toBe(0);
+    expect(await use({ none: true }, ctx)).toBe(0);
+    expect(readFileSync(root, "utf8")).toBe("keep");
+    expect(ctx.err()).toEqual([]);
+  });
+
+  it.each(["codex", "claude"])(
+    "checks a fresh %s install without requiring a shared skill",
+    async (harness) => {
+      const { ctx } = shared();
+      ctx.which = (name) => name === harness;
+      ctx.exec = vi.fn(async () => ({
+        code: 0,
+        stdout:
+          harness === "claude" ? "2.1.322 (Claude Code)" : "codex-cli 0.100.0",
+        stderr: "",
+      }));
+      expect(await install({ noService: true, noOpen: true }, ctx)).toBe(0);
+      expect(await skill({ check: true }, ctx)).toBe(0);
+      expect(ctx.out().join("\n")).toContain(`${harness}: skill saved at`);
+      expect(ctx.out().join("\n")).not.toContain("pi: skill saved at");
+    },
+  );
+
+  it("points a missing shared copy at the active skill command", async () => {
+    const { ctx } = shared();
+    expect(await skill({ check: false }, ctx)).toBe(0);
+    writeFolders({ map: { [ctx.cwd]: "work" }, no: {}, seen: {} }, ctx.home);
+    expect(await skill({ check: true }, ctx)).toBe(1);
+    expect(ctx.err().join("\n")).toContain(
+      `Run ${ctx.busCmd} skill to save it.`,
+    );
+    expect(await skill({ check: false }, ctx)).toBe(0);
+    expect(await skill({ check: true }, ctx)).toBe(0);
+  });
+
   it("does not resurrect a retired skill when a daemon fetch finishes late", async () => {
     const { ctx, file } = shared();
     expect(await skill({ check: false }, ctx)).toBe(0);
@@ -622,7 +771,8 @@ describe("shared skills follow folder selection (#5308)", () => {
         await use({ name: "work", none: false }, ctx);
       return serve(url);
     }) as unknown as typeof fetch;
-    await skill({ check: false, refresh: true, hub }, ctx);
+    expect(await skill({ check: false, refresh: true, hub }, ctx)).toBe(0);
+    expect(ctx.err()).toEqual([]);
     expect(existsSync(file("main"))).toBe(false);
     expect(existsSync(file("work"))).toBe(true);
   });

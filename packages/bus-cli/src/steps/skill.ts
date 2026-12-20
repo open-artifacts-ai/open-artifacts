@@ -122,6 +122,8 @@ const dropCodexBlock = (agentsPath: string, notes: string[]): boolean => {
 };
 
 export type SkillResult = {
+  /** A switch removed this shared copy during a daemon fetch. */
+  retired?: Harness;
   written: string[];
   notes: string[];
   /** The URL whose fetch failed: the caller prints it and fails the run. */
@@ -522,30 +524,45 @@ const installCodex = (
 };
 
 /** Only retire marked regular files in the shared directory. Keep sibling files and links. */
-export function retireSharedSkills(home: string, keep?: string) {
+export function retireSharedSkills(home: string, keep?: string): string[] {
   const base = skillDir({ home }, "pi");
-  if (!existsSync(base)) return;
-  for (const entry of readdirSync(base, { withFileTypes: true })) {
-    if (
-      !entry.isDirectory() ||
-      entry.name === keep ||
-      !entry.name.startsWith("open-artifacts")
-    )
-      continue;
-    const dir = join(base, entry.name);
+  const notes: string[] = [];
+  const fail = (path: string, e: unknown) =>
+    notes.push(
+      `Left ${path} alone: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  let entries: string[];
+  try {
+    if (!statSync(base, { throwIfNoEntry: false })?.isDirectory()) return notes;
+    entries = readdirSync(base);
+  } catch (e) {
+    fail(base, e);
+    return notes;
+  }
+  for (const entry of entries) {
+    if (entry === keep || !entry.startsWith("open-artifacts")) continue;
+    const dir = join(base, entry);
     const file = join(dir, "SKILL.md");
-    if (
-      !lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
-      !ourSkillFile(file, entry.name)
-    )
-      continue;
-    rmSync(file);
     try {
-      rmdirSync(dir);
-    } catch {
-      // Leave nonempty directories in place.
+      if (
+        !lstatSync(dir).isDirectory() ||
+        !lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
+        !isOurs(readFileSync(file, "utf8"), entry)
+      )
+        continue;
+      rmSync(file, { force: true });
+      try {
+        rmdirSync(dir);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT")
+          fail(dir, e);
+      }
+    } catch (e) {
+      fail(file, e);
     }
   }
+  return notes;
 }
 
 /**
@@ -559,12 +576,13 @@ export async function installSkill(
 ): Promise<SkillResult> {
   const written: string[] = [];
   const notes: string[] = [];
-  if (harnesses.length === 0) return { written, notes };
+  const result: SkillResult = { written, notes };
+  if (harnesses.length === 0) return result;
   if (!origin) {
     notes.push(
       "Skipped the skill file: this machine isn't approved on an instance yet. Rerun the install once it is.",
     );
-    return { written, notes };
+    return result;
   }
   for (const h of harnesses) {
     const url = `${origin}/skill.md?harness=${h}`;
@@ -573,8 +591,7 @@ export async function installSkill(
       text = await deps.fetchSkill(url);
     } catch (e) {
       return {
-        written,
-        notes,
+        ...result,
         failedUrl: url,
         failedReason: e instanceof Error ? e.message : String(e),
       };
@@ -582,15 +599,13 @@ export async function installSkill(
     const folder = skillFolder(text);
     if (!folder?.startsWith("open-artifacts"))
       return {
-        written,
-        notes,
+        ...result,
         failedUrl: url,
         failedReason: "invalid skill name",
       };
     if (quotesMarker(text))
       return {
-        written,
-        notes,
+        ...result,
         failedUrl: url,
         failedReason: "skill quotes managed marker",
       };
@@ -603,8 +618,19 @@ export async function installSkill(
     const path = join(base, folder, "SKILL.md");
     const shared = h === "pi" || h === "omp";
     // A switch may have retired this lane while its fetch was in flight.
-    if (shared && deps.sharedMode === "refresh" && !ourSkillFile(path, folder))
-      continue;
+    if (shared && deps.sharedMode === "refresh") {
+      try {
+        if (!lstatSync(path, { throwIfNoEntry: false })) {
+          result.retired = h;
+          continue;
+        }
+      } catch (e) {
+        notes.push(
+          `Could not check ${path}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+        continue;
+      }
+    }
     if (profile) {
       try {
         checkStdioDir(profile, dirname(path));
@@ -644,9 +670,9 @@ export async function installSkill(
       continue;
     }
     if (shared && deps.sharedMode === "active")
-      retireSharedSkills(deps.home, folder);
+      notes.push(...retireSharedSkills(deps.home, folder));
   }
-  return { written, notes };
+  return result;
 }
 
 /** Removes our marked files in every harness, and our Codex block, and nothing else. */
