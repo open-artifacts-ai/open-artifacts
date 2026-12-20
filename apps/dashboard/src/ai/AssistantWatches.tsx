@@ -166,7 +166,7 @@ export function AssistantWatches({
   }
   const setup = editing || unknown || waiting;
   const eligible = !!data?.tasks.length && !isError;
-  const multi = rows.length > 1 && !setup;
+  const multi = rows.length > 1;
   const mixed = rows.length === 1 && unavailableWatch(rows[0]) && eligible;
   const active = rows.some((row) => row.state === "watching");
   const add =
@@ -216,7 +216,7 @@ export function AssistantWatches({
               </div>
             </>
           )}
-          {multi && (
+          {multi && !setup && (
             <div className="line spread choice">
               <h3>Your watches</h3>
               {add}

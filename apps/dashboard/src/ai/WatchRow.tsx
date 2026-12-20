@@ -104,7 +104,11 @@ export function WatchRow({
     <div className={multi ? "watch rule" : "watch"}>
       <div className="line spread">
         <h3>{title}</h3>
-        <span className={bad ? "error" : running ? "badge" : "muted"}>
+        <span
+          className={
+            bad ? "error" : running && !pending && !ended ? "badge" : "muted"
+          }
+        >
           {pending
             ? "Stopping"
             : error

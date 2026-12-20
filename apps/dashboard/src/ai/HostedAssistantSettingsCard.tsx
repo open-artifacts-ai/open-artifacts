@@ -23,6 +23,7 @@ import "./hostedAi.css";
  */
 export function HostedAssistantSettingsCard() {
   const connectorsOn = useFlag("ai.connectors");
+  const assistantOn = useFlag("agents.hosted_ai");
   const watchesOn = useFlag("ai.assistant_watches");
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
@@ -226,7 +227,11 @@ export function HostedAssistantSettingsCard() {
           </div>
         )}
 
-        {hosted && watchesOn && me.user.role !== "guest" ? (
+        {hosted &&
+        assistantOn &&
+        watchesOn &&
+        me.canConnect === true &&
+        me.user.role !== "guest" ? (
           <AssistantWatches
             key={me.user.id}
             owner={me.user.id}

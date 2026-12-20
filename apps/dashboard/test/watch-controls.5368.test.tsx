@@ -45,35 +45,47 @@ const show = () =>
 const click = async (name: string) =>
   fireEvent.click(await screen.findByRole("button", { name }));
 it.each([
-  [true, false],
-  [false, true],
-  [true, true],
-])("settings hosted=%s watches enabled=%s", async (hosted, enabled) => {
-  let count = 0;
-  mountHosted(
-    "/settings/agents",
-    hosted ? true : { selfHosted: true },
-    (m) => ({
-      ...m,
-      user: { ...m.user, role: "member" },
-      flags: {
-        ...m.flags,
-        "agents.hosted_ai": true,
-        "ai.assistant_watches": enabled,
-      },
-    }),
-    [
-      http.get("*" + R.aiWatches, () => {
-        count++;
-        return HttpResponse.json(data);
+  [true, false, true, true],
+  [false, true, true, true],
+  [true, true, true, true],
+  [true, true, false, true],
+  [true, true, true, false],
+])(
+  "settings hosted=%s watches=%s canConnect=%s assistant=%s",
+  async (hosted, enabled, canConnect, assistant) => {
+    let count = 0;
+    mountHosted(
+      "/settings/agents",
+      hosted ? true : { selfHosted: true },
+      (m) => ({
+        ...m,
+        canConnect,
+        busOn: true,
+        user: { ...m.user, role: "member" },
+        flags: {
+          ...m.flags,
+          "agents.hosted_ai": assistant,
+          "agents.consolidated_view": false,
+          "ai.assistant_watches": enabled,
+        },
       }),
-    ],
-  );
-  await screen.findByText("Your built-in assistant");
-  if (hosted && enabled) await screen.findByText("No active watches");
-  expect(screen.queryByText("Watches") !== null).toBe(hosted && enabled);
-  expect(count).toBe(hosted && enabled ? 1 : 0);
-});
+      [
+        http.get("*" + R.aiWatches, () => {
+          count++;
+          return HttpResponse.json(data);
+        }),
+      ],
+    );
+    if (assistant) await screen.findByText("Your built-in assistant");
+    else await screen.findByRole("region", { name: "Apps you let in" });
+    if (hosted && enabled && canConnect && assistant)
+      await screen.findByText("No active watches");
+    expect(screen.queryByText("Watches") !== null).toBe(
+      hosted && enabled && canConnect && assistant,
+    );
+    expect(count).toBe(hosted && enabled && canConnect && assistant ? 1 : 0);
+  },
+);
 it("restricts shared tasks, keeps values after rejection and retries with the same id", async () => {
   const requests: WatchRequest[] = [];
   server.use(
@@ -255,4 +267,40 @@ it("keeps revoked watches separate from other tasks through setup, stop and canc
   expect(screen.getByText("Other tasks")).toBeTruthy();
   expect(screen.getByText("Stopped")).toBeTruthy();
   expect(starts).toBe(0);
+});
+
+it("keeps per-watch controls distinct in setup and removes the active badge while stopping", async () => {
+  let resolveStop = () => {};
+  const pending = new Promise<void>((resolve) => {
+    resolveStop = resolve;
+  });
+  let stopped = false;
+  server.use(
+    http.get(`*${R.aiWatches}`, () =>
+      HttpResponse.json({
+        ...data,
+        watches: [
+          { ...watch, state: stopped ? "stopped" : "watching" },
+          { ...watch, id: "two", operation: "other", prompt: "Inspect notes" },
+        ],
+      }),
+    ),
+    http.post(`*${R.aiWatchStop("one")}`, async () => {
+      await pending;
+      stopped = true;
+      return HttpResponse.json({ id: "one", state: "stopped" });
+    }),
+  );
+  show();
+  await click("New watch");
+  const second = screen.getByRole("button", {
+    name: "Stop watch for Inspect notes",
+  });
+  expect(second.closest(".watch")?.classList.contains("rule")).toBe(true);
+  await click("Stop watch for Summarize");
+  const badge = await screen.findByText("Stopping");
+  expect(badge.className).toBe("muted");
+  expect(second.hasAttribute("disabled")).toBe(false);
+  resolveStop();
+  await screen.findByText("Stopped");
 });
