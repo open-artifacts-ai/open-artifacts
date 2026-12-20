@@ -18,6 +18,7 @@ import { useDocumentTitle } from "../../layout/useDocumentTitle";
 import { AppLink } from "../../library/AppLink";
 import { AgentTile } from "../comments/AuthorFace";
 import { Connection, useAgentProfile } from "./Profile";
+import "./agentProfilePage.css";
 
 // Keep the ref stable so polling the profile never steals focus.
 function focusBack(link: HTMLAnchorElement | null) {

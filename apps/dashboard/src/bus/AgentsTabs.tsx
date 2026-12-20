@@ -268,9 +268,7 @@ function Toolbar({
             <button type="button" className="link" onClick={() => apply()}>
               Clear filters
             </button>
-            <button type="submit" className="btn primary">
-              Apply
-            </button>
+            <button type="submit">Apply</button>
           </footer>
         </form>
       )}
@@ -482,7 +480,7 @@ export function AgentsTabs({
     if (target) update("edit", "");
   };
   return (
-    <>
+    <div className="agents-column">
       <div ref={table} className="agents-table">
         <div className="heading flex spread">
           <div>
@@ -669,11 +667,9 @@ export function AgentsTabs({
       </div>
       {tab === "sessions" && <MemoryHint consolidated />}
       {roleTab && (
-        <details
-          open={!!roles.isError || !!proposal || !!roles.data?.proposals.length}
-        >
+        <details open={!!proposal || !!roles.data?.proposals.length}>
           <summary>Manage roles and requests</summary>
-          <RolesTab proposal={proposal} />
+          {!roles.isError && <RolesTab proposal={proposal} />}
         </details>
       )}
       {grouped &&
@@ -702,6 +698,6 @@ export function AgentsTabs({
           />
         )
       )}
-    </>
+    </div>
   );
 }
