@@ -27,6 +27,8 @@ import { type McpEndpoint, mcpResource } from "./server.js";
  * and are unconditionally refused on `/memory/mcp`.
  */
 export type MemoryCredential =
+  // In-process only. Never parsed from a request, never valid for writes.
+  | { kind: "assistant_read"; userId: string; sessionEpoch: number }
   | {
       kind: "oauth_grant";
       grantId: string | null;
@@ -191,10 +193,18 @@ function buildCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
-  allowReadOnlyPat: boolean,
+  readOnlyOperation: boolean,
   opts?: MemoryReadCredentialOptions,
 ): MemoryWriteGuard {
   const allowWorkspace = opts?.allowWorkspace === true;
+  if (cred.kind === "assistant_read") {
+    if (!readOnlyOperation || userId !== cred.userId)
+      return { sql: "0", params: [] };
+    return {
+      sql: "exists (select 1 from users ar where ar.id = ? and ar.status = 'active' and ar.session_epoch = ?)",
+      params: [userId, cred.sessionEpoch],
+    };
+  }
   if (cred.kind === "machine") {
     if (!allowWorkspace) return { sql: "0", params: [] };
     return {
@@ -211,10 +221,10 @@ function buildCredentialGuardSql(
     };
   }
   if (cred.kind === "pat") {
-    if (!allowReadOnlyPat && cred.scope === "read") {
+    if (!readOnlyOperation && cred.scope === "read") {
       return { sql: "0", params: [] };
     }
-    const scopeClause = allowReadOnlyPat ? "" : " and tok.scope <> 'read'";
+    const scopeClause = readOnlyOperation ? "" : " and tok.scope <> 'read'";
     return {
       sql: `exists (select 1 from tokens tok where tok.id = ? and tok.user_id = ? and tok.revoked_at is null${scopeClause})`,
       params: [cred.tokenId, userId],
@@ -292,7 +302,7 @@ async function verifyMemoryCredential(
   env: Env,
   userId: string,
   cred: MemoryCredential,
-  allowReadOnlyPat: boolean,
+  readOnlyOperation: boolean,
   opts?: MemoryReadCredentialOptions,
 ): Promise<Member> {
   const allowWorkspace = opts?.allowWorkspace === true;
@@ -317,6 +327,15 @@ async function verifyMemoryCredential(
     );
   }
 
+  if (cred.kind === "assistant_read") {
+    if (
+      !readOnlyOperation ||
+      cred.userId !== userId ||
+      row.sessionEpoch !== cred.sessionEpoch
+    )
+      throw new ApiError("unauthorized", "This assistant read is unavailable.");
+    return row.user;
+  }
   if (cred.kind === "machine") {
     const live = await env.DB.prepare(
       `select 1 as ok from bus_machines
@@ -359,13 +378,13 @@ async function verifyMemoryCredential(
   }
 
   // cred.kind === "pat"
-  if (!allowReadOnlyPat && cred.scope === "read") {
+  if (!readOnlyOperation && cred.scope === "read") {
     throw new ApiError(
       "insufficient_scope",
       "This API key is read-only and does not allow changing memory.",
     );
   }
-  const scopeClause = allowReadOnlyPat ? "" : " and scope <> 'read'";
+  const scopeClause = readOnlyOperation ? "" : " and scope <> 'read'";
   const live = await env.DB.prepare(
     `select 1 as ok from tokens
       where id = ?1 and user_id = ?2 and revoked_at is null${scopeClause}`,

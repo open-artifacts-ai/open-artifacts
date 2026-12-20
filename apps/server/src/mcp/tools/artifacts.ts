@@ -502,9 +502,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       await withImportKeys(env, caller, [artifact], t.exec);
       const attachments = await attachmentsFor(env, caller, input.id, t.exec);
       const out: GetArtifactResult = { artifact, version };
+      const assistantRead = t.credential?.kind === "assistant_read";
       if (
         virtualLiveDocJson ||
         (file &&
+          !(assistantRead && version.format === "image") &&
           input.includeContent &&
           isTextType(file.contentType) &&
           file.size <= INLINE_TEXT_BYTES)
@@ -545,6 +547,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           let prevText = "";
           if (
             prevFile &&
+            !(assistantRead && prevVersion.format === "image") &&
             isTextType(prevFile.contentType) &&
             prevFile.size <= INLINE_TEXT_BYTES
           ) {
@@ -574,7 +577,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         } else {
           out.content = raw;
         }
-      } else {
+      } else if (!assistantRead) {
         out.downloadUrl = await downloadUrl(
           env,
           artifact,
@@ -594,7 +597,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
               : input.view === "text"
                 ? `${path} text inline`
                 : `${path} inline`
-          : `${path} at downloadUrl (10 min)`;
+          : assistantRead
+            ? `${path} metadata`
+            : `${path} at downloadUrl (10 min)`;
       return ok(
         `"${artifact.title}" ${artifact.format} v${v}, ${what}: ${viewUrl(env, artifact.id)}`,
         out,
@@ -888,7 +893,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
           return foldersOffResult();
         // #4591: rank the linked project folder first, by the VERIFIED bus namespace.
-        const ns = t.agentNow()?.identity?.namespace;
+        const ns =
+          t.credential?.kind === "assistant_read"
+            ? undefined
+            : t.agentNow()?.identity?.namespace;
         const r = await suggestFolders(
           env,
           caller,

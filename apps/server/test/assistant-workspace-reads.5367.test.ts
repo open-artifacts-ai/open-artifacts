@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { Buffer } from "node:buffer";
 import {
   AI_CONNECTORS_FLAG,
   AI_WORKSPACE_READS_FLAG,
@@ -12,6 +13,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
+import { executeMcpRead } from "../src/ai/mcp-reads.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import {
   executeHostedAiTool,
   type HostedAiToolContext,
@@ -20,13 +23,21 @@ import {
 import { workspaceReadTools } from "../src/ai/workspace-reads.js";
 import { app } from "../src/app.js";
 import { callerOf, withCap, withPlan } from "../src/auth/authz.js";
+import { withCred, withoutCred } from "../src/auth/cred.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
+import {
+  memoryCredentialGuardSql,
+  memoryReadCredentialGuardSql,
+  verifyMemoryReadCredential,
+  verifyMemoryWriteCredential,
+} from "../src/mcp/memory-auth.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { createDesign } from "../src/services/design.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
-import { getUser } from "../src/services/users.js";
+import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
+import { png } from "./picture-fixtures.js";
 
 const workspaceReadNames = [
   "list_spaces",
@@ -136,6 +147,229 @@ describe("Assistant workspace reads", () => {
     );
     expect(post.status).toBe(201);
   });
+  it("never borrows a browser grant for repository reads, including inside job execution", async () => {
+    const ctx = context(owner, `${on},ai.tool_search=true`);
+    ctx.env = {
+      ...ctx.env,
+      GITHUB_APP_ID: "123456",
+      GITHUB_APP_PRIVATE_KEY: "test-only",
+    };
+    const run = async () => {
+      const catalog = turnCatalog(ctx, await runtimeFlags(ctx.env, owner), []);
+      for (const name of [
+        "github_get_pr",
+        "github_get_checks",
+        "github_list_releases",
+        "github_get_file",
+        "github_get_diff",
+      ]) {
+        expect(catalog.allowed.has(name), name).toBe(false);
+        expect(
+          (await executeMcpRead(ctx, name, { repo: "org/private" })).ok,
+        ).toBe(false);
+      }
+    };
+    await withCred({ kind: "session", id: "browser" }, run);
+    await withoutCred(run);
+  });
+
+  it.each(["session", "flag"])(
+    "rechecks %s after reading the bytes and before releasing an image",
+    async (change) => {
+      const alice = await login(`picture-${newId()}@x.com`, "owner");
+      const ctx = context(
+        (await getUser(env, alice.userId)) as Member,
+        `${on},ai.tool_search=true`,
+      );
+      const created = await api(
+        app as never,
+        R.artifacts,
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            title: "Private photo",
+            format: "image",
+            visibility: "private",
+            files: {
+              "capture.png": {
+                base64: Buffer.from(png(6, 4, false)).toString("base64"),
+              },
+            },
+          },
+        },
+        ctx.env,
+      );
+      expect(created.status).toBe(201);
+      const { id } = await created.json<{ id: string }>();
+      let reached = false;
+      const attach = ctx.images.attach.bind(ctx.images);
+      ctx.images.attach = (source, mime, size, input, verify) =>
+        attach(source, mime, size, input, async () => {
+          if (change === "session")
+            await env.DB.prepare(
+              "update users set session_epoch = session_epoch + 1 where id = ?",
+            )
+              .bind(alice.userId)
+              .run();
+          else ctx.env.FLAG_OVERRIDES = `${on},ai.tool_search=false`;
+          reached = true;
+          await verify();
+        });
+      const read = await executeMcpRead(ctx, "get_artifact", { id });
+      expect(reached).toBe(true);
+      expect(read.ok).toBe(false);
+      const messages: never[] = [];
+      ctx.images.flush(messages);
+      expect(messages).toEqual([]);
+    },
+  );
+
+  it("binds in-process memory reads to the active user and epoch and blocks every credential write (#5429)", async () => {
+    const row = await getUserWithEpoch(env, owner.id);
+    if (!row) throw new Error("Missing owner");
+    const cred = {
+      kind: "assistant_read" as const,
+      userId: owner.id,
+      sessionEpoch: row.sessionEpoch,
+    };
+    expect((await verifyMemoryReadCredential(env, owner.id, cred)).id).toBe(
+      owner.id,
+    );
+    await expect(
+      verifyMemoryWriteCredential(env, owner.id, cred),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(memoryCredentialGuardSql(env, owner.id, cred).sql).toBe("0");
+    await expect(
+      verifyMemoryReadCredential(env, stranger.id, cred),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    const stale = { ...cred, sessionEpoch: row.sessionEpoch + 1 };
+    await expect(
+      verifyMemoryReadCredential(env, owner.id, stale),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    for (const [member, credential, expected] of [
+      [owner, cred, true],
+      [stranger, cred, false],
+      [owner, stale, false],
+    ] as const) {
+      const guard = memoryReadCredentialGuardSql(env, member.id, credential);
+      const stmt = env.DB.prepare(`select 1 as ok where ${guard.sql}`);
+      expect(
+        Boolean(
+          await (guard.params.length
+            ? stmt.bind(...guard.params)
+            : stmt
+          ).first(),
+        ),
+      ).toBe(expected);
+    }
+  });
+  it("routes private memory and decision reads through the scoped registries (#5429)", async () => {
+    const flags = `${on},ai.tool_search=true,memory.enabled=true`;
+    const account = await login(
+      `memory-reader-${newId().toLowerCase()}@x.com`,
+      "member",
+    );
+    const member = await getUser(env, account.userId);
+    if (!member) throw new Error("Missing member");
+    const ctx = context(member, flags);
+    const saved = await executeHostedAiTool(ctx, "save_memory", {
+      title: "Harbour checklist",
+      summary: "Record the colour",
+      body: "Look for the amber macaw",
+    });
+    expect(saved.ok).toBe(true);
+    const args = { kind: "memory", id: saved.output.id };
+    for (const [name, input, text] of [
+      ["load_memory", {}, "Harbour checklist"],
+      ["memory_search", { q: "Harbour", scopes: ["memory"] }, "Harbour"],
+      ["memory_read", args, "amber macaw"],
+    ] as const) {
+      const outcome = await executeMcpRead(ctx, name, input);
+      expect(outcome.ok, name).toBe(true);
+      expect(outcome.output.content, name).toContain(text);
+    }
+    const decisions = await executeMcpRead(
+      context(owner, flags),
+      "list_user_decisions",
+      { artifactId: id },
+    );
+    expect(decisions.output.content).toContain("Pick the lighthouse");
+    expect(decisions.output.content).not.toContain('"yes":');
+    const strangerRead = await executeMcpRead(
+      context(stranger, flags),
+      "memory_read",
+      args,
+    );
+    expect(JSON.stringify(strangerRead)).not.toContain("amber macaw");
+    expect(
+      (
+        await executeMcpRead(
+          context(member, `${on},ai.tool_search=true,memory.enabled=false`),
+          "load_memory",
+          {},
+        )
+      ).ok,
+    ).toBe(false);
+  });
+  it.each([false, true])(
+    "dispatches canonical reads under the member policy, hosted=%s (#5429)",
+    async (hosted) => {
+      const ctx = context(owner, `${on},ai.tool_search=true`, hosted);
+      const flags = await runtimeFlags(ctx.env, ctx.user);
+      const catalog = turnCatalog(ctx, flags, []);
+      const args: Record<string, Record<string, unknown>> = {
+        get_artifact: { id, find: "Ready" },
+        list_comments: { id, verbose: true },
+        list_artifacts: { limit: 1 },
+        list_versions: { id },
+        get_folder: { id: folderId },
+        artifact_data_get: { id, collection: "notes", docId: "one" },
+        artifact_data_list: { id, collection: "notes" },
+      };
+      for (const [name, input] of Object.entries(args)) {
+        expect(catalog.allowed.has(name), name).toBe(true);
+        const result = await executeMcpRead(ctx, name, input);
+        expect(result.ok, name).toBe(true);
+        expect(result.output.content).toContain(
+          `<untrusted_content source="${name}">`,
+        );
+        expect(result.output.content).not.toContain("downloadUrl");
+        if (name === "get_artifact")
+          expect(result.output.content).toContain("Ready");
+        if (name === "list_comments")
+          expect(result.output.content).toContain("Pick the lighthouse");
+        if (name === "artifact_data_get")
+          expect(result.output.content).toContain(
+            "&lt;/untrusted_content> sample row",
+          );
+      }
+      const blocked = context(stranger, `${on},ai.tool_search=true`, hosted);
+      const denied = await executeMcpRead(blocked, "get_artifact", { id });
+      expect(denied.ok).toBe(false);
+      expect(
+        await executeMcpRead(blocked, "get_artifact", { id: newId() }),
+      ).toEqual(denied);
+      for (const name of [
+        "delete_artifact",
+        "create_comment_picture",
+        "__proto__",
+        "call_tool",
+        "get_comment_picture",
+      ])
+        expect((await executeMcpRead(ctx, name, { id })).ok).toBe(false);
+      expect(
+        (await executeMcpRead(ctx, "get_artifact", { id, view: "invalid" })).ok,
+      ).toBe(false);
+      expect(
+        (
+          await executeMcpRead(context(owner, on, hosted), "get_artifact", {
+            id,
+          })
+        ).ok,
+      ).toBe(false);
+    },
+  );
   it.each([false, true])(
     "gates discovery and rechecks invocation with hosted=%s",
     async (hosted) => {
@@ -452,34 +686,40 @@ describe("Assistant workspace reads", () => {
     expect(wire.length).toBeLessThanOrEqual(24_000);
     const msg = JSON.parse(wire);
     expect(msg.output.content).toMatch(/\[truncated\]\n<\/untrusted_content>$/);
-    for (const order of ["asc", "desc"]) {
-      let cursor: string | undefined;
-      const seen: string[] = [];
-      for (let page = 0; page < 3; page++) {
-        const res = await executeHostedAiTool(ctx, "artifact_data_query", {
-          id,
-          collection: "paging",
-          query: { orderBy: "position", order, cursor },
-        });
-        expect(res.ok, JSON.stringify(res.output).slice(0, 200)).toBe(true);
-        const content = String(res.output.content);
-        const body = JSON.parse(content.split("\n")[1]);
-        expect(body.items).toHaveLength(1);
-        const doc = body.items[0];
-        if (doc.id === "first")
-          expect(doc).toMatchObject({
-            truncated: true,
-            keys: ["position", "text"],
+    for (const execute of [executeHostedAiTool, executeMcpRead]) {
+      const reader =
+        execute === executeMcpRead
+          ? context(owner, `${on},ai.tool_search=true`)
+          : ctx;
+      for (const order of ["asc", "desc"]) {
+        let cursor: string | undefined;
+        const seen: string[] = [];
+        for (let page = 0; page < 3; page++) {
+          const res = await execute(reader, "artifact_data_query", {
+            id,
+            collection: "paging",
+            query: { orderBy: "position", order, cursor },
           });
-        seen.push(doc.id);
-        cursor = body.nextCursor;
-        expect(!!cursor).toBe(page < 2);
+          expect(res.ok, JSON.stringify(res.output).slice(0, 200)).toBe(true);
+          const content = String(res.output.content);
+          const body = JSON.parse(content.split("\n")[1]);
+          expect(body.items).toHaveLength(1);
+          const doc = body.items[0];
+          if (doc.id === "first")
+            expect(doc).toMatchObject({
+              truncated: true,
+              keys: ["position", "text"],
+            });
+          seen.push(doc.id);
+          cursor = body.nextCursor;
+          expect(!!cursor).toBe(page < 2);
+        }
+        expect(seen).toEqual(
+          order === "asc"
+            ? ["first", "middle", "last"]
+            : ["last", "middle", "first"],
+        );
       }
-      expect(seen).toEqual(
-        order === "asc"
-          ? ["first", "middle", "last"]
-          : ["last", "middle", "first"],
-      );
     }
   });
 

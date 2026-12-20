@@ -18,6 +18,10 @@ import {
 } from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
 
+// Leave room for escaped JSON and framing in the 24k model tool result.
+// Limit inside the runtime so cursors always point at the first unread row.
+const ASSISTANT_PAGE_BYTES = 11000;
+
 /**
  * The artifact's runtime DO after the access check, as on the REST runtime
  * routes (spec §6.7): `can(level, "data.read" | "data.write")` (else 404),
@@ -120,15 +124,23 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
           i.activity,
         );
         const page = await runtimeCall(() =>
-          i.limit !== undefined
-            ? s.list(i.collection, i.cursor, i.limit, touch)
-            : s.listBudgeted(
+          t.credential?.kind === "assistant_read"
+            ? s.listBudgeted(
                 i.collection,
                 i.cursor,
-                MCP_DEFAULT_DATA_LIST_LIMIT,
-                MCP_DEFAULT_JSON_BUDGET_BYTES,
+                i.limit ?? MCP_DEFAULT_DATA_LIST_LIMIT,
+                ASSISTANT_PAGE_BYTES,
                 touch,
-              ),
+              )
+            : i.limit !== undefined
+              ? s.list(i.collection, i.cursor, i.limit, touch)
+              : s.listBudgeted(
+                  i.collection,
+                  i.cursor,
+                  MCP_DEFAULT_DATA_LIST_LIMIT,
+                  MCP_DEFAULT_JSON_BUDGET_BYTES,
+                  touch,
+                ),
         );
         const hasOversized = page.items.some(
           (d) => "truncated" in d && d.truncated === true,
@@ -158,7 +170,14 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
           i.activity,
         );
         const page = await runtimeCall(() =>
-          s.query(i.collection, i.query, touch),
+          t.credential?.kind === "assistant_read"
+            ? s.queryBudgeted(
+                i.collection,
+                i.query,
+                ASSISTANT_PAGE_BYTES,
+                touch,
+              )
+            : s.query(i.collection, i.query, touch),
         );
         return ok(
           `${page.items.length} matching documents in ${where(i.id, i.collection)}${page.nextCursor ? " (more: pass cursor)" : ""}`,

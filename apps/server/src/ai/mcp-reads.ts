@@ -1,0 +1,328 @@
+import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
+import {
+  AI_TOOL_SEARCH_FLAG,
+  AI_WORKSPACE_READS_FLAG,
+  ANALYTICS_MCP_TRACKING_FLAG,
+  type DataDoc,
+  ESIGNING_FLAG,
+  GetArtifactResultSchema,
+  HOSTED_AI_FLAG,
+  type RuntimeFlags,
+  STREAMS_FLAG,
+} from "@oa/shared";
+import { withoutCred } from "../auth/cred.js";
+import type { Env } from "../env.js";
+import { createMemoryServer } from "../mcp/memory-server.js";
+import { createServer } from "../mcp/server.js";
+import { READ_TOOLS } from "../mcp/write-tools.js";
+import { authorizePage, recheck } from "../page-reads/index.js";
+import { readVersionFile } from "../services/artifacts.js";
+import { spacesOn } from "../services/spaces.js";
+import { currentAuthor } from "./author-access.js";
+import { rememberRecord } from "./data-authoring.js";
+import type { ImageResult } from "./images.js";
+import type { CatalogTool } from "./tool-catalog.js";
+import {
+  type HostedAiToolContext,
+  type HostedAiToolOutcome,
+  wrapUntrustedContent,
+} from "./tools.js";
+
+// Classify the result as well as the operation. New reads that mint download
+// credentials or require a distinct session need a safe result adapter first.
+const pageReads = new Set([
+  "get_artifact",
+  "get_comment_picture",
+  "list_comments",
+  "list_versions",
+  "design_inspect",
+  "artifact_data_get",
+  "artifact_data_list",
+  "artifact_data_query",
+  "signing_status",
+]);
+const core = new Set([
+  "get_artifact",
+  "get_comment_picture",
+  "list_comments",
+  "list_artifacts",
+  "search_artifacts",
+]);
+// GitHub reads need a distinct per-agent opt-in. The member's browser
+// session and an unrelated connector grant cannot stand in for it.
+export function usesMcpRead(name: string) {
+  return (
+    name === "load_memory" ||
+    (READ_TOOLS.has(name) &&
+      (pageReads.has(name) ||
+        core.has(name) ||
+        [
+          "list_spaces",
+          "get_folder",
+          "suggest_folder",
+          "stream_health",
+          "list_user_decisions",
+          "memory_search",
+          "memory_read",
+        ].includes(name)))
+  );
+}
+
+function available(env: Env, flags: RuntimeFlags, name: string) {
+  if (
+    !flags[HOSTED_AI_FLAG] ||
+    !flags[AI_TOOL_SEARCH_FLAG] ||
+    !usesMcpRead(name)
+  )
+    return false;
+  if (
+    name === "load_memory" ||
+    name === "memory_search" ||
+    name === "memory_read"
+  )
+    return flags["memory.enabled"];
+  if (core.has(name)) return true;
+  if (!flags[AI_WORKSPACE_READS_FLAG]) return false;
+  switch (name) {
+    case "list_spaces":
+      return spacesOn(env);
+    case "get_folder":
+    case "suggest_folder":
+      return flags["folders.enabled"];
+    case "stream_health":
+      return !!env.STREAM_HUB && flags[STREAMS_FLAG];
+    case "design_inspect":
+      return flags["design.enabled"];
+    case "signing_status":
+      return flags[ESIGNING_FLAG];
+    default:
+      return true;
+  }
+}
+export function localReadAvailable(
+  env: Env,
+  flags: RuntimeFlags,
+  t: CatalogTool,
+) {
+  return (
+    (t.registry === "mcp" || t.registry === "memory") &&
+    available(env, flags, t.name)
+  );
+}
+
+// Use the same SDK request handler as the HTTP transport, including the
+// registered schema, enabled check, TOOL_POLICY and page authorization.
+// Keep this private SDK boundary beside the equivalent one in mcp/analytics.
+async function read(
+  server: McpServer,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  type Requests = {
+    _requestHandlers: Map<
+      string,
+      (request: unknown, extra: unknown) => Promise<CallToolResult>
+    >;
+  };
+  const handler = (server.server as unknown as Requests)._requestHandlers.get(
+    "tools/call",
+  );
+  if (!handler || !usesMcpRead(name)) return null;
+  const result = await handler(
+    { method: "tools/call", params: { name, arguments: args } },
+    { mcpReq: { requestState: () => undefined } },
+  );
+  return result.isError ? null : result;
+}
+
+const denied: HostedAiToolOutcome = {
+  ok: false,
+  output: {
+    error: "unavailable",
+    message: "Check the tool arguments and your access to this item.",
+  },
+};
+
+async function readImage(
+  ctx: HostedAiToolContext,
+  id: string,
+  caller: HostedAiToolContext["caller"],
+  verify: () => Promise<void>,
+  value: Record<string, unknown>,
+  args: Record<string, unknown>,
+) {
+  const { version } = GetArtifactResultSchema.parse(value);
+  if (version.format !== "image") return;
+  // Never send SVG source to the model as text, even when the ordinary
+  // MCP result includes a text representation of the image.
+  delete value.content;
+  delete value.matches;
+  if (args.includeContent === false) return;
+  const file = version.files.find(
+    (f) => f.path === (args.path ?? version.entry),
+  );
+  if (!file) return;
+  return ctx.images.attach(
+    `page ${id} version ${version.version}`,
+    file.contentType,
+    file.size,
+    async () => {
+      const { body, contentType } = await readVersionFile(
+        ctx.env,
+        caller,
+        id,
+        version.version,
+        file.path,
+      );
+      if (body.size !== file.size || contentType !== file.contentType) {
+        await body.body.cancel();
+        throw new Error("Image metadata mismatch.");
+      }
+      return body.body;
+    },
+    verify,
+  );
+}
+
+export async function executeMcpRead(
+  ctx: HostedAiToolContext,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<HostedAiToolOutcome> {
+  try {
+    const { env, agent, exec } = ctx;
+    const { fresh, flags } = await currentAuthor(ctx);
+    if (!available(env, flags, name)) return denied;
+    const user = fresh.user;
+
+    const id = typeof args.id === "string" ? args.id : "";
+    const page = pageReads.has(name)
+      ? await authorizePage(env, fresh.caller, id, "view")
+      : null;
+    if (page?.sealed) return denied;
+    const options = {
+      env,
+      user,
+      agent,
+      // Internal calls are metered by the turn. Do not record an OAuth
+      // client session or credit an external MCP activation.
+      flags: { ...flags, [ANALYTICS_MCP_TRACKING_FLAG]: false },
+      exec,
+      credential: {
+        kind: "assistant_read" as const,
+        userId: user.id,
+        sessionEpoch: fresh.sessionEpoch,
+      },
+    };
+    const server =
+      name === "load_memory"
+        ? createMemoryServer({
+            ...options,
+            caller: fresh.caller,
+            tokenScope: "read",
+          })
+        : createServer({ ...options, sessionEpoch: fresh.sessionEpoch });
+    const result = await withoutCred(() => read(server, name, args));
+    if (!result) return denied;
+    const comments =
+      name === "get_comment_picture" ||
+      name === "list_comments" ||
+      (name === "design_inspect" && args.includeComments === true);
+    // Re-mint at each release boundary, including after image bytes arrive.
+    const reauthorize = async () => {
+      const current = await currentAuthor(ctx);
+      if (
+        !available(env, current.flags, name) ||
+        current.fresh.sessionEpoch !== fresh.sessionEpoch
+      )
+        throw new Error("Read no longer authorized.");
+      if (page)
+        await recheck(
+          env,
+          id,
+          current.fresh.caller,
+          comments ? "comments.enabled" : "view",
+        );
+      return current;
+    };
+    const current = await reauthorize();
+    const verify = async () => {
+      await reauthorize();
+    };
+
+    // Keep the response structured and bounded. MCP text blocks can contain
+    // signed download links, client instructions and base64 previews.
+    const data: Record<string, unknown> = {
+      ...(result.structuredContent as Record<string, unknown> | undefined),
+    };
+    delete data.notices;
+    // A historical answer is evidence, never authority for a new action.
+    if (name === "list_user_decisions" && Array.isArray(data.entries)) {
+      data.entries = data.entries.map(({ yes: _, ...entry }) => entry);
+    }
+    let image: ImageResult | undefined;
+    if (name === "get_artifact") {
+      delete data.downloadUrl;
+      image = await readImage(
+        ctx,
+        id,
+        current.fresh.caller,
+        verify,
+        data,
+        args,
+      );
+    } else if (
+      name === "artifact_data_get" &&
+      page &&
+      typeof args.collection === "string"
+    ) {
+      Object.assign(
+        data,
+        rememberRecord(
+          ctx,
+          id,
+          args.collection,
+          page.artifact.currentVersion,
+          data.doc as DataDoc | null,
+          current.flags,
+        ),
+      );
+    } else if (name === "get_comment_picture" || name === "design_inspect") {
+      const preview = result.content.find((c) => c.type === "image");
+      if (preview) {
+        const bytes = Buffer.from(preview.data, "base64");
+        const stream = new Response(bytes).body;
+        if (!stream) return denied;
+        image = await ctx.images.attach(
+          `preview for ${id}`,
+          preview.mimeType,
+          bytes.length,
+          stream,
+          verify,
+        );
+      }
+    }
+    // attach() treats a failed recheck as a skipped image. Withhold the
+    // associated metadata as well if access changed during the fetch.
+    if (image && !image.attached) await verify();
+    if (!image && !result.structuredContent) return denied;
+    const encoded = JSON.stringify(data);
+    const nextCursor =
+      typeof data.nextCursor === "string" && data.nextCursor.length <= 1024
+        ? data.nextCursor
+        : undefined;
+    const output = {
+      content: wrapUntrustedContent(name, encoded),
+      nextCursor,
+      image,
+    };
+    if (JSON.stringify(output).length > 23000)
+      output.content = wrapUntrustedContent(
+        name,
+        `${encoded.slice(0, 9000)}\n[truncated]`,
+      );
+    return { ok: true, output };
+  } catch {
+    return denied;
+  }
+}
