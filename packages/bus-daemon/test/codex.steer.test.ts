@@ -31,13 +31,15 @@ it("status names only live Codex writers outside the managed daemon", async () =
     ["managed", process.pid, true],
     ["local", process.pid + 1, true],
     ["away", process.pid + 2, false],
+    ["invalid", 0, true],
+    ["duplicate", process.pid + 3, true],
   ] as const) {
     h.daemon.agents.up({
       ref: name,
       kind: "codex",
       proposedName: name,
-      busName: name,
-      namespace: "ns",
+      busName: name === "duplicate" ? "local" : name,
+      namespace: name === "duplicate" ? "other" : "ns",
       global: false,
       pid,
       cwd: home,
@@ -53,6 +55,9 @@ describe.skipIf(process.platform === "win32")(
   () => {
     it.each([
       ["active", "steered"],
+      ["missing-pid", "steered"],
+      ["stale-pid", "steered"],
+      ["invalid-writer", "steered"],
       ["idle", "started"],
       ["unloaded", "started"],
       ["empty-turns", "started"],
@@ -160,12 +165,21 @@ describe.skipIf(process.platform === "win32")(
       );
       try {
         mkdirSync(join(home, "app-server-daemon"));
-        writeFileSync(
-          join(home, "app-server-daemon", "daemon.pid"),
-          JSON.stringify({ pid: process.pid }),
-        );
+        if (mode !== "missing-pid") {
+          writeFileSync(
+            join(home, "app-server-daemon", "daemon.pid"),
+            JSON.stringify({
+              pid: mode === "stale-pid" ? 2147483647 : process.pid,
+            }),
+          );
+        }
         const result = await steerCodex(home, "thread-A", "[oa-bus] message", {
-          writerPid: mode === "in-process" ? process.pid + 1 : process.pid,
+          writerPid:
+            mode === "invalid-writer"
+              ? 0
+              : mode === "in-process"
+                ? process.pid + 1
+                : process.pid,
           timeoutMs: mode.endsWith("lost-reply") ? 150 : 2_000,
         });
         expect(result).toEqual(expected);
@@ -176,7 +190,7 @@ describe.skipIf(process.platform === "win32")(
 
         if (mode === "unsafe" || mode === "in-process") {
           expect(calls).toEqual([]);
-        } else if (mode === "active") {
+        } else if (expected === "steered" && mode !== "resume-active-race") {
           expect(steers.map((c) => c.params)).toEqual([
             {
               threadId: "thread-A",

@@ -36,6 +36,7 @@ import {
   type HelloResult,
   habitsOff,
   isNamedPipePath,
+  isValidPid,
   isWellFormed,
   lateDeliveredText,
   probeLivePipe,
@@ -4966,14 +4967,21 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         }),
       );
       const writers = live.filter(
-        (a) => a.kind === "codex" && (!req.cwd || a.namespace === only),
+        (a) =>
+          a.kind === "codex" &&
+          isValidPid(a.pid) &&
+          (!req.cwd || a.namespace === only),
       );
       const managed = writers.length
         ? await managedCodexPid(cxHome)
         : undefined;
-      const inProcess = writers
-        .filter((a) => managed !== undefined && a.pid !== managed)
-        .map((a) => stripTerminalControls(a.busName));
+      const inProcess = [
+        ...new Set(
+          writers
+            .filter((a) => managed !== undefined && a.pid !== managed)
+            .map((a) => stripTerminalControls(a.busName)),
+        ),
+      ];
       const config_files = configFiles(
         undefined,
         req.caps?.includes(ADAPTER_CAPS.pending),

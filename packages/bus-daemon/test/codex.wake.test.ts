@@ -282,9 +282,12 @@ describe("codex queue transport (C26d)", () => {
         const record = (type: string) =>
           JSON.stringify({ type: "event_msg", payload: { type } });
         writeRollout(home, [
-          "x".repeat(1024 * 1024),
           record("task_started"),
-          record(last),
+          JSON.stringify({
+            type: "response_item",
+            payload: "x".repeat(1024 * 1024 + 1),
+          }),
+          ...(last === "task_started" ? [] : [record(last)]),
           "bad json",
         ]);
         appendFileSync(
@@ -309,28 +312,48 @@ describe("codex queue transport (C26d)", () => {
     },
   );
 
-  it("does not retry a socket writer conflict with queue --resume", async () => {
-    const run = vi.fn(async (_bin: string, _args: string[]) => ({
-      code: 0,
-      stderr: "",
-    }));
-    const event = vi.fn();
-    const conflict = {
-      reason: "in_process_writer",
-      step: "resume",
-      code: -32600,
-    } as const;
-    const { t } = transport(
-      { path: "/test/codex", from: "path" },
-      { run, event, steer: async () => conflict },
-    );
-    await t.deliver(agent(), mail("hello"));
-    expect(event).toHaveBeenCalledWith("codex_steer_fallback", {
-      thread: THREAD,
-      ...conflict,
-    });
-    expect(run.mock.calls[0]?.[1]).not.toContain("--resume");
-  });
+  it.each([
+    { reason: "in_process_writer", step: "resume", code: -32600 },
+    { reason: "no_socket", step: "socket" },
+    { reason: "rpc_error", step: "list", code: -32001 },
+  ] as const)(
+    "reports busy on $reason when the rollout appears during steering",
+    async (fallback) => {
+      const run = vi.fn(async (_bin: string, _args: string[]) => ({
+        code: 0,
+        stderr: "",
+      }));
+      const event = vi.fn();
+      const { t } = transport(
+        { path: "/test/codex", from: "path" },
+        {
+          run,
+          event,
+          steer: async (home) => {
+            // Split the start record across two reads and leave an incomplete final line.
+            writeRollout(home, [
+              '{"type":"event_msg","payload":{"type":"task_complete"}}',
+              '{"type":"event_msg","payload":{"type":"task_started"}}',
+            ]);
+            appendFileSync(rolloutFile(home), "x".repeat(64 * 1024 - 20));
+            return fallback;
+          },
+        },
+      );
+      expect(await t.deliver(agent(), mail("hello"))).toEqual({
+        ...QUEUED,
+        busy: true,
+      });
+      expect(event).toHaveBeenCalledWith("codex_steer_fallback", {
+        thread: THREAD,
+        ...fallback,
+      });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0]?.[1].includes("--resume")).toBe(
+        fallback.reason !== "in_process_writer",
+      );
+    },
+  );
 
   it("runs `codex queue --thread=<id> --message=<text> --resume` with CODEX_HOME on fallback", async () => {
     const f = fakeCodex();

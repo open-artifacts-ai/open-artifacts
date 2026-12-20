@@ -10,7 +10,34 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { MAILBOX_RETAIN_MS } from "@oa/bus-protocol";
-import { globRollout, readLines, threadRow } from "./codex-attest.ts";
+import { globRollout, readLines, TAIL_CAP, threadRow } from "./codex-attest.ts";
+
+/** Complete JSONL records, newest first. Keep split UTF-8 bytes together and
+ * discard both the unfinished EOF record and a record cut by the tail cap. */
+function* rolloutTail(fd: number): Generator<Buffer> {
+  let end = fstatSync(fd).size;
+  const floor = Math.max(0, end - TAIL_CAP);
+  let parts: Buffer[] | undefined;
+  while (end > floor) {
+    const start = Math.max(floor, end - 64 * 1024);
+    const chunk = Buffer.allocUnsafe(end - start);
+    if (readSync(fd, chunk, 0, chunk.length, start) !== chunk.length) return;
+    let right = chunk.length;
+    while (right > 0) {
+      const newline = chunk.lastIndexOf(10, right - 1);
+      if (newline < 0) break;
+      if (parts) {
+        const head = chunk.subarray(newline + 1, right);
+        yield parts.length ? Buffer.concat([head, ...parts.reverse()]) : head;
+      }
+      parts = [];
+      right = newline;
+    }
+    if (right > 0) parts?.push(chunk.subarray(0, right));
+    end = start;
+  }
+  if (floor === 0 && parts?.length) yield Buffer.concat(parts.reverse());
+}
 
 /** The hub keeps a notice record this long (#1752); a notice watch is dropped then. */
 export const NOTICE_WATCH_MS = 6 * 60 * 60 * 1000;
@@ -366,32 +393,27 @@ export class TakenWatch {
 
   /** Snapshot before spawning: a new turn started by the queue itself isn't a busy recipient. */
   openTurn(id: string): boolean {
-    const path = this.#recs.get(id)?.rollout;
-    if (!path) return false;
+    const r = this.#recs.get(id);
+    if (!r) return false;
     try {
-      const fd = openSync(path, "r");
+      r.rollout ??= this.#rollout(r.thread);
+      if (!r.rollout) return false;
+      const fd = openSync(r.rollout, "r");
       try {
-        const size = fstatSync(fd).size;
-        const from = Math.max(0, size - 1024 * 1024);
-        let busy = false;
-        // readLines discards a truncated first record and any unfinished final record.
-        readLines(fd, from, size, from > 0, (line) => {
-          if (!/task_started|task_complete|turn_aborted/.test(line))
-            return false;
+        for (const line of rolloutTail(fd)) {
+          if (!line.includes("event_msg")) continue;
           try {
-            const event = JSON.parse(line);
-            if (event?.type === "event_msg") {
-              const type = event.payload?.type;
-              if (type === "task_started") busy = true;
-              if (type === "task_complete" || type === "turn_aborted")
-                busy = false;
-            }
+            const event = JSON.parse(line.toString("utf8"));
+            if (event?.type !== "event_msg") continue;
+            const type = event.payload?.type;
+            if (type === "task_started") return true;
+            if (type === "task_complete" || type === "turn_aborted")
+              return false;
           } catch {
-            // Ignore malformed lines.
+            // Ignore malformed records and keep looking for a turn boundary.
           }
-          return false;
-        });
-        return busy;
+        }
+        return false;
       } finally {
         closeSync(fd);
       }

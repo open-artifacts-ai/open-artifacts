@@ -581,7 +581,7 @@ export class CodexTransport {
       const useResume = !inProcess && this.#noResumeBin !== bin.path;
       const args = useResume ? [...baseArgs, "--resume"] : baseArgs;
       let res: Awaited<ReturnType<CodexRun>>;
-      const busy = watch !== false && inProcess && this.opts.taken.openTurn(id);
+      const busy = watch !== false && this.opts.taken.openTurn(id);
       const runEnv = { ...process.env, CODEX_HOME: this.opts.home };
       try {
         res = await this.opts.run(bin.path, args, runEnv);

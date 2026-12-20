@@ -1,4 +1,5 @@
 import { connect } from "node:net";
+import { isValidPid } from "@oa/bus-ipc";
 import WebSocket from "ws";
 import { codexControlSocket, managedCodexPid } from "../codex-control.ts";
 
@@ -50,7 +51,7 @@ export async function steerCodex(
   text: string,
   opts?: SteerOptions,
 ): Promise<SteerResult> {
-  if (opts?.writerPid !== undefined) {
+  if (opts?.writerPid !== undefined && isValidPid(opts.writerPid)) {
     const managed = await managedCodexPid(home);
     if (managed !== undefined && managed !== opts.writerPid)
       return { reason: "in_process_writer", step: "writer" };

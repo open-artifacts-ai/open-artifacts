@@ -54,6 +54,7 @@ export type StatusScreen = {
   instances: InstanceView[];
   folderHint?: string | undefined;
   memoryHint?: string | undefined;
+  codexHint?: string | undefined;
   /** Printed between instances and Agents only when non-empty (#3328 S2). */
   attention?: AttentionItem[];
   /** Omitted when the daemon or all instances are down. */
@@ -334,10 +335,10 @@ export function renderStatusScreen(
   }
 
   if (screen.folderHint) lines.push(screen.folderHint);
-  if (screen.memoryHint)
-    lines.push(
-      ...wrapWithPrefix("  ", 2, "  ", 2, screen.memoryHint, width, more),
-    );
+  for (const hint of [screen.memoryHint, screen.codexHint]) {
+    if (hint)
+      lines.push(...wrapWithPrefix("  ", 2, "  ", 2, hint, width, more));
+  }
 
   // 2b. Needs attention (#3328 S2) — only when something is wrong
   const attention = screen.attention ?? [];
@@ -516,14 +517,18 @@ export function renderAgentsDetail(
   blocks: StatusNamespaceBlock[],
   now: number,
   width = 120,
+  codexHint?: string,
 ): string[] {
   const p = (tone: Parameters<typeof paint>[1], s: string) =>
     paint(style, tone, s);
   const g = (n: Parameters<typeof glyph>[1]) => glyph(style, n);
   const sep = g("sep");
   const more = g("more");
+  const footer = codexHint
+    ? ["", ...wrapWithPrefix("  ", 2, "  ", 2, codexHint, width, more)]
+    : [];
   if (blocks.length === 0 || blocks.every((b) => b.agents.length === 0)) {
-    return [p("muted", "No agents on the bus.")];
+    return [p("muted", "No agents on the bus."), ...footer];
   }
   const allAgents = blocks.flatMap((b) => b.agents);
   const maxName = Math.max(0, ...allAgents.map((a) => cols(cleanText(a.name))));
@@ -613,7 +618,7 @@ export function renderAgentsDetail(
     emitGroup("WORKING", "success", working);
     emitGroup("IDLE", "muted", idle);
   }
-  return lines;
+  return [...lines, ...footer];
 }
 
 export type LateMessageView = {

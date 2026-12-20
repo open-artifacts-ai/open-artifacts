@@ -101,7 +101,7 @@ import { errorTail } from "./login.ts";
 import { menubarLine } from "./menubar.ts";
 import { approvalsFileFor } from "./namespace.ts";
 import {
-  codexSteeringHint,
+  codexWriterNames,
   type Healthz,
   healthzBody,
   hostOf,
@@ -314,8 +314,6 @@ export async function doctor(ctx: Ctx): Promise<number> {
   const probe = await probeDaemon(ctx, { timeoutMs: 3000 });
   if (probe.state === "up") {
     const st = probe.st;
-    const hint = codexSteeringHint(st);
-    if (hint) warn([hint]);
     const lines = c.daemonRunning(
       st.pid,
       ctx.service.kind,
@@ -323,6 +321,8 @@ export async function doctor(ctx: Ctx): Promise<number> {
     );
     if (ctx.service.kind) pass(lines[0] as string);
     else warn(lines);
+    const writers = codexWriterNames(st);
+    if (writers) warn(c.codexInProcess(writers));
     const update = await updateTarget(
       ctx,
       st,
