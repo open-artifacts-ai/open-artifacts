@@ -344,7 +344,9 @@ export function dueWaitingNotifications(
   const cutoff = now - WAITING_NOTIFY_MS;
   const rows = sql
     .exec<DueWaitingNotification>(
-      `select a.id, a.name, m.label as machineLabel,
+      `select a.id, coalesce((select r.name from roles r
+                where r.org_id = a.org_id and r.agent_id = a.id
+                order by r.id limit 1), a.name) as name, m.label as machineLabel,
               a.waiting_label as waitingLabel, a.waiting_since as waitingSince
          from agents a join machines m on m.id = a.machine_id
         where a.live = 1 and a.waiting_kind = 'permission'

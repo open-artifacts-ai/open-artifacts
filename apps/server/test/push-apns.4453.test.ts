@@ -25,7 +25,6 @@ import { addThread } from "../src/services/comments.js";
 import { DEFAULT_PREFS, putPrefs } from "../src/services/notification-prefs.js";
 import {
   BUNDLE_MS,
-  DEFAULT_BODY,
   DEFAULT_MENTION_BODY,
   deliverMemberPush,
   queuePush as rawQueuePush,
@@ -657,10 +656,10 @@ describe("delivery to an iPhone", () => {
     expect(apns[0]?.url).toContain(b.deviceToken);
     expect(apns[0]?.body).not.toHaveProperty("approval");
     expect(apns[0]?.body.aps).not.toHaveProperty("category");
-    // Default lock screen: no asker, no question.
+    // Default lock screen: asker only, no question.
     expect(apns[0]?.body.aps.alert).toEqual({
       title: expect.any(String),
-      body: DEFAULT_BODY,
+      body: "Scout is waiting for your answer",
     });
     expect(apns[0]?.body.url).toBe(`/a/${PUB}?thread=th1`);
     const [row] = await rows(u.userId);

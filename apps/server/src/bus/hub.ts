@@ -7724,13 +7724,14 @@ export class BusHub extends DurableObject<Env> {
           p.agentId,
         )?.label ?? null)
       : null;
+    const agentName = p.freedRole ?? p.agentName ?? "An agent";
     const excerpt = targetMachine
       ? `A new session on the ${targetMachine} wants to take over ${p.name}`
-      : `${p.agentName ?? "An agent"} wants to take over ${p.name}`;
+      : `${agentName} wants to take over ${p.name}`;
     try {
       await queueRolePush(this.env, owner, {
         proposalId: p.id,
-        agentName: p.agentName ?? "An agent",
+        agentName,
         excerpt,
       });
     } catch (e) {
