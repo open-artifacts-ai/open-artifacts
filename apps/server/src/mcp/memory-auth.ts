@@ -29,6 +29,17 @@ import { type McpEndpoint, mcpResource } from "./server.js";
 export type MemoryCredential =
   // In-process only. Never parsed from a request, never valid for writes.
   | { kind: "assistant_read"; userId: string; sessionEpoch: number }
+  | {
+      kind: "assistant_forget";
+      userId: string;
+      sessionEpoch: number;
+      reviewId: string;
+      noteId: string;
+      version: number;
+      folderId: string;
+      title: string;
+      payload: string;
+    }
   // Internal save only. Null binds a create. An update pins one existing note.
   | {
       kind: "assistant_save";
@@ -204,12 +215,37 @@ function buildCredentialGuardSql(
   opts?: MemoryReadCredentialOptions,
 ): MemoryWriteGuard {
   const allowWorkspace = opts?.allowWorkspace === true;
-  if (cred.kind === "assistant_read" || cred.kind === "assistant_save") {
+  if (
+    cred.kind === "assistant_read" ||
+    cred.kind === "assistant_save" ||
+    cred.kind === "assistant_forget"
+  ) {
     if (
       readOnlyOperation !== (cred.kind === "assistant_read") ||
       userId !== cred.userId
     )
       return { sql: "0", params: [] };
+    if (cred.kind === "assistant_forget") {
+      // Only a consumed one-use decision may authorize the exact revision.
+      // This guard is embedded in the same statement that trashes the note.
+      const now = "cast(unixepoch('subsec') * 1000 as integer)";
+      return {
+        sql: `exists (select 1 from users ar where ar.id=? and ar.status='active' and ar.session_epoch=?)
+          and exists (select 1 from ask_effects ae where ae.id=? and ae.kind='assistant_memory_forget'
+            and ae.actor_id=? and ae.ask_artifact_id is null and ae.target_artifact_id=?
+            and ae.status='committed' and ae.expires_at>${now} and ae.payload_json=?
+            and json_extract(ae.result_json,'$.optionId')='approve_once'
+            and json_extract(ae.result_json,'$.result.state')='applying')`,
+        params: [
+          userId,
+          cred.sessionEpoch,
+          cred.reviewId,
+          userId,
+          cred.noteId,
+          cred.payload,
+        ],
+      };
+    }
     return {
       sql: "exists (select 1 from users ar where ar.id = ? and ar.status = 'active' and ar.session_epoch = ?)",
       params: [userId, cred.sessionEpoch],
@@ -337,7 +373,11 @@ async function verifyMemoryCredential(
     );
   }
 
-  if (cred.kind === "assistant_read" || cred.kind === "assistant_save") {
+  if (
+    cred.kind === "assistant_read" ||
+    cred.kind === "assistant_save" ||
+    cred.kind === "assistant_forget"
+  ) {
     if (
       readOnlyOperation !== (cred.kind === "assistant_read") ||
       cred.userId !== userId ||

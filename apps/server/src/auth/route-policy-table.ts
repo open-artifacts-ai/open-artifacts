@@ -918,7 +918,8 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "POST /api/v1/me/system-asks/:id/challenge": {
     org: "mcp.connect",
-    runtimeFlag: [SYSTEM_ASKS_FLAG, MCP_INSTANCE_CONFIG_FLAG],
+    // Each card checks its domain flags in authorize() before a challenge.
+    runtimeFlag: SYSTEM_ASKS_FLAG,
   },
   // #2577: the receiver's side of asking someone else's agent; the handlers refuse anything but a browser session.
   "GET /api/v1/me/agent-asks/held": { user: "the caller's held requests" },
