@@ -14,6 +14,7 @@ import {
   type InboxSearchPageGroup,
   type InboxSearchScope,
   type InboxSearchSort,
+  MCP_INSTANCE_CONFIG_FLAG,
   parseInboxQuery,
 } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
@@ -79,6 +80,7 @@ import { askerLabel } from "./askerLabel";
 import { InboxEmpty, InboxSkeleton } from "./InboxListState";
 import { InboxTabBar } from "./InboxTabBar";
 import { InboxTray, useInboxTray, useTrayAnswers } from "./InboxTray";
+import { InstanceConfigAskCard } from "./InstanceConfigAskCard";
 import { useRestoreInboxScroll } from "./inboxHistory";
 import {
   type AutocompleteOption,
@@ -670,6 +672,7 @@ function InboxRow({
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
   const href = resolveItemHref(item);
+  const instanceConfigOn = useFlag(MCP_INSTANCE_CONFIG_FLAG);
   const decided = item.decision?.status === "decided" ? item.decision : null;
   const isUnread =
     item.scope === "updates" &&
@@ -750,6 +753,11 @@ function InboxRow({
           <div className="oa-ib-row-meta">
             <time dateTime={item.createdAt}>{agoText(item.createdAt)}</time>
           </div>
+        </div>
+      ) : instanceConfigOn &&
+        item.systemAsk?.kind === "instance_config_change" ? (
+        <div className="oa-ib-row-body">
+          <InstanceConfigAskCard systemAsk={item.systemAsk} />
         </div>
       ) : (
         <div className="oa-ib-row-body">

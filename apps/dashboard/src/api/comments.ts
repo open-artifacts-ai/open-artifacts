@@ -1198,6 +1198,9 @@ export const useAnswerAsk = (
   id: string,
   options?: {
     inline?: boolean;
+    /** A lost approval receipt requires a status read. The Inbox retry
+     * workflow must never hide this decision or replay its POST. */
+    oneShot?: boolean;
     onError?: (error: ApiClientError, vars: AnswerAskVars) => void;
   },
 ) => {
@@ -1217,6 +1220,7 @@ export const useAnswerAsk = (
     }
   >({
     mutationKey: answerKey(id),
+    ...(options?.oneShot ? { retry: false } : {}),
     meta: { inline: options?.inline },
     mutationFn: (v) =>
       v.retractAt !== undefined
@@ -1316,7 +1320,7 @@ export const useAnswerAsk = (
         askKey,
         seq,
         finish:
-          v.retractAt === undefined && !v.addToAnswer
+          !options?.oneShot && v.retractAt === undefined && !v.addToAnswer
             ? pending?.(v.comment)
             : undefined,
       };
