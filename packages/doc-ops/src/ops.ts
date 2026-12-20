@@ -21,29 +21,10 @@ import {
   type ResolvedPos,
 } from "prosemirror-model";
 import { findWrapping, Transform } from "prosemirror-transform";
+import { BLOCK_FORMATS, INLINE_MARKS, MAX_OPS } from "./constants.ts";
 import { findQuote, normalizeQuote } from "./text.ts";
 
-/** Most operations one edit_doc call may carry. */
-export const MAX_OPS = 50;
-
-export const INLINE_MARKS = [
-  "bold",
-  "italic",
-  "strike",
-  "code",
-  "link",
-] as const;
-export const BLOCK_FORMATS = [
-  "paragraph",
-  "heading1",
-  "heading2",
-  "heading3",
-  "blockquote",
-  "codeBlock",
-  "bulletList",
-  "orderedList",
-  "taskList",
-] as const;
+export { BLOCK_FORMATS, INLINE_MARKS, MAX_OPS };
 export type InlineMark = (typeof INLINE_MARKS)[number];
 export type BlockFormat = (typeof BLOCK_FORMATS)[number];
 
