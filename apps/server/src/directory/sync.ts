@@ -20,7 +20,10 @@ import type { Env } from "../env.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
-import { setUserStatus } from "../services/members.js";
+import {
+  REVOKE_RESTRICTED_WATCHES,
+  setUserStatus,
+} from "../services/members.js";
 import { RESTRICTED_SYNC_CASE } from "../services/restriction.js";
 import { directoryMode } from "../services/spaces.js";
 import { testHold as testHoldImpl } from "../test-hooks/held.js";
@@ -2211,13 +2214,14 @@ export class SyncEngine {
   private async recomputeRestricted(run: Run, now: number) {
     this.guard();
     await this.liftsPaused(run, now);
-    const { results } = await stmt(this.env.DB, RESTRICTED_ALL)
-      .bind(
+    const [{ results }] = await this.env.DB.batch<{ id: string; r: number }>([
+      stmt(this.env.DB, RESTRICTED_ALL).bind(
         JSON.stringify(run.read ?? []),
         Number.MAX_SAFE_INTEGER,
         CREATED_SKEW_MS,
-      )
-      .all<{ id: string; r: number }>();
+      ),
+      stmt(this.env.DB, REVOKE_RESTRICTED_WATCHES),
+    ]);
     const capped = results.filter((x) => x.r === 1).map((x) => x.id);
     if (results.length)
       logInfo("directory_restricted_recomputed", {
