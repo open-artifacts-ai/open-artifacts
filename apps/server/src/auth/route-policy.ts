@@ -315,11 +315,15 @@ export const enforcePolicy = (
       reqFlags.includes(AI_CONNECTORS_FLAG) &&
       (isEmbedRequest(c.req.raw) ||
         c.req.header("x-oa-embed") === "1" ||
-        c.var.user?.role === "guest")
+        c.var.user?.role === "guest" ||
+        // OAuth bearer grants are not REST sessions, so check the header
+        // even when session resolution has no user. Anonymous requests get 401.
+        ((c.var.user || c.req.header("authorization") !== undefined) &&
+          !interactiveSession(c)))
     ) {
       throw new ApiError(
         "members_only",
-        "Personal connectors require a workspace member.",
+        "Sign in as a workspace member to manage personal connectors.",
       );
     }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.

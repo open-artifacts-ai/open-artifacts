@@ -1157,7 +1157,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
  * that compare the route gate's exact fields.
  */
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
+  "GET /api/v1/ai/connectors",
+  "POST /api/v1/ai/connectors",
+  "POST /api/v1/ai/connectors/test",
+  "POST /api/v1/ai/connectors/oauth/start",
   "GET /api/v1/ai/connectors/oauth/callback",
+  "PATCH /api/v1/ai/connectors/:id",
+  "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey",
+  "POST /api/v1/ai/connectors/:id/refresh",
+  "DELETE /api/v1/ai/connectors/:id",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/xshare/home/confirm",
   "GET /api/v1/xshare/inbox",

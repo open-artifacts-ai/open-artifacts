@@ -103,6 +103,7 @@ import {
   askRow,
   bodyOk,
   COMMENTS_SCHEMA,
+  CONNECTOR_CARD_LOCKED,
   claimEmail,
   clearDecider,
   deleteExtras,
@@ -4114,6 +4115,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         ask.withdrawn ||
         ask.replacedBy ||
         ask.confirm ||
+        ask.irreversible ||
         isImmediateAsk(ask) ||
         ask.options.some((o) => o.action) ||
         isAnswerLocked(this.sql, a.commentId, now)
@@ -4193,7 +4195,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         from !== a.by.ref
       )
         fail("forbidden", "Only the current decider can pass this ask");
-      if (ask.confirm || ask.options.some((o) => o.action))
+      if (ask.irreversible || ask.confirm || ask.options.some((o) => o.action))
         fail("forbidden", "A risky ask cannot be passed on");
       if (ask.replacedBy || ask.withdrawn || ask.closed || ask.answer)
         fail("conflict", "Only an open, undecided ask can be passed on");
@@ -4853,6 +4855,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       // action or needs a passkey. Withdraw it and post a new card.
       const ask = askRow(this.sql, a.threadId, a.commentId);
       // #4333: the server's memory confirmation card is never edited.
+      if (ask?.ask.connectorApproval) fail("forbidden", CONNECTOR_CARD_LOCKED);
       if (ask?.ask.memoryProposal) fail("forbidden", MEMORY_CARD_LOCKED);
       if (hasAskPicks(ask?.ask))
         fail(

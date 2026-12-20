@@ -93,23 +93,35 @@ export class RemoteClient {
   private fetcher(
     c: Remote,
     headers: Record<string, string>,
-    failed: (e: ApiError) => void,
+    recordFailure: (e?: ApiError) => void,
   ): NonNullable<AuthOptions["fetchFn"]> {
     return async (url, init) => {
       try {
-        const dest = connectorUrl(String(url));
-        const merged = new Headers(init?.headers as HeadersInit);
+        const request = url instanceof Request ? url : undefined;
+        const dest = connectorUrl(request?.url ?? String(url));
+        const merged = new Headers(
+          (init?.headers ?? request?.headers) as HeadersInit,
+        );
         if (dest.origin === new URL(c.serverUrl).origin)
           for (const [k, v] of Object.entries(headers)) merged.set(k, v);
         const res = await guardedFetch(dest.href, {
+          ...(request && {
+            method: request.method,
+            body: request.body,
+            signal: request.signal,
+          }),
           ...init,
           headers: merged,
         } as RequestInit);
-        if (res.status === 401 || res.status === 403)
-          failed(new ApiError("unauthorized", "Reconnect this account."));
+        // An OAuth challenge can be followed by a successful refresh and retry.
+        recordFailure(
+          res.status === 401 || res.status === 403
+            ? new ApiError("unauthorized", "Reconnect this account.")
+            : undefined,
+        );
         return res;
       } catch (e) {
-        if (e instanceof ApiError) failed(e);
+        recordFailure(e instanceof ApiError ? e : undefined);
         throw e;
       }
     };
@@ -192,7 +204,8 @@ export class RemoteClient {
       const connection = await this.manager.connect(c.serverUrl, {
         reconnect: { id: c.id, oauthClientId: c.clientId },
         transport: {
-          type: "streamable-http",
+          // Both transports use the guarded fetch, including SSE endpoint posts.
+          type: "auto",
           fetch: send,
           ...(c.authType === "oauth" ? { authProvider: this.oauth(c) } : {}),
         },
@@ -232,7 +245,7 @@ export class RemoteClient {
         output,
       };
     } catch (e) {
-      throw failure ?? e;
+      throw e instanceof ApiError ? e : (failure ?? e);
     } finally {
       if (this.manager.mcpConnections[c.id])
         await this.manager.closeConnection(c.id).catch(() => {});

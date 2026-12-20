@@ -28,6 +28,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { assistant } from "../ai/assistant-agent.js";
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
@@ -1338,6 +1339,13 @@ export async function eraseMember(
     (ownerEmail !== "" && normalizeEmail(row.email) === ownerEmail)
   )
     throw active();
+  const eraseConnectors = async () => {
+    if (env.ASSISTANT_AGENT && !(await assistant(env, id).eraseConnectors()))
+      throw new ApiError(
+        "erase_in_progress",
+        "Erasing this account isn't finished. Erase again to continue.",
+      );
+  };
   // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
   if (row.erasedAt !== null) {
     // Older erasures could leave indexed words on pages owned by others.
@@ -1347,6 +1355,7 @@ export async function eraseMember(
         "erase_in_progress",
         "Erasing this account isn't finished. Erase again to continue.",
       );
+    await eraseConnectors();
     return wipeUserBus(env, id);
   }
   // Claim first: from here a restore or revive is refused, so nothing purged
@@ -1377,6 +1386,7 @@ export async function eraseMember(
       "Erasing this account isn't finished. Erase again to continue.",
     );
   await checkNothingLeft(env, id);
+  await eraseConnectors();
   const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
   const out = await env.DB.batch([
     ...ERASE_WIPES.map((q) => stmt(env.DB, q).bind(...args.slice(0, 3))),

@@ -1,8 +1,11 @@
 import { z } from "zod";
 import { anchorInputSchema } from "./comments.js";
 import { ConnectorPromptSchema, ConnectorTraceSchema } from "./connectors.js";
-import { HOSTED_AI_DEFAULT_MODEL } from "./hosted/ai-credits.js";
 import { ArtifactSummarySchema, IdSchema } from "./schemas.js";
+
+// Keep the selectable default in sync with the credit schedule.
+
+import { HOSTED_AI_DEFAULT_MODEL } from "./hosted/ai-credits.js";
 
 /** Canonical hosted built-in agent identity and model defaults (#5211). */
 export const HOSTED_AI_AGENT_KEY = "hosted:assistant" as const;

@@ -1,3 +1,4 @@
+import { readCappedRequest } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 
 function blocked(): never {
@@ -45,6 +46,51 @@ export function connectorUrl(raw: string, allowLocalDev = false): URL {
   return u;
 }
 
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+async function boundedResponse(response: Response) {
+  if (!response.body) return response;
+  const tooLarge = () =>
+    new ApiError("connector_unreachable", "The response is too large.");
+  if (Number(response.headers.get("content-length")) > MAX_RESPONSE_BYTES) {
+    await response.body.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  // JSON must fit before handing it to the SDK. Count the bytes as they
+  // arrive, even with no (or an inaccurate) Content-Length.
+  if (
+    !/^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "")
+  ) {
+    try {
+      return new Response(
+        (await readCappedRequest(response, MAX_RESPONSE_BYTES)).slice(),
+        response,
+      );
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "too_large") throw tooLarge();
+      throw e;
+    }
+  }
+  // An SSE stream must deliver its endpoint before the first POST.
+  let remaining = MAX_RESPONSE_BYTES;
+  const reader = response.body.getReader();
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) return controller.close();
+        remaining -= value.byteLength;
+        if (remaining < 0) {
+          await reader.cancel().catch(() => {});
+          throw tooLarge();
+        }
+        controller.enqueue(value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+    }),
+    response,
+  );
+}
+
 // The SDK uses the same fetch for discovery, registration, token exchange and
 // MCP. Never carry a payload, session or custom headers across origins.
 export async function guardedFetch(
@@ -61,7 +107,8 @@ export async function guardedFetch(
         ? AbortSignal.any([init.signal, AbortSignal.timeout(15000)])
         : AbortSignal.timeout(15000),
     });
-    if (![301, 302, 303, 307, 308].includes(res.status)) return res;
+    if (![301, 302, 303, 307, 308].includes(res.status))
+      return await boundedResponse(res);
     const target = res.headers.get("location");
     await res.body?.cancel();
     if (!target) blocked();

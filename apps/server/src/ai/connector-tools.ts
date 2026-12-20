@@ -110,7 +110,7 @@ export function connectorTools(
 }
 
 export function untrusted(value: unknown) {
-  const text = JSON.stringify(value)
+  const text = JSON.stringify(value ?? null)
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e");
   const bytes = new TextEncoder().encode(text);

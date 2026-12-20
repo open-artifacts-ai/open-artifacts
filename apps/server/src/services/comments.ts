@@ -1800,6 +1800,7 @@ const deciderFields = (
     !ask.withdrawn &&
     !ask.replacedBy &&
     !ask.confirm &&
+    !ask.irreversible &&
     !ask.options.some((o) => o.action) &&
     moves.filter((m) => !m.takeBack).length < ASK_PASSES_MAX;
   const state = ask.shape ? signoffState(ask) : undefined;
@@ -2012,6 +2013,7 @@ const commentOfRaw = (
           edit:
             !c.deleted &&
             author.me &&
+            !c.ask?.connectorApproval &&
             (!(viewer.userId && viewer.guest) ||
               Date.now() < Date.parse(c.createdAt) + GUEST_EDIT_MS),
           delete: author.me
@@ -3095,8 +3097,17 @@ async function resolveExtras(
       "bad_request",
       `A comment mentions at most ${MENTIONS_MAX} agents and people together`,
     );
-  // Asks stay owner/editor only; mentions are open to signed-in members who can comment (#3376).
-  if (x.ask && !opts.moderator)
+  // A hosted assistant can ask its own user to approve a personal connector
+  // write on a shared page. Ordinary Asks still require owner/editor access.
+  const personalApproval =
+    opts.connectorApproval &&
+    opts.irreversible &&
+    who.kind === "user" &&
+    who.agent?.hosted &&
+    x.ask?.to?.length === 1 &&
+    x.ask.to[0]?.key === "me" &&
+    !wantsTargets;
+  if (x.ask && !opts.moderator && !personalApproval)
     throw new ApiError(
       "forbidden",
       "Only the owner and editors can ask. Drop it, or post a plain comment.",
@@ -4535,6 +4546,8 @@ export async function answerAsk(
     if (
       beforeCommit ||
       !ask.irreversible ||
+      caps.guest ||
+      viewer.readOnly ||
       !_pick.interactive ||
       _pick.mobile ||
       _pick.notificationApproval ||
@@ -4570,6 +4583,9 @@ export async function answerAsk(
       run: async () => {},
     };
   }
+  // The route already proved comments.write. Only the verified interactive
+  // owner above may decide a personal connector request without page edit rights.
+  const canDecide = caps.canDecide || !!approval;
   // A DO card can become visible just before its D1 binding commits. Never
   // accept an ordinary (unlocked) answer in that window or after binding loss.
   if (ask.irreversible && !beforeCommit)
@@ -4620,7 +4636,7 @@ export async function answerAsk(
         ...(addToAnswer !== undefined ? { addToAnswer } : {}),
         ...(reason ? { reason } : {}),
         rate: rateKeyOf(who),
-        canDecide: caps.canDecide,
+        canDecide,
         requireUnedited: beforeCommit.requireUnedited,
         deferredOption: beforeCommit.deferredOption,
         ...(beforeCommit.requireUnanswered ? { requireUnanswered: true } : {}),
@@ -4675,7 +4691,7 @@ export async function answerAsk(
           mobile: _pick.mobile,
           ...(_pick.notificationApproval ? { notificationApproval: true } : {}),
           ...(reason ? { reason } : {}),
-          canDecide: caps.canDecide,
+          canDecide,
           guest: caps.guest,
         }),
       );

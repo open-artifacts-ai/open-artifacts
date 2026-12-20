@@ -4,11 +4,16 @@ import {
   type ConnectorSummary,
   ConnectorsListResponseSchema,
   type HostedAiAskResult,
+  isImmediateAsk,
   newId,
   R,
 } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { AssistantAgent, assistant } from "../src/ai/assistant-agent.js";
+import {
+  AssistantAgent,
+  assistant,
+  MAX_CONNECTORS,
+} from "../src/ai/assistant-agent.js";
 import {
   CALL,
   connectorTools,
@@ -16,9 +21,16 @@ import {
   turnMeter,
   untrusted,
 } from "../src/ai/connector-tools.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
+import { RemoteClient } from "../src/ai/remote.js";
 import { connectorUrl, guardedFetch } from "../src/ai/ssrf.js";
 import { app } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
+import { ApiError } from "../src/http/errors.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { authorizePage, readLiveDocText } from "../src/page-reads/index.js";
+import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
 const on = {
@@ -331,13 +343,28 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
         };
       },
     );
-    const page = await request(R.artifacts, "POST", {
-      title: "Review",
-      format: "markdown",
-      content: "# Test",
-      visibility: "private",
-    });
+    const shared = optionId !== "approve_and_allow";
+    const page = await request(
+      R.artifacts,
+      "POST",
+      {
+        title: "Review",
+        format: "markdown",
+        content: "# Test",
+        visibility: "private",
+      },
+      shared ? bob.cookie : alice.cookie,
+    );
     const { id } = await page.json<{ id: string }>();
+    const grant = await request(
+      R.shares(id),
+      "PUT",
+      shared
+        ? { email: "alice5304@example.com", role: "commenter" }
+        : { email: "bob5304@example.com", role: "editor" },
+      shared ? bob.cookie : alice.cookie,
+    );
+    expect(grant.ok, await grant.text()).toBe(true);
     const r = await request(
       R.artifactAiAsk(id),
       "POST",
@@ -362,10 +389,32 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
     const comments = await (await request(R.comments(id))).text();
     expect(comments).toContain('"irreversible":true');
     expect(comments).toContain('"connectorApproval"');
-    const answer = R.commentAnswer(id, data.threadId, data.commentId ?? "");
+    const cid = data.commentId ?? "";
+    const answer = R.commentAnswer(id, data.threadId, cid);
+    expect(comments).not.toContain('"canPass":true');
+    expect(
+      await (
+        await request(R.comments(id), "GET", undefined, bob.cookie)
+      ).text(),
+    ).not.toContain('"connectorApproval"');
     expect(
       (await request(answer, "POST", { optionId }, bob.cookie)).status,
-    ).toBe(404);
+    ).toBe(403);
+    if (!shared) {
+      expect(isImmediateAsk({ connectorApproval: {}, options: [] })).toBe(true);
+      for (const [path, method, body] of [
+        [R.comment(id, data.threadId, cid), "PATCH", { body: "Edited" }],
+        [R.commentWithdraw(id, data.threadId, cid), "POST", {}],
+        [
+          R.commentAskDecider(id, data.threadId, cid),
+          "POST",
+          { passTo: bob.userId, expectedMoves: 0 },
+        ],
+      ] as const) {
+        const denied = await request(path, method, body);
+        expect(denied.status, await denied.text()).toBe(403);
+      }
+    }
     expect(
       (
         await request(answer, "POST", { optionId }, alice.cookie, {
@@ -381,6 +430,11 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
     expect(decision).toMatchObject({
       ask: { answer: { optionId, yes: true } },
     });
+    const retract = await request(answer, "DELETE", undefined, alice.cookie, {
+      ...on,
+      FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},asks.undo_send=true`,
+    });
+    expect(retract.status, await retract.text()).toBe(409);
     await request(answer, "POST", { optionId });
     expect(calls).toEqual(optionId === "cancel" ? [] : ["send"]);
     expect(await (await request(R.comments(id))).text()).toContain(
@@ -421,18 +475,41 @@ it("routes native model steps through the adapter and preserves integer usage", 
   expect(result.usage).toMatchObject({ inputTokens: 120, outputTokens: 10 });
   expect(repairInput(JSON.stringify('{"a":1}'))).toBe('{"a":1}');
   expect(repairInput("{broken")).toBeNull();
+  const recovered = await generateStep(
+    { ...env, AI: { run } as unknown as Ai, AI_GATEWAY_ID: "  " } as Env,
+    {
+      messages: [
+        { role: "user", content: "Hello" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "old",
+              type: "function",
+              function: { name: "find", arguments: "{broken" },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "old", name: "find", content: "invalid" },
+      ],
+    },
+  );
+  expect(recovered.content).toBe("Ready");
 });
 
-it("binds signed OAuth state and PKCE to the owner, rejects replay and ignores external return URLs", async () => {
+function mockOAuth() {
   const { fetch: server } = mockServer();
-  const origin = "https://tasks.example.org";
   const exchanged: string[] = [];
   const requests: string[] = [];
+  const recovery: string[] = [];
+  let challenge = false;
   vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    const origin = url.origin;
     requests.push(url.pathname);
     if (url.pathname.startsWith("/.well-known/oauth-protected-resource"))
       return Response.json({
-        resource: input.serverUrl,
+        resource: `${origin}/mcp`,
         authorization_servers: [origin],
       });
     if (url.pathname.startsWith("/.well-known/oauth-authorization-server"))
@@ -453,6 +530,8 @@ it("binds signed OAuth state and PKCE to the owner, rejects replay and ignores e
       );
     if (url.pathname === "/token") {
       const params = new URLSearchParams(String(init.body));
+      if (params.get("grant_type") === "refresh_token")
+        recovery.push("refresh");
       exchanged.push(params.get("code_verifier") ?? "");
       return Response.json({
         access_token: "private-key",
@@ -463,8 +542,39 @@ it("binds signed OAuth state and PKCE to the owner, rejects replay and ignores e
     }
     const headers = new Headers(init.headers);
     headers.set("X-Api-Key", "private-header");
-    return server(url, { ...init, headers });
+    if (challenge && init.method === "POST") {
+      challenge = false;
+      recovery.push("401");
+      return new Response(null, {
+        status: 401,
+        headers: {
+          "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+        },
+      });
+    }
+    const rpc = init.method === "POST" ? JSON.parse(String(init.body)) : null;
+    if (recovery.length && rpc?.method === "tools/call") {
+      recovery.push("500");
+      return new Response("Tool failed", { status: 500 });
+    }
+    const response = await server(new URL(input.serverUrl), {
+      ...init,
+      headers,
+    });
+    if (recovery.length && response.status === 200) recovery.push("200");
+    return response;
   });
+  return {
+    exchanged,
+    requests,
+    recovery,
+    expire: () => {
+      challenge = true;
+    },
+  };
+}
+it("binds signed OAuth state and PKCE to the owner, rejects replay and ignores external return URLs", async () => {
+  const { exchanged, requests } = mockOAuth();
   const start = await request(R.aiConnectorsOAuthStart, "POST", {
     name: "OAuth Tasks",
     serverUrl: input.serverUrl,
@@ -571,7 +681,7 @@ it.each([
       {
         ...env,
         AI: { gateway } as unknown as Ai,
-        AI_GATEWAY_ID: "billing",
+        AI_GATEWAY_ID: "  billing  ",
       } as Env,
       { model, messages: [{ role: "user", content: "Hello" }] },
     );
@@ -684,4 +794,420 @@ it("keeps attached connectors out of the original model path while the flag is o
   for (const value of [LIST, CALL, c.slug]) expect(sent).not.toContain(value);
   expect(spy).not.toHaveBeenCalled();
   expect(calls).toEqual([]);
+});
+
+it("discovers then runs allowed writes directly and confines edits after a remote read to the active Live Doc", async () => {
+  const { calls } = mockServer();
+  const c = await create("Planner", "allow_writes");
+  const e = {
+    ...on,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},docs.enabled=true`,
+    PLAN: "paid",
+    AI: { run: vi.fn() },
+  } as unknown as Env;
+  const makeDoc = async () => {
+    const r = await request(
+      R.artifacts,
+      "POST",
+      {
+        title: "Notes",
+        format: "doc",
+        content: "# Notes\n\nWork is pending.",
+        visibility: "private",
+      },
+      alice.cookie,
+      e,
+    );
+    expect(r.status).toBe(201);
+    return (await r.json<{ id: string }>()).id;
+  };
+  const id = await makeDoc(),
+    other = await makeDoc();
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  const caller = mintRequestCaller(callerOf(user));
+  const turn = {
+    env: e,
+    user,
+    caller,
+    prompt: "Update this doc",
+    entryPoint: "doc_ask" as const,
+    artifactId: id,
+    skipRateLimit: true,
+  };
+  const call = (name: string, args: Record<string, unknown>) => ({
+    id: newId(),
+    name,
+    arguments: args,
+  });
+  const remote = (tool: string) =>
+    call(CALL, { connector: c.slug, tool, args: {} });
+  const edit = (id: string) =>
+    call("edit_doc", {
+      id,
+      ops: [
+        { op: "replace", quote: "Work is pending.", with: "Work completed." },
+      ],
+    });
+  const steps = [
+    [call(LIST, { connector: c.slug })],
+    [remote("send")],
+    [],
+    [remote("find")],
+    [
+      edit(other),
+      call("publish_artifact", {}),
+      call("add_comment", {}),
+      call("save_memory", {}),
+      edit(id),
+      remote("send"),
+    ],
+    [],
+  ];
+  const messages: string[] = [];
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
+    async (input) => {
+      const toolCalls = steps.shift() ?? [];
+      if (!toolCalls.length)
+        messages.push(
+          ...input.messages
+            .filter((m) => m.role === "tool")
+            .map((m) => m.content ?? ""),
+        );
+      return {
+        content: toolCalls.length ? "" : "Complete",
+        toolCalls,
+        usage: { inputTokens: 123, cachedInputTokens: 0, outputTokens: 20 },
+        finishReason: toolCalls.length ? "tool_calls" : "stop",
+      };
+    },
+  );
+  const first = await runHostedAiTurn(turn);
+  expect(first.toolCalls).toEqual([LIST, CALL]);
+  expect(first.connectorTrace?.[0].action).toBe("write");
+  expect(first.effects.postedComments).toEqual([]);
+  expect(calls).toEqual(["send"]);
+  const second = await runHostedAiTurn(turn);
+  expect(second.effects.editedDocs.map((doc) => doc.id)).toEqual([id]);
+  expect(
+    messages.filter((m) => m.includes("A new user request is required")),
+  ).toHaveLength(4);
+  expect(calls).toEqual(["send", "find"]);
+  for (const doc of [id, other]) {
+    const proof = await authorizePage(e, caller, doc, "view");
+    expect(await readLiveDocText(e, proof)).toContain(
+      doc === id ? "Work completed." : "Work is pending.",
+    );
+  }
+});
+
+it("limits argument previews without changing the saved invocation", async () => {
+  mockServer();
+  const c = await create("Large payload");
+  const args = {
+    undefinedValue: undefined,
+    ["k".repeat(512)]: "x".repeat(2000),
+    ...Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [`${i}key`, "中".repeat(500)]),
+    ),
+  };
+  const { approval } = await assistant(env, alice.userId).invoke(c.slug, {
+    tool: "send",
+    args,
+    afterRead: false,
+    thread: { artifactId: newId(), threadId: newId() },
+  });
+  const summary = approval?.argsSummary ?? {};
+  expect(summary.undefinedValue).toBe("null");
+  expect(Object.keys(summary).every((k) => k.length <= 64)).toBe(true);
+  expect(Object.values(summary).every((v) => v.length <= 512)).toBe(true);
+  expect(
+    new TextEncoder().encode(JSON.stringify(summary)).length,
+  ).toBeLessThanOrEqual(4096);
+  expect(untrusted(undefined)).toBe(
+    "<untrusted_content>null</untrusted_content>",
+  );
+});
+
+it("enforces both declared and streamed response limits", async () => {
+  await expect(
+    guardedFetch(
+      input.serverUrl,
+      {},
+      async () =>
+        new Response("x", { headers: { "content-length": "3000000" } }),
+    ),
+  ).rejects.toMatchObject({ code: "connector_unreachable" });
+  await expect(
+    guardedFetch(
+      input.serverUrl,
+      {},
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(2 * 1024 * 1024));
+              controller.enqueue(new Uint8Array(1));
+              controller.close();
+            },
+          }),
+        ),
+    ),
+  ).rejects.toThrow("too large");
+});
+
+it("enforces read-only on unauthenticated servers and offers OAuth reconnect only for OAuth", async () => {
+  const send = mockServer().fetch;
+  const noAuth = {
+    serverUrl: input.serverUrl,
+    name: "Public data",
+    authType: "none",
+  };
+  expect(
+    (await request(base, "POST", { ...noAuth, writePolicy: "allow_writes" }))
+      .status,
+  ).toBe(400);
+  const c = await create("Token expiry");
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+  const agent = assistant(env, alice.userId);
+  const denied = await agent.invoke(c.slug, {
+    tool: "find",
+    args: {},
+    afterRead: false,
+  });
+  expect(denied.prompt?.kind).toBe("expired");
+  expect(denied.prompt).not.toHaveProperty("connectorId");
+  expect((await agent.invoke(c.slug)).prompt).not.toHaveProperty("connectorId");
+  vi.stubGlobal("fetch", (url: URL, init: RequestInit) =>
+    send(url, {
+      ...init,
+      headers: {
+        authorization: "Bearer private-key",
+        "x-api-key": "private-header",
+      },
+    }),
+  );
+  const created = await request(base, "POST", noAuth);
+  const { connector } = await created.json<{ connector: ConnectorSummary }>();
+  expect(connector.writePolicy).toBe("read_only");
+  const path = R.aiConnector(connector.id);
+  for (const writePolicy of ["allow_writes", "ask_to_write"])
+    expect((await request(path, "PATCH", { writePolicy })).status).toBe(400);
+  expect(
+    (
+      await agent.invoke(connector.slug, {
+        tool: "send",
+        args: {},
+        afterRead: false,
+      })
+    ).error,
+  ).toContain("disabled");
+});
+
+it("reserves connector slots during concurrent creation and erases credentials with the member", async () => {
+  const member = await login("erase5304@example.com", "member");
+  const other = assistant(env, member.userId);
+  mockServer();
+  const add = (i: number) =>
+    other.manage({
+      op: "create",
+      input: { ...input, authType: "bearer", name: `Private ${i}` },
+    });
+  for (let i = 0; i < MAX_CONNECTORS - 1; i++)
+    expect((await add(i)).error).toBeUndefined();
+  const both = await Promise.all([add(100), add(101)]);
+  expect(both.filter((r) => r.error?.code === "validation_error")).toHaveLength(
+    1,
+  );
+  expect(await other.servers()).toHaveLength(MAX_CONNECTORS);
+  await other.invoke("private-0", {
+    tool: "send",
+    args: {},
+    afterRead: false,
+    thread: { artifactId: newId(), threadId: newId() },
+  });
+  await runInDurableObject(other, (_, state) => {
+    state.storage.kv.put("/Open Artifacts/test/client/tokens", {
+      access_token: "private",
+    });
+    expect([...state.storage.kv.list({ prefix: "pending:" })]).toHaveLength(1);
+  });
+  const e = { ...env, FLAG_OVERRIDES: "ai.connectors=false" };
+  expect(
+    (
+      await request(
+        R.member(member.userId),
+        "DELETE",
+        undefined,
+        alice.cookie,
+        e,
+      )
+    ).ok,
+  ).toBe(true);
+  for (let i = 0; i < 2; i++) {
+    const result = await request(
+      R.memberErase(member.userId),
+      "POST",
+      undefined,
+      alice.cookie,
+      e,
+    );
+    expect(result.status, await result.text()).toBe(204);
+  }
+  await runInDurableObject(other, (_, state) => {
+    for (const prefix of ["pending:", "connector:", "/Open Artifacts/"])
+      expect([...state.storage.kv.list({ prefix })]).toHaveLength(0);
+  });
+  expect((await add(102)).error?.code).toBe("not_found");
+});
+
+it("supports legacy SSE discovery through the same guarded transport", async () => {
+  const calls: string[] = [];
+  let channel: ReadableStreamDefaultController<Uint8Array>;
+  const encode = (s: string) => new TextEncoder().encode(s);
+  vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    expect(init.redirect).toBe("manual");
+    expect(new Headers(init.headers).get("authorization")).toBe(
+      "Bearer private-key",
+    );
+    calls.push(`${init.method} ${url.pathname}`);
+    if (url.pathname === "/mcp" && init.method === "POST")
+      return new Response(null, { status: 405 });
+    if (url.pathname === "/mcp")
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            channel = controller;
+            controller.enqueue(encode("event: endpoint\ndata: /events\n\n"));
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    if (url.pathname !== "/events") throw new Error("Unexpected request");
+    const rpc = JSON.parse(String(init.body));
+    if (rpc.id !== undefined) {
+      const result =
+        rpc.method === "initialize"
+          ? {
+              protocolVersion: rpc.params.protocolVersion,
+              serverInfo: { name: "Legacy", version: "1" },
+              capabilities: { tools: {} },
+            }
+          : { tools: [] };
+      channel.enqueue(
+        encode(
+          "event: message\ndata: " +
+            JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }) +
+            "\n\n",
+        ),
+      );
+    }
+    return new Response(null, { status: 202 });
+  });
+  const { name, ...probe } = input;
+  const result = await request(R.aiConnectorsTest, "POST", probe);
+  expect(await result.json(), JSON.stringify(calls)).toMatchObject({
+    ok: true,
+    serverName: "Legacy",
+  });
+  expect(calls).toContain("POST /events");
+});
+
+it("restarts pending presets, accepts only the new state and recovers a 401 before a later tool failure", async () => {
+  const { recovery, expire } = mockOAuth();
+  const start = async (returnTo: string) => {
+    const r = await request(R.aiConnectorsOAuthStart, "POST", {
+      presetId: "linear",
+      returnTo,
+    });
+    const result = await r.json<{ connectorId: string; state: string }>();
+    expect(r.status, JSON.stringify(result)).toBe(200);
+    return result;
+  };
+  const callback = async (state: string) =>
+    (
+      await request(
+        `${R.aiConnectorsOAuthCallback}?code=test-code&state=${encodeURIComponent(state)}`,
+      )
+    ).headers.get("location");
+  const old = await start("/settings");
+  const current = await start("/api/v1/ai/connectors");
+  expect(current.connectorId).toBe(old.connectorId);
+  expect(current.state).not.toBe(old.state);
+  expect(await callback(old.state)).toContain("oauth_error=");
+  expect(await callback(current.state)).toBe(
+    "/settings/connectors?connected=linear",
+  );
+  expire();
+  const agent = assistant(env, alice.userId);
+  const result = await agent.invoke("linear", {
+    tool: "find",
+    args: {},
+    afterRead: false,
+  });
+  expect(recovery[0]).toBe("401");
+  expect(recovery).toContain("refresh");
+  expect(recovery).toContain("200");
+  expect(recovery.at(-1)).toBe("500");
+  expect(result.error).toBeTruthy();
+  expect(result.prompt).toBeUndefined();
+  expect((await agent.servers()).some((c) => c.slug === "linear")).toBe(true);
+  for (const returnTo of ["/auth/logout", "/%61pi/v1/me", "/settings/agents"]) {
+    const res = await request(R.aiConnectorsOAuthStart, "POST", {
+      connectorId: current.connectorId,
+      returnTo,
+    });
+    const { state } = await res.json<{ state: string }>();
+    const location = await callback(state);
+    if (returnTo === "/settings/agents")
+      expect(location).toMatch(/\/settings\/agents$/);
+    else expect(location).toBe("/settings/connectors?connected=linear");
+  }
+});
+
+it("guards Request inputs and keeps an explicit post-connection error over an earlier challenge", async () => {
+  const send = vi.fn(async (url: URL, init: RequestInit) => {
+    expect(url.href).toBe(input.serverUrl);
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("x-custom")).toBe("present");
+    expect(init.redirect).toBe("manual");
+    return new Response(null, { status: 401 });
+  });
+  vi.stubGlobal("fetch", send);
+  await runInDurableObject(assistant(env, bob.userId), async (_, state) => {
+    const manager = {
+      async connect(
+        _url: string,
+        options: { transport: { fetch: typeof fetch } },
+      ) {
+        const { fetch } = options.transport;
+        await expect(
+          fetch(new Request("https://127.0.0.1/mcp")),
+        ).rejects.toMatchObject({ code: "ssrf_blocked" });
+        await fetch(
+          new Request(input.serverUrl, {
+            method: "POST",
+            headers: { "x-custom": "present" },
+          }),
+        );
+        return {};
+      },
+      mcpConnections: { test: { tools: [] } },
+      closeConnection: async () => {},
+    };
+    const remote = new RemoteClient(
+      env,
+      state,
+      manager as unknown as ConstructorParameters<typeof RemoteClient>[2],
+    );
+    const error = await remote
+      .request(
+        { id: "test", serverUrl: input.serverUrl, authType: "none" },
+        { tool: "missing", args: {}, access: "read" },
+      )
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ code: "forbidden" });
+  });
+  expect(send).toHaveBeenCalledOnce();
 });

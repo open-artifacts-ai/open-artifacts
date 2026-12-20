@@ -661,6 +661,7 @@
     "DELETE /api/v1/ai/connectors/:id": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
       ]
@@ -900,6 +901,7 @@
     "GET /api/v1/ai/connectors": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
       ]
@@ -1549,6 +1551,7 @@
     "PATCH /api/v1/ai/connectors/:id": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
       ]
@@ -1647,6 +1650,7 @@
     "POST /api/v1/ai/connectors": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
       ]
@@ -1654,6 +1658,7 @@
     "POST /api/v1/ai/connectors/:id/refresh": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
       ]
@@ -1661,6 +1666,7 @@
     "POST /api/v1/ai/connectors/oauth/start": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
       ]
@@ -1668,6 +1674,7 @@
     "POST /api/v1/ai/connectors/test": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
       ]
@@ -2367,6 +2374,7 @@
     "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey": {
       "action": "mcp.connect",
       "auth": "org",
+      "interactive": true,
       "runtimeFlags": [
         "ai.connectors"
       ]

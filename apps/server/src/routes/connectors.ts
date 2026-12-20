@@ -9,7 +9,6 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { assistant, type ConnectorAction } from "../ai/assistant-agent.js";
-import { interactiveSession } from "../auth/authz.js";
 import { cappedJson, JSON_BODY_MAX, type Parser } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
@@ -66,8 +65,6 @@ export function mountConnectors(app: AppType) {
     ),
   );
   app.get(R.aiConnectorsOAuthCallback, async (c) => {
-    if (!interactiveSession(c))
-      throw new ApiError("forbidden", "Sign in to connect your account.");
     const { state, code, error, iss } = c.req.query();
     const result = await run(c, {
       op: "callback",

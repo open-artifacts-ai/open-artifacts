@@ -15,7 +15,7 @@ import {
 function modelFor(env: Env, id: string) {
   const binding = env.AI;
   if (!binding || !isModel(id)) throw new Error("Model unavailable");
-  const gateway = env.AI_GATEWAY_ID;
+  const gateway = env.AI_GATEWAY_ID?.trim();
   if (models[id].provider === "native") {
     return createWorkersAI({
       binding,
@@ -30,6 +30,15 @@ function modelFor(env: Env, id: string) {
   return models[id].provider === "anthropic"
     ? createAnthropic(transport)(id)
     : createOpenAI(transport).chat(id);
+}
+
+// Preserve the call ID for the subsequent result without replaying malformed JSON.
+function historyInput(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
 }
 
 function message(m: AiMessage): ModelMessage {
@@ -55,7 +64,7 @@ function message(m: AiMessage): ModelMessage {
           type: "tool-call" as const,
           toolCallId: c.id,
           toolName: c.function.name,
-          input: JSON.parse(c.function.arguments),
+          input: historyInput(c.function.arguments),
         })),
       ],
     };

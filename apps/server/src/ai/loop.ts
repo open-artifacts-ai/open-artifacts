@@ -572,15 +572,24 @@ export async function runHostedAiTurn(
             if (result.prompt) connectorPrompt = result.prompt;
             content =
               result.content ?? result.error ?? "Connector unavailable.";
-            if (result.content) afterRead = true;
+            // Discovery returns schemas. Only a tool call returns remote data.
+            if (tc.name === CALL && result.content) afterRead = true;
           }
         } else if (
           afterRead &&
-          [
-            "publish_artifact",
-            "edit_doc",
-            "save_memory",
-            "add_comment",
+          !(
+            tc.name === "edit_doc" &&
+            artifactId &&
+            tc.arguments.id === artifactId
+          ) &&
+          ![
+            "get_artifact",
+            "list_artifacts",
+            "search_artifacts",
+            "list_comments",
+            "load_memory",
+            "memory_search",
+            "memory_read",
           ].includes(tc.name)
         ) {
           content = "A new user request is required before making changes.";

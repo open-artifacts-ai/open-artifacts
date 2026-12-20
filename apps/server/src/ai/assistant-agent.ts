@@ -13,6 +13,7 @@ import {
 import { Agent } from "agents";
 import { type Env, objectName } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { logWarn } from "../log.js";
 import { catalog, untrusted } from "./connector-tools.js";
 import type { HostedAiStatusUpdate } from "./loop.js";
 import { generateStep } from "./provider.js";
@@ -61,6 +62,48 @@ export type ToolReply = {
   trace?: ConnectorTrace[number];
   prompt?: ConnectorPrompt;
 };
+export const MAX_CONNECTORS = 25;
+
+function argsSummary(args: Record<string, unknown>) {
+  const clip = (value: string, limit: number) =>
+    value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+  const entries: [string, string][] = [];
+  let remaining = 4096 - 64; // allow for the omission marker
+  for (const [k, v] of Object.entries(args)) {
+    const key = clip(k, 64);
+    const value = clip(
+      typeof v === "string" ? v : (JSON.stringify(v ?? null) ?? "null"),
+      512,
+    );
+    remaining -= new TextEncoder().encode(JSON.stringify([key, value])).length;
+    if (
+      remaining < 0 ||
+      entries.length >= 16 ||
+      entries.some(([name]) => name === key)
+    ) {
+      entries.push(["…", "Additional arguments omitted"]);
+      break;
+    }
+    entries.push([key, value]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function uiReturnTo(path: string | undefined, origin: string) {
+  if (!path) return;
+  const url = URL.parse(path, origin);
+  if (
+    !url ||
+    url.origin !== origin ||
+    url.username ||
+    url.password ||
+    /^\/+(api|auth)(?:\/|$)/i.test(url.pathname) ||
+    url.pathname.split("/").filter(Boolean)[0]?.includes("%")
+  )
+    return;
+  return url.href;
+}
+
 const now = () => new Date().toISOString();
 const invalid = () =>
   new ApiError("validation_error", "Check the connector settings.");
@@ -175,7 +218,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
   async step(input: WorkersAiChatInput) {
     try {
       return await generateStep(this.env, input);
-    } catch {
+    } catch (error) {
+      // SDK errors can include the full prompt or remote response.
+      logWarn(
+        "assistant_step_failed",
+        error instanceof Error ? error.name : "unknown",
+      );
       return null;
     }
   }
@@ -196,6 +244,19 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         presetId,
         writePolicy,
       }));
+  }
+
+  // The erase claim blocks new sessions. Retry while an in-flight call could
+  // still persist OAuth state. Preserve the tenant routing key and SDK tables.
+  async eraseConnectors() {
+    if (this.#busy.size) return false;
+    this.ctx.storage.transactionSync(() => {
+      for (const prefix of ["connector:", "pending:", "/Open Artifacts/"]) {
+        for (const [k] of this.#kv.list({ prefix })) this.#kv.delete(k);
+      }
+      this.#kv.put("connectors:erased", true);
+    });
+    return true;
   }
 
   async manage(action: ConnectorAction) {
@@ -221,6 +282,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     }
   }
   async #manage(a: ConnectorAction) {
+    if (a.op !== "list" && this.#kv.get("connectors:erased")) throw missing();
     switch (a.op) {
       case "list":
         return { connectors: this.#all().map(summary), catalog };
@@ -260,9 +322,15 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         return await this.#create(a.input);
       case "start": {
         const { connectorId, presetId, name, serverUrl, returnTo } = a.input;
-        if (connectorId)
-          return await this.#exclusive(connectorId, async () => {
-            const c = this.#load(connectorId);
+        const restart =
+          connectorId ??
+          (presetId &&
+            this.#all().find(
+              (c) => c.presetId === presetId && c.status === "pending_oauth",
+            )?.id);
+        if (restart)
+          return await this.#exclusive(restart, async () => {
+            const c = this.#load(restart);
             if (c.authType !== "oauth") throw invalid();
             await this.#remote.clear(c);
             c.revision = newId();
@@ -317,6 +385,12 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             case "patch": {
               const p = a.input;
               if (p.name) c.name = p.name;
+              if (
+                c.authType === "none" &&
+                p.writePolicy &&
+                p.writePolicy !== "read_only"
+              )
+                throw invalid();
               if (p.writePolicy) c.writePolicy = p.writePolicy;
               if (p.attachedAssistants)
                 c.attachedAssistants = [...new Set(p.attachedAssistants)];
@@ -352,11 +426,27 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     const serverUrl = connectorUrl(input.serverUrl).href;
     const slug = presetId ?? slugOf(input.name);
     return await this.#exclusive(`create:${slug}`, async () => {
-      if (this.#all().some((c) => c.slug === slug))
+      const existing = this.#all();
+      if (existing.some((c) => c.slug === slug))
         throw new ApiError(
           "connector_exists",
           "This connector already exists.",
         );
+      // Each pending creation (including ours) reserves a slot before any I/O.
+      const creating = [...this.#busy].filter((key) =>
+        key.startsWith("create:"),
+      ).length;
+      if (existing.length + creating > MAX_CONNECTORS)
+        throw new ApiError(
+          "validation_error",
+          "Remove a connector before adding another.",
+        );
+      if (
+        input.authType === "none" &&
+        input.writePolicy &&
+        input.writePolicy !== "read_only"
+      )
+        throw invalid();
       const id = newId();
       const c: Stored = {
         id,
@@ -372,7 +462,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         accountLabel: null,
         status: "pending_oauth",
         statusMessage: null,
-        writePolicy: input.writePolicy ?? "ask_to_write",
+        writePolicy:
+          input.authType === "none"
+            ? "read_only"
+            : (input.writePolicy ?? "ask_to_write"),
         attachedAssistants: [
           ...new Set(input.attachToAssistants ?? [HOSTED_AI_AGENT_KEY]),
         ],
@@ -444,10 +537,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         }
         c.status = "connected";
         if (!(await this.#refresh(c)).ok) return `${fail}discovery_failed`;
-        const origin = appOrigin(this.env);
-        const dest = returnTo && URL.parse(returnTo, origin);
-        if (dest && dest.origin === origin && !dest.username && !dest.password)
-          return dest.href;
+        const dest = uiReturnTo(returnTo, appOrigin(this.env));
+        if (dest) return dest;
         return `/settings/connectors?connected=${encodeURIComponent(c.slug)}`;
       });
     } catch {
@@ -472,7 +563,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         prompt: {
           kind: c ? "expired" : "unconnected",
           connectorName: c?.name ?? preset?.name ?? slug,
-          connectorId: c?.id,
+          ...(c?.authType === "oauth" ? { connectorId: c.id } : {}),
           presetId: c?.presetId ?? preset?.presetId,
         },
       };
@@ -483,7 +574,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     if (!t) return { error: "Tool unavailable." };
     const call = { tool: t.name, args: request.args, access: t.access };
     if (t.access === "write") {
-      if (c.writePolicy === "read_only")
+      if (c.authType === "none" || c.writePolicy === "read_only")
         return { error: "Writes are disabled." };
       if (c.writePolicy === "ask_to_write" || request.afterRead) {
         if (!request.thread)
@@ -508,12 +599,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             accountLabel: c.accountLabel,
             toolName: t.name,
             callCount: 1,
-            argsSummary: Object.fromEntries(
-              Object.entries(request.args).map(([k, v]) => [
-                k,
-                typeof v === "string" ? v : JSON.stringify(v),
-              ]),
-            ),
+            argsSummary: argsSummary(request.args),
             options: {
               approveOnce: "approve_once",
               approveAndAllow: "approve_and_allow",
@@ -547,6 +633,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       pending.revision !== c.revision ||
       !attached(c) ||
       c.status !== "connected" ||
+      c.authType === "none" ||
       c.writePolicy === "read_only" ||
       !c.tools.some(
         (t) =>
@@ -585,7 +672,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           error: c.statusMessage,
           prompt: {
             kind: "expired",
-            connectorId: c.id,
+            ...(c.authType === "oauth" ? { connectorId: c.id } : {}),
             connectorName: c.name,
             presetId: c.presetId ?? undefined,
           },

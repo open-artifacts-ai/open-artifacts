@@ -881,6 +881,9 @@ const same = (a: StoredActor, b: StoredActor): boolean =>
 export const MEMORY_CARD_LOCKED =
   "This is a memory confirmation card, so it can't be withdrawn, replaced or edited. Only its owner answers it, in the browser.";
 
+export const CONNECTOR_CARD_LOCKED =
+  "Connector approval cards cannot be edited, replaced or withdrawn.";
+
 /**
  * #2323: `replaces` must name an ask of this artifact, posted by the same
  * asker (the same person, and the same agent when an agent posted it), not the
@@ -907,14 +910,15 @@ function checkReplaces(
       answer: string | null;
       withdrawn: string | null;
       memory_proposal: string | null;
+      connector_approval: string | null;
     }>(
-      "select c.author as author, a.answer as answer, a.withdrawn as withdrawn, a.memory_proposal as memory_proposal from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
+      "select c.author as author, a.answer as answer, a.withdrawn as withdrawn, a.memory_proposal as memory_proposal, a.connector_approval as connector_approval from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
       old,
     )
     .toArray()[0];
   if (!row) refuse("bad_request", "`replaces` must be an ask on this artifact");
-  if ((row as { memory_proposal: string | null }).memory_proposal)
-    refuse("forbidden", MEMORY_CARD_LOCKED);
+  if (row?.connector_approval) refuse("forbidden", CONNECTOR_CARD_LOCKED);
+  if (row?.memory_proposal) refuse("forbidden", MEMORY_CARD_LOCKED);
   const me = sql
     .exec<{ author: string }>(
       "select author from comments where id = ?",
@@ -981,6 +985,8 @@ export function withdrawAsk(
 ): boolean {
   const r = askRow(sql, threadId, commentId);
   if (!r) throw new Error("oa:not_found:Not found");
+  if (r.ask.connectorApproval)
+    throw new Error(`oa:forbidden:${CONNECTOR_CARD_LOCKED}`);
   if (r.ask.memoryProposal && !memoryProposalRollback)
     throw new Error(`oa:forbidden:${MEMORY_CARD_LOCKED}`);
   const w = r.ask.withdrawn;

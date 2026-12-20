@@ -5,6 +5,7 @@ import {
   pinAnchorSchema,
   textAnchorSchema,
 } from "./anchor.js";
+import { ConnectorPromptSchema, ConnectorTraceSchema } from "./connectors.js";
 import {
   CommentReactionEmojiSchema,
   CommentReactionSchema,
@@ -23,12 +24,14 @@ export const ASK_RETRACT_MS = 5 * 60_000;
 
 /** Server-executed cards use reserved option IDs, even when no option widens access. */
 export function isImmediateAsk(ask: {
+  connectorApproval?: unknown;
   memoryProposal?: unknown;
   shape?: string;
   options: readonly { id: string }[];
 }): boolean {
   return (
     !!ask.shape ||
+    !!ask.connectorApproval ||
     !!ask.memoryProposal ||
     ask.options.some(
       ({ id }) =>
@@ -253,9 +256,9 @@ export const ConnectorWriteApprovalMetaSchema = z.object({
   argsSummary: z.record(z.string(), z.unknown()),
   items: z.array(z.string()).optional(),
   options: z.object({
-    approveOnce: z.string().min(1), // e.g. "approve_once"
-    approveAndAllow: z.string().min(1), // e.g. "approve_and_allow"
-    cancel: z.string().min(1), // e.g. "cancel"
+    approveOnce: z.string().min(1),
+    approveAndAllow: z.string().min(1),
+    cancel: z.string().min(1),
   }),
 });
 export type ConnectorWriteApprovalMeta = z.infer<
@@ -486,6 +489,8 @@ const pictureRefs = z
   .optional();
 
 export const CommentSchema = z.object({
+  connectorTrace: ConnectorTraceSchema.optional(),
+  connectorPrompt: ConnectorPromptSchema.optional(),
   id: z.string(),
   body: z.string(),
   author: CommentAuthorSchema,
