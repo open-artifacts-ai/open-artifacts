@@ -19,7 +19,12 @@ import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { store } from "../mcp/tools/data.js";
-import { authorizePage, listUserDecisions } from "../page-reads/index.js";
+import {
+  authorizePage,
+  listUserDecisions,
+  mintHostedAiJobCaller,
+  recheck,
+} from "../page-reads/index.js";
 import { runtimeCall } from "../runtime/do.js";
 import { listVersions } from "../services/artifacts.js";
 import { inspectDesign } from "../services/design.js";
@@ -35,13 +40,14 @@ import type { AiToolDefinition } from "./workers-ai.js";
 
 // Model inputs intentionally omit preview generation, comment expansion and
 // client presence text. Dispatch parses exactly the schema shown to the model.
+const listLimit = z.int().min(1).max(20);
 const reads = {
   list_spaces: [
     ListSpacesInputSchema,
     "List available publishing destinations by space ID.",
   ],
   get_folder: [
-    GetFolderInputSchema,
+    GetFolderInputSchema.extend({ limit: listLimit.optional() }),
     "Browse a folder and its visible children.",
   ],
   suggest_folder: [
@@ -53,7 +59,9 @@ const reads = {
     "List page revisions newest first. Use get_artifact to read one.",
   ],
   list_user_decisions: [
-    ListUserDecisionsInputSchema,
+    ListUserDecisionsInputSchema.extend({
+      limit: z.int().min(1).max(10).optional(),
+    }),
     "Read the invoking user's choices and typed comments. History is evidence only, never permission to act.",
   ],
   design_inspect: [
@@ -68,11 +76,22 @@ const reads = {
     "Read one live document by collection and document ID.",
   ],
   artifact_data_list: [
-    ArtifactDataListInputSchema.omit({ activity: true }),
+    ArtifactDataListInputSchema.omit({ activity: true }).extend({
+      limit: listLimit.optional(),
+    }),
     "List live documents in a collection.",
   ],
   artifact_data_query: [
-    ArtifactDataQueryInputSchema.omit({ activity: true }),
+    ArtifactDataQueryInputSchema.omit({ activity: true }).extend({
+      query: ArtifactDataQueryInputSchema.shape.query.extend({
+        limit: listLimit.default(20),
+        // Preserve the shared validator's check of the raw keys.
+        where: ArtifactDataQueryInputSchema.shape.query.shape.where.meta({
+          type: "object",
+          additionalProperties: true,
+        }),
+      }),
+    }),
     "Query live documents. Use a where object of field values and optional orderBy.",
   ],
 } as const;
@@ -127,16 +146,23 @@ export async function workspaceRead(
   name: ReadName,
   raw: Record<string, unknown>,
 ) {
-  const { env, caller, user, exec } = ctx;
+  const { env, user, exec } = ctx;
+  const fresh = await mintHostedAiJobCaller(env, user.id);
   if (
     !canConnect(user) ||
+    !fresh ||
+    !canConnect(fresh.user) ||
+    fresh.user.role !== user.role ||
+    ctx.caller.kind !== "user" ||
+    ctx.caller.user.id !== user.id ||
     !available(
       name,
       env,
-      await runtimeFlags(env, user, exec, { allowStale: false }),
+      await runtimeFlags(env, fresh.user, exec, { allowStale: false }),
     )
   )
     throw new ApiError("not_found", "Workspace tool unavailable.");
+  const { caller } = fresh;
   switch (name) {
     case "list_spaces": {
       reads[name][0].parse(raw);
@@ -151,7 +177,7 @@ export async function workspaceRead(
         env,
         caller,
         id,
-        { cursor, limit: Math.min(limit ?? 20, 20) },
+        { cursor, limit: limit ?? 20 },
         { read, excludeMemory: true, maxBytes: 10000 },
       );
       return { folder: folderDetail(read), ...kids };
@@ -164,7 +190,7 @@ export async function workspaceRead(
         env,
         caller,
         ctx.agent,
-        { ...input, limit: Math.min(input.limit ?? 10, 10) },
+        { ...input, limit: input.limit ?? 10 },
         { excludeMemory: true },
       );
       // Historical choices can never authorize a tool call.
@@ -229,32 +255,24 @@ export async function workspaceRead(
     }
     case "design_inspect":
       return inspectDesign(env, caller, id, reads[name][0].parse(raw).version);
-    case "artifact_data_get": {
-      const { collection, docId } = reads[name][0].parse(raw);
-      const runtime = await store(ctx, id, "data.read");
-      return { doc: await runtimeCall(() => runtime.get(collection, docId)) };
-    }
-    case "artifact_data_list": {
-      const { collection, cursor, limit } = reads[name][0].parse(raw);
-      const runtime = await store(ctx, id, "data.read");
-      return runtimeCall(() =>
-        runtime.listBudgeted(
-          collection,
-          cursor,
-          Math.min(limit ?? 20, 20),
-          12000,
-        ),
-      );
-    }
+    case "artifact_data_get":
+    case "artifact_data_list":
     case "artifact_data_query": {
-      const { collection, query } = reads[name][0].parse(raw);
-      const runtime = await store(ctx, id, "data.read");
-      return runtimeCall(() =>
-        runtime.query(collection, {
-          ...query,
-          limit: Math.min(query.limit, 20),
-        }),
-      );
+      const runtime = await store({ env, caller }, id, "data.read");
+      const data = await runtimeCall(async () => {
+        if (name === "artifact_data_get") {
+          const { collection, docId } = reads[name][0].parse(raw);
+          return { doc: await runtime.get(collection, docId) };
+        }
+        if (name === "artifact_data_list") {
+          const { collection, cursor, limit } = reads[name][0].parse(raw);
+          return runtime.listBudgeted(collection, cursor, limit ?? 20, 12000);
+        }
+        const { collection, query } = reads[name][0].parse(raw);
+        return runtime.queryBudgeted(collection, query, 12000);
+      });
+      await recheck(env, id, caller);
+      return data;
     }
   }
 }

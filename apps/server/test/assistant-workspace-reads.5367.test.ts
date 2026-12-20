@@ -12,6 +12,7 @@ import { runHostedAiTurn } from "../src/ai/loop.js";
 import {
   executeHostedAiTool,
   type HostedAiToolContext,
+  serializeToolResult,
 } from "../src/ai/tools.js";
 import { workspaceReadTools } from "../src/ai/workspace-reads.js";
 import { app } from "../src/app.js";
@@ -144,6 +145,20 @@ describe("Assistant workspace reads", () => {
             /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
           );
         }
+        const properties = (name: string) =>
+          tools.find((t) => t.function.name === name)?.function.parameters
+            .properties;
+        for (const [name, maximum] of [
+          ["get_folder", 20],
+          ["list_user_decisions", 10],
+          ["artifact_data_list", 20],
+        ] as const)
+          expect(properties(name)).toMatchObject({ limit: { maximum } });
+        expect(properties("artifact_data_query")).toMatchObject({
+          query: {
+            properties: { limit: { maximum: 20 }, where: { type: "object" } },
+          },
+        });
         expect(tools.map((t) => t.function.name)).toEqual([
           "list_spaces",
           "get_folder",
@@ -382,6 +397,78 @@ describe("Assistant workspace reads", () => {
       savedMemories: 0,
     });
   });
+  it("bounds query pages inside the runtime, preserves cursors and balances quote-heavy frames", async () => {
+    const ctx = context(owner);
+    for (const [docId, position, text] of [
+      ["first", 1, '"'.repeat(16_384)],
+      ["middle", 2, "m".repeat(6800)],
+      ["last", 3, "l".repeat(6700)],
+    ] as const) {
+      expect(
+        (
+          await api(
+            app as never,
+            R.dataDoc(id, "paging", docId),
+            cookie,
+            { method: "PUT", body: { position, text } },
+            ctx.env,
+          )
+        ).ok,
+      ).toBe(true);
+    }
+    const result = await executeHostedAiTool(ctx, "artifact_data_get", {
+      id,
+      collection: "paging",
+      docId: "first",
+    });
+    const wire = serializeToolResult(result);
+    expect(wire.length).toBeLessThanOrEqual(24_000);
+    const msg = JSON.parse(wire);
+    expect(msg.output.content).toMatch(/\[truncated\]\n<\/untrusted_content>$/);
+    for (const order of ["asc", "desc"]) {
+      let cursor: string | undefined;
+      const seen: string[] = [];
+      for (let page = 0; page < 3; page++) {
+        const res = await executeHostedAiTool(ctx, "artifact_data_query", {
+          id,
+          collection: "paging",
+          query: { orderBy: "position", order, cursor },
+        });
+        expect(res.ok, JSON.stringify(res.output).slice(0, 200)).toBe(true);
+        const content = String(res.output.content);
+        const body = JSON.parse(content.split("\n")[1]);
+        expect(body.items).toHaveLength(1);
+        const doc = body.items[0];
+        if (doc.id === "first")
+          expect(doc).toMatchObject({
+            truncated: true,
+            keys: ["position", "text"],
+          });
+        seen.push(doc.id);
+        cursor = body.nextCursor;
+        expect(!!cursor).toBe(page < 2);
+      }
+      expect(seen).toEqual(
+        order === "asc"
+          ? ["first", "middle", "last"]
+          : ["last", "middle", "first"],
+      );
+    }
+  });
+
+  it("refuses a stale member snapshot after a downgrade", async () => {
+    const account = await login(
+      `departed-${newId().toLowerCase()}@x.com`,
+      "member",
+    );
+    const ctx = context((await getUser(env, account.userId)) as Member);
+    expect((await executeHostedAiTool(ctx, "list_spaces", {})).ok).toBe(true);
+    await env.DB.prepare("update users set role = 'guest' where id = ?")
+      .bind(account.userId)
+      .run();
+    expect((await executeHostedAiTool(ctx, "list_spaces", {})).ok).toBe(false);
+  });
+
   it("inspects only readable native Designs", async () => {
     const ctx = context(owner);
     const design = await createDesign(

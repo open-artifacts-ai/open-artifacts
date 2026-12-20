@@ -563,12 +563,30 @@ export async function executeHostedAiTool(
   if (isWorkspaceRead(toolName)) {
     try {
       const result = await workspaceRead(ctx, toolName, rawArgs);
-      return {
-        ok: true,
-        output: {
-          content: wrapUntrustedContent(toolName, JSON.stringify(result)),
-        },
-      };
+      const nextCursor =
+        result &&
+        "nextCursor" in result &&
+        typeof result.nextCursor === "string"
+          ? result.nextCursor
+          : undefined;
+      // Keep pagination usable even if a large record expands during JSON
+      // escaping. Size the final encoding, never cut through the trust frame.
+      const source = JSON.stringify(result);
+      let end = Math.min(source.length, MAX_TOOL_CONTENT_CHARS);
+      for (;;) {
+        const body =
+          end === source.length
+            ? source
+            : `${source.slice(0, end)}\n[truncated]`;
+        const outcome = {
+          ok: true,
+          output: { content: wrapUntrustedContent(toolName, body), nextCursor },
+        };
+        if (JSON.stringify(outcome).length <= MAX_TOOL_RESULT_CHARS)
+          return outcome;
+        if (!end) throw new ApiError("bad_request", "Result too large.");
+        end = Math.floor(end * 0.75);
+      }
     } catch (error) {
       return formatError(error);
     }
