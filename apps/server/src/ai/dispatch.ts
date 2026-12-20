@@ -142,7 +142,7 @@ async function threadContext(args: {
     truncated: c.body.length > 1200,
   }));
   return [
-    "Your final text posts once in this thread. Use add_comment only for an Ask or a separate requested thread. Use list_comments with this thread ID if more context is needed.",
+    "Your final text posts once in this thread. Use add_comment only for an Ask, an authorized mention or a separate requested thread. Use list_comments with this thread ID if more context is needed.",
     "Invoking user: " +
       wrapUntrustedContent("user_name", user.name || user.handle || "Member"),
     "Selection or pin: " +
@@ -171,6 +171,7 @@ export async function runHostedAiAsk(args: {
   caller: RequestCaller;
   proof: PageProof<"comments.write">;
   input: HostedAiAskInput;
+  interactive?: boolean;
   exec?: Pick<ExecutionContext, "waitUntil">;
   meter?: HostedAiMeter | null;
   now?: () => number;
@@ -205,7 +206,7 @@ export async function runHostedAiAsk(args: {
     kind: "user",
     id: user.id,
     agent: null,
-    typed: true,
+    typed: args.interactive === true,
   };
   const after = {
     version: artifact.currentVersion,

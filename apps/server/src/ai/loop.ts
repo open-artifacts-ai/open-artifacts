@@ -22,6 +22,7 @@ import type { RequestCaller } from "../page-reads/index.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
 import { assistant } from "./assistant-stub.js";
+import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import { createHostedAiMeter as createD1CreditsMeter } from "./credits.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
@@ -35,6 +36,7 @@ import { isModel } from "./models.js";
 import {
   collectTurnImages,
   executeHostedAiTool,
+  type HostedAiToolContext,
   type HostedAiToolSideEffects,
   hostedAiToolDefinitions,
   serializeToolResult,
@@ -395,7 +397,7 @@ export async function runHostedAiTurn(
 
     const remote = connectorTools(agent ? await agent.servers() : []);
     const images = new TurnImages(model);
-    const ctx = {
+    const ctx: HostedAiToolContext = {
       env,
       user,
       caller,
@@ -406,6 +408,15 @@ export async function runHostedAiTurn(
       effects,
       images,
     };
+    if (
+      opts.triggerId &&
+      (entryPoint === "doc_ask" || entryPoint === "comment_mention")
+    ) {
+      ctx.mention = await resolveRequestedMention(ctx, {
+        triggerId: opts.triggerId,
+        prompt,
+      }).catch(() => undefined);
+    }
     const notes = await collectTurnImages(
       ctx,
       opts.imagePage === true,
@@ -418,13 +429,18 @@ export async function runHostedAiTurn(
         content: buildSystemPrompt(alwaysOnRules, [
           ...contextLines,
           ...notes,
+          ...(ctx.mention
+            ? [
+                "For this explicit mention request, use add_comment once in the current thread with the single allowed mentions key. Never send a separate message. A name in text alone sends nothing.",
+              ]
+            : []),
           ...remote.lines,
         ]),
       },
     ];
     images.flush(messages, prompt);
     const tools = [
-      ...hostedAiToolDefinitions(),
+      ...hostedAiToolDefinitions(ctx.mention?.key),
       ...(flags ? workspaceReadTools(env, flags) : []),
       ...remote.tools,
     ];

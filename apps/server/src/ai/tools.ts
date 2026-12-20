@@ -5,6 +5,7 @@ import {
   FormatSchema,
   type HostedAiStatusPhase,
   IdSchema,
+  KeyRefSchema,
   type ListQuery,
   LoadMemoryInputSchema,
   type Member,
@@ -55,6 +56,7 @@ import {
 } from "../services/memory.js";
 import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
+import { mentionReceipt, resolveRequestedMention } from "./comment-mentions.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
 import { hostedAsk, hostedInputs } from "./tool-inputs.js";
 import type { AiToolDefinition } from "./workers-ai.js";
@@ -121,6 +123,7 @@ export type HostedAiToolContext = {
   /** Optional default thread id (e.g. the comment thread that mentioned @Assistant). */
   threadId?: string;
   /** Mutable tracker for side effects recorded during the turn. */
+  mention?: Awaited<ReturnType<typeof resolveRequestedMention>>;
   images: TurnImages;
   effects: HostedAiToolSideEffects;
 };
@@ -182,7 +185,9 @@ export function wrapUntrustedContent(source: string, text: string): string {
 }
 
 /** OpenAI-compatible JSON schemas for the allowlisted internal OA tools. */
-export function hostedAiToolDefinitions(): AiToolDefinition[] {
+export function hostedAiToolDefinitions(
+  mentionKey?: string,
+): AiToolDefinition[] {
   return [
     {
       type: "function",
@@ -363,6 +368,25 @@ export function hostedAiToolDefinitions(): AiToolDefinition[] {
             body: { type: "string", description: "Comment text." },
             anchor: hostedInputs.anchor,
             ask: hostedInputs.ask,
+            ...(mentionKey
+              ? {
+                  mentions: {
+                    type: "array",
+                    minItems: 1,
+                    maxItems: 1,
+                    description:
+                      "Use once in this thread for the explicitly requested agent. Check the returned delivery state.",
+                    items: {
+                      type: "object",
+                      properties: {
+                        key: { type: "string", enum: [mentionKey] },
+                      },
+                      required: ["key"],
+                      additionalProperties: false,
+                    },
+                  },
+                }
+              : {}),
           },
           required: ["id", "body"],
           additionalProperties: false,
@@ -509,6 +533,7 @@ const AddCommentArgs = z.strictObject({
   body: z.string().trim().min(1).max(2000),
   anchor: anchorInputSchema.optional(),
   ask: hostedAsk.optional(),
+  mentions: z.array(KeyRefSchema.strict()).length(1).optional(),
 });
 
 export function commentAccessContext(
@@ -1031,6 +1056,28 @@ export async function executeHostedAiTool(
 
       case "add_comment": {
         const input = AddCommentArgs.parse(rawArgs);
+        if (input.mentions) {
+          const target = ctx.mention;
+          if (
+            !target ||
+            target.used ||
+            input.id !== ctx.artifactId ||
+            !input.threadId ||
+            input.threadId !== ctx.threadId ||
+            input.ask ||
+            input.anchor ||
+            input.mentions[0]?.key !== target.key ||
+            ctx.effects.postedComments.length ||
+            (await resolveRequestedMention(ctx, target.request))?.key !==
+              target.key
+          )
+            throw new ApiError(
+              "forbidden",
+              "Mention only the requested agent once in the current thread.",
+            );
+          // An ambiguous write failure must not result in a second notification.
+          target.used = true;
+        }
         // #1218 Memory Guard (#4333): thread-only writes on a memory page are allowed,
         // while cross-page ask replaces or ask slots on memory are refused.
         await refuseMemoryWrite(
@@ -1067,8 +1114,17 @@ export async function executeHostedAiTool(
             who,
             viewer,
             input.body,
-            { ...(input.ask ? { ask: input.ask } : {}) },
-            { moderator, after },
+            {
+              ...(input.ask ? { ask: input.ask } : {}),
+              ...(input.mentions ? { mentions: input.mentions } : {}),
+            },
+            {
+              moderator,
+              after,
+              ...(input.mentions
+                ? { siblingMentions: { names: [], threadId: input.threadId } }
+                : {}),
+            },
           );
           ctx.effects.postedComments.push({
             artifactId: input.id,
@@ -1081,6 +1137,7 @@ export async function executeHostedAiTool(
               threadId: input.threadId,
               commentId: reply.id,
               ...(reply.ask ? { askId: reply.id } : {}),
+              ...(input.mentions ? mentionReceipt(reply) : {}),
             },
           };
         }

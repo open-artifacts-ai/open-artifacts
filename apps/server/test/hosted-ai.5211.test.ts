@@ -29,6 +29,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { resolveRequestedMention } from "../src/ai/comment-mentions.js";
 import { connectorTools } from "../src/ai/connector-tools.js";
 import {
   executeHostedAiCommentReplyJob,
@@ -53,6 +54,7 @@ import {
 } from "../src/ai/meter-types.js";
 import {
   executeHostedAiTool,
+  type HostedAiToolContext,
   hostedAiToolDefinitions,
   statusForTool,
 } from "../src/ai/tools.js";
@@ -3198,6 +3200,153 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       return deliver;
     }
 
+    describe("explicit hosted mentions", () => {
+      async function mentionFixture(prompt: string) {
+        const id = alicePrivateId;
+        const user = aliceMember;
+        const address = { namespace: "review", name: "Product" };
+        const key = await agentKey(id, user.id, address);
+        await connectBusAgents(user.id, [
+          { ...address, identityId: "product-mentions" },
+        ]);
+        const root = await api(app as never, R.comments(id), alice.cookie, {
+          method: "POST",
+          body: { anchor: { kind: "note" }, body: prompt },
+        });
+        expect(root.status).toBe(201);
+        const { id: threadId, comments } = (await root.json()) as {
+          id: string;
+          comments: { id: string }[];
+        };
+        const triggerId = comments[0].id;
+        const deliver = spyOnDelivery();
+        const local = envWith({ FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` });
+        const ctx: HostedAiToolContext = {
+          user,
+          env: local,
+          caller: mintRequestCaller(callerOf(user)),
+          agent: hostedAiAgentAttr(),
+          artifactId: id,
+          threadId,
+          images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+          effects: {
+            postedComments: [],
+            published: [],
+            editedDocs: [],
+            savedMemories: 0,
+          },
+        };
+        const input = {
+          id,
+          threadId,
+          body: "Please review this thread.",
+          mentions: [{ key }],
+        };
+        const request = { triggerId, prompt };
+        ctx.mention = await resolveRequestedMention(ctx, request);
+        return { ctx, input, deliver, key, request, address };
+      }
+      it("exposes one allowed key and records actual delivery with one wake, even if the model repeats it", async () => {
+        const { ctx, input, deliver, key, request, address } =
+          await mentionFixture("Please mention @Product about this review.");
+        expect(ctx.mention?.key).toBe(key);
+        const mock = makeMockAi((_call, idx) =>
+          idx === 0
+            ? {
+                choices: [
+                  {
+                    message: {
+                      tool_calls: ["first", "again"].map((id) => ({
+                        id,
+                        type: "function",
+                        function: {
+                          name: "add_comment",
+                          arguments: JSON.stringify(input),
+                        },
+                      })),
+                    },
+                    finish_reason: "tool_calls",
+                  },
+                ],
+                usage: { prompt_tokens: 120, completion_tokens: 10 },
+              }
+            : {
+                response: "Sent.",
+                usage: { prompt_tokens: 120, completion_tokens: 2 },
+              },
+        );
+        const result = await runHostedAiTurn({
+          env: { ...ctx.env, AI: mock.AI },
+          user: ctx.user,
+          caller: ctx.caller,
+          artifactId: ctx.artifactId,
+          threadId: ctx.threadId,
+          entryPoint: "comment_mention",
+          ...request,
+        });
+        expect(JSON.stringify(mock.calls[0].input.tools)).toContain(key);
+        expect(result.effects.postedComments).toHaveLength(1);
+        expect(deliver.mock.calls.map(([, , notice]) => notice.to)).toEqual([
+          address,
+        ]);
+        expect(JSON.stringify(mock.calls[1].input.messages)).toContain("gone");
+      });
+      it("refuses forged targets, unrequested tags, a different thread, stale prompts and disabled flags", async () => {
+        const { ctx, input, deliver, request } = await mentionFixture(
+          "@Assistant, notify @Product",
+        );
+        expect(ctx.mention).toBeDefined();
+        for (const changes of [
+          { threadId: newId() },
+          { id: newId() },
+          { threadId: undefined },
+          { mentions: [{ key: HOSTED_AI_AGENT_KEY }] },
+          { mentions: [...input.mentions, ...input.mentions] },
+          { mentions: [{ key: "other" }] },
+        ]) {
+          expect(
+            (
+              await executeHostedAiTool(ctx, "add_comment", {
+                ...input,
+                ...changes,
+              })
+            ).ok,
+          ).toBe(false);
+        }
+        for (const prompt of [
+          "Do not mention @Product",
+          "Read this quote: mention @Product",
+          "Mention @Assistant",
+          "Mention @Product in another task",
+        ]) {
+          expect(
+            await resolveRequestedMention(ctx, { ...request, prompt }),
+          ).toBeUndefined();
+        }
+        expect(
+          (
+            await executeHostedAiTool(
+              { ...ctx, mention: undefined },
+              "add_comment",
+              input,
+            )
+          ).ok,
+        ).toBe(false);
+        expect(
+          (
+            await executeHostedAiTool(
+              {
+                ...ctx,
+                env: { ...ctx.env, FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=false` },
+              },
+              "add_comment",
+              input,
+            )
+          ).ok,
+        ).toBe(false);
+        expect(deliver).not.toHaveBeenCalled();
+      });
+    });
     const clearQueuedHostedAiJob = async (
       targetEnv: Env,
       artifactId: string,
