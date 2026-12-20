@@ -50,6 +50,7 @@ import {
   searchEnabled,
   turnCatalog,
 } from "./tool-routing.js";
+import { CALL_TOOL, CallInput } from "./tool-search.js";
 import {
   collectTurnImages,
   executeHostedAiTool,
@@ -96,10 +97,22 @@ const LOCAL_COMMIT_TOOLS: ReadonlySet<string> = new Set([
   "rename_folder",
 ]);
 
-function isLocalCommitTool(tc: AiToolCall, isDraft: boolean): boolean {
+function isLocalCommitTool(
+  tc: AiToolCall,
+  isDraft: boolean,
+  catalog: boolean,
+): boolean {
   if (isDraft) return tc.name === "publish_artifact";
-  if (tc.name === "design_apply") return tc.arguments.mode === "apply";
-  return LOCAL_COMMIT_TOOLS.has(tc.name);
+  let { name, arguments: args } = tc;
+  if (catalog && name === CALL_TOOL) {
+    // A cutoff never initiates remote discovery. Only explicitly local
+    // calls may use this allowance and they still pass normal dispatch.
+    const parsed = CallInput.safeParse(args);
+    if (!parsed.success || parsed.data.source !== "oa") return false;
+    ({ name, args } = parsed.data);
+  }
+  if (name === "design_apply") return args.mode === "apply";
+  return LOCAL_COMMIT_TOOLS.has(name);
 }
 
 export type HostedAiStatusUpdate = {
@@ -685,7 +698,7 @@ export async function runHostedAiTurn(
           // Never discard an already-emitted fast local commit tool when a
           // turn crosses its reserve or tool-call boundary, bounded per batch (#5427).
           if (
-            !isLocalCommitTool(tc, Boolean(draft)) ||
+            !isLocalCommitTool(tc, Boolean(draft), !!catalog) ||
             cutoffCommitsExecuted >= MAX_CUTOFF_COMMIT_TOOLS
           ) {
             if (stoppedReason === "completed") {

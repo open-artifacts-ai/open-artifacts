@@ -3016,76 +3016,92 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(m.released).toHaveLength(0);
     });
 
-    it("caps excess commit tools past cutoff with paired synthetic responses (#5427)", async () => {
-      expect(MAX_CUTOFF_COMMIT_TOOLS).toBe(3);
-      let fakeNow = 10_000_000;
-      const ai = makeMockAi((_c, idx) => {
-        if (idx === 0) {
-          fakeNow += 130_000;
-          return {
-            choices: [
-              {
-                message: {
-                  content: null,
-                  tool_calls: [1, 2, 3, 4].map((n) => ({
-                    id: `cmt_${n}`,
-                    type: "function",
-                    function: {
-                      name: "add_comment",
-                      arguments: JSON.stringify({
-                        id: alicePrivateId,
-                        body: `Cutoff note ${n}`,
-                      }),
-                    },
-                  })),
+    it.each([true, false])(
+      "caps excess commit tools past cutoff with paired synthetic responses (#5427, unified=%s)",
+      async (unified) => {
+        expect(MAX_CUTOFF_COMMIT_TOOLS).toBe(3);
+        let fakeNow = 10_000_000;
+        const ai = makeMockAi((_c, idx) => {
+          if (idx === 0) {
+            fakeNow += 130_000;
+            return {
+              choices: [
+                {
+                  message: {
+                    content: null,
+                    tool_calls: [1, 2, 3, 4].map((n) => ({
+                      id: `cmt_${n}`,
+                      type: "function",
+                      function: {
+                        name: unified ? "call_tool" : "add_comment",
+                        arguments: JSON.stringify(
+                          unified
+                            ? {
+                                name: "add_comment",
+                                source: "oa",
+                                args: {
+                                  id: alicePrivateId,
+                                  body: `Bounded note ${n}`,
+                                },
+                              }
+                            : {
+                                id: alicePrivateId,
+                                body: `Cutoff note ${n}`,
+                              },
+                        ),
+                      },
+                    })),
+                  },
+                  finish_reason: "tool_calls",
                 },
-                finish_reason: "tool_calls",
-              },
-            ],
-            usage: { prompt_tokens: 100, completion_tokens: 40 },
+              ],
+              usage: { prompt_tokens: 100, completion_tokens: 40 },
+            };
+          }
+          return {
+            choices: [{ message: { content: "Posted first three." } }],
+            usage: { prompt_tokens: 80, completion_tokens: 10 },
           };
-        }
-        return {
-          choices: [{ message: { content: "Posted first three." } }],
-          usage: { prompt_tokens: 80, completion_tokens: 10 },
-        };
-      });
+        });
 
-      const m = makeMeter("allow");
-      const res = await runHostedAiTurn({
-        env: envWith({
-          HOSTED: "1",
-          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
-          AI: ai.AI,
-        }),
-        user: aliceMember,
-        caller: mintRequestCaller(callerOf(aliceMember)),
-        prompt: "Post four notes",
-        entryPoint: "comment_mention",
-        artifactId: alicePrivateId,
-        wallClockBudgetMs: 120_000,
-        meter: m.meter,
-        now: () => fakeNow,
-      });
+        const m = makeMeter("allow");
+        const res = await runHostedAiTurn({
+          env: envWith({
+            HOSTED: "1",
+            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.tool_search=${unified}`,
+            AI: ai.AI,
+          }),
+          user: aliceMember,
+          caller: mintRequestCaller(callerOf(aliceMember)),
+          prompt: "Post four notes",
+          entryPoint: "comment_mention",
+          artifactId: alicePrivateId,
+          wallClockBudgetMs: 120_000,
+          meter: m.meter,
+          now: () => fakeNow,
+        });
 
-      expect(res.stoppedReason).toBe("timeout");
-      expect(res.toolCalls).toHaveLength(MAX_CUTOFF_COMMIT_TOOLS);
-      expect(res.effects.postedComments).toHaveLength(MAX_CUTOFF_COMMIT_TOOLS);
-      expect(m.settled).toHaveLength(1);
-      const synthMsgs = ai.calls[1]?.input.messages as Array<{
-        role: string;
-        tool_call_id?: string;
-        content?: string;
-      }>;
-      expect(
-        synthMsgs.some(
-          (msg) =>
-            msg.role === "tool" &&
-            msg.tool_call_id === "cmt_4" &&
-            msg.content?.includes("turn_limit_reached"),
-        ),
-      ).toBe(true);
-    });
+        expect(res.stoppedReason).toBe("timeout");
+        expect(res.toolCalls).toHaveLength(MAX_CUTOFF_COMMIT_TOOLS);
+        expect(res.effects.postedComments).toHaveLength(
+          MAX_CUTOFF_COMMIT_TOOLS,
+        );
+        expect(m.settled).toHaveLength(1);
+        const synthMsgs = ai.calls[1]?.input.messages as Array<{
+          role: string;
+          tool_call_id?: string;
+          content?: string;
+        }>;
+        expect(
+          synthMsgs.some(
+            (msg) =>
+              msg.role === "tool" &&
+              msg.tool_call_id === "cmt_4" &&
+              msg.content?.includes("turn_limit_reached"),
+          ),
+        ).toBe(true);
+      },
+    );
 
     it("keeps afterRead taint guard active when call_connector_tool and publish_artifact straddle cutoff (#5427)", async () => {
       const targetCreate = await api(

@@ -982,48 +982,57 @@ it("preserves an invalid provider call even with a stop reason and nonempty prea
   expect(await pages()).toEqual(before);
 });
 
-it("keeps remote tools out of draft creation and refuses a forged call", async () => {
-  const { calls } = mockServer();
-  const c = await create("Draft server");
-  const servers = vi.spyOn(AssistantAgent.prototype, "servers");
-  const invoke = vi.spyOn(AssistantAgent.prototype, "invoke");
-  const usage = { inputTokens: 100, cachedInputTokens: 0, outputTokens: 20 };
-  const step = vi
-    .spyOn(AssistantAgent.prototype, "step")
-    .mockResolvedValueOnce({
-      content: "",
-      toolCalls: [
-        {
-          id: newId(),
-          name: CALL,
-          arguments: { connector: c.slug, tool: "find", args: {} },
-        },
-      ],
-      usage,
-      finishReason: "tool_calls",
-    })
-    .mockResolvedValue({
-      content: "Could not read the file.",
-      toolCalls: [],
-      usage,
-      finishReason: "stop",
-    });
-  const result = await request(
-    R.aiDraft,
-    "POST",
-    { prompt: "Draft a plan" },
-    alice.cookie,
-    { ...on, AI: { run: vi.fn() } as unknown as Ai },
-  );
-  expect(result.status).toBe(503);
-  expect(step).toHaveBeenCalledTimes(2);
-  expect(servers).not.toHaveBeenCalled();
-  expect(invoke).not.toHaveBeenCalled();
-  expect(calls).toEqual([]);
-  const tools = step.mock.calls[0][0].tools;
-  for (const name of [LIST, CALL, c.slug])
-    expect(JSON.stringify(tools)).not.toContain(name);
-});
+it.each([true, false])(
+  "keeps remote tools out of draft creation and refuses a forged call (unified=%s)",
+  async (unified) => {
+    const { calls } = mockServer();
+    const c = await create(`Draft server ${unified}`);
+    const servers = vi.spyOn(AssistantAgent.prototype, "servers");
+    const invoke = vi.spyOn(AssistantAgent.prototype, "invoke");
+    const usage = { inputTokens: 100, cachedInputTokens: 0, outputTokens: 20 };
+    const step = vi
+      .spyOn(AssistantAgent.prototype, "step")
+      .mockResolvedValueOnce({
+        content: "",
+        toolCalls: [
+          {
+            id: newId(),
+            name: unified ? "call_tool" : CALL,
+            arguments: unified
+              ? { source: c.slug, name: "find", args: {} }
+              : { connector: c.slug, tool: "find", args: {} },
+          },
+        ],
+        usage,
+        finishReason: "tool_calls",
+      })
+      .mockResolvedValue({
+        content: "Could not read the file.",
+        toolCalls: [],
+        usage,
+        finishReason: "stop",
+      });
+    const result = await request(
+      R.aiDraft,
+      "POST",
+      { prompt: "Draft a plan" },
+      alice.cookie,
+      {
+        ...on,
+        FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=${unified}`,
+        AI: { run: vi.fn() } as unknown as Ai,
+      },
+    );
+    expect(result.status).toBe(503);
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(servers).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    const tools = step.mock.calls[0][0].tools;
+    for (const name of [LIST, CALL, "search_tools", "call_tool", c.slug])
+      expect(JSON.stringify(tools)).not.toContain(name);
+  },
+);
 
 it("keeps attached connectors out of the original model path while the flag is off", async () => {
   const { calls } = mockServer();
@@ -1516,7 +1525,7 @@ it("combines local and connected discovery with a stable prefix and enforces the
     args: Record<string, unknown> = {},
   ) => call("call_tool", { name, args, ...(source ? { source } : {}) });
   const steps = [
-    [call("search_tools", { query: "list_versions find" })],
+    [call("search_tools", { query: "versions find" })],
     [invoke("list_versions", "oa", { id }), invoke("find", c.slug)],
     [
       invoke("publish_artifact", "oa", {}),
@@ -1611,5 +1620,54 @@ it("rechecks the connection revision, identity, overrides and write policy befor
   ).toBe(200);
   expect(await a.searchCatalog(query, [])).not.toContain('"name":"find"');
   expect(await a.resolveConnector("find", c.slug)).toBeNull();
+  expect(calls).toEqual([]);
+});
+
+it("immediately refuses discovery and invocation if the unified flag turns off mid-turn (#5429)", async () => {
+  const { calls } = mockServer();
+  const c = await create("Revoke search");
+  const e = {
+    ...on,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true`,
+    AI: { run: vi.fn() },
+  } as unknown as Env;
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockImplementation(async (input) => {
+      const first = !input.messages.some((m) => m.role === "tool");
+      e.FLAG_OVERRIDES = on.FLAG_OVERRIDES;
+      const toolCalls = first
+        ? [
+            { id: newId(), name: "search_tools", arguments: { query: "find" } },
+            {
+              id: newId(),
+              name: "call_tool",
+              arguments: { name: "find", source: c.slug, args: {} },
+            },
+            { id: newId(), name: "list_artifacts", arguments: {} },
+          ]
+        : [];
+      return {
+        content: first ? "" : "Stopped",
+        toolCalls,
+        usage: { inputTokens: 123, cachedInputTokens: 0, outputTokens: 20 },
+        finishReason: first ? "tool_calls" : "stop",
+      };
+    });
+  await runHostedAiTurn({
+    env: e,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    prompt: "Find tasks",
+    entryPoint: "comment_mention",
+    skipRateLimit: true,
+  });
+  const replies = step.mock.calls[1][0].messages.filter(
+    (m) => m.role === "tool",
+  );
+  expect(replies).toHaveLength(3);
+  for (const r of replies) expect(r.content).toContain("unavailable");
   expect(calls).toEqual([]);
 });
