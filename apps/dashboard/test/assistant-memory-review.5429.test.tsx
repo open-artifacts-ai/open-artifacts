@@ -145,6 +145,11 @@ it("reads status after a lost response and never replays the pick", async () => 
   mount(card);
   fireEvent.click(screen.getByText("Approve once"));
   fireEvent.click(await screen.findByText("Check status"));
+  expect(screen.getByText("Checking status…")).toBeTruthy();
+  const button = screen.getByText("Check status");
+  expect(button.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(button);
+  expect(read).toHaveBeenCalledTimes(1);
   await waitFor(() =>
     expect(screen.getByText("Check status").hasAttribute("disabled")).toBe(
       false,

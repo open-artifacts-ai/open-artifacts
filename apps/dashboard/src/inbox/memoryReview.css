@@ -1,6 +1,17 @@
 .oa-memory-review {
   max-width: 356px;
+  border-radius: 9px;
 }
 .oa-memory-review .target {
   background: var(--tint);
+}
+
+@media (max-width: 700px) {
+  .oa-memory-review {
+    padding: 13px;
+    max-width: 362px;
+  }
+}
+.oa-memory-review footer button::after {
+  border-radius: 6px;
 }

@@ -58,6 +58,11 @@ const results = {
     "Waiting for the server to confirm the result.",
   ],
   cancelling: ["Cancelling", "Cancelling…", "Waiting for confirmation."],
+  checking: [
+    "Checking status",
+    "Checking status…",
+    "Reading the original request.",
+  ],
   unknown: [
     "Status unknown",
     "Result unavailable",
@@ -122,10 +127,11 @@ function Decision({
   const { ask } = card;
   const pass = ask.confirm === "passkey";
   const expires = Date.parse(ask.expiresAt);
-  const state: State =
-    phase === "denied"
+  const state: State = checking
+    ? "checking"
+    : phase === "denied"
       ? "denied"
-      : review.state !== "proposal"
+      : !receipt && review.state !== "proposal"
         ? review.state
         : phase === "proposal" && (ask.closed || ask.answer)
           ? "unknown"
@@ -340,7 +346,7 @@ function Decision({
           )}
         </footer>
       )}
-      {state === "unknown" && (
+      {(state === "unknown" || state === "checking") && (
         <footer>
           <button
             type="button"
