@@ -381,7 +381,7 @@ describe("StreamHub (#1315 tag v6, shipped unbound in 0.372.3)", () => {
   }
 });
 
-describe("AssistantAgent (#1315 tag v7, unbound bridge)", () => {
+describe("AssistantAgent (#1315 tag v7, step 2)", () => {
   const read = (f: string) =>
     JSON.parse(strip(readFileSync(join(root, "apps/server", f), "utf8")));
   for (const [name, c] of [
@@ -389,26 +389,16 @@ describe("AssistantAgent (#1315 tag v7, unbound bridge)", () => {
     ["template", read("wrangler.template.jsonc")],
     ["test", read("wrangler.test.jsonc")],
   ] as const) {
-    it(`${name}: migrates AssistantAgent after v6 and binds it only in tests`, () => {
+    it(`${name}: migrates AssistantAgent after v6 and binds it`, () => {
       expect(c.migrations[5].tag).toBe("v6");
       expect(c.migrations[6]).toEqual({
         tag: "v7",
         new_sqlite_classes: ["AssistantAgent"],
       });
-      const bindings = c.durable_objects.bindings;
-      if (name === "test") {
-        expect(bindings).toContainEqual({
-          name: "ASSISTANT_AGENT",
-          class_name: "AssistantAgent",
-        });
-      } else {
-        expect(bindings).not.toContainEqual(
-          expect.objectContaining({ name: "ASSISTANT_AGENT" }),
-        );
-        expect(bindings).not.toContainEqual(
-          expect.objectContaining({ class_name: "AssistantAgent" }),
-        );
-      }
+      expect(c.durable_objects.bindings).toContainEqual({
+        name: "ASSISTANT_AGENT",
+        class_name: "AssistantAgent",
+      });
     });
     it(`${name}: no migration deletes, renames or transfers AssistantAgent`, () => {
       for (const m of c.migrations as Record<string, unknown>[])

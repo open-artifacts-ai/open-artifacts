@@ -10,6 +10,7 @@ import {
 } from "../../packages/bus-daemon/test/update-helpers.ts";
 import { releaseCommits } from "./release-fixtures.ts";
 import {
+  INITIAL_DELAY_MS,
   PROPAGATION_RETRY_MS,
   PROPAGATION_WAIT_CAP_MS,
   type Publication,
@@ -126,12 +127,12 @@ describe("npm delivery, independent of the command exit and deploy", () => {
         ),
         url,
       ]);
-      expect(r.waits).toEqual([...PROPAGATION_RETRY_MS]);
+      expect(r.waits).toEqual([INITIAL_DELAY_MS, ...PROPAGATION_RETRY_MS]);
       const final = registry({ status: 404 });
       await expect(
         verifyBusPublication(pack, { ...final, recovery: undefined }),
       ).rejects.toThrow(/missing on npm/);
-      expect(final.waits).toEqual([...PROPAGATION_RETRY_MS]);
+      expect(final.waits).toEqual([INITIAL_DELAY_MS, ...PROPAGATION_RETRY_MS]);
       expect(final.hits).not.toContain(url);
     },
   );
@@ -179,8 +180,16 @@ describe("npm delivery, independent of the command exit and deploy", () => {
     const res = await verifyBusPublication(p, { ...r, recovery: undefined });
     expect(res).toEqual({ ...p, status: "verified", integrity });
     // 6 initial 404s -> sleeps 1s + 2s + 4s + 8s + 10s + 15s = 40s before 200
-    expect(r.waits).toEqual([1000, 2000, 4000, 8000, 10000, 15000]);
-    expect(r.now()).toBe(40_000);
+    expect(r.waits).toEqual([
+      INITIAL_DELAY_MS,
+      1000,
+      2000,
+      4000,
+      8000,
+      10000,
+      15000,
+    ]);
+    expect(r.now()).toBe(INITIAL_DELAY_MS + 40_000);
     expect(r.hits.slice(-2)).toEqual([
       attestationsUrl(g.version),
       tarballUrl(g.version),
@@ -277,7 +286,7 @@ describe("npm delivery, independent of the command exit and deploy", () => {
       return read(input, init);
     };
     expect((await verifyBusPublication(p, r)).status).toBe("verified");
-    expect(r.waits).toEqual([1000]);
+    expect(r.waits).toEqual([INITIAL_DELAY_MS, 1000]);
     expect(attempts).toBe(2);
   });
 
@@ -293,7 +302,7 @@ describe("npm delivery, independent of the command exit and deploy", () => {
       await expect(verifyBusPublication(p, r)).rejects.toThrow(
         `HTTP ${status}`,
       );
-      expect(r.waits.length).toBe(status === 503 ? 3 : 0);
+      expect(r.waits.length).toBe(status === 503 ? 4 : 1);
       expect(r.hits).not.toContain(url);
     },
   );
