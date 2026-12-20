@@ -4,6 +4,7 @@ import {
   type Member,
   STREAMS_FLAG,
 } from "@oa/shared";
+import { forgetAvailable } from "../ai/memory-forget.js";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
 import { pendingSystemRowsByKind, type SystemRow } from "../db/system-asks.js";
@@ -83,9 +84,25 @@ export async function systemInboxItems(
   now: number,
   access: SystemInboxAccess,
 ): Promise<InboxItem[]> {
-  const [standalone, held] = await Promise.all([
+  // Private proposals belong only to the owner's interactive Inbox.
+  // standaloneSources also feeds push delivery. Keep Memory out of it.
+  const [standalone, held, memory] = await Promise.all([
     standaloneSources(env, user, now),
     requests.length ? readHeldAskStates(env, user.id, undefined, now) : [],
+    canConnect(user)
+      ? runtimeFlags(env, user, undefined, { allowStale: false })
+          .then((flags) =>
+            forgetAvailable(flags)
+              ? pendingSystemRowsByKind(
+                  env,
+                  user.id,
+                  "assistant_memory_forget",
+                  now,
+                )
+              : [],
+          )
+          .catch(() => [])
+      : [],
   ]);
   const sourceByRequest = new Map(held.map((r) => [`request:${r.id}`, r]));
   const sources: SystemRow[] = [...standalone];
@@ -102,7 +119,7 @@ export async function systemInboxItems(
     envelopes.set(source.id, item);
   }
   const pending = await pendingBindings(env, user.id, sources);
-  return [...pending.values()].map((row): InboxItem => {
+  return [...pending.values(), ...memory].map((row): InboxItem => {
     const systemAsk = systemCard(row, user);
     // Keep the addressable review link while the session needs a step-up.
     // Redact before search, facets, grouping and Snooze see the item.

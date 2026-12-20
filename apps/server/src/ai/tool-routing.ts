@@ -13,6 +13,7 @@ import { busReadDefinition, isBusRead } from "./bus-reads.js";
 import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
 import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
+import { forgetAvailable } from "./memory-forget.js";
 import {
   type CatalogTool,
   connectorSource,
@@ -65,6 +66,13 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "memory" && t.name === "forget_memory") {
+      const description =
+        "Request a one-use private Inbox review for one saved note. Supply only id and expectedVersion. Only its owner can confirm removal. Do not copy private details into replies.";
+      return forgetAvailable(flags)
+        ? [{ ...t, description, summary: description }]
+        : [];
+    }
     if (t.registry === "memory" && t.name === "save_memory")
       return searchEnabled(flags) && flags["memory.enabled"]
         ? [

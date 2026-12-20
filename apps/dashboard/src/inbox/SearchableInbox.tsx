@@ -82,6 +82,7 @@ import { InboxTabBar } from "./InboxTabBar";
 import { InboxTray, useInboxTray, useTrayAnswers } from "./InboxTray";
 import { InstanceConfigAskCard } from "./InstanceConfigAskCard";
 import { useRestoreInboxScroll } from "./inboxHistory";
+import { MemoryReview } from "./MemoryReview";
 import {
   type AutocompleteOption,
   activePresetId,
@@ -753,6 +754,10 @@ function InboxRow({
           <div className="oa-ib-row-meta">
             <time dateTime={item.createdAt}>{agoText(item.createdAt)}</time>
           </div>
+        </div>
+      ) : item.systemAsk?.kind === "assistant_memory_forget" ? (
+        <div className="oa-ib-row-body">
+          <MemoryReview systemAsk={item.systemAsk} />
         </div>
       ) : instanceConfigOn &&
         item.systemAsk?.kind === "instance_config_change" ? (

@@ -20,6 +20,7 @@ import { MEASURE } from "../settings/ui";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
 import { InstanceConfigAskCard } from "./InstanceConfigAskCard";
 import { useRestoreInboxScroll } from "./inboxHistory";
+import { MemoryReview } from "./MemoryReview";
 import { SearchableInbox } from "./SearchableInbox";
 import type { InboxUrlSearch } from "./searchModel";
 
@@ -205,6 +206,10 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                         <div className="mt-1 text-[12.5px] text-[var(--oa-text-muted)]">
                           {contextLine(x)}
                         </div>
+                      </div>
+                    ) : x.systemAsk?.kind === "assistant_memory_forget" ? (
+                      <div className="min-w-0">
+                        <MemoryReview systemAsk={x.systemAsk} />
                       </div>
                     ) : instanceConfigOn &&
                       x.systemAsk?.kind === "instance_config_change" ? (

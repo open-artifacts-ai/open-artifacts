@@ -1,0 +1,6 @@
+.oa-memory-review {
+  max-width: 356px;
+}
+.oa-memory-review .target {
+  background: var(--tint);
+}
