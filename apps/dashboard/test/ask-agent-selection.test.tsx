@@ -24,7 +24,7 @@ const publisher = {
   online: true,
 };
 const design = { key: "agent:design", name: "Design", online: true };
-const assistant = {
+const assistant: ArtifactAgent = {
   key: HOSTED_AI_AGENT_KEY,
   name: "Assistant",
   online: true,
