@@ -52,14 +52,14 @@
   opacity: 0.55;
 }
 .oa-ref-btn[data-variant="primary"] {
-  background: var(--oa-accent);
-  border-color: var(--oa-accent);
-  color: var(--oa-accent-text);
+  background: var(--oa-text);
+  border-color: var(--oa-text);
+  color: var(--oa-surface);
 }
 .oa-ref-btn[data-variant="primary"]:hover:not(:disabled) {
-  background: var(--oa-accent-fg);
-  border-color: var(--oa-accent-fg);
-  color: var(--oa-accent-text);
+  background: color-mix(in srgb, var(--oa-text) 88%, var(--oa-surface));
+  border-color: color-mix(in srgb, var(--oa-text) 88%, var(--oa-surface));
+  color: var(--oa-surface);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .oa-ref-btn[data-variant="primary"] {
