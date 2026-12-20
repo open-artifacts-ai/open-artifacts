@@ -159,7 +159,7 @@ export interface Env {
    * RECALL_METADATA_INDEXES before any vector is written). Optional, as AI.
    */
   RECALL_INDEX?: Vectorize;
-  /** Hosted only. Embedding inputs per install per UTC day (0–512, default 512). */
+  /** Embedding inputs per install per UTC day (default 512, hosted maximum 512). */
   RECALL_DAILY_LIMIT?: string;
   /** Optional Email Service send binding; invite/share emails are off without it. */
   EMAIL?: SendEmail;

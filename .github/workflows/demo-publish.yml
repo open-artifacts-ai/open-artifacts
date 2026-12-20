@@ -20,6 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
+    environment: staging
     if: ${{ github.ref == 'refs/heads/main' && vars.DEMO_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:

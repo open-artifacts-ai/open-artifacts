@@ -14,7 +14,8 @@ on:
 permissions: {}
 jobs:
   release-please:
-    if: ${{ github.event_name == 'push' }}
+    environment: release-app
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     # Every write (release PR, tags, releases) uses the release App's token
     # (token: below); nothing here uses GITHUB_TOKEN, so it gets no scope.
     permissions: {}
@@ -106,6 +107,7 @@ jobs:
   # Dispatch once. Even an accepted dispatch can go missing, and a 500
   # can follow a successful write. Observe the pin with a separate read token.
   cloud-pin-bump:
+    environment: release-app
     needs: [release-please]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.tag_name, '-') }}
     runs-on: ubuntu-latest
@@ -411,6 +413,7 @@ jobs:
   # The public demo, in parallel with deploy-prod: off until the repository variable
   # DEMO_ENABLED is 'true' (after ops-demo-install has run). Staging credentials only.
   deploy-demo:
+    environment: staging
     outputs:
       deployed: ${{ steps.serving.outcome == 'success' }}
     needs: [release-please, publish-npm, recover-npm]

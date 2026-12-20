@@ -107,10 +107,12 @@ export async function recallEnabled(env: Env): Promise<boolean> {
 function dailyLimit(env: Env): number {
   const raw = env.RECALL_DAILY_LIMIT?.trim();
   if (!raw) return RECALL_DAILY_LIMIT;
-  return /^\d+$/.test(raw) ? Math.min(Number(raw), RECALL_DAILY_LIMIT) : 0;
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n)) return 0;
+  return env.HOSTED === "1" ? Math.min(n, RECALL_DAILY_LIMIT) : n;
 }
 
-// Only this statement grants hosted AI work. A concurrent search or tick
+// Only this statement grants AI work. A concurrent search or tick
 // can take the last slot after the read below. A late tick from yesterday
 // cannot reset today's count. A failed AI call may still have cost tokens.
 const RESERVE = `insert into counters(key,n,day)
@@ -133,6 +135,7 @@ export type Recall = {
   mode: "hybrid";
   index: Vectorize;
   readonly remaining: number;
+  reserveQuery(userId: string): Promise<void>;
   embed(texts: string[], onEmbed?: () => void): Promise<number[][]>;
 };
 
@@ -144,12 +147,13 @@ async function reserveInputs(
   limit: number,
   day: string,
   now: number,
+  key = RECALL_COUNTER,
 ): Promise<number> {
   let used: number | null;
   try {
     used = await db
       .prepare(RESERVE)
-      .bind(RECALL_COUNTER, count, day, limit, RECALL_PAUSE_KEY, now)
+      .bind(key, count, day, limit, RECALL_PAUSE_KEY, now)
       .first<number>("n");
   } catch (e) {
     // A storage fault must never count as a bad text or trigger fan-out retries.
@@ -170,8 +174,7 @@ export async function recallAccess(
     if (!index || !env.AI) return { mode: "keyword", reason: "unbound" };
     if (!(await recallEnabled(env)))
       return { mode: "keyword", reason: "disabled" };
-    const hosted = env.HOSTED === "1";
-    const limit = hosted ? dailyLimit(env) : Infinity;
+    const limit = dailyLimit(env);
     if (!limit) return { mode: "keyword", reason: "budget" };
     const day = new Date(now).toISOString().slice(0, 10);
     const row = await env.DB.prepare(
@@ -194,15 +197,33 @@ export async function recallAccess(
       get remaining() {
         return remaining;
       },
+      async reserveQuery(userId) {
+        if (!userId) throw new RecallPaused();
+        // One fixed counter per identity across PATs, tools and isolates.
+        // D1 also enforces this on installs without rate limiter bindings.
+        const minute = new Date(now).toISOString().slice(0, 16);
+        const key = `${env.INSTALL_ID ?? env.APP_HOST}:recall:${userId}`;
+        await reserveInputs(env.DB, 1, 10, minute, now, key);
+        await reserveInputs(
+          env.DB,
+          1,
+          64,
+          day,
+          now,
+          `${RECALL_COUNTER}:u:${userId}`,
+        );
+        // Leave a quarter of the daily inputs available for background work.
+        await reserveInputs(
+          env.DB,
+          1,
+          limit - Math.floor(limit / 4),
+          day,
+          now,
+          `${RECALL_COUNTER}:queries`,
+        );
+      },
       async embed(texts, onEmbed) {
-        if (hosted)
-          remaining = await reserveInputs(
-            env.DB,
-            texts.length,
-            limit,
-            day,
-            now,
-          );
+        remaining = await reserveInputs(env.DB, texts.length, limit, day, now);
         onEmbed?.();
         return embed(env, texts);
       },
@@ -339,6 +360,7 @@ export async function embedQuery(
  * wall time through the slowest parallel lookup, excluding D1 rechecks. */
 export async function withQueryVector<T>(
   recall: Recall,
+  userId: string,
   tool: "memory_search" | "list_user_decisions",
   text: string,
   lookup: (vector: number[]) => Promise<T>,
@@ -356,14 +378,19 @@ export async function withQueryVector<T>(
       reject(timeout);
     }, RECALL_BUDGET_MS);
   });
+  const checkDeadline = () => {
+    if (outcome === "timeout") throw timeout;
+  };
   const run = async () => {
+    await recall.reserveQuery(userId);
+    checkDeadline();
     const vector = await embedQuery(recall, text, () => {
       // A late reservation must not start another remote call.
-      if (outcome === "timeout") throw timeout;
+      checkDeadline();
       embedding = Date.now();
       onEmbedDispatched?.();
     });
-    if (outcome === "timeout") throw timeout;
+    checkDeadline();
     querying = Date.now();
     return lookup(vector);
   };

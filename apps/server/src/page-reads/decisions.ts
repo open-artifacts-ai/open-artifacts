@@ -325,8 +325,10 @@ async function meaningHits(
   scope: Scope,
   i: ListUserDecisionsInput & { q: string },
 ): Promise<Candidate[]> {
+  if (scope.caller.kind !== "user") throw new RecallPaused();
   const ids = await withQueryVector(
     recall,
+    scope.caller.user.id,
     "list_user_decisions",
     i.q,
     (queryVector) =>

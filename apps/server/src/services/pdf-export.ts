@@ -25,6 +25,7 @@ import {
 import { decodeBase64 } from "../util/base64.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { readVersionFile } from "./artifacts.js";
+import { recordBrowserLimit, reservePdfLaunch } from "./browser-budget.js";
 import { type Cdp, connectCdp, LaunchError } from "./cdp.js";
 import { captureContinue } from "./thumbs.js";
 import { getUserWithEpoch } from "./users.js";
@@ -67,12 +68,6 @@ const READY: Record<string, string> = {
   image: 'document.documentElement.hasAttribute("data-oa-rendered")',
   pdf: 'document.documentElement.hasAttribute("data-oa-rendered") && !!document.querySelector(".page canvas, .oa-error")',
 };
-
-const STOP_KEY = "browser_stop";
-const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const isBudgetError = (e: unknown) =>
-  (e as { status?: unknown })?.status === 429 ||
-  /\b429\b|time limit exceeded/i.test(String((e as Error)?.message ?? e));
 
 /**
  * Strict SSRF allowlist for Browser Rendering during PDF export:
@@ -393,7 +388,7 @@ export async function renderSigningVersionPdf(
       landscape: false,
     },
     Date.now(),
-    { maxBytes: COMPLETION_ATTACHMENT_BYTES },
+    { maxBytes: COMPLETION_ATTACHMENT_BYTES, signing: true },
   );
   return result.bytes;
 }
@@ -406,31 +401,19 @@ export const COMPLETION_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 async function withBrowserBudget(
   env: Env,
   now: number,
+  lane: "browser" | "signing",
   render: () => Promise<Uint8Array>,
 ) {
-  const day = utcDay(now);
-  const stop = await env.DB.prepare(
-    "select 1 x from counters where key = ? and day = ?",
-  )
-    .bind(STOP_KEY, day)
-    .first();
-  if (stop) {
+  if (!(await reservePdfLaunch(env, lane, now))) {
     throw new ApiError(
       "rate_limited",
-      "PDF rendering budget exhausted for today; please try again tomorrow.",
+      "PDF rendering is rate limited. Please try again later.",
     );
   }
-
   try {
     return await render();
   } catch (e) {
-    if (isBudgetError(e)) {
-      await env.DB.prepare(
-        `insert into counters (key, n, day) values (?1, 1, ?2)
-         on conflict (key) do update set n = 1, day = excluded.day`,
-      )
-        .bind(STOP_KEY, day)
-        .run();
+    if (await recordBrowserLimit(env, lane, now, e)) {
       throw new ApiError(
         "rate_limited",
         "PDF rendering is temporarily rate limited; please try again later.",
@@ -451,7 +434,12 @@ async function renderVersionPdf(
     landscape: boolean;
   },
   now: number,
-  o: { totalMs?: number; navigationMs?: number; maxBytes?: number },
+  o: {
+    totalMs?: number;
+    navigationMs?: number;
+    maxBytes?: number;
+    signing?: boolean;
+  },
 ): Promise<{ bytes: Uint8Array; filename: string }> {
   const filename = pdfFilename(row.title);
   const artifactFormat = row.vformat ?? row.format;
@@ -501,18 +489,22 @@ async function renderVersionPdf(
 
   let bytes: Uint8Array;
   try {
-    bytes = await withBrowserBudget(env, now, () =>
-      printToPdf(
-        binding,
-        targetUrl,
-        o.totalMs ?? PDF_RENDER.totalMs,
-        o.navigationMs ?? PDF_RENDER.navigationMs,
-        READY[artifactFormat] ?? null,
-        captureValue,
-        params.format,
-        params.landscape,
-        o.maxBytes,
-      ),
+    bytes = await withBrowserBudget(
+      env,
+      now,
+      o.signing ? "signing" : "browser",
+      () =>
+        printToPdf(
+          binding,
+          targetUrl,
+          o.totalMs ?? PDF_RENDER.totalMs,
+          o.navigationMs ?? PDF_RENDER.navigationMs,
+          READY[artifactFormat] ?? null,
+          captureValue,
+          params.format,
+          params.landscape,
+          o.maxBytes,
+        ),
     );
   } catch (e) {
     if (e instanceof ApiError || e instanceof PdfAttachmentTooLarge) throw e;
@@ -783,7 +775,7 @@ export async function printCertificateHtml(
     );
   // At most nine URL characters per UTF-16 code unit after percent encoding.
   if (html.length > 128 * 1024) throw new PdfAttachmentTooLarge();
-  return withBrowserBudget(env, Date.now(), () =>
+  return withBrowserBudget(env, Date.now(), "signing", () =>
     printToPdf(
       binding,
       `data:text/html;charset=utf-8,${encodeURIComponent(html)}`,

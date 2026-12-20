@@ -1114,6 +1114,15 @@ export class SyncEngine {
     await this.storage.setAlarm(now);
   }
 
+  // Only an in-flight alarm needs this fence. Advancing the persistent
+  // reset epoch would discard holds and cursors when a tenant resumes.
+  private stopped = false;
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.dropToken();
+    await this.storage.deleteAlarm();
+  }
+
   /** Applies a reset(): clears runs, seen, holds, cursors and health. */
   private async applyReset(ep: number): Promise<void> {
     this.storage.transactionSync(() => {
@@ -1144,7 +1153,7 @@ export class SyncEngine {
   private ep = 0;
   /** No reset() ran since this alarm started. */
   private fresh(): boolean {
-    return (this.get<number>("epoch") ?? 0) === this.ep;
+    return !this.stopped && (this.get<number>("epoch") ?? 0) === this.ep;
   }
   /** This alarm's clock. */
   private now = 0;
@@ -1179,7 +1188,7 @@ export class SyncEngine {
       } catch (e) {
         logError("directory_thaw_revoke", e);
       }
-      if (next !== null)
+      if (next !== null && this.fresh())
         await this.storage
           .setAlarm(next)
           .catch((e) => logError("directory_sync_rearm", e));
@@ -1188,6 +1197,7 @@ export class SyncEngine {
 
   /** The alarm's work; resolves to when the next alarm is due (null: none). */
   private async tick(now: number): Promise<number | null> {
+    this.stopped = false;
     this.ep = this.get<number>("epoch") ?? 0;
     this.now = now;
     if (this.ep > (this.get<number>("epoch.applied") ?? 0)) {
@@ -1397,6 +1407,7 @@ export class SyncEngine {
     if (!selfMints(this.env, client))
       throw new TransportError("broker_unavailable");
     const token = await client.accessToken(sealed);
+    this.guard();
     this.box.tok = { token, exp: now + TOKEN_TTL_MS, for: tokenFor(b) };
     return token;
   }
