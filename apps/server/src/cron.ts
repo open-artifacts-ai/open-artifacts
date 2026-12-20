@@ -174,6 +174,12 @@ async function run(
   await planNow(env);
   if (event.cron?.startsWith(SYSTEM_JOB_PREFIX)) {
     if (event.cron === DIRECTORY_SYNC_CRON) {
+      if (env.HOSTED === "1")
+        ctx.waitUntil(
+          import("./ai/watch-run.js")
+            .then(({ drainWatches }) => drainWatches(env))
+            .catch((e) => logError("cron_task_failed", e)),
+        );
       ctx.waitUntil(
         sweepLostIndexJobs(env, Date.now(), "tick").catch((e) =>
           logError("cron_task_failed", e),

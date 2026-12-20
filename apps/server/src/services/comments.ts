@@ -2673,7 +2673,9 @@ const announce = async (
   who: CommentWho,
   after: Announce | undefined,
   /** The comment's mentions and ask: those agents already heard of it. */
-  r?: Resolved,
+  r: Resolved | undefined,
+  thread: string,
+  comment?: StoredComment,
 ) => {
   // #2559: only a person typing tells other people's follower agents (the
   // author's own agents never hear it), not an outside member, and each one
@@ -2681,6 +2683,46 @@ const announce = async (
   if (!after || !typedByPerson(who) || who.kind !== "user") return;
   if (await isOutsideMember(env, who.id)) return;
   const gate = (r && gateOf(env, who, r)) ?? new MentionGate(env, who.id);
+  if (
+    comment &&
+    !comment.ask &&
+    !comment.held?.length &&
+    !comment.author.ownWordsMirror &&
+    env.HOSTED === "1"
+  ) {
+    const direct = [...(comment.mentions ?? []), ...(comment.notified ?? [])];
+    await inBackground(
+      after.ctx,
+      import("../ai/watch-events.js").then(({ collectWatchEvent }) =>
+        collectWatchEvent(
+          env,
+          {
+            event: "comment",
+            source: artifactId,
+            delivery: thread + ":" + comment.id,
+            occurred: Date.parse(comment.createdAt),
+          },
+          async (row) => {
+            if (row.destination === artifactId && row.thread === thread)
+              return false;
+            if (
+              direct.some(
+                (a) =>
+                  a.owner === row.owner &&
+                  a.identity?.identityId === HOSTED_AI_IDENTITY_ID,
+              )
+            )
+              return false;
+            if (row.owner === who.id) return true;
+            return (
+              (await decide(env, who.id, row.owner, artifactId)) ===
+                "deliver" && (await gate.take(row.owner))
+            );
+          },
+        ),
+      ),
+    );
+  }
   return inBackground(
     after.ctx,
     notifyCommented(
@@ -3950,7 +3992,7 @@ async function addThreadInner(
       const sent = await deliver(env, a, t.id, root, r);
       t.comments[0] = sent;
     }
-    await announce(env, a.id, who, opts.after, r);
+    await announce(env, a.id, who, opts.after, r, t.id, t.comments[0]);
     await emailPeople(env, a.id, t.id, root, false, opts.after);
   }
   const view = (await threadViews(env, a.id, [t], viewer))[0] as Thread;
@@ -4452,7 +4494,7 @@ async function addReplyInner(
     r.agents.length === 0 && r.mentions.length === 0
       ? c
       : await deliver(env, a, threadId, c, r);
-  await announce(env, artifactId, who, opts.after, r);
+  await announce(env, artifactId, who, opts.after, r, threadId, sent);
   await emailPeople(env, artifactId, threadId, sent, true, opts.after);
   return withNotice(await commentView(env, sent, viewer));
 }

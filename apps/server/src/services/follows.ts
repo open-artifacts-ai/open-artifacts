@@ -582,6 +582,17 @@ export async function notifyChanged(
   publisherId: string,
   now = Date.now(),
 ): Promise<void> {
+  if (env.HOSTED === "1")
+    await import("../ai/watch-events.js")
+      .then(({ collectWatchEvent }) =>
+        collectWatchEvent(env, {
+          source: artifactId,
+          event: "version",
+          delivery: String(version),
+          occurred: now,
+        }),
+      )
+      .catch((e) => logError("assistant_watch_event", e));
   const self = await publisherAgentOf(env, artifactId, version, publisherId);
   await fanOut(
     env,

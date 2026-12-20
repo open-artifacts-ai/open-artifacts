@@ -1,0 +1,257 @@
+import { env } from "cloudflare:workers";
+import { newId, R } from "@oa/shared";
+import { expect, it } from "vitest";
+import { collectWatchEvent } from "../src/ai/watch-events.js";
+import { drainWatches, runWatch } from "../src/ai/watch-run.js";
+import {
+  endWatch,
+  insertWatch,
+  ownerWatches,
+  type Watch,
+} from "../src/ai/watch-store.js";
+import { app } from "../src/app.js";
+import type { Env } from "../src/env.js";
+import { mintHostedAiJobCaller, watchTasks } from "../src/page-reads/index.js";
+import { runtimeStub } from "../src/runtime/do.js";
+import { handleGithubWebhook, putGithubRepo } from "../src/services/github.js";
+import { api, login } from "./helpers.js";
+
+async function setup(event: Watch["event"]) {
+  const email = `events-${newId().toLowerCase()}@x.com`;
+  const { userId, cookie } = await login(email, "owner");
+  const messages: string[] = [];
+  let onRun = async () => {};
+  const local = {
+    ...env,
+    FLAG_OVERRIDES: "agents.hosted_ai=true,ai.assistant_watches=true",
+    AI: {
+      async run(_model: unknown, input: unknown) {
+        messages.push(JSON.stringify(input));
+        await onRun();
+        return {
+          choices: [
+            { message: { content: "Event reviewed." }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 120, completion_tokens: 10 },
+        };
+      },
+    } as unknown as Ai,
+  } as Env;
+  const hosted = {
+    ...local,
+    HOSTED: "1",
+    TIER: "team",
+    OWNER_EMAIL: email,
+  } as Env;
+  const post = async (
+    path: string,
+    body: Record<string, unknown>,
+    e: Env = hosted,
+  ) => {
+    const response = await api(
+      app as never,
+      path,
+      cookie,
+      { method: "POST", body },
+      e,
+    );
+    if (!response.ok) throw new Error(await response.text());
+    return (await response.json()) as {
+      id: string;
+      threadId: string;
+      comments: { id: string }[];
+    };
+  };
+  const { id } = await post(
+    R.artifacts,
+    {
+      title: "Testing",
+      format: "html",
+      content: "<p>start</p>",
+      visibility: "private",
+      comments: "signed-in",
+    },
+    local,
+  );
+  const { threadId } = await post(
+    R.artifactAiAsk(id),
+    { prompt: "Summarize blockers" },
+    local,
+  );
+  const auth = await mintHostedAiJobCaller(hosted, userId);
+  if (!auth) throw new Error("Missing session");
+  const [task] = await watchTasks(hosted, auth.caller);
+  if (!task) throw new Error("Missing task");
+  messages.length = 0;
+  const source = event.startsWith("pr_") ? `org/${id.toLowerCase()}` : id;
+  if (event.startsWith("pr_"))
+    await putGithubRepo(hosted, auth.user, {
+      repo: source,
+      visibility: "private",
+      installationId: 381,
+      allowedUserIds: [auth.user.id],
+    });
+  const watch = await insertWatch(
+    env.DB,
+    userId,
+    {
+      operation: newId(),
+      destination: id,
+      thread: threadId,
+      request: task.request,
+      source,
+      event,
+      hours: 1,
+      credits: 10,
+    },
+    Date.now() - 1,
+  );
+  const read = async () => (await ownerWatches(env.DB, userId, Date.now()))[0];
+  const thread = () => runtimeStub(env, id).commentsGet(threadId);
+  const comment = () =>
+    post(R.comments(id), { body: "Human update", anchor: { kind: "note" } });
+  const stop = async () => {
+    await endWatch(env.DB, userId, watch.id, "stopped");
+  };
+  return {
+    id,
+    thread,
+    read,
+    watch,
+    hosted,
+    post,
+    comment,
+    messages,
+    stop,
+    during: (fn: typeof onRun) => {
+      onRun = fn;
+    },
+  };
+}
+it("runs a typed comment once under concurrent drains, with no tool loop", async () => {
+  const f = await setup("comment");
+  const c = await f.comment();
+  const delivery = c.id + ":" + c.comments[0]?.id;
+  await collectWatchEvent(f.hosted, {
+    source: f.id,
+    event: "comment",
+    occurred: Date.now(),
+    delivery,
+  });
+  const initial = await f.thread();
+  expect(f.messages).toEqual([]);
+  await Promise.all([drainWatches(f.hosted), drainWatches(f.hosted)]);
+  await drainWatches(f.hosted);
+  expect(f.messages).toHaveLength(1);
+  expect(f.messages[0]).toContain("Human update");
+  expect(f.messages[0]).not.toContain("publish_artifact");
+  const t = await f.thread();
+  expect(t.comments).toHaveLength(initial.comments.length + 1);
+  expect(t.comments.at(-1)?.body).toBe("Event reviewed.");
+  expect(await f.read()).toMatchObject({
+    state: "watching",
+    reserved: 0,
+    running: null,
+  });
+  expect((await f.read())?.used).toBeGreaterThan(0);
+});
+it("checks stop after inference and settles the actual cost without posting", async () => {
+  const f = await setup("comment");
+  await f.comment();
+  const initial = await f.thread();
+  f.during(f.stop);
+  await runWatch(f.hosted, f.watch.id);
+  expect(f.messages).toHaveLength(1);
+  expect((await f.thread()).comments).toHaveLength(initial.comments.length);
+  expect(await f.read()).toMatchObject({ state: "stopped", reserved: 0 });
+  expect((await f.read())?.used).toBeGreaterThan(0);
+});
+it("only runs a later page version and reads the exact entry", async () => {
+  const f = await setup("version");
+  await collectWatchEvent(f.hosted, {
+    source: f.id,
+    event: "version",
+    delivery: "1",
+    occurred: f.watch.created,
+  });
+  await f.post(R.versions(f.id), {
+    format: "html",
+    content: "<p>Second build</p>",
+    expectedVersion: 1,
+  });
+  await drainWatches(f.hosted);
+  expect(f.messages).toHaveLength(1);
+  expect(f.messages[0]).toContain("Second build");
+});
+it("will not run on a self-host or after the owner loses the flag", async () => {
+  const f = await setup("comment");
+  await f.comment();
+  await drainWatches({ ...f.hosted, HOSTED: undefined });
+  await drainWatches({
+    ...f.hosted,
+    FLAG_OVERRIDES: "agents.hosted_ai=true,ai.assistant_watches=false",
+  });
+  expect(f.messages).toEqual([]);
+  expect(await f.read()).toMatchObject({
+    state: "access",
+    reserved: 0,
+    used: 0,
+  });
+});
+it.each(["pr_opened", "pr_merged"] as const)(
+  "uses only verified fields for %s and ignores events that predate a watch",
+  async (event) => {
+    const f = await setup(event);
+    const repo = f.watch.source;
+    const merged = event === "pr_merged";
+    const e = {
+      ...f.hosted,
+      GITHUB_WEBHOOK_SECRET: "watch-fixture-signing-key-not-for-real-use",
+    };
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(e.GITHUB_WEBHOOK_SECRET),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const request = async (at: number, number: number) => {
+      const raw = new TextEncoder().encode(
+        JSON.stringify({
+          installation: { id: 381 },
+          repository: { id: 22, full_name: repo, private: true },
+          sender: { login: "maintainer", type: "User" },
+          action: merged ? "closed" : "opened",
+          pull_request: {
+            number,
+            merged,
+            title: "Do not include this title",
+            body: "or the body",
+            author_association: "MEMBER",
+            user: { login: "maintainer" },
+            head: { sha: "1".repeat(40), repo: { id: 22, full_name: repo } },
+            created_at: new Date(at).toISOString(),
+            merged_at: merged ? new Date(at).toISOString() : undefined,
+          },
+        }),
+      );
+      const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, raw));
+      const signature256 = `sha256=${Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+      const result = await handleGithubWebhook(e, raw, {
+        deliveryId: newId(),
+        event: "pull_request",
+        signature256,
+      });
+      if (result.status !== 202) throw Error("Webhook was declined");
+      await result.background;
+    };
+    await request(f.watch.created - 5000, 44);
+    await drainWatches(e);
+    expect(f.messages).toEqual([]);
+    await request(Date.now(), 45);
+    await drainWatches(e);
+    expect(f.messages).toHaveLength(1);
+    expect(f.messages[0]).toContain("45");
+    expect(f.messages[0]).not.toContain("Do not include");
+  },
+);
