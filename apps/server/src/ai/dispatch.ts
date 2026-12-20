@@ -44,7 +44,14 @@ import { isOutsideUser } from "../services/mention-guards.js";
 import { requireSpaces } from "../services/spaces.js";
 import { BUS_ACK, type BusPeerMessage, busCaller } from "./bus.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
-import { type HostedAiStatusUpdate, runHostedAiTurn } from "./loop.js";
+import {
+  type HostedAiStatusUpdate,
+  runHostedAiTurn,
+  SYNC_HTTP_MAX_STEPS,
+  SYNC_HTTP_MAX_TOOL_CALLS,
+  SYNC_HTTP_TOKEN_BUDGET,
+  SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
+} from "./loop.js";
 import type { HostedAiMeter } from "./meter-types.js";
 import { type HostedAiToolSideEffects, wrapUntrustedContent } from "./tools.js";
 
@@ -271,6 +278,10 @@ export async function runHostedAiAsk(args: {
     threadId,
     meter,
     now,
+    maxToolCalls: SYNC_HTTP_MAX_TOOL_CALLS,
+    maxSteps: SYNC_HTTP_MAX_STEPS,
+    wallClockBudgetMs: SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
+    tokenBudget: SYNC_HTTP_TOKEN_BUDGET,
     contextLines: [
       `- Target page ID: ${artifact.id}`,
       `- Target page title: ${wrapUntrustedContent("page_title", artifact.title)}`,
@@ -393,6 +404,10 @@ export async function runHostedAiDraft(args: {
     exec,
     meter,
     now,
+    maxToolCalls: SYNC_HTTP_MAX_TOOL_CALLS,
+    maxSteps: SYNC_HTTP_MAX_STEPS,
+    wallClockBudgetMs: SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
+    tokenBudget: SYNC_HTTP_TOKEN_BUDGET,
     contextLines: [
       `- Task: Draft a new v1 page for the invoking user.`,
       `- Requested format: ${requestedFormat}`,

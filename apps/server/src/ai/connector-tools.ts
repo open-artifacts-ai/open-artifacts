@@ -130,6 +130,19 @@ export function turnMeter(
   tools: number,
   context: number,
   ms: number,
+  maxTools?: number,
+  maxContext?: number,
+  maxMs?: number,
 ) {
-  return `[turn meter: step ${step}/${max} | tools ${tools} | ctx ~${context} tok | ${Math.floor(ms / 1000)}s]`;
+  const toolPart =
+    maxTools !== undefined ? `tools ${tools}/${maxTools}` : `tools ${tools}`;
+  const ctxPart =
+    maxContext !== undefined
+      ? `ctx ~${context}/${maxContext} tok`
+      : `ctx ~${context} tok`;
+  const timePart =
+    maxMs !== undefined
+      ? `${Math.floor(ms / 1000)}s/${Math.floor(maxMs / 1000)}s`
+      : `${Math.floor(ms / 1000)}s`;
+  return `[turn meter: step ${step}/${max} | ${toolPart} | ${ctxPart} | ${timePart}]`;
 }
