@@ -24,7 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { api } from "../api/client";
+import { ApiClientError, api } from "../api/client";
 import { fk, moveArtifactFolderRequest } from "../api/folders";
 import { LoadError } from "../layout/LoadError";
 import { AppLink } from "../library/AppLink";
@@ -69,10 +69,13 @@ function memoryActionError(
       : action === "delete"
         ? `Couldn't delete ${target}. Check your connection and try again.`
         : `Couldn't update Always-on for ${target}. Check your connection and try again.`;
+  if (error instanceof ApiClientError && error.status === 0) return fallback;
   if (!(error instanceof Error) || !error.message.trim()) return fallback;
   const msg = error.message.trim();
   if (
-    /^Unexpected response\b|\bHTTP\s*5\d\d\b|fetch failed|network/i.test(msg)
+    /^Unexpected response\b|\bHTTP\s*5\d\d\b|failed to fetch|load failed|fetch failed|network/i.test(
+      msg,
+    )
   ) {
     return fallback;
   }
@@ -95,13 +98,19 @@ type MemoryItemProps = {
   parentFolderId: string | null;
   subfolders: readonly Folder[];
   onMoved: (
+    seq: number,
     item: ArtifactSummary,
     destFolderId: string,
     destName: string,
   ) => void;
   onDeleted: (item: ArtifactSummary) => void;
-  /** #4478: a short notice under the list (an error from the server, or a confirmation). */
-  onNotice: (notice: { text: string; error?: boolean } | null) => void;
+  /** #4478: begin a tracked action (clears stale notices and returns its sequence). */
+  onBeginAction: () => number;
+  /** #4478: a short notice under the list, applied only if `seq` is still the latest action. */
+  onActionNotice: (
+    seq: number,
+    notice: { text: string; error?: boolean } | null,
+  ) => void;
   /** The project folder's name, shown as `Project: <name>` on rows inside a project. */
   projectName?: string;
   /** #4441: id of the memory being dragged, to dim its source row. */
@@ -123,7 +132,8 @@ function MemoryItemRow({
   subfolders,
   onMoved,
   onDeleted,
-  onNotice,
+  onBeginAction,
+  onActionNotice,
   draggingId,
   onItemDragStart,
   onItemDragEnd,
@@ -218,19 +228,19 @@ function MemoryItemRow({
   const moveMut = useMutation({
     mutationFn: (destFolderId: string) =>
       moveArtifactFolderRequest(p.id, { folderId: destFolderId }),
-    onMutate: () => {
-      onNotice(null);
-    },
-    onSuccess: () => {
-      onNotice(null);
+    onMutate: () => ({ seq: onBeginAction() }),
+    onSuccess: (_data, _vars, ctx) => {
+      if (ctx) onActionNotice(ctx.seq, null);
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
     },
-    onError: (error) =>
-      onNotice({
-        text: memoryActionError(error, "move", p.title),
-        error: true,
-      }),
+    onError: (error, _vars, ctx) => {
+      if (ctx)
+        onActionNotice(ctx.seq, {
+          text: memoryActionError(error, "move", p.title),
+          error: true,
+        });
+    },
   });
 
   // #4478: Make Always-on opens the same Ask card agents' proposals use (the
@@ -244,44 +254,46 @@ function MemoryItemRow({
         { alwaysOn },
         MemoryAlwaysOnToggleOutputSchema,
       ),
-    onMutate: () => {
-      onNotice(null);
-    },
-    onSuccess: (res) => {
+    onMutate: () => ({ seq: onBeginAction() }),
+    onSuccess: (res, _vars, ctx) => {
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       if (res.proposal)
         void navigate({
           to: `/a/${encodeURIComponent(res.proposal.artifactId)}?thread=${encodeURIComponent(res.proposal.threadId)}`,
         } as never);
-      else if (!res.alwaysOn)
-        onNotice({ text: `Removed ${p.title} from Always-on.` });
-      else onNotice(null);
+      else if (ctx && !res.alwaysOn)
+        onActionNotice(ctx.seq, {
+          text: `Removed ${p.title} from Always-on.`,
+        });
+      else if (ctx) onActionNotice(ctx.seq, null);
     },
     // The server's own words (memory_full, too_large) or friendly retry copy.
-    onError: (error) =>
-      onNotice({
-        text: memoryActionError(error, "alwaysOn", p.title),
-        error: true,
-      }),
+    onError: (error, _vars, ctx) => {
+      if (ctx)
+        onActionNotice(ctx.seq, {
+          text: memoryActionError(error, "alwaysOn", p.title),
+          error: true,
+        });
+    },
   });
 
   const deleteMut = useMutation({
     mutationFn: () => api.send("DELETE", R.artifact(p.id), undefined),
-    onMutate: () => {
-      onNotice(null);
-    },
-    onSuccess: () => {
-      onNotice(null);
+    onMutate: () => ({ seq: onBeginAction() }),
+    onSuccess: (_data, _vars, ctx) => {
+      if (ctx) onActionNotice(ctx.seq, null);
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       onDeleted(p);
     },
-    onError: (error) =>
-      onNotice({
-        text: memoryActionError(error, "delete", p.title),
-        error: true,
-      }),
+    onError: (error, _vars, ctx) => {
+      if (ctx)
+        onActionNotice(ctx.seq, {
+          text: memoryActionError(error, "delete", p.title),
+          error: true,
+        });
+    },
   });
 
   const handleDragStart = useCallback(
@@ -468,7 +480,9 @@ function MemoryItemRow({
                 onClick={() => {
                   closeMenu(true);
                   moveMut.mutate(sub.id, {
-                    onSuccess: () => onMoved(p, sub.id, sub.name),
+                    onSuccess: (_data, _vars, ctx) => {
+                      if (ctx) onMoved(ctx.seq, p, sub.id, sub.name);
+                    },
                   });
                 }}
               >
@@ -485,8 +499,10 @@ function MemoryItemRow({
               onClick={() => {
                 closeMenu(true);
                 moveMut.mutate(parentFolderId, {
-                  onSuccess: () =>
-                    onMoved(p, parentFolderId, "Global memories"),
+                  onSuccess: (_data, _vars, ctx) => {
+                    if (ctx)
+                      onMoved(ctx.seq, p, parentFolderId, "Global memories");
+                  },
                 });
               }}
             >
@@ -612,6 +628,31 @@ export function MemoryFolderView({
     text: string;
     error?: boolean;
   } | null>(null);
+  // Monotonic sequence so older overlapping mutations cannot overwrite or leave
+  // simultaneous notices alongside a newer action's result.
+  const noticeSeqRef = useRef(0);
+  const beginAction = useCallback(() => {
+    const seq = ++noticeSeqRef.current;
+    setNotice(null);
+    setToast(null);
+    return seq;
+  }, []);
+  const setActionNotice = useCallback(
+    (seq: number, next: { text: string; error?: boolean } | null) => {
+      if (seq !== noticeSeqRef.current) return;
+      setNotice(next);
+      if (next) setToast(null);
+    },
+    [],
+  );
+  const setActionToast = useCallback(
+    (seq: number, next: { title: string; dest: string } | null) => {
+      if (seq !== noticeSeqRef.current) return;
+      setNotice(null);
+      setToast(next);
+    },
+    [],
+  );
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   // #4441: the memory being dragged and the cursor, for the floating pill.
   const [memDrag, setMemDrag] = useState<ArtifactSummary | null>(null);
@@ -663,11 +704,15 @@ export function MemoryFolderView({
   }, [memDrag]);
 
   const handleMoved = useCallback(
-    (item: ArtifactSummary, _destFolderId: string, destName: string) => {
-      setNotice(null);
-      setToast({ title: item.title, dest: destName });
+    (
+      seq: number,
+      item: ArtifactSummary,
+      _destFolderId: string,
+      destName: string,
+    ) => {
+      setActionToast(seq, { title: item.title, dest: destName });
     },
-    [],
+    [setActionToast],
   );
   const handleDeleted = useCallback((_item: ArtifactSummary) => {}, []);
 
@@ -691,17 +736,16 @@ export function MemoryFolderView({
       artifactId: string;
       folderId: string;
     }) => moveArtifactFolderRequest(artifactId, { folderId }),
-    onMutate: () => {
-      setNotice(null);
-    },
-    onSuccess: () => {
-      setNotice(null);
+    onMutate: () => ({ seq: beginAction() }),
+    onSuccess: (_data, _vars, ctx) => {
+      if (ctx) setActionNotice(ctx.seq, null);
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
     },
-    onError: (error, vars) => {
+    onError: (error, vars, ctx) => {
+      if (!ctx) return;
       const item = pages.find((p) => p.id === vars.artifactId);
-      setNotice({
+      setActionNotice(ctx.seq, {
         text: memoryActionError(error, "move", item?.title),
         error: true,
       });
@@ -720,15 +764,15 @@ export function MemoryFolderView({
       dropMut.mutate(
         { artifactId, folderId },
         {
-          onSuccess: () => {
-            if (item) {
-              setToast({ title: item.title, dest: folderName });
+          onSuccess: (_data, _vars, ctx) => {
+            if (item && ctx) {
+              setActionToast(ctx.seq, { title: item.title, dest: folderName });
             }
           },
         },
       );
     },
-    [pages, dropMut],
+    [pages, dropMut, setActionToast],
   );
 
   const handleDrop = useCallback(
@@ -1100,7 +1144,8 @@ export function MemoryFolderView({
                     subfolders={subfolders}
                     onMoved={handleMoved}
                     onDeleted={handleDeleted}
-                    onNotice={setNotice}
+                    onBeginAction={beginAction}
+                    onActionNotice={setActionNotice}
                     draggingId={memDrag?.id ?? null}
                     onItemDragStart={handleItemDragStart}
                     onItemDragEnd={handleItemDragEnd}

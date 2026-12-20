@@ -434,6 +434,7 @@
     background: var(--oa-accent-soft);
     border-bottom-color: transparent;
   }
+  .x-confirm .btn:not(.accent):not(.dark):not(.danger),
   .x-feedback .btn:not(.accent):not(.dark):not(.danger),
   .net-banner.allowed .btn:not(.accent):not(.dark):not(.danger) {
     border-color: var(--oa-text-muted);
