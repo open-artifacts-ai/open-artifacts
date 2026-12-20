@@ -23,6 +23,7 @@ const request: WatchRequest = {
 };
 const initial: AssistantWatch = {
   id: "one",
+  operation: "op1",
   state: "watching",
   event: "comment",
   created: 1,

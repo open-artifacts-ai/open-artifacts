@@ -6,6 +6,7 @@ import { api } from "./client";
 const event = z.enum(["comment", "version", "pr_opened", "pr_merged"]);
 const task = z.object({
   destination: z.string(),
+  title: z.string(),
   thread: z.string(),
   request: z.string(),
   prompt: z.string(),
@@ -22,6 +23,7 @@ const state = z.enum([
 ]);
 const watch = z.object({
   id: z.string(),
+  operation: z.string(),
   state,
   event,
   created: z.number(),
@@ -45,8 +47,18 @@ function withStatus(
   state: AssistantWatch["state"],
 ): AssistantWatch {
   if (state === "access" || state === "unavailable") {
-    const { id, event, created, expires, cap, used, reserved } = row;
-    return { id, event, created, expires, cap, used, reserved, state };
+    const { id, operation, event, created, expires, cap, used, reserved } = row;
+    return {
+      id,
+      operation,
+      event,
+      created,
+      expires,
+      cap,
+      used,
+      reserved,
+      state,
+    };
   }
   return { ...row, state };
 }
