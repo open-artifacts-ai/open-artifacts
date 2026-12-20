@@ -43,7 +43,11 @@ export function ReactionQuickBar({
     const el = bar.current;
     const row = el?.closest("[data-comment]");
     if (!el || !row || !onOverlap || inline) return;
-    const chips = [...row.querySelectorAll("button[data-mention-chip]")];
+    const chips = [
+      ...row.querySelectorAll(
+        "button[data-mention-chip], .ask-undo .snack button",
+      ),
+    ];
     if (reactions?.length)
       chips.push(
         ...row.querySelectorAll("[data-reaction-pills=inspectable] button"),

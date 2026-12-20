@@ -153,7 +153,7 @@
       padding: 0 10px;
       font-weight: 600;
     }
-    @media (max-width: 480px), (pointer: coarse) {
+    @media (max-width: 600px), (pointer: coarse) {
       button,
       .recall {
         min-height: 44px;
@@ -260,6 +260,13 @@
       display: none;
     }
   }
+}
+
+/* Keep floating quick reactions from intercepting countdown controls on narrow
+   shelves (320px/360px) when hovering a comment while Undo send / Send now is active. */
+[data-comment]:has(.ask-undo .snack) [data-reaction-bar]:not(.self-start) {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* Keep addendum editor >= 16px on touch / hover-none / narrow viewports so iOS

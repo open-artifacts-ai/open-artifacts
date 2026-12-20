@@ -4399,7 +4399,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 .canvas-interactive .oa-slides-cv-el.selected {
   border-color: var(--oa-accent);
+  /* Dual inset + outer contrasting edges remain >= 3:1 even at clipped canvas boundaries. */
   box-shadow:
+    inset 0 0 0 1px #ffffff,
+    inset 0 0 0 2.5px #15181c,
     0 0 0 1px #ffffff,
     0 0 0 2.5px #15181c;
   background: rgba(127, 156, 255, 0.08);
@@ -4416,6 +4419,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .canvas-interactive .oa-slides-cv-el.is-shape.selected {
   border-color: var(--oa-accent);
   box-shadow:
+    inset 0 0 0 1px #ffffff,
+    inset 0 0 0 2.5px #15181c,
     0 0 0 1px #ffffff,
     0 0 0 2.5px #15181c;
 }
@@ -4540,6 +4545,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .canvas-suggesting.canvas-interactive .oa-slides-cv-el.is-shape.selected {
   border-color: var(--oa-success);
   box-shadow:
+    inset 0 0 0 1px #ffffff,
+    inset 0 0 0 2.5px #15181c,
     0 0 0 1px #ffffff,
     0 0 0 2.5px #15181c;
   background: color-mix(in srgb, var(--oa-success) 8%, transparent);

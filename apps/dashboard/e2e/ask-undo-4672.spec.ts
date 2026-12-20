@@ -224,5 +224,21 @@ for (const shelf of [320, 360]) {
     expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
       true,
     );
+    // Hover the comment and confirm quick reactions never intercept Undo send or
+    // Send now at 90% button height.
+    const comment = bar.locator("xpath=ancestor::*[@data-comment][1]");
+    await comment.hover();
+    for (const label of ["Undo send", "Send now"]) {
+      const btn = bar.getByRole("button", { name: label });
+      await expect(btn).toBeVisible();
+      const hitSelf = await btn.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height * 0.9;
+        const hit = document.elementFromPoint(x, y);
+        return hit === el || el.contains(hit);
+      });
+      expect(hitSelf, `${label} intercepted on hover at ${shelf}px`).toBe(true);
+    }
   });
 }

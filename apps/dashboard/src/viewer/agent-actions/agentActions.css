@@ -190,7 +190,7 @@
     max-width: min(220px, 70%);
     min-height: 30px;
     border-radius: 999px;
-    border: 1px solid color-mix(in srgb, var(--oa-accent) 32%, var(--oa-border));
+    border: 1px solid var(--oa-border-strong);
     background: var(--wash);
     color: var(--link);
     font-size: 13px;
@@ -213,10 +213,11 @@
       border-color: var(--oa-accent);
     }
     &:focus-within {
-      outline: 2px solid var(--link);
+      outline: 2px solid var(--oa-focus);
+      outline-offset: 2px;
     }
     &[data-offline="true"] {
-      border-color: color-mix(in srgb, var(--oa-warning) 45%, var(--oa-border));
+      border-color: var(--oa-border-strong);
       background: var(--oa-warning-soft);
       color: var(--oa-warning);
     }

@@ -248,7 +248,7 @@ export function DesignZoom({
               type="button"
               key={name}
               variant="ghost"
-              className="h-7 justify-between text-[length:var(--oa-text-sm)] max-[600px]:min-h-11 [@media(pointer:coarse)]:min-h-11"
+              className="h-7 justify-between text-[length:var(--oa-text-sm)] [@media(max-width:600px)]:min-h-11 [@media(pointer:coarse)]:min-h-11"
               onClick={() => apply(action)}
             >
               {name}

@@ -133,7 +133,10 @@
   border: 1px solid #6f7279;
   border-radius: var(--oa-radius-md);
 }
-.oa-presenter :is(button, input, a):focus-visible {
+.oa-presenter:not([data-desktop]) :is(button, input, a):focus-visible,
+.oa-presenter[data-desktop]
+  .oa-presenter-grid
+  :is(button, input, a):focus-visible {
   outline: 2px solid #7f9cff;
   outline-offset: 2px;
 }
@@ -235,6 +238,10 @@
     color: var(--oa-text);
     font-size: 13px;
     border-bottom: 1px solid var(--oa-divider);
+  }
+  .desktop-presenter-toolbar :is(button, input, a):focus-visible {
+    outline: 2px solid var(--oa-focus);
+    outline-offset: 2px;
   }
   .desktop-presenter-toolbar strong {
     flex: 1;
