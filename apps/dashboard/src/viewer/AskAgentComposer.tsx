@@ -303,13 +303,7 @@ export function AskAgentComposer({
                 <DropdownMenuItem
                   key={agent.key}
                   className="oa-fb-menu-item"
-                  onSelect={() =>
-                    setChoice({
-                      kind: "agent",
-                      key: agent.key,
-                      name: agent.name,
-                    })
-                  }
+                  onSelect={() => setChoice({ kind: "agent", agent })}
                 >
                   <AppMark
                     product={agent.product}

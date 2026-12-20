@@ -565,7 +565,7 @@ export function AskAgentComposer({
   );
   const agentsSettled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
 
-  // Clear any selected target, agent-bearing notice, and submit error immediately when mention access is revoked.
+  // useAskAgentChoice resets the target on revocation. Clear the notice and error here.
   useEffect(() => {
     if (!mentionAllowed) {
       setSubmitNotice((prev) => (prev?.mentionsAgent ? null : prev));
@@ -861,11 +861,11 @@ export function AskAgentComposer({
                   type="button"
                   className="oa-ask-target oa-ask-target-offline"
                   data-ask-target=""
-                  aria-label={`Selected agent ${agentChoice.name} is offline`}
+                  aria-label={`Selected agent ${agentChoice.agent.name} is offline`}
                   title="Selected agent went offline — switch agent or send to teammates"
                 >
                   <span className="oa-ask-target-name">
-                    @{agentChoice.name} (offline)
+                    @{agentChoice.agent.name} (offline)
                   </span>
                   <ChevronDown
                     className="size-3 shrink-0 opacity-75"
@@ -916,11 +916,7 @@ export function AskAgentComposer({
                     data-ask-agent-opt={agent.key}
                     className="oa-fb-menu-item"
                     onSelect={() => {
-                      setAgentChoice({
-                        kind: "agent",
-                        key: agent.key,
-                        name: agent.name,
-                      });
+                      setAgentChoice({ kind: "agent", agent });
                       setSubmitError(null);
                     }}
                   >
@@ -996,7 +992,7 @@ export function AskAgentComposer({
             className="oa-ask-pill oa-ask-pill-warn"
             data-ask-target-offline-pill=""
           >
-            @{agentChoice.name} offline
+            @{agentChoice.agent.name} offline
           </span>
         ) : (
           <span className="oa-ask-pill oa-ask-pill-warn" data-ask-no-target="">
@@ -1084,8 +1080,8 @@ export function AskAgentComposer({
 
       {pickedOffline && agentChoice.kind === "agent" && (
         <div className="oa-noagent-bar" data-ask-target-offline="" role="alert">
-          Selected agent <strong>@{agentChoice.name}</strong> went offline —
-          pick another agent or{" "}
+          Selected agent <strong>@{agentChoice.agent.name}</strong> went offline
+          — pick another agent or{" "}
           <button
             type="button"
             className="oa-noagent-btn"
