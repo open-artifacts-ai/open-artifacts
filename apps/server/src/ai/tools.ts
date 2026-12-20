@@ -119,6 +119,8 @@ export type HostedAiToolSideEffects = {
     version: number;
   }>;
   savedMemories: number;
+  /** Committed workspace writes that do not publish a page version. */
+  workspaceWrites?: number;
 };
 
 export type HostedAiToolContext = {
@@ -786,6 +788,8 @@ export async function executeHostedAiTool(
   if (isFolderWrite(toolName)) {
     try {
       const folder = await folderWrite(ctx, toolName, rawArgs);
+      if (toolName === "create_folder" || folder.name !== rawArgs.expectedName)
+        ctx.effects.workspaceWrites = (ctx.effects.workspaceWrites ?? 0) + 1;
       return {
         ok: true,
         output: {

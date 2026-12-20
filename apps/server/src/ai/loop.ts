@@ -771,6 +771,7 @@ export async function runHostedAiTurn(
         effects.postedComments.length > 0 ||
         effects.published.length > 0 ||
         effects.editedDocs.length > 0 ||
+        (effects.workspaceWrites ?? 0) > 0 ||
         effects.savedMemories > 0;
       if (
         stoppedReason === "timeout" &&
