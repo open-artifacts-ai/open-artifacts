@@ -29,6 +29,7 @@ import { busOn } from "../services/bus.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
 import { assistant } from "./assistant-stub.js";
+import { authoringTools } from "./authoring.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
@@ -474,7 +475,10 @@ export async function runHostedAiTurn(
     const tools = peer
       ? []
       : [
-          ...hostedAiToolDefinitions(!!ctx.bus, ctx.mention?.key),
+          ...authoringTools(
+            hostedAiToolDefinitions(!!ctx.bus, ctx.mention?.key),
+            flags,
+          ),
           ...(flags ? workspaceReadTools(env, flags) : []),
           ...remote.tools,
         ];

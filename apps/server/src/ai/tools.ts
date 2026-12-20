@@ -57,6 +57,7 @@ import {
 import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
 import { assistant } from "./assistant-stub.js";
+import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BUS_TEXT_LIMIT, BusSend, MAX_BUS_SENDS } from "./bus.js";
 import { mentionReceipt, resolveRequestedMention } from "./comment-mentions.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
@@ -965,13 +966,20 @@ export async function executeHostedAiTool(
             },
           };
         }
-        const parsed = PublishArtifactArgs.parse({
-          ...rawArgs,
-          ...(rawArgs.visibility === undefined && rawArgs.id === undefined
-            ? { visibility: "private" }
-            : {}),
-        });
-        if (parsed.id !== undefined && parsed.visibility !== undefined) {
+        const parsed =
+          rawArgs.edits !== undefined
+            ? EntryPatch.parse(rawArgs)
+            : PublishArtifactArgs.parse({
+                ...rawArgs,
+                ...(rawArgs.visibility === undefined && rawArgs.id === undefined
+                  ? { visibility: "private" }
+                  : {}),
+              });
+        if (
+          parsed.id !== undefined &&
+          "visibility" in parsed &&
+          parsed.visibility !== undefined
+        ) {
           return {
             ok: false,
             output: {
@@ -1001,13 +1009,14 @@ export async function executeHostedAiTool(
             input: parsed as Record<string, unknown>,
           }),
         );
+        const author = await revisionAuthor(ctx, parsed);
         const res = await publish(
           ctx.env,
-          ctx.user,
+          author,
           parsed,
           ctx.agent,
           ctx.exec,
-          "any",
+          parsed.id ? "version" : "any",
         );
         ctx.effects.published.push({
           id: res.id,
