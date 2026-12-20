@@ -131,8 +131,8 @@ import {
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
 import { agentKey, roleKey } from "../services/comment-agents.js";
 import {
+  hasThreadGuard,
   promotedCommentText,
-  THREAD_ONLY,
 } from "../services/comment-notice.js";
 import {
   artifactIdOf,
@@ -4724,10 +4724,7 @@ function protectedNoticeTarget(
     // unrelated signal, or by naming a different, still-readable page.
     const ambiguous = { artifactId: "", kind: null };
     if (!COMMENT_NOTICE_KINDS.has(meta.kind))
-      return legacyFromCkey ||
-        r.ack ||
-        r.foldRef ||
-        r.text.includes(THREAD_ONLY)
+      return legacyFromCkey || r.ack || r.foldRef || hasThreadGuard(r.text)
         ? ambiguous
         : null;
     if (
@@ -4764,7 +4761,7 @@ function protectedNoticeTarget(
   if (r.ckey.startsWith("gh:")) return null;
   // #5063: a compact row with no surviving route may lack both tool
   // calls. A thread guard can only add a replay check, never convey trust.
-  if (r.text.includes(THREAD_ONLY) || LEGACY_COMMENT_TEXT_RE.test(r.text)) {
+  if (hasThreadGuard(r.text) || LEGACY_COMMENT_TEXT_RE.test(r.text)) {
     const artifactId =
       extractArtifactIdFromNoticeText(r.text) ?? (isId(r.ckey) ? r.ckey : "");
     return {
