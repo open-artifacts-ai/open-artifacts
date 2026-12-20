@@ -2,6 +2,7 @@ import {
   ConnectorAssistantKeySchema,
   ConnectorAttachmentSchema,
   ConnectorCreateInputSchema,
+  ConnectorHandoffCompleteSchema,
   ConnectorOAuthStartSchema,
   ConnectorPatchSchema,
   ConnectorTestInputSchema,
@@ -10,9 +11,15 @@ import {
 import type { Context } from "hono";
 import type { ConnectorAction } from "../ai/assistant-agent.js";
 import { assistant } from "../ai/assistant-stub.js";
+import { interactiveSession } from "../auth/authz.js";
 import { cappedJson, JSON_BODY_MAX, type Parser } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, execCtx, sameOrigin } from "../http/middleware.js";
+import {
+  cancelConnectorHandoff,
+  completeConnectorHandoff,
+  getConnectorHandoff,
+} from "../services/instance-config.js";
 import type { AppType } from "./index.js";
 
 type Ctx = Context<AppEnv>;
@@ -109,5 +116,66 @@ export function mountConnectors(app: AppType) {
   );
   app.delete("/api/v1/ai/connectors/:id", async (c) =>
     c.json(await run(c, { op: "delete", id: c.req.param("id") })),
+  );
+  // Zero-secret browser handoffs for staged custom connectors (#5431).
+  app.get("/api/v1/ai/connectors/handoffs/:token", async (c) => {
+    const user = c.var.user;
+    if (!user || !interactiveSession(c)) {
+      throw new ApiError(
+        "forbidden",
+        "Open this handoff link in your browser while signed in.",
+      );
+    }
+    c.header("cache-control", "no-store");
+    return c.json(
+      await getConnectorHandoff(c.env, user, c.req.param("token"), execCtx(c)),
+    );
+  });
+  app.post(
+    "/api/v1/ai/connectors/handoffs/:token/complete",
+    sameOrigin(),
+    async (c) => {
+      const user = c.var.user;
+      if (!user || !interactiveSession(c)) {
+        throw new ApiError(
+          "forbidden",
+          "Open this handoff link in your browser while signed in.",
+        );
+      }
+      c.header("cache-control", "no-store");
+      const input = await body(c, ConnectorHandoffCompleteSchema);
+      return c.json(
+        await completeConnectorHandoff(
+          c.env,
+          user,
+          c.req.param("token"),
+          input,
+          execCtx(c),
+        ),
+        201,
+      );
+    },
+  );
+  app.delete(
+    "/api/v1/ai/connectors/handoffs/:token",
+    sameOrigin(),
+    async (c) => {
+      const user = c.var.user;
+      if (!user || !interactiveSession(c)) {
+        throw new ApiError(
+          "forbidden",
+          "Open this handoff link in your browser while signed in.",
+        );
+      }
+      c.header("cache-control", "no-store");
+      return c.json(
+        await cancelConnectorHandoff(
+          c.env,
+          user,
+          c.req.param("token"),
+          execCtx(c),
+        ),
+      );
+    },
   );
 }

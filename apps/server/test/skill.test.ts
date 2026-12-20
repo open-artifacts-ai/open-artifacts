@@ -67,6 +67,7 @@ import {
 import {
   FOLDER_DISABLED_NOTE,
   FOLDER_GATED_TOOLS,
+  INSTANCE_CONFIG_GATED_TOOLS,
   renderSkillPartTemplate,
   renderSkillTemplate,
   SKILL_PARTS,
@@ -352,14 +353,19 @@ describe("skill.md drift", () => {
     const docs = docsAvailable(env as never, { "docs.enabled": true })
       ? 0
       : DOC_GATED_TOOLS.length;
-    const n = TOOL_DEFS.length - GITHUB_TOOLS.length - 1 - docs;
+    const n =
+      TOOL_DEFS.length -
+      GITHUB_TOOLS.length -
+      INSTANCE_CONFIG_GATED_TOOLS.length -
+      1 -
+      docs;
     const setupMd = await skillPart("setup");
     // Count declarations, so an unrelated limit such as "25 MB" is ignored.
     expect(setupMd.match(/tools\/list shows the \d+ tools/g)).toEqual([
       `tools/list shows the ${n} tools`,
     ]);
     expect(await skillPart("setup", E({ FEATURES: "spaces" }))).toContain(
-      `tools/list shows the ${TOOL_DEFS.length - GITHUB_TOOLS.length - docs} tools`,
+      `tools/list shows the ${TOOL_DEFS.length - GITHUB_TOOLS.length - INSTANCE_CONFIG_GATED_TOOLS.length - docs} tools`,
     );
   });
 
@@ -1532,7 +1538,11 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       );
       expect(setupMd).not.toContain("@@tools");
       expect(Number(count(setupMd))).toBe(
-        TOOL_DEFS.length - GITHUB_TOOLS.length - 1 - 1,
+        TOOL_DEFS.length -
+          GITHUB_TOOLS.length -
+          INSTANCE_CONFIG_GATED_TOOLS.length -
+          1 -
+          1,
       );
       expect(skillPartEtag("tools", free)).not.toContain("-docs");
     });
@@ -1561,6 +1571,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         expect(Number(count(setupMd))).toBe(
           TOOL_DEFS.length -
             GITHUB_TOOLS.length -
+            INSTANCE_CONFIG_GATED_TOOLS.length -
             1 -
             (busOn(e) ? 0 : BUS_TOOLS.length),
         );

@@ -25,7 +25,7 @@ describe("mcp-tools docs match both connections", () => {
     expect(namedTools(doc)).toEqual(
       new Set([...manifest.map((t) => t.name), ...MEMORY_TOOL_NAMES]),
     );
-    expect(manifest).toHaveLength(60);
+    expect(manifest).toHaveLength(63);
   });
 
   it("keeps the private Memory tools together in the agent index", () => {

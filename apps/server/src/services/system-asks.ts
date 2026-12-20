@@ -1,4 +1,5 @@
 import {
+  MCP_INSTANCE_CONFIG_FLAG,
   type Member,
   RATE_PREFIX,
   STREAMS_FLAG,
@@ -27,6 +28,7 @@ import { receiverCanOpen } from "./agent-requests.js";
 import { checkEffectExpiry, conflict, replay } from "./ask-effect-registry.js";
 import { AskEffectRegistry } from "./ask-effects.js";
 import { busOn } from "./bus.js";
+import { systemAskChallenge, verifySystemAskPick } from "./passkeys.js";
 import {
   payloadOf,
   sameCard,
@@ -84,6 +86,11 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "config") {
+    const flags = await runtimeFlags(c.env, user, undefined, {
+      allowStale: false,
+    });
+    if (!flags[MCP_INSTANCE_CONFIG_FLAG]) missing();
   } else {
     if (!busOn(c.env)) missing();
     if (write) busConfigCap(user);
@@ -114,6 +121,36 @@ export async function getSystemAsk(c: RequestContext, id: string) {
     if (!source || source.decided) missing();
   }
   return card;
+}
+
+export async function challengeSystemAsk(
+  c: RequestContext,
+  id: string,
+  optionId: string,
+) {
+  const user = await systemActor(c);
+  const row = await current(c, user, id);
+  await authorize(c, user, row, true);
+  const card = systemCard(row, user);
+  if (card.ask.confirm !== "passkey") {
+    throw new ApiError(
+      "bad_request",
+      "This confirmation does not require a passkey.",
+    );
+  }
+  if (optionId !== row.confirmOptionId) {
+    throw new ApiError(
+      "bad_request",
+      "Passkey verification is only required for the approval option.",
+    );
+  }
+  if (row.status !== "pending" || row.expiresAt <= Date.now()) {
+    throw new ApiError(
+      "preview_stale",
+      "This confirmation has expired. Request a fresh proposal.",
+    );
+  }
+  return systemAskChallenge(c.env, user.id, id, optionId);
 }
 
 /** Shared interactive answer for the API, legacy browser forms and Inbox
@@ -156,9 +193,22 @@ export async function answerSystemAsk(
     (body.label !== undefined && (p.source !== "stream" || bound.cancelling))
   )
     throw new ApiError("bad_request", "Invalid input for this option.");
+  // Strictly enforce real WebAuthn passkey verification before executing any
+  // confirm: "passkey" SystemAsk approval (#5431). Plain answers fail closed.
+  const requiresPasskey = card.ask.confirm === "passkey" && !bound.cancelling;
+  if (
+    requiresPasskey &&
+    (body.assertion === undefined || body.assertion === null)
+  ) {
+    throw new ApiError(
+      "passkey_required",
+      "Passkey verification is required to confirm this change.",
+    );
+  }
   // A changed selection, scope, expiry or label is not an identical retry.
   // Never cache hashes of the comments themselves or a passkey assertion.
-  const intent = await sha256Hex(JSON.stringify(body));
+  const { assertion, ...intentBody } = body;
+  const intent = await sha256Hex(JSON.stringify(intentBody));
   const cached = (r: SystemRow) => {
     if (
       !sameCard(row, r) ||
@@ -186,6 +236,9 @@ export async function answerSystemAsk(
     const source = legacy ? undefined : await entry.source(c.env, row, body);
     if (!legacy && !source) conflict();
     if (source?.decided && source.decided.optionId !== pick) conflict();
+    if (!source?.decided && requiresPasskey) {
+      await verifySystemAskPick(c.env, user.id, id, pick, assertion, now);
+    }
     const result = source?.decided?.result ?? (await bound.run(c.env, ctx));
     if (ctx.deferred) {
       await finishSystemAnswer(c.env, row, token);

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.569.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.568.0...v0.569.0) (2026-12-20)
+
+
+### Features
+
+* **ai:** route workspace and private reads through registered MCP handlers ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5438](https://github.com/open-artifacts-ai/open-artifacts/issues/5438)) ([7ecbfc5](https://github.com/open-artifacts-ai/open-artifacts/commit/7ecbfc5c4bceb717b7d32b46ae39c47239c497c6))
+
 ## [0.568.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.567.0...v0.568.0) (2026-12-20)
 
 

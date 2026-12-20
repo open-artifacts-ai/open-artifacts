@@ -866,7 +866,7 @@ describe("personal connectors and watches require a browser session", () => {
   it.each(["PAT", "MCP OAuth"] as const)(
     "refuses %s on every connector and watch route",
     async (kind) => {
-      expect(routes).toHaveLength(12);
+      expect(routes).toHaveLength(15);
       const email =
         kind === "PAT"
           ? "connectorpat@example.com"
@@ -887,6 +887,7 @@ describe("personal connectors and watches require a browser session", () => {
               BASE +
                 path
                   .replace(":id", "test")
+                  .replace(":token", "probe_token_1234567890123456")
                   .replace(":assistantKey", "hosted%3Aassistant"),
               {
                 method,

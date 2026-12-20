@@ -368,7 +368,11 @@ export function canSuggestAsCommenter(
 export const isCommenterRole = (role: string): boolean => role === "commenter";
 
 /** The guest role, for the few data decisions that key on it. */
-export const isGuestRole = (role: Role): boolean => role === "guest";
+export const isGuestRole = (role: Role): role is "guest" => role === "guest";
+export const isOwnerRole = (role: Role): role is "owner" => role === "owner";
+export const isAdminRole = (role: Role): role is "admin" => role === "admin";
+export const isAdminOrOwnerRole = (role: Role): role is "admin" | "owner" =>
+  role === "admin" || role === "owner";
 
 const SPACE_RANK: Record<SpaceRole, number> = {
   viewer: 1,

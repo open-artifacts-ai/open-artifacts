@@ -36,11 +36,13 @@ import {
   GithubGetPrInputSchema,
   GithubListReleasesInputSchema,
   IdInputSchema,
+  InspectInstanceConfigInputSchema,
   LIMITS,
   ListCommentsInputSchema,
   ListSpacesInputSchema,
   ListUserDecisionsInputSchema,
   ListVersionsInputSchema,
+  ManageConnectorsInputSchema,
   McpListQueryNoDocSchema,
   McpListQuerySchema,
   McpSearchQuerySchema,
@@ -50,6 +52,7 @@ import {
   MoveArtifactsFolderToolInputSchema,
   MoveFolderToolInputSchema,
   PlaceAskInputSchema,
+  ProposeInstanceChangeInputSchema,
   PublishToolInputNoDocSchema,
   PublishToolInputSchema,
   ReactToCommentInputSchema,
@@ -1027,6 +1030,54 @@ export const TOOL_DEFS = [
     },
     description:
       "Open Artifacts: Inspect the health of one of your named live telemetry streams (producer liveness, last frame timestamp, accepted and refused frame counts, active viewers, buffered frames, and allowlisted actions). Available when live telemetry streams are enabled.",
+  },
+  {
+    name: "inspect_instance_config",
+    inputSchema: InspectInstanceConfigInputSchema,
+    example: { section: "profile" },
+    annotations: {
+      title: "Inspect Instance Config",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "Open Artifacts: Read current settings and patchable keys for one configuration section listed in the section schema, strictly scoped to your role. Guests are refused and members cannot read admin sections.",
+  },
+  {
+    name: "manage_connectors",
+    inputSchema: ManageConnectorsInputSchema,
+    example: { action: "list" },
+    annotations: {
+      title: "Manage Connectors",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      "Open Artifacts: List personal connectors, start a browser OAuth flow, stage a custom connector for browser secret entry, toggle attachments or write policy, or disconnect a connector. Never accepts API keys, bearer tokens, or custom headers.",
+  },
+  {
+    name: "propose_instance_change",
+    inputSchema: ProposeInstanceChangeInputSchema,
+    example: {
+      section: "profile",
+      operation: "profile.update",
+      patch: { displayName: "Alex Rivera" },
+      reason: "Update display name requested by user",
+      requestId: "cfg_req_12345678",
+    },
+    annotations: {
+      title: "Propose Instance Change",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "Open Artifacts: Apply reversible personal preference changes when untainted (profile, notifications, assistant), or stage a passkey-confirmed Ask card with an exact diff for workspace admin and billing changes or any write after reading untrusted content.",
   },
 ] as const satisfies readonly ToolDefShape[];
 
