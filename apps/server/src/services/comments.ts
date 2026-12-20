@@ -1958,6 +1958,10 @@ const commentOfRaw = (
   users: Ctx,
 ): Comment => {
   const author = authorView(c.author, viewer, users, c.createdAt);
+  // Older replies can carry a spurious offline notice for Assistant.
+  const notified = c.notified?.filter(
+    (m) => !isHostedAiAgentKey(m.key) && !isHostedAiIdentity(m.identity),
+  );
   const shown = (c.mentions ?? []).map((m) =>
     agentName(
       currentName(m, users),
@@ -2112,9 +2116,9 @@ const commentOfRaw = (
           },
         }
       : {}),
-    ...(c.notified?.length && !outsider(viewer) && viewer.userId !== null
+    ...(notified?.length && !outsider(viewer) && viewer.userId !== null
       ? {
-          notified: c.notified.map((m) => ({
+          notified: notified.map((m) => ({
             key: m.key,
             name: agentName(
               currentName(m, users),
@@ -4070,15 +4074,10 @@ async function threadReply(
     const typed = isTyped(c.author);
     let senderGate: MentionGate | undefined;
     let outside: boolean | undefined;
-    let seenHostedAi = r.agents.some((x) => isHostedAiAgentKey(x.agent.key));
-    const hasCanonicalHosted = due.some((p) => isHostedAiAgentKey(p.key));
     for (const p of due) {
+      // Older runtimes can still return Assistant. Release any hold below.
+      if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) continue;
       if (shadowedByRole(p, roleScope, lctx)) continue;
-      if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
-        if (hasCanonicalHosted && !isHostedAiAgentKey(p.key)) continue;
-        if (seenHostedAi) continue;
-        seenHostedAi = true;
-      }
       if (p.owner !== c.author.ref) {
         if (!typed) continue;
         // Another person's agent: not for an outside member, and under the mention limits.
