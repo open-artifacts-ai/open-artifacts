@@ -53,6 +53,25 @@ async function allPages(
 }
 
 describe("db.query cursor carries the anchor's sort value", () => {
+  it("returns bounded pages for an unfiltered query and advances past oversized data", async () => {
+    const s = stubFor();
+    for (const id of ["a", "b", "c"])
+      await s.set("v", id, { note: "界".repeat(5000) }, "u:1");
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 3; i++) {
+      const page = await s.queryBudgeted("v", cursor ? { cursor } : {}, 12000);
+      expect(
+        new TextEncoder().encode(JSON.stringify(page)).length,
+      ).toBeLessThan(12000);
+      expect(page.items).toHaveLength(1);
+      expect(page.items[0]).toMatchObject({ truncated: true, keys: ["note"] });
+      seen.push(page.items[0].id);
+      expect(!!page.nextCursor).toBe(i !== 2);
+      cursor = page.nextCursor ?? undefined;
+    }
+    expect(seen.sort()).toEqual(["a", "b", "c"]);
+  });
   it("a write that moves the last doc of a page doesn't skip the docs after it", async () => {
     const s = stubFor();
     for (const [id, score] of [

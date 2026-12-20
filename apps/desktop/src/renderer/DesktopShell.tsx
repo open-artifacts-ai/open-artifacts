@@ -1,4 +1,5 @@
 import type { ConnectorId, DesktopLoadError } from "@oa/desktop-core";
+import type { GuidedId } from "@oa/desktop-core/connector-registry";
 import { isPaletteKey } from "@oa/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LiveAgentSummary } from "../live-agents.ts";
@@ -108,6 +109,8 @@ export interface DesktopShellProps {
   quickOpenDefault?: boolean;
   quickOpenItems?: readonly QuickOpenItem[];
   quitGuardDirtyTabs?: readonly DesktopTabSummary[];
+  guided?: readonly GuidedId[];
+  scanFailed?: boolean;
   checkingApps?: boolean;
   connectors?: readonly ConnectorItemState[];
   activeFolder?: SyncedFolderState;
@@ -211,6 +214,8 @@ export function DesktopShell({
   quickOpenDefault = false,
   quickOpenItems = [],
   quitGuardDirtyTabs,
+  guided,
+  scanFailed,
   checkingApps,
   connectors = [],
   activeFolder,
@@ -475,6 +480,8 @@ export function DesktopShell({
           mcpUrl={mcpUrl}
           selectedFolderPath={selectedFolderPath}
           localSyncEnabled={localSyncEnabled}
+          guided={guided}
+          scanFailed={scanFailed}
           checkingApps={checkingApps}
           connectors={connectors}
           onConnect={(id, action) => onConnectConnector?.(id, action)}
@@ -530,6 +537,8 @@ export function DesktopShell({
   const apps = (
     <ConnectorsPanel
       theme={theme}
+      guided={guided}
+      scanFailed={scanFailed}
       checkingApps={checkingApps}
       connectors={connectors}
       onConnect={(id, action) => onConnectConnector?.(id, action)}
