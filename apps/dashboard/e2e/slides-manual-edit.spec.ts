@@ -474,7 +474,7 @@ async function openDeck(page: Page, hosted: boolean, count: number) {
 
 test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
   for (const hosted of [false, true]) {
-    for (const width of [430, 390]) {
+    for (const width of [480, 390]) {
       test(`99 slides fit larger labels starting at ${width}px (hosted=${hosted})`, async ({
         page,
       }) => {
@@ -489,10 +489,10 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
         const read = row.getByText("Read slide text");
         await expect(read).toBeVisible();
         const style = await page.addStyleTag({
-          content: ".oa-slide-row button { font-size: 17px }",
+          content: ".oa-slide-row button { font-size: 20px }",
         });
-        await expect(read).toHaveCSS("font-size", "17px");
-        if (width === 430) {
+        await expect(read).toHaveCSS("font-size", "20px");
+        if (width === 480) {
           await expect(read).toBeVisible();
           await page.setViewportSize({ width: 390, height: 844 });
         }
