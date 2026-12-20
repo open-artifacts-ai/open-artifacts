@@ -71,12 +71,20 @@
   .oa-github-grant p {
     margin-top: 12px;
   }
+}
+@media (width < 48rem), (pointer: coarse) {
+  /* Absolute hit areas start inside each control's 1px border. */
+  .oa-github-grant [role="switch"]::after {
+    inset: -12px -4px;
+  }
+}
+@media (max-width: 600px), (pointer: coarse) {
   .oa-github-grant .grant-retry {
     margin: 8px 0;
   }
   .oa-github-grant .grant-retry:after {
     content: "";
     position: absolute;
-    inset: -8px 0;
+    inset: -9px 0;
   }
 }
