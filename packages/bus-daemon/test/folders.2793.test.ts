@@ -289,6 +289,9 @@ describe("folderHomeLookup (#2793 S2)", () => {
       // Explicitly establish trusted 0600 permissions regardless of host umask.
       chmodSync(pointer, 0o600);
       chmodSync(backlink, 0o600);
+      chmodSync(join(admin, "HEAD"), 0o600);
+      if (existsSync(join(admin, "commondir")))
+        chmodSync(join(admin, "commondir"), 0o600);
     }
     const nested = join(checkout, "nested");
     mkdirSync(nested);
@@ -543,6 +546,74 @@ describe("folderHomeLookup (#2793 S2)", () => {
           unmapped: true,
           reason: "unusable",
         });
+
+        // B1 R7: (a) `ref: main` (missing slash) fails closed on separate gitdir.
+        writeFileSync(join(badRefDir, "HEAD"), "ref: main\n", { mode: 0o600 });
+        writeFileSync(pointer, `gitdir: ${badRefDir}\n`, { mode: 0o600 });
+        expect(resolveFolderHome(nested, h)).toEqual({
+          unmapped: true,
+          reason: "unusable",
+        });
+
+        // B1 R7: (b) registered worktree with invalid HEAD ref, empty/unrelated commondir,
+        // or symlinked worktrees registry resolving to another worktrees dir all fail closed.
+        const savedHead = readFileSync(join(admin, "HEAD"), "utf8");
+        const savedCommon = existsSync(join(admin, "commondir"))
+          ? readFileSync(join(admin, "commondir"), "utf8")
+          : undefined;
+        try {
+          writeFileSync(pointer, savedPointer, { mode: 0o600 });
+          writeFileSync(backlink, savedBacklink, { mode: 0o600 });
+          writeFolders({ map: {}, no: {}, seen: {} }, h);
+
+          writeFileSync(join(admin, "HEAD"), "ref: refs/heads/bad name\n", {
+            mode: 0o600,
+          });
+          expect(resolveFolderHome(nested, h)).toEqual({
+            unmapped: true,
+            reason: "unusable",
+          });
+
+          writeFileSync(join(admin, "HEAD"), savedHead, { mode: 0o600 });
+          writeFileSync(join(admin, "commondir"), "", { mode: 0o600 });
+          expect(resolveFolderHome(nested, h)).toEqual({
+            unmapped: true,
+            reason: "unusable",
+          });
+
+          writeFileSync(join(admin, "commondir"), `${scratch()}\n`, {
+            mode: 0o600,
+          });
+          expect(resolveFolderHome(nested, h)).toEqual({
+            unmapped: true,
+            reason: "unusable",
+          });
+
+          if (savedCommon !== undefined)
+            writeFileSync(join(admin, "commondir"), savedCommon, {
+              mode: 0o600,
+            });
+          // Symlinked worktrees registry resolving to another worktrees directory fails closed.
+          const fakeGit = scratch();
+          const symWt = join(fakeGit, "worktrees");
+          symlinkSync(join(primary, ".git", "worktrees"), symWt);
+          const wtName = admin.split("/").at(-1) as string;
+          writeFileSync(pointer, `gitdir: ${join(symWt, wtName)}\n`, {
+            mode: 0o600,
+          });
+          expect(resolveFolderHome(nested, h)).toEqual({
+            unmapped: true,
+            reason: "unusable",
+          });
+        } finally {
+          writeFileSync(join(admin, "HEAD"), savedHead, { mode: 0o600 });
+          if (savedCommon !== undefined)
+            writeFileSync(join(admin, "commondir"), savedCommon, {
+              mode: 0o600,
+            });
+          writeFileSync(pointer, savedPointer, { mode: 0o600 });
+          writeFileSync(backlink, savedBacklink, { mode: 0o600 });
+        }
 
         // R6: explicit worktree mapping wins even when primary has conflicting normalized keys.
         writeFileSync(pointer, savedPointer, { mode: 0o600 });

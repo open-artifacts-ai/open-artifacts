@@ -264,7 +264,7 @@ export async function use(
     );
     return 1;
   }
-  const writtenKey = setFolderMapping(next, targetKey, chosen.name);
+  const writtenKey = setFolderMapping(next, key, chosen.name, ctx.cwd);
   if (changedSuggestion !== undefined)
     next.seen[writtenKey] = changedSuggestion;
   if (open !== undefined) next.seen[writtenKey] = open;

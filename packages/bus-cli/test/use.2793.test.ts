@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  changedSuggestionNote,
   folderHomeLookup,
   foldersFile,
   NO_INSTANCE,
@@ -161,6 +162,9 @@ describe("oa-bus use (#2793 S2)", () => {
     mkdirSync(admin, { recursive: true });
     writeFileSync(join(wt, ".git"), `gitdir: ${admin}\n`, { mode: 0o600 });
     writeFileSync(join(admin, "gitdir"), `${join(wt, ".git")}\n`, {
+      mode: 0o600,
+    });
+    writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n", {
       mode: 0o600,
     });
     writeFolders(
@@ -338,6 +342,48 @@ describe("oa-bus use (#2793 S2)", () => {
       unmapped: true,
       reason: "none",
     });
+  });
+
+  it("interactive numbered selection cleans up deeper key on discovery transition and aligns suggestion history (#5288 R7)", async () => {
+    const s = setup();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ob-use-disc-")));
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    const busDaemon = join(repo, "packages", "bus-daemon");
+    mkdirSync(busDaemon, { recursive: true });
+    (s.ctx as { cwd: string }).cwd = busDaemon;
+
+    // Outcome 1: starting with only nested `work`, interactively selecting `1` (main)
+    // removes the nested key and binds `repo -> main` with exit 0.
+    writeFolders(
+      { map: { [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    s.ctx.readLine = vi.fn(async () => "1");
+    expect(await use({ none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: "main" });
+    expect(resolveFolderHome(busDaemon, s.ctx.home)).toEqual({
+      instance: "main",
+      source: "explicit",
+    });
+
+    // Outcome 2: starting with only nested `work` and a changed suggestion,
+    // interactively selecting `2` (work) cleans up the nested key and records
+    // `seen[repo]` so `changedSuggestionNote` does not re-emit.
+    const sug = "https://work.example.com";
+    writeFileSync(
+      join(repo, ".oa-bus.json"),
+      JSON.stringify({ instance: sug }),
+      { mode: 0o600 },
+    );
+    writeFolders(
+      { map: { [busDaemon]: "work" }, no: {}, seen: {} },
+      s.ctx.home,
+    );
+    s.ctx.readLine = vi.fn(async () => "2");
+    expect(await use({ none: false }, s.ctx)).toBe(0);
+    expect(readFolders(s.ctx.home).map).toEqual({ [repo]: "work" });
+    expect(readFolders(s.ctx.home).seen[repo]).toBe(sug);
+    expect(changedSuggestionNote(busDaemon, s.ctx.home, repo)).toBeUndefined();
   });
 
   it("does not persist seen[key] suggestion history when a selection is rejected (#5288 R4)", async () => {

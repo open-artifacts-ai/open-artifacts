@@ -383,6 +383,9 @@ describe("status from a Codex folder (#3714)", () => {
     writeFileSync(join(admin, "gitdir"), `${join(checkout, ".git")}\n`, {
       mode: 0o600,
     });
+    writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n", {
+      mode: 0o600,
+    });
     writeFolders({ map: { [repo]: "work" }, no: {}, seen: {} }, ctx.home);
     for (const dir of [join(repo, "nested"), checkout]) {
       ctx.cwd = dir;

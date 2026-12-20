@@ -361,9 +361,14 @@ function parseGitdirPointer(text: string): string | undefined {
 
 const HEX_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
-/** Validates a symbolic ref name against git-check-ref-format rules. */
+/** Validates a symbolic ref name against git-check-ref-format rules (must contain `/`). */
 function isValidGitRef(ref: string): boolean {
-  if (!ref || ref.startsWith("/") || ref.endsWith("/") || ref.endsWith("."))
+  if (
+    !ref.includes("/") ||
+    ref.startsWith("/") ||
+    ref.endsWith("/") ||
+    ref.endsWith(".")
+  )
     return false;
   if (
     ref === "@" ||
@@ -391,6 +396,36 @@ function isValidHeadFile(file: string): boolean {
 }
 
 /**
+ * Validates `dir/commondir` if present. Returns:
+ * - `"valid"` when present and points to an existing Git-backed directory (`objects/` or valid `HEAD`)
+ * - `"absent"` when no `commondir` file exists
+ * - `"invalid"` when unsafe, empty, malformed, or pointing to a non-Git directory
+ */
+function inspectCommonDir(dir: string): "valid" | "absent" | "invalid" {
+  const common = readOwnFile(join(dir, "commondir"), undefined, {
+    maxBytes: 4096,
+  });
+  if (common.state === "none") return "absent";
+  if (common.state === "unsafe") return "invalid";
+  const rawCommon = common.text.replace(/\r?\n$/, "");
+  if (!rawCommon.trim() || /[\r\n\0]/.test(rawCommon)) return "invalid";
+  try {
+    const commonDir = realpathSync(resolve(dir, rawCommon));
+    if (!lstatSync(commonDir).isDirectory()) return "invalid";
+    let commonBacked = false;
+    try {
+      if (lstatSync(join(commonDir, "objects")).isDirectory())
+        commonBacked = true;
+    } catch {}
+    if (!commonBacked && isValidHeadFile(join(commonDir, "HEAD")))
+      commonBacked = true;
+    return commonBacked ? "valid" : "invalid";
+  } catch {
+    return "invalid";
+  }
+}
+
+/**
  * Positively validates a legitimate non-worktree gitdir (submodule or
  * `--separate-git-dir`):
  * - `HEAD` must exist, pass `readOwnFile`, and contain a valid symbolic ref or
@@ -412,31 +447,9 @@ function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
     if (lstatSync(join(dir, "objects")).isDirectory()) hasObjects = true;
   } catch {}
 
-  let hasValidCommon = false;
-  const common = readOwnFile(join(dir, "commondir"), undefined, {
-    maxBytes: 4096,
-  });
-  if (common.state === "unsafe") return false;
-  if (common.state === "ok") {
-    const rawCommon = common.text.replace(/\r?\n$/, "");
-    if (!rawCommon.trim() || /[\r\n\0]/.test(rawCommon)) return false;
-    try {
-      const commonDir = realpathSync(resolve(dir, rawCommon));
-      if (!lstatSync(commonDir).isDirectory()) return false;
-      let commonBacked = false;
-      try {
-        if (lstatSync(join(commonDir, "objects")).isDirectory())
-          commonBacked = true;
-      } catch {}
-      if (!commonBacked && isValidHeadFile(join(commonDir, "HEAD")))
-        commonBacked = true;
-      if (!commonBacked) return false;
-      hasValidCommon = true;
-    } catch {
-      return false;
-    }
-  }
-  if (!hasObjects && !hasValidCommon) return false;
+  const commonState = inspectCommonDir(dir);
+  if (commonState === "invalid") return false;
+  if (!hasObjects && commonState !== "valid") return false;
 
   // Reject a primary `.git/` directory when `worktrees/` is symlinked,
   // unreadable, has missing/invalid backlinks, or registers `realPointer`.
@@ -511,6 +524,14 @@ function worktreeEntry(target: string): WorktreeLookup {
   let admin: string;
   let realPointer: string;
   try {
+    // Reject symlinked worktree admin or registry directories even when they
+    // resolve to another `worktrees` directory.
+    const adminSt = lstatSync(adminPath);
+    if (adminSt.isSymbolicLink() || !adminSt.isDirectory())
+      return { state: "untrusted" };
+    const parentSt = lstatSync(dirname(adminPath));
+    if (parentSt.isSymbolicLink() || !parentSt.isDirectory())
+      return { state: "untrusted" };
     admin = realpathSync(adminPath);
     if (!lstatSync(admin).isDirectory()) return { state: "untrusted" };
     realPointer = realpathSync(pointer);
@@ -524,6 +545,9 @@ function worktreeEntry(target: string): WorktreeLookup {
       ? { state: "none" }
       : { state: "untrusted" };
   }
+  // Validate HEAD and commondir on registered worktrees as well.
+  if (!isValidHeadFile(join(admin, "HEAD"))) return { state: "untrusted" };
+  if (inspectCommonDir(admin) === "invalid") return { state: "untrusted" };
   const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
     maxBytes: 8192,
   });
