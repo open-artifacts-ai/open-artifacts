@@ -165,7 +165,7 @@ export function SlidesControls({
             </div>
             <div className="sc-group">
               <LiveActions id={id} live={live} />
-              {canPresenter && (
+              {presenting && canPresenter && (
                 <button
                   type="button"
                   className="oa-btn sm"
@@ -174,9 +174,14 @@ export function SlidesControls({
                   Presenter view
                 </button>
               )}
-              {!live.mine && (
-                <button type="button" className="oa-btn sm" onClick={onPresent}>
-                  Exit presentation
+              {(!presenting || !live.mine) && (
+                <button
+                  ref={presentButton}
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={onPresent}
+                >
+                  {presenting ? "Exit presentation" : "Present"}
                 </button>
               )}
               {presenterError && <span role="alert">{presenterError}</span>}

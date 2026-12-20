@@ -17,7 +17,7 @@ import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { NotFound } from "../pages/NotFound";
 import { frameLoad, loadArtifactFrame, SANDBOX, safeContentUrl } from "./frame";
 import { Handoff, LiveActions, LiveStyle } from "./LiveControls";
-import { connectArtifactEvents } from "./liveEvents";
+import { connectArtifactEvents, onWake } from "./liveEvents";
 import { noteForSlide } from "./presenterNotes";
 import {
   connectSlidesPresenterChannel,
@@ -709,10 +709,11 @@ function LiveConsole({
       },
       onDown: down,
     });
-    window.addEventListener("online", socket.retry);
+    // A phone may have been backgrounded before the first hello.
+    const offWake = onWake(socket.retry);
     return () => {
       socket.close();
-      window.removeEventListener("online", socket.retry);
+      offWake();
     };
   }, [artifact.id, receive, disconnect, hello]);
   const live = useBroadcast(artifact.id, room, preview, blank);

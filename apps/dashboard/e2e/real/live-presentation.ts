@@ -98,3 +98,101 @@ for (const width of [1280, 390])
       await audience.close();
     });
   }
+
+test("late editor follows Slide 3 step 1 and the phone tracks control after fullscreen exit", async ({
+  page,
+  member,
+}) => {
+  const me = await (await page.request.get(APP + R.me)).json();
+  test.skip(!me.flags["slides.live_present"], "Requires slides.live_present");
+  const deck = await publishSlides(member);
+  const path = `/a/${deck.id}`;
+  await page.goto(path);
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await page.getByText(/Go live/).click();
+  const end = page.getByLabel("End live");
+  await expect(end).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-presenting]")).toHaveCount(0);
+  await expect(end).toBeEnabled();
+  await expect(page.getByLabel("Copy live link")).toBeVisible();
+  await expect(page.locator(".live-banner")).toHaveCount(0);
+  await page.screenshot({
+    path: test.info().outputPath("after-fullscreen.png"),
+    animations: "disabled",
+  });
+  const next = page
+    .locator(".oa-slide-controls")
+    .getByRole("button", { name: /Next/ });
+  for (const [index, step] of [
+    [1, 0],
+    [2, 0],
+    [2, 1],
+  ]) {
+    const synced = page.waitForResponse((response) => {
+      if (
+        !response.url().endsWith(R.presentation(deck.id)) ||
+        response.request().method() !== "POST"
+      )
+        return false;
+      const body = response.request().postDataJSON();
+      return (
+        body.action === "sync" && body.index === index && body.step === step
+      );
+    });
+    await next.click();
+    expect((await synced).ok()).toBe(true);
+  }
+  // No matching BroadcastChannel peer exists for this standalone console.
+  const phone = await page.context().newPage();
+  await phone.setViewportSize({ width: 390, height: 844 });
+  await phone.goto(
+    `${path}/v/${deck.version}/presenter#session=${"x".repeat(24)}`,
+  );
+  const take = phone.getByText("Take control here");
+  await expect(take).toBeEnabled();
+  await expect(phone.locator(".live-pill")).toHaveText("Live · 2");
+  const editor = await page.context().newPage();
+  await editor.goto(`${path}?live=1`);
+  const stage = editor.locator(".live-stage");
+  const step = stage
+    .frameLocator("iframe")
+    .locator(
+      '.os-page:not([hidden]) [data-slide-id="path"] [data-osd-step="revealed"]',
+    );
+  await expect(step).toHaveCount(1);
+  await expect(stage.locator(".aud-label")).toContainText("Following");
+  await expect(stage.getByText(/Following paused/)).toHaveCount(0);
+  await expect(
+    editor.locator(
+      ".oa-viewer,.oa-slides-workspace,.oa-slides-filmstrip,.oa-slides-bottom-dock,.oa-slides-canvas-stage,.oa-slide-controls,.oa-vframe",
+    ),
+  ).toHaveCount(0);
+  await expect(phone.locator(".live-pill")).toHaveText("Live · 3");
+  await editor.mouse.move(50, 50);
+  await editor.screenshot({
+    path: test.info().outputPath("late-editor.png"),
+    animations: "disabled",
+  });
+  await editor.keyboard.press("ArrowLeft");
+  await expect(step).toHaveCount(0);
+  await editor.getByText("Re-sync to presenter").click();
+  await expect(stage).toBeFocused();
+  await editor.keyboard.press("Space");
+  await expect(step).toHaveCount(1);
+  await expect(stage.getByText(/Following paused/)).toHaveCount(0);
+  await take.click();
+  await expect(phone.getByLabel("End live")).toBeEnabled();
+  await expect(end).toHaveCount(0);
+  await expect(page.getByText("Join live")).toBeVisible();
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await page.getByText("Exit presentation").click();
+  await expect(phone.getByLabel("End live")).toBeEnabled();
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await page.getByText("Take control here").click();
+  await expect(take).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await end.click();
+  await expect(phone.getByText(/Go live/)).toBeVisible();
+  await expect(stage.getByText("Presentation ended")).toBeVisible();
+});

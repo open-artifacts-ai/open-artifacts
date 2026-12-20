@@ -603,7 +603,7 @@
   right: 0;
   z-index: 7;
 }
-.oa-viewer[data-presenting] .oa-slide-controls.oa-live-controls {
+.oa-viewer .oa-slide-controls.oa-live-controls {
   display: block;
   padding: 0;
   max-height: none;

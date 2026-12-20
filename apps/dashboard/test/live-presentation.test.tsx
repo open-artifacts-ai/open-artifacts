@@ -204,3 +204,63 @@ it("fades after three idle seconds and cancels timers on unmount", () => {
   view.unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("ignores initial and in-flight reports when joining Slide 3 step 1", () => {
+  const target = { ...snapshot, index: 2, step: 1 };
+  render(
+    <LiveAudience id="deck" version={1} room={{ ...room, snapshot: target }} />,
+  );
+  const frame = screen.getByTitle("Live slides") as HTMLIFrameElement;
+  const post = vi.spyOn(frame.contentWindow as Window, "postMessage");
+  fireEvent.load(frame);
+  function report(index: number, step: number) {
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: "null",
+          data: {
+            oa: 1,
+            type: "slides.state",
+            protocol: 1,
+            nonce: frameLoad(frame)?.nonce,
+            index,
+            count: 4,
+            step,
+            steps: 2,
+          },
+        }),
+      );
+    });
+  }
+  report(0, 0);
+  expect(post).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "slides.goto", index: 2, step: 1 }),
+    "*",
+  );
+  report(2, 0);
+  expect(screen.queryByText("1/4")).toBeNull();
+  expect(screen.queryByText("3/4")).toBeNull();
+  report(2, 1);
+  expect(screen.getByText("3/4")).toBeVisible();
+  expect(screen.getByText(/Following/)).toHaveTextContent("Ada");
+  expect(screen.queryByText(/Following paused/)).toBeNull();
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  report(2, 0);
+  const sync = screen.getByText("Re-sync to presenter");
+  sync.focus();
+  fireEvent.click(sync);
+  expect(screen.getByRole("main")).toHaveFocus();
+  expect(post).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "slides.goto", index: 2, step: 1 }),
+    "*",
+  );
+});
+
+it("returns focus to the stage when the navigation pill fades after inactivity", () => {
+  vi.useFakeTimers();
+  render(<LiveAudience id="deck" version={1} room={room} />);
+  screen.getByLabelText("Next slide").focus();
+  act(() => vi.advanceTimersByTime(3000));
+  expect(screen.getByRole("main")).toHaveFocus();
+});

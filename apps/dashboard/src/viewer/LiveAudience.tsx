@@ -17,26 +17,38 @@ export function LiveAudience({
 }) {
   const content = useContentUrl(id, version);
   const [state, set] = useState<SlideState>();
-  const [paused, pause] = useState(false);
+  const [exploring, explore] = useState<string>();
+  const stage = useRef<HTMLElement>(null);
+  const pill = useRef<HTMLDivElement>(null);
   const [hidden, hide] = useState(false);
   const frame = useRef<HTMLIFrameElement | null>(null);
   const start = useRef<number | undefined>(undefined);
   const s = room.snapshot;
+  const paused = !!s?.active && exploring === s.sessionId;
+  const target = paused ? null : s;
   const blank = s?.active && s.blank && !paused;
   const reconnecting = room.down || !room.connected;
   const fading = !paused && !blank && !reconnecting && s?.active;
-  const move = useCallback((command: "previous" | "next") => {
-    if (frame.current) {
-      pause(true);
-      postSlideFrameCommand(frame.current, command);
-    }
-  }, []);
+  const move = useCallback(
+    (command: "previous" | "next") => {
+      if (frame.current && s?.active) {
+        explore(s.sessionId);
+        postSlideFrameCommand(frame.current, command);
+      }
+    },
+    [s?.active, s?.sessionId],
+  );
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     function wake() {
       hide(false);
       clearTimeout(timer);
-      if (fading) timer = setTimeout(() => hide(true), 3000);
+      if (fading)
+        timer = setTimeout(() => {
+          if (pill.current?.contains(document.activeElement))
+            stage.current?.focus({ preventScroll: true });
+          hide(true);
+        }, 3000);
     }
     function key(e: KeyboardEvent) {
       wake();
@@ -68,14 +80,21 @@ export function LiveAudience({
   const name = <span className="aud-name">{s?.presenterName}</span>;
   return (
     <LiveStyle>
-      <main className="live-stage">
+      <main ref={stage} tabIndex={-1} className="live-stage">
         <PreviewFrame
           url={safeContentUrl(content.url)}
-          target={paused ? null : s}
+          target={target}
           title="Live slides"
           onReady={content.onLoad}
           onState={(value, el) => {
             frame.current = el;
+            // The initial frame report (often 0/0) and intermediate goto
+            // reports are acknowledgements, never local navigation.
+            if (
+              target?.active &&
+              (value.index !== target.index || value.step !== target.step)
+            )
+              return;
             set(value);
           }}
         />
@@ -92,7 +111,11 @@ export function LiveAudience({
               move(delta > 0 ? "previous" : "next");
           }}
         />
-        <div className="aud-pill-wrap" data-idle={!!fading && hidden}>
+        <div
+          ref={pill}
+          className="aud-pill-wrap"
+          data-idle={!!fading && hidden}
+        >
           <div
             className={
               "aud-pill" +
@@ -165,7 +188,10 @@ export function LiveAudience({
                   <button
                     type="button"
                     className="aud-cta"
-                    onClick={() => pause(false)}
+                    onClick={() => {
+                      stage.current?.focus({ preventScroll: true });
+                      explore(undefined);
+                    }}
                   >
                     Re-sync to presenter
                   </button>

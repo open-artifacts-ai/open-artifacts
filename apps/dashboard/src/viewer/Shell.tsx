@@ -680,20 +680,21 @@ function Viewer({
     },
     [],
   );
-  const broadcastEnabled =
-    slides &&
-    presentingSlides &&
-    presentation &&
-    can.edit &&
-    authed &&
-    role !== "guest";
+  // Fullscreen is a layout choice. The page owns the live session until
+  // it ends, loses control or loses access.
+  const canBroadcast =
+    slides && presentation && can.edit && authed && role !== "guest";
   const broadcast = useBroadcast(
     artifact.id,
-    broadcastEnabled ? presentation : undefined,
+    canBroadcast ? presentation : undefined,
     slideReport?.state,
     !!slideBlank,
   );
-  const following = broadcast.mine ? null : broadcast.active;
+  const broadcastEnabled =
+    canBroadcast &&
+    (presentingSlides || broadcast.mine || broadcast.busy === "start");
+  const following =
+    presentingSlides && !broadcast.mine ? broadcast.active : null;
   const wasLive = useRef(false);
   useEffect(() => {
     if (wasLive.current && !broadcast.active) setSlideBlank(null);
@@ -1167,13 +1168,14 @@ function Viewer({
   const showSlideModeSwitcher = slideCanEdit || slideCanComment;
   const slidesEditorEnabled = canSlideModeSurface && showSlideModeSwitcher;
   const [pickedSlideMode, setPickedSlideMode] = useState<DocMode | null>(null);
-  const effectiveSlideMode: DocMode = !showSlideModeSwitcher
-    ? "viewing"
-    : !slideCanEdit
-      ? pickedSlideMode === "viewing"
-        ? "viewing"
-        : "suggesting"
-      : (pickedSlideMode ?? "editing");
+  const effectiveSlideMode: DocMode =
+    broadcast.mine || !showSlideModeSwitcher
+      ? "viewing"
+      : !slideCanEdit
+        ? pickedSlideMode === "viewing"
+          ? "viewing"
+          : "suggesting"
+        : (pickedSlideMode ?? "editing");
   const [slideNotesOpen, setSlideNotesOpen] = useState(false);
   const [slideSourceMode, setSlideSourceMode] = useState(false);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
@@ -3354,7 +3356,7 @@ function Viewer({
               gone={gone !== null}
             />
           )}
-          {presentation && !presentingSlides && (
+          {presentation && !presentingSlides && !broadcastEnabled && (
             <JoinBanner room={presentation} />
           )}
           <div
