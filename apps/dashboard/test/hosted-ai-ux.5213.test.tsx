@@ -2247,6 +2247,44 @@ describe("Personal allowance in Assistant settings (#5579)", () => {
       expect(ledger).not.toHaveBeenCalled();
     },
   );
+  it("distinguishes a partial workspace limit from exhaustion", async () => {
+    setup(
+      http.get(path, () =>
+        HttpResponse.json({
+          ...summary,
+          availableMicroUsd: 6250,
+          workspaceLimited: true,
+        }),
+      ),
+    );
+    await screen.findByText("1.25 available");
+    expect(
+      screen.getByText(
+        "The workspace spending limit reduces what you can use right now.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("The workspace has reached its spending limit"),
+    ).toBeNull();
+  });
+  it("separates a fully reserved fraction from an exhausted allowance", async () => {
+    setup(
+      http.get(path, () =>
+        HttpResponse.json({
+          ...summary,
+          includedRemainingMicroUsd: 0,
+          assignedMicroUsd: 1875,
+          reservedMicroUsd: 1875,
+          availableMicroUsd: 0,
+        }),
+      ),
+    );
+    await screen.findByText("0.375 credit reserved for work in progress.");
+    expect(
+      screen.getByText("Check again when the work finishes."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/used all your Assistant credits/)).toBeNull();
+  });
   it("shows a private workspace limit and no purchase action", async () => {
     setup(
       http.get(path, () =>
