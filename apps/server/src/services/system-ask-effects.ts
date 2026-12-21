@@ -43,6 +43,7 @@ import {
   streamBinding,
   streamPayload,
   systemId,
+  undoPayload,
 } from "./system-ask-bindings.js";
 
 // Original browser pages need the hub's detailed refusal or success copy.
@@ -283,6 +284,27 @@ const configChange: Handler<
   return { applied: true, operation: e.payload.operation, result: applied };
 };
 
+function revisionEffect<
+  P extends z.infer<typeof restorePayload> | z.infer<typeof undoPayload>,
+>(schema: z.ZodType<P>) {
+  return systemEffect(
+    schema,
+    async (env, actor, p) => {
+      const id = systemId(p);
+      const row = (await systemRows(env, actor, [id])).get(id);
+      if (row) return { card: row };
+    },
+    async (env, c, e, pick) => {
+      if (pick === e.cancelOptionId) return { state: "cancelled" };
+      const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
+      if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
+        conflict();
+      const { executeApprovedRestore } = await import("../ai/restore.js");
+      return executeApprovedRestore(env, c.user, row);
+    },
+  );
+}
+
 export const systemEffects = {
   stream_key_mint: systemEffect(
     streamPayload,
@@ -359,22 +381,8 @@ export const systemEffects = {
     },
     held,
   ),
-  assistant_version_restore: systemEffect(
-    restorePayload,
-    async (env, actor, p) => {
-      const id = systemId(p);
-      const row = (await systemRows(env, actor, [id])).get(id);
-      if (row) return { card: row };
-    },
-    async (env, c, e, pick) => {
-      if (pick === e.cancelOptionId) return { state: "cancelled" };
-      const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
-      if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
-        conflict();
-      const { executeApprovedRestore } = await import("../ai/restore.js");
-      return executeApprovedRestore(env, c.user, row);
-    },
-  ),
+  assistant_version_restore: revisionEffect(restorePayload),
+  assistant_design_undo: revisionEffect(undoPayload),
   assistant_memory_forget: systemEffect(
     memoryForgetPayload,
     async (env, actor, p) => {

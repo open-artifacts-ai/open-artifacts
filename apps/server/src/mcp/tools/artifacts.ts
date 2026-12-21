@@ -414,10 +414,21 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         // The native handler can undo a whole receipt. A hosted preview
         // alone never authorizes that operation.
         const agent = t.agentNow();
-        if (t.agent?.hosted || agent?.hosted) throw notFound();
+        if ((t.agent?.hosted || agent?.hosted) && !t.assistantUndoId)
+          throw notFound();
         return ok(
           "Undid Design change",
-          await commitDesign(env, t.caller, id, input, agent, t.exec),
+          await commitDesign(
+            env,
+            t.caller,
+            id,
+            input,
+            agent,
+            t.exec,
+            t.assistantUndoId
+              ? { exactBase: true, assistantUndoId: t.assistantUndoId }
+              : undefined,
+          ),
         );
       }),
   );

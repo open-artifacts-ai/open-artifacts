@@ -9,7 +9,7 @@ import { canReviewRestore, restoreAvailable } from "../ai/restore.js";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
 import {
-  MAX_PENDING_RESTORES,
+  MAX_PENDING_REVISIONS,
   pendingSystemRowsByKind,
   type SystemRow,
 } from "../db/system-asks.js";
@@ -113,7 +113,7 @@ export async function systemInboxItems(
                     user.id,
                     "assistant_version_restore",
                     now,
-                    MAX_PENDING_RESTORES,
+                    MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
             ]);

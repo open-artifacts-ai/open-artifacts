@@ -13,7 +13,7 @@ export type SystemRow = EffectRow & {
 };
 
 // Limit the number of page access checks needed to open one Inbox.
-export const MAX_PENDING_RESTORES = 3;
+export const MAX_PENDING_REVISIONS = 3;
 
 export function insertSystemAsks(
   env: Env,
@@ -27,17 +27,20 @@ export function insertSystemAsks(
   const dedupe =
     rows.length === 1 &&
     (rows[0]?.kind === "assistant_memory_forget" ||
-      rows[0]?.kind === "assistant_version_restore")
+      rows[0]?.kind === "assistant_version_restore" ||
+      rows[0]?.kind === "assistant_design_undo")
       ? `and not exists (select 1 from ask_effects prev where prev.kind=json_extract(?1,'$[0].kind')
     and prev.actor_id=json_extract(?1,'$[0].actorId') and prev.target_artifact_id=json_extract(?1,'$[0].targetArtifactId')
     and prev.status='pending' and prev.expires_at>cast(unixepoch('subsec')*1000 as integer))`
       : "";
   const bound =
-    rows.length === 1 && rows[0]?.kind === "assistant_version_restore"
-      ? `and not exists (select 1 from ask_effects active where active.kind='assistant_version_restore'
+    rows.length === 1 &&
+    (rows[0]?.kind === "assistant_version_restore" ||
+      rows[0]?.kind === "assistant_design_undo")
+      ? `and not exists (select 1 from ask_effects active where active.kind in ('assistant_version_restore','assistant_design_undo')
       and active.actor_id=json_extract(?1,'$[0].actorId') and active.status='pending'
       and active.expires_at>cast(unixepoch('subsec')*1000 as integer)
-      limit 1 offset ${MAX_PENDING_RESTORES - 1})`
+      limit 1 offset ${MAX_PENDING_REVISIONS - 1})`
       : "";
   return env.DB.prepare(`insert into ask_effects
     (id,ask_ref,kind,actor_id,target_artifact_id,confirm_option_id,cancel_option_id,
@@ -168,7 +171,7 @@ export function sweepSystemAsks(env: Env, now: number) {
      and ask_ref='system:'||id and coalesce(claim_until,0)<=?5 and expires_at<=?1
      and expires_at<=case kind when 'stream_key_mint' then ?1
        when 'bus_reach_link' then ?2 when 'bus_role_handover' then ?3
-       when 'assistant_memory_forget' then ?2 when 'assistant_version_restore' then ?2
+       when 'assistant_memory_forget' then ?2 when 'assistant_version_restore' then ?2 when 'assistant_design_undo' then ?2
        when 'instance_config_change' then ?3
        when 'held_agent_request' then ?4 end
      order by expires_at limit 1000)`)
