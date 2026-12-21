@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.609.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.608.0...v0.609.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show each member their private Assistant allowance ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5596](https://github.com/open-artifacts-ai/open-artifacts/issues/5596)) ([d352e4b](https://github.com/open-artifacts-ai/open-artifacts/commit/d352e4bbf2ef628a9e639352de6dc24584792608))
+
 ## [0.608.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.607.0...v0.608.0) (2026-12-21)
 
 
