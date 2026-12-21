@@ -76,7 +76,7 @@ import { Crumbs } from "./Crumbs";
 import { AskSlots } from "./comments/AskSlots";
 import { createAskSlotStore } from "./comments/askSlotStore";
 import { isSendingAnswer } from "./comments/askState";
-import { asksForMe, nextAskFor } from "./comments/asks";
+import { asksForMe, nextAskFor, openAsks } from "./comments/asks";
 import {
   CommentsBody,
   CompactComments,
@@ -2895,7 +2895,7 @@ function Viewer({
       pendingThreadLink.current = t.id;
       if (topNavV2) {
         recordUserFilterChange(cmt.artifactId);
-        if (!asksForMe([t]).length) setAsksOnly(false);
+        if (!openAsks([t]).length) setAsksOnly(false);
         cmt.setShowResolved(t.status === "resolved");
       }
       cmt.reveal(t.id, target?.id);
