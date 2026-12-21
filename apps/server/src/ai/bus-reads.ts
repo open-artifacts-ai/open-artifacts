@@ -1,3 +1,4 @@
+import { AgentStatusSchema } from "@oa/bus-protocol";
 import {
   AI_ASSISTANT_WATCHES_FLAG,
   AI_TOOL_SEARCH_FLAG,
@@ -26,7 +27,11 @@ function available(
   flags: RuntimeFlags,
   name: string,
 ) {
-  if (!flags[HOSTED_AI_FLAG] || !flags[AI_TOOL_SEARCH_FLAG] || !isBusRead(name))
+  if (
+    !flags[HOSTED_AI_FLAG] ||
+    !flags[AI_TOOL_SEARCH_FLAG] ||
+    (!isBusRead(name) && name !== "set_status")
+  )
     return false;
   if (name === "following")
     return !!(
@@ -43,18 +48,20 @@ function available(
   );
 }
 
-export function busReadDefinition(
+export function busToolDefinition(
   ctx: HostedAiToolContext,
   flags: RuntimeFlags,
   t: CatalogTool,
 ): CatalogTool[] {
   if (t.registry !== "bus" || !available(ctx, flags, t.name)) return [];
   const description =
-    t.name === "following"
-      ? "List active watches in this private page thread with event, source, expiry and credit limit."
-      : t.name === "self"
-        ? "Read your actual Assistant bus address, role and outbound scope."
-        : "List live peers and roles in scope. Set all to include away agents. Only live peers can receive a new message.";
+    t.name === "set_status"
+      ? "Report your own status on the member's bus roster for up to 15 minutes. Keep labels brief and free of private details. No notification or role change."
+      : t.name === "following"
+        ? "List active watches in this private page thread with event, source, expiry and credit limit."
+        : t.name === "self"
+          ? "Read your actual Assistant bus address, role and outbound scope."
+          : "List live peers, their self-reported status and roles in scope. Set all to include away agents. Only live peers can receive a new message.";
   return [{ ...t, summary: description, description }];
 }
 
@@ -64,6 +71,27 @@ const denied: HostedAiToolOutcome = {
   ok: false,
   output: { error: "unavailable" },
 };
+export async function executeBusStatus(
+  ctx: HostedAiToolContext,
+  args: Record<string, unknown>,
+): Promise<HostedAiToolOutcome> {
+  try {
+    const input = AgentStatusSchema.parse(args);
+    const { fresh, flags } = await currentAuthor(ctx);
+    if (!available(ctx, flags, "set_status") || fresh.caller.kind !== "user")
+      return denied;
+    const saved = await assistant(ctx.env, fresh.user.id).setBusStatus(
+      fresh.user.id,
+      input,
+      fresh.sessionEpoch,
+      ctx.artifactId,
+    );
+    return saved ? { ok: true, output: { reported: true } } : denied;
+  } catch {
+    return denied;
+  }
+}
+
 export async function executeBusRead(
   ctx: HostedAiToolContext,
   name: string,
@@ -71,7 +99,11 @@ export async function executeBusRead(
 ): Promise<HostedAiToolOutcome> {
   try {
     const { fresh, flags } = await currentAuthor(ctx);
-    if (!available(ctx, flags, name) || fresh.caller.kind !== "user")
+    if (
+      !isBusRead(name) ||
+      !available(ctx, flags, name) ||
+      fresh.caller.kind !== "user"
+    )
       return denied;
     const { env, artifactId, threadId } = ctx;
     let result: unknown;
@@ -81,6 +113,7 @@ export async function executeBusRead(
         fresh.user.id,
         artifactId,
         input.all === true,
+        true,
       );
     } else {
       empty.parse(args);

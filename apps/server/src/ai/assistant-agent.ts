@@ -2,6 +2,7 @@ import {
   isStaticOAuthConnectorPreset,
   type StaticOAuthConnectorPreset,
 } from "@oa/auth-core";
+import type { AgentStatus } from "@oa/bus-protocol";
 import {
   type ConnectorCreateInput,
   type ConnectorOAuthStart,
@@ -367,14 +368,32 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     return self ? { ...self } : null;
   }
 
+  async setBusStatus(
+    userId: string,
+    input: AgentStatus,
+    epoch: number,
+    artifactId?: string,
+  ) {
+    const hub = this.#memberBus(userId);
+    return hub
+      ? hub.assistantSetStatus(userId, input, epoch, artifactId)
+      : false;
+  }
+
   async listBusAgents(
     userId: string,
     artifactId?: string,
     all = false,
+    includeStatus = false,
   ): Promise<BusRoster | null> {
     const hub = this.#memberBus(userId);
     if (!hub) return null;
-    const res = await hub.assistantListAgents(userId, artifactId, all);
+    const res = await hub.assistantListAgents(
+      userId,
+      artifactId,
+      all,
+      includeStatus,
+    );
     if (!res) return null;
     return {
       ok: true,

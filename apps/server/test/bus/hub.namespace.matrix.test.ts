@@ -639,6 +639,7 @@ describe("RPC surface", () => {
       "assistantListAgents",
       "assistantSelf",
       "assistantSendMessage",
+      "assistantSetStatus",
       "assistantStatus",
       "awaitProofLink",
       "busyOf",
