@@ -208,14 +208,11 @@ export type CanCtx = {
 export const capsReads = (cap: CapReason | null | undefined): boolean =>
   cap === "guest" || cap === "restricted";
 
-/** Ownership follows the artifact, even in a shared space. */
-export const ownsArtifact = (
+/** Live telemetry streams address the artifact owner's StreamHub, including in a shared space (#3998). */
+export const canConfigureStreams = (
   user: { id: string },
   artifact: { ownerId: string },
 ): boolean => artifact.ownerId === user.id;
-
-/** Live telemetry streams address the artifact owner's StreamHub (#3998). */
-export const canConfigureStreams = ownsArtifact;
 
 /** Instance ownership, by organization role. */
 export const isInstanceOwner = (u: { role: string }): boolean =>
