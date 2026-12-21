@@ -1705,6 +1705,33 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return this.writeDoc(c, i, { ...base, ...p.data }, a, outsider, false);
   }
 
+  // Use the same byte-for-byte comparison before showing a preview and
+  // immediately before deletion. Never return the stored body here.
+  matchesReviewedRecord(
+    collection: string,
+    id: string,
+    actor: string,
+    expected: DataDoc & { collection: string },
+  ): boolean {
+    const c = dataName(collection, "collection");
+    const i = dataName(id, "id");
+    const by = actorOf(actor);
+    const row = this.readDoc(c, i);
+    return !!(
+      row &&
+      row.outsider === 0 &&
+      by.startsWith("u:") &&
+      row.updated_by === by &&
+      expected &&
+      !expected.outsider &&
+      expected.collection === c &&
+      expected.id === i &&
+      expected.updatedBy === by &&
+      expected.updatedAt === row.updated_at &&
+      row.data === JSON.stringify(expected.data)
+    );
+  }
+
   // Separate RPC: an old runtime must not interpret a reviewed removal as
   // an unconditional delete. The caller verifies the owner decision and
   // supplies the original snapshot. No await between comparison and removal.
@@ -1719,30 +1746,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const c = dataName(collection, "collection");
     const i = dataName(id, "id");
     const by = actorOf(actor);
-    const row = this.readDoc(c, i);
     const now = this.now();
-    // Require the write to predate review, even with millisecond timestamps.
-    // Compare the stored JSON itself: a duplicate key or rounded number could
-    // otherwise disappear in a parse/stringify round trip.
     if (
-      !row ||
-      row.outsider !== 0 ||
-      !by.startsWith("u:") ||
-      row.updated_by !== by ||
-      !expected ||
-      expected.outsider ||
-      expected.collection !== c ||
-      expected.id !== i ||
-      expected.updatedBy !== by ||
-      expected.updatedAt !== row.updated_at ||
+      !this.matchesReviewedRecord(c, i, by, expected) ||
       !Number.isSafeInteger(reviewedAt) ||
       !Number.isSafeInteger(expiresAt) ||
       !(
-        Date.parse(row.updated_at) < reviewedAt &&
+        Date.parse(expected.updatedAt) < reviewedAt &&
         reviewedAt <= now &&
         now < expiresAt
-      ) ||
-      row.data !== JSON.stringify(expected.data)
+      )
     )
       fail(
         "conflict",
@@ -5623,6 +5636,7 @@ type RpcMethods =
   | "storageEntry"
   | "storageSet"
   | "createMissingRecord"
+  | "matchesReviewedRecord"
   | "deleteReviewedRecord"
   | "setRaw"
   | "updateRaw"

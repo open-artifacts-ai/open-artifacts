@@ -87,6 +87,9 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "record") {
+    const { canReviewRecord } = await import("../ai/record-delete.js");
+    if (!(await canReviewRecord(c.env, user, p))) missing();
   } else if (p.source === "restore" || p.source === "undo") {
     const { canReviewRestore } = await import("../ai/restore.js");
     if (!(await canReviewRestore(c.env, user, p))) missing();
@@ -129,7 +132,8 @@ export async function getSystemAsk(c: RequestContext, id: string) {
   if (
     card.memoryReview?.state === "expired" ||
     card.restoreReview?.state === "expired" ||
-    card.undoReview?.state === "expired"
+    card.undoReview?.state === "expired" ||
+    card.recordReview?.state === "expired"
   )
     return card;
   if (row.status === "expired") missing();
@@ -197,7 +201,8 @@ export async function answerSystemAsk(
     p.source !== "held" &&
     p.source !== "forget" &&
     p.source !== "restore" &&
-    p.source !== "undo"
+    p.source !== "undo" &&
+    p.source !== "record"
   ) {
     const key =
       p.source === "stream"
@@ -266,13 +271,14 @@ export async function answerSystemAsk(
     if (
       (p.source === "forget" ||
         p.source === "restore" ||
-        p.source === "undo") &&
+        p.source === "undo" ||
+        p.source === "record") &&
       !bound.cancelling
     ) {
       if (legacy || source?.decided) conflict();
       if (!p.passkey) {
         const check =
-          p.source === "restore" || p.source === "undo"
+          p.source === "restore" || p.source === "undo" || p.source === "record"
             ? (await import("../ai/restore.js")).verifyRestore
             : (await import("../ai/memory-forget.js")).needsVerification;
         if (await check(c.env, user)) conflict();
@@ -297,7 +303,11 @@ export async function answerSystemAsk(
           : undefined;
       await finish(state, version);
       const updated = await current(c, user, id);
-      if (p.source === "restore" || p.source === "undo")
+      if (
+        p.source === "restore" ||
+        p.source === "undo" ||
+        p.source === "record"
+      )
         await authorize(c, user, updated, false);
       return cached(updated);
     }

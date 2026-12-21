@@ -63,6 +63,7 @@ const reads = new WeakMap<
   {
     id: string;
     owner: string;
+    epoch?: number;
     collection: string;
     version: number;
     doc: DataDoc;
@@ -75,6 +76,7 @@ export function rememberRecord(
   version: number,
   doc: DataDoc | null,
   flags: RuntimeFlags,
+  epoch?: number,
 ) {
   reads.delete(ctx);
   if (
@@ -87,16 +89,21 @@ export function rememberRecord(
     new TextEncoder().encode(JSON.stringify(doc)).byteLength > 4096
   )
     return { doc };
-  reads.set(ctx, { id, owner: ctx.user.id, collection, version, doc });
+  reads.set(ctx, { id, owner: ctx.user.id, epoch, collection, version, doc });
   return { doc, pageVersion: version };
+}
+
+export function consumeRecord(ctx: HostedAiToolContext) {
+  const prior = reads.get(ctx);
+  reads.delete(ctx);
+  return prior;
 }
 
 export async function updateRecord(
   ctx: HostedAiToolContext,
   raw: Record<string, unknown>,
 ) {
-  const read = reads.get(ctx);
-  reads.delete(ctx);
+  const read = consumeRecord(ctx);
   const { fresh, flags } = await currentAuthor(ctx);
   if (!enabled(flags)) throw unavailable();
   const { id, collection, docId, expectedVersion, expectedUpdatedAt } =
