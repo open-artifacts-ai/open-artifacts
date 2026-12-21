@@ -55,6 +55,7 @@ async function fixture(hosted = false, comments = true) {
     signaturePreview(e, scope, "request_signatures", { id, ...args });
   const withdraw = (requestId: string) =>
     signaturePreview(e, scope, "withdraw_signature_request", { id, requestId });
+  const codes: string[] = [];
   const unbound = async (name: string, args: Record<string, unknown> = {}) =>
     callRegisteredTool(
       createServer({
@@ -66,8 +67,9 @@ async function fixture(hosted = false, comments = true) {
       }),
       name,
       { id, ...args },
+      (code) => codes.push(code),
     );
-  return { e, user, caller, send, id, scope, review, withdraw, unbound };
+  return { e, user, caller, send, id, scope, review, withdraw, unbound, codes };
 }
 it.each([true, false])(
   "previews all recipients in order without creating a signing request (hosted=%s)",
@@ -117,6 +119,7 @@ it.each([true, false])(
       message: "Line one\nLine two",
     });
     expect(await f.unbound("request_signatures")).toBeNull();
+    expect(f.codes).toEqual(["not_found"]);
     expect(
       (await listSignatureRequests(f.e, f.caller, f.id, 1)).requests,
     ).toEqual([]);
@@ -145,6 +148,13 @@ it.each([true, false])(
     expect(
       await f.unbound("withdraw_signature_request", { requestId: request.id }),
     ).toBeNull();
+    expect(f.codes).toEqual(["not_found"]);
+    expect(
+      canReviewSignatureWithdrawal(
+        { kind: "user", user: f.user, cap: "plan" },
+        request,
+      ),
+    ).toBe(false);
     expect(await f.withdraw(request.id)).toEqual(preview);
     expect(
       canReviewSignatureWithdrawal(f.caller, { ...request, ownerId: newId() }),
@@ -163,7 +173,16 @@ it("refuses other pages, stale epochs, versions, duplicate parties and hidden op
       parties: [party, { ...party, email: "alex@example.com" }],
     }),
   ).toBeUndefined();
-  await expect(f.review({ supersedesRequestId: newId() })).rejects.toThrow();
+  expect(await f.review({ supersedesRequestId: newId() })).toBeUndefined();
+  expect(
+    await f.review({ parties: [{ ...party, unreviewed: true }] }),
+  ).toBeUndefined();
+  expect(await f.withdraw(newId())).toBeUndefined();
+  expect(
+    await signaturePreview(f.e, f.scope, "withdraw_signature_request", {
+      id: f.id,
+    }),
+  ).toBeUndefined();
   expect(
     await signaturePreview(
       f.e,
@@ -199,4 +218,54 @@ it("requires every flag, comments and bounded file reads", async () => {
     await expect(
       computeVersionContentHash(f.e, f.caller, f.id, 1, budget),
     ).rejects.toThrow("too large");
+});
+it("returns no preview on malformed manifests, over-budget snapshots or understated file sizes", async () => {
+  const f = await fixture();
+  const original = await f.e.DB.prepare(
+    "select manifest from versions where artifact_id=?",
+  )
+    .bind(f.id)
+    .first<string>("manifest");
+  const [file] = JSON.parse(original ?? "[]");
+  for (const value of [
+    "[null]",
+    JSON.stringify([{ ...file, size: 8388609 }]),
+    JSON.stringify(Array(65).fill(file)),
+  ]) {
+    await f.e.DB.prepare("update versions set manifest=? where artifact_id=?")
+      .bind(value, f.id)
+      .run();
+    expect(await f.review()).toBeUndefined();
+  }
+  await f.e.DB.prepare("update versions set manifest=? where artifact_id=?")
+    .bind(JSON.stringify([{ ...file, size: 1 }]), f.id)
+    .run();
+  await expect(
+    computeVersionContentHash(f.e, f.caller, f.id, 1, { bytes: 1, files: 1 }),
+  ).rejects.toThrow("too large");
+  expect(f.send).not.toHaveBeenCalled();
+});
+it("suppresses preview errors on another owner's page or after losing eligibility", async () => {
+  const f = await fixture();
+  const other = await fixture();
+  expect(
+    await signaturePreview(
+      f.e,
+      { ...other.scope, pageId: f.id },
+      "request_signatures",
+      { id: f.id },
+    ),
+  ).toBeUndefined();
+  expect(
+    await signaturePreview(
+      { ...f.e, AUTH_DOMAINS: "unrelated.example" },
+      f.scope,
+      "request_signatures",
+      { id: f.id },
+    ),
+  ).toBeUndefined();
+  await f.e.DB.prepare("update users set restricted_manual=1 where id=?")
+    .bind(f.user.id)
+    .run();
+  expect(await f.review()).toBeUndefined();
 });

@@ -3,6 +3,7 @@ import {
   ESIGNING_FLAG,
   RequestSignaturesToolInputSchema,
   type RuntimeFlags,
+  SignaturePartyInputSchema,
   WithdrawSignatureRequestToolInputSchema,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
@@ -34,6 +35,10 @@ export function signatureAvailable(flags: RuntimeFlags) {
 }
 type Scope = { owner: string; epoch: number; pageId: string };
 type Name = SignatureTarget["operation"]["name"];
+const createInput = RequestSignaturesToolInputSchema.strict().extend({
+  parties: SignaturePartyInputSchema.strict().array().min(1).max(25).optional(),
+});
+const withdrawInput = WithdrawSignatureRequestToolInputSchema.strict();
 
 async function access(env: Env, scope: Scope, name: Name) {
   const { owner, epoch, pageId } = scope;
@@ -78,89 +83,99 @@ export async function signaturePreview(
   name: Name,
   raw: unknown,
 ): Promise<SignatureTarget | undefined> {
-  const input =
-    name === "request_signatures"
-      ? RequestSignaturesToolInputSchema.strict().parse(raw)
-      : WithdrawSignatureRequestToolInputSchema.strict().parse(raw);
-  const { id } = input;
-  if (id !== scope.pageId) return;
-  const actor = await access(env, scope, name);
-  if (!actor) return;
-  const { caller, version, title } = actor;
-  if (
-    "version" in input &&
-    input.version !== undefined &&
-    input.version !== version
-  )
-    return;
-  const budget = { files: 64, bytes: 8 * 1024 * 1024 };
-  const { contentHash } = await computeVersionContentHash(
-    env,
-    caller,
-    id,
-    version,
-    budget,
-  );
-  const page = { id, version, title, contentHash };
-  let result: SignatureTarget;
-  if ("requestId" in input) {
-    const request = await readSignatureRequest(
+  try {
+    const parsed =
+      name === "request_signatures"
+        ? createInput.safeParse(raw)
+        : withdrawInput.safeParse(raw);
+    if (!parsed.success) return;
+    const input = parsed.data;
+    const { id } = input;
+    if (id !== scope.pageId) return;
+    const actor = await access(env, scope, name);
+    if (!actor) return;
+    const { caller, version, title } = actor;
+    if (
+      "version" in input &&
+      input.version !== undefined &&
+      input.version !== version
+    )
+      return;
+    const budget = { files: 64, bytes: 8 * 1024 * 1024 };
+    const { contentHash } = await computeVersionContentHash(
       env,
       caller,
       id,
-      input.requestId,
+      version,
+      budget,
     );
-    if (
-      !canReviewSignatureWithdrawal(caller, request) ||
-      request.version !== version ||
-      request.contentHash !== contentHash
-    )
-      return;
-    result = signatureTarget.parse({
-      page,
-      title: request.title,
-      message: request.message,
-      parties: request.parties.map(({ name, email, role, org }) => ({
-        name,
-        email,
-        role,
-        org,
-      })),
-      operation: {
-        name,
-        requestId: request.id,
-        snapshot: await sha256Hex(JSON.stringify(request)),
-      },
-    });
-  } else {
-    const parties =
-      input.parties ??
-      (await partiesFromVersion({ env, caller }, id, version)).parties;
-    const unique = new Set<string>();
-    const normalized = parties.map((p) => {
-      const email = normalizeEmail(p.email);
-      if (!email || unique.has(email)) return null;
-      unique.add(email);
-      return { ...p, email, org: p.org || null };
-    });
-    if (normalized.includes(null)) return;
-    result = signatureTarget.parse({
-      page,
-      title: input.title ?? null,
-      message: input.message || null,
-      parties: normalized,
-      operation: { name, inferred: !input.parties },
-    });
-    confirmationBody(result.parties);
-    // Coalesced HTML edits can replace the entry without a version bump.
-    if (
-      !input.parties &&
-      (await computeVersionContentHash(env, caller, id, version, budget))
-        .contentHash !== contentHash
-    )
-      return;
+    const page = { id, version, title, contentHash };
+    let result: SignatureTarget;
+    if ("requestId" in input) {
+      const request = await readSignatureRequest(
+        env,
+        caller,
+        id,
+        input.requestId,
+      );
+      if (
+        !canReviewSignatureWithdrawal(caller, request) ||
+        request.version !== version ||
+        request.contentHash !== contentHash
+      )
+        return;
+      const valid = signatureTarget.safeParse({
+        page,
+        title: request.title,
+        message: request.message,
+        parties: request.parties.map(({ name, email, role, org }) => ({
+          name,
+          email,
+          role,
+          org,
+        })),
+        operation: {
+          name,
+          requestId: request.id,
+          snapshot: await sha256Hex(JSON.stringify(request)),
+        },
+      });
+      if (!valid.success) return;
+      result = valid.data;
+    } else {
+      const parties =
+        input.parties ??
+        (await partiesFromVersion({ env, caller }, id, version)).parties;
+      const unique = new Set<string>();
+      const normalized = parties.map((p) => {
+        const email = normalizeEmail(p.email);
+        if (!email || unique.has(email)) return null;
+        unique.add(email);
+        return { ...p, email, org: p.org || null };
+      });
+      if (normalized.includes(null)) return;
+      const valid = signatureTarget.safeParse({
+        page,
+        title: input.title ?? null,
+        message: input.message || null,
+        parties: normalized,
+        operation: { name, inferred: !input.parties },
+      });
+      if (!valid.success) return;
+      result = valid.data;
+      confirmationBody(result.parties);
+      // Coalesced HTML edits can replace the entry without a version bump.
+      if (
+        !input.parties &&
+        (await computeVersionContentHash(env, caller, id, version, budget))
+          .contentHash !== contentHash
+      )
+        return;
+    }
+    const current = await access(env, scope, name);
+    if (current?.version !== version || current.title !== title) return;
+    return result;
+  } catch {
+    return undefined;
   }
-  const current = await access(env, scope, name);
-  if (current?.version !== version || current.title !== title) return;
-  return result;
 }
