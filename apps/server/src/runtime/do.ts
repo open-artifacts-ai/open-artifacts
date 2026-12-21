@@ -4960,15 +4960,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return [...participantsOf(this.sql, a.threadIds, a.openOnly)];
   }
 
-  /** #2035: removes or puts back one participant. False when the thread has no such agent. */
+  /** #2035, #5586: removes or puts back one participant. False when the thread has no such agent. */
   commentsParticipantSet(a: {
     threadId: string;
     key: string;
     removed: boolean;
+    owner?: string;
   }): boolean {
     this.ensureSchema();
     const ok = this.ctx.storage.transactionSync(() =>
-      setParticipantRemoved(this.sql, a.threadId, a.key, a.removed),
+      setParticipantRemoved(this.sql, a.threadId, a.key, a.removed, a.owner),
     );
     if (ok) this.broadcastComments();
     return ok;
