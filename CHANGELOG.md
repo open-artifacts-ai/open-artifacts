@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.599.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.598.0...v0.599.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review one Trash or Restore action with the real deadline in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5552](https://github.com/open-artifacts-ai/open-artifacts/issues/5552)) ([81714e8](https://github.com/open-artifacts-ai/open-artifacts/commit/81714e8353657fdf4dd61e58bb1b27075a13e284))
+
 ## [0.598.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.597.0...v0.598.0) (2026-12-21)
 
 
