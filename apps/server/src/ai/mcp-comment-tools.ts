@@ -5,11 +5,14 @@ import {
   HOSTED_AI_FLAG,
   type RuntimeFlags,
 } from "@oa/shared";
+import { capOfCaller } from "../auth/authz.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
 import { createServer } from "../mcp/server.js";
 import { authorizePage, refuseMemoryWrite } from "../page-reads/index.js";
 import { currentAuthor } from "./author-access.js";
+import { claimRequestedMention, mentionReceipt } from "./comment-mentions.js";
 import { callRegisteredTool } from "./mcp-handler.js";
+import { AddCommentArgs } from "./tool-inputs.js";
 import {
   type HostedAiToolContext,
   type HostedAiToolOutcome,
@@ -120,6 +123,75 @@ export async function executeCommentTool(
       ok: true,
       output: { content: wrapUntrustedContent(name, JSON.stringify(receipt)) },
     };
+  } catch {
+    return denied;
+  }
+}
+
+// Posting already exists without the guarded authoring flag. Only the
+// search-enabled path uses the registered handler. Do not retry on failure.
+export async function executeAddComment(
+  ctx: HostedAiToolContext,
+  args: Record<string, unknown>,
+  triggerId?: string,
+): Promise<HostedAiToolOutcome> {
+  try {
+    const { env, agent, exec, effects } = ctx;
+    // Before MCP input parsing can strip extra nested fields.
+    const input = AddCommentArgs.parse(args);
+    const { fresh, flags } = await currentAuthor(ctx);
+    if (
+      !agent.hosted ||
+      !flags[HOSTED_AI_FLAG] ||
+      !flags[AI_TOOL_SEARCH_FLAG] ||
+      capOfCaller(ctx.caller) !== null ||
+      capOfCaller(fresh.caller) !== null
+    )
+      return denied;
+    await authorizePage(env, ctx.caller, input.id, "comments.write");
+    await refuseMemoryWrite(
+      env,
+      fresh.user.id,
+      memoryTargets("tool", "add_comment", { input }),
+    );
+    await claimRequestedMention(ctx, input);
+    let receipt: HostedAiToolOutcome | undefined;
+    const server = createServer({
+      env,
+      agent,
+      exec,
+      user: fresh.user,
+      sessionEpoch: fresh.sessionEpoch,
+      flags: { ...flags, [ANALYTICS_MCP_TRACKING_FLAG]: false },
+      onAssistantPost(threadId, comment) {
+        effects.postedComments.push({
+          artifactId: input.id,
+          threadId,
+          commentId: comment.id,
+          ...(comment.ask ? { ask: true as const } : {}),
+        });
+        receipt = {
+          ok: true,
+          output: {
+            threadId,
+            commentId: comment.id,
+            ...(comment.ask ? { askId: comment.id } : {}),
+            ...(input.mentions ? mentionReceipt(comment) : {}),
+          },
+        };
+      },
+    });
+    // The trigger comes from the job, never from a model-supplied reference.
+    await callRegisteredTool(server, "add_comment", {
+      ...input,
+      ...(triggerId &&
+      input.threadId &&
+      input.threadId === ctx.threadId &&
+      input.id === ctx.artifactId
+        ? { requestCommentId: triggerId }
+        : {}),
+    });
+    return receipt ?? denied;
   } catch {
     return denied;
   }

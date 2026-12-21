@@ -1,7 +1,12 @@
-import { type Comment, HOSTED_AI_AGENT_NAME } from "@oa/shared";
+import {
+  type AddCommentInput,
+  type Comment,
+  HOSTED_AI_AGENT_NAME,
+} from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { canCtx, capOfCaller } from "../auth/authz.js";
 import { can, capsReads } from "../auth/policy.js";
+import { ApiError } from "../http/errors.js";
 import { authorizePage, mintHostedAiJobCaller } from "../page-reads/index.js";
 import { busOn } from "../services/bus.js";
 import { viewerRosterAgents } from "../services/comment-agents.js";
@@ -114,4 +119,37 @@ export function mentionReceipt(comment: Comment) {
       delivery: delivery ?? "unknown",
     })),
   };
+}
+
+export async function claimRequestedMention(
+  ctx: HostedAiToolContext,
+  input: AddCommentInput,
+) {
+  if (input.mentions) {
+    const target = ctx.mention;
+    if (
+      !target ||
+      target.used ||
+      input.id !== ctx.artifactId ||
+      !input.threadId ||
+      input.threadId !== ctx.threadId ||
+      input.ask ||
+      input.anchor ||
+      input.mentions[0]?.key !== target.key ||
+      ctx.effects.postedComments.length
+    )
+      throw new ApiError(
+        "forbidden",
+        "Mention only the requested agent once in the current thread.",
+      );
+    // An ambiguous write failure must not result in a second notification.
+    target.used = true;
+    if (
+      (await resolveRequestedMention(ctx, target.request))?.key !== target.key
+    )
+      throw new ApiError(
+        "forbidden",
+        "The requested agent is no longer available for this mention.",
+      );
+  }
 }

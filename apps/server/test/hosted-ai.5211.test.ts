@@ -51,6 +51,7 @@ import {
   SYNC_HTTP_TOKEN_BUDGET,
   SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
 } from "../src/ai/loop.js";
+import { executeAddComment } from "../src/ai/mcp-comment-tools.js";
 import {
   type HostedAiMeter,
   type HostedAiMeterReleaseInput,
@@ -639,46 +640,59 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         };
       }
 
-      it("rejects privileged Ask fields even if the model invents arguments", async () => {
-        const ctx = await toolContext();
-        const ask = {
-          question: "Choose",
-          options: [
-            { id: "a", label: "One" },
-            { id: "b", label: "Two" },
-          ],
-          to: [{ key: "me" }],
-        };
-        for (const fields of [
-          {
-            options: [{ ...ask.options[0], action: "deploy" }, ask.options[1]],
-          },
-          { to: [{ key: "other-user" }] },
-          { notify: [{ key: "peer" }] },
-          { decider: { key: "me" } },
-          { replaces: "prior" },
-          { options: [ask.options[0], ask.options[0]] },
-          { options: [{ id: "other", label: "Own" }, ask.options[1]] },
-          { recommended: { optionId: "unknown", why: "Missing" } },
-        ]) {
-          const result = await executeHostedAiTool(ctx, "add_comment", {
-            id: pageId,
-            body: "Help",
-            ask: { ...ask, ...fields },
+      it.each([false, true])(
+        "rejects privileged Ask fields even if the model invents arguments (search=%s)",
+        async (search) => {
+          const ctx: HostedAiToolContext = await toolContext();
+          ctx.env = envWith({
+            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.tool_search=${search}`,
           });
-          expect(result.ok, JSON.stringify(fields)).toBe(false);
-        }
-        expect(ctx.effects.postedComments).toHaveLength(0);
-        expect(
-          (
-            await executeHostedAiTool(ctx, "add_comment", {
+          const post = (args: Record<string, unknown>) =>
+            search
+              ? executeAddComment(ctx, args)
+              : executeHostedAiTool(ctx, "add_comment", args);
+          const ask = {
+            question: "Choose",
+            options: [
+              { id: "a", label: "One" },
+              { id: "b", label: "Two" },
+            ],
+            to: [{ key: "me" }],
+          };
+          for (const fields of [
+            {
+              options: [
+                { ...ask.options[0], action: "deploy" },
+                ask.options[1],
+              ],
+            },
+            { to: [{ key: "other-user" }] },
+            { notify: [{ key: "peer" }] },
+            { decider: { key: "me" } },
+            { replaces: "prior" },
+            { options: [ask.options[0], ask.options[0]] },
+            { options: [{ id: "other", label: "Own" }, ask.options[1]] },
+            { recommended: { optionId: "unknown", why: "Missing" } },
+          ]) {
+            const result = await post({
               id: pageId,
               body: "Help",
-              ask,
-            })
-          ).ok,
-        ).toBe(true);
-      });
+              ask: { ...ask, ...fields },
+            });
+            expect(result.ok, JSON.stringify(fields)).toBe(false);
+          }
+          expect(ctx.effects.postedComments).toHaveLength(0);
+          expect(
+            (
+              await post({
+                id: pageId,
+                body: "Help",
+                ask,
+              })
+            ).ok,
+          ).toBe(true);
+        },
+      );
 
       it("keeps the newest 25 visible comments and frames untrusted fields", async () => {
         const ctx = await toolContext();
@@ -4183,50 +4197,98 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         expect(outcomes.filter((r) => r.ok)).toHaveLength(1);
         expect(deliver).toHaveBeenCalledTimes(1);
       });
-      it("exposes one allowed key and records actual delivery with one wake, even if the model repeats it", async () => {
-        const { ctx, input, deliver, key, request, address } =
-          await mentionFixture("Please mention @Product about this review.");
-        expect(ctx.mention?.key).toBe(key);
-        const mock = makeMockAi((_call, idx) =>
-          idx === 0
-            ? {
-                choices: [
-                  {
-                    message: {
-                      tool_calls: ["first", "again"].map((id) => ({
-                        id,
-                        type: "function",
-                        function: {
-                          name: "add_comment",
-                          arguments: JSON.stringify(input),
-                        },
-                      })),
+      it.each([false, true])(
+        "exposes one allowed key and records actual delivery with one wake, even if the model repeats it (search=%s)",
+        async (search) => {
+          const { ctx, input, deliver, key, request, address } =
+            await mentionFixture("Please mention @Product about this review.");
+          expect(ctx.mention?.key).toBe(key);
+          const mock = makeMockAi((_call, idx) =>
+            idx === 0
+              ? {
+                  choices: [
+                    {
+                      message: {
+                        tool_calls: ["first", "again"].map((id) => ({
+                          id,
+                          type: "function",
+                          function: {
+                            name: "add_comment",
+                            arguments: JSON.stringify(input),
+                          },
+                        })),
+                      },
+                      finish_reason: "tool_calls",
                     },
-                    finish_reason: "tool_calls",
-                  },
-                ],
-                usage: { prompt_tokens: 120, completion_tokens: 10 },
-              }
-            : {
-                response: "Sent.",
-                usage: { prompt_tokens: 120, completion_tokens: 2 },
-              },
+                  ],
+                  usage: { prompt_tokens: 120, completion_tokens: 10 },
+                }
+              : {
+                  response: "Sent.",
+                  usage: { prompt_tokens: 120, completion_tokens: 2 },
+                },
+          );
+          const result = await runHostedAiTurn({
+            env: {
+              ...ctx.env,
+              AI: mock.AI,
+              FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.tool_search=${search}`,
+            },
+            user: ctx.user,
+            caller: ctx.caller,
+            artifactId: ctx.artifactId,
+            threadId: ctx.threadId,
+            entryPoint: "comment_mention",
+            ...request,
+          });
+          expect(JSON.stringify(mock.calls[0].input.tools)).toContain(key);
+          expect(result.effects.postedComments).toHaveLength(1);
+          expect(deliver.mock.calls.map(([, , notice]) => notice.to)).toEqual([
+            address,
+          ]);
+          expect(JSON.stringify(mock.calls[1].input.messages)).toContain(
+            "gone",
+          );
+        },
+      );
+      it("uses the registered comment handler without granting implicit mentions or trusting supplied request IDs", async () => {
+        const { ctx, input, deliver, request } =
+          await mentionFixture("Review this page.");
+        const { id, threadId } = input;
+        const body = "Please ask @Product for details.";
+        expect((await executeAddComment(ctx, { id, threadId, body })).ok).toBe(
+          false,
         );
-        const result = await runHostedAiTurn({
-          env: { ...ctx.env, AI: mock.AI },
-          user: ctx.user,
-          caller: ctx.caller,
-          artifactId: ctx.artifactId,
-          threadId: ctx.threadId,
-          entryPoint: "comment_mention",
-          ...request,
+        ctx.env = envWith({
+          FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.tool_search=true`,
         });
-        expect(JSON.stringify(mock.calls[0].input.tools)).toContain(key);
-        expect(result.effects.postedComments).toHaveLength(1);
-        expect(deliver.mock.calls.map(([, , notice]) => notice.to)).toEqual([
-          address,
+        for (const fields of [
+          { requestCommentId: request.triggerId },
+          { mentions: input.mentions },
+          { anchor: { kind: "note" } },
+          { pictures: [{ pictureId: newId() }] },
+          { verbose: true },
+        ])
+          expect(
+            (await executeAddComment(ctx, { id, threadId, body, ...fields }))
+              .ok,
+            JSON.stringify(fields),
+          ).toBe(false);
+        expect(ctx.effects.postedComments).toHaveLength(0);
+        const result = await executeAddComment(
+          ctx,
+          { id, threadId, body },
+          request.triggerId,
+        );
+        expect(result.ok).toBe(true);
+        expect(Object.keys(result.output).sort()).toEqual([
+          "commentId",
+          "threadId",
         ]);
-        expect(JSON.stringify(mock.calls[1].input.messages)).toContain("gone");
+        expect(ctx.effects.postedComments).toEqual([
+          { artifactId: id, threadId, commentId: result.output.commentId },
+        ]);
+        expect(deliver).not.toHaveBeenCalled();
       });
       it("cannot send a second notification through the bus on a mention turn", async () => {
         const { ctx, key } = await mentionFixture(

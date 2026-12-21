@@ -509,7 +509,10 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         throw new ApiError("not_found", "Not found");
       if (!canMention && i.mentions?.length)
         throw new ApiError("forbidden", "Only team members can mention here.");
-      const tokens = canMention ? mentionTokens(i.body) : [];
+      // A model-generated @name cannot authorize a notification. Assistant can
+      // only pass a roster key verified against the user's live typed request.
+      const tokens =
+        canMention && !t.agent?.hosted ? mentionTokens(i.body) : [];
       const labels = tokens.length
         ? await mentionedHandles(env, tokens, i.id)
         : {};
@@ -567,6 +570,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             opts,
           ),
         );
+        t.onAssistantPost?.(i.threadId, comment);
         // #3163: ids and status by default; verbose: true keeps the full comment.
         return ok(
           `Replied in thread ${i.threadId} on ${i.id}.`,
@@ -595,6 +599,8 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         },
         opts,
       );
+      if (thread.comments[0])
+        t.onAssistantPost?.(thread.id, thread.comments[0]);
       // #3163: ids and status by default; verbose: true keeps the full thread.
       return ok(
         `Started thread ${thread.id} on ${i.id}.`,

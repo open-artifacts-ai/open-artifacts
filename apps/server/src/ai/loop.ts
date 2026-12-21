@@ -44,7 +44,11 @@ import {
   executeInstanceConfigTool,
   isInstanceConfigTool,
 } from "./instance-config-tools.js";
-import { executeCommentTool, isCommentTool } from "./mcp-comment-tools.js";
+import {
+  executeAddComment,
+  executeCommentTool,
+  isCommentTool,
+} from "./mcp-comment-tools.js";
 import { executeDocEdit } from "./mcp-doc.js";
 import { executePublish } from "./mcp-publish.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
@@ -890,6 +894,10 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && action.name === "edit_doc") {
           content = serializeToolResult(
             await executeDocEdit(ctx, action.arguments),
+          );
+        } else if (route?.kind === "local" && action.name === "add_comment") {
+          content = serializeToolResult(
+            await executeAddComment(ctx, action.arguments, opts.triggerId),
           );
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
           content = serializeToolResult(

@@ -4,6 +4,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import {
+  type Comment,
   type DataLimitEnv,
   dataLimits,
   MCP_PATH,
@@ -102,6 +103,8 @@ export type McpContext = {
   viewerAgent?: ViewerAgent;
   /** Internal turn settlement only. An idempotent no-op is not a committed write. */
   onCollaborationChange?: () => void;
+  /** Record the committed comment before tool result formatting or transport. */
+  onAssistantPost?: (threadId: string, comment: Comment) => void;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
