@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.583.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.582.0...v0.583.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** guard private record creation with a same-turn read ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5512](https://github.com/open-artifacts-ai/open-artifacts/issues/5512)) ([3a068d1](https://github.com/open-artifacts-ai/open-artifacts/commit/3a068d1d0383bcd29ad6d9ded12f388ca85321b1))
+
 ## [0.582.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.581.0...v0.582.0) (2026-12-21)
 
 
