@@ -1,77 +1,102 @@
 import OpenArtifactsCore
 import SwiftUI
 
-struct ReaderNavigation: View {
+struct ReaderNavigationToolbar: ViewModifier {
   let model: ReaderModel
-  let backTitle: String
   let selection: ReaderSelection
   let session: ReaderConversation
   let present: (ReaderActionSession.Step) -> Void
   @Environment(StudioEnvironment.self) private var env
-  @Environment(\.dismiss) private var dismiss
+
+  private var hasActions: Bool {
+    model.actions != nil && model.workspace?.features.readerActions == true
+  }
 
   private var enabled: Bool {
     !model.offline && !model.selecting && model.actions?.page != nil && model.source != nil
   }
 
-  var body: some View {
-    HStack(spacing: 8) {
-      if session.reselecting {
-        Button("Cancel") { session.finishReselect(nil) }.frame(minHeight: 44)
-        Spacer()
-        Button("Use selection") {
-          guard let quote = selection.quote else { return }
-          Task { await selection.choose(quote, from: selection.source, voice: false) }
-        }.frame(minHeight: 44).disabled(!session.hasSelection || !enabled)
-      } else {
-        Button { dismiss() } label: {
-          HStack(spacing: 0) {
-            ActionIcon("ChevronLeft", 18)
-            Text(backTitle).lineLimit(1)
-          }.frame(width: 78, height: 44, alignment: .leading).contentShape(Rectangle())
-        }
-        if enabled {
-          Button { present(.versions) } label: { versionLabel }
-            .accessibilityIdentifier("reader-versions")
-        } else {
-          versionLabel.accessibilityElement(children: .combine)
-        }
-        HStack(spacing: 0) {
-          if enabled, let actions = model.actions {
-            if actions.canShare {
-              Button { present(.access) } label: { icon("Share") }.accessibilityLabel("Share & Access")
-            } else if let url = env.pageURL(artifactId: actions.id) {
-              ShareLink(item: url) { icon("Share") }.accessibilityLabel("Share")
-            }
-            Button { present(.menu) } label: { icon("CircleEllipsis") }
-              .accessibilityLabel("More actions").accessibilityIdentifier("reader-actions")
+  func body(content: Content) -> some View {
+    content
+      .navigationBarTitleDisplayMode(.inline)
+      .navigationBarBackButtonHidden(session.reselecting)
+      .toolbar {
+        if session.reselecting {
+          ToolbarItem(placement: .topBarLeading) {
+            Button("Cancel") { session.finishReselect(nil) }
           }
-        }.frame(width: 78, alignment: .trailing)
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("Use selection") {
+              guard let quote = selection.quote else { return }
+              Task { await selection.choose(quote, from: selection.source, voice: false) }
+            }
+            .disabled(!session.hasSelection || !enabled)
+          }
+        } else {
+          ToolbarItem(placement: .principal) {
+            if hasActions, enabled {
+              Button { present(.versions) } label: { versionLabel }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("reader-versions")
+            } else {
+              versionLabel.accessibilityElement(children: .combine)
+            }
+          }
+          if hasActions, enabled, let actions = model.actions {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+              if actions.canShare {
+                Button { present(.access) } label: {
+                  Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Share & Access")
+              } else if let url = env.pageURL(artifactId: actions.id) {
+                ShareLink(item: url) {
+                  Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Share")
+              }
+              Button { present(.menu) } label: {
+                Image(systemName: "ellipsis.circle")
+              }
+              .accessibilityLabel("More actions")
+              .accessibilityIdentifier("reader-actions")
+            }
+          } else if !hasActions, let page = env.pageURL(artifactId: model.artifactId) {
+            ToolbarItem(placement: .topBarTrailing) {
+              ShareLink(item: page) {
+                Image(systemName: "square.and.arrow.up")
+              }
+              .accessibilityLabel("Share")
+            }
+          }
+        }
       }
-    }
-    .font(.subheadline.weight(.semibold))
-    .buttonStyle(.plain)
-    .foregroundStyle(OA.accentFg)
-    .padding(.horizontal, 10).frame(minHeight: 44)
-    .background(OA.chrome).overlay(alignment: .bottom) { OAHairline() }
   }
 
   private var versionLabel: some View {
-    VStack(spacing: 4) {
-      Text(model.title).triageText(14, 700, lineHeight: 1.2).foregroundStyle(OA.text)
-        .fixedSize(horizontal: false, vertical: true)
+    VStack(spacing: 1) {
+      Text(model.title)
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(OA.text)
+        .lineLimit(1)
+        .truncationMode(.tail)
       if model.version > 0 {
-        HStack(spacing: 4) {
-          Text("v\(model.version) · \(model.saved != nil ? "Saved" : model.earlier ? "Earlier" : "Current")")
-            .triageText(12, 500, lineHeight: 1.2)
-          if enabled { ActionIcon("ChevronDown", 12) }
+        HStack(spacing: 3) {
+          Text(hasActions
+               ? "v\(model.version) · \(model.saved != nil ? "Saved" : model.earlier ? "Earlier" : "Current")"
+               : Presentation.versionLabel(model.version))
+            .font(.caption2)
+            .foregroundStyle(hasActions && enabled ? OA.accentFg : OA.muted)
+            .lineLimit(1)
+          if hasActions, enabled {
+            Image(systemName: "chevron.down")
+              .font(.system(size: 9, weight: .semibold))
+              .foregroundStyle(OA.accentFg)
+          }
         }
       }
-    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-  }
-
-  private func icon(_ name: String) -> some View {
-    ActionIcon(name, 21).frame(width: 37, height: 44).contentShape(OAHitArea())
+    }
+    .accessibilityAddTraits(.isHeader)
   }
 }
 

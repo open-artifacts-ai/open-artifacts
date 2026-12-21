@@ -2,7 +2,7 @@ import { type CommentList, R } from "@oa/shared";
 import type { Page } from "@playwright/test";
 import { freshSignInUrl } from "./bus-confirm";
 import { expect, type Member, publishViaApi, test } from "./fixtures";
-import { filtered, trayFlag } from "./inbox-tray";
+import { openFilteredInbox, trayFlag } from "./inbox-tray";
 import { mcpWithToken } from "./mcp-client";
 
 test.afterEach(async ({ page }) => {
@@ -69,23 +69,21 @@ async function openAsk(
   const start = Date.now();
   if (undo) await page.clock.install({ time: new Date(start) });
   const inlinePhone = phone && surface === "inline";
-  await page.goto(
-    freshSignInUrl(
-      member.email,
-      surface === "Inbox"
-        ? filtered
-        : inlinePhone
-          ? `/a/${id}?panel=closed`
-          : `/a/${id}?thread=${threadId}`,
-    ),
-  );
   if (surface === "Inbox") {
+    await openFilteredInbox(page, member.email);
     await page
       .locator(`[data-inbox-search-row="ask:${commentId}"] .oa-ib-row-link`)
       .click();
     if (phone)
       await expect(page).toHaveURL((url) => url.pathname === `/a/${id}`);
     else await expect(page.locator("[data-inbox-tray]")).toBeVisible();
+  } else {
+    await page.goto(
+      freshSignInUrl(
+        member.email,
+        inlinePhone ? `/a/${id}?panel=closed` : `/a/${id}?thread=${threadId}`,
+      ),
+    );
   }
   const thread = page.locator(`[data-thread="${threadId}"]`);
   const resolve = thread.getByRole("button", {

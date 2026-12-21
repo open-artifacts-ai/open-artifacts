@@ -91,96 +91,160 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
   }
 }
 
-/// DoR screen 3, Settings sub-screen: Notifications (#4378) and Workspace.
+/// DoR Settings screen: Per-device Appearance (#4657 / #5493), Notifications (#4378),
+/// Quiet Hours, and Workspace.
 struct SettingsView: View {
   @State var model: SettingsModel
   @Environment(StudioEnvironment.self) private var env
+  @Environment(AppearanceStore.self) private var envAppearance: AppearanceStore?
+  @State private var path: [StudioRoute] = []
+
+  private var appearance: AppearanceStore { envAppearance ?? .shared }
 
   var body: some View {
-    VStack(spacing: 0) {
-      StudioHeader(title: "Settings", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-        if let pill = model.headerPill { OAPill(text: pill.text, tone: pill.tone) }
-      } bottom: {
-        EmptyView()
+    NavigationStack(path: $path) {
+      Form {
+        appearanceSection
+        notificationsSection
+        workspaceSection
       }
-      ScrollView {
-        VStack(spacing: 11) {
-          notificationsCard
-          OACard {
-            SectionLabel(text: "Workspace")
-            Button("Switch or add workspace", action: env.showWorkspaces)
-              .buttonStyle(OAButtonStyle(fullWidth: true))
-          }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 18)
-      }
+      .formStyle(.grouped)
+      .listSectionSpacing(.compact)
+      .environment(\.defaultMinListRowHeight, 44)
       .refreshable { await refresh() }
-      StudioTabBar()
+      .navigationTitle("Settings")
+      .navigationBarTitleDisplayMode(.large)
+      .oaTabBarMinimize(false)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+      }
+      .navigationDestination(for: StudioRoute.self) { route in
+        route.destination(env: env)
+      }
     }
-    .background(OA.bg.ignoresSafeArea())
     .task { await refresh() }
   }
 
-  private var notificationsCard: some View {
-    OACard {
-      SectionLabel(text: "Notifications")
-      HStack(spacing: 8) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("iPhone Push Alerts").font(.oa(14, .semibold)).foregroundStyle(OA.text)
-          Text(pushDetail).font(.oa(12)).foregroundStyle(OA.muted).fixedSize(horizontal: false, vertical: true)
+  private var appearanceSection: some View {
+    @Bindable var store = appearance
+    return Section {
+      Picker("Appearance", selection: $store.selection) {
+        ForEach(AppAppearance.allCases) { option in
+          Text(option.title).tag(option)
+        }
+      }
+      .pickerStyle(.segmented)
+      .accessibilityIdentifier("settings-appearance-picker")
+      .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+    } header: {
+      Text("Appearance")
+    } footer: {
+      Text("Applies only to this iPhone.")
+    }
+  }
+
+  private var notificationsSection: some View {
+    Section {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 1) {
+          Text("iPhone Push Alerts")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(OA.text)
+          Text(pushDetail)
+            .font(.caption)
+            .foregroundStyle(OA.muted)
+            .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 8)
         pushControl
       }
-      Divider().overlay(OA.sep)
+      .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+
       if let prefs = model.prefs {
-        Text("Notify me about").font(.oa(13, .semibold)).foregroundStyle(OA.text)
-        Text(NotifyLevel.summary)
-          .oaText(12, lineHeight: 1.4).foregroundStyle(OA.text2)
-          .fixedSize(horizontal: false, vertical: true)
-        VStack(spacing: 0) {
-          ForEach(NotifyLevel.displayOrder, id: \.self) { level in
-            let on = prefs.level == level
-            if level != NotifyLevel.displayOrder.first { OAHairline() }
-            Button {
-              Task { await model.setLevel(level) }
-            } label: {
-              HStack(alignment: .top, spacing: 8) {
-                Circle()
-                  .strokeBorder(on ? OA.accent : OA.muted, lineWidth: 1)
-                  .overlay { if on { Circle().fill(OA.accent).padding(3) } }
-                  .frame(width: 16, height: 16)
-                  .padding(.top, 1)
-                  .frame(width: 18, alignment: .leading)
-                VStack(alignment: .leading, spacing: 3) {
-                  Text(level.title).oaText(13, 700).foregroundStyle(on ? OA.accentFg : OA.text)
-                  Text(level.detail).oaText(12, lineHeight: 1.4).foregroundStyle(OA.text2)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        ForEach(NotifyLevel.displayOrder, id: \.self) { level in
+          let on = prefs.level == level
+          Button {
+            Task { await model.setLevel(level) }
+          } label: {
+            HStack(alignment: .top, spacing: 10) {
+              VStack(alignment: .leading, spacing: 1) {
+                Text(level.title)
+                  .font(.subheadline.weight(.semibold))
+                  .foregroundStyle(on ? OA.accentFg : OA.text)
+                Text(level.detail)
+                  .font(.caption)
+                  .foregroundStyle(OA.text2)
+                  .fixedSize(horizontal: false, vertical: true)
               }
-              .multilineTextAlignment(.leading)
-              .padding(.vertical, 8)
-              .contentShape(Rectangle())
+              .frame(maxWidth: .infinity, alignment: .leading)
+              if on {
+                Image(systemName: "checkmark")
+                  .font(.subheadline.weight(.semibold))
+                  .foregroundStyle(OA.accent)
+                  .padding(.top, 2)
+                  .accessibilityHidden(true)
+              }
             }
-            .buttonStyle(.plain)
-            .disabled(model.saving)
-            .accessibilityAddTraits(on ? .isSelected : [])
+            .multilineTextAlignment(.leading)
+            .contentShape(Rectangle())
           }
+          .buttonStyle(.plain)
+          .disabled(model.saving)
+          .accessibilityAddTraits(on ? .isSelected : [])
+          .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
         }
-        Divider().overlay(OA.sep)
-        HStack {
-          Text("Quiet Hours").font(.oa(13)).foregroundStyle(OA.text)
-          Spacer()
-          Text(prefs.quietHoursLabel()).font(.oa(13)).foregroundStyle(OA.muted)
+        if let error = model.prefsError {
+          Text(error)
+            .font(.caption)
+            .foregroundStyle(OA.danger)
+            .fixedSize(horizontal: false, vertical: true)
         }
+
+        LabeledContent("Quiet Hours") {
+          Text(prefs.quietHoursLabel())
+            .foregroundStyle(OA.muted)
+        }
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
       } else if let error = model.prefsError {
-        Text(error).font(.oa(13)).foregroundStyle(OA.danger)
+        Text(error)
+          .font(.footnote)
+          .foregroundStyle(OA.danger)
+          .fixedSize(horizontal: false, vertical: true)
       } else {
-        ProgressView().frame(maxWidth: .infinity)
+        HStack {
+          Spacer()
+          ProgressView()
+          Spacer()
+        }
+        .padding(.vertical, 6)
       }
+    } header: {
+      HStack(spacing: 8) {
+        Text("Notifications")
+        Spacer(minLength: 8)
+        if let pill = model.headerPill {
+          OAPill(text: pill.text, tone: pill.tone)
+            .textCase(nil)
+        }
+      }
+    } footer: {
+      if model.prefs != nil {
+        Text(NotifyLevel.summary)
+      }
+    }
+  }
+
+  private var workspaceSection: some View {
+    Section("Workspace") {
+      Button(action: env.showWorkspaces) {
+        Label("Switch or add workspace", systemImage: "globe")
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
+      }
+      .accessibilityLabel("Switch or add workspace")
+      .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
     }
   }
 
@@ -198,9 +262,11 @@ struct SettingsView: View {
   @ViewBuilder private var pushControl: some View {
     switch model.push {
     case .notDetermined, .failed:
-      Button("Turn on") { Task { await turnOn() } }.buttonStyle(OAButtonStyle(kind: .accent))
+      Button("Turn on") { Task { await turnOn() } }
+        .buttonStyle(OAButtonStyle(kind: .accent, minimumHitSize: 44))
     case .systemOff:
-      Button("Open Settings") { SpeechDictation.openSystemSettings() }.buttonStyle(OAButtonStyle())
+      Button("Open Settings") { SpeechDictation.openSystemSettings() }
+        .buttonStyle(OAButtonStyle(minimumHitSize: 44))
     default:
       OAPill(text: model.pushPill.text, tone: model.pushPill.tone)
     }
