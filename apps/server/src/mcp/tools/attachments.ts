@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { ApiError } from "../../http/errors.js";
 import { attach, detach } from "../../services/attachments.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
@@ -14,6 +15,8 @@ export function registerAttachmentTools(server: McpServer, t: ToolEnv): void {
     toolConfig("attach_artifact"),
     ({ parentId, artifactId, label }) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted)
+          throw new ApiError("not_found", "Not found");
         const r = await attach(t.env, t.caller, parentId, {
           artifactId,
           ...(label === undefined ? {} : { label }),
@@ -31,6 +34,8 @@ export function registerAttachmentTools(server: McpServer, t: ToolEnv): void {
     toolConfig("detach_artifact"),
     ({ parentId, artifactId }) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted)
+          throw new ApiError("not_found", "Not found");
         await detach(t.env, t.caller, parentId, artifactId);
         return ok(
           `Detached ${artifactId} from ${parentId}. The artifact itself is unchanged.`,

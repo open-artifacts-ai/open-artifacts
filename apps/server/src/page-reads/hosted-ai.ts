@@ -41,7 +41,7 @@ import { notSealedPageSql } from "./sealed.js";
 // in one statement. The action proof supplies the caller and page.
 export async function assistantPrivateRecordPage(
   env: Env,
-  proof: PageProof<"view" | "data.write">,
+  proof: PageProof<"view" | "data.write" | "publish">,
 ) {
   const id = pageOf(proof, proof.action);
   if (proof.sealed || proof.caller.kind !== "user") return false;
