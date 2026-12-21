@@ -27,7 +27,7 @@ concurrency:
 jobs:
   simulator:
     runs-on: macos-latest
-    timeout-minutes: ${{ inputs.gallery && 45 || 35 }}
+    timeout-minutes: ${{ inputs.gallery && 45 || 40 }}
     defaults:
       run:
         working-directory: apps/ios
@@ -78,6 +78,15 @@ jobs:
               -configuration Debug -destination "id=$IPHONE_ID" \
               -derivedDataPath "$RUNNER_TEMP/ios" -parallel-testing-enabled NO \
               -resultBundlePath "$RUNNER_TEMP/Launch-$appearance.xcresult" test || failed=1
+            xcrun simctl io "$IPHONE_ID" recordVideo --codec=h264 --force "$RUNNER_TEMP/TabMotion-$appearance.mp4" &
+            rec_pid=$!
+            xcodebuild -project OpenArtifacts.xcodeproj -scheme OpenArtifacts \
+              -configuration Debug -destination "id=$IPHONE_ID" \
+              -derivedDataPath "$RUNNER_TEMP/ios" \
+              -only-testing:OpenArtifactsUITests/TabNavigationTests/testScrollUnderTabBarMinimizesAndRestores \
+              test-without-building || failed=1
+            kill -INT "$rec_pid" 2>/dev/null || true
+            wait "$rec_pid" 2>/dev/null || true
           done
           exit "$failed"
 
@@ -96,6 +105,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-launch
-          path: ${{ runner.temp }}/Launch-*.xcresult
+          path: |
+            ${{ runner.temp }}/Launch-*.xcresult
+            ${{ runner.temp }}/TabMotion-*.mp4
           if-no-files-found: warn
           retention-days: 7

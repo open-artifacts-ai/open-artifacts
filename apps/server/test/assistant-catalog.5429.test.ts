@@ -131,6 +131,7 @@ describe("unified tool discovery (#5429)", () => {
     const targets = [
       "edit_doc",
       "send_message",
+      "fetch",
       "forget_memory",
       "create_upload",
     ];

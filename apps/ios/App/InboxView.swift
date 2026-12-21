@@ -21,51 +21,89 @@ struct InboxView: View {
 
   private var legacyInbox: some View {
     NavigationStack(path: $path) {
-      VStack(spacing: 0) {
-        StudioHeader(title: "Inbox", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-          EmptyView()
-        } bottom: {
-          OASegmented(
-            items: [
-              .init(tag: InboxModel.Segment.needsYou, title: "Needs you", badge: model.badgeCount),
-              .init(tag: .updates, title: "Updates"),
-            ],
-            selection: $model.segment
-          )
+      content
+        .background(OA.bg.ignoresSafeArea())
+        .navigationTitle("Inbox")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+          ToolbarItem(placement: .topBarLeading) {
+            WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+          }
         }
-        content
-        StudioTabBar()
-      }
-      .background(OA.bg.ignoresSafeArea())
-      .toolbar(.hidden, for: .navigationBar)
-      .navigationDestination(for: StudioRoute.self) { route in
-        route.destination(env: env)
-      }
+        .navigationDestination(for: StudioRoute.self) { route in
+          route.destination(env: env)
+        }
     }
     .task { if model.state == .idle { await model.load() } }
+  }
+
+  private var segmentPicker: some View {
+    Picker("Inbox section", selection: $model.segment) {
+      Text(model.badgeCount > 0 ? "Needs you (\(model.badgeCount))" : "Needs you")
+        .tag(InboxModel.Segment.needsYou)
+      Text(model.unreadUpdatesCount > 0 ? "Updates (\(model.unreadUpdatesCount))" : "Updates")
+        .tag(InboxModel.Segment.updates)
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .accessibilityLabel("Inbox section")
+  }
+
+  @ViewBuilder private var unreadUpdatesBar: some View {
+    if model.segment == .updates && model.unreadUpdatesCount > 0 {
+      HStack {
+        Text("\(model.unreadUpdatesCount) unread")
+          .font(.footnote)
+          .foregroundStyle(OA.text2)
+        Spacer()
+        Button("Mark all read") {
+          Task { await model.markAllUpdatesRead() }
+        }
+        .buttonStyle(.borderless)
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(OA.accentFg)
+        .disabled(model.markingAllRead)
+        .accessibilityIdentifier("inbox-mark-all-read")
+      }
+    }
   }
 
   @ViewBuilder private var content: some View {
     switch model.state {
     case .idle, .loading:
-      ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      ScrollView {
+        VStack(spacing: 24) {
+          segmentPicker
+          ProgressView().frame(maxWidth: .infinity).padding(.top, 48)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+      }
     case .failed(let message) where model.visibleItems.isEmpty:
       ScrollView {
-        StateMessage(
-          systemImage: "wifi.exclamationmark", title: "Couldn't load your inbox", message: message,
-          tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
-        )
+        VStack(spacing: 16) {
+          segmentPicker
+          StateMessage(
+            systemImage: "wifi.exclamationmark", title: "Couldn't load your inbox", message: message,
+            tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
+          )
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
       }
     default:
       if model.visibleItems.isEmpty {
-        Group {
-          // The DoR centres "All caught up" in the body; the two empty
-          // states it does not draw keep their place under the header.
-          if model.segment == .needsYou {
-            OACenteredBody { emptyState }
-          } else {
-            ScrollView { emptyState }
+        ScrollView {
+          VStack(spacing: 11) {
+            segmentPicker
+              .padding(.horizontal, 16)
+              .padding(.top, 4)
+            unreadUpdatesBar
+              .padding(.horizontal, 16)
+            emptyState
+              .padding(.top, model.segment == .needsYou ? 72 : 0)
           }
+          .padding(.bottom, 18)
         }
         .refreshable { await model.load() }
       } else {
@@ -76,6 +114,23 @@ struct InboxView: View {
 
   private var list: some View {
     List {
+      segmentPicker
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+      if model.segment == .updates && model.unreadUpdatesCount > 0 {
+        unreadUpdatesBar
+          .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
+          .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
+      }
+      if let message = model.actionError {
+        ActionErrorBanner(message: message) { model.actionError = nil }
+          .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
+          .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
+          .transition(.move(edge: .top).combined(with: .opacity))
+      }
       ForEach(Array(model.visibleItems.enumerated()), id: \.element.id) { index, item in
         row(item)
           .task(id: model.inboxRevision) { await model.loadVisibleAsk(item) }
@@ -88,15 +143,7 @@ struct InboxView: View {
     .scrollContentBackground(.hidden)
     .contentMargins(.bottom, 18, for: .scrollContent)
     .refreshable { await model.load() }
-    .safeAreaInset(edge: .top, spacing: 0) {
-      if let message = model.actionError {
-        ActionErrorBanner(message: message) { model.actionError = nil }
-          .padding(.horizontal, 16)
-          .padding(.bottom, 6)
-          .transition(.move(edge: .top).combined(with: .opacity))
-      }
-    }
-    .animation(.snappy(duration: 0.2), value: model.actionError)
+    .oaAnimation(.snappy(duration: 0.2), value: model.actionError)
   }
 
   @ViewBuilder private func row(_ item: InboxItem) -> some View {
@@ -118,33 +165,26 @@ struct InboxView: View {
         onInspect: { open(item, sheet: false) }
       )
     } else if Presentation.allowsSwipeActions(item) {
-      // `.swipe-wrap`: drawn from `model.revealedItemId`, so one row is open
-      // at a time and a state (or a drag) can open it. The system
-      // `.swipeActions` cannot be opened from state, nor drawn as the DoR's.
-      OASwipeRow(
-        isOpen: Binding(
-          get: { model.revealedItemId == item.id },
-          set: { model.revealedItemId = $0 ? item.id : (model.revealedItemId == item.id ? nil : model.revealedItemId) }
-        ),
-        actions: [
-          OASwipeAction(id: "snooze", title: "Snooze", subtitle: "1 hour", color: OA.swipeSnooze, label: "Snooze 1 hour") {
-            Task { await model.snooze(item) }
-          },
-          OASwipeAction(id: "done", title: "Done", subtitle: "Clear", color: OA.swipeDone, label: "Done") {
-            Task { await model.markDone(item) }
-          },
-        ]
-      ) { revealed in
-        if revealed {
-          SwipeFrontRow(item: item)
-        } else {
-          UpdateInboxCard(
-            item: item,
-            onRead: { open(item, sheet: false) },
-            onReply: { open(item, sheet: false, voice: true) },
-            chrome: false
-          )
+      UpdateInboxCard(
+        item: item,
+        onRead: { open(item, sheet: false) },
+        onReply: { open(item, sheet: false, voice: true) },
+        onSnooze: { Task { await model.snooze(item) } },
+        onDone: { Task { await model.markDone(item) } }
+      )
+      .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+        Button {
+          Task { await model.markDone(item) }
+        } label: {
+          Label("Done", systemImage: "checkmark")
         }
+        .tint(OA.swipeDone)
+        Button {
+          Task { await model.snooze(item) }
+        } label: {
+          Label("Snooze", systemImage: "clock")
+        }
+        .tint(OA.swipeSnooze)
       }
     } else {
       UpdateInboxCard(
@@ -156,6 +196,10 @@ struct InboxView: View {
   }
 
   private func open(_ item: InboxItem, sheet: Bool, voice: Bool = false) {
+    if item.kind == "machine_update" {
+      env.showAgentStatus()
+      return
+    }
     guard let artifact = item.artifact else { return }
     path.append(.reader(ReaderTarget(
       artifactId: artifact.id, title: artifact.title, version: 0, backTitle: "Inbox", openSheet: sheet,
@@ -298,17 +342,56 @@ struct UpdateInboxCard: View {
   let item: InboxItem
   let onRead: () -> Void
   let onReply: () -> Void
+  var onSnooze: (() -> Void)? = nil
+  var onDone: (() -> Void)? = nil
   /// `false` inside an `OASwipeRow`, which draws the card's chrome.
   var chrome = true
 
   var body: some View {
     OACard(chrome: chrome) {
-      CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
+      HStack(spacing: 6) {
+        CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
+        if onSnooze != nil || onDone != nil {
+          Menu {
+            if let onSnooze {
+              Button(action: onSnooze) { Label("Snooze 1 hour", systemImage: "clock") }
+            }
+            if let onDone {
+              Button(action: onDone) { Label("Mark done", systemImage: "checkmark") }
+            }
+            if item.kind == "machine_update" {
+              Button(action: onRead) { Label("Agents", systemImage: "dot.radiowaves.left.and.right") }
+            } else if item.artifact != nil {
+              Button(action: onRead) { Label("Read", systemImage: "doc.text") }
+            }
+          } label: {
+            Image(systemName: "ellipsis")
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(OA.muted)
+              .frame(minWidth: 28, minHeight: 28)
+              .contentShape(OAHitArea())
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("More actions")
+        }
+      }
       Text(item.artifact?.title ?? item.text)
         .oaText(14.5, 650)
         .foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true)
-      if item.artifact != nil {
+      if item.kind == "machine_update" {
+        if item.artifact != nil {
+          Text(Presentation.inboxBody(for: item, ask: nil))
+            .oaText(13)
+            .foregroundStyle(OA.text2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        HStack {
+          Spacer()
+          Button("Agents", action: onRead).buttonStyle(OAButtonStyle(kind: .accent))
+        }
+        .padding(.top, 2)
+      } else if item.artifact != nil {
         Text(Presentation.inboxBody(for: item, ask: nil))
           .oaText(13)
           .foregroundStyle(OA.text2)
@@ -325,6 +408,10 @@ struct UpdateInboxCard: View {
         }
         .padding(.top, 2)
       }
+    }
+    .accessibilityActions {
+      if let onSnooze { Button("Snooze 1 hour", action: onSnooze) }
+      if let onDone { Button("Mark done", action: onDone) }
     }
   }
 }
