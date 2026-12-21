@@ -10,6 +10,8 @@ import { installHarness, lastClient, wrapper } from "./harness";
 installHarness();
 afterEach(() => {
   vi.restoreAllMocks();
+  for (const key of Object.keys(sessionStorage))
+    if (key.startsWith("oa:watch-check:")) sessionStorage.removeItem(key);
 });
 
 const owner = { kind: "user" as const, id: "owner", me: true, name: "Leo" };
@@ -52,6 +54,7 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "asks.system": true,
       "memory.enabled": true,
       "ai.workspace_reads": true,
+      "ai.assistant_watches": true,
       "design.enabled": true,
       "artifacts.attachments": true,
       "artifacts.esigning": true,
@@ -1272,4 +1275,247 @@ it("refuses a second review or no change", () => {
       }),
     ).container.textContent,
   ).toBe("");
+});
+const limits = { event: "comment", hours: 24, credits: 12 } as const;
+function watchCard(stop = false, pass = false): SystemAsk {
+  const { memoryReview: _, ...base } = fixture(pass);
+  return {
+    ...base,
+    id: "watch_Sw2dL8t7Bc3Yv4Nr",
+    kind: "assistant_watch",
+    ask: {
+      ...base.ask,
+      options: [
+        { id: "approve_once", label: "Approve once", action: "command" },
+        { id: "cancel", label: "Cancel" },
+      ],
+    },
+    watchReview: {
+      name: stop ? "unfollow" : "follow",
+      kind: "page",
+      workspace: "acme.open-artifacts.app",
+      state: "proposal",
+      title: "Release review",
+      taskTitle: "Private task title",
+      destination: "L4qZ7eN8uS6jH3cP",
+      thread: "9Kd3mXc7KpR4tWbZ",
+      prompt: "Summarize blockers",
+      source: "L4qZ7eN8uS6jH3cP",
+      events: stop ? [] : ["comment", "version"],
+      watch: stop
+        ? {
+            id: "Wk9yT7m2Lp5Qb4Ns",
+            event: "comment",
+            expires: "2026-12-21T21:08:00.000Z",
+            cap: 12,
+            used: 3,
+            reserved: 2,
+          }
+        : null,
+    },
+  };
+}
+function completeWatch(card: SystemAsk): SystemAsk {
+  const r = card.watchReview;
+  if (!r) throw Error();
+  return {
+    ...card,
+    ask: {
+      ...card.ask,
+      closed: true,
+      answer: {
+        by: owner,
+        typed: true,
+        at: new Date().toISOString(),
+        optionId: "approve_once",
+        yes: true,
+      },
+    },
+    watchReview: {
+      ...r,
+      state: "completed",
+      ...(r.watch ? {} : { selection: limits }),
+      watch: r.watch ?? {
+        id: "Wk9yT7m2Lp5Qb4Ns",
+        event: "comment",
+        expires: "2026-12-21T21:08:00.000Z",
+        cap: 12,
+        used: 0,
+        reserved: 0,
+      },
+    },
+  };
+}
+function selectLimits() {
+  fireEvent.change(screen.getByLabelText("Event"), {
+    target: { value: "comment" },
+  });
+  fireEvent.change(screen.getByLabelText("Expires in"), {
+    target: { value: "24" },
+  });
+  fireEvent.change(screen.getByLabelText("Total credit cap"), {
+    target: { value: "12" },
+  });
+}
+it.each([
+  "agents.hosted_ai",
+  "ai.assistant_watches",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "ai.tool_search",
+  "asks.system",
+  "other",
+])("hides private watch metadata for %s", (off) => {
+  expect(
+    mount(watchCard(), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe("");
+});
+it("requires every watch limit and confirms only an exact receipt", async () => {
+  const card = watchCard();
+  const submit = vi
+    .spyOn(system, "submitSystemAskAnswer")
+    .mockResolvedValue({ systemAsk: completeWatch(card), result: {} });
+  mount(card);
+  const start = screen.getByRole("button", {
+    name: "Start watch",
+  }) as HTMLButtonElement;
+  expect(start.disabled).toBe(true);
+  expect(
+    screen
+      .getAllByRole("combobox")
+      .map((el) => (el as HTMLSelectElement).value),
+  ).toEqual(["", ""]);
+  selectLimits();
+  for (const cap of ["0", "-1", "1.5", "9e7", "99999999999999999999999"]) {
+    fireEvent.change(screen.getByLabelText("Total credit cap"), {
+      target: { value: cap },
+    });
+    expect(start.disabled).toBe(true);
+  }
+  selectLimits();
+  expect(start.disabled).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.click(start);
+  await screen.findByText("Watching");
+  expect(submit).toHaveBeenCalledWith(
+    card.id,
+    expect.objectContaining({ watch: limits, optionId: "approve_once" }),
+  );
+  expect(screen.getByText("Wk9yT7m2Lp5Qb4Ns")).toBeTruthy();
+});
+it("retains limits after a dismissed passkey and passes edits into a fresh challenge", async () => {
+  const card = watchCard(false, true);
+  const prompt = vi
+    .spyOn(system, "obtainSystemAskPasskeyAssertion")
+    .mockResolvedValue({
+      ok: false,
+      reason: "cancelled",
+      message: "Cancelled",
+    });
+  const submit = vi.spyOn(system, "submitSystemAskAnswer");
+  mount(card);
+  selectLimits();
+  fireEvent.click(screen.getByText("Start watch"));
+  await screen.findByText("Verification cancelled");
+  expect(prompt.mock.calls[0]?.[4]).toEqual(limits);
+  fireEvent.change(screen.getByLabelText("Total credit cap"), {
+    target: { value: "13" },
+  });
+  fireEvent.click(screen.getByText("Start watch"));
+  await waitFor(() =>
+    expect(prompt.mock.calls[1]?.[4]).toEqual({ ...limits, credits: 13 }),
+  );
+  expect(submit).not.toHaveBeenCalled();
+});
+it("checks an uncertain stop by ID without another answer and preserves reservations", async () => {
+  const card = watchCard(true);
+  const submit = vi
+    .spyOn(system, "submitSystemAskAnswer")
+    .mockRejectedValue(new Error("lost"));
+  const read = vi
+    .spyOn(system, "fetchSystemAsk")
+    .mockResolvedValue(completeWatch(card));
+  mount(card);
+  fireEvent.click(screen.getByRole("button", { name: "Stop watch" }));
+  await screen.findByText("Stop not confirmed");
+  fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+  await screen.findByText("Stopped");
+  expect(screen.getByText("3 spent · 2 reserved")).toBeTruthy();
+  expect(read.mock.calls[0]?.[0]).toBe(card.id);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls[0]?.[1].watch).toBeUndefined();
+});
+it("never displays a changed server limit as a successful start", async () => {
+  const card = watchCard();
+  const wrong = completeWatch(card);
+  if (!wrong.watchReview?.selection) throw Error();
+  wrong.watchReview.selection = { ...limits, hours: 168 };
+  vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+    systemAsk: wrong,
+    result: {},
+  });
+  const view = mount(card);
+  selectLimits();
+  fireEvent.click(screen.getByText("Start watch"));
+  await waitFor(() => expect(view.container.textContent).toBe(""));
+});
+it.each([true, false])(
+  "recovers a lost watch answer after reload by ID only, stop=%s",
+  async (stop) => {
+    const card = watchCard(stop);
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockRejectedValue(new Error("lost"));
+    const read = vi
+      .spyOn(system, "fetchSystemAsk")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(completeWatch(card));
+    const first = mount(card);
+    if (!stop) selectLimits();
+    fireEvent.click(
+      screen.getByRole("button", { name: stop ? "Stop watch" : "Start watch" }),
+    );
+    await screen.findByText(
+      stop ? "Stop not confirmed" : "Start not confirmed",
+    );
+    first.unmount();
+    const key =
+      "oa:watch-check:owner:" + (stop ? "stop" : "start") + ":" + card.id;
+    expect(sessionStorage.getItem(key)).toBe(card.id);
+    expect(JSON.stringify(sessionStorage)).not.toContain("Summarize blockers");
+    mount(card);
+    expect(screen.queryByText("Private task title")).toBeNull();
+    expect(screen.queryByLabelText("Event")).toBeNull();
+    const check = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+    check();
+    await screen.findByText("Couldn’t check status. Try again in a moment.");
+    expect(sessionStorage.getItem(key)).toBe(card.id);
+    check();
+    await screen.findByText(stop ? "The watch stopped." : "The watch started.");
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(read.mock.calls.map(([id]) => id)).toEqual([card.id, card.id]);
+    expect(submit).toHaveBeenCalledTimes(1);
+  },
+);
+it("requires a closed server receipt to confirm expiry after reload", async () => {
+  const card = watchCard();
+  const key = "oa:watch-check:owner:start:" + card.id;
+  sessionStorage.setItem(key, card.id);
+  if (!card.watchReview) throw Error();
+  vi.spyOn(system, "fetchSystemAsk")
+    .mockResolvedValueOnce(card)
+    .mockResolvedValue({
+      ...card,
+      ask: { ...card.ask, closed: true },
+      watchReview: { ...card.watchReview, state: "expired" },
+    });
+  mount(card);
+  fireEvent.click(screen.getByText("Check status"));
+  await screen.findByText("Status unknown");
+  expect(sessionStorage.getItem(key)).toBe(card.id);
+  fireEvent.click(screen.getByText("Check status"));
+  await screen.findByText("This request expired without starting a watch.");
+  expect(sessionStorage.getItem(key)).toBeNull();
 });

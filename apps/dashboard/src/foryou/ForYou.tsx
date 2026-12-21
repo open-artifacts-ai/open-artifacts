@@ -37,6 +37,7 @@ import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
 import { InstanceConfigAskCard } from "../inbox/InstanceConfigAskCard";
 import { PrivateReview } from "../inbox/PrivateReview";
+import { useWatchRecovery, WatchRecovery } from "../inbox/WatchRecovery";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
 import { isSendingAsk } from "../viewer/comments/askState";
@@ -439,6 +440,12 @@ function ForYouPanel({
     }
   }, []);
   const readAll = useReadAll();
+  const recover = useWatchRecovery().filter(
+    (m) =>
+      ![...data.needsYou, ...data.later, ...data.updates].some(
+        (x) => x.systemAsk?.id === m.id,
+      ),
+  );
   const opened = [...data.needsYou, ...data.updates, ...data.later].find(
     (x) => x.id === openId && (askComment(x) || heldRequestId(x)),
   );
@@ -535,7 +542,7 @@ function ForYouPanel({
       </button>
     </div>
   ) : null;
-  if (needsYou.length + later.length + updates.length === 0)
+  if (needsYou.length + later.length + updates.length + recover.length === 0)
     return (
       <div data-for-you-panel="" ref={root}>
         {header}
@@ -575,7 +582,25 @@ function ForYouPanel({
           <span id="oa-fy-needs">Needs you</span>
           <span>{needsYou.length}</span>
         </h3>
-        {needsYou.length === 0 ? (
+        {recover.length > 0 && (
+          <ul className="m-0 list-none p-0">
+            {recover.map((m) => (
+              <li
+                key={m.id}
+                className="relative grid grid-cols-[24px_1fr] gap-[9px] border-t border-[var(--oa-divider)] px-3.5 py-2.5 text-[14px]"
+                style={{ boxShadow: "inset 3px 0 0 var(--oa-for-you-gold)" }}
+              >
+                <div className="col-start-2 min-w-0">
+                  <WatchRecovery
+                    marker={m}
+                    terminal={(c) => <PrivateReview systemAsk={c} />}
+                  />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {needsYou.length === 0 && !recover.length ? (
           <p className="m-0 px-[18px] py-4 text-center text-[15.5px] font-semibold">
             Nothing is waiting on you.
           </p>
@@ -848,6 +873,7 @@ function Row({
         x.systemAsk?.kind === "assistant_version_restore" ||
         x.systemAsk?.kind === "assistant_design_undo" ||
         x.systemAsk?.kind === "assistant_ask_change" ||
+        x.systemAsk?.kind === "assistant_watch" ||
         x.systemAsk?.kind === "assistant_access" ||
         x.systemAsk?.kind === "assistant_trash" ||
         x.systemAsk?.kind === "assistant_signature" ||

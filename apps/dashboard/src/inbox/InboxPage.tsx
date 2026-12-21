@@ -211,6 +211,7 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                       x.systemAsk?.kind === "assistant_version_restore" ||
                       x.systemAsk?.kind === "assistant_design_undo" ||
                       x.systemAsk?.kind === "assistant_ask_change" ||
+                      x.systemAsk?.kind === "assistant_watch" ||
                       x.systemAsk?.kind === "assistant_access" ||
                       x.systemAsk?.kind === "assistant_trash" ||
                       x.systemAsk?.kind === "assistant_signature" ||

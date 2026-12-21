@@ -56,6 +56,7 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
     agent: hostedAiAgentAttr(),
     artifactId: newId(),
     threadId: newId(),
+    watchTrigger: newId(),
     githubGrant: hosted ? undefined : "fixture",
     bus: { attempts: 0, sent: 0, replace: true },
     images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
@@ -77,8 +78,7 @@ const pending = new Set([
   "move_folder",
   "bus_role_propose",
   "fetch",
-  "follow",
-  "unfollow",
+
   "propose_reach",
 ]);
 const registry = oaInventory({ docs: true, spaces: true });
@@ -118,7 +118,7 @@ it.each([true, false])(
       [],
     );
     expect(missing.filter((name) => !pending.has(name)).sort()).toEqual(
-      hosted ? [...github].sort() : ["following"],
+      hosted ? [...github].sort() : ["follow", "following", "unfollow"],
     );
     const route = (name: string, args: Record<string, unknown>) =>
       routeTool(ctx, catalog, null, { id: newId(), name, arguments: args });
