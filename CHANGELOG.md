@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.613.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.612.0...v0.613.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show exact personal credits in the comment mention menu ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5601](https://github.com/open-artifacts-ai/open-artifacts/issues/5601)) ([5287d13](https://github.com/open-artifacts-ai/open-artifacts/commit/5287d13981504a831177952f9bc02510c89b160d))
+
 ## [0.612.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.611.0...v0.612.0) (2026-12-21)
 
 
