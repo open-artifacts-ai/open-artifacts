@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.592.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.591.0...v0.592.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind access approvals to atomic one-use receipts ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5556](https://github.com/open-artifacts-ai/open-artifacts/issues/5556)) ([8a53c75](https://github.com/open-artifacts-ai/open-artifacts/commit/8a53c753b323ec5e0b92afe9afa6781334467500))
+
 ## [0.591.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.590.0...v0.591.0) (2026-12-21)
 
 
