@@ -289,7 +289,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   );
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
-      const { viewer, proof } = await open(i.id, "comments.read");
+      const { viewer, proof, who } = await open(i.id, "comments.read");
       if (i.notifyTargets) {
         if (
           viewer.guest ||
@@ -356,7 +356,10 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           viewer,
           i.threadId,
           i.commentId,
-          { withCursor: true },
+          {
+            withCursor: true,
+            ...(t.tokenScope !== "read" ? { settleFor: who } : {}),
+          },
         );
         const n = one.threads[0]?.comments.length ?? 0;
         return threadListResult(

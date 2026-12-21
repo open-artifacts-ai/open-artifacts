@@ -1,5 +1,6 @@
 import {
   AI_CONNECTORS_FLAG,
+  AI_GUARDED_AUTHORING_FLAG,
   AI_TOOL_SEARCH_FLAG,
   HOSTED_AI_FLAG,
   type RuntimeFlags,
@@ -84,6 +85,35 @@ function localCatalog(
           ]
         : [];
     if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
+    if (t.name === "publish_artifact") {
+      const summary =
+        "Create privately in your personal space. For revisions send id and expectedVersion. Prefer unique edits to the entry with only those fields and optional message. Read again after conflicts. No settings, sharing, automatic filing or imports.";
+      if (flags[AI_GUARDED_AUTHORING_FLAG])
+        return [
+          {
+            ...t,
+            summary:
+              summary +
+              " For a complete replacement preserve paths, entry and format. Inline text or base64 only. Slides require a complete text bundle and unchanged notes should be omitted.",
+          },
+        ];
+      const fn = handlers.get(t.name);
+      if (!fn) return [];
+      const properties = fn.parameters.properties as Record<string, unknown>;
+      return [
+        {
+          ...t,
+          summary,
+          schema: () => ({
+            ...fn.parameters,
+            properties: {
+              ...properties,
+              visibility: { type: "string", enum: ["private"] },
+            },
+          }),
+        },
+      ];
+    }
     if (t.name === "edit_doc")
       return [
         { ...t, summary: handlers.get(t.name)?.description ?? t.summary },
@@ -127,6 +157,7 @@ export function turnCatalog(
             description: t.summary,
             parameters:
               t.name === "save_memory" ||
+              t.name === "publish_artifact" ||
               t.name === "edit_doc" ||
               usesMcpRead(t.name)
                 ? inlineParameters(t.schema())

@@ -70,7 +70,7 @@ export const slideFields = {
 
 // Notes go directly from the authorized storage read into the version write.
 // Neither the model nor the tool result receives existing private notes.
-export async function publishSlides(
+export async function prepareSlides(
   ctx: HostedAiToolContext,
   raw: Record<string, unknown>,
 ) {
@@ -189,13 +189,21 @@ export async function publishSlides(
   const plan = PublishToolInputSchema.parse(
     input.id ? input : { ...input, visibility: "private" },
   );
+  return { plan, user };
+}
+
+export async function publishSlides(
+  ctx: HostedAiToolContext,
+  raw: Record<string, unknown>,
+) {
+  const { plan, user } = await prepareSlides(ctx, raw);
   const result = await publish(
-    env,
+    ctx.env,
     user,
     plan,
     ctx.agent,
     ctx.exec,
-    input.id ? "version" : "any",
+    plan.id ? "version" : "any",
   );
   const { id, version, url } = result;
   ctx.effects.published.push({ id, version, url });
