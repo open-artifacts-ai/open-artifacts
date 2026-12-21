@@ -191,25 +191,29 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     toolConfig("artifact_data_set"),
     (i) =>
       guard(async () => {
+        const create = t.agent?.hosted ? t.assistantCreateRecord : undefined;
+        if (t.agent?.hosted && !create)
+          throw new ApiError("not_found", "Not found");
         const { s, creator } = await storeOf(t, i.id, "data.write");
+        if (create && !creator) throw new ApiError("not_found", "Not found");
         await freeDataCap(t.env, s, i.collection, i.docId, true, creator);
-        const touch = await agentTouch(
-          t.env,
-          i.id,
-          t.viewerAgent,
-          true,
-          i.activity,
-        );
+        await create?.claim(i);
+        const touch = create
+          ? undefined
+          : await agentTouch(t.env, i.id, t.viewerAgent, true, i.activity);
         const doc = await runtimeCall(() =>
-          s.set(
-            i.collection,
-            i.docId,
-            i.data,
-            actor,
-            isGuestRole(t.user.role),
-            touch,
-          ),
+          create
+            ? s.createMissingRecord(i.collection, i.docId, i.data, actor)
+            : s.set(
+                i.collection,
+                i.docId,
+                i.data,
+                actor,
+                isGuestRole(t.user.role),
+                touch,
+              ),
         );
+        create?.committed(doc.updatedAt);
         await counted(creator);
         return ok(`Set "${i.docId}" in ${where(i.id, i.collection)}`, doc);
       }),

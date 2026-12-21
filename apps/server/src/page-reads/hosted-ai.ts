@@ -1,4 +1,5 @@
 import { HOSTED_AI_IDENTITY_ID, type Member } from "@oa/shared";
+import { and, eq, isNull } from "drizzle-orm";
 import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
 import {
   callerOf,
@@ -17,6 +18,7 @@ import {
   PLAN_KEY,
   planOfRaw,
 } from "../billing/plan.js";
+import { artifacts } from "../db/schema.js";
 import type { Env } from "../env.js";
 import type { AnswerTask } from "../runtime/assistant-answer.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -29,7 +31,38 @@ import {
   type RequestCaller,
   requestCallerOf,
 } from "./caller.js";
+import { pageDb } from "./db.js";
+import { distinctGranteeCountSql } from "./grants.js";
 import { type PageProof, pageOf } from "./proof.js";
+import { notSealedPageSql } from "./sealed.js";
+
+// Read ownership, visibility, version and both direct and inherited shares
+// in one statement. The action proof supplies the caller and page.
+export async function assistantPrivateRecordPage(
+  env: Env,
+  proof: PageProof<"view" | "data.write">,
+) {
+  const id = pageOf(proof, proof.action);
+  if (proof.sealed || proof.caller.kind !== "user") return false;
+  const owner = proof.caller.user.id;
+  const [row] = await pageDb(env)
+    .select({ grants: distinctGranteeCountSql() })
+    .from(artifacts)
+    .where(
+      and(
+        eq(artifacts.id, id),
+        eq(artifacts.ownerId, owner),
+        eq(artifacts.spaceId, owner),
+        eq(artifacts.visibility, "private"),
+        eq(artifacts.currentVersion, proof.artifact.currentVersion),
+        eq(artifacts.capabilities, proof.artifact.capabilities),
+        isNull(artifacts.deletedAt),
+        notSealedPageSql(),
+      ),
+    )
+    .limit(1);
+  return row?.grants === 0;
+}
 
 /** A config turn started under another role must restart, including on promotion. */
 export function sameConfigActor(original: RequestCaller, current: Member) {

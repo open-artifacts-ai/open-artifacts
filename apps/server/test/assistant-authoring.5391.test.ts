@@ -20,6 +20,7 @@ import { executeDocEdit } from "../src/ai/mcp-doc.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { executePublish } from "../src/ai/mcp-publish.js";
 import { executeMcpRead } from "../src/ai/mcp-reads.js";
+import { createRecord } from "../src/ai/record-create.js";
 import { routeTool, turnCatalog } from "../src/ai/tool-routing.js";
 import {
   executeHostedAiTool,
@@ -809,6 +810,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       user: ctx.user,
       caller: ctx.caller,
       prompt: "Save this change",
+      artifactId: ctx.artifactId,
       entryPoint: "comment_mention",
       wallClockBudgetMs: 120000,
       now: () => start + clock,
@@ -1857,15 +1859,19 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
     );
   });
-  async function live(dataWriters: "viewers" | "editors" = "editors") {
+  async function live(
+    dataWriters: "viewers" | "editors" = "editors",
+    member = actor,
+    session = cookie,
+  ) {
     const flags = `${on},ai.workspace_reads=true`;
-    const ctx = context(actor, hosted, flags);
+    const ctx = context(member, hosted, flags);
     const viewer = context(other, hosted, flags);
     const route = async (path: string, method: string, body: unknown) => {
       const r = await api(
         app as never,
         path,
-        cookie,
+        session,
         { method, body },
         ctx.env,
       );
@@ -1910,7 +1916,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const update = (input: Record<string, unknown>, who = ctx) =>
       executeHostedAiTool(who, "artifact_data_update", input);
     const current = async () =>
-      (await (await api(app as never, path, cookie, {}, ctx.env)).json()) as {
+      (await (await api(app as never, path, session, {}, ctx.env)).json()) as {
         data: unknown;
       };
     const share = () =>
@@ -1928,6 +1934,222 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       route,
       target,
     };
+  }
+  async function emptyRecord(member = actor, session = cookie) {
+    const l = await live("editors", member, session);
+    const ctx = l.ctx;
+    ctx.env.FLAG_OVERRIDES += ",ai.tool_search=true";
+    ctx.artifactId = l.id;
+    const target = { ...l.target, docId: "second" };
+    const read = async (who = ctx, doc = target) => {
+      const result = await executeMcpRead(who, "artifact_data_get", doc);
+      expect(result.ok).toBe(true);
+      return JSON.parse(String(result.output.content).split("\n")[1] ?? "");
+    };
+    const args = {
+      ...target,
+      expectedVersion: 1,
+      data: { name: "New", cost: 2, active: true },
+    };
+    return { ...l, read, args, target };
+  }
+  it("creates only the current missing record read by the same turn (#5429)", async () => {
+    const { ctx, read, args, target } = await emptyRecord();
+    expect((await createRecord(ctx, args)).ok).toBe(false);
+    expect(await read()).toMatchObject({ doc: null, pageVersion: 1 });
+    expect((await createRecord({ ...ctx }, args)).ok).toBe(false);
+    for (const override of [
+      { id: newId() },
+      { docId: "third" },
+      { collection: "notes" },
+      { expectedVersion: 2 },
+    ]) {
+      expect((await createRecord(ctx, { ...args, ...override })).ok).toBe(
+        false,
+      );
+      expect((await createRecord(ctx, args)).ok).toBe(false);
+      await read();
+    }
+    await read(ctx, { ...target, docId: "first" });
+    expect((await createRecord(ctx, args)).ok).toBe(false);
+    await read();
+    expect(await createRecord(ctx, args)).toMatchObject({
+      ok: true,
+      output: { created: true },
+    });
+    expect((await read()).doc.data).toEqual(args.data);
+    expect(
+      (await createRecord(ctx, { ...args, data: { name: "Changed" } })).ok,
+    ).toBe(false);
+    expect(ctx.effects.workspaceWrites).toBe(1);
+  });
+  it("rejects stale reads, sharing, and out-of-scope creates (#5429)", async () => {
+    const { ctx, read, args, share } = await emptyRecord();
+    await read();
+    ctx.artifactId = newId();
+    expect((await createRecord(ctx, args)).ok).toBe(false);
+    expect(await read()).not.toHaveProperty("pageVersion");
+    ctx.artifactId = args.id;
+    expect((await createRecord(ctx, args)).ok).toBe(false);
+    await read();
+    await share();
+    expect((await createRecord(ctx, args)).ok).toBe(false);
+    expect(await read()).not.toHaveProperty("pageVersion");
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+  });
+  it("refuses a revised page or lost database capability after a missing read (#5429)", async () => {
+    const { ctx, read, route, args } = await emptyRecord();
+    await read();
+    await route(R.versions(args.id), "POST", {
+      format: "html",
+      content: "<p>New head</p>",
+      expectedVersion: 1,
+    });
+    expect((await createRecord(ctx, args)).ok).toBe(false);
+    expect(await read()).toMatchObject({ doc: null, pageVersion: 2 });
+    await route(R.artifact(args.id), "PATCH", { capabilities: { db: false } });
+    expect((await createRecord(ctx, { ...args, expectedVersion: 2 })).ok).toBe(
+      false,
+    );
+    await route(R.artifact(args.id), "PATCH", { capabilities: { db: true } });
+    expect((await read()).doc).toBeNull();
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+  });
+  it("discards the missing read on session revocation and denies shared editors (#5429)", async () => {
+    const account = await login(
+      `record-${newId().toLowerCase()}@x.com`,
+      "member",
+    );
+    const member = await getUser(env, account.userId);
+    if (!member) throw new Error("Missing member");
+    const { ctx, read, args, route, viewer } = await emptyRecord(
+      member,
+      account.cookie,
+    );
+    await route(R.shares(args.id), "PUT", {
+      email: other.email,
+      role: "editor",
+    });
+    viewer.artifactId = args.id;
+    viewer.env.FLAG_OVERRIDES = ctx.env.FLAG_OVERRIDES;
+    expect(await read(viewer)).not.toHaveProperty("pageVersion");
+    expect((await createRecord(viewer, args)).ok).toBe(false);
+    const page = await emptyRecord(member, account.cookie);
+    expect(await page.read()).toMatchObject({ doc: null, pageVersion: 1 });
+    await env.DB.prepare(
+      "update users set session_epoch=session_epoch+1 where id=?",
+    )
+      .bind(member.id)
+      .run();
+    expect((await createRecord(page.ctx, page.args)).ok).toBe(false);
+    expect((await page.read()).doc).toBeNull();
+    expect(page.ctx.effects.workspaceWrites).toBeUndefined();
+  });
+  it("enforces all four flags and bounded scalar records (#5429)", async () => {
+    const { ctx, read, args } = await emptyRecord();
+    const flags = ctx.env.FLAG_OVERRIDES ?? "";
+    const offered = async (c = ctx) =>
+      turnCatalog(c, await runtimeFlags(c.env, c.user), []).allowed.has(
+        "artifact_data_set",
+      );
+    expect(await offered()).toBe(true);
+    expect(await offered({ ...ctx, artifactId: undefined })).toBe(false);
+    for (const f of flags.split(",")) {
+      await read();
+      ctx.env.FLAG_OVERRIDES = flags.replace(f, f.replace("=true", "=false"));
+      expect(await offered()).toBe(false);
+      expect((await createRecord(ctx, {})).output).toEqual({
+        error: "unavailable",
+      });
+      ctx.env.FLAG_OVERRIDES = flags;
+      expect((await createRecord(ctx, args)).ok).toBe(false);
+    }
+    for (const data of [
+      {},
+      [],
+      { value: null },
+      { a: {} },
+      { a: ["z"] },
+      { a: "x".repeat(1025) },
+      { a: "好".repeat(900), b: "好".repeat(900) },
+      { a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1 },
+      JSON.parse('{"__proto__":1,"ok":2}'),
+      { constructor: true },
+    ]) {
+      await read();
+      expect((await createRecord(ctx, { ...args, data })).output).toEqual({
+        error: "bad_request",
+      });
+    }
+    expect((await read()).doc).toBeNull();
+  });
+  it("preserves the first writer when two turns observe the same missing record (#5429)", async () => {
+    const { ctx, read, args } = await emptyRecord();
+    const second = { ...ctx, effects: { ...ctx.effects } };
+    await Promise.all([read(), read(second)]);
+    const writes = [args, { ...args, data: { name: "Competing" } }];
+    const results = await Promise.all([
+      createRecord(ctx, writes[0]),
+      createRecord(second, writes[1]),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect((await read()).doc.data).toEqual(
+      writes[results.findIndex((r) => r.ok)].data,
+    );
+    expect(
+      (ctx.effects.workspaceWrites ?? 0) +
+        (second.effects.workspaceWrites ?? 0),
+    ).toBe(1);
+  });
+  it("denies unbound Assistant sets and keeps ordinary MCP upserts (#5429)", async () => {
+    const { ctx, read, target, args } = await emptyRecord();
+    const flags = await runtimeFlags(ctx.env, actor);
+    const call = (agent: HostedAiToolContext["agent"] | null, data: unknown) =>
+      callRegisteredTool(
+        createServer({
+          env: ctx.env,
+          user: actor,
+          sessionEpoch: 0,
+          agent,
+          flags,
+        }),
+        "artifact_data_set",
+        { ...target, data },
+      );
+    expect(await call(ctx.agent, args.data)).toBeNull();
+    await read();
+    expect(await call(null, args.data)).not.toBeNull();
+    expect(await call(null, { status: "replaced" })).not.toBeNull();
+    expect((await createRecord(ctx, args)).ok).toBe(false);
+    expect((await read()).doc.data).toEqual({ status: "replaced" });
+  });
+  if (hosted) {
+    it("settles a registered create exactly once at cutoff (#5429)", async () => {
+      const { ctx, target, read, args } = await emptyRecord();
+      const { turn, settleTurn, releaseTurn } = await timeoutAfter(
+        ctx,
+        {
+          name: "call_tool",
+          arguments: { name: "artifact_data_get", source: "oa", args: target },
+        },
+        (message) => {
+          const { output } = JSON.parse(message);
+          const { doc, pageVersion } = JSON.parse(
+            output.content.split("\n")[1],
+          );
+          expect(doc).toBeNull();
+          return {
+            name: "artifact_data_set",
+            source: "oa",
+            args: { ...args, expectedVersion: pageVersion },
+          };
+        },
+      );
+      expect((await read()).doc.data).toEqual(args.data);
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(settleTurn).toHaveBeenCalledOnce();
+      expect(releaseTurn).not.toHaveBeenCalled();
+    });
   }
   it("requires a turn snapshot for registered Assistant updates but keeps regular MCP upserts (#5429)", async () => {
     const l = await live();
@@ -2052,6 +2274,16 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     expect(
       await executeHostedAiTool(ctx, "artifact_data_update", input),
     ).toMatchObject({ ok: false, output: { error: "memory_folder" } });
+    const sealed = context(actor, hosted, `${designFlags},ai.tool_search=true`);
+    sealed.artifactId = saved.id;
+    expect(
+      await createRecord(sealed, {
+        ...target,
+        data: { value: true },
+        expectedVersion: 1,
+      }),
+    ).toMatchObject({ ok: false, output: { error: "memory_folder" } });
+    expect(sealed.effects.workspaceWrites).toBeUndefined();
     const stranger = context(other, hosted, designFlags);
     const asOther = async (id: string) =>
       executeHostedAiTool(stranger, "artifact_data_update", { ...input, id });

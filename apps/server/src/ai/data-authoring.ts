@@ -20,10 +20,14 @@ import type { HostedAiToolContext } from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
 const scalar = z.union([z.string().max(1024), z.number(), z.boolean()]);
+export const recordFields = z.record(
+  z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+  scalar,
+);
 const args = ArtifactDataUpdateInputSchema.omit({ activity: true }).extend({
   expectedVersion: z.int().min(1),
   expectedUpdatedAt: z.string().min(1).max(64),
-  patch: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/), scalar),
+  patch: recordFields,
 });
 // Keep the runtime key pattern. Providers accept additionalProperties for
 // dynamic keys but may reject the propertyNames keyword from z.record.
