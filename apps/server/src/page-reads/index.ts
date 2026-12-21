@@ -491,14 +491,14 @@ export {
   applyReviewedAttachment,
 } from "./attachment-change.js";
 
-export { signatureCommitGuard } from "./signature-review.js";
-export {
-  reviewedTrashTarget,
-  trashBatch,
-  type TrashDecision,
-} from "./trash-review.js";
 export {
   reviewedAccess,
   accessBatch,
   type AccessDecision,
 } from "./access-review.js";
+export {
+  reviewedTrashTarget,
+  trashBatch,
+  type TrashDecision,
+} from "./trash-review.js";
+export { signatureCommitGuard } from "./signature-review.js";
