@@ -231,8 +231,7 @@ export async function answerSystemAsk(
   // Never cache hashes of the comments themselves or a passkey assertion.
   const { assertion, ...intentBody } = body;
   const intent = await sha256Hex(JSON.stringify(intentBody));
-  const cached = async (r: SystemRow) => {
-    if (p.source === "restore") await authorize(c, user, r, false);
+  const cached = (r: SystemRow) => {
     if (
       !sameCard(row, r) ||
       !r.resultJson ||
@@ -293,7 +292,9 @@ export async function answerSystemAsk(
           ? result.version
           : undefined;
       await finish(state, version);
-      return cached(await current(c, user, id));
+      const updated = await current(c, user, id);
+      if (p.source === "restore") await authorize(c, user, updated, false);
+      return cached(updated);
     }
     const result = source?.decided?.result ?? (await bound.run(c.env, ctx));
     if (ctx.deferred) {
