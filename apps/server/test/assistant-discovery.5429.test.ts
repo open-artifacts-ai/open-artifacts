@@ -72,7 +72,6 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // Remove each entry when its guarded route lands. New gaps fail this test.
 const pending = new Set([
   "design_undo",
-  "restore_version",
   "attach_artifact",
   "detach_artifact",
   "request_signatures",
@@ -93,7 +92,6 @@ const pending = new Set([
   "remove_ask_slot",
   "bus_role_propose",
   "fetch",
-  "set_status",
   "follow",
   "unfollow",
   "propose_reach",
@@ -131,6 +129,9 @@ it.each([true, false])(
     const missing = registry
       .filter((t) => !catalog.allowed.has(t.name))
       .map((t) => t.name);
+    expect([...pending].filter((name) => catalog.allowed.has(name))).toEqual(
+      [],
+    );
     expect(missing.filter((name) => !pending.has(name)).sort()).toEqual(
       hosted ? [...github].sort() : ["following"],
     );

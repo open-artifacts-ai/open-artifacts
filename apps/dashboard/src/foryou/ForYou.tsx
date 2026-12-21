@@ -36,7 +36,7 @@ import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
 import { InstanceConfigAskCard } from "../inbox/InstanceConfigAskCard";
-import { MemoryReview } from "../inbox/MemoryReview";
+import { PrivateReview } from "../inbox/PrivateReview";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
 import { isSendingAsk } from "../viewer/comments/askState";
@@ -844,9 +844,10 @@ function Row({
             {contextLine(x)}
           </small>
         </div>
-      ) : x.systemAsk?.kind === "assistant_memory_forget" ? (
+      ) : x.systemAsk?.kind === "assistant_memory_forget" ||
+        x.systemAsk?.kind === "assistant_version_restore" ? (
         <div className="min-w-0">
-          <MemoryReview systemAsk={x.systemAsk} />
+          <PrivateReview systemAsk={x.systemAsk} />
         </div>
       ) : instanceConfigOn && x.systemAsk?.kind === "instance_config_change" ? (
         // #5431: Tier 2 / elevated config change with diff and real WebAuthn passkey check.

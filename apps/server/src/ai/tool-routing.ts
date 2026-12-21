@@ -16,6 +16,7 @@ import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { designCreationTool } from "./mcp-design-create.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import { forgetAvailable } from "./memory-forget.js";
+import { restoreAvailable } from "./restore.js";
 import {
   type CatalogTool,
   connectorSource,
@@ -72,6 +73,13 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "mcp" && t.name === "restore_version") {
+      const description =
+        "Request a private Inbox review for an earlier version of this unshared personal page. Only the owner can approve publishing a copy. Do not copy private details into replies.";
+      return ctx.artifactId && restoreAvailable(flags)
+        ? [{ ...t, description, summary: description }]
+        : [];
+    }
     if (t.registry === "memory" && t.name === "forget_memory") {
       const description =
         "Request a one-use private Inbox review for one saved note. Supply only id and expectedVersion. Only its owner can confirm removal. Do not copy private details into replies.";
