@@ -10,7 +10,11 @@ import {
   CommentAuthorSchema,
 } from "./comments.js";
 import { DesignElementKindSchema, DesignLabelSchema } from "./design.js";
-import { DataNameSchema, TokenLabelSchema } from "./schemas.js";
+import {
+  DataNameSchema,
+  DataPatchBodySchema,
+  TokenLabelSchema,
+} from "./schemas.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
 const SameOriginPath = z
@@ -150,12 +154,13 @@ export const RecordRemovalSchema = z.strictObject({
   collection: DataNameSchema,
   docId: DataNameSchema,
   updatedAt: z.iso.datetime({ precision: 3 }),
-  data: z
-    .record(
+  // Check raw keys first. z.record alone drops a JSON "__proto__" key.
+  data: DataPatchBodySchema.pipe(
+    z.record(
       z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/),
       z.union([z.string().max(1024), z.number(), z.boolean()]),
-    )
-    .refine((x) => Object.keys(x).length > 0 && Object.keys(x).length <= 8),
+    ),
+  ).refine((x) => Object.keys(x).length > 0 && Object.keys(x).length <= 8),
 });
 export const UndoLabelSchema = z.strictObject({
   boardId: z.uuid(),
