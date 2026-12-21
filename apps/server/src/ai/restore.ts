@@ -90,7 +90,7 @@ export async function canReviewRestore(env: Env, user: Member, p: Proposal) {
   }
 }
 
-// No routing or Inbox delivery until the private review UI is available.
+// The model can request a private review. Only an interactive owner can approve.
 export async function proposeRestore(
   ctx: HostedAiToolContext,
   raw: Record<string, unknown>,

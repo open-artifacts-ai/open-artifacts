@@ -11,7 +11,7 @@ import {
   submitSystemAskAnswer,
 } from "../api/systemAsks";
 import { useFlag, useMePassiveQuery } from "../api/useFlag";
-import { inboxKey } from "../foryou/api";
+import { inboxKey, useDropItem } from "../foryou/api";
 import { relativeTime } from "../library/time";
 import "../connectors/connectorReview.css";
 import "./memoryReview.css";
@@ -85,29 +85,63 @@ const timestamp = new Intl.DateTimeFormat("en-GB", {
   timeZoneName: "short",
 });
 
-export function MemoryReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
+type Memory = NonNullable<SystemAsk["memoryReview"]>;
+type Restore = NonNullable<SystemAsk["restoreReview"]>;
+function matches(review: Memory | Restore, next: SystemAsk) {
+  if ("pageId" in review) {
+    const r = next.restoreReview;
+    return r &&
+      !next.memoryReview &&
+      r.pageId === review.pageId &&
+      r.currentVersion === review.currentVersion &&
+      r.sourceVersion === review.sourceVersion &&
+      r.sourceAt === review.sourceAt &&
+      r.title === review.title &&
+      r.workspace === review.workspace
+      ? r
+      : undefined;
+  }
+  const r = next.memoryReview;
+  return r &&
+    !next.restoreReview &&
+    r.noteId === review.noteId &&
+    r.version === review.version &&
+    r.title === review.title &&
+    r.scope === review.scope
+    ? r
+    : undefined;
+}
+export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const user = useMePassiveQuery().data?.user?.id;
   const host = useFlag("agents.hosted_ai");
   const search = useFlag("ai.tool_search");
   const author = useFlag("ai.guarded_authoring");
   const system = useFlag("asks.system");
   const memory = useFlag("memory.enabled");
-  const { ask, memoryReview: review } = card;
+  const reads = useFlag("ai.workspace_reads");
+  const { ask } = card;
+  const restore = card.kind === "assistant_version_restore";
+  const review =
+    restore && reads && !card.memoryReview
+      ? card.restoreReview
+      : card.kind === "assistant_memory_forget" && memory && !card.restoreReview
+        ? card.memoryReview
+        : undefined;
   if (
     !host ||
     !search ||
     !author ||
     !system ||
-    !memory ||
     !review ||
     !user ||
-    card.kind !== "assistant_memory_forget" ||
     ask.decider.kind !== "user" ||
     ask.decider.id !== user ||
     !ask.decider.me ||
     ask.options.length !== 2 ||
     !ask.options.some(
-      (o) => o.id === "approve_once" && o.action === "delete",
+      (o) =>
+        o.id === "approve_once" &&
+        o.action === (restore ? "command" : "delete"),
     ) ||
     !ask.options.some((o) => o.id === "cancel" && !o.action)
   )
@@ -120,9 +154,15 @@ function Decision({
   review,
 }: {
   card: SystemAsk;
-  review: NonNullable<SystemAsk["memoryReview"]>;
+  review: Memory | Restore;
 }) {
   const qc = useQueryClient();
+  const drop = useDropItem();
+  const deny = () => {
+    setPhase("denied");
+    // Discard the cached item across the Inbox list, search and bell.
+    drop(`system:${card.id}`);
+  };
   const [phase, setPhase] = useState<State>(review.state);
   const [receipt, setReceipt] = useState<SystemAsk>();
   const [checking, setChecking] = useState(false);
@@ -133,7 +173,7 @@ function Decision({
   const { ask } = card;
   const pass = ask.confirm === "passkey";
   const expires = Date.parse(ask.expiresAt);
-  const state: State = checking
+  const phaseState: State = checking
     ? "checking"
     : phase === "denied"
       ? "denied"
@@ -145,6 +185,18 @@ function Decision({
               now >= expires
             ? "expired"
             : phase;
+  const restore = "pageId" in review;
+  const confirmed = receipt ?? card;
+  const resultVersion = confirmed.restoreReview?.resultVersion;
+  // A positive pick alone only confirms authorization.
+  const state =
+    phaseState === "completed" &&
+    restore &&
+    (!resultVersion ||
+      confirmed.ask.answer?.optionId !== "approve_once" ||
+      !confirmed.ask.answer.yes)
+      ? "unknown"
+      : phaseState;
   const open = [
     "proposal",
     "dismissed",
@@ -178,7 +230,22 @@ function Decision({
       root.current?.focus({ preventScroll: true });
   }, [busy]);
   if (state === "denied") return null;
-  const message = state !== "proposal" ? results[state] : null;
+  const message =
+    state === "proposal"
+      ? null
+      : restore && state === "completed"
+        ? [
+            "Completed",
+            "Action completed",
+            `Published v${review.sourceVersion} as v${resultVersion}. Version ${review.currentVersion} remains in history.`,
+          ]
+        : restore && state === "changed"
+          ? [
+              "Changed",
+              "Review out of date",
+              "The page changed. The original request cannot run.",
+            ]
+          : results[state];
   const style =
     state === "completed"
       ? "success"
@@ -192,20 +259,19 @@ function Decision({
       ? `Expires ${stamp} · ${Math.max(0, Math.ceil((expires - now) / 60000))} min left`
       : state === "expired"
         ? `Expired ${stamp}`
-        : `${timestamp.format(Date.parse(decided ?? card.createdAt))} · Request ${card.id.slice(-4)}`;
+        : timestamp.format(Date.parse(decided ?? card.createdAt)) +
+          (restore ? "" : ` · Request ${card.id.slice(-4)}`);
   const accept = (next: SystemAsk) => {
-    const r = next.memoryReview;
+    const r = matches(review, next);
     if (
       next.id !== card.id ||
       next.kind !== card.kind ||
+      next.ask.decider.kind !== "user" ||
+      !next.ask.decider.me ||
       next.ask.decider.id !== ask.decider.id ||
-      !r ||
-      r.noteId !== review.noteId ||
-      r.version !== review.version ||
-      r.title !== review.title ||
-      r.scope !== review.scope
+      !r
     ) {
-      setPhase("denied");
+      deny();
       return;
     }
     setReceipt(next);
@@ -257,16 +323,20 @@ function Decision({
         );
         if (ac.signal.aborted) return;
         if (!result.ok) {
+          if (
+            result.status === 401 ||
+            result.status === 403 ||
+            result.status === 404
+          )
+            return deny();
           setPhase(
-            result.status === 403 || result.status === 404
-              ? "denied"
-              : result.code === "preview_stale"
-                ? "expired"
-                : result.reason === "cancelled"
-                  ? "dismissed"
-                  : result.reason === "error"
-                    ? "retry"
-                    : "blocked",
+            result.code === "preview_stale"
+              ? "expired"
+              : result.reason === "cancelled"
+                ? "dismissed"
+                : result.reason === "error"
+                  ? "retry"
+                  : "blocked",
           );
           return;
         }
@@ -285,15 +355,13 @@ function Decision({
       });
       if (!ac.signal.aborted) accept(response.systemAsk);
     } catch (error) {
-      if (!ac.signal.aborted)
-        setPhase(
-          error instanceof ApiClientError &&
-            (error.status === 404 || error.status === 403)
-            ? "denied"
-            : challenging
-              ? "retry"
-              : "unknown",
-        );
+      if (ac.signal.aborted) return;
+      if (
+        error instanceof ApiClientError &&
+        [401, 403, 404].includes(error.status)
+      )
+        return deny();
+      setPhase(challenging ? "retry" : "unknown");
     } finally {
       controller.current = null;
       if (!ac.signal.aborted) {
@@ -316,28 +384,70 @@ function Decision({
         </span>
         <small>Assistant · {relativeTime(card.createdAt, now)}</small>
       </header>
-      <h2>Forget this memory?</h2>
-      <p className="label">Private Memory</p>
-      <div className="summary">
-        <div className="target">
-          <span>{open ? "Target" : "Original target"}</span>
-          <b>
-            {review.title} · rev {review.version} · {review.noteId}
-          </b>
-        </div>
-        <div>
-          <span>Scope</span>
-          {review.scope} · One record
-        </div>
-      </div>
-      {open && <p>Assistant will stop using this saved memory.</p>}
+      {restore ? (
+        <>
+          <h2>
+            {open
+              ? `Restore version ${review.sourceVersion}?`
+              : "Restore version"}
+          </h2>
+          <p className="label">{review.workspace} · Owner only</p>
+          <div className="summary">
+            <div>
+              <span>Page</span>
+              <b>{review.title}</b>
+              <br />
+              ID · {review.pageId}
+            </div>
+            <div>
+              <span>Current at review</span>v{review.currentVersion}
+            </div>
+            <div>
+              <span>Source version</span>v{review.sourceVersion} ·{" "}
+              {timestamp.format(Date.parse(review.sourceAt))}
+            </div>
+          </div>
+          {open && (
+            <p>
+              Publish a copy of v{review.sourceVersion} as the latest version.
+              Edits made after v{review.sourceVersion} will remain in history.
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          <h2>Forget this memory?</h2>
+          <p className="label">Private Memory</p>
+          <div className="summary">
+            <div className="target">
+              <span>{open ? "Target" : "Original target"}</span>
+              <b>
+                {review.title} · rev {review.version} · {review.noteId}
+              </b>
+            </div>
+            <div>
+              <span>Scope</span>
+              {review.scope} · One record
+            </div>
+          </div>
+          {open && <p>Assistant will stop using this saved memory.</p>}
+        </>
+      )}
       {message && (
         <div role="status" className={`result ${style}`}>
           <strong>{message[1]}</strong>
           <p>{message[2]}</p>
         </div>
       )}
-      <div className="expiry">{trace}</div>
+      <div className="expiry">
+        {trace}
+        {restore && (
+          <>
+            <br />
+            Request {card.id.replace(/^restore_/, "")}
+          </>
+        )}
+      </div>
       <div className="only label">
         <svg aria-hidden="true" viewBox="0 0 20 20">
           <rect x="4" y="8" width="12" height="10" rx="2" />

@@ -63,6 +63,7 @@ import {
 } from "./meter-types.js";
 import { isModel } from "./models.js";
 import { createRecord } from "./record-create.js";
+import { proposeRestore } from "./restore.js";
 import {
   localTools,
   routeTool,
@@ -901,6 +902,13 @@ export async function runHostedAiTurn(
           )
         ) {
           content = "A new user request is required before making changes.";
+        } else if (
+          route?.kind === "local" &&
+          action.name === "restore_version"
+        ) {
+          content = serializeToolResult(
+            await proposeRestore(ctx, action.arguments),
+          );
         } else if (route?.kind === "local" && action.name === "forget_memory") {
           content = serializeToolResult(
             await proposeForget(ctx, action.arguments),
