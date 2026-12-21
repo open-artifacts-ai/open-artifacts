@@ -104,6 +104,7 @@ export type McpContext = {
   };
   /** Bound only by the interactive one-use restore decision. */
   assistantRestoreId?: string;
+  assistantUndoId?: string;
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
@@ -112,6 +113,10 @@ export type McpContext = {
   oauthScopes?: readonly string[];
   /** Single-use source page for the private role proposal. */
   assistantRole?: { claim(): string; committed(): void };
+  assistantMove?: {
+    claim(name: string, page?: string): Promise<void>;
+    committed(): void;
+  };
   /** Server-only, single invocation binding for hosted configuration calls. */
   assistantConfig?: {
     claim(name: string): Promise<{ afterRead: boolean }>;

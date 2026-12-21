@@ -87,7 +87,7 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
-  } else if (p.source === "restore") {
+  } else if (p.source === "restore" || p.source === "undo") {
     const { canReviewRestore } = await import("../ai/restore.js");
     if (!(await canReviewRestore(c.env, user, p))) missing();
   } else if (p.source === "forget") {
@@ -128,7 +128,8 @@ export async function getSystemAsk(c: RequestContext, id: string) {
   const card = systemCard(row, user);
   if (
     card.memoryReview?.state === "expired" ||
-    card.restoreReview?.state === "expired"
+    card.restoreReview?.state === "expired" ||
+    card.undoReview?.state === "expired"
   )
     return card;
   if (row.status === "expired") missing();
@@ -195,7 +196,8 @@ export async function answerSystemAsk(
     !legacy &&
     p.source !== "held" &&
     p.source !== "forget" &&
-    p.source !== "restore"
+    p.source !== "restore" &&
+    p.source !== "undo"
   ) {
     const key =
       p.source === "stream"
@@ -262,13 +264,15 @@ export async function answerSystemAsk(
       await verifySystemAskPick(c.env, user.id, id, pick, assertion, now);
     }
     if (
-      (p.source === "forget" || p.source === "restore") &&
+      (p.source === "forget" ||
+        p.source === "restore" ||
+        p.source === "undo") &&
       !bound.cancelling
     ) {
       if (legacy || source?.decided) conflict();
       if (!p.passkey) {
         const check =
-          p.source === "restore"
+          p.source === "restore" || p.source === "undo"
             ? (await import("../ai/restore.js")).verifyRestore
             : (await import("../ai/memory-forget.js")).needsVerification;
         if (await check(c.env, user)) conflict();
@@ -286,14 +290,15 @@ export async function answerSystemAsk(
           ? result.state
           : "unknown";
       const version =
-        p.source === "restore" &&
+        (p.source === "restore" || p.source === "undo") &&
         state === "completed" &&
         typeof result.version === "number"
           ? result.version
           : undefined;
       await finish(state, version);
       const updated = await current(c, user, id);
-      if (p.source === "restore") await authorize(c, user, updated, false);
+      if (p.source === "restore" || p.source === "undo")
+        await authorize(c, user, updated, false);
       return cached(updated);
     }
     const result = source?.decided?.result ?? (await bound.run(c.env, ctx));

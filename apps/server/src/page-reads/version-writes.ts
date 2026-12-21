@@ -423,6 +423,7 @@ export type DesignReceipt = {
 type DesignWrite = {
   plan: Plan;
   authority?: NativeAuthority;
+  assistantUndoId?: string;
   restoreProof?: PageProof<"restore">;
 } & (
   | { creationId?: string; receipt: DesignReceipt; restoredFrom?: never }
@@ -883,6 +884,42 @@ export async function publishNative(
       paths: plan.files.map((f) => f.path),
     });
     refuseMemoryCaps({ ...capabilities, ...input.capabilities });
+  }
+  if (design?.authority) {
+    const state = nativeAuthorityOf(design.authority);
+    const command = state.command;
+    if (state.agent?.hosted && command && "version" in command) {
+      if (
+        !design.assistantUndoId ||
+        !state.proof ||
+        !agent?.hosted ||
+        state.agent.via ||
+        !expected
+      )
+        throw notFound();
+      const { approvedRestore } = await import("./restore-review.js");
+      const approved = await approvedRestore(
+        env,
+        state.proof,
+        command.version,
+        design.assistantUndoId,
+        command.requestId,
+      );
+      if (
+        !approved ||
+        approved.version !== expected ||
+        state.id !== id ||
+        state.requestId !== command.requestId
+      )
+        throw notFound();
+      cas = {
+        before: [
+          (cas?.before[0] ?? "") + approved.guard[0],
+          [...(cas?.before[1] ?? []), ...approved.guard[1]],
+        ],
+        after: cas?.after ?? ["", []],
+      };
+    } else if (design.assistantUndoId) throw notFound();
   }
   if (design?.creationId)
     cas = {
@@ -1558,6 +1595,9 @@ export async function publishNative(
       .prepare("select 1 from artifacts where id = ? and deleted_at is null")
       .bind(id)
       .first();
+    // A non-version predicate (ownership, expiry, metadata) can also
+    // refuse this exact undo. No version was committed.
+    if (live && design?.assistantUndoId) throw notFound();
     if (live && assistantCaller) throw changed();
     if (live && sealedPage) throw memoryShapeRefusal();
     if (live)

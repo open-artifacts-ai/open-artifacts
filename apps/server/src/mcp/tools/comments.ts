@@ -614,6 +614,8 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("withdraw_ask", toolConfig("withdraw_ask"), (i) =>
     guard(async () => {
+      if (t.agent?.hosted || t.agentNow()?.hosted)
+        throw new ApiError("not_found", "Not found");
       const { viewer, who } = await open(i.id, "comments.write");
       const comment = await threadOf(
         withdrawAsk(
@@ -755,6 +757,8 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("remove_ask_slot", toolConfig("remove_ask_slot"), (i) =>
     guard(async () => {
+      if (t.agent?.hosted || t.agentNow()?.hosted)
+        throw new ApiError("not_found", "Not found");
       const out = await removeAskSlot(env, caller, i.id, i.key);
       return ok(
         out.removed

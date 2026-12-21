@@ -62,6 +62,7 @@ import {
   type HostedAiMeter,
 } from "./meter-types.js";
 import { isModel } from "./models.js";
+import { isMove, previewMove } from "./move-preview.js";
 import { createRecord } from "./record-create.js";
 import { proposeRestore } from "./restore.js";
 import {
@@ -953,6 +954,10 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await requestBusRole(ctx, action.arguments),
+          );
+        } else if (route?.kind === "local" && isMove(action.name)) {
+          content = serializeToolResult(
+            await previewMove(ctx, action.name, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "set_status") {
           content = serializeToolResult(

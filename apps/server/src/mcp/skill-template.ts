@@ -165,12 +165,7 @@ const toolCount = (spaces: boolean) => {
 };
 export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/g;
 
-type ToolFlagName =
-  | "docs"
-  | "docCreation"
-  | "slides"
-  | "folders"
-  | "docSuggest";
+type ToolFlagName = "docs" | "docCreation" | "slides" | "folders";
 
 /** Wraps an exact substring in build-time flag markers; throws if TOOL_DEFS drifts. */
 function gateText(
@@ -261,33 +256,6 @@ function gatedToolCopy(
       break;
     case "suggest_folder":
       p = gateText(p, "slides", '|"slides"', "suggest_folder.params(slides)");
-      break;
-    case "edit_doc":
-      d = gateText(
-        d,
-        "docSuggest",
-        " Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`). An image block in a `suggest: true` insert becomes a tracked image insert (an Accept/Reject card).",
-        "edit_doc.description(suggest)",
-      );
-      d = gateText(
-        d,
-        "docSuggest",
-        "; Commenters can submit tracked suggestions with `suggest: true`",
-        "edit_doc.description(commenters)",
-      );
-      d = gateText(
-        d,
-        "docSuggest",
-        "what each operation changed, and (when `suggest: true`) `suggested`, `suggestionIds` and `threadIds`",
-        "edit_doc.description(returns)",
-        "and what each operation changed",
-      );
-      p = gateText(
-        p,
-        "docSuggest",
-        ", `suggest?` boolean",
-        "edit_doc.params(suggest)",
-      );
       break;
   }
   if (FOLDER_GATED_TOOLS.includes(name)) {

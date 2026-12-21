@@ -474,6 +474,7 @@ export async function commitNativeVersion(
   values: {
     source: DesignSource;
     inverse: string;
+    assistantUndoId?: string;
     /** Content-addressed HTML files written with this commit, by served path. */
     htmlBlobs?: Record<string, string>;
   },
@@ -565,6 +566,7 @@ export async function commitNativeVersion(
     {
       design: {
         authority,
+        assistantUndoId: values.assistantUndoId,
         plan: await authoredPlan(
           env,
           id,

@@ -17,6 +17,7 @@ import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { designCreationTool } from "./mcp-design-create.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import { forgetAvailable } from "./memory-forget.js";
+import { isMove, movePreviewTool } from "./move-preview.js";
 import { recordCreationTool } from "./record-create.js";
 import { restoreAvailable } from "./restore.js";
 import {
@@ -75,6 +76,8 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "mcp" && isMove(t.name))
+      return movePreviewTool(ctx, flags, t);
     if (t.registry === "mcp" && t.name === "restore_version") {
       const description =
         "Request a private Inbox review for an earlier version of this unshared personal page. Only the owner can approve publishing a copy. Do not copy private details into replies.";

@@ -55,7 +55,7 @@ const snapshot: FlagSnapshot = {
       },
     },
     {
-      key: "library.header_v2",
+      key: "inbox.search_v2",
       default: {
         rules: [
           {
