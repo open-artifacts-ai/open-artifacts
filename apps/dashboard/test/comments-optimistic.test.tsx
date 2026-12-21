@@ -717,16 +717,6 @@ describe("picking an option on an ask shows at once", () => {
     c.querySelector<HTMLButtonElement>(
       `[data-option="${id}"]`,
     ) as HTMLButtonElement;
-  // comments.ask_cards_v2 is GA; tests asserting the legacy card's copy
-  // ("You picked A", Send, "1 of 2 Ready") pin the kill-switch off.
-  const askCardsV2Off = () =>
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "comments.ask_cards_v2": false };
-        return HttpResponse.json(me);
-      }),
-    );
 
   async function pickAndResolve(
     undo: boolean,
@@ -925,7 +915,6 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("shows the pick immediately before the server answers, then reconciles directly from the POST response", async () => {
-    askCardsV2Off();
     let answer: ReturnType<typeof pick> | undefined;
     let resolvePost!: (res: Response) => void;
     let getCount = 0;
@@ -958,7 +947,9 @@ describe("picking an option on an ask shows at once", () => {
     await waitFor(() =>
       expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(within(c).getByText(/You picked A/)).toBeInTheDocument();
+    expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
     expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
     expect(c.querySelector("ul[data-sending]")).not.toBeNull();
 
@@ -971,20 +962,18 @@ describe("picking an option on an ask shows at once", () => {
       resolvePost(HttpResponse.json(serverComment));
     });
     await waitFor(() => expect(c.querySelector("ul[data-sending]")).toBeNull());
-    expect(within(c).getAllByText(/You picked A/)).toHaveLength(1);
+    expect(c.querySelectorAll("[data-decided-tag]")).toHaveLength(1);
+    expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
     expect(getCount).toBeGreaterThanOrEqual(getsBeforeResolve);
     resolveRefetch();
   });
 
-  it("v2 ask card immediately renders decided state on click and reconciles on POST resolve", async () => {
+  it("ask card immediately renders decided state on click and reconciles on POST resolve", async () => {
     let answer: ReturnType<typeof pick> | undefined;
     let resolvePost!: (res: Response) => void;
     server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "comments.ask_cards_v2": true };
-        return HttpResponse.json(me);
-      }),
       http.get(`*${R.comments(OWNED)}`, () =>
         HttpResponse.json(list([ask(answer)])),
       ),
@@ -1001,7 +990,7 @@ describe("picking an option on an ask shows at once", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /List only/ }),
     );
-    // Immediately before POST resolves: v2 decided tag, footer, past-tense header, no needs-you.
+    // Immediately before POST resolves: decided tag, footer, past-tense header, no needs-you.
     await waitFor(() =>
       expect(c.querySelector("[data-decided-tag]")).toHaveTextContent(
         "✓ You decided",
@@ -1025,7 +1014,6 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("changing a pick renders immediately and rolls back to prior pick with error on failure", async () => {
-    askCardsV2Off();
     let resolvePost!: (res: Response) => void;
     serve(() => ask(pick("b")));
     server.use(
@@ -1039,12 +1027,18 @@ describe("picking an option on an ask shows at once", () => {
     );
     mount(viewerPath(OWNED));
     const c = await col();
-    await within(c).findByText(/You picked B/);
+    await waitFor(() =>
+      expect(opt(c, "b").querySelector("[data-decided-tag]")).toHaveTextContent(
+        "✓ You decided",
+      ),
+    );
     fireEvent.click(within(c).getByRole("button", { name: "Change" }));
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
     // Immediately shows the new pick A before POST resolves.
     await waitFor(() =>
-      expect(within(c).getByText(/You picked A/)).toBeInTheDocument(),
+      expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
+        "✓ You decided",
+      ),
     );
     expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
     // Server refuses with 409: rolls back to prior pick B and keeps the error visible.
@@ -1055,7 +1049,9 @@ describe("picking an option on an ask shows at once", () => {
       "The agent already closed this ask, so it can't be changed.",
     );
     await waitFor(() =>
-      expect(within(c).getByText(/You picked B/)).toBeInTheDocument(),
+      expect(opt(c, "b").querySelector("[data-decided-tag]")).toHaveTextContent(
+        "✓ You decided",
+      ),
     );
     expect(opt(c, "b")).toHaveAttribute("aria-pressed", "true");
   });
@@ -1110,7 +1106,6 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("own-words answer renders green decided box immediately and rolls back on error", async () => {
-    askCardsV2Off();
     let resolvePost!: (res: Response) => void;
     serve(() => ask());
     server.use(
@@ -1130,7 +1125,9 @@ describe("picking an option on an ask shows at once", () => {
     const ownBox = c.querySelector("[data-own-words-box]") as HTMLElement;
     const box = within(ownBox).getByRole("textbox");
     fireEvent.change(box, { target: { value: "Use hybrid tabs" } });
-    fireEvent.click(within(ownBox).getByRole("button", { name: "Send" }));
+    fireEvent.click(
+      within(ownBox).getByRole("button", { name: "Decide: my own answer" }),
+    );
 
     // Immediately shows the green own-words decided box before POST resolves.
     await waitFor(() =>
@@ -1156,7 +1153,6 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("rapid pick changes keep the newest pick and never corrupt rollback with stale responses", async () => {
-    askCardsV2Off();
     const pending: Array<(res: Response) => void> = [];
     let currentAnswer: ReturnType<typeof pick> | undefined;
     server.use(
@@ -1178,13 +1174,17 @@ describe("picking an option on an ask shows at once", () => {
       await within(c).findByRole("button", { name: /List only/ }),
     );
     await waitFor(() => expect(pending).toHaveLength(1));
-    expect(within(c).getByText(/You picked A/)).toBeInTheDocument();
+    expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
 
     // Immediately click Change -> B while POST #1 is still in flight (POST #2 in flight)
     fireEvent.click(within(c).getByRole("button", { name: "Change" }));
     fireEvent.click(within(c).getByRole("button", { name: /Side by side/ }));
     await waitFor(() => expect(pending).toHaveLength(2));
-    expect(within(c).getByText(/You picked B/)).toBeInTheDocument();
+    expect(opt(c, "b").querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
 
     // POST #1 settles with Option A while POST #2 is still in flight:
     // UI MUST stay on B (stale response must not overwrite newer click).
@@ -1193,7 +1193,9 @@ describe("picking an option on an ask shows at once", () => {
     await act(async () => {
       pending[0]?.(HttpResponse.json(commentA));
     });
-    expect(within(c).getByText(/You picked B/)).toBeInTheDocument();
+    expect(opt(c, "b").querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
     expect(opt(c, "b")).toHaveAttribute("aria-pressed", "true");
 
     // Now POST #2 fails with 500: rolls back to POST #1's confirmed A (not unanswered!).
@@ -1204,7 +1206,9 @@ describe("picking an option on an ask shows at once", () => {
       "Couldn't send your answer. Try again.",
     );
     await waitFor(() =>
-      expect(within(c).getByText(/You picked A/)).toBeInTheDocument(),
+      expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
+        "✓ You decided",
+      ),
     );
     expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
   });
@@ -1359,7 +1363,6 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("a 409 shows the answer the server has, not ours", async () => {
-    askCardsV2Off();
     let answer: ReturnType<typeof pick> | undefined;
     serve(() => ask(answer));
     server.use(
@@ -1374,8 +1377,12 @@ describe("picking an option on an ask shows at once", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /Side by side/ }),
     );
-    await within(c).findByText(/Sam picked A/);
-    expect(within(c).queryByText(/picked B/)).toBeNull();
+    await waitFor(() =>
+      expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
+        "✓ Sam decided",
+      ),
+    );
+    expect(opt(c, "b").querySelector("[data-decided-tag]")).toBeNull();
   });
 
   it("an ask an old server marks confirm: passkey is answered like any other (#2864)", async () => {

@@ -526,7 +526,6 @@ function Viewer({
     bridge.current?.setShortcuts(shortcuts);
   }, [shortcuts]);
   // #2426 B: where the page's `[data-oa-ask]` slots are, as the frame last said.
-  const liveAsks = useFlag("asks.phase2");
   const [askSlots] = useState(createAskSlotStore);
   const scrollAskSlot = useCallback(
     (marker: ReportedAskSlot, x: number, y: number, mode: number) =>
@@ -2659,7 +2658,6 @@ function Viewer({
       cmtRef.current.enabled ? cmtRef.current : undefined;
     const b = createBridge({
       iframe: el,
-      liveAsks,
       url: src,
       ...latest.current,
       ...agentBridge(agentHost, version),
@@ -2746,7 +2744,6 @@ function Viewer({
     markDirty,
     gone,
     noteUse,
-    liveAsks,
     agentHost,
     askSlots,
   ]);

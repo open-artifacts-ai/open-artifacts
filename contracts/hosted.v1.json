@@ -2751,10 +2751,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "asks.phase2": {
-      "defaultEnabled": true,
-      "tier": "internal"
-    },
     "asks.system": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2773,10 +2769,6 @@
     },
     "bus.send_only": {
       "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "comments.ask_cards_v2": {
-      "defaultEnabled": true,
       "tier": "internal"
     },
     "comments.permalinks": {

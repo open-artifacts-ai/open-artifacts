@@ -96,7 +96,6 @@ type Viewer = { email: string; name: string | null };
 type Theme = "light" | "dark";
 
 export interface BridgeOptions {
-  liveAsks?: boolean;
   /** #5034: Track B supplies these only in an authorized, flag-enabled viewer. */
   agentActionsEnabled?: () => boolean;
   onAgentStatus?: () => Promise<AgentStatus>;
@@ -423,7 +422,7 @@ export function createBridge(opts: BridgeOptions) {
       reply({
         oa: 1,
         type: "shell.protocol",
-        protocol: opts.liveAsks ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
+        protocol: PROTOCOL_VERSION,
       });
   };
   const ok = (rid: string, value: unknown) =>
@@ -1078,11 +1077,7 @@ export function createBridge(opts: BridgeOptions) {
         if (frameProtocol >= PROTOCOL_ASK_SLOTS)
           opts.onAskSlots?.(
             m.slots
-              .filter(
-                (s) =>
-                  !s.kind ||
-                  (opts.liveAsks && frameProtocol >= PROTOCOL_LIVE_ASKS),
-              )
+              .filter((s) => !s.kind || frameProtocol >= PROTOCOL_LIVE_ASKS)
               .slice(0, ASK_SLOTS_MAX),
           );
         break;
