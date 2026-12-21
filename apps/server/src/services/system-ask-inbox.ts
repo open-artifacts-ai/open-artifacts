@@ -5,6 +5,7 @@ import {
   STREAMS_FLAG,
 } from "@oa/shared";
 import { forgetAvailable } from "../ai/memory-forget.js";
+import { canReviewRecord } from "../ai/record-delete.js";
 import { canReviewRestore, restoreAvailable } from "../ai/restore.js";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
@@ -98,7 +99,7 @@ export async function systemInboxItems(
     canConnect(user)
       ? runtimeFlags(env, user, undefined, { allowStale: false })
           .then(async (flags) => {
-            const [memory, restores, undos] = await Promise.all([
+            const [memory, restores, undos, removals] = await Promise.all([
               forgetAvailable(flags)
                 ? pendingSystemRowsByKind(
                     env,
@@ -125,13 +126,24 @@ export async function systemInboxItems(
                     MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
+              restoreAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_record_delete",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
             ]);
             const visible = await Promise.all(
-              [...restores, ...undos]
+              [...restores, ...undos, ...removals]
                 .slice(0, MAX_PENDING_REVISIONS)
                 .map(async (row) => {
                   try {
                     const p = payloadOf(row);
+                    if (p.source === "record")
+                      return (await canReviewRecord(env, user, p)) ? [row] : [];
                     return (p.source === "restore" || p.source === "undo") &&
                       (await canReviewRestore(env, user, p))
                       ? [row]
