@@ -111,6 +111,8 @@ export type McpContext = {
   tokenScope?: TokenScope;
   /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
   oauthScopes?: readonly string[];
+  /** Single-use source page for the private role proposal. */
+  assistantRole?: { claim(): string; committed(): void };
   assistantMove?: {
     claim(name: string, page?: string): Promise<void>;
     committed(): void;
