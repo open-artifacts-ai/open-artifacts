@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.589.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.588.0...v0.589.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind a private record removal to an exact owner decision ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5530](https://github.com/open-artifacts-ai/open-artifacts/issues/5530)) ([1a389b0](https://github.com/open-artifacts-ai/open-artifacts/commit/1a389b0441ba9cbdacf7329482f60ded31423c88))
+* **ai:** route bus role proposals to the owner without exposing a confirmation link ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5529](https://github.com/open-artifacts-ai/open-artifacts/issues/5529)) ([903c85e](https://github.com/open-artifacts-ai/open-artifacts/commit/903c85ef3f046efe1e243cf43cb0955c4ab082d1))
+* **ai:** snapshot private signing requests for owner review ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5545](https://github.com/open-artifacts-ai/open-artifacts/issues/5545)) ([f90e470](https://github.com/open-artifacts-ai/open-artifacts/commit/f90e470ca93755ef7c337e4da00325566af9cf6d))
+
+
+### Bug Fixes
+
+* **ai:** guard Trash previews for private pages and empty personal folders ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5548](https://github.com/open-artifacts-ai/open-artifacts/issues/5548)) ([693d3de](https://github.com/open-artifacts-ai/open-artifacts/commit/693d3de6e3a15f87197f5d1f6f13b4a887681d3a))
+
 ## [0.588.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.587.1...v0.588.0) (2026-12-21)
 
 
