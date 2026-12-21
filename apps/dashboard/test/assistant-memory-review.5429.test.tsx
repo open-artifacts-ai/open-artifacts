@@ -1135,3 +1135,139 @@ it("distinguishes the closed restore window from an expired decision", () => {
   expect(screen.getByText("Restore window closed")).toBeTruthy();
   expect(screen.queryByText("Approve once")).toBeNull();
 });
+type AccessChange = NonNullable<SystemAsk["accessReview"]>["change"];
+function accessFixture(
+  change: AccessChange = {
+    kind: "member",
+    email: "alex@example.com",
+    before: "viewer",
+    after: "editor",
+  },
+): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "access_Ma5qT8x3S7pJ6wNr",
+    kind: "assistant_access",
+    ask: {
+      ...base.ask,
+      options: [
+        { id: "approve_once", label: "Approve once", action: "share" },
+        { id: "cancel", label: "Cancel" },
+      ],
+    },
+    accessReview: {
+      change,
+      state: "proposal",
+      workspace: "acme.open-artifacts.app",
+      page: { id: "L4qZ7eN8uS6jH3cP", title: "Launch checklist", version: 12 },
+    },
+  };
+}
+it.each([
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.guarded_authoring",
+  "ai.workspace_reads",
+  "asks.system",
+  "other",
+])("hides access details for %s", (off) => {
+  expect(
+    mount(accessFixture(), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe("");
+});
+for (const change of [
+  {
+    kind: "member",
+    email: "alex@example.com",
+    before: null,
+    after: "commenter",
+  },
+  { kind: "member", email: "alex@example.com", before: "editor", after: null },
+  {
+    kind: "member",
+    email: "alex@example.com",
+    before: "viewer",
+    after: "editor",
+  },
+  { kind: "visibility", before: "private", after: "public" },
+  { kind: "visibility", before: "public", after: "team" },
+  { kind: "visibility", before: "team", after: "private" },
+] as const)
+  it(`confirms ${change.before} to ${change.after} with server status after a lost response`, async () => {
+    const card = accessFixture(change);
+    if (!card.accessReview) throw Error();
+    const receipt: SystemAsk = {
+      ...card,
+      ask: {
+        ...card.ask,
+        closed: true,
+        answer: {
+          by: owner,
+          typed: true,
+          at: new Date().toISOString(),
+          optionId: "approve_once",
+          yes: true,
+        },
+      },
+      accessReview: { ...card.accessReview, state: "completed" },
+    };
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockRejectedValue(new Error("lost"));
+    vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(receipt);
+    const view = mount(card);
+    const text = view.container.textContent;
+    expect(text).toContain(
+      change.kind === "member" ? change.email : "Proposed audience",
+    );
+    if (change.after === "public")
+      expect(text).toContain(
+        "People can forward the link outside your workspace.",
+      );
+    expect(text).toContain("Request Ma5qT8x3S7pJ6wNr");
+    fireEvent.click(screen.getByText("Approve once"));
+    fireEvent.click(await screen.findByText("Check status"));
+    await screen.findByText("Action completed");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).toContain(
+      change.kind === "visibility"
+        ? "Visibility set to " + change.after
+        : change.after
+          ? "Direct role set to"
+          : "Direct access removed.",
+    );
+  });
+it("never displays a completion receipt for a different member", async () => {
+  const card = accessFixture();
+  const other = accessFixture({
+    kind: "member",
+    before: "viewer",
+    after: "editor",
+    email: "other@example.com",
+  });
+  if (!other.accessReview) throw Error();
+  other.accessReview.state = "completed";
+  vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+    systemAsk: other,
+    result: {},
+  });
+  const view = mount(card);
+  fireEvent.click(screen.getByText("Approve once"));
+  await waitFor(() => expect(view.container.textContent).toBe(""));
+});
+it("refuses a second review or no change", () => {
+  const mixed = accessFixture();
+  mixed.trashReview = trashFixture().trashReview;
+  expect(mount(mixed).container.textContent).toBe("");
+  expect(
+    mount(
+      accessFixture({
+        kind: "visibility",
+        before: "private",
+        after: "private",
+      }),
+    ).container.textContent,
+  ).toBe("");
+});
