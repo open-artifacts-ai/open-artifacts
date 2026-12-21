@@ -87,6 +87,7 @@ import {
   mentionToken,
   newProblems,
   nextAskFor,
+  openAsks,
   removeMention,
   settleCommentForDisplay,
   unmatchedMentions,
@@ -3347,9 +3348,20 @@ export function CommentsBody({
   }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
   // Standalone comments exclude only threads actually paired onto a suggestion card.
   const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
-  const askIds = useMemo(
-    () => new Set(asksForMe([...api.ordered, ...api.orphans])),
+  const forMe = useMemo(
+    () => asksForMe([...api.ordered, ...api.orphans]),
     [api.ordered, api.orphans],
+  );
+  const askIds = useMemo(
+    () =>
+      new Set(
+        openAsks(
+          [...api.ordered, ...api.orphans].filter(
+            (t) => !pairedThreadIds.has(t.id),
+          ),
+        ),
+      ),
+    [api.ordered, api.orphans, pairedThreadIds],
   );
   const filter =
     flat && api.showResolved ? "resolved" : asksOnly ? "asks" : "all";
@@ -3595,7 +3607,6 @@ export function CommentsBody({
     return () => observer.disconnect();
   }, [box, onDisplayedThreads, displayedThreads]);
   useEffect(() => () => onDisplayedThreads?.([]), [onDisplayedThreads]);
-  const forMe = [...askIds];
   const stickyRow =
     compact && !decisions && (forMe.length > 0 || resolvedCount > 0);
   // #2118: one composer at a time: a quote open hides the whole-page box
@@ -3734,7 +3745,7 @@ export function CommentsBody({
           !orphans.length &&
           !(showSuggestions && suggestionCards.length) ? (
           <p className={`${TXT} ${MUTED}`}>
-            {filter === "asks" ? "No asks for you." : "No resolved comments."}
+            {filter === "asks" ? "No open asks." : "No resolved comments."}
           </p>
         ) : none ? (
           flat && api.canComment && !draftOpen ? (
