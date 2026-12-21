@@ -436,10 +436,15 @@ describe.each(["draft", "blank", "ask"])(
     it.each([403, 404])(
       "keeps a private response visible after %i and then 402",
       async (status) => {
-        const read = http.get(
-          personal,
-          () => new HttpResponse(null, { status }),
-        );
+        let reads = 0;
+        let release = () => {};
+        const refresh = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const read = http.get(personal, async () => {
+          if (++reads > 1) await refresh;
+          return new HttpResponse(null, { status });
+        });
         const write = vi.fn(() =>
           HttpResponse.json(
             {
@@ -473,6 +478,13 @@ describe.each(["draft", "blank", "ask"])(
         }
         await waitFor(() => expect(submit.disabled).toBe(false));
         fireEvent.click(submit);
+        await screen.findByText("Checking your credits…");
+        release();
+        await waitFor(() => expect(submit.disabled).toBe(false));
+        expect(reads).toBe(2);
+        expect((screen.getByRole("textbox") as HTMLInputElement).disabled).toBe(
+          false,
+        );
         await screen.findByText("Assistant couldn’t complete this request.");
         expect(
           screen.queryByText(

@@ -115,10 +115,17 @@ export function useTurnRefusal(
   prompt: string,
 ) {
   const refused = isCreditsExhaustedError(error);
+  // An in-flight refresh can temporarily leave no data after a 403/404.
+  // Only a confirmed limit replaces the failed submission's error.
+  const balance = credits.personal.balance;
+  const limitShown =
+    credits.personal.enabled &&
+    balance.isSuccess &&
+    balance.data.availableMicroUsd === 0;
   const current =
     credits.active &&
     credits.personal.scoped &&
-    !credits.blocked &&
+    !limitShown &&
     variables?.prompt === prompt.trim();
   useEffect(() => {
     if (refused && !current) reset();
