@@ -102,14 +102,9 @@ export function useNavigationShortcuts(
   navigate: (options: { href: string }) => void,
 ) {
   const enabled = usePaletteEnabled();
-  const decisions = useFlag("asks.phase2");
   const search = useFlag(INBOX_SEARCH_V2_FLAG);
   useEffect(() => {
     if (member && enabled)
-      return listenForNavigation(
-        (href) => navigate({ href }),
-        bus,
-        decisions && search,
-      );
-  }, [member, enabled, bus, decisions, search, navigate]);
+      return listenForNavigation((href) => navigate({ href }), bus, search);
+  }, [member, enabled, bus, search, navigate]);
 }

@@ -108,7 +108,7 @@ describe("Inbox page (#3017)", () => {
     expect(links[1]).toHaveAttribute("href", "/inbox");
     expect(links[1]).toHaveTextContent("Inbox");
     expect(links[1]).toHaveTextContent("3");
-    // #4358: Decisions folded into Inbox; asks.phase2 (GA) adds no rail link.
+    // #4358: Decisions folded into Inbox (no dedicated rail link).
     expect(links[2]).toHaveAttribute("href", "/agents");
     expect(links[2]).toHaveTextContent("Agents");
     expect(
@@ -442,7 +442,6 @@ it("keeps snoozed asks out of the legacy Needs you count", async () => {
   ];
   withInbox(data);
   const me = legacyMe();
-  me.flags["asks.phase2"] = false;
   server.use(
     http.get(`*${R.me}`, () =>
       HttpResponse.json({ ...me, inbox: data.counts }),

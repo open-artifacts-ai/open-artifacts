@@ -1,6 +1,5 @@
 // #3794: weigh-ins sit inside the option box they were made for (mock 72J9 v13,
-// tab "1 Decider"). The pre-v2 cards: comments.ask_cards_v2 is GA, so the
-// spec pins it off (the kill-switch path, still shipped). Asserts the mock's structure and copy; writes shots only
+// tab "1 Decider"). Asserts the mock's structure and copy; writes shots only
 // when DESIGN_SHOTS_DIR is set.
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
@@ -20,7 +19,7 @@ const open = async (page: Page, width: number, theme: "light" | "dark") => {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width, height: 1400 });
   await page.emulateMedia({ colorScheme: theme });
-  await page.goto(`/a/${ID}?mock=deciders&flags=comments.ask_cards_v2=false`);
+  await page.goto(`/a/${ID}?mock=deciders`);
   // On a phone the visible control is "N asks for you" (there is no Comments button).
   await page
     .getByRole("button", { name: width < 600 ? /asks? for you$/ : /^Comments/ })
@@ -55,10 +54,12 @@ for (const width of [1280, 390]) {
       await expect(face).toHaveText("P");
 
       // After picking B: your view sits in B, A keeps full contrast, and the
-      // footer reads "Your view is in. Change".
+      // footer names the decider with Change.
       await box(weigh, "b").click();
       const foot = weigh.locator("[data-ask-answer]");
-      await expect(foot).toHaveText(/^Your view is in\. · Change$/);
+      await expect(foot).toHaveText(
+        /^Your view is in\. Maya Chen decides\.Change$/,
+      );
       await expect(box(weigh, "b").locator("[data-weigh-ins]")).toContainText(
         "You",
       );
@@ -88,7 +89,6 @@ for (const width of [1280, 390]) {
         .getByRole("button")
         .click();
       const done = page.locator("[data-decision-thread]");
-      await done.locator("[data-ask-decided]").click();
       await expect(box(done, "a").locator("[data-weigh-ins]")).toHaveText(
         /^PPriya Nair weighed in$/,
       );
@@ -125,7 +125,6 @@ for (const width of [1280, 390]) {
           .getByRole("button")
           .click();
         const t = page.locator("[data-decision-thread]");
-        await t.locator("[data-ask-decided]").click();
         await expect(t.locator("[data-decided-tag]")).toHaveText(who);
         await expect(t.locator("[data-option] [data-decided-tag]")).toHaveCount(
           1,
@@ -181,7 +180,6 @@ for (const width of [1280, 720, 390]) {
           .getByRole("button")
           .click();
         const done = page.locator("[data-decision-thread]");
-        await done.locator("[data-ask-decided]").click();
         const da = box(done, "a");
         await expect(da.locator("[data-avatar]")).toHaveCount(2);
         const drow = da.locator("[data-weigh-ins]");

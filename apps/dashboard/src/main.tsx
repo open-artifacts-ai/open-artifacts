@@ -1067,7 +1067,7 @@ async function startMocks() {
       params.get("signoff") === "viewers",
     // &signoff=viewers (#3798 audit): the sign-off card as each viewer sees it.
     commentSignoffViewers: params.get("signoff") === "viewers",
-    // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
+    // &flags=design.enabled (#3947): runtime feature flags in Me.flags.
     flags: parseFlagOverrides(params.get("flags") ?? undefined),
     // &flags=labs.early_access=1,memory.enabled=1 (#4336): Settings >
     // Experimental's Always-on limit; &memlimit=10000 a stored override,

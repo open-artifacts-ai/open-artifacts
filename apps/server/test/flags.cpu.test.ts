@@ -55,7 +55,7 @@ const snapshot: FlagSnapshot = {
       },
     },
     {
-      key: "comments.ask_cards_v2",
+      key: "library.header_v2",
       default: {
         rules: [
           {

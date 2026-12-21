@@ -2134,7 +2134,6 @@ function CommentRowContent({
   toggleReaction,
   reactionError,
   allProblems,
-  replyHere,
 }: {
   api: CommentsApi;
   thread: CommentThread;
@@ -2144,8 +2143,6 @@ function CommentRowContent({
   reactionError?: React.ReactNode;
   /** The thread's new delivery problems per comment, computed once in ThreadCard. */
   allProblems: ReturnType<typeof newProblems>;
-  /** #3042: open this thread's reply box (the card focuses it, not its own top). */
-  replyHere: () => void;
 }) {
   const nextAsk = nextAskFor(api, thread.id);
   const storedNotice = useCommentNotice(c.id);
@@ -2229,7 +2226,6 @@ function CommentRowContent({
         thread={thread}
         c={c}
         next={nextAsk ? () => api.reveal(nextAsk) : undefined}
-        reply={api.canComment ? replyHere : undefined}
         openCard={(id) => {
           const to = api.threads.find((x) =>
             x.comments.some((k) => k.id === id),
@@ -2865,7 +2861,6 @@ function ThreadCard({
               reactionError={reactionError(first.id)}
               allProblems={allProblems}
               root
-              replyHere={replyHere}
             />
           </ul>
           {hidden > 0 && (
@@ -2897,7 +2892,6 @@ function ThreadCard({
                   reactionError={reactionError(c.id)}
                   allProblems={allProblems}
                   root={false}
-                  replyHere={replyHere}
                 />
               ))}
             </ul>

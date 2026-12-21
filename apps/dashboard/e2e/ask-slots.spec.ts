@@ -285,7 +285,6 @@ for (const width of [1100, 390]) {
         });
 
       const me = structuredClone(fixtures.me);
-      me.flags["asks.phase2"] = true;
       await page.addInitScript(
         ({ me, id, home }) => {
           let answered = false;
@@ -617,13 +616,7 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
       res.end(JSON.stringify(body));
     };
 
-    // The pre-phase2 placed card ("Open the thread to answer."): asks.phase2
-    // is GA, so this test's /me pins it off.
-    if (req.method === "GET" && path === R.me)
-      return json({
-        ...fixtures.me,
-        flags: { ...fixtures.me.flags, "asks.phase2": false },
-      });
+    if (req.method === "GET" && path === R.me) return json(fixtures.me);
     if (req.method === "GET" && path === R.artifact(ID)) return json(landing);
     if (req.method === "GET" && path === R.versions(ID)) return json(versions);
     if (req.method === "GET" && path === R.artifactAgents(ID)) return json([]);
@@ -894,7 +887,7 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     await expect(launchCard).toBeVisible();
     await expect(runbookCard).toBeVisible();
     await expect(launchCard).toContainText("Which layout do we ship?");
-    await expect(launchCard).toContainText("Open the thread to answer.");
+    await expect(launchCard).toContainText("View context in thread");
     await expect(runbookCard).toContainText("Use the new opening runbook?");
 
     // Initial load preserved normal server-cached reads (no Cache-Control bypass).
@@ -973,7 +966,11 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     launch.status = "open";
     launch.resolvedBy = null;
     launch.resolvedAt = null;
-    launch.comments[0].ask = { ...launch.comments[0].ask, closed: false };
+    launch.comments[0].ask = {
+      ...launch.comments[0].ask,
+      closed: false,
+      answer: undefined,
+    };
 
     const reconnectRefetch = nextBypassAskSlots();
     // RFC 6455 close frame with status code 4408 (0x1138 = EVENTS_TTL_CLOSE).
@@ -985,7 +982,10 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
       }
     }
     await reconnectRefetch;
-    await expect(launchCard).toContainText("Open the thread to answer.", {
+    await expect(launchCard).not.toContainText("Decided:", {
+      timeout: 2500,
+    });
+    await expect(launchCard).toContainText("View context in thread", {
       timeout: 2500,
     });
   } finally {

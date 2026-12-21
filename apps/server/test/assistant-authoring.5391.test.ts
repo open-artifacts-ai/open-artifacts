@@ -2197,6 +2197,30 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         (second.effects.workspaceWrites ?? 0),
     ).toBe(1);
   });
+  it("refuses direct Assistant deletion while ordinary MCP can delete (#5429)", async () => {
+    const { ctx, target, read, args } = await emptyRecord();
+    await read();
+    expect((await createRecord(ctx, args)).ok).toBe(true);
+    const flags = await runtimeFlags(ctx.env, actor);
+    const call = (agent: HostedAiToolContext["agent"] | null) =>
+      callRegisteredTool(
+        createServer({
+          env: ctx.env,
+          user: actor,
+          sessionEpoch: 0,
+          agent,
+          flags,
+        }),
+        "artifact_data_delete",
+        target,
+      );
+    expect(await call(ctx.agent)).toBeNull();
+    expect((await read()).doc.data).toEqual(args.data);
+    expect((await call(null))?.structuredContent).toMatchObject({
+      deleted: true,
+    });
+    expect((await read()).doc).toBeNull();
+  });
   it("denies unbound Assistant sets and keeps ordinary MCP upserts (#5429)", async () => {
     const { ctx, read, target, args } = await emptyRecord();
     const flags = await runtimeFlags(ctx.env, actor);

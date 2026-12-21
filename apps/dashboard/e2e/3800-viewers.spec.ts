@@ -91,7 +91,7 @@ for (const [viewer, fixture, extra, mayPick] of VIEWERS)
           await page.setViewportSize({ width: w, height: 1800 });
           await page.emulateMedia({ colorScheme: theme });
           await page.goto(
-            `/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=comments.ask_cards_v2&barsas=${fixture}-${state}${extra}${w >= 600 ? "&panel=open&tab=comments" : ""}`,
+            `/a/Cd5fGhJkLm6nPqRs?mock=deciders&barsas=${fixture}-${state}${extra}${w >= 600 ? "&panel=open&tab=comments" : ""}`,
           );
           if (w < 600)
             await page
@@ -113,7 +113,7 @@ for (const [viewer, fixture, extra, mayPick] of VIEWERS)
             await expectOptionsUsable(card, mayPick);
             await snap(`${viewer}-${state}-${w}-${theme}`);
           } else {
-            // #3797 (behind comments.ask_cards_v2): a decided ask stays a card, so its options and faces are already visible.
+            // #3797: a decided ask stays a card, so its options and faces are already visible.
             await expectSeededFaces(card);
             // A decided card takes no more picks, whoever looks.
             await expectOptionsUsable(card, false);
@@ -127,7 +127,7 @@ for (const [viewer, fixture, extra, mayPick] of VIEWERS) {
   test(`${viewer} clicks an option`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 1800 });
     await page.goto(
-      `/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=comments.ask_cards_v2&barsas=${fixture}-open${extra}&panel=open&tab=comments`,
+      `/a/Cd5fGhJkLm6nPqRs?mock=deciders&barsas=${fixture}-open${extra}&panel=open&tab=comments`,
     );
     const card = page
       .locator("[data-comment]")

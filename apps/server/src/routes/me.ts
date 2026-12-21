@@ -367,11 +367,8 @@ export function mountMe(app: AppType): void {
   });
 
   // #2456 Phase 2 Slice A: the caller's decisions and open asks across pages.
-  // Gated behind Quonfig `asks.phase2` (fails closed with 404 when off).
   app.get(R.meDecisions, async (c) => {
-    const user = requireUser(c);
-    const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags["asks.phase2"]) throw new ApiError("not_found", "Not found");
+    requireUser(c);
     const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
