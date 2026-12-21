@@ -422,9 +422,19 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           const line = `Updated the settings of ${r.id} in place (still v${r.version}, no new version): ${r.url}`;
           return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
         }
-        const r = await publish(env, user, input, t.agentNow(), t.exec, "any", {
-          viewerAgent: t.viewerAgent,
-        });
+        const agent = t.agentNow();
+        const r = await publish(
+          env,
+          user,
+          input,
+          agent,
+          t.exec,
+          agent?.hosted && input.id ? "version" : "any",
+          {
+            viewerAgent: t.viewerAgent,
+            assistantCaller: agent?.hosted ? t.caller : undefined,
+          },
+        );
         if (r.version === 1) observeDesktopProof(t, "published", r.id);
         const line = `Published ${input.title ? `"${input.title}" ` : ""}${r.id} v${r.version}: ${r.url}`;
         return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
