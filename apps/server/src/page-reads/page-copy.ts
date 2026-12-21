@@ -148,10 +148,6 @@ export async function copyPage(
   requestCallerOf(who);
   if (who.kind !== "user") throw notFound();
   const user = who.user;
-  if (input.folderId !== undefined) {
-    const { isFoldersEnabled } = await import("../services/folders.js");
-    if (!(await isFoldersEnabled(env, who, ctx))) throw notFound();
-  }
   refuseViewOnly(planOfMember(user));
   const access = await accessLevel(env, who, id);
   if (!access) throw notFound();

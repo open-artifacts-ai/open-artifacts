@@ -58,7 +58,6 @@ export function UploadDialog({
   const { features, personalSpaceId, spaces: sharedSpaces } = hosted;
   const spaces = features.includes("spaces");
   const targets = publishTargets(hosted);
-  const foldersOn = useFlag("folders.enabled");
   const [space, setSpace] = useState<string | undefined>(
     initialSpace ?? (folderId ? (personalSpaceId ?? undefined) : undefined),
   );
@@ -75,9 +74,7 @@ export function UploadDialog({
   // Copy from the Design of Record: Personal files at the Library root.
   const spaceName = sharedName ?? (targets.hasChoice ? "Personal" : "Library");
   const rootLabel = `None (${sharedName ?? "Library"} root)`;
-  const folderList = useFolderPickerOptions(shared?.id, {
-    enabled: foldersOn,
-  });
+  const folderList = useFolderPickerOptions(shared?.id);
   // The open folder stays chosen while the list loads, and offered when the
   // list can't show it (e.g. reached through a share).
   const folderOptions =
@@ -207,7 +204,7 @@ export function UploadDialog({
       ...(spaces && space && space !== personalSpaceId
         ? { spaceId: space }
         : {}),
-      ...(foldersOn && targetFolderId ? { folderId: targetFolderId } : {}),
+      ...(targetFolderId ? { folderId: targetFolderId } : {}),
     };
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -373,7 +370,7 @@ export function UploadDialog({
             disabled={busy}
             size="default"
             help={
-              foldersOn && targetFolderName
+              targetFolderName
                 ? `Inherits access from ${targetFolderName}.`
                 : sharedName
                   ? `People in ${sharedName} get access by their role.`
@@ -381,23 +378,21 @@ export function UploadDialog({
             }
           />
         )}
-        {foldersOn && (
-          <FolderPicker
-            value={targetFolderId}
-            onChange={onFolderChange}
-            options={folderOptions}
-            rootLabel={rootLabel}
-            spaceName={spaceName}
-            pending={folderList.pending || folderList.isError}
-            note={resetNote}
-            help={
-              !targets.hasChoice && targetFolderName
-                ? `Inherits access from ${targetFolderName}.`
-                : undefined
-            }
-            disabled={busy}
-          />
-        )}
+        <FolderPicker
+          value={targetFolderId}
+          onChange={onFolderChange}
+          options={folderOptions}
+          rootLabel={rootLabel}
+          spaceName={spaceName}
+          pending={folderList.pending || folderList.isError}
+          note={resetNote}
+          help={
+            !targets.hasChoice && targetFolderName
+              ? `Inherits access from ${targetFolderName}.`
+              : undefined
+          }
+          disabled={busy}
+        />
         {progress && (
           <UploadProgress
             progress={progress}

@@ -6,7 +6,7 @@
 import { devices, expect, type Page, test } from "@playwright/test";
 
 const { defaultBrowserType: _bt, ...IPHONE } = devices["iPhone 14"];
-const ARTIFACT_ID = "Cd5fGhJkLm6nPqRs"; // Landing page (filed in Q4 Launch when folders.enabled)
+const ARTIFACT_ID = "Cd5fGhJkLm6nPqRs"; // Landing page (filed in Q4 Launch when folders=1)
 
 async function measureTitleRename(page: Page) {
   return page.evaluate(() => {
@@ -73,7 +73,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         page,
       }) => {
         const url = withFolder
-          ? `/a/${ARTIFACT_ID}?flags=folders.enabled`
+          ? `/a/${ARTIFACT_ID}?folders=1`
           : `/a/${ARTIFACT_ID}`;
         await page.goto(url);
 
@@ -191,7 +191,7 @@ test.describe("compact boundary viewports (599px, 600px, 601px, 680px with folde
       page,
     }) => {
       await page.setViewportSize({ width, height: 800 });
-      await page.goto(`/a/${ARTIFACT_ID}?flags=folders.enabled`);
+      await page.goto(`/a/${ARTIFACT_ID}?folders=1`);
 
       const bar = page.locator(".oa-vt").first();
       await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
@@ -238,7 +238,7 @@ test.describe("tablet and desktop viewports (>= 768px with folder pill)", () => 
       page,
     }) => {
       await page.setViewportSize({ width, height: 800 });
-      await page.goto(`/a/${ARTIFACT_ID}?flags=folders.enabled`);
+      await page.goto(`/a/${ARTIFACT_ID}?folders=1`);
 
       const bar = page.locator(".oa-vt").first();
       await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();

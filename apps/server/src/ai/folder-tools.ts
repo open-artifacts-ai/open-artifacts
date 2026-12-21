@@ -31,11 +31,7 @@ export function isFolderWrite(name: string): name is Name {
   return Object.hasOwn(tools, name);
 }
 function enabled(flags: RuntimeFlags) {
-  return (
-    flags[HOSTED_AI_FLAG] &&
-    flags[AI_GUARDED_AUTHORING_FLAG] &&
-    flags["folders.enabled"]
-  );
+  return flags[HOSTED_AI_FLAG] && flags[AI_GUARDED_AUTHORING_FLAG];
 }
 const definitions = Object.keys(tools)
   .filter(isFolderWrite)

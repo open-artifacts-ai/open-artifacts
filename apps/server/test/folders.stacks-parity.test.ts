@@ -32,12 +32,6 @@ import { APP, callWorker, MCP_URL, oauthToken } from "./mcp-helpers.js";
 const app = createApp();
 const ON = {
   ...(env as object),
-  FLAG_OVERRIDES: "folders.enabled=true",
-  FEATURES: "spaces",
-} as Env;
-const OFF = {
-  ...(env as object),
-  FLAG_OVERRIDES: "folders.enabled=false",
   FEATURES: "spaces",
 } as Env;
 
@@ -121,109 +115,6 @@ beforeAll(async () => {
 });
 
 describe("Folders Slice 2A — Stacks Parity (#1499)", () => {
-  describe("Feature flag gating (folders.enabled=false)", () => {
-    it("fails closed with 404 on suggest, merge, undo, folderPath, and autoFile when flag is off", async () => {
-      const f1 = await makeFolderApi(ownerCookie, { name: `FlagSrc-${tag}` });
-      const f2 = await makeFolderApi(ownerCookie, { name: `FlagDst-${tag}` });
-
-      const rSuggest = await api(
-        app,
-        R.suggestFolder,
-        ownerCookie,
-        { method: "POST", body: { title: "Roadmap" } },
-        OFF,
-      );
-      expect(rSuggest.status).toBe(404);
-
-      const rMerge = await api(
-        app,
-        R.mergeFolder(f1.id),
-        ownerCookie,
-        { method: "POST", body: { targetFolderId: f2.id } },
-        OFF,
-      );
-      expect(rMerge.status).toBe(404);
-
-      const rUndo = await api(
-        app,
-        R.undoMergeFolder,
-        ownerCookie,
-        { method: "POST", body: { undoToken: "invalid.token" } },
-        OFF,
-      );
-      expect(rUndo.status).toBe(404);
-
-      const rPath = await api(
-        app,
-        R.artifacts,
-        ownerCookie,
-        {
-          method: "POST",
-          body: {
-            title: "Off path",
-            format: "markdown",
-            content: "# hi",
-            folderPath: f1.name,
-          },
-        },
-        OFF,
-      );
-      expect(rPath.status).toBe(404);
-
-      const rAuto = await api(
-        app,
-        R.artifacts,
-        ownerCookie,
-        {
-          method: "POST",
-          body: {
-            title: "Off auto",
-            format: "markdown",
-            content: "# hi",
-            autoFile: true,
-          },
-        },
-        OFF,
-      );
-      expect(rAuto.status).toBe(404);
-    });
-
-    it("MCP suggest_folder returns a clean disabled error when folders.enabled is off", async () => {
-      const { accessToken } = await oauthToken(
-        ownerEmail,
-        "Stacks Agent",
-        { cookie: ownerCookie, userId: ownerId },
-        OFF,
-      );
-      const res = await callWorker(
-        new Request(MCP_URL, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
-            Origin: APP,
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: { name: "suggest_folder", arguments: { title: "RFC" } },
-          }),
-        }),
-        OFF,
-      );
-      expect(res.status).toBe(200);
-      const text = await res.text();
-      const dataLine = text.split("\n").find((l) => l.startsWith("data: "));
-      const body = JSON.parse(dataLine ? dataLine.slice(6) : text) as {
-        result: { isError?: boolean; content: { text: string }[] };
-      };
-      expect(body.result.isError).toBe(true);
-      expect(body.result.content[0]?.text).toMatch(/not enabled/i);
-    });
-  });
-
   describe("Smart folder suggest & auto-filing (with sealed-folder exclusion)", () => {
     let engFolder: Folder;
     let rfcFolder: Folder;
@@ -396,13 +287,6 @@ describe("Folders Slice 2A — Stacks Parity (#1499)", () => {
       });
       expect(ownerOn.folderBreadcrumb?.length).toBe(1);
       expect(ownerOn.folderSealed).toBeUndefined();
-
-      // Owner with flag OFF sees no folder metadata.
-      const ownerOff = (await (
-        await api(app, R.artifact(pageId), ownerCookie, {}, OFF)
-      ).json()) as ArtifactSummary;
-      expect(ownerOff.folder).toBeUndefined();
-      expect(ownerOff.folderBreadcrumb).toBeUndefined();
 
       // Direct page share to otherUser (no folder share): Rule 10 hides folder ref!
       const sh = await api(

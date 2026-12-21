@@ -408,15 +408,12 @@ describe("fix round 3", () => {
       suggestedName: null,
       needsDisplayName: true,
       flags: {
-        "folders.enabled": false,
         "agents.consolidated_view": false,
         "slides.enabled": false,
         "auth.readonly_tokens": false,
         "artifacts.streams": false,
         "artifacts.slug_urls": false,
         "artifacts.esigning": false,
-        "inbox.search_v2": false,
-        "library.header_v2": false,
         "memory.enabled": false,
       },
     };

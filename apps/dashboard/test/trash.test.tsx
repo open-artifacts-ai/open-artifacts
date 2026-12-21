@@ -415,7 +415,7 @@ it.each([
   },
 );
 
-it("paginates trashed folders via folderCursor / nextFolderCursor when folders.enabled is true", async () => {
+it("paginates trashed folders via folderCursor / nextFolderCursor", async () => {
   const gets = calls("GET");
   const f1 = {
     id: "FldTrashOne00001",
@@ -435,30 +435,25 @@ it("paginates trashed folders via folderCursor / nextFolderCursor when folders.e
     purgeAt: "2026-11-22T12:00:00.000Z",
     space: { id: PERSONAL, name: "Personal", personal: true },
   };
-  mountHosted(
-    "/trash",
-    true,
-    (m) => ({ ...m, flags: { ...m.flags, "folders.enabled": true } }),
-    [
-      http.get("*/api/v1/trash", ({ request }) => {
-        const fc = new URL(request.url).searchParams.get("folderCursor");
-        if (fc === "fc2") {
-          return HttpResponse.json({
-            items: [],
-            nextCursor: null,
-            folders: [f2],
-            nextFolderCursor: null,
-          });
-        }
+  mountHosted("/trash", true, undefined, [
+    http.get("*/api/v1/trash", ({ request }) => {
+      const fc = new URL(request.url).searchParams.get("folderCursor");
+      if (fc === "fc2") {
         return HttpResponse.json({
           items: [],
           nextCursor: null,
-          folders: [f1],
-          nextFolderCursor: "fc2",
+          folders: [f2],
+          nextFolderCursor: null,
         });
-      }),
-    ],
-  );
+      }
+      return HttpResponse.json({
+        items: [],
+        nextCursor: null,
+        folders: [f1],
+        nextFolderCursor: "fc2",
+      });
+    }),
+  ]);
   await screen.findByText("Archived Folder One");
   intersect();
   expect(await screen.findByText("Archived Folder Two")).toBeVisible();
