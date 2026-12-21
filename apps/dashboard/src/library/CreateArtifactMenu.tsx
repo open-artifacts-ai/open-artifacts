@@ -459,7 +459,7 @@ export interface CreateArtifactMenuSharedProps {
   folderId?: string;
   /** Folder display name for the bottom context footer ("Creates in <folder>"). */
   folderName?: string;
-  /** Whether the user is allowed to create folders (combined with `folders.enabled` flag). */
+  /** Whether the user is allowed to create folders. */
   canCreateFolder?: boolean;
   /** Called when `docs === "needs_paid"` and an inline DocsGate note is mounted on the page. */
   onGate?: () => void;
@@ -721,7 +721,6 @@ function useCreateArtifactItems(
 ) {
   const slidesEnabled = useFlag("slides.enabled");
   const docsEnabled = useDocsCreationAllowed();
-  const foldersEnabled = useFlag("folders.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
   const [docsGateOpen, setDocsGateOpen] = useState(false);
   const { createDoc, busy: docBusy } = useCreateDoc(props, () =>
@@ -814,11 +813,7 @@ function useCreateArtifactItems(
         },
       });
     }
-    if (
-      foldersEnabled &&
-      props.canCreateFolder !== false &&
-      props.onNewFolder
-    ) {
+    if (props.canCreateFolder !== false && props.onNewFolder) {
       list.push({
         id: "folder",
         group: "secondary",
@@ -835,7 +830,6 @@ function useCreateArtifactItems(
     return list;
   }, [
     canCreateArtifacts,
-    foldersEnabled,
     onSelectClose,
     props.canCreateFolder,
     props.onNewFolder,

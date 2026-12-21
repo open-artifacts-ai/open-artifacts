@@ -51,10 +51,10 @@ async function install(
   const handlers = createHandlers({
     hosted,
     bus,
+    seedFolders: true,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
       "memory.enabled": enabled,
-      "folders.enabled": true,
     },
   });
   const grant = fixtures.oauthClients[0];

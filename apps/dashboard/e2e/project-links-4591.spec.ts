@@ -56,8 +56,8 @@ for (const scheme of ["light", "dark"] as const) {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.emulateMedia({ colorScheme: scheme });
       await fixture(page);
-      const flags = `folders.enabled,folders.project_links${path.startsWith("/agents") ? ",agents.consolidated_view" : ""}`;
-      await page.goto(`${path}?mock=bus&flags=${flags}`);
+      const flags = `folders.project_links${path.startsWith("/agents") ? ",agents.consolidated_view" : ""}`;
+      await page.goto(`${path}?mock=bus&folders=1&flags=${flags}`);
       if (path.startsWith("/agents"))
         await page.getByText("Manage projects", { exact: true }).click();
       const trigger = page.getByRole("button", {

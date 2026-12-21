@@ -28,9 +28,9 @@ function serve({ enabled = true, bus = true, consolidated = false } = {}) {
   server.use(
     ...createHandlers({
       bus,
+      seedFolders: true,
       flags: {
         "memory.enabled": enabled,
-        "folders.enabled": true,
         "agents.consolidated_view": consolidated,
       },
     }),
@@ -293,7 +293,6 @@ it.each(["guest", "restricted", "missing endpoint"])(
           flags: {
             ...fixtures.me.flags,
             "memory.enabled": true,
-            "folders.enabled": true,
           },
           ...(mode === "guest" && {
             user: { ...fixtures.me.user, role: "guest" },

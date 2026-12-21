@@ -486,10 +486,15 @@ export {
   reviewedPlacementGuard,
   withdrawReviewedAsk,
 } from "./ask-change.js";
-
 export {
   reviewedAttachment,
   applyReviewedAttachment,
 } from "./attachment-change.js";
 
 export { signatureCommitGuard } from "./signature-review.js";
+export { reviewedAccess } from "./access-review.js";
+export {
+  reviewedTrashTarget,
+  trashBatch,
+  type TrashDecision,
+} from "./trash-review.js";

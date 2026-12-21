@@ -26,15 +26,15 @@ export const R = {
   systemAskAnswer: (id: string) => `/api/v1/me/system-asks/${seg(id)}/answer`,
   systemAskChallenge: (id: string) =>
     `/api/v1/me/system-asks/${seg(id)}/challenge`,
-  /** GET (InboxSearchQuery) -> InboxSearchResponse (#4145): ACL-scoped GitHub-style inbox search (gated behind `inbox.search_v2`). */
+  /** GET (InboxSearchQuery) -> InboxSearchResponse (#4145): ACL-scoped GitHub-style inbox search. */
   inboxSearch: "/api/v1/inbox/search",
-  /** GET (InboxFacetsQuery) -> InboxFacetsResponse (#4145): top 10 ACL-filtered inbox facet matches with live counts (gated behind `inbox.search_v2`). */
+  /** GET (InboxFacetsQuery) -> InboxFacetsResponse (#4145): top 10 ACL-filtered inbox facet matches with live counts. */
   inboxFacets: "/api/v1/inbox/facets",
-  /** GET -> InboxSavedFiltersResponse; POST InboxSavedFilterCreateBody -> 201 InboxSavedFilter (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  /** GET -> InboxSavedFiltersResponse; POST InboxSavedFilterCreateBody -> 201 InboxSavedFilter (#4145 Slice 2). */
   inboxFilters: "/api/v1/me/inbox/filters",
-  /** PATCH InboxSavedFilterPatchBody -> 200 InboxSavedFilter; DELETE -> 204 (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  /** PATCH InboxSavedFilterPatchBody -> 200 InboxSavedFilter; DELETE -> 204 (#4145 Slice 2). */
   inboxFilter: (id: string) => `/api/v1/me/inbox/filters/${seg(id)}`,
-  /** POST InboxBulkBody -> 200 InboxBulkResponse (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  /** POST InboxBulkBody -> 200 InboxBulkResponse (#4145 Slice 2). */
   inboxBulk: "/api/v1/me/inbox/bulk",
   /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages. */
   meDecisions: "/api/v1/me/decisions",

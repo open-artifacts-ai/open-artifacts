@@ -75,12 +75,10 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
   it("/f/:folderId waits for /me and renders FolderView without ever flashing Page not found", async () => {
     server.use(
       ...createHandlers({
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        seedFolders: true,
       }),
     );
-    const me = deferMe(() =>
-      HttpResponse.json(meWithFlags({ "folders.enabled": true })),
-    );
+    const me = deferMe(() => HttpResponse.json(meWithFlags({})));
     const gets = calls("GET");
     const watcher = watchForNotFound();
     try {
@@ -102,10 +100,11 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
     }
   });
 
-  it("/f/:folderId fails closed to Page not found when a /me refetch returns 500", async () => {
+  it("/memory fails closed to Page not found when a /me refetch returns 500", async () => {
     server.use(
       ...createHandlers({
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": true },
+        seedFolders: true,
       }),
     );
     let requestCount = 0;
@@ -121,7 +120,7 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
       http.get(`*${R.me}`, async () => {
         requestCount += 1;
         if (requestCount === 1) {
-          return HttpResponse.json(meWithFlags({ "folders.enabled": true }));
+          return HttpResponse.json(meWithFlags({ "memory.enabled": true }));
         }
         markRefetchStarted();
         await refetchGate;
@@ -132,16 +131,22 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
       }),
     );
 
-    mount("/f/FldQ4Launch00001");
+    mount("/memory");
     lastClient.setDefaultOptions({ queries: { retry: false } });
 
-    await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Teach your agents how you like to work",
+    });
 
-    // Start a /me refetch; while in flight with cached data, FolderView stays visible.
+    // Start a /me refetch; while in flight with cached data, Memory stays visible.
     const refetch = lastClient.refetchQueries({ queryKey: qk.me });
     await refetchStarted;
     expect(
-      screen.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+      screen.getByRole("heading", {
+        level: 1,
+        name: "Teach your agents how you like to work",
+      }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/page not found/i)).toBeNull();
 
@@ -151,12 +156,12 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
     await screen.findByRole("heading", { level: 1, name: "Page not found" });
   });
 
-  it("/f/:folderId stays empty while loading and fails closed to Page not found when folders.enabled is false", async () => {
+  it("/memory stays empty while loading and fails closed to Page not found when memory.enabled is false", async () => {
     const me = deferMe(() =>
-      HttpResponse.json(meWithFlags({ "folders.enabled": false })),
+      HttpResponse.json(meWithFlags({ "memory.enabled": false })),
     );
     const gets = calls("GET");
-    mount("/f/FldQ4Launch00001");
+    mount("/memory");
     await me.requested;
 
     expect(screen.queryByText(/page not found/i)).toBeNull();
@@ -165,7 +170,12 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
     me.release();
 
     await screen.findByRole("heading", { level: 1, name: "Page not found" });
-    expect(gets.filter((c) => c.path.includes("/folders"))).toEqual([]);
+    expect(
+      screen.queryByRole("heading", {
+        level: 1,
+        name: "Teach your agents how you like to work",
+      }),
+    ).toBeNull();
   });
 
   it("/decisions redirects to decision search without flashing Page not found (#4358)", async () => {

@@ -30,10 +30,6 @@ describe("useFlag (#3947)", () => {
       const { result } = renderHook(() => useFlag(key), { wrapper });
       expect(result.current, key).toBe(ga.has(key));
     }
-    const { result } = renderHook(() => useFlag("folders.enabled"), {
-      wrapper,
-    });
-    expect(result.current).toBe(true);
     const { result: design } = renderHook(() => useFlag("design.enabled"), {
       wrapper,
     });
@@ -45,12 +41,11 @@ describe("useFlag (#3947)", () => {
       ...fixtures.me,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        // kill-switch: a GA flag set off in Quonfig.
-        "folders.enabled": false,
+        "slides.enabled": false,
         "design.enabled": true,
       },
     });
-    const { result } = renderHook(() => useFlag("folders.enabled"), {
+    const { result } = renderHook(() => useFlag("slides.enabled"), {
       wrapper,
     });
     expect(result.current).toBe(false);
@@ -64,8 +59,7 @@ describe("useFlag (#3947)", () => {
     lastClient.setQueryData<Me>(qk.me, {
       ...fixtures.me,
       flags: {
-        "folders.enabled": true,
-        "library.header_v2": false,
+        "design.enabled": true,
         // agents.consolidated_view intentionally absent
       } as Me["flags"],
     });
@@ -73,11 +67,10 @@ describe("useFlag (#3947)", () => {
       wrapper,
     });
     expect(result.current).toBe(false);
-    // A missing GA flag falls back on.
-    const { result: ga } = renderHook(() => useFlag("inbox.search_v2"), {
+    const { result: design } = renderHook(() => useFlag("design.enabled"), {
       wrapper,
     });
-    expect(ga.current).toBe(true);
+    expect(design.current).toBe(true);
   });
 
   describe("fails closed for viewers /me never describes (#4323)", () => {
@@ -90,12 +83,12 @@ describe("useFlag (#3947)", () => {
       );
     };
     // useFlag is passive: mount useMe beside it, as the app does.
-    const both = (key: (typeof GA_RUNTIME_FLAGS)[number]) => () => ({
+    const both = (key: (typeof RUNTIME_FLAGS)[number]) => () => ({
       me: useMe(),
       flag: useFlag(key),
     });
 
-    it("turns every GA flag off for a signed-out viewer (401)", async () => {
+    it("keeps flags off for a signed-out viewer (401)", async () => {
       server.use(
         http.get(`*${R.me}`, () =>
           HttpResponse.json(
@@ -104,7 +97,7 @@ describe("useFlag (#3947)", () => {
           ),
         ),
       );
-      for (const key of GA_RUNTIME_FLAGS) {
+      for (const key of ["design.enabled", "slides.enabled"] as const) {
         const { result } = renderHook(both(key), {
           wrapper: noRetryWrapper(),
         });
@@ -113,7 +106,7 @@ describe("useFlag (#3947)", () => {
       }
     });
 
-    it("turns a GA flag off when /me fails with no data (500)", async () => {
+    it("keeps a flag off when /me fails with no data (500)", async () => {
       server.use(
         http.get(`*${R.me}`, () =>
           HttpResponse.json(
@@ -122,28 +115,31 @@ describe("useFlag (#3947)", () => {
           ),
         ),
       );
-      const { result } = renderHook(both("folders.enabled"), {
+      const { result } = renderHook(both("design.enabled"), {
         wrapper: noRetryWrapper(),
       });
       await waitFor(() => expect(result.current.me.status).toBe("error"));
       expect(result.current.flag).toBe(false);
     });
 
-    it("turns a GA flag off in embed mode", () => {
+    it("keeps a flag off in embed mode", () => {
       setEmbedForTests(true);
-      const { result } = renderHook(() => useFlag("folders.enabled"), {
+      const { result } = renderHook(() => useFlag("design.enabled"), {
         wrapper: noRetryWrapper(),
       });
       expect(result.current).toBe(false);
     });
 
-    it("keeps a GA flag on for a signed-in viewer once /me loads", async () => {
+    it("keeps an enabled flag on for a signed-in viewer once /me loads", async () => {
       server.use(
         http.get(`*${R.me}`, () =>
-          HttpResponse.json({ ...fixtures.me, flags: DEFAULT_RUNTIME_FLAGS }),
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "design.enabled": true },
+          }),
         ),
       );
-      const { result } = renderHook(both("folders.enabled"), {
+      const { result } = renderHook(both("design.enabled"), {
         wrapper: noRetryWrapper(),
       });
       await waitFor(() => expect(result.current.me.status).toBe("authed"));
@@ -172,12 +168,12 @@ describe("useFlagState (#4189)", () => {
         await gate;
         return HttpResponse.json({
           ...fixtures.me,
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": true },
         });
       }),
     );
 
-    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+    const { result } = renderHook(() => useFlagState("memory.enabled"), {
       wrapper: noRetryWrapper(),
     });
     expect(result.current).toBeNull();
@@ -191,12 +187,12 @@ describe("useFlagState (#4189)", () => {
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
           ...fixtures.me,
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": false },
         }),
       ),
     );
 
-    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+    const { result } = renderHook(() => useFlagState("memory.enabled"), {
       wrapper: noRetryWrapper(),
     });
     await waitFor(() => expect(result.current).toBe(false));
@@ -212,7 +208,7 @@ describe("useFlagState (#4189)", () => {
       ),
     );
 
-    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+    const { result } = renderHook(() => useFlagState("memory.enabled"), {
       wrapper: noRetryWrapper(),
     });
     await waitFor(() => expect(result.current).toBe(false));
@@ -234,7 +230,7 @@ describe("useFlagState (#4189)", () => {
       ),
     );
 
-    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+    const { result } = renderHook(() => useFlagState("memory.enabled"), {
       wrapper: noRetryWrapper(),
     });
     await waitFor(() => expect(result.current).toBe(false));
@@ -250,7 +246,7 @@ describe("useFlagState (#4189)", () => {
       ),
     );
 
-    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+    const { result } = renderHook(() => useFlagState("memory.enabled"), {
       wrapper: noRetryWrapper(),
     });
     await waitFor(() => expect(result.current).toBe(false));
@@ -281,7 +277,7 @@ describe("useFlagState (#4189)", () => {
         if (attempt === 1) {
           return HttpResponse.json({
             ...fixtures.me,
-            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": true },
           });
         }
         if (attempt === 2) {
@@ -306,7 +302,7 @@ describe("useFlagState (#4189)", () => {
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
 
-    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+    const { result } = renderHook(() => useFlagState("memory.enabled"), {
       wrapper: customWrapper,
     });
     await waitFor(() => expect(result.current).toBe(true));

@@ -16,7 +16,7 @@ const initials = (n: string) =>
 
 /**
  * The default mock team: no teammates, as on a solo install. The Library
- * header (library.header_v2, GA since #4323) asks for the team on every load,
+ * header asks for the team on every load,
  * and an unserved call is a 502 in the console. The agent-asks mock
  * (teammatesHandlers, registered ahead of this) serves the full list.
  */

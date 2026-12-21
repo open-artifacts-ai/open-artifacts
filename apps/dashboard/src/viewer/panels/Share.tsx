@@ -338,7 +338,6 @@ function ShareV1({
   const space = artifact.space;
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
-  const foldersEnabled = useFlag("folders.enabled");
   const slugEnabled = useFlag("artifacts.slug_urls");
   const memoryEnabled = useFlag("memory.enabled");
   const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
@@ -347,10 +346,9 @@ function ShareV1({
     id,
     people && !memoryLocked,
   );
-  const inheritedRows =
-    foldersEnabled && people
-      ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
-      : [];
+  const inheritedRows = people
+    ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
+    : [];
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
@@ -1028,7 +1026,7 @@ function ShareV1({
             </li>
           ))}
         </ul>
-        {foldersEnabled && people && inheritedShares.hasNextPage && (
+        {people && inheritedShares.hasNextPage && (
           <Button
             type="button"
             variant="outline"
@@ -1042,7 +1040,7 @@ function ShareV1({
               : "Load more folder access"}
           </Button>
         )}
-        {foldersEnabled && people && inheritedShares.isError && (
+        {people && inheritedShares.isError && (
           <div
             role="alert"
             className="flex items-center justify-between gap-2 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"

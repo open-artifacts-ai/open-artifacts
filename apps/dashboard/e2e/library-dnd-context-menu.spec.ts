@@ -6,7 +6,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
-const FLAGS_ON = "flags=folders.enabled";
+const FLAGS_ON = "folders=1";
 const SHOTS_DIR = process.env.OA_4194_SHOTS_DIR;
 const MOCK_HTML = "/tmp/mock-4194-dnd-menu.html";
 

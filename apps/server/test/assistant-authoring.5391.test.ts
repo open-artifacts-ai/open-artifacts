@@ -99,7 +99,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
   const rename = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
     executeHostedAiTool(ctx, "rename_folder", data);
   const docFlags =
-    "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=false,docs.enabled=true,docs.suggesting_and_ask_bar=true";
+    "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=false,docs.enabled=true";
   async function makeDoc(ctx: HostedAiToolContext) {
     const response = await api(
       app as never,
@@ -694,11 +694,10 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     expect(after).not.toContain("👀");
     expect(after).toContain('"status":"open"');
   });
-  it("checks all three gates at discovery and use", async () => {
+  it("checks both gates at discovery and use", async () => {
     for (const flags of [
-      `${on},folders.enabled=false`,
-      "folders.enabled=true,agents.hosted_ai=true",
-      "folders.enabled=true,ai.guarded_authoring=true",
+      "agents.hosted_ai=true",
+      "ai.guarded_authoring=true",
     ]) {
       const ctx = folderContext(actor, flags);
       expect(authoringTools([], await runtimeFlags(ctx.env, actor))).toEqual(
@@ -727,10 +726,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     expect((await make(ctx, { name: "Closed" })).ok).toBe(true);
   });
   it("uses the registered folder inputs for search and rejects a missing name precondition inside MCP (#5429)", async () => {
-    const ctx = folderContext(
-      actor,
-      `${on},folders.enabled=true,ai.tool_search=true`,
-    );
+    const ctx = folderContext(actor, `${on},ai.tool_search=true`);
     const flags = await runtimeFlags(ctx.env, actor);
     const catalog = turnCatalog(ctx, flags, []);
     const found = await routeTool(ctx, catalog, null, {
@@ -781,7 +777,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     ).toMatchObject({ id, name });
     const off = folderContext(
       actor,
-      `${on},folders.enabled=false,ai.tool_search=true`,
+      "agents.hosted_ai=true,ai.tool_search=true",
     );
     expect(
       (

@@ -53,6 +53,7 @@ import { type AuditActor, audit, userActor } from "../services/audit.js";
 import { pageDb } from "./db.js";
 import { type FolderAccess, folderLevel } from "./folders.js";
 import { holdsLiveGrantRaw } from "./grants.js";
+import { type TrashDecision, trashBatch } from "./trash-review.js";
 
 const spacesOn = (env: Env): boolean => featuresOf(env).includes("spaces");
 
@@ -642,6 +643,7 @@ export async function trashFolder(
   user: Member,
   id: string,
   ctx?: Ctx,
+  decision?: TrashDecision,
 ): Promise<{ pages: number }> {
   const { who, folder } = await authorizeFolder(env, user, id, "trash");
   const S = folder.spaceId;
@@ -717,7 +719,11 @@ export async function trashFolder(
       env.DB.prepare(sql).bind(id, T, T, user.id, 0),
     ),
   ];
-  const out = await withRevokeDrain(env, ctx, () => env.DB.batch(stmts));
+  const out = await withRevokeDrain(env, ctx, () =>
+    trashBatch(env, user.id, id, "trash_folder", decision, (guard) =>
+      env.DB.batch([...guard, ...stmts]),
+    ),
+  );
   if (!out[6]?.meta.changes) {
     const now2 = await readFolder(env, id);
     if (!now2 || now2.deletedAt !== null) throw notFound();
@@ -826,8 +832,10 @@ export async function restoreFolder(
   user: Member,
   id: string,
   ctx?: Ctx,
+  decision?: TrashDecision,
 ): Promise<FolderRow> {
   const { who, folder } = await authorizeFolder(env, user, id, "restore");
+  if (decision && folder.deletedAt === null) throw notFound();
   if (folder.deletedAt === null) return folder;
   const S = folder.spaceId;
   const T = folder.deletedAt;
@@ -865,10 +873,18 @@ export async function restoreFolder(
   let out: D1Result[];
   try {
     // page-read-ok: writer the folder restore batch: brings back the rows trashed with this folder after the right check inside the batch
-    out = await env.DB.batch([
-      prep(
-        env,
-        q`update artifacts set
+    out = await trashBatch(
+      env,
+      user.id,
+      id,
+      "restore_folder",
+      decision,
+      (guard) =>
+        env.DB.batch([
+          ...guard,
+          prep(
+            env,
+            q`update artifacts set
             deleted_at = null,
             deleted_via = null,
             updated_at = ${now},
@@ -883,42 +899,49 @@ export async function restoreFolder(
               else slug
             end
           where deleted_via = ${id} and deleted_at = ${T} and space_id = ${S} and ${eligible}`,
-      ),
-      prep(
-        env,
-        q`update versions set text_indexed = 0, index_failed = 0
+          ),
+          prep(
+            env,
+            q`update versions set text_indexed = 0, index_failed = 0
           where (artifact_id, version) in (select a.id, a.current_version from artifacts a where ${mine})`,
-      ),
-      env.DB.prepare(seedSearchWhereSql(mine.sql)).bind(...mine.params),
-      // The folders: the same decision, so a descendant never outlives a
-      // refused root. Evaluated once, before this statement changes a row.
-      prep(
-        env,
-        q`update folders set deleted_at = null, deleted_via = null, updated_at = ${now}
+          ),
+          env.DB.prepare(seedSearchWhereSql(mine.sql)).bind(...mine.params),
+          // The folders: the same decision, so a descendant never outlives a
+          // refused root. Evaluated once, before this statement changes a row.
+          prep(
+            env,
+            q`update folders set deleted_at = null, deleted_via = null, updated_at = ${now}
           where deleted_via = ${id} and deleted_at = ${T} and space_id = ${S} and ${eligible}
           returning id`,
-      ),
-      audit(env, "folder.restore", { type: "folder", id }, userActor(user.id), {
-        spaceId: S,
-        detailSql: {
-          sql: "json_object('pages', (select count(*) from artifacts a where a.folder_id in (select folder_id from folder_paths where ancestor_id = ?) and a.updated_at = ? and a.deleted_at is null))",
-          args: [id, now],
-        },
-        when: { sql: "changes() > 0", args: [] },
-      }),
-      // After the audit (it reads changes() of the folders update): the
-      // guests the trash lapsed whose address holds a live grant again.
-      env.DB.prepare(
-        `insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
+          ),
+          audit(
+            env,
+            "folder.restore",
+            { type: "folder", id },
+            userActor(user.id),
+            {
+              spaceId: S,
+              detailSql: {
+                sql: "json_object('pages', (select count(*) from artifacts a where a.folder_id in (select folder_id from folder_paths where ancestor_id = ?) and a.updated_at = ? and a.deleted_at is null))",
+                args: [id, now],
+              },
+              when: { sql: "changes() > 0", args: [] },
+            },
+          ),
+          // After the audit (it reads changes() of the folders update): the
+          // guests the trash lapsed whose address holds a live grant again.
+          env.DB.prepare(
+            `insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
          select lower(hex(randomblob(16))), ?2, 'user', ?3, 'user.status', 'user', id, null,
            '{"status":"active","cause":"share"}'
          from users where ${LAPSED_GUESTS}`,
-      ).bind(id, now, user.id),
-      env.DB.prepare(
-        `update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2
+          ).bind(id, now, user.id),
+          env.DB.prepare(
+            `update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2
          where ${LAPSED_GUESTS}`,
-      ).bind(id, now),
-    ]);
+          ).bind(id, now),
+        ]),
+    );
   } catch (e) {
     if (isUnique(e)) throw nameTaken();
     throw e;
@@ -929,7 +952,7 @@ export async function restoreFolder(
   );
   if (!rootBack) {
     const now2 = await readFolder(env, id);
-    if (now2 && now2.deletedAt === null) return now2;
+    if (!decision && now2 && now2.deletedAt === null) return now2;
     if (now2?.parentId) {
       const p = await readFolder(env, now2.parentId);
       if (!p || p.deletedAt !== null) throw parentInTrash();

@@ -28,7 +28,7 @@ const enabled = [
   "artifacts.attachments",
   "docs.enabled",
   "design.enabled",
-  "folders.enabled",
+  "folders.bulk_mcp_move",
   "memory.enabled",
 ]
   .map((flag) => `${flag}=true`)
@@ -74,15 +74,11 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 const pending = new Set([
   "trash_folder",
   "restore_folder",
-  "move_artifact_folder",
-  "move_artifacts_folder",
-  "move_folder",
   "share_artifact",
   "unshare_artifact",
   "set_visibility",
   "delete_artifact",
   "undelete_artifact",
-  "bus_role_propose",
   "fetch",
   "follow",
   "unfollow",
