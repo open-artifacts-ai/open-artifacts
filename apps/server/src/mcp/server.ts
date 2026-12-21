@@ -4,6 +4,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import {
+  type ArtifactDataDeleteInput,
   type ArtifactDataSetInput,
   type ArtifactDataUpdateInput,
   type Comment,
@@ -89,6 +90,14 @@ export type McpContext = {
   /** For waitUntil work (search indexing after publish). */
   exec?: Pick<ExecutionContext, "waitUntil">;
   /** A one-use, turn-local record snapshot. Never populated from tool arguments. */
+  assistantDeleteRecord?: {
+    claim(input: ArtifactDataDeleteInput): Promise<{
+      expected: DataDoc & { collection: string };
+      reviewedAt: number;
+      expiresAt: number;
+    }>;
+    committed(): void;
+  };
   assistantCreateRecord?: {
     claim(input: ArtifactDataSetInput): Promise<() => Promise<void>>;
     committed(updatedAt: string): void;

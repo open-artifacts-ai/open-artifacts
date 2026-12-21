@@ -36,6 +36,7 @@ import {
   heldPayload,
   memoryForgetPayload,
   reachLinkPayload,
+  recordPayload,
   restorePayload,
   roleBinding,
   rolePayload,
@@ -284,8 +285,11 @@ const configChange: Handler<
   return { applied: true, operation: e.payload.operation, result: applied };
 };
 
-function revisionEffect<
-  P extends z.infer<typeof restorePayload> | z.infer<typeof undoPayload>,
+function privatePageEffect<
+  P extends
+    | z.infer<typeof restorePayload>
+    | z.infer<typeof undoPayload>
+    | z.infer<typeof recordPayload>,
 >(schema: z.ZodType<P>) {
   return systemEffect(
     schema,
@@ -299,6 +303,12 @@ function revisionEffect<
       const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
       if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
         conflict();
+      if (row.kind === "assistant_record_delete") {
+        const { executeApprovedRemoval } = await import(
+          "../ai/record-delete.js"
+        );
+        return executeApprovedRemoval(env, c.user, row);
+      }
       const { executeApprovedRestore } = await import("../ai/restore.js");
       return executeApprovedRestore(env, c.user, row);
     },
@@ -381,8 +391,9 @@ export const systemEffects = {
     },
     held,
   ),
-  assistant_version_restore: revisionEffect(restorePayload),
-  assistant_design_undo: revisionEffect(undoPayload),
+  assistant_version_restore: privatePageEffect(restorePayload),
+  assistant_design_undo: privatePageEffect(undoPayload),
+  assistant_record_delete: privatePageEffect(recordPayload),
   assistant_memory_forget: systemEffect(
     memoryForgetPayload,
     async (env, actor, p) => {

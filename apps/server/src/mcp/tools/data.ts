@@ -267,18 +267,39 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     toolConfig("artifact_data_delete"),
     (i) =>
       guard(async () => {
-        // A hosted call must never inherit ordinary MCP's unconditional delete.
-        if (t.agent?.hosted) throw new ApiError("not_found", "Not found");
+        const approval = t.agent?.hosted ? t.assistantDeleteRecord : undefined;
+        if (t.agent?.hosted && !approval)
+          throw new ApiError("not_found", "Not found");
         const { s, creator } = await storeOf(t, i.id, "data.write");
+        if (approval && !creator) throw new ApiError("not_found", "Not found");
         await freeDataCap(t.env, s, i.collection, i.docId, false, creator);
-        const touch = await agentTouch(
-          t.env,
-          i.id,
-          t.viewerAgent,
-          true,
-          i.activity,
-        );
-        await runtimeCall(() => s.delete(i.collection, i.docId, actor, touch));
+        if (approval) {
+          const { expected, reviewedAt, expiresAt } = await approval.claim(i);
+          const deleted = await runtimeCall(() =>
+            s.deleteReviewedRecord(
+              i.collection,
+              i.docId,
+              actor,
+              expected,
+              reviewedAt,
+              expiresAt,
+            ),
+          );
+          if (deleted !== true)
+            throw new ApiError("conflict", "Record changed.");
+          approval.committed();
+        } else {
+          const touch = await agentTouch(
+            t.env,
+            i.id,
+            t.viewerAgent,
+            true,
+            i.activity,
+          );
+          await runtimeCall(() =>
+            s.delete(i.collection, i.docId, actor, touch),
+          );
+        }
         await counted(creator);
         return ok(`Deleted "${i.docId}" from ${where(i.id, i.collection)}`, {
           id: i.id,

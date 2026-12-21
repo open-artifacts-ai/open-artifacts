@@ -10,7 +10,7 @@ import {
   CommentAuthorSchema,
 } from "./comments.js";
 import { DesignElementKindSchema, DesignLabelSchema } from "./design.js";
-import { TokenLabelSchema } from "./schemas.js";
+import { DataNameSchema, TokenLabelSchema } from "./schemas.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
 const SameOriginPath = z
@@ -146,6 +146,17 @@ export const MemoryReviewStateSchema = z.enum([
   "unknown",
   "failed",
 ]);
+export const RecordRemovalSchema = z.strictObject({
+  collection: DataNameSchema,
+  docId: DataNameSchema,
+  updatedAt: z.iso.datetime({ precision: 3 }),
+  data: z
+    .record(
+      z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+      z.union([z.string().max(1024), z.number(), z.boolean()]),
+    )
+    .refine((x) => Object.keys(x).length > 0 && Object.keys(x).length <= 8),
+});
 export const UndoLabelSchema = z.strictObject({
   boardId: z.uuid(),
   boardName: DesignLabelSchema,
@@ -166,8 +177,16 @@ export const SystemAskSchema = z.object({
     "assistant_memory_forget",
     "assistant_version_restore",
     "assistant_design_undo",
+    "assistant_record_delete",
   ]),
   createdAt: Iso,
+  recordReview: RecordRemovalSchema.extend({
+    pageId: z.string(),
+    title: z.string(),
+    workspace: z.string(),
+    currentVersion: z.int().positive(),
+    state: MemoryReviewStateSchema,
+  }).optional(),
   undoReview: z
     .strictObject({
       pageId: z.string(),
