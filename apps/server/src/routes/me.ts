@@ -80,6 +80,7 @@ import { systemInboxAccess } from "../services/system-asks.js";
 import { listTeammates } from "../services/teammates.js";
 import { getProfile, type Profile, setDisplayName } from "../services/users.js";
 import { sharingHome } from "../services/xshare-in.js";
+import { addContinuationDetails } from "./inbox-continuations.js";
 import type { AppType } from "./index.js";
 
 /**
@@ -356,14 +357,14 @@ export function mountMe(app: AppType): void {
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
     const flags = await runtimeFlags(c.env, user, execCtx(c));
-    return c.json(
-      await inboxOf(c.env, who, c.req.query("cursor"), {
-        permalinks: flags["comments.permalinks"],
-        excludeMemory: !interactiveSession(c),
-        systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
-        unreadOnly: c.req.query("unread") === "1",
-      }),
-    );
+    const result = await inboxOf(c.env, who, c.req.query("cursor"), {
+      permalinks: flags["comments.permalinks"],
+      excludeMemory: !interactiveSession(c),
+      systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
+      unreadOnly: c.req.query("unread") === "1",
+    });
+    await addContinuationDetails(c, who, result.updates);
+    return c.json(result);
   });
 
   // #2456 Phase 2 Slice A: the caller's decisions and open asks across pages.

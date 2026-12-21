@@ -268,14 +268,28 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await expect(bottomBar).toBeVisible();
 
-      // Verify 40px+ touch targets and zero clipping inside 390px viewport.
+      // Verify compact 28px faces with 44px transparent vertical touch targets and zero clipping inside 390px viewport.
       const askTrigger = bottomBar.locator("[data-ask-trigger]");
       const boldBtn = bottomBar.locator("[data-tool='bold']");
       const triggerBox = await askTrigger.boundingBox();
       const boldBox = await boldBtn.boundingBox();
-      expect(triggerBox?.height ?? 0).toBeGreaterThanOrEqual(40);
-      expect(boldBox?.height ?? 0).toBeGreaterThanOrEqual(40);
-      expect(boldBox?.width ?? 0).toBeGreaterThanOrEqual(40);
+      expect(triggerBox?.height ?? 0).toBe(28);
+      expect(boldBox?.height ?? 0).toBe(28);
+      expect(boldBox?.width ?? 0).toBe(28);
+      for (const control of [askTrigger, boldBtn]) {
+        expect(
+          await control.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [-7, 7].every((dy) => {
+              const hit = document.elementFromPoint(
+                r.x + r.width / 2,
+                dy < 0 ? r.top + dy : r.bottom + dy,
+              );
+              return hit === el || el.contains(hit);
+            });
+          }),
+        ).toBe(true);
+      }
       const pillBox = await bottomBar.boundingBox();
       expect(pillBox).not.toBeNull();
       if (pillBox) {
@@ -285,13 +299,38 @@ for (const scheme of ["light", "dark"] as const) {
       await expectNoHorizontalOverflow(page);
       await snap(page, `s2-mobile-${scheme}-bottom-bar`);
 
-      // Open Ask Agent on mobile 390px and verify input/send touch targets and zero overflow.
+      // Open Ask Agent on mobile 390px and verify input/target/send touch targets and zero overlap/overflow.
       await askTrigger.click();
       const composer = page.locator("[data-ask-composer]");
       await expect(composer).toBeVisible();
+      const targetBtn = composer.locator(".oa-ask-target");
+      const askInput = composer.locator(".oa-ask-input");
       const sendBtn = composer.locator("[data-ask-send]");
-      const sendBox = await sendBtn.boundingBox();
-      expect(sendBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+      expect((await targetBtn.boundingBox())?.height ?? 0).toBe(28);
+      expect((await sendBtn.boundingBox())?.height ?? 0).toBe(28);
+      await askInput.fill("Check touch targets");
+      for (const control of [targetBtn, sendBtn]) {
+        expect(
+          await control.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [-7, 7].every((dy) => {
+              const hit = document.elementFromPoint(
+                r.x + r.width / 2,
+                dy < 0 ? r.top + dy : r.bottom + dy,
+              );
+              return hit === el || el.contains(hit);
+            });
+          }),
+        ).toBe(true);
+      }
+      expect(
+        await askInput.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.top + 1);
+          return hit === el || el.contains(hit);
+        }),
+      ).toBe(true);
+      await askInput.fill("");
       await expectNoHorizontalOverflow(page);
       await snap(page, `s2-mobile-${scheme}-ask-open`);
 
@@ -344,6 +383,49 @@ for (const scheme of ["light", "dark"] as const) {
 
       // Reset simulated keyboard transform cleanly.
       await simulateKeyboard(0, 0);
+    });
+
+    test("empty doc target, starter chips, input, and send have non-overlapping 44px touch targets", async ({
+      page,
+    }, info) => {
+      await stopRoom(room);
+      room = await startRoom(info, page, ["--blank"]);
+      await page.goto(`/a/${LANDING}?mock=doc`);
+      await expect(page.locator(".ProseMirror")).toBeVisible();
+      await page.locator("[data-ask-trigger]").click();
+      const composer = page.locator("[data-ask-composer]");
+      await expect(composer).toBeVisible();
+      const targetBtn = composer.locator(".oa-ask-target");
+      const firstChip = composer.locator("[data-starter-chip]").first();
+      const askInput = composer.locator(".oa-ask-input");
+      const sendBtn = composer.locator("[data-ask-send]");
+      await expect(firstChip).toBeVisible();
+      expect((await targetBtn.boundingBox())?.height ?? 0).toBe(28);
+      expect((await firstChip.boundingBox())?.height ?? 0).toBe(28);
+      expect((await sendBtn.boundingBox())?.height ?? 0).toBe(28);
+      await askInput.fill("Draft a summary");
+      for (const control of [targetBtn, firstChip, sendBtn]) {
+        expect(
+          await control.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [-7, 7].every((dy) => {
+              const hit = document.elementFromPoint(
+                r.x + r.width / 2,
+                dy < 0 ? r.top + dy : r.bottom + dy,
+              );
+              return hit === el || el.contains(hit);
+            });
+          }),
+        ).toBe(true);
+      }
+      expect(
+        await askInput.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.top + 1);
+          return hit === el || el.contains(hit);
+        }),
+      ).toBe(true);
+      await expectNoHorizontalOverflow(page);
     });
   });
 }

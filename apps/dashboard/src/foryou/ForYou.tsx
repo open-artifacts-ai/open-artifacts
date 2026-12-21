@@ -35,8 +35,14 @@ import { useMarkRead } from "../api/inbox-read";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
+import {
+  ContinuationNotice,
+  useContinuationRecipient,
+  visibleUpdate,
+} from "../inbox/ContinuationNotice";
 import { InstanceConfigAskCard } from "../inbox/InstanceConfigAskCard";
 import { PrivateReview } from "../inbox/PrivateReview";
+import { useWatchRecovery, WatchRecovery } from "../inbox/WatchRecovery";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
 import { isSendingAsk } from "../viewer/comments/askState";
@@ -123,6 +129,7 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   const me = state.status === "authed" ? state.me : null;
   const [open, setOpen] = useState(false);
   const list = useInbox(open && !!me?.inbox, { unreadOnly: true });
+  const recipient = useContinuationRecipient(list.isError ? null : me);
   // Focus and every minute while visible (#2512); Me.inbox also follows every list fetch and change here.
   useInboxCounts(!!me?.inbox);
   const phone = useMedia(PHONE);
@@ -147,7 +154,12 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   );
   const panel = list.inbox ? (
     <ForYouPanel
-      data={list.inbox}
+      data={{
+        ...list.inbox,
+        updates: list.inbox.updates.filter((item) =>
+          visibleUpdate(item, recipient),
+        ),
+      }}
       more={
         list.hasNextPage
           ? {
@@ -439,6 +451,13 @@ function ForYouPanel({
     }
   }, []);
   const readAll = useReadAll();
+  const recovery = useWatchRecovery();
+  const recover = recovery.items.filter(
+    (m) =>
+      ![...data.needsYou, ...data.later, ...data.updates].some(
+        (x) => x.systemAsk?.id === m.id,
+      ),
+  );
   const opened = [...data.needsYou, ...data.updates, ...data.later].find(
     (x) => x.id === openId && (askComment(x) || heldRequestId(x)),
   );
@@ -535,7 +554,7 @@ function ForYouPanel({
       </button>
     </div>
   ) : null;
-  if (needsYou.length + later.length + updates.length === 0)
+  if (needsYou.length + later.length + updates.length + recover.length === 0)
     return (
       <div data-for-you-panel="" ref={root}>
         {header}
@@ -575,14 +594,33 @@ function ForYouPanel({
           <span id="oa-fy-needs">Needs you</span>
           <span>{needsYou.length}</span>
         </h3>
-        {needsYou.length === 0 ? (
+        {recover.length > 0 && (
+          <ul className="m-0 list-none p-0">
+            {recover.map((m) => (
+              <li
+                key={m.id}
+                className="relative grid grid-cols-[24px_1fr] gap-[9px] border-t border-[var(--oa-divider)] px-3.5 py-2.5 text-[14px]"
+                style={{ boxShadow: "inset 3px 0 0 var(--oa-for-you-gold)" }}
+              >
+                <div className="col-start-2 min-w-0">
+                  <WatchRecovery
+                    marker={m}
+                    onHidden={() => recovery.hide(m)}
+                    terminal={(c) => <PrivateReview systemAsk={c} />}
+                  />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {needsYou.length === 0 && !recover.length ? (
           <p className="m-0 px-[18px] py-4 text-center text-[15.5px] font-semibold">
             Nothing is waiting on you.
           </p>
-        ) : (
+        ) : needsYou.length > 0 ? (
           // The server's order: waiting, then approval, then plain; longest wait first.
           <ul className="m-0 list-none p-0">{needsYou.map((x) => row(x))}</ul>
-        )}
+        ) : null}
       </section>
       <section aria-labelledby="oa-fy-updates">
         <h3 className={GROUP}>
@@ -848,6 +886,7 @@ function Row({
         x.systemAsk?.kind === "assistant_version_restore" ||
         x.systemAsk?.kind === "assistant_design_undo" ||
         x.systemAsk?.kind === "assistant_ask_change" ||
+        x.systemAsk?.kind === "assistant_watch" ||
         x.systemAsk?.kind === "assistant_access" ||
         x.systemAsk?.kind === "assistant_trash" ||
         x.systemAsk?.kind === "assistant_signature" ||
@@ -892,6 +931,11 @@ function Row({
               title
             )}
           </div>
+          {x.assistantLimit && (
+            <div className="-mr-7">
+              <ContinuationNotice detail={x.assistantLimit} close={close} />
+            </div>
+          )}
           <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
             {contextLine(x)}
             {away && isUnread && (
@@ -955,7 +999,7 @@ function Row({
               type="button"
               aria-label="More actions"
               data-for-you-more=""
-              className={`absolute z-[1] grid cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent text-[var(--oa-text-muted)] outline-none hover:bg-[var(--oa-surface-2)] focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)] ${phone ? "top-1.5 right-1.5 size-11" : "top-2 right-2 size-7"}`}
+              className={`absolute top-2 right-2 z-[1] grid size-7 cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent text-[var(--oa-text-muted)] outline-none hover:bg-[var(--oa-surface-2)] focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)] ${phone ? "oa-touch-hit [--oa-touch-inset-x:-8px] [--oa-touch-inset-y:-8px]" : ""}`}
             >
               <span aria-hidden="true">⋯</span>
             </button>

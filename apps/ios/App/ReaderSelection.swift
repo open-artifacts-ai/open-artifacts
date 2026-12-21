@@ -10,7 +10,21 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   static let channel = "selection"
   var onSnapshot: ((String, Int) -> Void)?
   var onFailure: ((Error, ReaderPage) -> Void)?
-  var reselecting = false
+  var reselecting = false {
+    didSet {
+      if oldValue != reselecting { UIMenuSystem.main.setNeedsRebuild() }
+    }
+  }
+  var canComment = true {
+    didSet {
+      if oldValue != canComment { UIMenuSystem.main.setNeedsRebuild() }
+    }
+  }
+  var canVoice = true {
+    didSet {
+      if oldValue != canVoice { UIMenuSystem.main.setNeedsRebuild() }
+    }
+  }
   private var capturing = false
   private var pendingSnapshots: [(source: String, frame: WKFrameInfo)] = []
   private var captured = false
@@ -18,7 +32,12 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   var page: ReaderPage?
   var demoVersion: Int?
   var onQuoteChanged: ((Bool) -> Void)?
-  private(set) var quote: ReaderQuote? { didSet { onQuoteChanged?(quote != nil) } }
+  private(set) var quote: ReaderQuote? {
+    didSet {
+      onQuoteChanged?(quote != nil)
+      if oldValue != quote { UIMenuSystem.main.setNeedsRebuild() }
+    }
+  }
   private var generation = 0
   weak var view: WKWebView?
   // The viewer may keep the previous, visible and preloaded versions alive.
@@ -177,6 +196,29 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     })()
     """
 
+  private static let currentSelectionScript = #"""
+    (() => {
+      const s = getSelection();
+      if (!s || s.isCollapsed || s.rangeCount !== 1) return null;
+      const r = s.getRangeAt(0);
+      const root = window === window.top && location.protocol !== "about:"
+        ? document.querySelector(".oa-vlayer:not([inert]) [data-oa-ios-version]") : document.body;
+      if (!root || !root.contains(r.commonAncestorContainer)) return null;
+      const exact = r.toString();
+      if (!exact.trim() || exact.length > 1000) return null;
+      const before = document.createRange(), after = document.createRange();
+      before.selectNodeContents(root);
+      before.setEnd(r.startContainer, r.startOffset);
+      after.selectNodeContents(root);
+      after.setStart(r.endContainer, r.endOffset);
+      return {
+        exact,
+        prefix: before.toString().slice(-64).replace(/^[\uDC00-\uDFFF]/, ""),
+        suffix: after.toString().slice(0, 64).replace(/[\uD800-\uDBFF]$/, ""),
+      };
+    })()
+    """#
+
   private func visibleSource(_ view: WKWebView, version: Int) async -> String? {
     if let demoVersion { return demoVersion == version ? "" : nil }
     guard let layer = try? await view.evaluateJavaScript(Self.layerScript, in: nil, contentWorld: Self.world)
@@ -184,49 +226,179 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     return layer["source"] as? String
   }
 
+  /// Read the active DOM selection directly in the isolated content world.
+  /// Enforces the same origin/query/frame checks as `userContentController(_:didReceive:)`.
+  func readCurrentSelection() async -> (quote: ReaderQuote, source: String)? {
+    guard let view else { return nil }
+    if let demoVersion {
+      guard view.url?.scheme == "about",
+            let fields = try? await view.evaluateJavaScript(
+              Self.currentSelectionScript, in: nil, contentWorld: Self.world
+            ) as? [String: String],
+            let quote = Self.decode(fields, version: demoVersion) else { return nil }
+      return (quote, "")
+    }
+    guard let page, let url = view.url,
+          page.allows(url, mainFrame: true),
+          url.query == page.nativeURL.query else { return nil }
+    guard let layer = try? await view.evaluateJavaScript(Self.layerScript, in: nil, contentWorld: Self.world)
+            as? [String: Any],
+          let version = layer["version"] as? Int, version > 0,
+          let activeSource = layer["source"] as? String else { return nil }
+    let contentFrame = activeSource.isEmpty ? nil : frames.first(where: { $0.source == activeSource })?.frame
+    guard activeSource.isEmpty || contentFrame != nil else { return nil }
+    if let contentFrame {
+      guard let frameURL = contentFrame.request.url,
+            page.allows(frameURL, mainFrame: false) else { return nil }
+    }
+    guard let fields = try? await view.evaluateJavaScript(
+      Self.currentSelectionScript, in: contentFrame, contentWorld: Self.world
+    ) as? [String: String],
+          let quote = Self.decode(fields, version: version) else { return nil }
+    return (quote, activeSource)
+  }
+
+  /// Prefer a fresh isolated DOM read over cached IPC state so changing selection
+  /// immediately before tapping Comment/Voice cannot anchor to a stale passage.
+  func chooseCurrentSelection(voice: Bool) async {
+    guard canComment else { return }
+    if let captured = await readCurrentSelection() {
+      await choose(captured.quote, from: captured.source, voice: voice)
+      return
+    }
+    guard let quote else { return }
+    await choose(quote, from: source, voice: voice)
+  }
+
   func choose(_ quote: ReaderQuote, from source: String, voice: Bool) async {
     guard let view, await visibleSource(view, version: quote.version) == source else { return }
     onSelect?(quote, voice)
   }
 
-  func reveal(_ quote: ReaderQuote) async -> Bool {
+  func reveal(_ quote: ReaderQuote, clearanceFraction: CGFloat = 0, reduceMotion: Bool = false) async -> Bool {
     guard let view, let active = await visibleSource(view, version: quote.version) else { return false }
     let contentFrame = frames.first(where: { $0.source == active })?.frame
     guard active.isEmpty || contentFrame != nil else { return false }
     // Only jump to a unique match in the same version. Never interpolate a
     // comment into script source or expose its text to the page world.
-    let found = try? await view.callAsyncJavaScript(#"""
+    let result = try? await view.callAsyncJavaScript(#"""
       const root = document.querySelector('.oa-vlayer:not([inert]) [data-oa-ios-version]') || document.body;
       const all = root.textContent, needle = prefix + exact + suffix;
       const pos = all.indexOf(needle);
-      if (pos < 0 || pos !== all.lastIndexOf(needle)) return false;
+      if (pos < 0 || pos !== all.lastIndexOf(needle)) return {found: false, remaining: 0};
+      const startTarget = pos + prefix.length;
+      const endTarget = startTarget + exact.length;
       const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      let offset = pos + prefix.length;
+      let offset = 0;
+      let startNode = null, startOffset = 0, endNode = null, endOffset = 0;
       while (w.nextNode()) {
-        if (offset < w.currentNode.length) {
-          const element = w.currentNode.parentElement;
-          element?.scrollIntoView({block:"center"});
-          return !!element;
+        const len = w.currentNode.length;
+        if (!startNode && startTarget < offset + len) {
+          startNode = w.currentNode;
+          startOffset = startTarget - offset;
         }
-        offset -= w.currentNode.length;
+        if (startNode && endTarget <= offset + len) {
+          endNode = w.currentNode;
+          endOffset = endTarget - offset;
+          break;
+        }
+        offset += len;
       }
-      return false;
-      """#, arguments: ["exact": quote.exact, "prefix": quote.prefix, "suffix": quote.suffix],
+      if (!startNode) return {found: false, remaining: 0};
+      const range = document.createRange();
+      range.setStart(startNode, startOffset);
+      range.setEnd(endNode || startNode, endNode ? endOffset : Math.min(startNode.length, startOffset + exact.length));
+      const behavior = reduceMotion ? "instant" : "smooth";
+      if (clearanceFraction > 0 && clearanceFraction < 0.9) {
+        const rect = range.getBoundingClientRect();
+        const visibleHeight = Math.max(80, window.innerHeight * (1 - clearanceFraction));
+        const targetTop = Math.max(24, (visibleHeight - rect.height) / 2);
+        const delta = rect.top - targetTop;
+        let scroller = startNode.parentElement;
+        while (scroller && scroller !== document.body && scroller !== document.documentElement) {
+          const style = getComputedStyle(scroller);
+          if ((style.overflowY === "auto" || style.overflowY === "scroll") && scroller.scrollHeight > scroller.clientHeight + 1) {
+            break;
+          }
+          scroller = scroller.parentElement;
+        }
+        if (scroller && scroller !== document.body && scroller !== document.documentElement) {
+          scroller.scrollBy({top: delta, behavior});
+          return {found: true, remaining: 0};
+        }
+        const doc = document.documentElement;
+        const maxScrollY = Math.max(0, Math.max(doc.scrollHeight, document.body.scrollHeight) - window.innerHeight);
+        const targetY = window.scrollY + delta;
+        const clamped = Math.min(maxScrollY, Math.max(0, targetY));
+        if (Math.abs(targetY - clamped) > 2) {
+          return {found: true, remaining: delta};
+        }
+        window.scrollBy({top: delta, behavior});
+        return {found: true, remaining: 0};
+      }
+      const element = startNode.parentElement;
+      element?.scrollIntoView({block: "center", behavior});
+      return {found: !!element, remaining: 0};
+      """#, arguments: [
+        "exact": quote.exact,
+        "prefix": quote.prefix,
+        "suffix": quote.suffix,
+        "clearanceFraction": Double(clearanceFraction),
+        "reduceMotion": reduceMotion,
+      ],
       in: contentFrame, contentWorld: Self.world)
-    return found as? Bool == true
+    guard let payload = result as? [String: Any], payload["found"] as? Bool == true else { return false }
+    if clearanceFraction > 0, active.isEmpty, let remaining = payload["remaining"] as? Double, abs(remaining) > 2 {
+      let scroll = view.scrollView
+      let minY = -scroll.adjustedContentInset.top
+      let maxY = max(minY, scroll.contentSize.height + scroll.contentInset.bottom - scroll.bounds.height)
+      let targetY = min(maxY, max(minY, scroll.contentOffset.y + CGFloat(remaining)))
+      if abs(targetY - scroll.contentOffset.y) > 1 {
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: targetY), animated: !reduceMotion)
+      }
+    }
+    return true
   }
 }
 
 final class ReaderWebView: WKWebView {
   var selectionBridge: ReaderSelection?
+  var additionalBottomInset: CGFloat = 84 {
+    didSet {
+      guard oldValue != additionalBottomInset else { return }
+      applyBottomInset()
+    }
+  }
+
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    applyBottomInset()
+  }
+
+  func applyBottomInset() {
+    let bottom = safeAreaInsets.bottom + additionalBottomInset
+    if scrollView.contentInset.bottom != bottom {
+      scrollView.contentInset.bottom = bottom
+    }
+    if scrollView.verticalScrollIndicatorInsets.bottom != bottom {
+      scrollView.verticalScrollIndicatorInsets.bottom = bottom
+    }
+  }
 
   override func buildMenu(with builder: any UIMenuBuilder) {
     super.buildMenu(with: builder)
-    guard let bridge = selectionBridge, let quote = bridge.quote else { return }
-    let source = bridge.source
-    let actions = (bridge.reselecting ? ["Use selection"] : ["Comment", "Voice"]).map { title in
+    guard builder.system == .context, let bridge = selectionBridge, bridge.canComment else { return }
+    let titles: [String]
+    if bridge.reselecting {
+      titles = ["Use selection"]
+    } else if bridge.canVoice {
+      titles = ["Comment", "Voice"]
+    } else {
+      titles = ["Comment"]
+    }
+    let actions = titles.map { title in
       UIAction(title: title) { [weak bridge] _ in
-        Task { await bridge?.choose(quote, from: source, voice: title == "Voice") }
+        Task { await bridge?.chooseCurrentSelection(voice: title == "Voice") }
       }
     }
     builder.insertSibling(UIMenu(options: .displayInline, children: actions), afterMenu: .standardEdit)

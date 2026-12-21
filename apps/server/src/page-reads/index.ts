@@ -490,6 +490,7 @@ export {
   reviewedAttachment,
   applyReviewedAttachment,
 } from "./attachment-change.js";
+export { watchCommitGuard } from "./watch-review.js";
 
 export {
   reviewedAccess,
@@ -502,3 +503,5 @@ export {
   type TrashDecision,
 } from "./trash-review.js";
 export { signatureCommitGuard } from "./signature-review.js";
+
+export { readContinuationUpdates } from "./inbox-continuations.js";

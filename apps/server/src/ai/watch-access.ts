@@ -4,7 +4,6 @@ import {
   ListQuerySchema,
   MICRO_USD_PER_AI_CREDIT,
 } from "@oa/shared";
-import { canConnect } from "../auth/agents.js";
 import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -18,6 +17,7 @@ import {
 } from "../page-reads/index.js";
 import { list } from "../services/artifacts.js";
 import { canAccessGithubRepo, getGithubRepo } from "../services/github.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
 import {
   activeThreadWatches,
   endWatch,
@@ -34,7 +34,11 @@ type Target = Pick<
 >;
 
 export async function watchEnabled(env: Env, who: RequestCaller) {
-  if (!billingOn(env) || who.kind !== "user" || !canConnect(who.user))
+  if (
+    !billingOn(env) ||
+    who.kind !== "user" ||
+    !isEligibleForHostedAi(env, who.user)
+  )
     return false;
   const flags = await runtimeFlags(env, who.user, undefined, {
     allowStale: false,

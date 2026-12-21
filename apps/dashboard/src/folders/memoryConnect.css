@@ -118,7 +118,13 @@ dialog.oa-mem-connector {
   }
 
   .oa-mem-btn.oa-mem-connect {
-    min-height: 36px;
+    position: relative;
+  }
+
+  .oa-mem-btn.oa-mem-connect::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
   }
 
   dialog.oa-mem-connector {

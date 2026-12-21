@@ -355,7 +355,19 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(acceptBtn).toBeVisible();
       await snap(page, `live-mobile-${scheme}-sheet`);
       const box = await acceptBtn.boundingBox();
-      expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
+      expect(box?.height ?? 0).toBe(28);
+      expect(
+        await acceptBtn.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return [-7, 7].every((dy) => {
+            const hit = document.elementFromPoint(
+              r.x + r.width / 2,
+              dy < 0 ? r.top + dy : r.bottom + dy,
+            );
+            return hit === el || el.contains(hit);
+          });
+        }),
+      ).toBe(true);
 
       const overflowSheet = await page.evaluate(
         () =>

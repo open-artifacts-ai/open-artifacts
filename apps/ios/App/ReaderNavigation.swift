@@ -35,9 +35,13 @@ struct ReaderNavigationToolbar: ViewModifier {
         } else {
           ToolbarItem(placement: .principal) {
             if hasActions, enabled {
-              Button { present(.versions) } label: { versionLabel }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("reader-versions")
+              Button { present(.versions) } label: {
+                versionLabel
+                  .frame(minHeight: 44)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityIdentifier("reader-versions")
             } else {
               versionLabel.accessibilityElement(children: .combine)
             }

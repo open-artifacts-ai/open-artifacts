@@ -103,7 +103,9 @@ const canDeliverPersonalMention = (author: StoredActor, userId: string) =>
  * a share. The account's level decides when it is queued and again at send.
  */
 const pushable = (item: NewItem): boolean =>
-  isPersonalMention(item) || item.kind === "reply" || item.kind === "share";
+  isPersonalMention(item) ||
+  (item.kind === "reply" && !item.key.startsWith("assistant-limit:")) ||
+  item.kind === "share";
 
 /**
  * Writes the items whose person can still read the artifact now (a member,
