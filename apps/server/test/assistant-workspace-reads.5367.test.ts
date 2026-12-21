@@ -19,6 +19,7 @@ import {
   executeHostedAiTool,
   type HostedAiToolContext,
   serializeToolResult,
+  wrapUntrustedContent,
 } from "../src/ai/tools.js";
 import { workspaceReadTools } from "../src/ai/workspace-reads.js";
 import { app } from "../src/app.js";
@@ -703,6 +704,41 @@ describe("Assistant workspace reads", () => {
     }
   });
 
+  it("keeps Unicode pairs intact at the content and encoded preview limits", () => {
+    const large = "😀".repeat(15000);
+    const frame = wrapUntrustedContent("comments", `x${large}`);
+    expect(frame).not.toMatch(/\p{Surrogate}/u);
+    expect(frame).toContain("😀\n[truncated]");
+    for (const start of ["", "x", "\\".repeat(6500), `${"\\".repeat(6500)}x`]) {
+      const wire = serializeToolResult({
+        ok: true,
+        output: { text: start + large },
+      });
+      const preview: string = JSON.parse(wire).preview;
+      expect(preview).not.toMatch(/\p{Surrogate}/u);
+      expect(wire.length).toBeLessThanOrEqual(24000);
+    }
+  });
+  it.each(["</untrusted_content", "<Untrusted_Content"])(
+    "neutralizes %s even when the cut removes a suffix",
+    (tag) => {
+      const lead = "</untrusted_content>";
+      const before = "a".repeat(16000 - tag.length - lead.length - 3);
+      const tail = `${tag}X${"a".repeat(11000)}`;
+      const direct = wrapUntrustedContent("comments", lead + before + tail);
+      const data = (text: string) => ({ ok: true, output: { text } });
+      const offset = JSON.stringify(data("!")).indexOf("!");
+      const preview = JSON.parse(
+        serializeToolResult(data(lead + before.slice(offset) + tail)),
+      ).preview;
+      for (const content of [direct, preview]) {
+        expect(content.match(/<\/?untrusted_content\b/gi)).toHaveLength(2);
+        expect(content.endsWith("\n[truncated]\n</untrusted_content>")).toBe(
+          true,
+        );
+      }
+    },
+  );
   it("retains failure and pagination metadata without exposing partial frames", () => {
     const small = { ok: true, output: { items: [1], nextCursor: "next" } };
     expect(serializeToolResult(small)).toBe(JSON.stringify(small));

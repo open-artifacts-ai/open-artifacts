@@ -28,6 +28,7 @@ import type { CatalogTool } from "./tool-catalog.js";
 import {
   type HostedAiToolContext,
   type HostedAiToolOutcome,
+  truncatedToolText,
   wrapUntrustedContent,
 } from "./tools.js";
 
@@ -335,7 +336,7 @@ export async function executeMcpRead(
     if (JSON.stringify(output).length > 23000)
       output.content = wrapUntrustedContent(
         name,
-        `${encoded.slice(0, 9000)}\n[truncated]`,
+        truncatedToolText(encoded, 9000),
       );
     return { ok: true, output };
   } catch {
