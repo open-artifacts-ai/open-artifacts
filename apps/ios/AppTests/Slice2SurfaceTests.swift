@@ -3,6 +3,24 @@ import SwiftUI
 import XCTest
 @testable import OpenArtifacts
 
+@MainActor
+@Observable
+private final class DeleteConfirmationBox {
+  var target: SavedSearch?
+}
+
+private struct DeleteConfirmationHost: View {
+  let model: InboxSearchModel
+  @Bindable var box: DeleteConfirmationBox
+
+  var body: some View {
+    TriageInbox(model: model)
+      .oaSheet(isPresented: .constant(true), triage: true) {
+        SavedSearchSheet(model: model, close: {}, deleting: $box.target)
+      }
+  }
+}
+
 /// Deterministic Light + Dark Simulator captures for every Slice 2 surface state:
 /// 1. Eligible inline Ask alongside a passkey/sensitive Ask routing to Review ask,
 /// 2. Active 5-second grace countdown (Undo send / Send now, no checkmark or amber warning),
@@ -40,24 +58,6 @@ final class Slice2SurfaceTests: XCTestCase {
       for waiter in pending {
         waiter.resume(throwing: CancellationError())
       }
-    }
-  }
-
-  @MainActor
-  @Observable
-  private final class DeleteConfirmationBox {
-    var target: SavedSearch?
-  }
-
-  private struct DeleteConfirmationHost: View {
-    let model: InboxSearchModel
-    @Bindable var box: DeleteConfirmationBox
-
-    var body: some View {
-      TriageInbox(model: model)
-        .oaSheet(isPresented: .constant(true), triage: true) {
-          SavedSearchSheet(model: model, close: {}, deleting: $box.target)
-        }
     }
   }
 
