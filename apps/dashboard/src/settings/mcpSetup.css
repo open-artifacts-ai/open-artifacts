@@ -133,6 +133,14 @@
     inset: var(--oa-touch-inset-28-bordered, -9px) 0;
   }
 
+  .oa-mcp-setup
+    :is([data-slot="toggle-group-item"], [data-slot="button"]):is(
+      :disabled,
+      [data-disabled]
+    )::after {
+    pointer-events: none;
+  }
+
   .oa-mcp-setup [data-slot="input"] {
     display: none;
   }

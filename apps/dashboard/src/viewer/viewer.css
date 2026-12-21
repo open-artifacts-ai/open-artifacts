@@ -1312,6 +1312,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     position: absolute;
     inset: var(--oa-touch-inset-28-bordered, -9px) 0;
   }
+  .oa-doc-img-tb-btn:disabled::after,
+  .oa-doc-img-btn:disabled::after {
+    pointer-events: none;
+  }
   .oa-doc-img-alt-input {
     min-height: 36px;
     font-size: max(16px, 1rem);
@@ -1789,6 +1793,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     content: "";
     position: absolute;
     inset: var(--oa-touch-inset-28, -8px) 0;
+  }
+  .oa-doc-toolbar button:disabled::after {
+    pointer-events: none;
   }
   /* No keyboard: no bar, and the doc has the full height. */
   .oa-doc-toolbar[data-hidden] {
@@ -2585,6 +2592,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     position: absolute;
     inset: var(--oa-touch-inset-28-bordered, -9px) 0;
   }
+  .oa-sug-actions .oa-sug-btn:disabled::after {
+    pointer-events: none;
+  }
 }
 
 /* Docs Floating Bottom Bar & Comment-Backed Ask Agent (#4142 Slice 2, Design of Record 4uTb9BSENVv51rWw v2). */
@@ -3142,6 +3152,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     position: absolute;
     inset: var(--oa-touch-inset-28-bordered, -9px) 0;
   }
+  .oa-ask-composer {
+    gap: 13px;
+  }
   .oa-ask-send {
     position: relative;
     height: 28px;
@@ -3155,19 +3168,20 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
   .oa-ask-target {
     position: relative;
-    min-height: 24px;
+    height: 28px;
+    min-height: 28px;
   }
   .oa-ask-target::after {
     content: "";
     position: absolute;
-    inset: var(--oa-touch-inset-24-bordered, -11px) 0;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
   }
   .oa-starter-row {
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
     padding-block: 8px;
-    margin-block: -8px;
+    margin-block: -4px;
   }
   .oa-starter-row::-webkit-scrollbar {
     display: none;
@@ -3185,6 +3199,13 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     content: "";
     position: absolute;
     inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  .oa-fb-btn:disabled::after,
+  .oa-ask-trigger:disabled::after,
+  .oa-ask-send:disabled::after,
+  .oa-ask-target:disabled::after,
+  .oa-starter-chip:disabled::after {
+    pointer-events: none;
   }
 }
 
@@ -3681,6 +3702,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     content: "";
     position: absolute;
     inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  .oa-chip-btn:disabled::after {
+    pointer-events: none;
   }
   .oa-chip-date-input {
     height: 36px;
@@ -5330,6 +5354,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   position: absolute;
   inset: var(--oa-touch-inset-28, -8px) -4px;
 }
+.oa-design-step-btn:disabled::after {
+  pointer-events: none;
+}
 .oa-design-step-btn:disabled {
   opacity: 0.4;
   cursor: default;
@@ -5367,6 +5394,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   content: "";
   position: absolute;
   inset: var(--oa-touch-inset-28, -8px) 0;
+}
+.oa-design-done-btn:disabled::after {
+  pointer-events: none;
 }
 
 /* Edit source for one HTML Artboard (#4539, DoR state 4). */

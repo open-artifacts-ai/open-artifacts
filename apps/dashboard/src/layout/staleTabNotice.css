@@ -104,6 +104,9 @@
       position: absolute;
       inset: var(--oa-touch-inset-28, -8px) 0;
     }
+    & button:disabled::after {
+      pointer-events: none;
+    }
     & .dismiss::after {
       inset: var(--oa-touch-inset-28, -8px) -7px;
     }

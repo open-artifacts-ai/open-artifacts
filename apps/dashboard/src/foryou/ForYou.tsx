@@ -955,7 +955,7 @@ function Row({
               type="button"
               aria-label="More actions"
               data-for-you-more=""
-              className={`absolute z-[1] grid cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent text-[var(--oa-text-muted)] outline-none hover:bg-[var(--oa-surface-2)] focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)] ${phone ? "top-1.5 right-1.5 size-11" : "top-2 right-2 size-7"}`}
+              className={`absolute top-2 right-2 z-[1] grid size-7 cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent text-[var(--oa-text-muted)] outline-none hover:bg-[var(--oa-surface-2)] focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)] ${phone ? "oa-touch-hit [--oa-touch-inset-x:-8px] [--oa-touch-inset-y:-8px]" : ""}`}
             >
               <span aria-hidden="true">⋯</span>
             </button>

@@ -787,6 +787,7 @@
       .shelf-tabs-row {
         flex: none;
         height: 45px;
+        gap: 9px;
         padding: 0 10px;
         background: var(--oa-surface-2);
         .shelf-tabs {

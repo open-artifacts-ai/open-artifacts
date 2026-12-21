@@ -955,6 +955,9 @@
       position: absolute;
       inset: var(--oa-touch-inset-28-bordered, -9px) 0;
     }
+    .hm .btn:disabled::after {
+      pointer-events: none;
+    }
     .hm .s-card-ft {
       padding: var(--oa-space-3);
     }

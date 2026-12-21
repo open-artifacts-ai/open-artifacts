@@ -49,7 +49,17 @@ type TsxViolation = {
   file: string;
   line: number;
   token: string;
+  px: number;
+  lineText: string;
   snippet: string;
+};
+
+type TsxAllowlistEntry = {
+  file: string;
+  token: string;
+  marker: string;
+  category: "input" | "menu-or-choice-row";
+  reason: string;
 };
 
 const MOBILE_AT_RULE_RE =
@@ -269,12 +279,31 @@ function scanCssSource(file: string, css: string): CssViolation[] {
   return violations;
 }
 
-const MOBILE_TW_PREFIX_RE =
-  /(?:^|[\s"'`])((?:(?:max-(?:xs|sm|md|lg)|pointer-coarse|hover-none|\[@media[^\]]*(?:max-width|pointer:coarse|hover:none)[^\]]*\]):)+(?:min-h|h|size)-(?:9|10|11|12|14|\[[^\]]+\]))(?=$|[\s"'`])/g;
+const MOBILE_TW_VARIANT_RE =
+  /^(?:max-(?:xs|sm|md|lg)|max-\[[^\]]+\]|(?:any-)?pointer-coarse|(?:any-)?hover-none|\[@(?:media|container)[^\]]*(?:max-width|max-inline-size|width\s*<=?|inline-size\s*<=?|pointer\s*:\s*coarse|any-pointer\s*:\s*coarse|hover\s*:\s*none|any-hover\s*:\s*none)[^\]]*\])$/i;
 
-function tailwindHeightTokenPx(token: string): number | null {
-  const utility = token.slice(token.lastIndexOf(":") + 1);
-  const scale = /^(?:min-h|h|size)-(\d+)$/.exec(utility);
+/** Split a Tailwind token on top-level colons (ignoring colons inside [...]). */
+function splitTailwindVariants(token: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let bracketDepth = 0;
+  for (let i = 0; i < token.length; i++) {
+    const ch = token[i];
+    if (ch === "[") bracketDepth++;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+    if (ch === ":" && bracketDepth === 0) {
+      parts.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  parts.push(cur);
+  return parts;
+}
+
+function tailwindHeightUtilityPx(utility: string): number | null {
+  const scale = /^(?:min-h|h|size)-(\d+(?:\.\d+)?)$/.exec(utility);
   if (scale) return Number(scale[1]) * 4;
   const arb = /^(?:min-h|h|size)-\[([^\]]+)\]$/.exec(utility);
   if (arb) return parseLengthPx(arb[1]);
@@ -287,24 +316,61 @@ function scanTsxSource(file: string, source: string): TsxViolation[] {
   const lines = source.split("\n");
   for (let idx = 0; idx < lines.length; idx++) {
     const lineText = lines[idx];
-    MOBILE_TW_PREFIX_RE.lastIndex = 0;
-    let m: RegExpExecArray | null = MOBILE_TW_PREFIX_RE.exec(lineText);
-    while (m) {
-      const token = m[1];
-      const px = tailwindHeightTokenPx(token);
-      if (px !== null && px >= 36) {
+    for (const m of lineText.matchAll(/[^\s"'`{}]+/g)) {
+      const token = m[0].replace(/^\(+|\)+$/g, "");
+      if (!token.includes(":")) continue;
+      const segments = splitTailwindVariants(token);
+      if (segments.length < 2) continue;
+      const variants = segments.slice(0, -1);
+      const utility = segments[segments.length - 1];
+      const px = tailwindHeightUtilityPx(utility);
+      if (
+        px !== null &&
+        px >= 36 &&
+        variants.some((v) => MOBILE_TW_VARIANT_RE.test(v))
+      ) {
         hits.push({
           file,
           line: idx + 1,
           token,
+          px,
+          lineText: lineText.trim(),
           snippet: lineText.trim().slice(0, 140),
         });
       }
-      m = MOBILE_TW_PREFIX_RE.exec(lineText);
     }
   }
   return hits;
 }
+
+/**
+ * Exact (file, token, marker) TSX allowlist — ONLY for genuine inputs and
+ * full-row list/menu items. Compact mobile buttons must use 28px/24px faces
+ * with .oa-touch-hit transparent hit expansion.
+ */
+const TSX_MOBILE_HEIGHT_ALLOWLIST: readonly TsxAllowlistEntry[] = [
+  {
+    file: "apps/dashboard/src/viewer/panels/DocSaveVersion.tsx",
+    token: "max-[600px]:h-11",
+    marker: "TXT} max-[600px]:h-11",
+    category: "input",
+    reason: "Genuine version-name text <Input> field on mobile",
+  },
+  {
+    file: "apps/dashboard/src/viewer/panels/Versions.tsx",
+    token: "max-[600px]:h-11",
+    marker: "TXT} pr-8 max-[600px]:h-11",
+    category: "input",
+    reason: "Genuine version search <Input> field on mobile",
+  },
+  {
+    file: "apps/dashboard/src/viewer/panels/Versions.tsx",
+    token: "max-[600px]:min-h-11",
+    marker: "max-[600px]:min-h-11 max-[600px]:py-2.5",
+    category: "menu-or-choice-row",
+    reason: "Version history list-row selection item on mobile",
+  },
+];
 
 const allowKey = (
   entry: Pick<AllowlistEntry, "file" | "selector" | "property">,
@@ -686,23 +752,49 @@ describe("mobile button height guardrail (#5589)", () => {
     ).toEqual([]);
   });
 
-  it("forbids mobile/touch Tailwind height utilities >= 36px in TSX", () => {
+  it("forbids unallowlisted mobile/touch Tailwind height utilities >= 36px in TSX", () => {
     const tsxFiles = SCAN_TSX_ROOTS.flatMap((root) =>
       walkFiles(join(REPO_ROOT, root), ".tsx"),
     );
     expect(tsxFiles.length).toBeGreaterThan(20);
 
+    const matchedAllowIndexes = new Set<number>();
     const unexpected: TsxViolation[] = [];
     for (const absPath of tsxFiles) {
       const relPath = relative(REPO_ROOT, absPath).replaceAll("\\", "/");
       const source = readFileSync(absPath, "utf8");
-      unexpected.push(...scanTsxSource(relPath, source));
+      for (const hit of scanTsxSource(relPath, source)) {
+        const allowIdx = TSX_MOBILE_HEIGHT_ALLOWLIST.findIndex(
+          (entry) =>
+            entry.file === hit.file &&
+            entry.token === hit.token &&
+            hit.lineText.includes(entry.marker),
+        );
+        if (allowIdx !== -1) {
+          matchedAllowIndexes.add(allowIdx);
+        } else {
+          unexpected.push(hit);
+        }
+      }
     }
 
     expect(
       unexpected,
       `Found mobile/touch Tailwind height utilities >= 36px (keep compact faces and use .oa-touch-hit):\n${unexpected
-        .map((v) => `  - ${v.file}:${v.line} ${v.token} -> ${v.snippet}`)
+        .map(
+          (v) =>
+            `  - ${v.file}:${v.line} ${v.token} (${v.px}px) -> ${v.snippet}`,
+        )
+        .join("\n")}`,
+    ).toEqual([]);
+
+    const stale = TSX_MOBILE_HEIGHT_ALLOWLIST.filter(
+      (_, idx) => !matchedAllowIndexes.has(idx),
+    );
+    expect(
+      stale,
+      `Remove stale TSX allowlist entries:\n${stale
+        .map((e) => `  - ${e.file} :: ${e.token} (${e.marker})`)
         .join("\n")}`,
     ).toEqual([]);
   });
@@ -782,16 +874,22 @@ describe("mobile button height guardrail (#5589)", () => {
       expect(scanCssSource("clean.css", css)).toEqual([]);
     });
 
-    it("catches mobile/touch Tailwind utility height inflations >= 36px and ignores compact sizes", () => {
+    it("catches mobile/touch Tailwind utility height inflations >= 36px (including arbitrary max-[], fractional scales, container queries, and mixed variant chains) and ignores compact sizes", () => {
       const tsx = `
-        <Button className="h-7 max-md:min-h-9" />
-        <Button className="max-sm:h-[40px] pointer-coarse:min-h-[2.5rem]" />
-        <Button className="h-7 max-md:h-7 max-md:min-h-[28px] oa-touch-hit" />
+        <Button className="h-7 max-md:min-h-9 max-[600px]:h-11" />
+        <Button className="max-sm:h-[40px] pointer-coarse:min-h-[2.5rem] any-pointer-coarse:h-9.5" />
+        <Button className="dark:max-md:min-h-10 max-[600px]:hover:h-13 [@container(max-width:520px)]:size-11" />
+        <Button className="h-7 max-md:h-7 max-[600px]:h-7 max-md:min-h-[28px] oa-touch-hit" />
       `;
       expect(scanTsxSource("Synthetic.tsx", tsx).map((h) => h.token)).toEqual([
         "max-md:min-h-9",
+        "max-[600px]:h-11",
         "max-sm:h-[40px]",
         "pointer-coarse:min-h-[2.5rem]",
+        "any-pointer-coarse:h-9.5",
+        "dark:max-md:min-h-10",
+        "max-[600px]:hover:h-13",
+        "[@container(max-width:520px)]:size-11",
       ]);
     });
   });

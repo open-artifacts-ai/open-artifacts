@@ -76,7 +76,7 @@ body {
   --oa-touch-inset-24-bordered: -11px;
 }
 @media (pointer: coarse), (hover: none), (max-width: 767px) {
-  .oa-touch-hit {
+  .oa-touch-hit:not(.absolute, .fixed, .sticky) {
     position: relative;
   }
   .oa-touch-hit::after {
@@ -84,6 +84,9 @@ body {
     position: absolute;
     inset: var(--oa-touch-inset-y, var(--oa-touch-inset-28-bordered))
       var(--oa-touch-inset-x, 0px);
+  }
+  .oa-touch-hit:is(:disabled, [aria-disabled="true"])::after {
+    pointer-events: none;
   }
 }
 /* The one page gutter in the shell; pages add no side padding of their own. */
