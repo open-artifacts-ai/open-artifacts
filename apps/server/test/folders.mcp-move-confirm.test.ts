@@ -7,10 +7,15 @@ import {
   COMMENT_BODY_MAX,
   type CommentList,
   type Folder,
+  HOSTED_AI_DEFAULT_MODEL,
   newId,
   R,
 } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
+import { previewMove } from "../src/ai/move-preview.js";
+import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { getDb } from "../src/db/client.js";
@@ -20,6 +25,7 @@ import {
   cancelFolderMoveConfirm,
   decodeFolderPathLabel,
   markFolderMoveConfirmStatus,
+  mintHostedAiJobCaller,
 } from "../src/page-reads/index.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { prepareAskEffect } from "../src/services/ask-effects.js";
@@ -27,6 +33,7 @@ import { answerAsk } from "../src/services/comments.js";
 import {
   formatMovePreviewBody,
   type MovePreviewResult,
+  requestArtifactFolderMove,
 } from "../src/services/folder-move-confirm.js";
 import {
   createSealedFolder,
@@ -3107,5 +3114,183 @@ describe("MCP move_artifacts_folder (#4771)", () => {
         .bind(host.id)
         .first(),
     ).toEqual({ status: "pending", result_json: null });
+  });
+});
+describe("Assistant folder previews (#5429)", () => {
+  const flags =
+    "folders.enabled=true,folders.bulk_mcp_move=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true";
+  async function context(
+    id: string,
+    overrides = flags,
+  ): Promise<HostedAiToolContext> {
+    const installation = { ...ON, FLAG_OVERRIDES: overrides };
+    const auth = await mintHostedAiJobCaller(installation, owner.userId);
+    if (!auth) throw Error("missing user");
+    return {
+      env: installation,
+      user: auth.user,
+      caller: auth.caller,
+      agent: hostedAiAgentAttr(),
+      artifactId: id,
+      images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+      effects: {
+        postedComments: [],
+        published: [],
+        editedDocs: [],
+        savedMemories: 0,
+      },
+    };
+  }
+  async function review(ctx: HostedAiToolContext) {
+    const row = await env.DB.prepare(
+      "select payload_json from ask_effects where kind in ('folder_move','bulk_folder_move') and ask_artifact_id=? and status='pending'",
+    )
+      .bind(ctx.artifactId)
+      .first<string>("payload_json");
+    if (!row) throw Error("missing binding");
+    const { askArtifactId, threadId, commentId, assistantEpoch } =
+      JSON.parse(row);
+    expect(assistantEpoch).toBeTypeOf("number");
+    return readAskCardBrowser(owner.cookie, {
+      artifactId: askArtifactId,
+      threadId,
+      commentId,
+      url: "",
+    });
+  }
+  it.each(["move_artifact_folder", "move_artifacts_folder", "move_folder"])(
+    "keeps %s pending until the exact owner's browser decision",
+    async (name) => {
+      const host = await makePageApi(owner.cookie, {
+        title: "Approval " + newId(),
+      });
+      const ctx = await context(host.id);
+      const dest = await makeFolderApi(owner.cookie, {
+        name: "Destination " + newId(),
+      });
+      const folder = name === "move_folder";
+      const item = folder
+        ? await makeFolderApi(owner.cookie, { name: "Source " + newId() })
+        : await makePageApi(owner.cookie, { title: "Moving " + newId() });
+      const bulk = name === "move_artifacts_folder";
+      const input = folder
+        ? { id: item.id, parentId: dest.id }
+        : bulk
+          ? { ids: [item.id], folderId: dest.id }
+          : { id: item.id, folderId: dest.id };
+      const parent = () =>
+        env.DB.prepare(
+          folder
+            ? "select parent_id from folders where id=?"
+            : "select folder_id from artifacts where id=?",
+        )
+          .bind(item.id)
+          .first<string>(folder ? "parent_id" : "folder_id");
+      expect(await previewMove(ctx, name, input)).toEqual({
+        ok: true,
+        output: { requested: true, moved: false },
+      });
+      expect((await previewMove(ctx, name, input)).ok).toBe(false);
+      expect(ctx.effects.workspaceWrites).toBe(1);
+      expect(await parent()).toBeNull();
+      const card = await review(ctx);
+      expect(card.comment.body).toContain(dest.name);
+      const decide = (credential: string, bindings = ctx.env) =>
+        answerCard(card.answerPath, card.confirmOptionId, credential, bindings);
+      expect((await decide(ownerPat)).ok).toBe(false);
+      expect(
+        (
+          await decide(owner.cookie, {
+            ...ctx.env,
+            FLAG_OVERRIDES: flags.replace(
+              "ai.tool_search=true",
+              "ai.tool_search=false",
+            ),
+          })
+        ).ok,
+      ).toBe(false);
+      expect(await parent()).toBeNull();
+      const response = await decide(owner.cookie);
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await parent()).toBe(dest.id);
+    },
+  );
+  it("never executes a direct Memory move from a hosted preview", async () => {
+    const session = await login(`memmove-${newId()}@example.com`, "owner");
+    const who = await getUser(env, session.userId);
+    if (!who) throw Error("missing user");
+    const root = await createSealedFolder(ON, who.id, null, "Memory");
+    const project = await createSealedFolder(ON, who.id, root.id, "Project");
+    const memory = await createSealedPage(ON, who, root.id, {
+      title: "Note",
+      format: "markdown",
+      content: "# Private",
+    } as never);
+    const auth = await mintHostedAiJobCaller(ON, who.id);
+    if (!auth) throw Error("missing caller");
+    await expect(
+      requestArtifactFolderMove(
+        ON,
+        who,
+        { id: memory.id, folderId: project.id },
+        hostedAiAgentAttr(),
+        auth.caller,
+      ),
+    ).rejects.toMatchObject({ code: "sealed_folder" });
+    expect(
+      await env.DB.prepare("select folder_id from artifacts where id=?")
+        .bind(memory.id)
+        .first("folder_id"),
+    ).toBe(root.id);
+  });
+  it("refuses a different host, disabled paths, long lists and shared hosts", async () => {
+    const host = await makePageApi(owner.cookie, {
+      title: "Approval " + newId(),
+    });
+    const dest = await makeFolderApi(owner.cookie, { name: "Dest " + newId() });
+    const input = { id: host.id, folderId: dest.id };
+    for (const key of [
+      "folders.enabled",
+      "agents.hosted_ai",
+      "ai.guarded_authoring",
+      "ai.tool_search",
+    ]) {
+      const ctx = await context(
+        host.id,
+        flags.replace(`${key}=true`, `${key}=false`),
+      );
+      expect((await previewMove(ctx, "move_artifact_folder", input)).ok).toBe(
+        false,
+      );
+    }
+    const ctx = await context(host.id);
+    expect(
+      (
+        await previewMove(ctx, "move_artifact_folder", {
+          ...input,
+          askArtifactId: newId(),
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await previewMove(ctx, "move_artifacts_folder", {
+          ids: Array.from({ length: 5 }, () => newId()),
+          folderId: dest.id,
+        })
+      ).ok,
+    ).toBe(false);
+    await env.DB.prepare("update artifacts set visibility='public' where id=?")
+      .bind(host.id)
+      .run();
+    expect((await previewMove(ctx, "move_artifact_folder", input)).ok).toBe(
+      false,
+    );
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+    expect(
+      await env.DB.prepare("select id from ask_effects where ask_artifact_id=?")
+        .bind(host.id)
+        .first(),
+    ).toBeNull();
   });
 });
