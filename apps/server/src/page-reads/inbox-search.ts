@@ -1197,6 +1197,9 @@ export async function readAgentInboxItems(
             sql`${inboxItems.key} like 'person:%'`,
           ),
         ),
+        // A private continuation outcome is not a posted reply. Never
+        // convert it to a desktop notification, even after flag rollback.
+        sql`${inboxItems.key} not like 'assistant-limit:%'`,
         // Written by an agent: the stored actor carries its agent.
         sql`json_type(${inboxItems.actor}, '$.agent') = 'object'`,
         opts.from !== undefined

@@ -1,10 +1,11 @@
-import { HOSTED_AI_AGENT_HANDLE, HOSTED_AI_AGENT_NAME } from "@oa/shared";
+import { HOSTED_AI_AGENT_HANDLE } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import {
   HOSTED_AI_MODEL_OPTIONS,
   modelWeightOf,
   useAiCredits,
 } from "../api/ai";
+import { usePersonalCredits } from "../api/personalCredits";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { AssistantConnectors } from "../connectors/AssistantConnectors";
@@ -13,12 +14,14 @@ import { SettingsCard } from "../settings/ui";
 import { AssistantGithubReads } from "./AssistantGithubReads";
 import { AssistantWatches } from "./AssistantWatches";
 import { HostedAiMark } from "./HostedAiBits";
+import { PersonalCredits } from "./PersonalCredits";
 import "./hostedAi.css";
 
 /**
- * Settings -> Agents / Assistant configuration card ported from DoR v8 Section 3.
- * Phase 1 runs DeepSeek v4.1 Flash under @Assistant; custom handles, frontier models,
- * and instructions are displayed as Coming soon. Connectors roll out independently.
+ * Settings -> Agents / Assistant configuration card ported from DoR v8 Section 3
+ * and updated for universal @Assistant identity (#5584, DoR acVK87zQ5iWutpRz).
+ * Phase 1 runs DeepSeek v4.1 Flash under @Assistant; frontier models and
+ * instructions are displayed as Coming soon. Connectors roll out independently.
  * Self-hosted installs also display their unmetered Built-in AI info here so admins
  * can always reach it cleanly without needing a Plan & Billing tab.
  */
@@ -37,7 +40,8 @@ export function HostedAssistantSettingsCard() {
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
 
-  const creditsQ = useAiCredits(canManageBilling);
+  const personal = usePersonalCredits(me);
+  const creditsQ = useAiCredits(canManageBilling && !personal.scoped);
 
   // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
   if (meState.status === "loading" || (meState.status === "authed" && !me)) {
@@ -49,7 +53,8 @@ export function HostedAssistantSettingsCard() {
   }
   if (!me) return null;
 
-  const creditsLeft = creditsQ.data?.totalRemainingCredits;
+  const workspace = personal.scoped ? undefined : creditsQ.data;
+  const creditsLeft = workspace?.totalRemainingCredits;
   const exhausted = typeof creditsLeft === "number" && creditsLeft <= 0;
 
   return (
@@ -77,57 +82,41 @@ export function HostedAssistantSettingsCard() {
         <div className="oa-ai-asst-top">
           <div className="oa-ai-asst-id">
             <HostedAiMark size="lg" presenceDot />
-            <div className="flex flex-wrap items-center gap-2">
-              <label
-                htmlFor="oa-assistant-handle"
-                className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text-2)]"
-              >
-                Handle
-              </label>
-              <input
-                id="oa-assistant-handle"
-                className="oa-ai-asst-name-inp"
-                type="text"
-                readOnly
-                value={HOSTED_AI_AGENT_NAME}
-                aria-describedby="oa-assistant-handle-note"
-              />
-              <span className="oa-ai-model-tag ok">Default</span>
-              <span
-                id="oa-assistant-handle-note"
-                className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]"
-              >
-                Custom handles coming soon
-              </span>
-            </div>
+            <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+              Summon with{" "}
+              <b className="font-semibold text-[var(--oa-text)]">
+                {HOSTED_AI_AGENT_HANDLE}
+              </b>
+            </span>
           </div>
-          <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-            Summon with{" "}
-            <b className="text-[var(--oa-text)]">{HOSTED_AI_AGENT_HANDLE}</b>
-          </span>
         </div>
 
+        {personal.enabled && <PersonalCredits balance={personal.balance} />}
         {hosted ? (
           <div>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
                 Model{" "}
-                <span className="font-normal text-[var(--oa-text-muted)]">
-                  · All models draw from one shared credit pool
-                  {typeof creditsLeft === "number" && (
-                    <>
-                      {" ("}
-                      <span
-                        style={
-                          exhausted ? { color: "var(--oa-warning)" } : undefined
-                        }
-                      >
-                        {creditsLeft.toLocaleString("en-US")} left
-                      </span>
-                      {")"}
-                    </>
-                  )}
-                </span>
+                {!personal.scoped && (
+                  <span className="font-normal text-[var(--oa-text-muted)]">
+                    · All models draw from one shared credit pool
+                    {typeof creditsLeft === "number" && (
+                      <>
+                        {" ("}
+                        <span
+                          style={
+                            exhausted
+                              ? { color: "var(--oa-warning)" }
+                              : undefined
+                          }
+                        >
+                          {creditsLeft.toLocaleString("en-US")} left
+                        </span>
+                        {")"}
+                      </>
+                    )}
+                  </span>
+                )}
               </span>
               {!isPaidPlan && canManageBilling && (
                 <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
@@ -152,7 +141,7 @@ export function HostedAssistantSettingsCard() {
                 const checked = opt.key === "deepseek";
                 const weight = modelWeightOf(
                   opt.key,
-                  creditsQ.data?.modelCreditWeights,
+                  workspace?.modelCreditWeights,
                 );
                 return (
                   <label

@@ -2102,6 +2102,78 @@ describe("per-member Team and Business limits (#5579)", () => {
     },
   );
 
+  it.each([
+    [100, "partial"],
+    [200, "workspace"],
+  ] as const)(
+    "distinguishes %i personal units from a workspace ceiling of 50",
+    async (left, reason) => {
+      await hold(member.userId, 2000000 - left);
+      await env.DB.prepare(
+        "UPDATE ai_credit_allowances SET used_micro_usd=granted_micro_usd-?",
+      )
+        .bind(2000000 - left + 50)
+        .run();
+      await expect(
+        meter().reserveTurn({
+          userId: member.userId,
+          estimatedMicroUsd: 200,
+          now: DEC_2026,
+          continuation: true,
+        }),
+      ).rejects.toMatchObject({ reason });
+    },
+  );
+
+  it("a stale hold does not mask a lapsed monthly allowance", async () => {
+    await hold(member.userId, 100);
+    const e = enabled();
+    await cachePlan(
+      {
+        tier: "team",
+        status: "lapsed",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 2,
+      },
+      DEC_2026,
+      e,
+    );
+    for (const userId of [member.userId, owner.userId])
+      await expect(
+        createHostedAiMeter(e).reserveTurn({
+          userId,
+          estimatedMicroUsd: 200,
+          now: DEC_2026 + 1,
+          continuation: true,
+        }),
+      ).rejects.toMatchObject({ reason: "prepaid" });
+  });
+
+  it("leaves pooled partial reservations unchanged for continuations with member limits off", async () => {
+    const legacy = createHostedAiMeter({
+      ...enabled(),
+      FLAG_OVERRIDES: "agents.hosted_ai=true,ai.member_credits=false",
+    });
+    const request = {
+      now: DEC_2026,
+      tierOverride: "team",
+      seatCountOverride: 2,
+    } as const;
+    await legacy.reserveTurn({
+      ...request,
+      userId: owner.userId,
+      estimatedMicroUsd: 3999999,
+    });
+    const held = await legacy.reserveTurn({
+      ...request,
+      userId: member.userId,
+      estimatedMicroUsd: 200,
+      continuation: true,
+    });
+    expect(held.reservedMicroUsd).toBe(1);
+  });
+
   it("isolates seats and unassigned funds, even for an owner or a late replay after flag rollback", async () => {
     await fund(150000);
     const a = await hold(owner.userId);

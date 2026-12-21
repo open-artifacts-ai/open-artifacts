@@ -189,7 +189,7 @@ export function DesktopNotifications({
             type="button"
             variant="outline"
             size="sm"
-            className="flex-none cursor-pointer aria-busy:min-w-[100px] max-md:min-h-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]"
+            className="oa-touch-hit flex-none cursor-pointer [--oa-touch-inset-y:-7px] aria-busy:min-w-[100px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]"
             aria-busy={busy || undefined}
             aria-disabled={busy || undefined}
             onClick={send}

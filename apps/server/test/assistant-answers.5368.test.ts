@@ -2,24 +2,43 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   AI_ASK_RESUME_FLAG,
+  HOSTED_AI_AGENT_KEY,
+  HOSTED_AI_AGENT_NAME,
   HOSTED_AI_FLAG,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_KIND,
+  HOSTED_AI_IDENTITY_NAMESPACE,
   InboxSchema,
   InboxSearchResponseSchema,
   type Member,
   newId,
   R,
 } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { noteMissedTurn } from "../src/ai/continuation-notice.js";
 import { createHostedAiMeter } from "../src/ai/credits.js";
+import { hostedAiParticipantKey } from "../src/ai/identity.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import { app } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
-import type { AnswerTask } from "../src/runtime/assistant-answer.js";
+import {
+  type AnswerTask,
+  answerContext,
+} from "../src/runtime/assistant-answer.js";
 import { runtimeStub } from "../src/runtime/do.js";
+import { agentKey } from "../src/services/comment-agents.js";
 import { addMute } from "../src/services/inbox-mutes.js";
+import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import {
+  cachePlan,
+  clearBilling,
+  fakeBilling,
+  H,
+  send,
+} from "./billing-helpers.js";
 import { api, login } from "./helpers.js";
 
 const on = `${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true`;
@@ -176,14 +195,15 @@ describe("Assistant Ask resumption", () => {
       expect(await f.states()).toEqual([]);
     },
   );
-  it("resumes the request owner when another member first brought Assistant into the thread", async () => {
+  it("resumes the request owner when another member first brought Assistant into the thread via legacy canonical row", async () => {
     const f = await fixture();
     const first = await login(`first-${newId().toLowerCase()}@x.com`, "member");
     const task = await runInDurableObject(f.stub, async (_, state) => {
       const sql = state.storage.sql;
-      // The participant row is shared. Its owner is fixed at first insertion.
+      // Pre-#5586 legacy canonical row: single shared key="hosted:assistant" owned by `first`.
       sql.exec(
-        "update comment_participants set owner=? where thread_id=?",
+        "update comment_participants set key=?, owner=? where thread_id=?",
+        HOSTED_AI_AGENT_KEY,
         first.userId,
         f.threadId,
       );
@@ -205,6 +225,131 @@ describe("Assistant Ask resumption", () => {
     await f.drain();
     expect(f.inputs).toHaveLength(1);
     expect((await f.thread()).comments.at(-1)?.author.ref).toBe(f.user.userId);
+  });
+  it("scopes Ask continuation removal per user: removing Alice's @Assistant stops Alice even while Bob's is active (#5586)", async () => {
+    const f = await fixture();
+    const bob = await login(`bob-ask-${newId().toLowerCase()}@x.com`, "member");
+    await runInDurableObject(f.stub, async (_, state) => {
+      const sql = state.storage.sql;
+      // Both Alice (f.user) and Bob have per-user @Assistant rows; Alice removes hers while Bob stays active.
+      sql.exec(
+        `insert into comment_participants (thread_id, key, name, owner, namespace, page, removed, identity, joined_at)
+         values (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        f.threadId,
+        hostedAiParticipantKey(bob.userId),
+        HOSTED_AI_AGENT_NAME,
+        bob.userId,
+        HOSTED_AI_IDENTITY_NAMESPACE,
+        JSON.stringify({
+          identityId: HOSTED_AI_IDENTITY_ID,
+          kind: HOSTED_AI_IDENTITY_KIND,
+        }),
+        new Date().toISOString(),
+      );
+      sql.exec(
+        "update comment_participants set removed = 1 where thread_id = ? and key = ?",
+        f.threadId,
+        hostedAiParticipantKey(f.user.userId),
+      );
+      const task = JSON.parse(
+        sql.exec<{ task: string }>("select task from assistant_asks").one()
+          .task,
+      ) as AnswerTask;
+      expect(answerContext(sql, task)).toBeNull();
+    });
+    await f.pick();
+    await f.drain();
+    expect(f.inputs).toHaveLength(0);
+  });
+  it("does not fall back to another user's per-user hosted row when the Ask owner has no row (#5586)", async () => {
+    const f = await fixture();
+    const other = await login(
+      `other-ask-${newId().toLowerCase()}@x.com`,
+      "member",
+    );
+    await runInDurableObject(f.stub, async (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "update comment_participants set key = ?, owner = ? where thread_id = ?",
+        hostedAiParticipantKey(other.userId),
+        other.userId,
+        f.threadId,
+      );
+      const task = JSON.parse(
+        sql.exec<{ task: string }>("select task from assistant_asks").one()
+          .task,
+      ) as AnswerTask;
+      expect(answerContext(sql, task)).toBeNull();
+    });
+    await f.pick();
+    await f.drain();
+    expect(f.inputs).toHaveLength(0);
+  });
+  it("continues Bob's Ask even when Alice's legacy canonical hosted:assistant row is removed (#5586)", async () => {
+    const f = await fixture();
+    const alice = await login(
+      `legacy-alice-${newId().toLowerCase()}@x.com`,
+      "member",
+    );
+    await runInDurableObject(f.stub, async (_, state) => {
+      const sql = state.storage.sql;
+      // Alice has a removed legacy canonical row, while f.user (Bob) has an active per-user row.
+      sql.exec(
+        `insert into comment_participants (thread_id, key, name, owner, namespace, page, removed, identity, joined_at)
+         values (?, ?, ?, ?, ?, 0, 1, ?, ?)`,
+        f.threadId,
+        HOSTED_AI_AGENT_KEY,
+        HOSTED_AI_AGENT_NAME,
+        alice.userId,
+        HOSTED_AI_IDENTITY_NAMESPACE,
+        JSON.stringify({
+          identityId: HOSTED_AI_IDENTITY_ID,
+          kind: HOSTED_AI_IDENTITY_KIND,
+        }),
+        new Date().toISOString(),
+      );
+    });
+    await f.pick();
+    await f.drain();
+    expect(f.inputs).toHaveLength(1);
+    expect((await f.thread()).comments.at(-1)?.body).toBe("Compact fits.");
+  });
+  it("honors removed per-user row over a stale active legacy hashed row for Ask continuation (#5415, #5586)", async () => {
+    const f = await fixture();
+    const legacyKey = await agentKey(f.id, f.user.userId, {
+      namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+      name: HOSTED_AI_AGENT_NAME,
+    });
+    await runInDurableObject(f.stub, async (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "update comment_participants set removed = 1 where thread_id = ? and key = ?",
+        f.threadId,
+        hostedAiParticipantKey(f.user.userId),
+      );
+      sql.exec(
+        `insert into comment_participants (thread_id, key, name, owner, namespace, page, removed, identity, joined_at)
+         values (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        f.threadId,
+        legacyKey,
+        HOSTED_AI_AGENT_NAME,
+        f.user.userId,
+        HOSTED_AI_IDENTITY_NAMESPACE,
+        JSON.stringify({
+          identityId: HOSTED_AI_IDENTITY_ID,
+          kind: HOSTED_AI_IDENTITY_KIND,
+        }),
+        new Date().toISOString(),
+      );
+      const task = JSON.parse(
+        sql.exec<{ task: string }>("select task from assistant_asks").one()
+          .task,
+      ) as AnswerTask;
+      expect(answerContext(sql, task)).toBeNull();
+    });
+    await f.pick();
+    await f.drain();
+    expect(f.inputs).toHaveLength(0);
   });
   it("never resumes a notification approval that races initial settlement", async () => {
     const f = await fixture();
@@ -483,6 +628,86 @@ describe("Assistant Ask resumption", () => {
       .bind(f.id)
       .run();
     expect(InboxSchema.parse(await read(R.meInbox)).updates).toEqual([]);
+  });
+  it("retains a member's history under a plan cap, but not during suspension or an outage", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(clearBilling);
+    const f = await fixture();
+    const owner = await getUser(env, f.user.userId);
+    if (!owner) throw new Error("Missing owner");
+    const email = `reviewer-${newId().toLowerCase()}@x.com`;
+    const peer = await login(email, "member");
+    await putShare(env, owner, f.id, { email, role: "commenter" });
+    const now = Date.now();
+    await env.DB.prepare("UPDATE users SET last_seen_at=? WHERE id IN (?,?)")
+      .bind(now, peer.userId, owner.id)
+      .run();
+    const e = {
+      ...H,
+      OWNER_EMAIL: owner.email,
+      TIER: "team",
+      FLAG_OVERRIDES: `${on},ai.member_credits=true`,
+    } as Env;
+    const { props } = fakeBilling();
+    await noteMissedTurn(e, {
+      userId: peer.userId,
+      artifactId: f.id,
+      threadId: f.threadId,
+      model: "test",
+      source: "answer",
+      reason: "partial",
+      delivery: [newId()],
+      now,
+    });
+    const plan = (status: "lapsed" | "suspended", version: number) =>
+      cachePlan(
+        { tier: "team", status, trialEndsAt: null, graceUntil: null, version },
+        now,
+        e,
+      );
+    await plan("lapsed", 1);
+    const me = await send(props, R.me, peer.cookie, { e });
+    expect(await me.json()).toMatchObject({
+      auth: { readOnly: true, cap: "plan" },
+      canConnect: true,
+    });
+    const paths = [R.meInbox, R.inboxSearch];
+    for (const path of paths) {
+      const privateRead = await send(props, path, peer.cookie, { e });
+      expect(privateRead.status).toBe(200);
+      expect(privateRead.headers.get("cache-control")).toContain("no-store");
+      expect(await privateRead.text()).toContain('"reason":"partial"');
+      const shared = await send(props, path, f.user.cookie, { e });
+      expect(shared.status).toBe(200);
+      expect(await shared.text()).not.toContain("assistantLimit");
+    }
+    const fail = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 503 }));
+    try {
+      for (const path of paths) {
+        const generic = await send(props, path, peer.cookie, {
+          e: {
+            ...e,
+            FLAG_OVERRIDES: on,
+            QUONFIG_SDK_KEY: "inbox-history-outage",
+          },
+        });
+        expect(generic.status).toBe(200);
+        const body = await generic.text();
+        expect(body).toContain("Assistant couldn’t complete this request.");
+        expect(body).not.toContain("assistantLimit");
+      }
+      expect(fail).toHaveBeenCalled();
+    } finally {
+      fail.mockRestore();
+    }
+    await plan("suspended", 2);
+    for (const path of paths) {
+      const hidden = await send(props, path, peer.cookie, { e });
+      expect(await hidden.text()).not.toContain("assistantLimit");
+    }
   });
   it("cannot spend on a hosted continuation with no remaining credit", async () => {
     const f = await fixture(on, true);

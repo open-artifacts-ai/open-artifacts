@@ -1,0 +1,249 @@
+/* #5579. Scoped to the owner section of Plan & billing. */
+.oa-assign,
+.oa-assign-tag {
+  --paper: #fff;
+  --bg: #f6f7f9;
+  --ink: #17191d;
+  --sub: #535d6c;
+  --rule: #dce1e8;
+  --blue: #2451d1;
+  --green: #107e39;
+  --bad: #b12923;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font:
+    14px / 1.48 Geist,
+    system-ui;
+}
+:is(.dark, [data-theme="dark"]) :is(.oa-assign, .oa-assign-tag) {
+  color-scheme: dark;
+  --paper: #181a1e;
+  --bg: #101215;
+  --ink: #f2f4f7;
+  --sub: #adb6c4;
+  --rule: #373d47;
+  --blue: #92afff;
+  --green: #65d893;
+  --bad: #ff9e95;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) :is(.oa-assign, .oa-assign-tag) {
+    color-scheme: dark;
+    --paper: #181a1e;
+    --bg: #101215;
+    --ink: #f2f4f7;
+    --sub: #adb6c4;
+    --rule: #373d47;
+    --blue: #92afff;
+    --green: #65d893;
+    --bad: #ff9e95;
+  }
+}
+.oa-assign-tag {
+  font-size: 12px;
+  border: 1px solid var(--rule);
+  background: var(--bg);
+  border-radius: 20px;
+  padding: 2px 8px;
+}
+.oa-assign {
+  container: assignments / inline-size;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  & > * {
+    min-width: 0;
+  }
+  h3,
+  p {
+    margin: 0;
+  }
+  h3 {
+    font-size: 14px;
+  }
+  h3,
+  b,
+  strong {
+    font-weight: 600;
+  }
+  small,
+  .sub {
+    font-size: 13px;
+    color: var(--sub);
+  }
+  .row,
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .row {
+    justify-content: space-between;
+  }
+  .row > * {
+    min-width: 0;
+  }
+  button,
+  input {
+    font:
+      500 13px Geist,
+      system-ui;
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    background: var(--paper);
+    padding: 0 10px;
+    height: 32px;
+    border-radius: 6px;
+    max-width: 100%;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:hover {
+    border-color: var(--sub);
+  }
+  button.primary {
+    background: var(--ink);
+    color: var(--paper);
+    border-color: var(--ink);
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  button:disabled::after {
+    pointer-events: none;
+  }
+  *:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+  .box {
+    padding: 12px 14px;
+    display: grid;
+    gap: 8px;
+    background: var(--bg);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    min-width: 0;
+  }
+  .meters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .meter {
+    height: 5px;
+    border-radius: 4px;
+    background: var(--rule);
+    overflow: hidden;
+  }
+  .meter i {
+    height: 100%;
+    display: block;
+    background: var(--blue);
+    border-radius: 4px;
+  }
+  .meter .prepaid {
+    background: var(--green);
+  }
+  .num {
+    font-synthesis: none;
+    font:
+      600 16px "Geist Mono",
+      monospace;
+    letter-spacing: -0.035em;
+  }
+  .mini {
+    font-size: 12px;
+    color: var(--sub);
+  }
+  .line {
+    border-top: 1px solid var(--rule);
+    padding: 12px 0;
+  }
+  .name {
+    flex: 1 1 160px;
+  }
+  .bad {
+    color: var(--bad);
+  }
+  .good {
+    color: var(--green);
+  }
+  .entry {
+    display: grid;
+    gap: 10px;
+    scroll-margin: 20px;
+  }
+  .entry input {
+    width: 100%;
+    font-size: 16px;
+    height: 38px;
+  }
+  .actions {
+    gap: 14px;
+  }
+  .stack {
+    display: grid;
+    gap: 6px;
+  }
+  .pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 6px 0;
+  }
+}
+@container assignments (max-width: 540px) {
+  .oa-assign {
+    .meters {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    button {
+      height: 30px;
+      position: relative;
+    }
+    button::after {
+      content: "";
+      position: absolute;
+      inset: -8px -1px;
+    }
+    .actions {
+      row-gap: 15px;
+    }
+    .line {
+      row-gap: 12px;
+    }
+    .num {
+      font-size: 15px;
+    }
+    .box {
+      gap: 10px;
+    }
+    .name {
+      flex-basis: 100%;
+    }
+  }
+}
+
+.oa-assign.personal {
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--oa-divider);
+  .box {
+    background: var(--paper);
+  }
+  .big {
+    font-size: 26px;
+  }
+}
+@container assignments (max-width: 540px) {
+  .oa-assign.personal .big {
+    font-size: 23px;
+  }
+}

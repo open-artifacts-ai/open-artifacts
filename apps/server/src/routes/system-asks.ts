@@ -11,6 +11,7 @@ import type { AppType } from "./index.js";
 
 const ChallengeBodySchema = z.strictObject({
   optionId: SystemAskAnswerBodySchema.shape.optionId,
+  watch: SystemAskAnswerBodySchema.shape.watch,
 });
 
 /** Only server-owned domain operations can create cards. The route policy
@@ -25,7 +26,7 @@ export function mountSystemAsks(app: AppType) {
     c.header("cache-control", "no-store");
     const body = await jsonBody(c, ChallengeBodySchema);
     return c.json(
-      await challengeSystemAsk(c, c.req.param("id"), body.optionId),
+      await challengeSystemAsk(c, c.req.param("id"), body.optionId, body.watch),
     );
   });
   app.post("/api/v1/me/system-asks/:id/answer", sameOrigin(), async (c) => {
