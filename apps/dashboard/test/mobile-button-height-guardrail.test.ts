@@ -582,6 +582,13 @@ const MOBILE_HEIGHT_ALLOWLIST: readonly AllowlistEntry[] = [
     reason: "Wrapping live phone Ask option row (OA Design #5589 allowlist)",
   },
   {
+    file: "apps/dashboard/src/ai/personalPicker.css",
+    selector: ".oa-ai-mp-menu[data-personal] .oa-ai-mp-opt",
+    property: "min-height",
+    category: "menu-or-choice-row",
+    reason: "Wrapping model menu option in the private credit picker (#5579)",
+  },
+  {
     file: "apps/dashboard/src/viewer/topNavV2.css",
     selector: '.oa-nav-menu [role="menuitem"]',
     property: "height",
