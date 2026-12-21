@@ -371,6 +371,22 @@ struct DemoFixtures {
       ("a-roadmap", "H1 Product Roadmap", "Prioritized bets across Studio and Bus.", "slides"),
       ("a-brand", "Brand Guidelines", "Typography, mark usage, and contrast rules.", "html"),
       ("a-changelog", "December Changelog", "Highlights shipped across desktop and iPhone.", "doc"),
+      ("a-enterprise", "Enterprise FAQ", "SSO, SCIM, and audit export answers.", "doc"),
+      ("a-billing", "Usage Metering", "Monthly seat and storage billing details.", "html"),
+      ("a-api-spec", "Public API Spec", "Endpoints, scopes, and pagination notes.", "doc"),
+      ("a-webhooks", "Webhook Delivery", "Retry cadence and signature verification.", "doc"),
+      ("a-search", "Search Indexing", "Folder-scoped and qualifier query behavior.", "html"),
+      ("a-offline", "Offline Cache", "Read-only saved copies and sync recovery.", "doc"),
+      ("a-voice", "Voice Dictation", "On-device recognition and review states.", "doc"),
+      ("a-share-ext", "Share Extension", "Host sheet handoff and destination picker.", "slides"),
+      ("a-accessibility", "Accessibility Audit", "Dynamic Type, Contrast, and Reduce Motion.", "doc"),
+      ("a-push", "APNs Enrollment", "Quiet Hours and per-workspace push alerts.", "html"),
+      ("a-bus", "Agent Bus Protocol", "Presence, roles, and machine handoffs.", "doc"),
+      ("a-metrics", "Weekly Metrics", "Active workspaces, asks answered, and NPS.", "slides"),
+      ("a-field", "Customer Notes", "Interviews from ten December design partners.", "doc"),
+      ("a-migration", "Schema Migrations", "Additive rollout and zero-downtime policy.", "doc"),
+      ("a-incidents", "Incident Runbook", "Escalation tree and status page templates.", "html"),
+      ("a-retro", "Q4 Retrospective", "Wins, gaps, and carry-forward experiments.", "doc"),
     ]
     return artifacts + extras.enumerated().map { index, item in
       ArtifactSummary(

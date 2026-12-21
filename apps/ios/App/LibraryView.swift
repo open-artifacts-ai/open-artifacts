@@ -37,78 +37,76 @@ struct LibraryView: View {
   }
 
   private var legacyLibrary: some View {
-    content
-      .background {
-        SearchStateBridge { searchFocused = $0 }
+    ScrollView {
+      VStack(alignment: .leading, spacing: 11) {
+        content
       }
-      .background(OA.bg.ignoresSafeArea())
-      .navigationTitle("Library")
-      .navigationBarTitleDisplayMode(.large)
-      .searchable(
-        text: $model.query,
-        isPresented: $searchPresented,
-        placement: .navigationBarDrawer(displayMode: .always),
-        prompt: "Search artifacts and folders"
-      )
-      .autocorrectionDisabled()
-      .textInputAutocapitalization(.never)
-      .onSubmit(of: .search) { Task { await model.search() } }
-      .onChange(of: model.query) { old, next in
-        if !old.isEmpty && next.isEmpty { Task { await model.search() } }
+      .padding(.horizontal, 16)
+      .padding(.top, 4)
+      .padding(.bottom, 18)
+    }
+    .refreshable { await model.load() }
+    .background {
+      SearchStateBridge { searchFocused = $0 }
+    }
+    .background(OA.bg.ignoresSafeArea())
+    .navigationTitle("Library")
+    .navigationBarTitleDisplayMode(.large)
+    .searchable(
+      text: $model.query,
+      isPresented: $searchPresented,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: "Search artifacts and folders"
+    )
+    .autocorrectionDisabled()
+    .textInputAutocapitalization(.never)
+    .onSubmit(of: .search) { Task { await model.search() } }
+    .onChange(of: model.query) { old, next in
+      if !old.isEmpty && next.isEmpty { Task { await model.search() } }
+    }
+    .toolbar {
+      ToolbarItem(placement: .topBarLeading) {
+        WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
       }
-      .toolbar {
-        ToolbarItem(placement: .topBarLeading) {
-          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-          FilterMenu(format: $model.format) { Task { await model.search() } }
-        }
+      ToolbarItem(placement: .topBarTrailing) {
+        FilterMenu(format: $model.format) { Task { await model.search() } }
       }
-      .onChange(of: searchActive, initial: true) { _, active in
-        env.setSearching(active, for: .library)
-      }
-      .onAppear { env.setSearching(searchActive, for: .library) }
-      .onDisappear { searchFocused = false }
-      .task { if model.state == .idle { await model.load() } }
+    }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: .library)
+    }
+    .onAppear { env.setSearching(searchActive, for: .library) }
+    .onDisappear { searchFocused = false }
+    .task { if model.state == .idle { await model.load() } }
   }
 
   @ViewBuilder private var content: some View {
     switch model.state {
     case .idle, .loading:
-      ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      ProgressView().frame(maxWidth: .infinity).padding(.top, 64)
     case .failed(let message) where model.recent.isEmpty && model.folders.isEmpty:
-      ScrollView {
-        StateMessage(
-          systemImage: "wifi.exclamationmark", title: "Couldn't load your library", message: message,
-          tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
-        )
-      }
+      StateMessage(
+        systemImage: "wifi.exclamationmark", title: "Couldn't load your library", message: message,
+        tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
+      )
     default:
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          if !model.visibleFolders.isEmpty {
-            SectionLabel(text: "Folders")
-            FolderStrip(folders: model.visibleFolders)
-          }
-          HStack {
-            SectionLabel(text: model.query.isEmpty ? "Recent" : "Results")
-            Spacer()
-            SortMenu(order: model.sort, select: model.sort(by:))
-          }
-          if model.recent.isEmpty {
-            Text(model.query.isEmpty ? "No artifacts yet." : "No artifacts match \u{201C}\(model.query)\u{201D}.")
-              .font(.oa(13.5))
-              .foregroundStyle(OA.text2)
-              .padding(.top, 8)
-          } else {
-            ArtifactGrid(items: model.recent, backTitle: "Library", cursor: model.nextCursor, more: model.loadMore)
-          }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 18)
+      if !model.visibleFolders.isEmpty {
+        SectionLabel(text: "Folders")
+        FolderStrip(folders: model.visibleFolders)
       }
-      .refreshable { await model.load() }
+      HStack {
+        SectionLabel(text: model.query.isEmpty ? "Recent" : "Results")
+        Spacer()
+        SortMenu(order: model.sort, select: model.sort(by:))
+      }
+      if model.recent.isEmpty {
+        Text(model.query.isEmpty ? "No artifacts yet." : "No artifacts match \u{201C}\(model.query)\u{201D}.")
+          .font(.oa(13.5))
+          .foregroundStyle(OA.text2)
+          .padding(.top, 8)
+      } else {
+        ArtifactGrid(items: model.recent, backTitle: "Library", cursor: model.nextCursor, more: model.loadMore)
+      }
     }
   }
 }
@@ -146,7 +144,7 @@ struct FolderView: View {
         }
       }
       .padding(.horizontal, 16)
-      .padding(.top, 10)
+      .padding(.top, 8)
       .padding(.bottom, 18)
     }
     .refreshable { await model.load() }

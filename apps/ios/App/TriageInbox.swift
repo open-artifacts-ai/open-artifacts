@@ -21,30 +21,22 @@ struct TriageInbox: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      VStack(spacing: 0) {
-        controls
-        if let message = model.error {
-          ActionErrorBanner(message: message) { model.error = nil }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 6)
-        }
-        inboxList
-          .overlay(alignment: .bottom) {
-            if let notice = model.notice {
-              Button(notice) { model.notice = nil }
-                .font(.oa(13, .semibold)).padding(12)
-                .foregroundStyle(OA.success).background(OA.successSoft, in: Capsule())
-                .padding(.bottom, 8).accessibilityHint("Dismiss")
-                .task(id: notice) {
-                  do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                  model.notice = nil
-                }
-            }
+      inboxList
+        .overlay(alignment: .bottom) {
+          if let notice = model.notice {
+            Button(notice) { model.notice = nil }
+              .font(.oa(13, .semibold)).padding(12)
+              .foregroundStyle(OA.success).background(OA.successSoft, in: Capsule())
+              .padding(.bottom, 8).accessibilityHint("Dismiss")
+              .task(id: notice) {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                model.notice = nil
+              }
           }
-      }
-      .background {
-        SearchStateBridge { editing = $0 }
-      }
+        }
+        .background {
+          SearchStateBridge { editing = $0 }
+        }
       .background(OA.bg.ignoresSafeArea())
       .navigationTitle("Inbox")
       .navigationBarTitleDisplayMode(.large)
@@ -141,6 +133,7 @@ struct TriageInbox: View {
           Button("Mark all read") {
             Task { await model.markAllUpdatesRead() }
           }
+          .buttonStyle(.borderless)
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(OA.accentFg)
           .contentShape(OAHitArea())
@@ -149,9 +142,6 @@ struct TriageInbox: View {
         }
       }
     }
-    .padding(.horizontal, 16)
-    .padding(.top, 4)
-    .padding(.bottom, 10)
   }
 
   private var suggestions: some View {
@@ -176,6 +166,16 @@ struct TriageInbox: View {
 
   private var inboxList: some View {
     List {
+      controls
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+      if let message = model.error {
+        ActionErrorBanner(message: message) { model.error = nil }
+          .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
+          .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
+      }
       if editing {
         suggestions
           .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
