@@ -479,3 +479,9 @@ export {
 } from "./tenant-stores.js";
 
 export { watchTasks, watchTask } from "./watch-tasks.js";
+
+export {
+  reviewedAttachment,
+  applyReviewedAttachment,
+  attachmentTarget,
+} from "./attachment-change.js";
