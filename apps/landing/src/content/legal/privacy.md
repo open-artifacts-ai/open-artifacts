@@ -1,7 +1,7 @@
 ---
 title: Privacy Policy
 description: What data hosted Open Artifacts and this website collect, why, and how long we keep it.
-updated: "December 18, 2026"
+updated: "December 21, 2026"
 ---
 
 This policy explains what **Leo Urbina Consulting LLC** ("we", "us") collects when you use:
@@ -16,7 +16,7 @@ This policy explains what **Leo Urbina Consulting LLC** ("we", "us") collects wh
 - For each organization's **content and member data**, we're a **processor**: we act for the instance's owner, on their instructions.
 - For **account, login and billing data**, we're a **controller**: we decide how it's used, as this policy describes.
 
-A data processing agreement is available on request at [privacy@open-artifacts.com](mailto:privacy@open-artifacts.com).
+Our [Standard Data Processing Addendum](/dpa/) is included with all paid plans (Solo, Team, and Business) and is available for countersignature on request at [privacy@open-artifacts.com](mailto:privacy@open-artifacts.com).
 
 ## What we collect
 
@@ -47,6 +47,11 @@ When you connect an AI agent, we keep:
 - when it was last used, how many versions it published, and any label you give it.
 
 We don't keep your IP address or full browser details for this. For personal access tokens we keep a label and a one-way hash, never the token itself.
+
+### Built-in AI and connected external tools
+
+- **Built-in AI (`@Assistant`):** When you explicitly invoke `@Assistant` on a hosted workspace, we send only the relevant conversation thread, prompt, and artifact context that your account is permitted to read to the AI model provider you selected. Requests route through our AI gateway with request and prompt logging disabled and operate under Zero Data Retention and no-training API agreements. Neither Open Artifacts nor our model providers use your prompts or artifact content to train AI models.
+- **Connected external MCP tools:** If you connect an external MCP service (such as Linear, Notion, GitHub, Slack, Sentry, or Figma), we store your connection configuration and encrypted per-user credentials so `@Assistant` can call that service on your behalf (requiring your approval before writes by default). Data exchanged with a connected external service is governed by your agreement and privacy policy with that provider.
 
 ### Activity records
 
@@ -124,7 +129,7 @@ We use data only to:
 - keep the Service secure: limit abuse, investigate problems, and keep the audit log;
 - comply with the law.
 
-We don't sell your data, show ads, or use your content to train AI models. **The Service doesn't send your content to any AI model.**
+We don't sell your data, show ads, or use your content to train AI models. **The Service never sends your content to an AI model unless you explicitly invoke built-in AI (`@Assistant`) or connect an external AI agent.**
 
 **AI agents you connect.** A connected agent acts as you, and can read what your account can read. What it reads goes to that agent and its model provider, under their terms and privacy policy, not ours.
 
@@ -136,7 +141,9 @@ The providers that process data for us:
 
 | Provider | What for |
 |---|---|
-| Cloudflare | Hosting and storage; service logs; sending email; Turnstile, a bot check on login code requests, which receives your IP address; and Browser Run, which renders artifacts in a remote browser to make thumbnails |
+| Cloudflare | Hosting and storage; service logs; sending email; Turnstile, a bot check on login code requests, which receives your IP address; Browser Run, which renders artifacts in a remote browser to make thumbnails; and, when you invoke built-in AI, Workers AI (DeepSeek v4.1 Flash 1214) and AI Gateway with prompt logging disabled and Zero Data Retention |
+| OpenAI | Optional built-in AI models (GPT-6 Luna and GPT-6.1 Terra) when selected for `@Assistant`; processes only the invoked prompt and scoped context under Zero Data Retention and no-training API terms |
+| Anthropic | Optional built-in AI model (Claude Sonnet 5.5) when selected for `@Assistant`; processes only the invoked prompt and scoped context under Zero Data Retention and no-training API terms |
 | Stripe | Trials and payments: it receives the billing contact's email address, plus your card details and billing address when you pay, and creates your invoices |
 | PostHog | Product analytics for hosted setup events and cookieless website analytics as described above |
 | Google | Login, and the Google Workspace directory if your organization connects it |

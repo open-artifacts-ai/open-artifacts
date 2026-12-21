@@ -628,10 +628,16 @@ describe("landing sections", () => {
       "../dist/docs/formats.md",
       "../dist/docs/runtime-api.md",
     ]) {
-      const md = readFileSync(
+      const raw = readFileSync(
         fileURLToPath(new URL(rel, import.meta.url)),
         "utf8",
       );
+      // #5486 explicitly approved disclosing "Cloudflare Workers AI" in the
+      // Security Model's Built-in AI ZDR sub-processor disclosure.
+      const md =
+        rel === "../dist/docs/security.md"
+          ? raw.replaceAll("Cloudflare Workers AI", "")
+          : raw;
       expect(md, rel).not.toMatch(forbidden);
     }
     for (const plan of PLAN_LIST) {

@@ -115,6 +115,9 @@ code,
   display: flex;
   gap: 4px;
 }
+.site-foot nav {
+  flex-wrap: wrap;
+}
 .site-head nav a,
 .site-foot nav a {
   display: inline-flex;
@@ -603,7 +606,7 @@ code,
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .docs .prose table {
+  :is(.docs, .legal) .prose table {
     display: block;
     overflow-x: auto;
   }
@@ -712,7 +715,7 @@ code,
   }
 }
 
-/* Privacy Policy and Terms */
+/* Privacy Policy, Terms and DPA */
 .legal .prose {
   max-width: 72ch;
   margin: 0 auto;
