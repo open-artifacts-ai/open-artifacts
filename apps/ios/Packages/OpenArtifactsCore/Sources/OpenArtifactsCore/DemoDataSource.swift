@@ -89,6 +89,22 @@ public actor DemoDataSource: StudioDataSource {
 
   public func markInboxDone(ids: [String]) async throws { ids.forEach(dropInboxItem) }
 
+  public func markAllUpdatesRead() async throws {
+    inboxState = InboxResponse(
+      needsYou: inboxState.needsYou,
+      later: inboxState.later,
+      updates: inboxState.updates.map { item in
+        InboxItem(
+          id: item.id, level: item.level, kind: item.kind, artifact: item.artifact,
+          actor: item.actor, text: item.text, excerpt: item.excerpt, href: item.href,
+          createdAt: item.createdAt, readAt: item.readAt ?? now.ISO8601Format()
+        )
+      },
+      cursor: inboxState.cursor,
+      counts: InboxCounts(needsYou: inboxState.counts.needsYou, unreadUpdates: 0)
+    )
+  }
+
   private func dropInboxItem(_ id: String) {
     let wasNeeds = inboxState.needsYou.contains { $0.id == id }
     inboxState = InboxResponse(

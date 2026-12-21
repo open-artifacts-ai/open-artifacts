@@ -31,7 +31,9 @@ public enum LibraryFormat: String, CaseIterable, Sendable {
 }
 
 public struct LibraryFilters: Equatable, Sendable {
-  public enum Scope: String, CaseIterable, Sendable { case all = "All", shared = "Shared", archived = "Archived" }
+  public enum Scope: String, CaseIterable, Sendable {
+    case all = "All", mine = "Mine", shared = "Shared with me", archived = "Archived"
+  }
   public var formats = Set<LibraryFormat>()
   public var scope = Scope.all
 
@@ -102,14 +104,15 @@ extension APIClient {
     if let format = request.filters.serverFormat { params.append(URLQueryItem(name: "format", value: format)) }
     switch request.filters.scope {
     case .all: break
+    case .mine: params.append(URLQueryItem(name: "owner", value: "me"))
     case .shared: params.append(URLQueryItem(name: "audience", value: "shared"))
     case .archived: params.append(URLQueryItem(name: "archived", value: "true"))
     }
     let page: FolderChildren
     if let id = request.folderID {
-      if request.filters.scope == .archived {
-        // /folders/:id/children rejects archived. /artifacts with folderId
-        // and no q calls listFolderChildren with the full list parameters.
+      if request.filters.scope == .archived || request.filters.scope == .mine {
+        // /folders/:id/children is strict and rejects archived and owner=me.
+        // /artifacts with folderId and no q calls listFolderChildren with full list params.
         params.append(URLQueryItem(name: "folderId", value: id))
         page = try await get("/api/v1/artifacts", queryItems: params)
       } else {

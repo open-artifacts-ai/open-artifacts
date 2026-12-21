@@ -10,44 +10,47 @@ struct TriageInbox: View {
   @Environment(StudioEnvironment.self) private var env
   @Environment(\.openURL) private var openURL
   @State private var path: [StudioRoute] = []
+  @State private var searchPresented = false
   @State private var editing = false
   @State private var sheet: Sheet?
   @State private var checking: InboxItem?
 
   private var searchActive: Bool {
-    editing || !model.filters.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    searchPresented || editing || !model.filters.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   var body: some View {
     NavigationStack(path: $path) {
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 11) {
-          controls
-          if let message = model.error {
-            ActionErrorBanner(message: message) { model.error = nil }
+      inboxList
+        .overlay(alignment: .bottom) {
+          if let notice = model.notice {
+            Button(notice) { model.notice = nil }
+              .font(.oa(13, .semibold)).padding(12)
+              .foregroundStyle(OA.success).background(OA.successSoft, in: Capsule())
+              .padding(.bottom, 8).accessibilityHint("Dismiss")
+              .task(id: notice) {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                model.notice = nil
+              }
           }
-          if editing { suggestions }
-          results
         }
-        .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
-      }
-      .scrollDismissesKeyboard(.interactively)
-      .refreshable { await reload() }
-      .overlay(alignment: .bottom) {
-        if let notice = model.notice {
-          Button(notice) { model.notice = nil }
-            .font(.oa(13, .semibold)).padding(12)
-            .foregroundStyle(OA.success).background(OA.successSoft, in: Capsule())
-            .padding(.bottom, 8).accessibilityHint("Dismiss")
-            .task(id: notice) {
-              do { try await Task.sleep(for: .seconds(3)) } catch { return }
-              model.notice = nil
-            }
+        .background {
+          SearchStateBridge { editing = $0 }
         }
-      }
       .background(OA.bg.ignoresSafeArea())
       .navigationTitle("Inbox")
       .navigationBarTitleDisplayMode(.large)
+      .searchable(
+        text: Binding(get: { model.filters.text }, set: { model.filters.search($0) }),
+        isPresented: $searchPresented,
+        placement: .navigationBarDrawer(displayMode: .always),
+        prompt: "Search Inbox"
+      )
+      .autocorrectionDisabled()
+      .textInputAutocapitalization(.never)
+      .onChange(of: searchPresented) { _, active in
+        editing = active
+      }
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
@@ -112,20 +115,32 @@ struct TriageInbox: View {
       )) {
         Text(model.badge > 0 ? "Needs you (\(model.badge))" : "Needs you")
           .tag(Optional(InboxModel.Segment.needsYou))
-        Text("Updates")
+        Text(model.unreadUpdates > 0 ? "Updates (\(model.unreadUpdates))" : "Updates")
           .tag(Optional(InboxModel.Segment.updates))
       }
       .pickerStyle(.segmented)
       .labelsHidden()
       .accessibilityLabel("Inbox section")
 
-      SearchField(
-        text: Binding(get: { model.filters.text }, set: { model.filters.search($0) }),
-        prompt: "Search Inbox",
-        live: true,
-        onFocus: { editing = $0 }
-      )
       FilterStrip(choices: model.filters.chips, selected: model.filters.chip) { model.filters.select($0) }
+
+      if model.filters.segment == .updates && !model.filters.history && model.unreadUpdates > 0 {
+        HStack {
+          Text("\(model.unreadUpdates) unread")
+            .triageText(13)
+            .foregroundStyle(OA.text2)
+          Spacer()
+          Button("Mark all read") {
+            Task { await model.markAllUpdatesRead() }
+          }
+          .buttonStyle(.borderless)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(OA.accentFg)
+          .contentShape(OAHitArea())
+          .disabled(model.markingAllRead)
+          .accessibilityIdentifier("inbox-mark-all-read")
+        }
+      }
     }
   }
 
@@ -137,6 +152,7 @@ struct TriageInbox: View {
         Button { present(.saved) } label: {
           Text("Save filter").font(.subheadline).foregroundStyle(OA.accentFg).contentShape(OAHitArea())
         }
+        .buttonStyle(.borderless)
       }
       OAFlowLayout(spacing: 8) {
         ForEach(model.suggestions, id: \.self) { value in
@@ -148,57 +164,138 @@ struct TriageInbox: View {
 
   private var actions: Bool { env.workspace?.features.inboxSkeleton == true }
 
+  private var inboxList: some View {
+    List {
+      controls
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+      if let message = model.error {
+        ActionErrorBanner(message: message) { model.error = nil }
+          .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
+          .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
+      }
+      if editing {
+        suggestions
+          .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+          .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
+      }
+      results
+    }
+    .listStyle(.plain)
+    .scrollContentBackground(.hidden)
+    .scrollDismissesKeyboard(.interactively)
+    .contentMargins(.bottom, 18, for: .scrollContent)
+    .refreshable { await reload() }
+  }
+
   @ViewBuilder private var results: some View {
     switch model.state {
     case .idle, .loading:
-      if actions { StudioSkeleton(surface: .inbox) }
-      else { ProgressView().frame(maxWidth: .infinity, minHeight: 100) }
-    case .failed(let reason):
-      if actions {
-        ActionEmpty(icon: "CircleAlert", title: "Couldn’t load Inbox", message: "Check your connection, then try again.") {
-          Task { await reload() }
-        }
-      } else {
-        TriageEmpty(icon: "exclamationmark.circle", title: "Couldn’t load Inbox", message: reason,
-                    button: "Try again") { Task { await reload() } }
+      Group {
+        if actions { StudioSkeleton(surface: .inbox) }
+        else { ProgressView().frame(maxWidth: .infinity, minHeight: 100) }
       }
+      .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
+      .listRowSeparator(.hidden)
+      .listRowBackground(Color.clear)
+    case .failed(let reason):
+      Group {
+        if actions {
+          ActionEmpty(icon: "CircleAlert", title: "Couldn’t load Inbox", message: "Check your connection, then try again.") {
+            Task { await reload() }
+          }
+        } else {
+          TriageEmpty(icon: "exclamationmark.circle", title: "Couldn’t load Inbox", message: reason,
+                      button: "Try again") { Task { await reload() } }
+        }
+      }
+      .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
+      .listRowSeparator(.hidden)
+      .listRowBackground(Color.clear)
     case .loaded:
       let sections = model.sections
       if sections.isEmpty && model.nextPage == nil {
-        if model.filters.hasFilters {
-          TriageEmpty(icon: "magnifyingglass", title: "No matching items",
-                      message: "Try another search or clear the current filters.", button: "Clear filters") {
-            model.filters.reset()
+        Group {
+          if model.filters.hasFilters {
+            TriageEmpty(icon: "magnifyingglass", title: "No matching items",
+                        message: "Try another search or clear the current filters.", button: "Clear filters") {
+              model.filters.reset()
+            }
+          } else if actions {
+            ActionEmpty(icon: "CheckCheck", title: "You’re caught up",
+                        message: model.filters.segment == .updates ? "New updates will appear here." : "New requests will appear here.")
+          } else {
+            TriageEmpty(icon: "checkmark", title: "You’re caught up",
+                        message: model.filters.segment == .updates ? "New updates will appear here." : "New requests will appear here.")
           }
-        } else if actions {
-          ActionEmpty(icon: "CheckCheck", title: "You’re caught up",
-                      message: model.filters.segment == .updates ? "New updates will appear here." : "New requests will appear here.")
-        } else {
-          TriageEmpty(icon: "checkmark", title: "You’re caught up",
-                      message: model.filters.segment == .updates ? "New updates will appear here." : "New requests will appear here.")
         }
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 10, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
       }
       ForEach(sections) { section in
-        if let title = section.title { TriageCaption(text: title) }
+        if let title = section.title {
+          TriageCaption(text: title)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+        }
         ForEach(section.items) { item in
-          InboxResult(item: item, model: model, checking: checking?.id == item.id,
-                      open: { open(item) }, snooze: { present(.snooze(item)) },
-                      wake: { perform(.wake, item) }, done: { perform(.done, item) },
-                      withdraw: { checking = item })
+          InboxResult(
+            item: item,
+            model: model,
+            checking: checking?.id == item.id,
+            open: { open(item) },
+            snooze: { present(.snooze(item)) },
+            wake: { perform(.wake, item) },
+            done: { perform(.done, item) },
+            withdraw: { checking = item }
+          )
+          .task(id: item.id) { await model.loadInlineAsk(for: item) }
+          .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if item.canSnooze && model.inlinePhases[item.id] == nil {
+              Button {
+                present(.snooze(item))
+              } label: {
+                Label("Snooze", systemImage: "clock")
+              }
+              .tint(OA.swipeSnooze)
+            }
+            if item.canMarkDone {
+              Button {
+                perform(.done, item)
+              } label: {
+                Label("Done", systemImage: "checkmark")
+              }
+              .tint(OA.swipeDone)
+            }
+          }
+          .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 6, trailing: 16))
+          .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
         }
       }
       if let page = model.nextPage {
-        if model.error != nil {
-          Button("Try again") { model.error = nil }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
-        } else {
-          ProgressView().frame(maxWidth: .infinity).task(id: page) { await model.loadMore() }
+        Group {
+          if model.error != nil {
+            Button("Try again") { model.error = nil }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
+          } else {
+            ProgressView().frame(maxWidth: .infinity).task(id: page) { await model.loadMore() }
+          }
         }
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 12, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
       }
     }
   }
 
   private func present(_ next: Sheet) {
     if editing {
+      searchPresented = false
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
     model.revealedID = nil

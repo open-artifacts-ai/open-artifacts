@@ -9,10 +9,11 @@ struct LibraryView: View {
   @Bindable var model: LibraryModel
   @Environment(StudioEnvironment.self) private var env
   @State private var path: [StudioRoute]
+  @State private var searchPresented = false
   @State private var searchFocused = false
 
   private var searchActive: Bool {
-    searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    searchPresented || searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   init(model: LibraryModel, initialPath: [StudioRoute] = []) {
@@ -38,12 +39,6 @@ struct LibraryView: View {
   private var legacyLibrary: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 11) {
-        SearchField(
-          text: $model.query,
-          prompt: "Search artifacts and folders",
-          onFocus: { searchFocused = $0 },
-          onSubmit: { Task { await model.search() } }
-        )
         content
       }
       .padding(.horizontal, 16)
@@ -51,9 +46,24 @@ struct LibraryView: View {
       .padding(.bottom, 18)
     }
     .refreshable { await model.load() }
+    .background {
+      SearchStateBridge { searchFocused = $0 }
+    }
     .background(OA.bg.ignoresSafeArea())
     .navigationTitle("Library")
     .navigationBarTitleDisplayMode(.large)
+    .searchable(
+      text: $model.query,
+      isPresented: $searchPresented,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: "Search artifacts and folders"
+    )
+    .autocorrectionDisabled()
+    .textInputAutocapitalization(.never)
+    .onSubmit(of: .search) { Task { await model.search() } }
+    .onChange(of: model.query) { old, next in
+      if !old.isEmpty && next.isEmpty { Task { await model.search() } }
+    }
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {
         WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
@@ -106,17 +116,16 @@ struct FolderView: View {
   @State var model: FolderModel
   let backTitle: String
   @Environment(StudioEnvironment.self) private var env
+  @State private var searchPresented = false
   @State private var searchFocused = false
 
   private var searchActive: Bool {
-    searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    searchPresented || searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 11) {
-        SearchField(text: $model.query, prompt: "Search this folder", onFocus: { searchFocused = $0 })
-          .disabled(model.state != .loaded)
         switch model.state {
         case .idle, .loading:
           message {
@@ -139,9 +148,20 @@ struct FolderView: View {
       .padding(.bottom, 18)
     }
     .refreshable { await model.load() }
+    .background {
+      SearchStateBridge { searchFocused = $0 }
+    }
     .background(OA.bg.ignoresSafeArea())
     .navigationTitle(model.folder.name)
     .navigationBarTitleDisplayMode(.inline)
+    .searchable(
+      text: $model.query,
+      isPresented: $searchPresented,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: "Search this folder"
+    )
+    .autocorrectionDisabled()
+    .textInputAutocapitalization(.never)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         FilterMenu(format: $model.format, inFolder: true)

@@ -30,6 +30,7 @@ public protocol StudioDataSource: Sendable {
   func inbox() async throws -> InboxResponse
   func snoozeInboxItem(id: String) async throws
   func markInboxDone(ids: [String]) async throws
+  func markAllUpdatesRead() async throws
 
   func recentArtifacts(query: String?, format: String?, cursor: String?, sort: ArtifactSort) async throws -> ArtifactListPage
   func topFolders() async throws -> FolderListPage
@@ -41,6 +42,10 @@ public protocol StudioDataSource: Sendable {
   func answerAsk(artifactId: String, threadId: String, commentId: String, optionId: String) async throws
   func reply(artifactId: String, threadId: String, body: String) async throws
   func addNote(artifactId: String, body: String) async throws
+}
+
+public extension StudioDataSource {
+  func markAllUpdatesRead() async throws {}
 }
 
 extension APIClient: StudioDataSource {

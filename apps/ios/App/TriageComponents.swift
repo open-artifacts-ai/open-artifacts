@@ -156,3 +156,21 @@ struct TriageEmpty: View {
     .frame(maxWidth: .infinity).padding(.top, 72).padding(.bottom, 24)
   }
 }
+
+/// Bridges SwiftUI's `@Environment(\.isSearching)` (which is only readable
+/// inside the view carrying `.searchable`) back to `StudioEnvironment.isSearching`
+/// and local search-suggestion state so `.tabBarMinimizeBehavior(.never)` stays
+/// active throughout search on iOS 26+.
+struct SearchStateBridge: View {
+  @Environment(\.isSearching) private var isSearching
+  let onChange: (Bool) -> Void
+
+  var body: some View {
+    Color.clear
+      .frame(width: 0, height: 0)
+      .accessibilityHidden(true)
+      .onChange(of: isSearching, initial: true) { _, active in
+        onChange(active)
+      }
+  }
+}
