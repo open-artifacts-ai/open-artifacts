@@ -1990,3 +1990,83 @@ it("immediately refuses discovery and invocation if the unified flag turns off m
   for (const r of replies) expect(r.content).toContain("unavailable");
   expect(calls).toEqual([]);
 });
+
+it("keeps one byte-identical tool list when connectors appear between turns (#5429)", async () => {
+  const { calls } = mockServer();
+  const e = {
+    ...on,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,mcp.instance_config=true`,
+    AI: { run: vi.fn() },
+  } as unknown as Env;
+  const user = await getUser(e, alice.userId);
+  if (!user) throw Error("missing user");
+  const turn = () =>
+    runHostedAiTurn({
+      env: e,
+      user,
+      caller: mintRequestCaller(callerOf(user)),
+      prompt: "Find the item",
+      entryPoint: "doc_ask",
+      skipRateLimit: true,
+    });
+  const prefixes: string[] = [];
+  let results: string[] = [];
+  const requestTool = (name: string, args: Record<string, unknown>) => ({
+    name,
+    id: newId(),
+    arguments: args,
+  });
+  const steps: ReturnType<typeof requestTool>[][] = [[]];
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
+    async (input) => {
+      prefixes.push(JSON.stringify(input.tools));
+      results = input.messages
+        .filter((m) => m.role === "tool")
+        .map((m) => String(m.content));
+      const toolCalls = steps.shift() ?? [];
+      return {
+        content: toolCalls.length ? "" : "Complete",
+        toolCalls,
+        usage: { inputTokens: 123, cachedInputTokens: 0, outputTokens: 20 },
+        finishReason: toolCalls.length ? "tool_calls" : "stop",
+      };
+    },
+  );
+  await turn();
+  const first = await create("OA");
+  const second = await create("Second planner");
+  expect(first.slug).toBe("oa");
+  steps.push(
+    [
+      requestTool("search_tools", {
+        query: "inspect_instance_config",
+        source: "oa",
+      }),
+      requestTool("search_tools", { query: "find", source: "connector:oa" }),
+      requestTool("search_tools", { query: "send", source: second.slug }),
+    ],
+    [
+      requestTool("call_tool", { name: "find", args: {} }),
+      requestTool("call_tool", { name: "find", args: {}, source: "oa" }),
+      requestTool("call_tool", {
+        name: "find",
+        args: {},
+        source: "connector:oa",
+      }),
+    ],
+  );
+  await turn();
+  expect(prefixes).toHaveLength(4);
+  expect(new Set(prefixes).size).toBe(1);
+  expect(prefixes[0]).not.toContain(second.slug);
+  expect(prefixes[0]).not.toContain("inspect_instance_config");
+  expect(results[0]).toContain('"name":"inspect_instance_config"');
+  expect(results[1]).toContain('"source":"connector:oa"');
+  expect(results[2]).toContain('"source":"second-planner"');
+  for (const message of results.slice(0, 3))
+    expect(message).toContain('"inputSchema"');
+  expect(results[3]).toContain("ambiguous");
+  expect(results[4]).toContain("unavailable");
+  expect(results[5]).toContain("untrusted_content");
+  expect(calls).toEqual(["find"]);
+});
