@@ -616,6 +616,26 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       expect(outcome.output.content).not.toContain("reactions");
     }
     expect(ctx.effects.workspaceWrites).toBe(3);
+    const unbound = createServer({
+      env: ctx.env,
+      user: actor,
+      agent: ctx.agent,
+      flags: await runtimeFlags(ctx.env, actor),
+      sessionEpoch: (await currentAuthor(ctx)).fresh.sessionEpoch,
+    });
+    expect(
+      await callRegisteredTool(unbound, "withdraw_ask", {
+        id,
+        threadId,
+        commentId,
+      }),
+    ).toBeNull();
+    expect(
+      await callRegisteredTool(unbound, "remove_ask_slot", {
+        id,
+        key: placement.key,
+      }),
+    ).toBeNull();
     const repeated = await executeCommentTool(ctx, "resolve_comment", {
       id,
       threadId,

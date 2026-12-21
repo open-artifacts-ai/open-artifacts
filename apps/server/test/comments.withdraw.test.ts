@@ -7,6 +7,7 @@ import {
   type CommentThread as Thread,
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
@@ -150,6 +151,76 @@ const pick = (id: string, t: string, c: string, opt = "a") =>
     { canDecide: false, guest: false },
   );
 
+describe("Assistant withdrawal precondition (#5429)", () => {
+  async function fixture(own = true) {
+    const id = await page();
+    const bot: CommentWho = {
+      kind: "user",
+      id: owner.userId,
+      agent: hostedAiAgentAttr(),
+    };
+    const { t, c } = await ask(id, bot, own ? { to: [{ key: "me" }] } : {});
+    const rpc = runtimeStub(E, id);
+    const original = (await rpc.commentsGet(t.id)).comments[0];
+    if (!original?.ask) throw new Error("Missing Ask");
+    const a = {
+      threadId: t.id,
+      commentId: c,
+      by: original.author,
+      rate: owner.userId,
+    };
+    const expected = {
+      createdAt: original.createdAt,
+      question: original.ask.question,
+    };
+    const withdraw = async (input: typeof a, review: typeof expected) =>
+      await rpc.commentsWithdrawAssistant(input, review);
+    return { id, rpc, a, expected, withdraw };
+  }
+  it("compares the owner, timestamp and complete question in the write then refuses replay", async () => {
+    const { withdraw, a, expected } = await fixture();
+    await expect(
+      withdraw(a, { ...expected, question: "Changed" }),
+    ).rejects.toThrow("The Ask changed");
+    await expect(
+      withdraw(a, { ...expected, createdAt: "changed" }),
+    ).rejects.toThrow("The Ask changed");
+    await expect(
+      withdraw({ ...a, by: { ...a.by, ref: other.userId } }, expected),
+    ).rejects.toThrow("The Ask changed");
+    await expect(
+      withdraw({ ...a, by: { kind: "user", ref: owner.userId } }, expected),
+    ).rejects.toThrow("Invalid withdrawal");
+    const out = await withdraw(a, expected);
+    expect(out.changed).toBe(true);
+    expect(out.comment.ask?.withdrawn?.at).toBeTruthy();
+    expect(out.comment.ask?.answer).toBeUndefined();
+    await expect(withdraw(a, expected)).rejects.toThrow("The Ask changed");
+  });
+  it("keeps a pick made after review and refuses asks addressed to others", async () => {
+    const otherAsk = await fixture(false);
+    await expect(
+      otherAsk.withdraw(otherAsk.a, otherAsk.expected),
+    ).rejects.toThrow("The Ask changed");
+    const { id, rpc, a, expected, withdraw } = await fixture();
+    await answerAsk(
+      E,
+      id,
+      a.threadId,
+      a.commentId,
+      person(owner),
+      { userId: owner.userId, short: null, moderator: true },
+      "a",
+      undefined,
+      { interactive: false },
+      { canDecide: true, guest: false },
+    );
+    await expect(withdraw(a, expected)).rejects.toThrow("The Ask changed");
+    const saved = (await rpc.commentsGet(a.threadId)).comments[0]?.ask;
+    expect(saved?.answer?.optionId).toBe("a");
+    expect(saved?.withdrawn).toBeUndefined();
+  });
+});
 describe("withdraw", () => {
   it("the asking agent withdraws: the card stays, takes no picks, leaves the index", async () => {
     const id = await page();
