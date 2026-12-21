@@ -87,6 +87,9 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "watch") {
+    const { canReviewWatch } = await import("../ai/watch-decision.js");
+    if (!(await canReviewWatch(c.env, user, p))) missing();
   } else if (p.source === "access") {
     const { canReviewAccess } = await import("../ai/access.js");
     if (!(await canReviewAccess(c.env, user, p))) missing();
@@ -144,10 +147,17 @@ export async function getSystemAsk(c: RequestContext, id: string) {
   const row = await current(c, user, id);
   await authorize(c, user, row, false);
   const card = systemCard(row, user);
+  if (card.watchReview)
+    await (await import("../ai/watch-decision.js")).refreshStopCredits(
+      c.env,
+      user,
+      card.watchReview,
+    );
   if (
     card.memoryReview?.state === "expired" ||
     card.restoreReview?.state === "expired" ||
     card.undoReview?.state === "expired" ||
+    card.watchReview?.state === "expired" ||
     card.accessReview?.state === "expired" ||
     card.trashReview?.state === "expired" ||
     card.signatureReview?.state === "expired" ||
@@ -165,10 +175,33 @@ export async function getSystemAsk(c: RequestContext, id: string) {
   return card;
 }
 
+// The challenge binds the owner-selected limits and the immutable task. Reusing
+// an assertion with another duration, event or credit cap must fail.
+async function pickScope(
+  row: SystemRow,
+  optionId: string,
+  watch: SystemAskAnswerBody["watch"],
+) {
+  const p = payloadOf(row);
+  const start =
+    p.source === "watch" &&
+    p.target.name === "follow" &&
+    optionId === row.confirmOptionId;
+  if (
+    start !== (watch !== undefined) ||
+    (start && watch && !p.target.events.includes(watch.event))
+  )
+    throw new ApiError("bad_request", "Invalid watch selection.");
+  return p.source === "watch"
+    ? await sha256Hex(JSON.stringify([row.payloadJson, optionId, watch]))
+    : optionId;
+}
+
 export async function challengeSystemAsk(
   c: RequestContext,
   id: string,
   optionId: string,
+  watch?: SystemAskAnswerBody["watch"],
 ) {
   const user = await systemActor(c);
   const row = await current(c, user, id);
@@ -192,7 +225,12 @@ export async function challengeSystemAsk(
       "This confirmation has expired. Request a fresh proposal.",
     );
   }
-  return systemAskChallenge(c.env, user.id, id, optionId);
+  return systemAskChallenge(
+    c.env,
+    user.id,
+    id,
+    await pickScope(row, optionId, watch),
+  );
 }
 
 /** Shared interactive answer for the API, legacy browser forms and Inbox
@@ -223,6 +261,7 @@ export async function answerSystemAsk(
     p.source !== "restore" &&
     p.source !== "undo" &&
     p.source !== "record" &&
+    p.source !== "watch" &&
     p.source !== "access" &&
     p.source !== "trash" &&
     p.source !== "signature" &&
@@ -239,6 +278,7 @@ export async function answerSystemAsk(
       });
   }
   const pick = body.optionId;
+  const scope = await pickScope(row, pick, body.watch);
   const card = systemCard(row, user);
   const entry = AskEffectRegistry[card.kind];
   const bound = entry.bind(row, pick);
@@ -291,12 +331,13 @@ export async function answerSystemAsk(
     if (!legacy && !source) conflict();
     if (source?.decided && source.decided.optionId !== pick) conflict();
     if (!source?.decided && requiresPasskey) {
-      await verifySystemAskPick(c.env, user.id, id, pick, assertion, now);
+      await verifySystemAskPick(c.env, user.id, id, scope, assertion, now);
     }
     if (
       (p.source === "forget" ||
         p.source === "restore" ||
         p.source === "undo" ||
+        p.source === "watch" ||
         p.source === "access" ||
         p.source === "trash" ||
         p.source === "signature" ||
@@ -310,7 +351,8 @@ export async function answerSystemAsk(
         const check =
           p.source === "access"
             ? (await import("../ai/access.js")).verifyAccess
-            : p.source === "restore" ||
+            : p.source === "watch" ||
+                p.source === "restore" ||
                 p.source === "undo" ||
                 p.source === "trash" ||
                 p.source === "signature" ||
@@ -352,6 +394,7 @@ export async function answerSystemAsk(
       if (
         p.source === "restore" ||
         p.source === "undo" ||
+        p.source === "watch" ||
         p.source === "access" ||
         p.source === "trash" ||
         p.source === "signature" ||

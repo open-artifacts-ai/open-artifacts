@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import { newId, R, SystemAskSchema } from "@oa/shared";
 import { expect, it } from "vitest";
+import { queueWatchReview } from "../src/ai/watch-decision.js";
 import { watchReview, watchSource } from "../src/ai/watch-review.js";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
@@ -8,7 +9,9 @@ import { appOrigin } from "../src/http/errors.js";
 import { mintHostedAiJobCaller, watchTasks } from "../src/page-reads/index.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
 import { putGithubRepo, setGithubRepoAccess } from "../src/services/github.js";
+import { registerBegin, registerFinish } from "../src/services/passkeys.js";
 import { api, login } from "./helpers.js";
+import { FakeAuthenticator } from "./passkey-helper.js";
 
 const app = createApp();
 const flags =
@@ -66,7 +69,7 @@ async function fixture() {
         .bind(id)
         .all()
     ).results;
-  return { e, id, epoch, task, actor, post, read, rows };
+  return { e, id, epoch, task, actor, post, read, rows, cookie: alice.cookie };
 }
 
 it("only accepts one exact page or repository root and no spending instructions", () => {
@@ -349,4 +352,292 @@ it("reads repository eligibility live without accepting a narrower PR subscripti
   await setGithubRepoAccess(e, actor.user, repo, []);
   expect(await read("follow", repo)).toBeUndefined();
   expect(await rows()).toEqual([]);
+});
+
+const choice = { event: "version", hours: 24, credits: 12 };
+async function decision() {
+  const f = await fixture();
+  const stage = async (
+    name: "follow" | "unfollow",
+    target = f.task.destination,
+  ) => {
+    const id = await queueWatchReview(f.e, f.id, f.epoch, f.task, name, {
+      target,
+    });
+    if (!id) throw Error("No decision");
+    const get = (cookie = f.cookie) =>
+      api(app, R.systemAsk(id), cookie, {}, f.e);
+    const card = async () =>
+      SystemAskSchema.parse(await (await get()).json()).watchReview;
+    const answer = (
+      watch?: unknown,
+      optionId = "approve_once",
+      cookie = f.cookie,
+    ) =>
+      api(
+        app,
+        R.systemAskAnswer(id),
+        cookie,
+        { method: "POST", body: { optionId, watch } },
+        f.e,
+      );
+    return { id, get, card, answer };
+  };
+  return { ...f, stage };
+}
+it("starts exactly once with the owner’s event, duration and total cap, and recovers by id", async () => {
+  const f = await decision();
+  const a = await f.stage("follow");
+  expect(await a.card()).toMatchObject({
+    name: "follow",
+    prompt: "Summarize blockers",
+    events: ["version", "comment"],
+    watch: null,
+    state: "proposal",
+  });
+  const other = await login(newId() + "@x.com", "member");
+  expect((await a.get(other.cookie)).ok).toBe(false);
+  expect((await a.answer(choice, "approve_once", other.cookie)).ok).toBe(false);
+  for (const watch of [
+    undefined,
+    {},
+    { ...choice, event: "pr_merged" },
+    { ...choice, credits: 0 },
+    { ...choice, hours: 2 },
+    { ...choice, credits: 1.2 },
+    { ...choice, source: newId() },
+  ])
+    expect((await a.answer(watch)).ok).toBe(false);
+  expect((await a.answer(choice, "cancel")).ok).toBe(false);
+  expect(await f.rows()).toEqual([]);
+  const res = await a.answer(choice);
+  if (!res.ok) throw Error(await res.text());
+  const rows = await f.rows();
+  expect(rows).toEqual([
+    expect.objectContaining({
+      state: "watching",
+      event: "version",
+      used: 0,
+      reserved: 0,
+      cap: 60000,
+    }),
+  ]);
+  const w = rows[0]!;
+  expect(Number(w.expires) - Number(w.created)).toBe(86400000);
+  expect(await a.card()).toMatchObject({
+    state: "completed",
+    selection: choice,
+    watch: {
+      id: w.id,
+      used: 0,
+      reserved: 0,
+      cap: 12,
+      expires: new Date(Number(w.expires)).toISOString(),
+    },
+  });
+  expect((await a.answer(choice)).ok).toBe(true);
+  expect((await a.answer({ ...choice, credits: 13 })).ok).toBe(false);
+  expect(await f.rows()).toEqual(rows);
+});
+it("stops only the bound watch and keeps pending charges reserved", async () => {
+  const f = await decision();
+  await (await f.stage("follow")).answer(choice);
+  const [watch] = await f.rows();
+  if (!watch) throw Error("Missing watch");
+  const a = await f.stage("unfollow");
+  expect(await a.card()).toMatchObject({
+    name: "unfollow",
+    watch: { id: watch.id, cap: 12 },
+  });
+  const started = Date.now();
+  await f.e.DB.prepare(
+    "update assistant_watches set used=15000,reserved=10000,running='pending',started=? where id=?",
+  )
+    .bind(started, watch.id)
+    .run();
+  expect((await a.card())?.watch).toMatchObject({ used: 3, reserved: 2 });
+  expect((await a.answer(choice)).ok).toBe(false);
+  expect((await a.answer()).ok).toBe(true);
+  expect(await a.card()).toMatchObject({
+    state: "completed",
+    watch: { id: watch.id, used: 3, reserved: 2 },
+  });
+  expect(await f.rows()).toEqual([
+    {
+      ...watch,
+      state: "stopped",
+      used: 15000,
+      reserved: 10000,
+      started,
+      running: "pending",
+    },
+  ]);
+});
+it("refuses a stale stop after the same event was re-created and never starts on cancellation", async () => {
+  const f = await decision();
+  const a = await f.stage("follow");
+  expect((await a.answer(undefined, "cancel")).ok).toBe(true);
+  expect((await a.answer(choice)).ok).toBe(false);
+  expect(await f.rows()).toEqual([]);
+  const save = () =>
+    f.post(R.aiWatches, {
+      ...choice,
+      ...f.task,
+      source: f.task.destination,
+      operation: newId(),
+    });
+  const old = await (await save()).json<{ id: string }>();
+  const b = await f.stage("unfollow");
+  await f.post(R.aiWatchStop(old.id), {});
+  await save();
+  const before = await f.rows();
+  await b.answer();
+  expect((await b.card())?.state).toBe("changed");
+  expect(await f.rows()).toEqual(before);
+});
+it("preserves the original receipt through a lost database response and never retries a start", async () => {
+  const f = await decision();
+  const a = await f.stage("follow");
+  let committing = false,
+    dispatches = 0;
+  f.e.DB = new Proxy(f.e.DB, {
+    get(db, k) {
+      if (k === "prepare")
+        return (sql: string) => {
+          if (
+            sql.includes("and changes()=1") &&
+            sql.includes("update ask_effects")
+          )
+            committing = true;
+          return db.prepare(sql);
+        };
+      if (k === "batch")
+        return async (stmts: D1PreparedStatement[]) => {
+          const out = await db.batch(stmts);
+          if (committing) {
+            committing = false;
+            dispatches++;
+            throw Error("Lost response");
+          }
+          return out;
+        };
+      const v = Reflect.get(db, k, db);
+      return typeof v === "function" ? v.bind(db) : v;
+    },
+  });
+  await a.answer(choice);
+  await a.answer(choice);
+  expect(dispatches).toBe(1);
+  expect((await a.card())?.state).toBe("completed");
+  expect(await f.rows()).toHaveLength(1);
+});
+it("binds a passkey to the owner's exact event, duration and total, even on the same watch proposal", async () => {
+  const f = await decision();
+  const auth = await FakeAuthenticator.create(),
+    origin = appOrigin(f.e),
+    rpId = f.e.APP_HOST.split(":")[0] as string;
+  const begin = await registerBegin(f.e, f.actor.user, undefined);
+  const key = await registerFinish(
+    f.e,
+    f.actor.user,
+    await auth.attest({
+      challenge: begin.options.challenge as string,
+      origin,
+      rpId,
+    }),
+    "Test Key",
+    undefined,
+  );
+  await f.e.DB.prepare("update passkeys set created_at=? where id=?")
+    .bind(Date.now() - 48 * 3600000, key.id)
+    .run();
+  const a = await f.stage("follow");
+  expect((await a.answer(choice)).status).toBe(403);
+  const challenge = async () => {
+    const ch = await f.post(R.systemAskChallenge(a.id), {
+      optionId: "approve_once",
+      watch: choice,
+    });
+    const { options } = await ch.json<{
+      options: { challenge: string; rpId: string };
+    }>();
+    return auth.assert({ ...options, origin });
+  };
+  const submit = async (watch: typeof choice) =>
+    api(
+      app,
+      R.systemAskAnswer(a.id),
+      f.cookie,
+      {
+        method: "POST",
+        body: { optionId: "approve_once", watch, assertion: await challenge() },
+      },
+      f.e,
+    );
+  for (const change of [{ event: "comment" }, { hours: 168 }, { credits: 13 }])
+    expect((await submit({ ...choice, ...change })).ok).toBe(false);
+  expect(await f.rows()).toEqual([]);
+  expect((await submit(choice)).ok).toBe(true);
+  expect(await f.rows()).toHaveLength(1);
+});
+it("denies repository activation if the grant changes at commit", async () => {
+  const f = await decision();
+  const repo = "org/" + newId().toLowerCase();
+  await putGithubRepo(f.e, f.actor.user, {
+    repo,
+    visibility: "private",
+    installationId: 53,
+    allowedUserIds: [f.id],
+  });
+  const a = await f.stage("follow", repo);
+  const orig = f.e.DB;
+  f.e.DB = new Proxy(orig, {
+    get(db, k) {
+      if (k === "batch")
+        return async (stmts: D1PreparedStatement[]) => {
+          await orig
+            .prepare("delete from github_repo_access where repo=?")
+            .bind(repo)
+            .run();
+          return db.batch(stmts);
+        };
+      const v = Reflect.get(db, k, db);
+      return typeof v === "function" ? v.bind(db) : v;
+    },
+  });
+  await a.answer({ ...choice, event: "pr_merged" });
+  expect(await f.rows()).toEqual([]);
+  expect((await a.get()).ok).toBe(false);
+});
+it("checks each gate at read and answer time and refuses an expired start", async () => {
+  const f = await decision();
+  const a = await f.stage("follow");
+  for (const flag of flags.split(",")) {
+    f.e.FLAG_OVERRIDES = flags.replace(flag, flag.replace("true", "false"));
+    expect((await a.get()).ok, flag).toBe(false);
+    expect((await a.answer(choice)).ok, flag).toBe(false);
+  }
+  f.e.FLAG_OVERRIDES = flags;
+  await f.e.DB.prepare("update ask_effects set expires_at=? where id=?")
+    .bind(Date.now() - 1000, a.id)
+    .run();
+  expect((await a.card())?.state).toBe("expired");
+  expect((await a.answer(choice)).ok).toBe(false);
+  expect(await f.rows()).toEqual([]);
+});
+it("never duplicates a matching Settings watch and allows a different event", async () => {
+  const f = await decision();
+  const a = await f.stage("follow");
+  await f.post(R.aiWatches, {
+    ...choice,
+    ...f.task,
+    source: f.task.destination,
+    operation: newId(),
+  });
+  await a.answer(choice);
+  expect((await a.card())?.state).toBe("changed");
+  const b = await f.stage("follow");
+  expect((await b.answer({ ...choice, event: "comment" })).ok).toBe(true);
+  expect((await b.card())?.state).toBe("completed");
+  expect(await f.rows()).toHaveLength(2);
 });
