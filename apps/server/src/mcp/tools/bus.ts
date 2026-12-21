@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { busConfigCap } from "../../bus/cap.js";
+import { ApiError } from "../../http/errors.js";
 import { logError } from "../../log.js";
 import {
   busOn,
@@ -23,6 +24,20 @@ export function registerBusTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         // #1299: proposing new configuration is refused under a plan cap.
         busConfigCap(t.user);
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          const review = t.assistantRole;
+          if (!review) throw new ApiError("not_found", "Not found");
+          await proposeBusRole(t.env, t.user.id, input, undefined, {
+            page: review.claim(),
+            epoch: t.sessionEpoch,
+            committed: review.committed,
+          });
+          // Never serialize the confirmation URL, even into an SDK result.
+          return ok("Review the role request in your Inbox. No role changed.", {
+            requested: true,
+            changed: false,
+          });
+        }
         const via = t.agentNow()?.via;
         // No PAT or grant id to attach: a revoke can't end this proposal.
         if (!via) logError("bus_role_propose_no_credential");

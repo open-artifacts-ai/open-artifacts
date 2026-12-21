@@ -18,3 +18,31 @@
 .oa-memory-review .label {
   overflow-wrap: anywhere;
 }
+.oa-memory-review .change small {
+  display: block;
+  color: var(--muted);
+  margin: 5px 0 1px;
+}
+.oa-memory-review .change code {
+  color: var(--oa-text);
+  display: block;
+  font:
+    12px / 1.45 ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.oa-memory-review .change .word {
+  padding: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: block;
+}
+.oa-memory-review .change > div {
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.oa-memory-review .change .word:last-child {
+  border-inline-start: 2px solid var(--oa-text-muted);
+  padding-inline-start: 8px;
+}

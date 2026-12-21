@@ -4,6 +4,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import {
+  type ArtifactDataDeleteInput,
   type ArtifactDataSetInput,
   type ArtifactDataUpdateInput,
   type Comment,
@@ -89,6 +90,15 @@ export type McpContext = {
   /** For waitUntil work (search indexing after publish). */
   exec?: Pick<ExecutionContext, "waitUntil">;
   /** A one-use, turn-local record snapshot. Never populated from tool arguments. */
+  assistantDeleteRecord?: {
+    claim(input: ArtifactDataDeleteInput): Promise<{
+      expected: DataDoc & { collection: string };
+      recheck(): Promise<void>;
+      reviewedAt: number;
+      expiresAt: number;
+    }>;
+    committed(): void;
+  };
   assistantCreateRecord?: {
     claim(input: ArtifactDataSetInput): Promise<() => Promise<void>>;
     committed(updatedAt: string): void;
@@ -111,6 +121,8 @@ export type McpContext = {
   tokenScope?: TokenScope;
   /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
   oauthScopes?: readonly string[];
+  /** Single-use source page for the private role proposal. */
+  assistantRole?: { claim(): string; committed(): void };
   assistantMove?: {
     claim(name: string, page?: string): Promise<void>;
     committed(): void;
