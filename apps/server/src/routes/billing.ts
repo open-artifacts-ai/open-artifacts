@@ -17,6 +17,7 @@ import {
   assignmentStatus,
 } from "../ai/credit-allocations.js";
 import { getAiCreditsView, updateAutoReloadConfig } from "../ai/credits.js";
+import { personalAiCredits } from "../ai/personal-credits.js";
 import {
   caller,
   capOfCaller,
@@ -164,6 +165,15 @@ async function stripeUrl(
 }
 
 export function mountBilling(app: AppType): void {
+  app.get(R.myAiCredits, async (c) => {
+    const user = requireUser(c);
+    const epoch = c.var.sessionEpoch;
+    if (epoch == null || !interactiveSession(c))
+      throw new ApiError("not_found", "Not found");
+    c.header("cache-control", "private, no-store");
+    return c.json(await personalAiCredits(c.env, user, epoch));
+  });
+
   function allocationOwner(c: Parameters<typeof requireUser>[0]) {
     const user = requireHostedAiBillingManager(c);
     const epoch = c.var.sessionEpoch;

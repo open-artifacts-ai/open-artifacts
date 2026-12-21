@@ -513,6 +513,14 @@ export async function buildWorld(): Promise<World> {
   });
   emails.recycledEmailUser = recycled;
 
+  // The world exercises signed-in members, including billed seats (#5579).
+  if (HOSTED_RUN)
+    await env.DB.prepare(
+      "UPDATE users SET last_seen_at=? WHERE id IN (SELECT value FROM json_each(?))",
+    )
+      .bind(Date.now(), JSON.stringify(Object.values(users)))
+      .run();
+
   // Credentials: a fresh cookie and a PAT each (refused where the caller
   // can't connect agents); staleSynced also holds an MCP OAuth grant.
   const creds = {} as Record<CallerName, Cred>;

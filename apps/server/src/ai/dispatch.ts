@@ -547,7 +547,11 @@ export async function executeHostedAiCommentReplyJob(args: {
       replyText =
         err.code === "ai_unavailable"
           ? "Assistant is temporarily unavailable. Try again in a moment."
-          : "There are not enough AI credits for this request. Check the workspace balance before trying again.";
+          : err.code === "hosted_ai_credits_exhausted" &&
+              (err.details as { canTopUp?: boolean } | undefined)?.canTopUp ===
+                false
+            ? "Assistant couldn’t complete this request."
+            : "There are not enough AI credits for this request. Check the workspace balance before trying again.";
     } else if (err instanceof ApiError && err.code === "rate_limited") {
       replyText = "Too many requests. Wait a minute and try again.";
     } else {

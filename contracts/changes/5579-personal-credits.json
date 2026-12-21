@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Interactive hosted members can read their own exact amounts only. Tests verify both flag states, no shared balances or peer identities, holds, expiry, calendar rollover, plan changes and self-hosted refusal.",
+  "changes": ["add routes GET /api/v1/me/ai-credits"]
+}

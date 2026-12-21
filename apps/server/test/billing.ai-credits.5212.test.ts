@@ -2256,4 +2256,124 @@ describe("per-member Team and Business limits (#5579)", () => {
       expect(local.unmetered).toBe(true);
     },
   );
+
+  it("only exposes personal balances, preserves fractional holds and makes a read side-effect free", async () => {
+    const e = enabled();
+    const view = async (cookie: string) => {
+      const response = await send({}, R.myAiCredits, cookie, { e });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      return response.json();
+    };
+    expect(await view(member.cookie)).toEqual({
+      periodKey: "2026-12",
+      resetsAt: Date.UTC(2027, 0, 1),
+      monthlyAllowanceMicroUsd: 2000000,
+      includedRemainingMicroUsd: 2000000,
+      assignedMicroUsd: 0,
+      reservedMicroUsd: 0,
+      availableMicroUsd: 2000000,
+      workspaceLimited: false,
+    });
+    expect(
+      await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_credit_ledger").first(
+        "n",
+      ),
+    ).toBe(0);
+    await fund(12500);
+    const alice = await hold(member.userId, 5001);
+    expect(await view(member.cookie)).toMatchObject({
+      availableMicroUsd: 2007499,
+      assignedMicroUsd: 12500,
+      reservedMicroUsd: 5001,
+    });
+    expect(await view(owner.cookie)).toMatchObject({
+      availableMicroUsd: 2000000,
+      assignedMicroUsd: 0,
+      reservedMicroUsd: 0,
+    });
+    await meter().releaseTurn(alice.reservationId);
+    expect(await view(member.cookie)).toMatchObject({
+      availableMicroUsd: 2012500,
+      reservedMicroUsd: 0,
+    });
+    expect((await send({}, R.myAiCredits, ownerPat, { e })).status).toBe(404);
+    for (const over of [
+      { HOSTED: undefined },
+      { TIER: "free" },
+      { FLAG_OVERRIDES: "agents.hosted_ai=true" },
+      { FLAG_OVERRIDES: "ai.member_credits=true" },
+    ]) {
+      expect(
+        (
+          await send({}, R.myAiCredits, member.cookie, {
+            e: hostedEnv({ ...e, ...over }),
+          })
+        ).status,
+      ).toBe(404);
+    }
+    vi.setSystemTime(JAN_2027);
+    const renewed = await login(`rollover-${newId()}@example.com`, "member");
+    await env.DB.prepare("UPDATE users SET last_seen_at=? WHERE id=?")
+      .bind(JAN_2027, renewed.userId)
+      .run();
+    expect(await view(renewed.cookie)).toMatchObject({
+      periodKey: "2027-01",
+      assignedMicroUsd: 0,
+      resetsAt: Date.UTC(2027, 1, 1),
+    });
+  });
+  it("shows a workspace ceiling without exposing the workspace balance", async () => {
+    await meter().getBalance();
+    await env.DB.prepare(
+      "UPDATE ai_credit_allowances SET used_micro_usd=granted_micro_usd",
+    ).run();
+    const response = await send({}, R.myAiCredits, member.cookie, {
+      e: enabled(),
+    });
+    expect(await response.json()).toMatchObject({
+      workspaceLimited: true,
+      includedRemainingMicroUsd: 2000000,
+      availableMicroUsd: 0,
+    });
+  });
+  it("a lapsed team can spend only explicitly assigned prepaid", async () => {
+    const e = enabled();
+    await fund(25000);
+    await cachePlan(
+      {
+        tier: "team",
+        status: "lapsed",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 2,
+      },
+      DEC_2026,
+      e,
+    );
+    const service = createHostedAiMeter(e);
+    await expect(
+      service.reserveTurn({ userId: owner.userId }),
+    ).rejects.toMatchObject(denial);
+    expect(
+      (
+        await service.reserveTurn({
+          userId: member.userId,
+          estimatedMicroUsd: 50000,
+        })
+      ).reservedMicroUsd,
+    ).toBe(25000);
+  });
+  it("keeps earlier Business debits across a Team downgrade", async () => {
+    const paid = await meter().reserveTurn({
+      userId: member.userId,
+      tierOverride: "business",
+      seatCountOverride: 2,
+    });
+    expect(
+      (await debit(paid.reservationId, 10000000)).includedDeductedMicroUsd,
+    ).toBe(3000000);
+    await expect(hold(member.userId)).rejects.toMatchObject(denial);
+    expect((await hold(owner.userId)).reservedMicroUsd).toBe(2000000);
+  });
 });
