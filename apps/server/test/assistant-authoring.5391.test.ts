@@ -215,6 +215,86 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         expect(releaseTurn).not.toHaveBeenCalled();
       },
     );
+  it("requires a complete comment read after a clipped thread preview (#5429)", async () => {
+    const { userId, cookie } = await login(
+      `comment-preview-${newId().toLowerCase()}@x.com`,
+      "owner",
+    );
+    const member = (await getUser(env, userId)) as Member;
+    const ctx = context(
+      member,
+      hosted,
+      `${on},ai.tool_search=true,ai.workspace_reads=true`,
+    );
+    const created = await api(
+      app as never,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Corrections",
+          format: "html",
+          content: "<p>Notes</p>",
+          visibility: "private",
+          comments: "signed-in",
+        },
+      },
+      ctx.env,
+    );
+    const { id } = await created.json<{ id: string }>();
+    const root = await api(
+      app as never,
+      R.comments(id),
+      cookie,
+      { method: "POST", body: { anchor: { kind: "note" }, body: "Review" } },
+      ctx.env,
+    );
+    const { id: threadId } = await root.json<{ id: string }>();
+    ctx.artifactId = id;
+    ctx.threadId = threadId;
+    for (let i = 0; i < 9; i++) {
+      const reply = await api(
+        app as never,
+        R.commentReplies(id, threadId),
+        cookie,
+        { method: "POST", body: { body: i + ".".repeat(1900) } },
+        ctx.env,
+      );
+      expect(reply.status).toBe(201);
+    }
+    const target = { id, threadId };
+    const posted = await executeHostedAiTool(ctx, "add_comment", {
+      ...target,
+      body: "Hidden tail",
+    });
+    expect(posted.ok, JSON.stringify(posted.output)).toBe(true);
+    const commentId = ctx.effects.postedComments[0]?.commentId;
+    if (!commentId) throw new Error("Missing tail");
+    const args = { ...target, commentId, body: "New text" };
+    const edit = () => executeCommentTool(ctx, "edit_comment", args);
+    const preview = await executeMcpRead(ctx, "list_comments", target);
+    expect(preview.output.content).toContain("[truncated]");
+    expect(preview.output.content).not.toContain("Hidden tail");
+    expect(JSON.stringify(preview.output).length).toBeLessThan(23000);
+    expect((await edit()).ok).toBe(false);
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+    const item = await executeMcpRead(ctx, "list_comments", {
+      ...target,
+      commentId,
+    });
+    expect(item.output.content).toContain("Hidden tail");
+    const unbound = createServer({
+      env: ctx.env,
+      user: member,
+      agent: ctx.agent,
+      flags: await runtimeFlags(ctx.env, member),
+      sessionEpoch: (await currentAuthor(ctx)).fresh.sessionEpoch,
+    });
+    expect(await callRegisteredTool(unbound, "edit_comment", args)).toBeNull();
+    expect((await edit()).ok).toBe(true);
+    expect(ctx.effects.workspaceWrites).toBe(1);
+  });
   it("edits only a read, current Assistant comment in the same thread (#5429)", async () => {
     const { userId, cookie } = await login(
       `comment-edit-${newId().toLowerCase()}@x.com`,
