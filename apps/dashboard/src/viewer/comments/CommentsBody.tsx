@@ -41,7 +41,6 @@ import {
   isHostedAiAgent,
   isHostedAiAuthor,
   modelWeightOf,
-  useAiCredits,
 } from "../../api/ai";
 import { ApiClientError } from "../../api/client";
 import {
@@ -58,6 +57,11 @@ import {
   useThreadStatusErrors,
   useToggleReaction,
 } from "../../api/comments";
+import {
+  mentionCreditLabel,
+  personalCreditScope,
+  useTurnCredits,
+} from "../../api/personalCredits";
 import { useBusAgents } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { PrivateRequest } from "../../connectors/ConnectorWriteReview";
@@ -841,7 +845,6 @@ function CommentComposer({
     hostedAiOn &&
     isHostedInstance &&
     (meQ.data?.user.role === "owner" || meQ.data?.user.role === "admin");
-  const assistantCreditsQ = useAiCredits(canManageAiBilling);
   const [caret, setCaret] = useState(0);
   const [dismissed, setDismissed] = useState<Dismissed[]>([]);
   const [activeOpt, setActiveOpt] = useState(0);
@@ -1148,6 +1151,11 @@ function CommentComposer({
     return null;
   })();
   const matches = found?.items ?? [];
+  const assistantCreditsQ = useTurnCredits(
+    meQ.data,
+    canManageAiBilling,
+    hostedAiOn && matches.some(isHostedAiAgent),
+  );
   const recentCount = found?.recentCount ?? 0;
   const menuOpen = matches.length > 0;
   // #3143: count the viewer's own live unnamed sessions (hidden from @) so the
@@ -1738,6 +1746,7 @@ function CommentComposer({
           hostedAi={hostedAiOn}
           hosted={isHostedInstance}
           assistantHandle={HOSTED_AI_AGENT_NAME}
+          personalCreditsLabel={mentionCreditLabel(assistantCreditsQ)}
           assistantCreditsRemaining={
             assistantCreditsQ.data?.totalRemainingCredits
           }
@@ -2554,8 +2563,14 @@ function ThreadCard({
   const aiStatuses = useContext(HostedAiStatusesContext);
   const activeAiStatus = hostedAiOn ? aiStatuses.get(t.id) : undefined;
   const lastReply = t.comments[t.comments.length - 1];
+  // An old shared-balance message is not evidence about this reader.
+  const personalScope = personalCreditScope(
+    meQ.data,
+    useFlag("ai.member_credits"),
+  );
   const threadCreditsExhausted =
     hostedAiOn &&
+    !personalScope &&
     lastReply !== undefined &&
     isHostedAiAuthor(lastReply.author) &&
     isCreditsExhaustedMessage(lastReply.body);

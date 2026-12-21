@@ -1019,6 +1019,94 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       }
     });
 
+    it.each([
+      ["member", 1875, 0, "Your credits · 0.375 available"],
+      ["owner", 1, 0, "Your credits · 0.0002 available"],
+      ["owner", 0, 0, "Your credits · 0 available"],
+      ["member", 0, 1875, "Your credits · 0 available · Reserved"],
+      ["owner", -1, 0, "Credits unavailable"],
+    ] as const)(
+      "shows private mention credits for %s (%i available, %i held)",
+      async (role, available, reserved, label) => {
+        let release = () => {};
+        const pending = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const reads = vi.fn();
+        const ledger = vi.fn(() => HttpResponse.error());
+        mountHosted(
+          "/",
+          { billing: { ...PAID_BILLING, tier: "team" } },
+          (m) => ({
+            ...m,
+            canConnect: true,
+            user: { ...m.user, role },
+            flags: {
+              ...m.flags,
+              [HOSTED_AI_FLAG]: true,
+              "ai.member_credits": true,
+            },
+          }),
+          [
+            http.get("*/api/v1/billing/ai-credits", ledger),
+            http.get("*/api/v1/artifacts/art_1/agents", () =>
+              HttpResponse.json([HOSTED_AGENT]),
+            ),
+            http.post("*/api/v1/artifacts/art_1/mention-candidates", () =>
+              HttpResponse.json({ people: [] }),
+            ),
+            http.get("*/api/v1/me/ai-credits", async () => {
+              reads();
+              await pending;
+              if (available < 0) return new HttpResponse(null, { status: 503 });
+              return HttpResponse.json({
+                periodKey: "2026-12",
+                resetsAt: Date.UTC(2027, 0, 1),
+                monthlyAllowanceMicroUsd: 2000000,
+                includedRemainingMicroUsd: available,
+                assignedMicroUsd: 0,
+                reservedMicroUsd: reserved,
+                availableMicroUsd: available,
+                workspaceLimited: false,
+              });
+            }),
+          ],
+        );
+        await screen.findByRole("heading", { name: "Library" });
+        const thread = makeExhaustedThread();
+        const { container } = render(
+          <CommentsProvider
+            value={
+              makeFakeCommentsApi([thread], { active: thread.id }) as never
+            }
+          >
+            <CommentsBody />
+          </CommentsProvider>,
+          { wrapper },
+        );
+        expect(
+          container.querySelector("[data-thread-ai-exhausted]"),
+        ).toBeNull();
+        expect(reads).not.toHaveBeenCalled();
+        const box = screen.getByRole("textbox", { name: "Reply" });
+        fireEvent.focus(box);
+        fireEvent.change(box, {
+          target: { value: "@Ass", selectionStart: 4, selectionEnd: 4 },
+        });
+        await screen.findByText("Checking your credits…");
+        release();
+        await screen.findByText(label);
+        expect(
+          screen
+            .getByRole("link", { name: "Configure assistant →" })
+            .getAttribute("href"),
+        ).toBe("/settings/agents");
+        expect(screen.queryByText("Shared AI credits")).toBeNull();
+        expect(ledger).not.toHaveBeenCalled();
+        expect(reads).toHaveBeenCalledTimes(1);
+        expect(box).toBeEnabled();
+      },
+    );
     it("renders built-in assistant at index 0 followed by people and connected local agents in exact array order", () => {
       const onConfigure = vi.fn();
       const ordered = [HOSTED_AGENT, PERSON_ENTRY, LOCAL_AGENT];
