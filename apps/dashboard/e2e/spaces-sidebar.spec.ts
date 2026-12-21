@@ -1,4 +1,4 @@
-// The folder kill switch preserves shared roots, scoped search and keyboard navigation.
+// Shared roots, scoped search and keyboard navigation.
 import { createRequire } from "node:module";
 import { expect, type Page, test } from "@playwright/test";
 
@@ -35,7 +35,7 @@ const ENG = "SpEngNpQrSt2uVwX";
 
 test("library across spaces: chips; shared folders", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?hosted=1&flags=folders.enabled=false");
+  await page.goto("/?hosted=1");
   await page.waitForLoadState("networkidle");
   await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
   const nav = page.getByRole("navigation", { name: "Shared folders" });
@@ -49,7 +49,7 @@ test("keyboard: reach a space from the sidebar, then search everywhere", async (
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?hosted=1&flags=folders.enabled=false");
+  await page.goto("/?hosted=1");
   await page.waitForLoadState("networkidle");
   const eng = page
     .getByRole("navigation", { name: "Shared folders" })
@@ -58,11 +58,13 @@ test("keyboard: reach a space from the sidebar, then search everywhere", async (
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`space=${ENG}`));
   await expect(eng).toHaveAttribute("aria-current", "page");
-  // One space open: heading, role, scoped search.
+  // One space open: heading, breadcrumb, scoped search.
   await expect(
     page.getByRole("heading", { level: 1, name: "Engineering" }),
   ).toBeVisible();
-  await expect(page.getByText("You're a manager")).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Breadcrumb" }),
+  ).toBeVisible();
   const v = await axeRun(page);
   expect(v, v.join("\n")).toEqual([]);
   await noOverflow(page);

@@ -194,13 +194,11 @@ export function TopNavV2({
   const [editingTitle, setEditingTitle] = useState(freshTitle);
   const hosted = useHosted();
   const navigateInTray = useContext(NavigateInTray);
-  const foldersEnabled = useFlag("folders.enabled");
   const pin = useViewerPin(
     artifact,
     authed && !gone ? (meId ?? undefined) : undefined,
   );
   const canMoveFolder =
-    foldersEnabled &&
     authed &&
     !outsider &&
     canMoveArtifactToFolder(

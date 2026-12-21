@@ -689,7 +689,6 @@ describe("viewer shell", () => {
           ...fixtures.me,
           flags: {
             ...DEFAULT_RUNTIME_FLAGS,
-            "docs.suggesting_and_ask_bar": true,
           },
         }),
       ),
@@ -786,7 +785,6 @@ describe("viewer shell", () => {
             ...fixtures.me,
             flags: {
               ...DEFAULT_RUNTIME_FLAGS,
-              "docs.suggesting_and_ask_bar": true,
             },
           }),
         ),

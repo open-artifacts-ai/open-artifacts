@@ -80,6 +80,8 @@ export type MovePreviewSnapshot = {
 };
 
 export type MoveOpts = {
+  /** Never perform a direct Memory move while preparing an approval. */
+  assistantPreview?: boolean;
   interactive: boolean;
   /** Optional server-authored confirmation binding id to mark `confirmed` atomically inside the move batch. */
   confirmBindingId?: string;
@@ -685,6 +687,8 @@ export async function moveArtifactFolder(
   }
 
   if (isMemoryMove) {
+    if (opts.assistantPreview || opts.confirmBindingId)
+      throw sealedRefusal("page cannot be moved");
     const oldFolderId = artifact.folderId ?? null;
     await requireAlwaysOnRoom(env, user, artifactId, destId);
     const result = await env.DB.prepare(

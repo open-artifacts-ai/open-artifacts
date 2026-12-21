@@ -4,7 +4,6 @@
 // invalidateAllInbox, and clears stale 409 used/expired and 404 rows instead
 // of leaving persistent buttons on screen.
 import {
-  INBOX_SEARCH_V2_FLAG,
   type InboxFacetsResponse,
   type InboxSearchItem,
   type InboxSearchResponse,
@@ -188,7 +187,6 @@ describe("RoleCard dismissal and SearchableInbox refresh (#4835)", () => {
     server.use(
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
-        me.flags[INBOX_SEARCH_V2_FLAG] = true;
         me.inbox = {
           needsYou: items.length,
           unreadUpdates: 0,
@@ -301,7 +299,6 @@ describe("RoleCard dismissal and SearchableInbox refresh (#4835)", () => {
     server.use(
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
-        me.flags[INBOX_SEARCH_V2_FLAG] = true;
         me.inbox = {
           needsYou: items.length,
           unreadUpdates: 0,
@@ -407,7 +404,6 @@ describe("RoleCard dismissal and SearchableInbox refresh (#4835)", () => {
       server.use(
         http.get(`*${R.me}`, () => {
           const me = structuredClone(fixtures.me);
-          me.flags[INBOX_SEARCH_V2_FLAG] = true;
           me.inbox = {
             needsYou: items.length,
             unreadUpdates: 0,
@@ -471,7 +467,6 @@ describe("RoleCard dismissal and SearchableInbox refresh (#4835)", () => {
     server.use(
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
-        me.flags[INBOX_SEARCH_V2_FLAG] = true;
         me.inbox = {
           needsYou: items.length,
           unreadUpdates: 0,
@@ -632,7 +627,6 @@ describe("RoleCard dismissal and SearchableInbox refresh (#4835)", () => {
       http.get(`*${R.me}`, () => {
         meCalls++;
         const me = structuredClone(fixtures.me);
-        me.flags[INBOX_SEARCH_V2_FLAG] = true;
         me.inbox = {
           needsYou: items.length,
           unreadUpdates: 0,
@@ -779,7 +773,6 @@ describe("RoleCard dismissal and SearchableInbox refresh (#4835)", () => {
     server.use(
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
-        me.flags[INBOX_SEARCH_V2_FLAG] = true;
         me.inbox = {
           needsYou: items.length,
           unreadUpdates: 0,
@@ -886,7 +879,6 @@ describe("RoleCard dismissal and SearchableInbox refresh (#4835)", () => {
     server.use(
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
-        me.flags[INBOX_SEARCH_V2_FLAG] = true;
         me.inbox = {
           needsYou: items.length,
           unreadUpdates: 0,

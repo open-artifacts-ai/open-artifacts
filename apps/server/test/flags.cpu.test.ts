@@ -15,7 +15,7 @@ import { budget, medianMs } from "./cpu-time.js";
 const snapshot: FlagSnapshot = {
   configs: [
     {
-      key: "folders.enabled",
+      key: "slides.enabled",
       default: {
         rules: [
           {
@@ -55,7 +55,7 @@ const snapshot: FlagSnapshot = {
       },
     },
     {
-      key: "library.header_v2",
+      key: "memory.enabled",
       default: {
         rules: [
           {
@@ -111,7 +111,7 @@ describe("cached flag evaluation CPU", () => {
     annotate,
   }) => {
     const one = evaluateSnapshot(snapshot, "production", contexts);
-    expect(one["folders.enabled"]).toBe(true);
+    expect(one["slides.enabled"]).toBe(true);
     expect(one["agents.consolidated_view"]).toBe(true);
     const ms = await medianMs(async () =>
       evaluateSnapshot(snapshot, "production", contexts),

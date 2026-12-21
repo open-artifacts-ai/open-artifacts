@@ -70,8 +70,6 @@ export type PaletteAccess = {
   slidesEnabled: boolean;
   designEnabled: boolean;
   memoryEnabled: boolean;
-  /** The Decided search in Inbox (requires `inbox.search_v2`). */
-  decisionsEnabled: boolean;
 };
 
 const FMT_ICON: Partial<Record<Format, IconName>> = {
@@ -89,10 +87,7 @@ export const formatVisible = (f: Format, a: PaletteAccess): boolean =>
 
 /** Go-to rows. Guests only get their shared home; flags and roles gate the rest. */
 export function navItems(
-  a: Pick<
-    PaletteAccess,
-    "guest" | "canUseBus" | "decisionsEnabled" | "memoryEnabled"
-  >,
+  a: Pick<PaletteAccess, "guest" | "canUseBus" | "memoryEnabled">,
   inboxCount?: number,
 ): PaletteItem[] {
   const go = (
@@ -123,16 +118,13 @@ export function navItems(
         : "Asks, updates and decisions",
       "/inbox",
     ),
+    go(
+      "decisions",
+      "Go to Decisions",
+      "Recorded decisions across artifacts",
+      "/inbox?q=is%3Adecided",
+    ),
   ];
-  if (a.decisionsEnabled)
-    out.push(
-      go(
-        "decisions",
-        "Go to Decisions",
-        "Recorded decisions across artifacts",
-        "/inbox?q=is%3Adecided",
-      ),
-    );
   if (a.canUseBus)
     out.push(
       go(
@@ -175,7 +167,7 @@ export type QuickActionHandlers = {
 /**
  * Quick actions, in the DoR's order, each under the gate the + New menu puts on
  * it: Doc (docs on), Slides (`slides.enabled`), Design (`design.enabled`), New
- * folder (`folders.enabled`, may create folders, shell present), Upload (may
+ * folder (may create folders, shell present), Upload (may
  * create, shell present). Theme is for anyone.
  */
 export function quickActionItems(
