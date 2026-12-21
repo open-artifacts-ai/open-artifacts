@@ -13,7 +13,7 @@ export type SystemRow = EffectRow & {
 };
 
 // Limit the number of page access checks needed to open one Inbox.
-export const MAX_PENDING_RESTORES = 3;
+export const MAX_PENDING_REVISIONS = 3;
 
 export function insertSystemAsks(
   env: Env,
@@ -34,11 +34,13 @@ export function insertSystemAsks(
     and prev.status='pending' and prev.expires_at>cast(unixepoch('subsec')*1000 as integer))`
       : "";
   const bound =
-    rows.length === 1 && rows[0]?.kind === "assistant_version_restore"
-      ? `and not exists (select 1 from ask_effects active where active.kind='assistant_version_restore'
+    rows.length === 1 &&
+    (rows[0]?.kind === "assistant_version_restore" ||
+      rows[0]?.kind === "assistant_design_undo")
+      ? `and not exists (select 1 from ask_effects active where active.kind in ('assistant_version_restore','assistant_design_undo')
       and active.actor_id=json_extract(?1,'$[0].actorId') and active.status='pending'
       and active.expires_at>cast(unixepoch('subsec')*1000 as integer)
-      limit 1 offset ${MAX_PENDING_RESTORES - 1})`
+      limit 1 offset ${MAX_PENDING_REVISIONS - 1})`
       : "";
   return env.DB.prepare(`insert into ask_effects
     (id,ask_ref,kind,actor_id,target_artifact_id,confirm_option_id,cancel_option_id,

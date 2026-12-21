@@ -10,8 +10,10 @@ import { describe, expect, it } from "vitest";
 import { previewLabelUndo } from "../src/ai/design-undo.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { proposeDesignUndo } from "../src/ai/restore.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import { privateRevisionTarget } from "../src/auth/authz.js";
@@ -28,6 +30,11 @@ import {
   inspectDesign,
 } from "../src/services/design.js";
 import { registerBegin, registerFinish } from "../src/services/passkeys.js";
+import {
+  standaloneSources,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
+import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
 
@@ -431,6 +438,114 @@ describe("private Design undo preview (#5429)", () => {
   });
 });
 describe("one-use Design undo decision (#5429)", () => {
+  it.each([false, true])(
+    "stages through search and shows the review only in the owner's interactive Inbox (hosted=%s)",
+    async (hosted) => {
+      const f = await fixture(hosted);
+      await f.apply(["Place order"]);
+      const catalog = turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []);
+      expect(catalog.allowed.has("design_undo")).toBe(true);
+      expect(catalog.inline.has("design_undo")).toBe(false);
+      const output: string[] = [];
+      const calls = [
+        {
+          name: "search_tools",
+          arguments: { query: "design_undo", source: "oa" },
+        },
+        {
+          name: "call_tool",
+          arguments: { name: "design_undo", source: "oa", args: f.input },
+        },
+      ];
+      const AI = {
+        async run(
+          _model: string,
+          input: { messages: Array<{ role: string; content: string }> },
+        ) {
+          const results = input.messages.filter((m) => m.role === "tool");
+          if (results.length)
+            output.push(results[results.length - 1]?.content ?? "");
+          const call = calls.shift();
+          if (!call)
+            return { response: "Review the request in your private Inbox." };
+          return {
+            choices: [
+              {
+                message: {
+                  tool_calls: [
+                    {
+                      id: newId(),
+                      type: "function",
+                      function: {
+                        name: call.name,
+                        arguments: JSON.stringify(call.arguments),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      } as unknown as Ai;
+      const turn = await runHostedAiTurn({
+        user: f.user,
+        caller: f.ctx.caller,
+        env: { ...f.e, AI, ASSISTANT_AGENT: undefined },
+        entryPoint: "doc_ask",
+        artifactId: f.input.id,
+        prompt: "Please undo the change in version two.",
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(output[0]).toContain("design_undo");
+      expect(output[1]).toContain("confirmation_required");
+      expect(output.join("")).not.toMatch(/Place order|Pay now|Confirmation/);
+      const first = JSON.parse(
+        (output[0] ?? "").slice(
+          "<untrusted_content>".length,
+          -"</untrusted_content>".length,
+        ),
+      ).tools[0];
+      expect(first).toMatchObject({
+        name: "design_undo",
+        inputSchema: {
+          properties: { version: { minimum: 2, maximum: 999999999 } },
+        },
+      });
+      expect(JSON.stringify(first.inputSchema)).not.toMatch(
+        /exclusiveMinimum|\$schema/,
+      );
+      const inbox = (who = f.user) =>
+        systemInboxItems(f.e, who, [], [], Date.now(), "details");
+      const rows = await inbox();
+      expect(rows).toHaveLength(1);
+      const item = rows[0];
+      expect(item?.systemAsk?.undoReview?.pageId).toBe(f.input.id);
+      expect(item?.artifact).toBeNull();
+      expect(item?.systemAsk?.undoReview?.fields[0]?.after).toBe("Place order");
+      expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+      const other = await login(`other-${newId()}@x.com`, "member");
+      const stranger = await getUser(f.e, other.userId);
+      if (!stranger) throw new Error("Missing member");
+      expect(await inbox(stranger)).toEqual([]);
+      expect((await f.read()).version).toBe(2);
+      for (const key of flags.split(",")) {
+        f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
+        expect(
+          turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []).allowed.has(
+            "design_undo",
+          ),
+        ).toBe(false);
+        expect(await inbox()).toEqual([]);
+      }
+    },
+  );
+
   it.each([false, true])(
     "reverses all reviewed fields once and retains later unrelated edits (hosted=%s)",
     async (hosted) => {

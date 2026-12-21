@@ -32,7 +32,9 @@ const inverse = z
   )
   .min(1)
   .max(8);
-export const undoInput = toolConfig("design_undo").inputSchema;
+export const undoInput = toolConfig("design_undo").inputSchema.extend({
+  version: z.int().min(2).max(999_999_999),
+});
 
 // Internal review data only. The model never receives labels, receipt
 // material or the authority minted for the native command.
@@ -56,12 +58,7 @@ async function readPreview(
   request: z.infer<typeof undoInput>,
 ) {
   const parsed = undoInput.safeParse(request);
-  if (
-    !parsed.success ||
-    who.kind !== "user" ||
-    capOfCaller(who) !== null ||
-    parsed.data.version < 2
-  )
+  if (!parsed.success || who.kind !== "user" || capOfCaller(who) !== null)
     throw unavailable();
   const { id, ...command } = parsed.data;
   const owner = who.user.id;
