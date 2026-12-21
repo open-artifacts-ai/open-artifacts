@@ -2,7 +2,8 @@ import { HOSTED_AI_FLAG, type InboxItem } from "@oa/shared";
 import type { Context } from "hono";
 import { memberCreditsEnabled } from "../ai/member-credits.js";
 import { canConnect } from "../auth/agents.js";
-import { interactiveSession } from "../auth/authz.js";
+import { interactiveSession, suspendedMember } from "../auth/authz.js";
+import { capsReads } from "../auth/policy.js";
 import { billingOn } from "../billing/plan.js";
 import { runtimeFlags } from "../flags/index.js";
 import type { AppEnv } from "../http/middleware.js";
@@ -28,7 +29,8 @@ export async function addContinuationDetails(
     !interactiveSession(c) ||
     epoch === null ||
     !c.var.sessionExp ||
-    who.cap ||
+    capsReads(who.cap) ||
+    suspendedMember(who.user) ||
     !canConnect(who.user) ||
     isOutsideUser(env, who.user)
   )
@@ -53,6 +55,7 @@ export async function addContinuationDetails(
     for (const item of candidates) {
       const detail = details.get(item.id);
       if (!detail) continue;
+      c.header("Cache-Control", "private, no-store");
       item.assistantLimit = detail;
       item.text = item.excerpt =
         detail.source === "answer"

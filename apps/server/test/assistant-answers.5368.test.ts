@@ -9,7 +9,8 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { noteMissedTurn } from "../src/ai/continuation-notice.js";
 import { createHostedAiMeter } from "../src/ai/credits.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import { app } from "../src/app.js";
@@ -19,7 +20,15 @@ import { mintRequestCaller } from "../src/page-reads/caller.js";
 import type { AnswerTask } from "../src/runtime/assistant-answer.js";
 import { runtimeStub } from "../src/runtime/do.js";
 import { addMute } from "../src/services/inbox-mutes.js";
+import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import {
+  cachePlan,
+  clearBilling,
+  fakeBilling,
+  H,
+  send,
+} from "./billing-helpers.js";
 import { api, login } from "./helpers.js";
 
 const on = `${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true`;
@@ -483,6 +492,86 @@ describe("Assistant Ask resumption", () => {
       .bind(f.id)
       .run();
     expect(InboxSchema.parse(await read(R.meInbox)).updates).toEqual([]);
+  });
+  it("retains a member's history under a plan cap, but not during suspension or an outage", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(clearBilling);
+    const f = await fixture();
+    const owner = await getUser(env, f.user.userId);
+    if (!owner) throw new Error("Missing owner");
+    const email = `reviewer-${newId().toLowerCase()}@x.com`;
+    const peer = await login(email, "member");
+    await putShare(env, owner, f.id, { email, role: "commenter" });
+    const now = Date.now();
+    await env.DB.prepare("UPDATE users SET last_seen_at=? WHERE id IN (?,?)")
+      .bind(now, peer.userId, owner.id)
+      .run();
+    const e = {
+      ...H,
+      OWNER_EMAIL: owner.email,
+      TIER: "team",
+      FLAG_OVERRIDES: `${on},ai.member_credits=true`,
+    } as Env;
+    const { props } = fakeBilling();
+    await noteMissedTurn(e, {
+      userId: peer.userId,
+      artifactId: f.id,
+      threadId: f.threadId,
+      model: "test",
+      source: "answer",
+      reason: "partial",
+      delivery: [newId()],
+      now,
+    });
+    const plan = (status: "lapsed" | "suspended", version: number) =>
+      cachePlan(
+        { tier: "team", status, trialEndsAt: null, graceUntil: null, version },
+        now,
+        e,
+      );
+    await plan("lapsed", 1);
+    const me = await send(props, R.me, peer.cookie, { e });
+    expect(await me.json()).toMatchObject({
+      auth: { readOnly: true, cap: "plan" },
+      canConnect: true,
+    });
+    const paths = [R.meInbox, R.inboxSearch];
+    for (const path of paths) {
+      const privateRead = await send(props, path, peer.cookie, { e });
+      expect(privateRead.status).toBe(200);
+      expect(privateRead.headers.get("cache-control")).toContain("no-store");
+      expect(await privateRead.text()).toContain('"reason":"partial"');
+      const shared = await send(props, path, f.user.cookie, { e });
+      expect(shared.status).toBe(200);
+      expect(await shared.text()).not.toContain("assistantLimit");
+    }
+    const fail = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 503 }));
+    try {
+      for (const path of paths) {
+        const generic = await send(props, path, peer.cookie, {
+          e: {
+            ...e,
+            FLAG_OVERRIDES: on,
+            QUONFIG_SDK_KEY: "inbox-history-outage",
+          },
+        });
+        expect(generic.status).toBe(200);
+        const body = await generic.text();
+        expect(body).toContain("Assistant couldn’t complete this request.");
+        expect(body).not.toContain("assistantLimit");
+      }
+      expect(fail).toHaveBeenCalled();
+    } finally {
+      fail.mockRestore();
+    }
+    await plan("suspended", 2);
+    for (const path of paths) {
+      const hidden = await send(props, path, peer.cookie, { e });
+      expect(await hidden.text()).not.toContain("assistantLimit");
+    }
   });
   it("cannot spend on a hosted continuation with no remaining credit", async () => {
     const f = await fixture(on, true);
