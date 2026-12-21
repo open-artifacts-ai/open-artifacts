@@ -1,6 +1,5 @@
 // #3796 viewer matrix: "Something else…" is the decider's row only. Shoots every viewer x
 // state at 1280 and 390, light and dark. PNGs only when DESIGN_SHOTS_DIR is set.
-// The pre-v2 cards: comments.ask_cards_v2 is GA, so the spec pins it off.
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { openAsks } from "./3804-open";
@@ -181,24 +180,14 @@ for (const w of [1280, 720, 390]) {
         await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-        await page.goto(
-          `/a/${ID}?${r.query}&flags=comments.ask_cards_v2=false`,
-        );
+        await page.goto(`/a/${ID}?${r.query}`);
         // The panel is open on a wide page; on a phone the Comments/asks button opens it.
         const panel = page.getByRole("complementary", { name: "Comments" });
         if (w < 600 || !(await panel.isVisible())) await openAsks(page);
-        // A decided ask folds to one row; wait for either the card or its Show button.
-        const folded = page.getByRole("button", {
-          name: new RegExp(
-            `^${r.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
-          ),
-        });
         const card = page
           .locator("[data-comment]")
           .filter({ has: page.getByText(r.q, { exact: true }) })
           .first();
-        await expect(card.or(folded).first()).toBeVisible();
-        if (await folded.first().isVisible()) await folded.first().click();
         await expect(card).toBeVisible();
         // The row is offered only to the decider; a recorded own-words decision never lists it.
         const rows = await card.getByText("Something else").count();
@@ -207,27 +196,28 @@ for (const w of [1280, 720, 390]) {
           .annotations.push({ type: "rows", description: String(rows) });
         expect.soft(rows).toBe(r.offer ? 1 : 0);
         // A recorded own-words decision shows the typed words in the green box to every viewer,
-        // and its disclosure lists only the original unpicked options.
+        // and lists only the original unpicked options (directly for team asks, folded for personal).
         if (r.state.includes("ownwords")) {
           await expect(
             card.locator("[data-own-decided] [data-own-words-text]"),
           ).toBeVisible();
           const fold = card.locator("[data-unpicked]");
-          await fold.locator("summary").click();
-          await expect(fold.locator("li")).toHaveCount(2);
-          const labels = (await fold.locator("li").allInnerTexts()).join("|");
+          if ((await fold.count()) > 0) await fold.locator("summary").click();
+          const list = card.locator("[data-ask] ul");
+          await expect(list.locator("li")).toHaveCount(2);
+          const labels = (await list.locator("li").allInnerTexts()).join("|");
           expect(labels).toContain("three columns");
           expect(labels).toContain("two columns");
           expect(labels).not.toContain("Something else");
           // A stored written weigh-in survives the written decision: Priya's name and
-          // quote in one row beside it, outside the fold (review of b4be333bb).
+          // quote in one row beside it, outside the options list (review of b4be333bb).
           if (/^(Reader|Decider|Weigher) decided in own words/.test(r.q)) {
             const row = card.locator("[data-own-words-row]");
             await expect(row).toHaveCount(1);
             await expect(row).toBeVisible();
             await expect(row).toContainText("Priya Nair");
             await expect(row).toContainText("Keep the monthly price.");
-            expect(await fold.locator("[data-own-words-row]").count()).toBe(0);
+            expect(await list.locator("[data-own-words-row]").count()).toBe(0);
           }
         }
         if (OUT) {
@@ -249,7 +239,7 @@ for (const w of [1280, 390]) {
     page,
   }) => {
     await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-    await page.goto(`/a/${ID}?${DEC}&flags=comments.ask_cards_v2=false`);
+    await page.goto(`/a/${ID}?${DEC}`);
     const panel = page.getByRole("complementary", { name: "Comments" });
     if (w < 600 || !(await panel.isVisible())) await openAsks(page);
     const card = page

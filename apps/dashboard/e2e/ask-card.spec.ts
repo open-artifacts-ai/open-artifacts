@@ -1,8 +1,5 @@
 import { expect, test } from "@playwright/test";
 
-// The first test asserts the pre-v2 card header ("decides; you can weigh in"):
-// comments.ask_cards_v2 is GA, so it pins the flag off.
-
 for (const width of [1280, 800, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`ask headers and recommendations at ${width}px in ${theme}`, async ({
@@ -11,9 +8,7 @@ for (const width of [1280, 800, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto(
-        "/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=comments.ask_cards_v2=false",
-      );
+      await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
       await page.getByRole("button", { name: /asks? for you$/ }).click();
       // #4066 Option A: when Comments is open, the single-placement Ask pill hands off to the column header.
       await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
@@ -29,9 +24,9 @@ for (const width of [1280, 800, 390]) {
       await expect(comment.locator("[data-ask-from]")).toContainText(
         "asks Maya",
       );
-      await expect(
-        comment.getByText(/decides; you can weigh in/),
-      ).toBeVisible();
+      await expect(comment.locator("[data-ask-decider]")).toContainText(
+        /decides/,
+      );
       const recommended = comment.getByRole("button", { name: /Recommended/ });
       await expect(recommended).toHaveAccessibleDescription(
         "Why: It reads faster on a phone.",
@@ -62,7 +57,9 @@ for (const width of [1280, 800, 390]) {
         "Something else…",
       );
       await expect(mine.locator("[data-ask-from]")).toContainText("asks you");
-      await expect(mine.getByText("You decide")).toHaveCount(0);
+      await expect(mine.locator("[data-ask-decider]")).toContainText(
+        "You decide",
+      );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
@@ -82,10 +79,7 @@ for (const width of [1280, 800, 390]) {
         .filter({ hasText: "Which plan card is shown first?" });
       await decision.getByRole("button").click();
       const thread = page.locator("[data-decision-thread]");
-      await thread.locator("[data-ask-decided]").click();
-      await expect(
-        thread.getByRole("button", { name: /Recommended/ }),
-      ).toHaveAccessibleDescription("Why: It reads faster on a phone.");
+      await expect(thread.locator("[data-decided-tag]")).toBeVisible();
 
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=decisions");
       // Once the waiting ask loads, the phone uses its label on the Comments button.

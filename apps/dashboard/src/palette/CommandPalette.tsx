@@ -251,7 +251,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const slidesEnabled = useFlag("slides.enabled");
   const memoryEnabled = useFlag("memory.enabled");
   const searchEnabled = useFlag("inbox.search_v2");
-  const decisionsEnabled = useFlag("asks.phase2") && searchEnabled;
+  const decisionsEnabled = searchEnabled;
   const designEnabled = useOptionalFlag("design.enabled");
   const access: PaletteAccess = {
     guest,

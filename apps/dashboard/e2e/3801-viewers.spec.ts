@@ -7,7 +7,7 @@ import { openAsks } from "./3801-open";
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
 
-const D = "mock=deciders&flags=comments.ask_cards_v2";
+const D = "mock=deciders";
 const CASES = [
   // [viewer, state, question, query]
   ["asker-chosen", "open", "Monthly or yearly shown first?", D],
@@ -37,13 +37,13 @@ const CASES = [
     "guest-chosen",
     "open",
     "Monthly or yearly on the enterprise page?",
-    "mock=deciders&role=guest&flags=comments.ask_cards_v2",
+    "mock=deciders&role=guest",
   ],
   [
     "guest-chosen",
     "decided",
     "Monthly or yearly on the blog?",
-    "mock=deciders&role=guest&flags=comments.ask_cards_v2",
+    "mock=deciders&role=guest",
   ],
 ] as const;
 

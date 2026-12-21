@@ -118,14 +118,12 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "slides.manual_edit": false,
       "slides.live_present": false,
       "folders.enabled": false,
-      "comments.ask_cards_v2": true,
       "comments.permalinks": false,
       "comments.reaction_cards": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
       "artifacts.streams": false,
-      "asks.phase2": true,
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
@@ -693,7 +691,7 @@ describe("GET /api/v1/me flags payload", () => {
       E({
         ENVIRONMENT: "dev",
         FLAG_OVERRIDES:
-          "agents.consolidated_view, comments.ask_cards_v2=false, artifacts.pdf_export=false, library.dnd_context_menu=false",
+          "agents.consolidated_view, folders.enabled=false, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false",
       }),
     );
     expect(r.status).toBe(200);
@@ -702,6 +700,8 @@ describe("GET /api/v1/me flags payload", () => {
     // older browser/Electron tabs and shipped iOS builds, even if overridden.
     expect(raw.flags["artifacts.pdf_export"]).toBe(true);
     expect(raw.flags["library.dnd_context_menu"]).toBe(true);
+    expect(raw.flags["comments.ask_cards_v2"]).toBe(true);
+    expect(raw.flags["asks.phase2"]).toBe(true);
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "docs.enabled": false,
@@ -710,15 +710,13 @@ describe("GET /api/v1/me flags payload", () => {
       "slides.enabled": false,
       "slides.manual_edit": false,
       "slides.live_present": false,
-      "folders.enabled": true,
-      "comments.ask_cards_v2": false,
+      "folders.enabled": false,
       "comments.permalinks": false,
       "comments.reaction_cards": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
       "artifacts.streams": false,
-      "asks.phase2": true,
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,

@@ -506,7 +506,6 @@ async function mockInboxEnv(
       me.flags[INBOX_SEARCH_V2_FLAG] = opts.searchV2;
       if (opts.palette) {
         me.flags["app.command_palette"] = true;
-        me.flags["asks.phase2"] = true;
       }
       me.flags["folders.enabled"] = opts.foldersEnabled ?? true;
       me.inbox = { needsYou: 5, unreadUpdates: 2 };
