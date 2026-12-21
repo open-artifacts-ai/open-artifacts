@@ -26,6 +26,13 @@ enum LaunchOptions {
     #endif
   }
   static var demoScreen: String { UserDefaults.standard.string(forKey: "OADemoScreen") ?? "inbox" }
+  static var resetAppearance: Bool {
+    #if DEBUG
+    UserDefaults.standard.bool(forKey: "OAResetAppearance")
+    #else
+    false
+    #endif
+  }
 
   #if DEBUG
   static let allowDevHTTP = true
@@ -48,6 +55,8 @@ final class AppRouter {
 @main
 struct OpenArtifactsApp: App {
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var appearance: AppearanceStore
   @State private var workspaceStore: WorkspaceStore
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
@@ -58,6 +67,11 @@ struct OpenArtifactsApp: App {
   private let credentialStore: any CredentialStore
 
   init() {
+    let appearance = AppearanceStore.shared
+    if LaunchOptions.resetAppearance {
+      appearance.selection = .system
+    }
+    _appearance = State(initialValue: appearance)
     let router = AppRouter()
     _router = State(initialValue: router)
     if LaunchOptions.demoMode {
@@ -120,8 +134,14 @@ struct OpenArtifactsApp: App {
           router.addingWorkspace = false
           Task { await workspaceChanged() }
         }
+        .preferredColorScheme(appearance.selection.colorScheme)
       }
+      .environment(appearance)
+      .oaAppearance(appearance.selection)
       .tint(OA.accent)
+      .onChange(of: scenePhase) { _, phase in
+        if phase == .active { appearance.reload() }
+      }
       .safeAreaInset(edge: .top, spacing: 0) {
         if let linkMessage {
           ActionErrorBanner(message: linkMessage) { self.linkMessage = nil }
@@ -347,9 +367,11 @@ struct TabShell: View {
       libraryPath = [.reader(ReaderTarget(
         artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library", openSheet: false
       ))]
-    case "reader", "sheet", "voice", "voice-review", "voice-denied":
+    case "reader", "sheet", "voice", "voice-review", "voice-denied",
+         "voice-permission", "voice-fallback", "voice-listening-empty",
+         "voice-finishing", "voice-interrupted", "voice-silence":
       // The voice states anchor the comment to the DoR's highlighted text.
-      let anchored = initialScreen == "voice" || initialScreen == "voice-review"
+      let anchored = initialScreen != "voice-denied" && initialScreen.hasPrefix("voice")
       libraryPath = [.reader(ReaderTarget(
         artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library",
         openSheet: initialScreen == "sheet", openVoice: initialScreen.hasPrefix("voice"),
