@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.600.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.599.0...v0.600.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require a private owner decision before changing access ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5557](https://github.com/open-artifacts-ai/open-artifacts/issues/5557)) ([2ab06df](https://github.com/open-artifacts-ai/open-artifacts/commit/2ab06df35c1ad5c86e880697bc814f239bf8f6a0))
+* **ios:** Appearance theme picker, Share Extension Liquid Glass & voice/a11y polish ([#5493](https://github.com/open-artifacts-ai/open-artifacts/issues/5493) Slice 4, [#4657](https://github.com/open-artifacts-ai/open-artifacts/issues/4657)) ([#5566](https://github.com/open-artifacts-ai/open-artifacts/issues/5566)) ([7d01428](https://github.com/open-artifacts-ai/open-artifacts/commit/7d0142886b9ded6d7ff7733c4c78c3505c5a2b8b))
+
 ## [0.599.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.598.0...v0.599.0) (2026-12-21)
 
 
