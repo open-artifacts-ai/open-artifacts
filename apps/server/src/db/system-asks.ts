@@ -19,11 +19,13 @@ export function insertSystemAsks(
 ) {
   // One bounded statement, including when a member first opens their inbox
   // with pre-upgrade proposals. A losing writer never resets an answer.
-  // One open request per note. The insert and the duplicate check must be
+  // One open request per action and target. The insert and the duplicate check must be
   // atomic when separate turns propose the same action concurrently.
   const dedupe =
-    rows.length === 1 && rows[0]?.kind === "assistant_memory_forget"
-      ? `and not exists (select 1 from ask_effects prev where prev.kind='assistant_memory_forget'
+    rows.length === 1 &&
+    (rows[0]?.kind === "assistant_memory_forget" ||
+      rows[0]?.kind === "assistant_version_restore")
+      ? `and not exists (select 1 from ask_effects prev where prev.kind=json_extract(?1,'$[0].kind')
     and prev.actor_id=json_extract(?1,'$[0].actorId') and prev.target_artifact_id=json_extract(?1,'$[0].targetArtifactId')
     and prev.status='pending' and prev.expires_at>cast(unixepoch('subsec')*1000 as integer))`
       : "";
@@ -156,7 +158,7 @@ export function sweepSystemAsks(env: Env, now: number) {
      and ask_ref='system:'||id and coalesce(claim_until,0)<=?5 and expires_at<=?1
      and expires_at<=case kind when 'stream_key_mint' then ?1
        when 'bus_reach_link' then ?2 when 'bus_role_handover' then ?3
-       when 'assistant_memory_forget' then ?2
+       when 'assistant_memory_forget' then ?2 when 'assistant_version_restore' then ?2
        when 'instance_config_change' then ?3
        when 'held_agent_request' then ?4 end
      order by expires_at limit 1000)`)
@@ -185,12 +187,15 @@ export async function beginPrivateEffect(
   };
   const saved = await finishSystemAnswer(env, row, token, receipt);
   if (!saved.meta.changes) return null;
-  return async (state: "completed" | "changed" | "unknown" | "failed") => {
+  return async (
+    state: "completed" | "changed" | "unknown" | "failed",
+    version?: number,
+  ) => {
     const done = await env.DB.prepare(`update ask_effects set result_json=?1
       where id=?2 and actor_id=?3 and ask_ref=?4 and kind=?5 and payload_json=?6
       and status='committed' and result_json=?7`)
       .bind(
-        JSON.stringify({ ...receipt, result: { state } }),
+        JSON.stringify({ ...receipt, result: { state, version } }),
         row.id,
         row.actorId,
         row.askRef,

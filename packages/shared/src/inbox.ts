@@ -155,8 +155,21 @@ export const SystemAskSchema = z.object({
     "held_agent_request",
     "instance_config_change",
     "assistant_memory_forget",
+    "assistant_version_restore",
   ]),
   createdAt: Iso,
+  restoreReview: z
+    .strictObject({
+      pageId: z.string(),
+      title: z.string(),
+      workspace: z.string(),
+      currentVersion: z.int().positive(),
+      sourceVersion: z.int().positive(),
+      sourceAt: Iso,
+      state: MemoryReviewStateSchema,
+      resultVersion: z.int().positive().optional(),
+    })
+    .optional(),
   memoryReview: z
     .strictObject({
       noteId: z.string(),
