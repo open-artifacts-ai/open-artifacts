@@ -493,4 +493,8 @@ export {
 } from "./attachment-change.js";
 
 export { signatureCommitGuard } from "./signature-review.js";
-export { reviewedTrashTarget } from "./trash-review.js";
+export {
+  reviewedTrashTarget,
+  trashBatch,
+  type TrashDecision,
+} from "./trash-review.js";
