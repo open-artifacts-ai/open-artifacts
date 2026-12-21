@@ -49,6 +49,21 @@ export function TurnCreditNotice({
   refused?: boolean;
 }) {
   const { personal, blocked } = credits;
+  // The balance read and the actual turn can disagree during a plan or
+  // eligibility change. Keep the refusal visible without using billing data.
+  if (
+    refused &&
+    personal.scoped &&
+    !blocked &&
+    (!personal.enabled || !personal.balance.isFetching)
+  )
+    return (
+      <div className="oa-assign">
+        <div className="box" role="alert">
+          Assistant couldn’t complete this request.
+        </div>
+      </div>
+    );
   if (!personal.enabled) return null;
   const { balance } = personal;
   if (balance.isError) {
@@ -80,14 +95,6 @@ export function TurnCreditNotice({
   }
   const { workspaceLimited, reservedMicroUsd, resetsAt } = balance.data;
   if (!blocked) {
-    if (refused && !balance.isFetching)
-      return (
-        <div className="oa-assign">
-          <div className="box" role="alert">
-            Assistant couldn’t complete this request.
-          </div>
-        </div>
-      );
     if (!workspaceLimited && !balance.data.monthlyAllowanceMicroUsd)
       return (
         <div className="oa-assign">
