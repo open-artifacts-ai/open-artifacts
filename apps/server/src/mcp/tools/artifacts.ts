@@ -997,6 +997,8 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("restore_version", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted && !t.assistantRestoreId)
+          throw new ApiError("not_found", "Not found");
         const r = await restoreVersion(
           env,
           t.caller,
@@ -1005,6 +1007,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           t.agentNow(),
           t.exec,
           t.viewerAgent,
+          t.agent?.hosted ? t.assistantRestoreId : undefined,
         );
         return ok(
           `Restored v${input.version} of ${r.id} as v${r.version}: ${r.url}`,

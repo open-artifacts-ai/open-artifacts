@@ -95,12 +95,24 @@ export const memoryForgetPayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
+export const restorePayload = base.extend({
+  source: z.literal("restore"),
+  pageId: IdSchema,
+  currentVersion: z.int().positive(),
+  sourceVersion: z.int().positive(),
+  sourceAt: z.iso.datetime(),
+  title: z.string().min(1).max(500),
+  workspace: z.string().min(1).max(512),
+  epoch: z.int().nonnegative(),
+  passkey: z.boolean(),
+});
 const payloadSchema = z.discriminatedUnion("source", [
   streamPayload,
   rolePayload,
   reachLinkPayload,
   heldPayload,
   memoryForgetPayload,
+  restorePayload,
   configChangePayload,
 ]);
 type Payload = z.infer<typeof payloadSchema>;
@@ -133,6 +145,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  restore: {
+    kind: "assistant_version_restore",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
   },
   forget: {
     kind: "assistant_memory_forget",
@@ -169,11 +188,13 @@ function binding(
     actorId,
     askArtifactId: null,
     targetArtifactId:
-      payload.source === "held"
-        ? payload.artifactId
-        : payload.source === "forget"
-          ? payload.noteId
-          : null,
+      payload.source === "restore"
+        ? payload.pageId
+        : payload.source === "held"
+          ? payload.artifactId
+          : payload.source === "forget"
+            ? payload.noteId
+            : null,
     confirmOptionId,
     cancelOptionId,
     requireUnedited: 1,
@@ -309,6 +330,19 @@ export function memoryForgetBinding(
   });
 }
 
+export function restoreBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof restorePayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "restore",
+    id: newId(),
+    question: `Restore version ${input.sourceVersion}?`,
+  });
+}
+
 export function payloadOf(row: SystemRow): Payload {
   const parsed = payloadSchema.safeParse(JSON.parse(row.payloadJson));
   if (!parsed.success) throw new ApiError("conflict", "Invalid system Ask.");
@@ -319,11 +353,13 @@ export function payloadOf(row: SystemRow): Payload {
     row.askRef !== systemRef(row.id) ||
     row.askArtifactId !== null ||
     row.targetArtifactId !==
-      (p.source === "held"
-        ? p.artifactId
-        : p.source === "forget"
-          ? p.noteId
-          : null) ||
+      (p.source === "restore"
+        ? p.pageId
+        : p.source === "held"
+          ? p.artifactId
+          : p.source === "forget"
+            ? p.noteId
+            : null) ||
     row.kind !== kind ||
     row.confirmOptionId !== confirm ||
     row.cancelOptionId !== cancel ||
@@ -333,7 +369,7 @@ export function payloadOf(row: SystemRow): Payload {
   return p;
 }
 
-function memoryState(
+function reviewState(
   row: SystemRow,
 ): NonNullable<SystemAsk["memoryReview"]>["state"] {
   if (row.status === "cancelled") return "cancelled";
@@ -364,6 +400,30 @@ function memoryState(
   }
 }
 
+function restoreReview(
+  p: z.infer<typeof restorePayload>,
+  row: SystemRow,
+): NonNullable<SystemAsk["restoreReview"]> {
+  const { pageId, title, workspace, currentVersion, sourceVersion, sourceAt } =
+    p;
+  const fields = {
+    pageId,
+    title,
+    workspace,
+    currentVersion,
+    sourceVersion,
+    sourceAt,
+  };
+  const state = reviewState(row);
+  if (state !== "completed") return { ...fields, state };
+  // A lost receipt must never be shown as an inferred version number.
+  const resultVersion = JSON.parse(row.resultJson ?? "null")?.result?.version;
+  return Number.isSafeInteger(resultVersion) &&
+    resultVersion === currentVersion + 1
+    ? { ...fields, state, resultVersion }
+    : { ...fields, state: "unknown" };
+}
+
 export function systemCard(row: SystemRow, actor: Member): SystemAsk {
   if (row.actorId !== actor.id) throw new ApiError("not_found", "Not found");
   const p = payloadOf(row);
@@ -377,7 +437,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
   const action: AskAction =
     p.source === "forget"
       ? "delete"
-      : p.source === "config"
+      : p.source === "config" || p.source === "restore"
         ? "command"
         : "action" in p && (p.action === "clear" || p.action === "unlink")
           ? "delete"
@@ -398,6 +458,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     artifactId: null,
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
+    ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
     ...(p.source === "forget"
       ? {
           memoryReview: {
@@ -405,7 +466,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
             version: p.version,
             title: p.title,
             scope: p.scope,
-            state: memoryState(row),
+            state: reviewState(row),
           },
         }
       : {}),
@@ -416,7 +477,8 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       role: "decide",
       to: [decider],
       expiresAt: new Date(row.expiresAt).toISOString(),
-      ...(p.source === "config" || (p.source === "forget" && p.passkey)
+      ...(p.source === "config" ||
+      ((p.source === "forget" || p.source === "restore") && p.passkey)
         ? { confirm: "passkey" as const }
         : {}),
       options: [
@@ -425,7 +487,8 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       ],
       closed:
         row.status !== "pending" ||
-        (p.source === "forget" && row.expiresAt <= Date.now()),
+        ((p.source === "forget" || p.source === "restore") &&
+          row.expiresAt <= Date.now()),
       ...(pick
         ? {
             picks: [pick],

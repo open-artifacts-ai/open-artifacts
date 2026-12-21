@@ -1,4 +1,8 @@
-import { HOSTED_AI_IDENTITY_ID, type Member } from "@oa/shared";
+import {
+  CapabilitiesSchema,
+  HOSTED_AI_IDENTITY_ID,
+  type Member,
+} from "@oa/shared";
 import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
 import {
   callerOf,
@@ -30,6 +34,33 @@ import {
   requestCallerOf,
 } from "./caller.js";
 import { type PageProof, pageOf } from "./proof.js";
+
+/** The first restore adapter handles ordinary, unfiled personal pages.
+ * Docs and native Design use different writers and need their own guards. */
+export function assistantRestoreTarget(proof: PageProof<"restore">) {
+  pageOf(proof, "restore");
+  const a = proof.artifact;
+  // A prior page could run code with the current page’s capabilities.
+  // Never apply this plain version approval to a privileged page.
+  const caps = CapabilitiesSchema.strict().parse(JSON.parse(a.capabilities));
+  return (
+    !caps.agent &&
+    !caps.viewer &&
+    !caps.storage &&
+    !caps.db &&
+    !caps.streams?.length &&
+    proof.caller.kind === "user" &&
+    !proof.sealed &&
+    a.ownerId === proof.caller.user.id &&
+    a.spaceId === proof.caller.user.id &&
+    a.visibility === "private" &&
+    a.folderId === null &&
+    a.attachmentOnly === 0 &&
+    a.doc !== 1 &&
+    a.nativeDesign !== 1 &&
+    a.slides !== 1
+  );
+}
 
 /** A config turn started under another role must restart, including on promotion. */
 export function sameConfigActor(original: RequestCaller, current: Member) {

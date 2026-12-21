@@ -97,6 +97,8 @@ export type McpContext = {
     claim(): Promise<RequestCaller>;
     committed(page: { id: string; version: number; url: string }): void;
   };
+  /** Bound only by the interactive one-use restore decision. */
+  assistantRestoreId?: string;
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
