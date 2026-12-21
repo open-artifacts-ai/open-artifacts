@@ -49,19 +49,15 @@ struct LibraryBrowser: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      SearchField(
-        text: $model.query,
-        prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
-        live: true,
-        onFocus: { searchFocused = $0 }
-      )
-      .padding(.horizontal, 16)
-      .padding(.top, 4)
-      .padding(.bottom, 10)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          if actions && model.folder != nil && (model.disconnected || env.workspace?.offline == true) {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 11) {
+        SearchField(
+          text: $model.query,
+          prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
+          live: true,
+          onFocus: { searchFocused = $0 }
+        )
+        if actions && model.folder != nil && (model.disconnected || env.workspace?.offline == true) {
             HStack(spacing: 8) {
               ActionNotice(text: "Offline · Read only")
               if model.disconnected && model.state == .loaded {
@@ -105,12 +101,11 @@ struct LibraryBrowser: View {
           }
           results
         }
-        .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
-      }
-      .scrollDismissesKeyboard(.interactively)
-      .scrollPosition(id: $model.row)
-      .refreshable { await retry() }
+      .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
     }
+    .scrollDismissesKeyboard(.interactively)
+    .scrollPosition(id: $model.row)
+    .refreshable { await retry() }
     .background(OA.bg.ignoresSafeArea())
     .navigationTitle(title)
     .navigationBarTitleDisplayMode(model.folder == nil ? .large : .inline)

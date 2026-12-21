@@ -21,32 +21,33 @@ struct InboxView: View {
 
   private var legacyInbox: some View {
     NavigationStack(path: $path) {
-      VStack(spacing: 0) {
-        Picker("Inbox section", selection: $model.segment) {
-          Text(model.badgeCount > 0 ? "Needs you (\(model.badgeCount))" : "Needs you")
-            .tag(InboxModel.Segment.needsYou)
-          Text("Updates")
-            .tag(InboxModel.Segment.updates)
+      content
+        .safeAreaInset(edge: .top, spacing: 0) {
+          Picker("Inbox section", selection: $model.segment) {
+            Text(model.badgeCount > 0 ? "Needs you (\(model.badgeCount))" : "Needs you")
+              .tag(InboxModel.Segment.needsYou)
+            Text("Updates")
+              .tag(InboxModel.Segment.updates)
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .accessibilityLabel("Inbox section")
+          .padding(.horizontal, 16)
+          .padding(.top, 4)
+          .padding(.bottom, 10)
+          .background(OA.bg)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityLabel("Inbox section")
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 10)
-        content
-      }
-      .background(OA.bg.ignoresSafeArea())
-      .navigationTitle("Inbox")
-      .navigationBarTitleDisplayMode(.large)
-      .toolbar {
-        ToolbarItem(placement: .topBarLeading) {
-          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        .background(OA.bg.ignoresSafeArea())
+        .navigationTitle("Inbox")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+          ToolbarItem(placement: .topBarLeading) {
+            WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+          }
         }
-      }
-      .navigationDestination(for: StudioRoute.self) { route in
-        route.destination(env: env)
-      }
+        .navigationDestination(for: StudioRoute.self) { route in
+          route.destination(env: env)
+        }
     }
     .task { if model.state == .idle { await model.load() } }
   }
