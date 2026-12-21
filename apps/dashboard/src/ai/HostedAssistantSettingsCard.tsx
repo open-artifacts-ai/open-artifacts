@@ -1,4 +1,4 @@
-import { HOSTED_AI_AGENT_HANDLE, HOSTED_AI_AGENT_NAME } from "@oa/shared";
+import { HOSTED_AI_AGENT_HANDLE } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import {
   HOSTED_AI_MODEL_OPTIONS,
@@ -16,9 +16,10 @@ import { HostedAiMark } from "./HostedAiBits";
 import "./hostedAi.css";
 
 /**
- * Settings -> Agents / Assistant configuration card ported from DoR v8 Section 3.
- * Phase 1 runs DeepSeek v4.1 Flash under @Assistant; custom handles, frontier models,
- * and instructions are displayed as Coming soon. Connectors roll out independently.
+ * Settings -> Agents / Assistant configuration card ported from DoR v8 Section 3
+ * and updated for universal @Assistant identity (#5584, DoR acVK87zQ5iWutpRz).
+ * Phase 1 runs DeepSeek v4.1 Flash under @Assistant; frontier models and
+ * instructions are displayed as Coming soon. Connectors roll out independently.
  * Self-hosted installs also display their unmetered Built-in AI info here so admins
  * can always reach it cleanly without needing a Plan & Billing tab.
  */
@@ -77,34 +78,13 @@ export function HostedAssistantSettingsCard() {
         <div className="oa-ai-asst-top">
           <div className="oa-ai-asst-id">
             <HostedAiMark size="lg" presenceDot />
-            <div className="flex flex-wrap items-center gap-2">
-              <label
-                htmlFor="oa-assistant-handle"
-                className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text-2)]"
-              >
-                Handle
-              </label>
-              <input
-                id="oa-assistant-handle"
-                className="oa-ai-asst-name-inp"
-                type="text"
-                readOnly
-                value={HOSTED_AI_AGENT_NAME}
-                aria-describedby="oa-assistant-handle-note"
-              />
-              <span className="oa-ai-model-tag ok">Default</span>
-              <span
-                id="oa-assistant-handle-note"
-                className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]"
-              >
-                Custom handles coming soon
-              </span>
-            </div>
+            <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+              Summon with{" "}
+              <b className="font-semibold text-[var(--oa-text)]">
+                {HOSTED_AI_AGENT_HANDLE}
+              </b>
+            </span>
           </div>
-          <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-            Summon with{" "}
-            <b className="text-[var(--oa-text)]">{HOSTED_AI_AGENT_HANDLE}</b>
-          </span>
         </div>
 
         {hosted ? (
