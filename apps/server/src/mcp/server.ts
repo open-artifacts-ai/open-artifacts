@@ -10,6 +10,7 @@ import {
   type DataLimitEnv,
   type DesignFieldApply,
   dataLimits,
+  type EditCommentInput,
   MCP_PATH,
   MEMORY_MCP_PATH,
   type Member,
@@ -33,6 +34,7 @@ import {
 } from "../http/errors.js";
 import { logError } from "../log.js";
 import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
+import type { PageProof } from "../page-reads/index.js";
 import { toRuntimeApiError } from "../runtime/do.js";
 import type { ViewerAgent } from "../runtime/viewer-presence-agent.js";
 import {
@@ -126,6 +128,11 @@ export type McpContext = {
   viewerAgent?: ViewerAgent;
   /** Internal turn settlement only. An idempotent no-op is not a committed write. */
   onCollaborationChange?: () => void;
+  /** Exact comment revision from this turn, never supplied over MCP. */
+  assistantEdit?: (input: EditCommentInput) => Promise<{
+    proof: PageProof<"comments.write">;
+    expected: Pick<Comment, "body" | "createdAt" | "editedAt">;
+  }>;
   /** Record the committed comment before tool result formatting or transport. */
   onAssistantPost?: (threadId: string, comment: Comment) => void;
   onFolderChange?: () => void;

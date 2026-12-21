@@ -212,16 +212,24 @@ export function truncatedToolText(text: string, limit: number) {
 
 /** Wraps untrusted user/document content so the model treats it strictly as data. */
 export function wrapUntrustedContent(source: string, text: string): string {
+  return frameUntrustedContent(source, text).content;
+}
+
+/** Track clipping after escaping. A preview cannot authorize a later edit. */
+export function frameUntrustedContent(source: string, text: string) {
   // A later cut can remove a suffix and turn a prefix into a delimiter.
   const neutralized = text
     .replace(/<\/untrusted_content/gi, "&lt;/untrusted_content")
     .replace(/<untrusted_content/gi, "&lt;untrusted_content");
-  const clipped =
-    neutralized.length > MAX_TOOL_CONTENT_CHARS
-      ? truncatedToolText(neutralized, MAX_TOOL_CONTENT_CHARS)
-      : neutralized;
+  const clipped = neutralized.length > MAX_TOOL_CONTENT_CHARS;
+  const body = clipped
+    ? truncatedToolText(neutralized, MAX_TOOL_CONTENT_CHARS)
+    : neutralized;
   const safeSource = source.replace(/["<>]/g, "");
-  return `<untrusted_content source="${safeSource}">\n${clipped}\n</untrusted_content>`;
+  return {
+    clipped,
+    content: `<untrusted_content source="${safeSource}">\n${body}\n</untrusted_content>`,
+  };
 }
 
 /** Bound the final encoding, keeping pagination and approval metadata intact. */

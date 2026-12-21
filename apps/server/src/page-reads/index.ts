@@ -236,6 +236,7 @@ export {
   currentDecisionAudience,
   recordDecisionRecipients,
   retractAskPick,
+  editAssistantCommentInStore,
   setCommentReactionInStore,
   setThreadStatus,
   toggleCommentReactionInStore,

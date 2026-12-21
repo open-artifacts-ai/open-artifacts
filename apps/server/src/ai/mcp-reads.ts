@@ -24,12 +24,14 @@ import { githubReadsConfigured } from "../services/github-app.js";
 import { spacesOn } from "../services/spaces.js";
 import { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
+import { rememberComments } from "./comment-edit.js";
 import { rememberRecord } from "./data-authoring.js";
 import { assistantGithubRevision } from "./github-grant.js";
 import type { ImageResult } from "./images.js";
 import { callRegisteredTool } from "./mcp-handler.js";
 import type { CatalogTool } from "./tool-catalog.js";
 import {
+  frameUntrustedContent,
   type HostedAiToolContext,
   type HostedAiToolOutcome,
   truncatedToolText,
@@ -360,8 +362,9 @@ export async function executeMcpRead(
       typeof data.nextCursor === "string" && data.nextCursor.length <= 1024
         ? data.nextCursor
         : undefined;
+    const { content, clipped } = frameUntrustedContent(name, encoded);
     const output = {
-      content: wrapUntrustedContent(name, encoded),
+      content,
       nextCursor,
       image,
     };
@@ -370,6 +373,8 @@ export async function executeMcpRead(
         name,
         truncatedToolText(encoded, 9000),
       );
+    else if (name === "list_comments" && !clipped)
+      rememberComments(ctx, id, current.fresh.sessionEpoch, data.threads);
     return { ok: true, output };
   } catch {
     return denied;
