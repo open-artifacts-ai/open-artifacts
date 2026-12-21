@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.591.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.590.0...v0.591.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind read-only access previews to a single page and audience ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5553](https://github.com/open-artifacts-ai/open-artifacts/issues/5553)) ([01f4b72](https://github.com/open-artifacts-ai/open-artifacts/commit/01f4b723797231a358d1de497f66df7558bcf58e))
+* **ai:** require a bound decision before withdrawing an Ask or removing a placement ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5532](https://github.com/open-artifacts-ai/open-artifacts/issues/5532)) ([41332a0](https://github.com/open-artifacts-ai/open-artifacts/commit/41332a070c7521ba57f40647c108bb0377e90883))
+
+
+### Bug Fixes
+
+* **flags:** remove overdue GA flags inbox.search_v2 and folders.enabled ([#5542](https://github.com/open-artifacts-ai/open-artifacts/issues/5542)) ([033b14c](https://github.com/open-artifacts-ai/open-artifacts/commit/033b14c1cc1dda42384ef8790604f86bbc5a8b2e))
+
 ## [0.590.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.589.0...v0.590.0) (2026-12-21)
 
 
