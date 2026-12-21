@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.605.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.605.0...v0.605.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ui:** sweep remaining 36-44px mobile button inflations and add CI guardrail ([#5589](https://github.com/open-artifacts-ai/open-artifacts/issues/5589)) ([#5598](https://github.com/open-artifacts-ai/open-artifacts/issues/5598)) ([2acf098](https://github.com/open-artifacts-ai/open-artifacts/commit/2acf0985f28aa850f6f1122073976ffa939f99b9))
+
 ## [0.605.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.604.0...v0.605.0) (2026-12-21)
 
 
