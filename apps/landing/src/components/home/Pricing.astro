@@ -41,7 +41,7 @@ const plans = PLAN_LIST.map((p, i) => ({
       {PLAN_GROUPS.map((g) => (<>
         <tr class="x-g"><th colspan="5" scope="rowgroup">{g.name}</th></tr>
         {g.rows.map(([label, inc, originalLabel]) => (
-          <tr><th scope="row">{originalLabel ?? label}</th>
+          <tr><th scope="row">{(originalLabel ?? label) === "Standard GDPR DPA" ? <a href="/dpa/">{originalLabel ?? label}</a> : (originalLabel ?? label)}</th>
             {inc.map((on, i) => (
               <td class:list={{ "col-pop": i === 1 }}>{on === "soon" ? <><span class="x-n" aria-hidden="true">Soon</span><span class="sr-only">Coming soon</span></> : typeof on === "string" ? <span class="x-y">{on}</span> : on ? <><span class="x-y" aria-hidden="true">{"✓"}</span><span class="sr-only">Included</span></> : <><span class="x-n" aria-hidden="true">{"–"}</span><span class="sr-only">Not included</span></>}</td>
             ))}

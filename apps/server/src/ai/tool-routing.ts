@@ -13,6 +13,7 @@ import { authoringTools } from "./authoring.js";
 import { busReadDefinition, isBusRead } from "./bus-reads.js";
 import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
 import { commentToolAvailable } from "./mcp-comment-tools.js";
+import { designCreationTool } from "./mcp-design-create.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import { forgetAvailable } from "./memory-forget.js";
 import {
@@ -89,6 +90,7 @@ function localCatalog(
           ]
         : [];
     if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
+    if (t.name === "design_create") return designCreationTool(t, flags);
     if (t.name === "publish_artifact") {
       const summary =
         "Create privately in your personal space. For revisions send id and expectedVersion. Prefer unique edits to the entry with only those fields and optional message. Read again after conflicts. No settings, sharing, automatic filing or imports.";

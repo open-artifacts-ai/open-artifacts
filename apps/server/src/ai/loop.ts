@@ -45,6 +45,7 @@ import {
   isInstanceConfigTool,
 } from "./instance-config-tools.js";
 import { executeCommentTool, isCommentTool } from "./mcp-comment-tools.js";
+import { executeDesignCreate } from "./mcp-design-create.js";
 import { executeDocEdit } from "./mcp-doc.js";
 import { executeMemorySave } from "./mcp-memory.js";
 import { executePublish } from "./mcp-publish.js";
@@ -105,6 +106,7 @@ const LOCAL_COMMIT_TOOLS: ReadonlySet<string> = new Set([
   "edit_doc",
   "add_comment",
   "save_memory",
+  "design_create",
   "create_folder",
   "rename_folder",
 ]);
@@ -906,6 +908,10 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (route?.kind === "local" && action.name === "design_create") {
+          content = serializeToolResult(
+            await executeDesignCreate(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "edit_doc") {
           content = serializeToolResult(
