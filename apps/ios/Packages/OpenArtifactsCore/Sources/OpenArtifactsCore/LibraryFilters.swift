@@ -110,9 +110,9 @@ extension APIClient {
     }
     let page: FolderChildren
     if let id = request.folderID {
-      if request.filters.scope == .archived {
-        // /folders/:id/children rejects archived. /artifacts with folderId
-        // and no q calls listFolderChildren with the full list parameters.
+      if request.filters.scope == .archived || request.filters.scope == .mine {
+        // /folders/:id/children is strict and rejects archived and owner=me.
+        // /artifacts with folderId and no q calls listFolderChildren with full list params.
         params.append(URLQueryItem(name: "folderId", value: id))
         page = try await get("/api/v1/artifacts", queryItems: params)
       } else {

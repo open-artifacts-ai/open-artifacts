@@ -127,14 +127,15 @@ public final class InboxModel {
     picked[itemId] = optionId
   }
 
-  /// Only the decider answers inline; anyone else opens the page (#2381).
+  /// Only eligible asks decided by the viewer answer inline; sensitive/passkey/one-use
+  /// asks and weigh-ins open in full page context (#2381, #5493).
   public func canAnswerInline(itemId: String) -> Bool {
-    asks[itemId]?.ask.role == "decide"
+    asks[itemId]?.ask.isEligibleForInlineChoice == true
   }
 
   @discardableResult
   public func sendAnswer(itemId: String) async -> Bool {
-    guard let ref = asks[itemId], ref.ask.role == "decide", let optionId = picked[itemId],
+    guard let ref = asks[itemId], ref.ask.isEligibleForInlineChoice, let optionId = picked[itemId],
           ref.ask.options.contains(where: { $0.id == optionId }), answered[itemId] == nil,
           pendingAnswers.insert(itemId).inserted else { return false }
     defer { pendingAnswers.remove(itemId) }

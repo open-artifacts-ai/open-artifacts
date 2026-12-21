@@ -471,4 +471,176 @@ struct Slice2ParityTests {
     #expect(model.lastSeen != nil)
     #expect(model.groups.count == 2)
   }
+
+  // MARK: - Review Hardening Regression Tests
+
+  /// Mirrors URLSession's cancellation sensitivity: throws CancellationError if the
+  /// calling Task was cancelled before dispatching the request.
+  private final class CancellationCheckingTransport: HTTPTransport, Sendable {
+    let base = MockHTTPTransport()
+    private let posted = AsyncStream<Void>.makeStream()
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+      try Task.checkCancellation()
+      let result = try await base.send(request)
+      if request.httpMethod == "POST" {
+        posted.continuation.yield()
+      }
+      return result
+    }
+
+    func waitForPost() async {
+      for await _ in posted.stream { return }
+    }
+  }
+
+  @Test func inlineGraceNaturalExpiryCommitsWithoutSelfCancellation() async throws {
+    let gate = TickGate()
+    let checked = CancellationCheckingTransport()
+    let store = InMemoryCredentialStore()
+    let workspace = try WorkspaceAddress(raw: "https://triage.example.com")
+    try await store.save(interactiveCredential(for: workspace), for: workspace.origin)
+    let client = APIClient(workspace: workspace, credentialStore: store, transport: checked)
+    let model = InboxSearchModel(
+      client: client,
+      account: "me",
+      badge: 2,
+      sleepTick: { try await gate.wait($0) }
+    )
+    checked.base.enqueue(.init(json: F.page([F.item("q"), F.item("other")], total: 2)))
+    checked.base.enqueue(.init(json: ["ok": true]))
+    await model.load()
+    model.registerInlineAsk(eligibleAskRef(), for: "ask:q")
+
+    #expect(model.chooseInlineOption(itemId: "ask:q", optionId: "use"))
+    // Step all 5 seconds of the grace period to trigger natural timer expiry
+    for _ in 0..<5 {
+      await gate.waitUntilWaiting()
+      await gate.step()
+    }
+    await checked.waitForPost()
+    // Yield until MainActor finishes post-await state updates
+    while model.inlinePhases["ask:q"] != nil {
+      await Task.yield()
+    }
+    #expect(model.inlinePhases["ask:q"] == nil)
+    #expect(model.badge == 1)
+    #expect(model.notice == "Answer recorded")
+    #expect(model.error == nil)
+    #expect(model.sections.flatMap(\.items).map(\.id) == ["ask:other"])
+    #expect(checked.base.requests.filter { $0.method == "POST" }.count == 1)
+  }
+
+  @Test func inlineGrace409ConflictPreservesErrorBannerAfterReload() async throws {
+    let gate = TickGate()
+    let model = InboxSearchModel(
+      client: try await StudioAPITests().client(transport),
+      account: "me",
+      badge: 1,
+      sleepTick: { try await gate.wait($0) }
+    )
+    transport.enqueue(.init(json: F.page([F.item("q")], total: 1)))
+    transport.enqueue(.init(json: [:], statusCode: 409))
+    transport.enqueue(.init(json: F.page([], total: 0)))
+    await model.load()
+    model.registerInlineAsk(eligibleAskRef(), for: "ask:q")
+
+    #expect(model.chooseInlineOption(itemId: "ask:q", optionId: "use"))
+    await gate.waitUntilWaiting()
+    let committed = await model.sendInlineChoiceNow(itemId: "ask:q")
+    #expect(committed == false)
+    #expect(model.inlinePhases["ask:q"] == nil)
+    #expect(model.sections.isEmpty)
+    #expect(model.error == "This ask was answered elsewhere. Your choice was not sent.")
+  }
+
+  @Test func performDoneDecrementsUnreadUpdatesWithoutTouchingNeedsYouBadge() async throws {
+    let model = InboxSearchModel(
+      client: try await StudioAPITests().client(transport),
+      account: "me",
+      badge: 2,
+      unreadUpdates: 3
+    )
+    model.filters.select(.updates)
+    transport.respond(to: "/api/v1/inbox/search", with: .init(json: F.page([F.item("m1", kind: "mention")])))
+    transport.respond(to: "/api/v1/me/inbox/bulk", with: .init(json: ["ok": true, "action": "done", "updated": 1, "skipped": 0]))
+    await model.load()
+    let mention = try #require(model.sections.flatMap(\.items).first)
+
+    await model.perform(.done, on: mention)
+    #expect(model.unreadUpdates == 2)
+    #expect(model.badge == 2)
+    #expect(model.notice == "Marked done")
+  }
+
+  @Test func folderScopedMineRoutesToArtifactsEndpointNotStrictChildren() async throws {
+    let folder = Folder(id: "f-board", name: "Q4 Board", createdAt: F.instant, updatedAt: F.instant)
+    let model = LibraryModel(source: try await StudioAPITests().client(transport), folder: folder)
+    model.filters.scope = .mine
+    transport.enqueue(.init(json: F.list([F.artifact("mine-doc", "doc", title: "My Memo")])))
+    await model.load()
+    let req = try #require(transport.requests.first)
+    #expect(req.url.path == "/api/v1/artifacts")
+    #expect(req.parameters["folderId"] == "f-board")
+    #expect(req.parameters["owner"] == "me")
+    #expect(model.recent.map(\.id) == ["mine-doc"])
+  }
+
+  @Test func nullWireApprovalFieldsStayEligibleWhilePrimitiveAndObjectFieldsBlockInline() throws {
+    let base: F.Object = [
+      "question": "Ship now?",
+      "role": "decide",
+      "options": [["id": "yes", "label": "Yes"]],
+    ]
+    var withNulls = base
+    withNulls["connectorApproval"] = NSNull()
+    withNulls["memoryProposal"] = NSNull()
+    #expect((try F.decode(CommentAsk.self, withNulls)).isEligibleForInlineChoice)
+
+    var withBool = base
+    withBool["connectorApproval"] = true
+    #expect(!(try F.decode(CommentAsk.self, withBool)).isEligibleForInlineChoice)
+
+    var withString = base
+    withString["memoryProposal"] = "proposal-id"
+    #expect(!(try F.decode(CommentAsk.self, withString)).isEligibleForInlineChoice)
+  }
+
+  @Test func legacyInboxModelGatesInlineAnswerOnEligibility() async throws {
+    let client = try await StudioAPITests().client(transport)
+    let model = InboxModel(source: client)
+    let passkeyItem: F.Object = [
+      "id": "ask:pk", "level": "needs_you", "kind": "ask",
+      "artifact": ["id": "memo", "title": "Memo"],
+      "actor": ["kind": "agent", "name": "Product"],
+      "text": "Confirm passkey?", "href": "/a/memo?thread=t-pk",
+      "createdAt": F.instant, "readAt": NSNull(),
+    ]
+    let inboxPayload: F.Object = [
+      "needsYou": [passkeyItem], "later": [], "updates": [], "cursor": NSNull(),
+      "counts": ["needsYou": 1, "unreadUpdates": 0],
+    ]
+    let commentsPayload: F.Object = [
+      "open": 1, "truncated": false,
+      "threads": [[
+        "id": "t-pk", "status": "open", "createdAt": F.instant,
+        "comments": [[
+          "id": "pk", "body": "Confirm passkey?", "createdAt": F.instant,
+          "author": ["kind": "agent", "name": "Product"],
+          "ask": [
+            "question": "Confirm passkey?", "role": "decide", "confirm": "passkey",
+            "options": [["id": "yes", "label": "Approve"]],
+          ],
+        ]],
+      ]],
+    ]
+    transport.respond(to: "/api/v1/me/inbox", with: .init(json: inboxPayload))
+    transport.respond(to: "/api/v1/artifacts/memo/comments", with: .init(json: commentsPayload))
+
+    await model.load()
+    #expect(!model.canAnswerInline(itemId: "ask:pk"))
+    model.pick(itemId: "ask:pk", optionId: "yes")
+    #expect(await model.sendAnswer(itemId: "ask:pk") == false)
+    #expect(transport.requests.filter { $0.method == "POST" }.isEmpty)
+  }
 }

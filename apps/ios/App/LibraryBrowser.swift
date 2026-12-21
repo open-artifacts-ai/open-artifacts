@@ -204,9 +204,9 @@ struct LibraryBrowser: View {
       if model.offline { model.useSavedPages(env.workspace?.recent ?? []) }
     }
     .onChange(of: searchActive, initial: true) { _, active in
-      env.setSearching(active, for: env.tab)
+      env.setSearching(active, for: model.folder == nil ? .library : env.tab)
     }
-    .onAppear { env.setSearching(searchActive, for: env.tab) }
+    .onAppear { env.setSearching(searchActive, for: model.folder == nil ? .library : env.tab) }
     .onDisappear {
       searchFocused = false
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }

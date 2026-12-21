@@ -162,6 +162,7 @@ struct TriageInbox: View {
         Button { present(.saved) } label: {
           Text("Save filter").font(.subheadline).foregroundStyle(OA.accentFg).contentShape(OAHitArea())
         }
+        .buttonStyle(.borderless)
       }
       OAFlowLayout(spacing: 8) {
         ForEach(model.suggestions, id: \.self) { value in

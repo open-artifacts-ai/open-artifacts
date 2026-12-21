@@ -81,6 +81,7 @@ struct InboxResult: View {
             .frame(minWidth: 28, minHeight: 28)
             .contentShape(OAHitArea())
         }
+        .buttonStyle(.borderless)
         .accessibilityLabel("More actions")
       }
     }
@@ -180,6 +181,7 @@ struct InboxResult: View {
           Button("Send now") {
             Task { await model.sendInlineChoiceNow(itemId: item.id) }
           }
+          .buttonStyle(.borderless)
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(OA.accentFg)
           .frame(minHeight: 44)
@@ -189,6 +191,7 @@ struct InboxResult: View {
           Button("Undo send") {
             model.undoInlineChoice(itemId: item.id)
           }
+          .buttonStyle(.borderless)
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(OA.text)
           .frame(minHeight: 44)

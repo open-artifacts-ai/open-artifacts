@@ -335,7 +335,9 @@ struct UpdateInboxCard: View {
             if let onDone {
               Button(action: onDone) { Label("Mark done", systemImage: "checkmark") }
             }
-            if item.artifact != nil {
+            if item.kind == "machine_update" {
+              Button(action: onRead) { Label("Agents", systemImage: "dot.radiowaves.left.and.right") }
+            } else if item.artifact != nil {
               Button(action: onRead) { Label("Read", systemImage: "doc.text") }
             }
           } label: {
@@ -345,6 +347,7 @@ struct UpdateInboxCard: View {
               .frame(minWidth: 28, minHeight: 28)
               .contentShape(OAHitArea())
           }
+          .buttonStyle(.borderless)
           .accessibilityLabel("More actions")
         }
       }
@@ -352,7 +355,19 @@ struct UpdateInboxCard: View {
         .oaText(14.5, 650)
         .foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true)
-      if item.artifact != nil {
+      if item.kind == "machine_update" {
+        if item.artifact != nil {
+          Text(Presentation.inboxBody(for: item, ask: nil))
+            .oaText(13)
+            .foregroundStyle(OA.text2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        HStack {
+          Spacer()
+          Button("Agents", action: onRead).buttonStyle(OAButtonStyle(kind: .accent))
+        }
+        .padding(.top, 2)
+      } else if item.artifact != nil {
         Text(Presentation.inboxBody(for: item, ask: nil))
           .oaText(13)
           .foregroundStyle(OA.text2)

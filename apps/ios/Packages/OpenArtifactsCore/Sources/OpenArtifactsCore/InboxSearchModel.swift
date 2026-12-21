@@ -399,17 +399,17 @@ public final class InboxSearchModel {
     inlinePhases[itemId] = .grace(
       optionId: optionId, optionLabel: option.label, secondsRemaining: initialSeconds, requestId: requestId
     )
+    let sleepTick = self.sleepTick
     graceTasks[itemId]?.cancel()
     graceTasks[itemId] = Task { [weak self] in
-      guard let self else { return }
       var remaining = initialSeconds
       while remaining > 0 {
         do {
-          try await self.sleepTick(.seconds(1))
+          try await sleepTick(.seconds(1))
         } catch {
           return
         }
-        guard !Task.isCancelled else { return }
+        guard let self, !Task.isCancelled else { return }
         guard case .grace(let currentOption, let label, _, let currentRequest) = self.inlinePhases[itemId],
               currentRequest == requestId else { return }
         remaining -= 1
@@ -419,7 +419,11 @@ public final class InboxSearchModel {
           )
         }
       }
-      await self.sendInlineChoiceNow(itemId: itemId)
+      guard let self, !Task.isCancelled else { return }
+      guard case .grace(_, _, _, let currentRequest) = self.inlinePhases[itemId],
+            currentRequest == requestId else { return }
+      self.graceTasks[itemId] = nil
+      await self.commitInlineChoice(itemId: itemId, fromTimer: true)
     }
     return true
   }
@@ -435,11 +439,19 @@ public final class InboxSearchModel {
   /// Commit an active grace choice immediately. Guaranteed to dispatch strictly once per selection.
   @discardableResult
   public func sendInlineChoiceNow(itemId: String) async -> Bool {
+    await commitInlineChoice(itemId: itemId, fromTimer: false)
+  }
+
+  @discardableResult
+  private func commitInlineChoice(itemId: String, fromTimer: Bool) async -> Bool {
     guard case .grace(let optionId, let optionLabel, _, let requestId) = inlinePhases[itemId],
           let ref = inlineAsks[itemId],
           ref.ask.isEligibleForInlineChoice else { return false }
     // Transition synchronously BEFORE any await so concurrent timer expiry or double-tap cannot replay.
-    graceTasks[itemId]?.cancel()
+    // Never cancel the running grace task when invoked by that timer itself.
+    if !fromTimer {
+      graceTasks[itemId]?.cancel()
+    }
     graceTasks[itemId] = nil
     inlinePhases[itemId] = .sending(optionId: optionId, optionLabel: optionLabel, requestId: requestId)
     error = nil
@@ -459,8 +471,8 @@ public final class InboxSearchModel {
       if Self.isDefiniteRefusal(error) {
         inlinePhases[itemId] = nil
         if case APIError.serverError(409) = error {
-          self.error = "This ask was answered elsewhere. Your choice was not sent."
           await load()
+          self.error = "This ask was answered elsewhere. Your choice was not sent."
         } else {
           self.error = "Your answer wasn’t sent. " + InboxModel.message(for: error)
         }
@@ -513,6 +525,7 @@ public final class InboxSearchModel {
     guard result == filters, rows.contains(item), pending[item.id] == nil, inlinePhases[item.id] == nil else { return }
     let selection = filters
     let delta = action == .wake ? 1 : (item.isPending && item.snoozed != true ? -1 : 0)
+    let wasUnreadUpdate = action == .done && isUnread(item)
     pending[item.id] = delta
     error = nil
     notice = nil
@@ -521,6 +534,10 @@ public final class InboxSearchModel {
       try await client.triage(item, action: action)
       pending[item.id] = nil
       total = max(0, total + delta)
+      if wasUnreadUpdate {
+        locallyReadIDs.insert(item.id)
+        unreadUpdates = max(0, unreadUpdates - 1)
+      }
       rows.removeAll { $0.id == item.id }
       guard selection == filters else { await load(); return }
       switch action {
