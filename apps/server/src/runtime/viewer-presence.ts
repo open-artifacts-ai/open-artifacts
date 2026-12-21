@@ -81,6 +81,7 @@ export type LivePresentFlagMeta = {
 export type SocketMeta = {
   t: number;
   named?: boolean;
+  creditMember?: string;
   lp?: true;
   lpVc?: number;
   lpUser?: LivePresentFlagMeta;
