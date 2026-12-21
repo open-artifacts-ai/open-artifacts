@@ -126,8 +126,6 @@ export type HostedAiToolSideEffects = {
   savedMemories: number;
   /** Committed workspace writes that do not publish a page version. */
   workspaceWrites?: number;
-  // Only dispatch may propose a review, after the verified reply exists.
-  watchRequest?: { epoch: number; name: "follow" | "unfollow"; target: string };
 };
 
 export type HostedAiToolContext = {
@@ -142,7 +140,6 @@ export type HostedAiToolContext = {
   artifactId?: string;
   /** Optional default thread id (e.g. the comment thread that mentioned @Assistant). */
   threadId?: string;
-  watchTrigger?: string;
   /** Single-use authorization derived from the typed trigger, rechecked before delivery. */
   mention?: Awaited<ReturnType<typeof resolveRequestedMention>>;
   images: TurnImages;

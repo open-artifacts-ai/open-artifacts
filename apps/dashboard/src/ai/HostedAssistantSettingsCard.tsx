@@ -12,7 +12,6 @@ import { AssistantConnectors } from "../connectors/AssistantConnectors";
 import { AppLink } from "../library/AppLink";
 import { SettingsCard } from "../settings/ui";
 import { AssistantGithubReads } from "./AssistantGithubReads";
-import { AssistantWatches } from "./AssistantWatches";
 import { HostedAiMark } from "./HostedAiBits";
 import { PersonalCredits } from "./PersonalCredits";
 import "./hostedAi.css";
@@ -28,7 +27,6 @@ import "./hostedAi.css";
 export function HostedAssistantSettingsCard() {
   const connectorsOn = useFlag("ai.connectors");
   const assistantOn = useFlag("agents.hosted_ai");
-  const watchesOn = useFlag("ai.assistant_watches");
   const searchOn = useFlag("ai.tool_search");
   const readsOn = useFlag("ai.workspace_reads");
   const meState = useMe();
@@ -228,18 +226,6 @@ export function HostedAssistantSettingsCard() {
             </p>
           </div>
         )}
-
-        {hosted &&
-        assistantOn &&
-        watchesOn &&
-        me.canConnect === true &&
-        me.user.role !== "guest" ? (
-          <AssistantWatches
-            key={me.user.id}
-            owner={me.user.id}
-            name={me.user.name ?? me.user.email}
-          />
-        ) : null}
 
         <div className="oa-ai-inst-field">
           <label htmlFor="oa-assistant-instructions">

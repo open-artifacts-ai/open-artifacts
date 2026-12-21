@@ -478,8 +478,6 @@ export {
   type PageStores,
 } from "./tenant-stores.js";
 
-export { watchTasks, watchTask } from "./watch-tasks.js";
-
 // Hosted access depends on grants.js and sealed.js.
 export {
   reviewedAskTarget,
@@ -490,7 +488,6 @@ export {
   reviewedAttachment,
   applyReviewedAttachment,
 } from "./attachment-change.js";
-export { watchCommitGuard } from "./watch-review.js";
 
 export {
   reviewedAccess,

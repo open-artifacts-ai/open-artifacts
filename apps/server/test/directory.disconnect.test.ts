@@ -11,7 +11,6 @@ import { GOOGLE_REVOKE_URL } from "@oa/auth-core";
 import { newId, R, type SyncStatus } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearRegistryCache } from "../../../packages/broker-core/src/index.js";
-import { insertWatch, ownerWatches } from "../src/ai/watch-store.js";
 import { authConfig } from "../src/auth/config.js";
 import { createPat } from "../src/auth/pat.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
@@ -919,35 +918,12 @@ describe("during customer_mismatch", () => {
     await env.DB.prepare("update users set role = 'owner' where id in (?, ?)")
       .bind(person.userId, payer.userId)
       .run();
-    const activated = Date.now();
-    for (const member of [person, payer])
-      await insertWatch(
-        env.DB,
-        member.userId,
-        {
-          operation: newId(),
-          destination: newId(),
-          thread: newId(),
-          request: newId(),
-          source: newId(),
-          event: "comment",
-          hours: 1,
-          credits: 1,
-        },
-        activated,
-      );
     await retireTenant(
       { ...e, ...mail.env, HOSTED: "1", OWNER_EMAIL: payer.email },
       g.customerId,
     );
     expect(await statusOf(person.userId)).toBe("suspended");
     expect(await statusOf(payer.userId)).toBe("active");
-    expect(
-      (await ownerWatches(env.DB, person.userId, activated))[0].state,
-    ).toBe("access");
-    expect((await ownerWatches(env.DB, payer.userId, activated))[0].state).toBe(
-      "watching",
-    );
     expect(mail.sent.map((m) => m.to).sort()).toEqual(
       [owner.email, payer.email].sort(),
     );

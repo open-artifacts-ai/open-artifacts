@@ -49,9 +49,7 @@ function matches(owner: string, t: TrashTarget) {
  and not exists(select 1 from artifact_attachments l where l.parent_artifact_id=a.id or l.attached_artifact_id=a.id)
  and not exists(select 1 from signature_requests r where r.artifact_id=a.id)
  and not exists(select 1 from follows f where f.artifact_id=a.id)
- and not exists(select 1 from ask_follows f where f.artifact_id=a.id)
- and not exists(select 1 from assistant_watches w where w.source=a.id and w.state='watching' and w.expires>${now})
- and not exists(select 1 from assistant_watches w where w.owner=a.owner_id and w.destination=a.id and w.state='watching' and w.expires>${now}))`,
+ and not exists(select 1 from ask_follows f where f.artifact_id=a.id))`,
     params: [t.id, owner, owner, t.title, t.version, t.updatedAt, t.deletedAt],
   };
 }

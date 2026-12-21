@@ -22,7 +22,6 @@ import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import {
   RELEASE_RESTRICTED_CREDITS,
-  REVOKE_RESTRICTED_WATCHES,
   setUserStatus,
 } from "../services/members.js";
 import { RESTRICTED_SYNC_CASE } from "../services/restriction.js";
@@ -2221,7 +2220,6 @@ export class SyncEngine {
         Number.MAX_SAFE_INTEGER,
         CREATED_SKEW_MS,
       ),
-      stmt(this.env.DB, REVOKE_RESTRICTED_WATCHES),
       stmt(this.env.DB, RELEASE_RESTRICTED_CREDITS),
     ]);
     const capped = results.filter((x) => x.r === 1).map((x) => x.id);

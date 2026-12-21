@@ -1,7 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
-  AI_ASSISTANT_WATCHES_FLAG,
   type ArtifactAgent,
   type CommentList,
   HOSTED_AI_AGENT_KEY,
@@ -31,9 +30,6 @@ import {
   type HostedAiMeterSettleInput,
   registerHostedAiMeter,
 } from "../src/ai/meter-types.js";
-import { watchEnabled } from "../src/ai/watch-access.js";
-import { runWatch } from "../src/ai/watch-run.js";
-import { enqueueWatchEvent, insertWatch } from "../src/ai/watch-store.js";
 import { app } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { CHECK_KEY, PLAN_KEY } from "../src/billing/plan.js";
@@ -799,7 +795,7 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
       const testEnv = envWith({
         HOSTED: mode,
         AUTH_DOMAINS: "corp.example",
-        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,${AI_ASSISTANT_WATCHES_FLAG}=true`,
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
         AI: mock.AI,
       });
 
@@ -822,34 +818,6 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
       expect(charlieStart.status).toBe(201);
       const { id: threadId } = (await charlieStart.json()) as { id: string };
       await clearQueuedJobs(testEnv, pageId, threadId);
-
-      // Seed a watch for Charlie (in hosted mode) BEFORE restricting Charlie so we verify runWatch fails closed.
-      let watchId: string | null = null;
-      if (mode === "1") {
-        const w = await insertWatch(
-          testEnv.DB,
-          charlie.userId,
-          {
-            operation: newId(),
-            destination: pageId,
-            thread: threadId,
-            request: newId(),
-            source: pageId,
-            event: "comment",
-            hours: 1,
-            credits: 1,
-          },
-          Date.now(),
-        );
-        watchId = w.id;
-        await enqueueWatchEvent(
-          testEnv.DB,
-          watchId,
-          `ev_${newId()}`,
-          Date.now(),
-          Date.now(),
-        );
-      }
 
       // Check both manual restriction and directory-sync restriction on Charlie.
       for (const restrictionCol of [
@@ -936,7 +904,7 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
         );
         expect([403, 404]).toContain(replyRes.status);
 
-        // 5. Direct service entry points (runHostedAiAsk, runHostedAiDraft, runHostedAiTurn, relinkAgent, watchEnabled) all fail closed.
+        // 5. Direct service entry points (runHostedAiAsk, runHostedAiDraft, runHostedAiTurn, relinkAgent) all fail closed.
         await expect(
           runHostedAiAsk({
             env: testEnv,
@@ -971,13 +939,9 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
             agentKey: HOSTED_AI_AGENT_KEY,
           }),
         ).rejects.toMatchObject({ code: "bad_request" });
-        expect(await watchEnabled(testEnv, restrictedCaller)).toBe(false);
-        if (watchId) {
-          await runWatch(testEnv, watchId);
-        }
       }
 
-      // 6. Guest (with commenter share!) & Outside user (with editor share!) fail closed across mention, follow-up, /ai/ask, /ai/draft, watches, relink.
+      // 6. Guest (with commenter share!) & Outside user (with editor share!) fail closed across mention, follow-up, /ai/ask, /ai/draft, relink.
       for (const actor of [
         { label: "guest", ...guest },
         { label: "outside", ...outside },
@@ -1064,17 +1028,6 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
           testEnv,
         );
         expect(draftRes.status).toBe(403);
-
-        // Watches fail closed for both guest and outside user.
-        expect(await watchEnabled(testEnv, reqCaller)).toBe(false);
-        const watchRes = await api(
-          app as never,
-          R.aiWatches,
-          actor.cookie,
-          {},
-          testEnv,
-        );
-        expect([403, 404]).toContain(watchRes.status);
 
         // Direct runHostedAiTurn & mintHostedAiJobCaller fail closed.
         expect(await mintHostedAiJobCaller(testEnv, actor.userId)).toBeNull();

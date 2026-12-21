@@ -12,7 +12,6 @@ import {
   CommentAuthorSchema,
 } from "./comments.js";
 import { DesignElementKindSchema, DesignLabelSchema } from "./design.js";
-import { MICRO_USD_PER_AI_CREDIT } from "./hosted/ai-credits.js";
 import {
   DataNameSchema,
   DataPatchBodySchema,
@@ -197,29 +196,6 @@ const attachmentPage = z.strictObject({
 const attachmentLink = z
   .strictObject({ label: z.string().nullable() })
   .nullable();
-export const WatchEventSchema = z.enum([
-  "comment",
-  "version",
-  "pr_opened",
-  "pr_merged",
-]);
-export const WatchChoiceSchema = z.strictObject({
-  event: WatchEventSchema,
-  hours: z.union([z.literal(1), z.literal(24), z.literal(168)]),
-  credits: z
-    .int()
-    .positive()
-    .max(Math.floor(Number.MAX_SAFE_INTEGER / MICRO_USD_PER_AI_CREDIT)),
-});
-export type WatchChoice = z.infer<typeof WatchChoiceSchema>;
-export const WatchReceiptSchema = z.strictObject({
-  id: IdSchema,
-  event: WatchEventSchema,
-  expires: Iso,
-  cap: z.number().positive(),
-  used: z.number().nonnegative(),
-  reserved: z.number().nonnegative(),
-});
 export const SystemAskSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   artifactId: z.null(),
@@ -235,29 +211,11 @@ export const SystemAskSchema = z.object({
     "assistant_record_delete",
     "assistant_ask_change",
     "assistant_signature",
-    "assistant_watch",
     "assistant_access",
     "assistant_trash",
     "assistant_attachment",
   ]),
   createdAt: Iso,
-  watchReview: z
-    .strictObject({
-      state: MemoryReviewStateSchema,
-      workspace: z.string(),
-      destination: IdSchema,
-      thread: IdSchema,
-      taskTitle: z.string(),
-      prompt: z.string(),
-      source: z.string(),
-      title: z.string(),
-      kind: z.enum(["page", "repo"]),
-      name: z.enum(["follow", "unfollow"]),
-      events: z.array(WatchEventSchema),
-      watch: WatchReceiptSchema.nullable(),
-      selection: WatchChoiceSchema.optional(),
-    })
-    .optional(),
   accessReview: z
     .strictObject({
       page: attachmentPage,
@@ -389,11 +347,10 @@ export const SystemAskSchema = z.object({
 export type SystemAsk = z.infer<typeof SystemAskSchema>;
 
 /** The effect and its target are always server-owned. The selected words
- * for held requests, watch limits and stream key label are the only extra input. */
+ * for held requests and stream key label are the only extra input. */
 export const SystemAskAnswerBodySchema = z.strictObject({
   optionId: AnswerBodySchema.shape.optionId.unwrap(),
   allow: AllowBodySchema.optional(),
-  watch: WatchChoiceSchema.optional(),
   label: TokenLabelSchema.optional(),
   /** WebAuthn assertion (PublicKeyCredential.toJSON()), required when confirm === "passkey". */
   assertion: AnswerBodySchema.shape.assertion,
@@ -426,7 +383,7 @@ export const InboxItemSchema = z
     assistantLimit: z
       .strictObject({
         recipientId: IdSchema,
-        source: z.enum(["answer", "watch"]),
+        source: z.literal("answer"),
         reason: z
           .enum(["workspace", "reserved", "partial", "empty", "prepaid"])
           .optional(),

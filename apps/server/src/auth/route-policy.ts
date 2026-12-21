@@ -1,6 +1,5 @@
 import {
   AGENT_ACTIONS_FLAG,
-  AI_ASSISTANT_WATCHES_FLAG,
   AI_CONNECTORS_FLAG,
   AnswerBodySchema,
   HOSTED_AI_FLAG,
@@ -316,10 +315,7 @@ export const enforcePolicy = (
     const githubGrant = t.path === R.aiGithubReads;
     const assistantPdf = t.path === "/api/v1/ai/pdf/:id";
     if (
-      (reqFlags.includes(AI_CONNECTORS_FLAG) ||
-        githubGrant ||
-        assistantPdf ||
-        reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)) &&
+      (reqFlags.includes(AI_CONNECTORS_FLAG) || githubGrant || assistantPdf) &&
       (isEmbedRequest(c.req.raw) ||
         c.req.header("x-oa-embed") === "1" ||
         c.var.user?.role === "guest" ||
@@ -334,9 +330,7 @@ export const enforcePolicy = (
           ? "Sign in as a workspace member to download this PDF."
           : githubGrant
             ? "Sign in as a workspace member to manage GitHub repo reads for Assistant."
-            : reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)
-              ? "Sign in as a workspace member to manage watches."
-              : "Sign in as a workspace member to manage personal connectors.",
+            : "Sign in as a workspace member to manage personal connectors.",
       );
     }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.

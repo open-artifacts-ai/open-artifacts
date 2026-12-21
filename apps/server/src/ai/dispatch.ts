@@ -338,15 +338,6 @@ export async function runHostedAiAsk(args: {
     replyCommentId = reply.id;
   }
 
-  if (replyCommentId)
-    await reviewAfterReply(
-      env,
-      user.id,
-      artifact.id,
-      threadId,
-      commentId,
-      turn.effects.watchRequest,
-    );
   return {
     threadId,
     ...(replyCommentId ? { commentId: replyCommentId } : {}),
@@ -513,7 +504,6 @@ export async function executeHostedAiCommentReplyJob(args: {
   let privateDenial = false;
   let replyText: string;
   let model: string = HOSTED_AI_DEFAULT_MODEL;
-  let watchRequest: HostedAiToolSideEffects["watchRequest"];
   const postedComments: HostedAiToolSideEffects["postedComments"] = [];
 
   try {
@@ -551,7 +541,6 @@ export async function executeHostedAiCommentReplyJob(args: {
         args.onStatus ?? ((status) => broadcastAiStatus(env, proof, status)),
     });
     replyText = turn.reply;
-    watchRequest = turn.effects.watchRequest;
     model = turn.model;
   } catch (err) {
     if (
@@ -620,46 +609,7 @@ export async function executeHostedAiCommentReplyJob(args: {
       /* The generic reply stands alone. */
     }
   }
-  if (posted)
-    await reviewAfterReply(
-      env,
-      userId,
-      artifactId,
-      threadId,
-      args.commentId,
-      watchRequest,
-    );
   return !!posted;
-}
-
-// A pending proposal cannot start a watch. The original task must already
-// contain both the owner's typed request and the verified Assistant reply.
-async function reviewAfterReply(
-  env: Env,
-  owner: string,
-  destination: string,
-  thread: string,
-  request: string | undefined,
-  proposal: HostedAiToolSideEffects["watchRequest"],
-) {
-  if (!request || !proposal) return;
-  try {
-    const { queueWatchReview } = await import("./watch-decision.js");
-    await queueWatchReview(
-      env,
-      owner,
-      proposal.epoch,
-      { destination, thread, request },
-      proposal.name,
-      { target: proposal.target },
-    );
-  } catch (err) {
-    logWarn(
-      "hosted_ai_watch_review_failed",
-      err instanceof Error ? err.name : "unknown",
-      { artifactId: destination, threadId: thread },
-    );
-  }
 }
 
 async function postJobReply(

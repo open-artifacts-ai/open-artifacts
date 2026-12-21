@@ -17,9 +17,6 @@ import {
   SYSTEM_ASKS_FLAG,
   type SystemAsk,
   UndoLabelSchema,
-  WatchChoiceSchema,
-  WatchEventSchema,
-  WatchReceiptSchema,
 } from "@oa/shared";
 import { z } from "zod";
 import { accessTarget } from "../ai/access-target.js";
@@ -118,32 +115,6 @@ export const restorePayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
-export const watchPayload = base
-  .extend({
-    source: z.literal("watch"),
-    pageId: IdSchema,
-    workspace: z.string().min(1).max(512),
-    epoch: z.int().nonnegative(),
-    passkey: z.boolean(),
-    trigger: IdSchema,
-    target: z.strictObject({
-      kind: z.enum(["page", "repo"]),
-      source: z.string().min(1).max(256),
-      title: z.string().min(1).max(500),
-      taskTitle: z.string().min(1).max(500),
-      thread: IdSchema,
-      request: IdSchema,
-      prompt: z.string().min(1).max(2000),
-      name: z.enum(["follow", "unfollow"]),
-      events: z.array(WatchEventSchema).max(2),
-      watch: WatchReceiptSchema.nullable(),
-    }),
-  })
-  .refine(({ target: t, trigger }) =>
-    t.name === "follow"
-      ? t.request === trigger && t.watch === null && t.events.length > 0
-      : t.watch !== null && !t.events.length,
-  );
 export const accessPayload = base
   .extend({
     source: z.literal("access"),
@@ -234,7 +205,6 @@ const payloadSchema = z.discriminatedUnion("source", [
   undoPayload,
   recordPayload,
   signaturePayload,
-  watchPayload,
   accessPayload,
   trashPayload,
   attachmentPayload,
@@ -271,13 +241,6 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
-  },
-  watch: {
-    kind: "assistant_watch",
-    confirm: "approve_once",
-    label: "Approve once",
-    cancel: "cancel",
-    cancelLabel: "Cancel",
   },
   access: {
     kind: "assistant_access",
@@ -373,7 +336,6 @@ function binding(
       payload.source === "restore" ||
       payload.source === "undo" ||
       payload.source === "record" ||
-      payload.source === "watch" ||
       payload.source === "access" ||
       payload.source === "trash" ||
       payload.source === "signature" ||
@@ -525,19 +487,6 @@ export function purgeTime(deletedAt: number) {
   if (!Number.isFinite(new Date(at).getTime()))
     throw new ApiError("conflict", "Invalid restore deadline.");
   return at;
-}
-export function watchBinding(
-  actorId: string,
-  input: Omit<z.infer<typeof watchPayload>, "id" | "source" | "question">,
-  now = Date.now(),
-) {
-  return binding(actorId, now, now + 15 * 60_000, {
-    ...input,
-    source: "watch",
-    id: newId(),
-    question:
-      input.target.name === "follow" ? "Start one watch?" : "Stop this watch?",
-  });
 }
 export function accessBinding(
   actorId: string,
@@ -693,7 +642,6 @@ export function payloadOf(row: SystemRow): Payload {
       (p.source === "restore" ||
       p.source === "undo" ||
       p.source === "record" ||
-      p.source === "watch" ||
       p.source === "access" ||
       p.source === "trash" ||
       p.source === "signature" ||
@@ -793,28 +741,6 @@ function undoReview(
   };
 }
 
-function watchReviewCard(
-  p: z.infer<typeof watchPayload>,
-  row: SystemRow,
-): NonNullable<SystemAsk["watchReview"]> {
-  const { request: _, ...target } = p.target;
-  const receipt = receiptResult(row);
-  const state = reviewState(row);
-  const selection = WatchChoiceSchema.safeParse(receipt?.selection).data;
-  const watch = WatchReceiptSchema.safeParse(receipt?.watch).data;
-  return {
-    ...target,
-    workspace: p.workspace,
-    destination: p.pageId,
-    state:
-      state === "completed" &&
-      (!watch || (target.name === "follow" && !selection))
-        ? "unknown"
-        : state,
-    watch: watch ?? target.watch,
-    ...(selection ? { selection } : {}),
-  };
-}
 function accessReview(
   p: z.infer<typeof accessPayload>,
   row: SystemRow,
@@ -888,8 +814,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
               p.source === "record" ||
               p.source === "ask_change"
             ? "delete"
-            : p.source === "watch" ||
-                p.source === "config" ||
+            : p.source === "config" ||
                 p.source === "restore" ||
                 p.source === "undo"
               ? "command"
@@ -913,7 +838,6 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
     ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
-    ...(p.source === "watch" ? { watchReview: watchReviewCard(p, row) } : {}),
     ...(p.source === "access" ? { accessReview: accessReview(p, row) } : {}),
     ...(p.source === "trash" ? { trashReview: trashReview(p, row) } : {}),
     ...(p.source === "signature"
@@ -996,7 +920,6 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
         p.source === "restore" ||
         p.source === "undo" ||
         p.source === "record" ||
-        p.source === "watch" ||
         p.source === "access" ||
         p.source === "trash" ||
         p.source === "signature" ||
@@ -1015,7 +938,6 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
           p.source === "restore" ||
           p.source === "undo" ||
           p.source === "record" ||
-          p.source === "watch" ||
           p.source === "access" ||
           p.source === "trash" ||
           p.source === "signature" ||

@@ -231,38 +231,6 @@ it("excludes project folders and retained grants in both directions", async () =
   await trashFolder(e, user, shared.id);
   expect(await read("restore_folder", shared.id)).toBeUndefined();
 });
-it("refuses a page serving as a watch source or destination", async () => {
-  const { e, user, pid, read } = await pair(true);
-  const now = Date.now();
-  await e.DB.prepare(
-    "insert into assistant_watches(id,owner,operation,destination,thread,request,source,event,created,expires,cap) values(?,?,?,?,?,?,?,'comment',?,?,100)",
-  )
-    .bind(
-      newId(),
-      user.id,
-      newId(),
-      pid,
-      newId(),
-      newId(),
-      newId(),
-      now,
-      now + 60000,
-    )
-    .run();
-  expect(await read("delete_artifact", pid)).toBeUndefined();
-  await e.DB.prepare(
-    "update assistant_watches set source=?,destination=? where owner=?",
-  )
-    .bind(pid, newId(), user.id)
-    .run();
-  expect(await read("delete_artifact", pid)).toBeUndefined();
-  await e.DB.prepare(
-    "update assistant_watches set state='stopped' where owner=?",
-  )
-    .bind(user.id)
-    .run();
-  expect(await read("delete_artifact", pid)).toMatchObject({ id: pid });
-});
 async function decision(
   f: Awaited<ReturnType<typeof pair>>,
   operation: TrashOperation,

@@ -242,12 +242,6 @@ async function fullyLoaded() {
     env.DB.prepare(
       "insert into assistant_github_grants(owner,revision,app_id,updated_at) values(?1,?2,'100',1)",
     ).bind(id, newId()),
-    env.DB.prepare(
-      "insert into assistant_watches(id,owner,operation,destination,thread,request,source,event,created,expires,cap) values(?1,?1,'save',?2,'t','c',?2,'comment',1,2,100)",
-    ).bind(id, mine),
-    env.DB.prepare(
-      "insert into assistant_watch_events(watch,delivery,occurred) values(?1,'event',1)",
-    ).bind(id),
   ]);
   await createPat(env, id, "work laptop");
   expect((await remove(id, admin.cookie)).status).toBe(204);
@@ -258,14 +252,6 @@ async function fullyLoaded() {
 const leftovers = async (id: string, email: string) => ({
   githubGrants: await count(
     "select count(*) n from assistant_github_grants where owner=?",
-    id,
-  ),
-  watches: await count(
-    "select count(*) n from assistant_watches where owner=?",
-    id,
-  ),
-  watchEvents: await count(
-    "select count(*) n from assistant_watch_events where watch=?",
     id,
   ),
   sharesTo: await count("select count(*) n from shares where email = ?", email),
@@ -317,8 +303,6 @@ const leftovers = async (id: string, email: string) => ({
 });
 const NONE = {
   githubGrants: 0,
-  watches: 0,
-  watchEvents: 0,
   sharesTo: 0,
   spaceMembers: 0,
   frozenEdits: 0,
@@ -335,8 +319,6 @@ const NONE = {
 };
 const ALL = {
   githubGrants: 1,
-  watches: 1,
-  watchEvents: 1,
   sharesTo: 1,
   spaceMembers: 2,
   frozenEdits: 1,
@@ -854,8 +836,6 @@ describe("races: each rule is re-checked inside the batch", () => {
     const fresh = MemberSchema.parse(await second.json()).id;
     expect(fresh).not.toBe(u.userId);
     expect(await leftovers(fresh, u.email)).toMatchObject({
-      watches: 0,
-      watchEvents: 0,
       sharesTo: 0,
       spaceMembers: 0,
       tokens: 0,

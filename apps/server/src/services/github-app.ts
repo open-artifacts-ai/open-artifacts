@@ -824,11 +824,6 @@ async function persistGithubAppPermissions(
           ).bind(snapshot),
           stmt(
             env.DB,
-            `update assistant_watches set state='access' where state='watching'
-            and event in ('pr_opened','pr_merged') and source in (${eligible})`,
-          ).bind(snapshot),
-          stmt(
-            env.DB,
             `update github_repos set suspended_at = ?2,
             updated_at = max(updated_at + 1, ?2) where repo in (${eligible})`,
           ).bind(snapshot, now),
@@ -901,10 +896,6 @@ export async function disconnectGithubApp(
   await env.DB.batch([
     stmt(env.DB, "delete from github_app_config where id = ?1").bind(
       GITHUB_APP_ROW_ID,
-    ),
-    stmt(
-      env.DB,
-      "update assistant_watches set state='access' where state='watching' and event in ('pr_opened','pr_merged')",
     ),
     stmt(env.DB, "delete from github_read_cache"),
     audit(

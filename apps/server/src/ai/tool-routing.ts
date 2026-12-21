@@ -232,12 +232,7 @@ function localCatalog(
         ? [{ ...t, description, summary: description }]
         : [];
     }
-    if (
-      isBusRead(t.name) ||
-      t.name === "set_status" ||
-      t.name === "follow" ||
-      t.name === "unfollow"
-    )
+    if (isBusRead(t.name) || t.name === "set_status")
       return busToolDefinition(ctx, flags, t);
     if (t.name === "artifact_data_set")
       return recordCreationTool(ctx, flags, t);
