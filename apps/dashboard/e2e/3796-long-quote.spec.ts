@@ -1,7 +1,6 @@
 // #3796 review: a written weigh-in that is one unbroken 250-character link wraps
 // inside the card, in full, with its author, at phone and desktop widths in both
-// themes, under the green written decision and on an open card. The pre-v2
-// cards: comments.ask_cards_v2 is GA, so the spec pins it off.
+// themes, under the green written decision and on an open card.
 import { expect, test } from "@playwright/test";
 import { openAsks } from "./3804-open";
 
@@ -26,22 +25,13 @@ for (const w of [390, 1280]) {
         await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-        await page.goto(
-          `/a/${ID}?mock=deciders&viewers=1&longquote=1&flags=comments.ask_cards_v2=false`,
-        );
+        await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
         const panel = page.getByRole("complementary", { name: "Comments" });
         if (w < 600 || !(await panel.isVisible())) await openAsks(page);
-        const folded = page.getByRole("button", {
-          name: new RegExp(
-            `^${c.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
-          ),
-        });
         const card = page
           .locator("[data-comment]")
           .filter({ has: page.getByText(c.q, { exact: true }) })
           .first();
-        await expect(card.or(folded).first()).toBeVisible();
-        if (await folded.first().isVisible()) await folded.first().click();
         await expect(card).toBeVisible();
         const row = card.locator("[data-own-words-row]");
         await expect(row).toHaveCount(1);
@@ -67,12 +57,13 @@ for (const w of [390, 1280]) {
         ).toBe(true);
         if (c.name === "decided") {
           const fold = card.locator("[data-unpicked]");
-          await fold.locator("summary").click();
-          await expect(fold.locator("li")).toHaveCount(2);
-          const labels = (await fold.locator("li").allInnerTexts()).join("|");
+          if ((await fold.count()) > 0) await fold.locator("summary").click();
+          const list = card.locator("[data-ask] ul");
+          await expect(list.locator("li")).toHaveCount(2);
+          const labels = (await list.locator("li").allInnerTexts()).join("|");
           expect(labels).toContain("three columns");
           expect(labels).toContain("two columns");
-          expect(await fold.locator("[data-own-words-row]").count()).toBe(0);
+          expect(await list.locator("[data-own-words-row]").count()).toBe(0);
           // The decider's own written text box stays inside the card.
           const own = await card.locator("[data-own-decided]").boundingBox();
           if (!own) throw new Error("no decided box");
@@ -134,22 +125,13 @@ for (const w of [390, 1280]) {
         await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-        await page.goto(
-          `/a/${ID}?mock=deciders&viewers=1&longquote=1&flags=comments.ask_cards_v2=false`,
-        );
+        await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
         const panel = page.getByRole("complementary", { name: "Comments" });
         if (w < 600 || !(await panel.isVisible())) await openAsks(page);
-        const folded = page.getByRole("button", {
-          name: new RegExp(
-            `^${c.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
-          ),
-        });
         const card = page
           .locator("[data-comment]")
           .filter({ has: page.getByText(c.q, { exact: true }) })
           .first();
-        await expect(card.or(folded).first()).toBeVisible();
-        if (await folded.first().isVisible()) await folded.first().click();
         await expect(card).toBeVisible();
         const author = card.locator("[data-weigh-names]").first();
         await expect(author).toBeVisible();
@@ -196,9 +178,7 @@ for (const w of [390, 1280]) {
 test("a short author name sits on one line with its face", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(
-    `/a/${ID}?mock=deciders&viewers=1&longquote=1&flags=comments.ask_cards_v2=false`,
-  );
+  await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
   await page.getByRole("button", { name: /asks? for you$/ }).click();
   const card = page
     .locator("[data-comment]")

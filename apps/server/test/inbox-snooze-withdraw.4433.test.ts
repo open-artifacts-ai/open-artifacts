@@ -23,7 +23,7 @@ const app = createApp();
 const E = env as unknown as Env;
 const E_ON = {
   ...E,
-  FLAG_OVERRIDES: "inbox.search_v2=true,asks.phase2=true",
+  FLAG_OVERRIDES: "inbox.search_v2=true",
 } as Env;
 
 const tag = newId().slice(0, 6).toLowerCase();

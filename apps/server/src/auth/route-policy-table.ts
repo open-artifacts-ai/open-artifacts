@@ -258,7 +258,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     user: "the caller",
     runtimeFlag: "inbox.search_v2",
   },
-  // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
+  // #2456 Phase 2: the caller's own decisions and open asks across pages.
   "GET /api/v1/me/decisions": { user: "the caller" },
   // #4270: the desktop app's feed: the caller's own open asks and unread agent replies and mentions (desktop.app gated).
   "POST /api/v1/desktop/enroll-machine": {

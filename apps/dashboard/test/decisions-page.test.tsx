@@ -8,25 +8,15 @@ import { installHarness, mount, server } from "./harness";
 installHarness();
 
 describe("Decisions folded into Inbox (#4358)", () => {
-  it.each([true, false])(
-    "shows no Decisions sidebar link with asks.phase2=%s",
-    async (on) => {
-      server.use(
-        http.get(`*${R.me}`, () => {
-          const me = structuredClone(fixtures.me);
-          me.flags = { ...me.flags, "asks.phase2": on };
-          return HttpResponse.json(me);
-        }),
-      );
-      mount("/");
-      await screen.findByRole("link", { name: /Inbox/ });
-      const primary = screen.getByRole("navigation", { name: "Primary" });
-      expect(
-        within(primary).queryByRole("link", { name: /Decisions/ }),
-      ).toBeNull();
-      expect(document.querySelector('a[href="/decisions"]')).toBeNull();
-    },
-  );
+  it("shows no Decisions sidebar link", async () => {
+    mount("/");
+    await screen.findByRole("link", { name: /Inbox/ });
+    const primary = screen.getByRole("navigation", { name: "Primary" });
+    expect(
+      within(primary).queryByRole("link", { name: /Decisions/ }),
+    ).toBeNull();
+    expect(document.querySelector('a[href="/decisions"]')).toBeNull();
+  });
 
   it.each(["/decisions", "/inbox?tab=decisions", "/inbox?scope=decisions"])(
     "replaces %s with a past decision search",
@@ -70,7 +60,6 @@ describe("Decisions folded into Inbox (#4358)", () => {
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
         me.user.role = "guest";
-        me.flags = { ...me.flags, "asks.phase2": true };
         return HttpResponse.json(me);
       }),
     );

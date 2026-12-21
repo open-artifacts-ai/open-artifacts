@@ -595,11 +595,7 @@ export function mountComments(app: AppType): void {
     const live = view === "list" || view === "references";
     if (live) {
       c.header("Cache-Control", "private, no-store");
-      if (
-        !c.var.user ||
-        !(await runtimeFlags(c.env, c.var.user, execCtx(c)))["asks.phase2"]
-      )
-        throw new ApiError("not_found", "Not found");
+      if (!c.var.user) throw new ApiError("not_found", "Not found");
     }
     if (!c.var.user) return c.json([]);
     // #2536: bound fan-out reads per viewer (up to ASK_SLOT_HOMES_MAX DO reads).

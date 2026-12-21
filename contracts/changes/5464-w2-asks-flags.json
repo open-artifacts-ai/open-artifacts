@@ -1,0 +1,8 @@
+{
+  "compatibility": "compatible",
+  "tests": "Both flags are GA on in prod since 2026-12-14; removing them keeps 100% of ON behavior while preserving /api/v1/me wire compatibility via LEGACY_GA_WIRE_FLAGS. Shared (flags, schemas), server (flags, decisions, ask-slots, json-shapes.snapshot, page-reads-module-lint), and dashboard (bridge, flags, ask-slots, comments-optimistic, comments-asks) tests cover the GA behavior.",
+  "changes": [
+    "remove runtimeFlags asks.phase2",
+    "remove runtimeFlags comments.ask_cards_v2"
+  ]
+}

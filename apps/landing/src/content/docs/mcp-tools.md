@@ -291,7 +291,7 @@ Owners and editors can add an `ask` to `add_comment` on a new thread or a reply.
 
 `place_ask` takes the destination `id` and `key` for a `data-oa-ask` slot, plus the original `homeArtifactId`, `threadId` and `commentId`. You need edit access at the destination. Only people who can read the original page see the Ask. Up to 20 slots fit on one page. Reusing the key updates that slot. `remove_ask_slot` takes `id` and `key` to remove the placement and leaves the original Ask intact.
 
-With `asks.phase2` enabled, a page can refer to an Ask inline. Register a key with `place_ask`, then write `[an ask](#oa-ask-release)` in Markdown or `<span data-oa-ask-ref="release"></span>` in HTML, using your registered key in place of `release`. Selecting the reference opens the card in the viewer.
+A page can refer to an Ask inline. Register a key with `place_ask`, then write `[an ask](#oa-ask-release)` in Markdown or `<span data-oa-ask-ref="release"></span>` in HTML, using your registered key in place of `release`. Selecting the reference opens the card in the viewer.
 
 To list open Asks, add `<div data-oa-ask-list="team"></div>` or the Markdown link `[Open asks](#oa-list-team)`. The default list shows Asks for the signed-in viewer. In HTML, set `data-oa-person` to a user ID or `*` for everyone, `data-oa-agent` to an asking agent's name, or `data-oa-page` to a home page ID. To pin matching Asks, register them with `place_ask` and set `data-oa-pins="first-key,next-key"`. Each viewer sees rows only from homes they can open.
 

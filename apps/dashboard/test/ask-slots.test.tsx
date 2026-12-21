@@ -128,18 +128,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () => {
-  // asks.phase2 is GA; this describe covers the Phase 1 read-only summary
-  // cards that the kill-switch restores.
-  beforeEach(() => {
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": false };
-        return HttpResponse.json(me);
-      }),
-    );
-  });
+describe("ask cards in page slots (#2426 B)", () => {
   it("draws a card only for a key the server returned, and closes the rest", async () => {
     serve([slot("launch-day")]);
     mount(viewerPath(OWNED));
@@ -175,7 +164,7 @@ describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () =
     expect(card("old")).toBeNull();
   });
 
-  it("a card on this page is a summary: clicking it opens the thread, no answering in place", async () => {
+  it("a card on this page opens its thread via 'View context in thread'", async () => {
     let answered: unknown = null;
     serve([slot("launch-day")]);
     // The ask's thread is one of this page's comment threads.
@@ -224,17 +213,14 @@ describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () =
       if (!c) throw new Error("no card");
       return c;
     });
-    // The summary says who asks and what: no option buttons, no pick route.
     expect(el.textContent).toContain("Atlas asks you");
     expect(el.textContent).toContain("Ship it Friday?");
-    expect(
-      within(el).queryByRole("button", { name: /Yes, Friday/ }),
-    ).toBeNull();
-    expect(within(el).queryByRole("button", { name: /Not yet/ })).toBeNull();
     // The page's own list knows that thread (the click is checked against it).
     await screen.findByRole("button", { name: "Comments, 1 open" });
-    // Clicking it opens the thread in the comments, where the answer goes.
-    fireEvent.click(within(el).getByRole("button", { name: /Atlas asks you/ }));
+    // Clicking the context link opens the thread in the comments.
+    fireEvent.click(
+      within(el).getByRole("button", { name: "View context in thread" }),
+    );
     // jsdom has no 960px media query: this is the side panel's Comments tab.
     const panel = await screen.findByRole("complementary", {
       name: "Side panel",
@@ -434,8 +420,7 @@ describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () =
     expect(scrollAskSlot).toHaveBeenCalledTimes(1);
   });
 
-  it("an ask from another page: header, context link, note, and no answering here", async () => {
-    let answered: unknown = null;
+  it("an ask from another page: header, context link, and note", async () => {
     serve([
       slot("runbook", {
         home: { artifactId: HOME, title: "Opening runbook" },
@@ -443,15 +428,6 @@ describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () =
         placer: { name: "Sam" },
       }),
     ]);
-    server.use(
-      http.post(
-        `*${R.commentAnswer(HOME, "t-runbook", "c-runbook")}`,
-        async ({ request }) => {
-          answered = await request.json();
-          return HttpResponse.json({});
-        },
-      ),
-    );
     mount(viewerPath(OWNED));
     await report(["runbook"]);
     const el = await waitFor(() => {
@@ -461,18 +437,15 @@ describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () =
     });
     expect(el.textContent).toContain("Atlas asks you");
     expect(el.textContent).toContain("from Opening runbook");
-    const link = within(el).getByRole("link", { name: /Opening runbook/ });
+    const link = within(el).getByRole("link", { name: /^Opening runbook/ });
     expect(link).toHaveAttribute("href", viewerPath(HOME));
     expect(link).toHaveAttribute("target", "_blank");
     expect(
-      within(el).getByRole("link", { name: /See it in context/ }),
+      within(el).getByRole("link", { name: /View context on Opening runbook/ }),
     ).toHaveAttribute("href", `${viewerPath(HOME)}?thread=t-runbook`);
     expect(el.querySelector("[data-ask-slot-note]")?.textContent).toBe(
       "Note from Sam, who put this here: Sign off by noon",
     );
-    // No options in the page: the home page's thread is where it is answered.
-    expect(within(el).queryByRole("button", { name: /Not yet/ })).toBeNull();
-    expect(answered).toBeNull();
   });
 
   it("a decided ask reads '✓ Decided: option'", async () => {
@@ -584,17 +557,17 @@ describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () =
     await report(["launch-day"]);
     await waitFor(() =>
       expect(card("launch-day")?.textContent).toContain(
-        "Open the thread to answer.",
+        "View context in thread",
       ),
     );
     // Initial normal read: uses default fetch caching and omits Cache-Control so 5s caches still hit.
     expect(seen).toEqual([{ cache: undefined, cc: null }]);
 
-    // Click slot card to open the ask thread, answer it, and resolve it.
+    // Click slot card context link to open the ask thread, answer it, and resolve it.
     await screen.findByRole("button", { name: "Comments, 1 open" });
     fireEvent.click(
       within(card("launch-day") as HTMLElement).getByRole("button", {
-        name: /Atlas asks you/,
+        name: "View context in thread",
       }),
     );
     const panel = await screen.findByRole("complementary", {
@@ -843,7 +816,7 @@ describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () =
     await report(["launch-day"]);
     await waitFor(() =>
       expect(card("launch-day")?.textContent).toContain(
-        "Open the thread to answer.",
+        "View context in thread",
       ),
     );
     await waitFor(() => expect(events.connections(OWNED)).toBe(1));
@@ -869,16 +842,8 @@ describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () =
   });
 });
 
-describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", () => {
-  const enablePhase2 = () => {
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": true };
-        return HttpResponse.json(me);
-      }),
-    );
-  };
+describe("placed ask cards answer-in-place (#2456 Phase 2)", () => {
+  const enablePhase2 = () => {};
 
   it("shows a live chip and list only in the shell, and clears both on a denied refresh", async () => {
     enablePhase2();
@@ -1381,7 +1346,6 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     server.use(
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": true };
         me.auth = {
           method: "code",
           readOnly: true,
@@ -1783,15 +1747,7 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
 });
 
 describe("withdraw ask on placed cards (#4401)", () => {
-  const enablePhase2 = () => {
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": true };
-        return HttpResponse.json(me);
-      }),
-    );
-  };
+  const enablePhase2 = () => {};
   const meAuthor = { kind: "user" as const, id: "me", name: "Me", me: true };
 
   it("shows Withdraw on same-page ask authored by the current user", async () => {
@@ -1950,13 +1906,6 @@ describe("withdraw ask on placed cards (#4401)", () => {
 
 describe("clip-path from iframe sticky/fixed occlusion (#4373)", () => {
   it("applies clip-path: inset(...) when clipTop > 0", async () => {
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": false };
-        return HttpResponse.json(me);
-      }),
-    );
     serve([slot("clipped")]);
     mount(viewerPath(OWNED));
     await act(async () => {
@@ -1976,13 +1925,6 @@ describe("clip-path from iframe sticky/fixed occlusion (#4373)", () => {
   });
 
   it("applies clip-path: inset(...) with both clipTop and clipBottom", async () => {
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": false };
-        return HttpResponse.json(me);
-      }),
-    );
     serve([slot("both")]);
     mount(viewerPath(OWNED));
     await act(async () => {
@@ -2007,13 +1949,6 @@ describe("clip-path from iframe sticky/fixed occlusion (#4373)", () => {
   });
 
   it("hides fully occluded card when clipTop + clipBottom >= height - 1", async () => {
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": false };
-        return HttpResponse.json(me);
-      }),
-    );
     serve([slot("hidden")]);
     mount(viewerPath(OWNED));
     await act(async () => {
@@ -2038,13 +1973,6 @@ describe("clip-path from iframe sticky/fixed occlusion (#4373)", () => {
   });
 
   it("clears clip-path when clipTop and clipBottom are both 0 or absent", async () => {
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": false };
-        return HttpResponse.json(me);
-      }),
-    );
     serve([slot("unclipped")]);
     mount(viewerPath(OWNED));
     await act(async () => {

@@ -22,15 +22,12 @@ import { z } from "zod";
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `slides.live_present`: Real-time Live Presentation mode for native Slides (#5256).
  * `folders.enabled`: the Folders surface (#1499) is on.
- * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `bus.send_only`: single-recipient CI alert credentials (#3808).
  * `artifacts.streams`: live telemetry streams (M4, #3998).
- * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
- * cards and the dedicated Decisions sidebar view (#2456).
  * `asks.system`: standalone workspace confirmations and their interactive API (#4730).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
  * `/@<handle>/<slug>` with permanent 308 redirects (#3997 Slice 2). Slug rule
@@ -200,14 +197,12 @@ export const RUNTIME_FLAGS = [
   SLIDES_MANUAL_EDIT_FLAG,
   SLIDES_LIVE_PRESENT_FLAG,
   "folders.enabled",
-  "comments.ask_cards_v2",
   "comments.permalinks",
   "comments.reaction_cards",
   "agents.consolidated_view",
   "auth.readonly_tokens",
   "bus.send_only",
   "artifacts.streams",
-  "asks.phase2",
   FLAG_SLUG_URLS,
   ESIGNING_FLAG,
   DOCS_SUGGESTING_FLAG,
@@ -265,8 +260,6 @@ export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
  */
 export const GA_RUNTIME_FLAGS = [
   "folders.enabled",
-  "comments.ask_cards_v2",
-  "asks.phase2",
   LIBRARY_HEADER_V2_FLAG,
   INBOX_SEARCH_V2_FLAG,
   DOCS_SUGGESTING_FLAG,
@@ -290,14 +283,12 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   [SLIDES_LIVE_PRESENT_FLAG]: false,
   "folders.enabled": true,
-  "comments.ask_cards_v2": true,
   "comments.permalinks": false,
   "comments.reaction_cards": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   "bus.send_only": false,
   "artifacts.streams": false,
-  "asks.phase2": true,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
   [DOCS_SUGGESTING_FLAG]: true,
@@ -361,14 +352,12 @@ export const RuntimeFlagsSchema = z.object({
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   [SLIDES_LIVE_PRESENT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
-  "comments.ask_cards_v2": z.boolean(),
   "comments.permalinks": z.boolean().default(false),
   "comments.reaction_cards": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   "bus.send_only": z.boolean().default(false),
   "artifacts.streams": z.boolean(),
-  "asks.phase2": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
   [ESIGNING_FLAG]: z.boolean(),
   [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
@@ -521,7 +510,6 @@ export const RUNTIME_FLAG_CATALOG: {
       "Organize artifacts into nested folders that share access with everything inside.",
     stage: "beta",
   },
-  "comments.ask_cards_v2": { tier: "internal" },
   "comments.permalinks": { tier: "internal" },
   "comments.reaction_cards": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
@@ -534,7 +522,6 @@ export const RUNTIME_FLAG_CATALOG: {
       "Let agents push live telemetry into artifacts that update in place as data arrives.",
     stage: "preview",
   },
-  "asks.phase2": { tier: "internal" },
   [FLAG_SLUG_URLS]: {
     tier: "beta",
     title: "Readable links",
@@ -736,8 +723,9 @@ export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
 /**
  * Wire-only compatibility shim for recently removed GA flags (#5464), spread
  * into `GET`/`PATCH /api/v1/me` responses. Pre-change browser/Electron tabs
- * require `artifacts.pdf_export` as a boolean (no default in older
- * `RuntimeFlagsSchema`), and shipped iOS builds read `flags["artifacts.pdf_export"]`.
+ * require removed keys without defaults in older `RuntimeFlagsSchema`
+ * (`artifacts.pdf_export`, `comments.ask_cards_v2`, `asks.phase2`) as booleans,
+ * and shipped iOS builds read `flags["artifacts.pdf_export"]`.
  * Strictly excluded from `RUNTIME_FLAGS`, `DEFAULT_RUNTIME_FLAGS`,
  * `RuntimeFlagsSchema`, `RUNTIME_FLAG_CATALOG`, and Quonfig evaluation; remove
  * once old clients have aged out.
@@ -745,4 +733,6 @@ export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
 export const LEGACY_GA_WIRE_FLAGS = {
   "artifacts.pdf_export": true,
   "library.dnd_context_menu": true,
+  "comments.ask_cards_v2": true,
+  "asks.phase2": true,
 } as const;
