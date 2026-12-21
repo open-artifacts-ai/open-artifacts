@@ -10,9 +10,21 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   static let channel = "selection"
   var onSnapshot: ((String, Int) -> Void)?
   var onFailure: ((Error, ReaderPage) -> Void)?
-  var reselecting = false
-  var canComment = true
-  var canVoice = true
+  var reselecting = false {
+    didSet {
+      if oldValue != reselecting { UIMenuSystem.main.setNeedsRebuild() }
+    }
+  }
+  var canComment = true {
+    didSet {
+      if oldValue != canComment { UIMenuSystem.main.setNeedsRebuild() }
+    }
+  }
+  var canVoice = true {
+    didSet {
+      if oldValue != canVoice { UIMenuSystem.main.setNeedsRebuild() }
+    }
+  }
   private var capturing = false
   private var pendingSnapshots: [(source: String, frame: WKFrameInfo)] = []
   private var captured = false
@@ -20,7 +32,12 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   var page: ReaderPage?
   var demoVersion: Int?
   var onQuoteChanged: ((Bool) -> Void)?
-  private(set) var quote: ReaderQuote? { didSet { onQuoteChanged?(quote != nil) } }
+  private(set) var quote: ReaderQuote? {
+    didSet {
+      onQuoteChanged?(quote != nil)
+      if oldValue != quote { UIMenuSystem.main.setNeedsRebuild() }
+    }
+  }
   private var generation = 0
   weak var view: WKWebView?
   // The viewer may keep the previous, visible and preloaded versions alive.
