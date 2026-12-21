@@ -11,6 +11,7 @@ import {
   mintHostedAiJobCaller,
   reviewedAccess,
 } from "../src/page-reads/index.js";
+import { createSealedFolder, makeFolder } from "../src/services/folders.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -66,6 +67,7 @@ async function pair(hosted = false) {
   };
   return {
     e,
+    caller,
     user,
     sessionEpoch,
     read,
@@ -233,3 +235,110 @@ it("refuses a guest and a legacy grant without a stable id", async () => {
     .run();
   expect(await read("share_artifact", share)).toBeUndefined();
 });
+
+it("never initializes outside sharing when previewing local teammates", async () => {
+  const f = await pair(true);
+  const e = {
+    ...f.e,
+    AUTH_DOMAINS: "",
+    APP_HOST: "bob.example.net",
+    BROKER_SIGNING_KEY: "test-only",
+    FLAG_OVERRIDES: f.e.FLAG_OVERRIDES + ",sharing.cross_instance=true",
+  };
+  const sideEffects = () =>
+    e.DB.prepare(
+      "select (select count(*) from settings where key='outside_sharing') as settings,(select count(*) from audit_events where action='settings.change') as audits",
+    ).first();
+  const before = await sideEffects();
+  expect(before).toMatchObject({ settings: 0 });
+  expect(
+    await reviewedAccess(
+      e,
+      f.caller,
+      f.sessionEpoch,
+      "share_artifact",
+      f.share,
+    ),
+  ).toBeDefined();
+  await f.seed();
+  expect(
+    await reviewedAccess(e, f.caller, f.sessionEpoch, "unshare_artifact", {
+      id: f.pid,
+      email: f.email,
+    }),
+  ).toBeDefined();
+  expect(await sideEffects()).toEqual(before);
+});
+it("refuses an unclaimed invite, pending erasure or mismatched directory", async () => {
+  const { e, read, share, member } = await pair();
+  const set = (change: string) =>
+    e.DB.prepare("update users set " + change + " where id=?")
+      .bind(member.userId)
+      .run();
+  await set("invited_at=1,last_seen_at=null");
+  expect(await read("share_artifact", share)).toBeUndefined();
+  await set("last_seen_at=2,erase_claimed_at=3");
+  expect(await read("share_artifact", share)).toBeUndefined();
+  await set("erase_claimed_at=null");
+  expect(await read("share_artifact", share)).toBeDefined();
+  await e.DB.prepare(
+    "insert into identities(provider, subject, tenant,user_id,created_at,directory_bound) values ('google',?,'x.com',?,?,1)",
+  )
+    .bind(newId(), member.userId, Date.now())
+    .run();
+  await e.DB.prepare(
+    "insert or replace into directory_state(key,value) values ('sync.state','customer_mismatch')",
+  ).run();
+  expect(await read("share_artifact", share)).toBeUndefined();
+});
+it("refuses out-of-domain addresses and hosted plan locks", async () => {
+  const f = await pair();
+  const email = newId() + "@outside.example";
+  await login(email);
+  expect(
+    await reviewedAccess(
+      { ...f.e, AUTH_DOMAINS: "x.com" },
+      f.caller,
+      f.sessionEpoch,
+      "share_artifact",
+      { ...f.share, email },
+    ),
+  ).toBeUndefined();
+  const h = await pair(true);
+  h.e.TIER = undefined;
+  expect(await h.read("share_artifact", h.share)).toBeUndefined();
+});
+it.each(["filed", "sealed", "shared", "trashed"])(
+  "blocks access proposals for %s pages",
+  async (kind) => {
+    const { e, read, pid, user, visible } = await pair();
+    if (kind === "trashed")
+      await e.DB.prepare("update artifacts set deleted_at=? where id=?")
+        .bind(Date.now(), pid)
+        .run();
+    else if (kind === "shared") {
+      const sp = newId();
+      await e.DB.prepare(
+        "insert into spaces (id,kind,name,created_at) values (?,'shared','Studio',1)",
+      )
+        .bind(sp)
+        .run();
+      await e.DB.prepare("update artifacts set space_id=? where id=?")
+        .bind(sp, pid)
+        .run();
+    } else {
+      const folder =
+        kind === "sealed"
+          ? await createSealedFolder(e, user.id, null, "Private")
+          : await makeFolder(e, user, { name: "Ideas" });
+      await e.DB.prepare("update artifacts set folder_id=? where id=?")
+        .bind(folder.id, pid)
+        .run();
+    }
+    const result = await read("set_visibility", visible).catch((err) => {
+      expect(["not_found", "forbidden", "sealed_folder"]).toContain(err.code);
+      return undefined;
+    });
+    expect(result).toBeUndefined();
+  },
+);

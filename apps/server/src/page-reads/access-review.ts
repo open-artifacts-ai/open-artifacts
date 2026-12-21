@@ -11,12 +11,17 @@ import { isTeammateRow } from "../auth/teammates.js";
 import { LEGACY_COMMENT, SHARE_ROLE_CASE } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
-import { outsideAddress } from "../services/outside.js";
-import { sharingEnabled } from "../services/xshare-transport.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { mintHostedAiJobCaller } from "./hosted-ai.js";
 import { authorizePage, pageOf } from "./proof.js";
 import { notSealedRaw } from "./sealed.js";
+
+// Sharing-gate initialization may write workspace settings. Only an existing
+// local teammate can be reviewed, so no remote delivery lookup is needed.
+const eligibleRecipient = `u.status='active' and u.restricted_manual=0 and u.restricted_sync=0 and u.email_recycled=0
+ and (u.invited_at is null or u.last_seen_at is not null) and u.erased_at is null and u.erase_claimed_at is null
+ and not exists(select 1 from directory_state ds where ds.key='sync.state' and ds.value='customer_mismatch'
+ and exists(select 1 from identities di where di.user_id=u.id and di.provider='google' and di.directory_bound=1))`;
 
 const actions = {
   share_artifact: "share",
@@ -77,6 +82,7 @@ export async function reviewedAccess(
     !proof.personal ||
     a.ownerId !== fresh.user.id ||
     a.spaceId !== fresh.user.id ||
+    a.currentVersion < 1 ||
     a.folderId !== null ||
     a.attachmentOnly ||
     a.archived ||
@@ -127,13 +133,12 @@ export async function reviewedAccess(
   if (
     a.visibility !== "private" ||
     !email ||
-    email === normalizeEmail(fresh.user.email) ||
-    (outsideAddress(env, email) && (await sharingEnabled(env, fresh.user)))
+    email === normalizeEmail(fresh.user.email)
   )
     return;
   const member =
-    await env.DB.prepare(`select id,email,role,status,session_epoch as epoch from users
-    where email=? and restricted_manual=0 and restricted_sync=0 and email_recycled=0`)
+    await env.DB.prepare(`select id,email,role,status,session_epoch as epoch from users u
+    where u.email=? and ${eligibleRecipient}`)
       .bind(email)
       .first<{
         id: string;
