@@ -1308,7 +1308,7 @@ it("permits discovered edits after a connector read only on the current Doc (#54
   const c = await create("Doc search");
   const e = {
     ...on,
-    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,docs.enabled=true`,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,docs.enabled=true,ai.workspace_reads=true,ai.guarded_authoring=true,design.enabled=true`,
     PLAN: "paid",
     AI: { run: vi.fn() },
   } as unknown as Env;
@@ -1342,7 +1342,17 @@ it("permits discovered edits after a connector read only on the current Doc (#54
       id,
       ops: [{ op: "replace", quote: "Pending", with: "Ready" }],
     });
-  const steps = [[invoke("find", c.slug, {})], [edit(other), edit(id)]];
+  const steps = [
+    [invoke("find", c.slug, {})],
+    [
+      edit(other),
+      edit(id),
+      invoke("design_create", "oa", {
+        title: "External",
+        requestId: crypto.randomUUID(),
+      }),
+    ],
+  ];
   let messages: string[] = [];
   vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
     async (input) => {
@@ -1370,6 +1380,8 @@ it("permits discovered edits after a connector read only on the current Doc (#54
   expect(calls).toEqual(["find"]);
   expect(messages[1]).toContain("A new user request is required");
   expect(messages[2]).toContain('"ok":true');
+  expect(messages[3]).toContain("A new user request is required");
+  expect(result.effects.published).toEqual([]);
   expect(result.effects.editedDocs).toMatchObject([{ id }]);
 });
 
