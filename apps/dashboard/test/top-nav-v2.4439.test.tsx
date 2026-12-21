@@ -27,7 +27,6 @@ function mockFlags(on: boolean, shareV2 = false) {
         ...fixtures.me,
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "folders.enabled": true,
           "share.panel_v2": shareV2,
           [VIEWER_TOP_NAV_V2_FLAG]: on,
         },

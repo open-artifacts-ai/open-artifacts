@@ -172,7 +172,7 @@ const pendingPage: ArtifactSummary = {
 };
 
 function serveProject(access: "owner" | "viewer" = "owner") {
-  setFlags({ "folders.enabled": true, "memory.enabled": true });
+  setFlags({ "memory.enabled": true });
   const root = makeSealedRoot();
   const proj = makeSealedProject({
     access,

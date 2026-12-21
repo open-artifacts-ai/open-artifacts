@@ -18,8 +18,12 @@ export function registerEsigningTools(server: McpServer, t: ToolEnv): void {
     toolConfig("request_signatures", sp),
     ({ id, ...input }) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted)
-          throw new ApiError("not_found", "Not found");
+        if (t.agentNow()?.hosted || t.agent?.hosted) {
+          if (!t.assistantSignature)
+            throw new ApiError("not_found", "Not found");
+          await t.assistantSignature.apply("request_signatures", id);
+          return ok("Review applied.", { applied: true });
+        }
         const pinned = input.parties
           ? { version: input.version, parties: input.parties }
           : await partiesFromVersion(t, id, input.version);
@@ -65,8 +69,16 @@ export function registerEsigningTools(server: McpServer, t: ToolEnv): void {
     toolConfig("withdraw_signature_request", sp),
     ({ id, requestId }) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted)
-          throw new ApiError("not_found", "Not found");
+        if (t.agentNow()?.hosted || t.agent?.hosted) {
+          if (!t.assistantSignature)
+            throw new ApiError("not_found", "Not found");
+          await t.assistantSignature.apply(
+            "withdraw_signature_request",
+            id,
+            requestId,
+          );
+          return ok("Review applied.", { applied: true });
+        }
         const result = await withdrawSignatureRequest(
           t.env,
           t.user,

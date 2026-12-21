@@ -17,7 +17,8 @@ function paid(
 ) {
   const handlers = createHandlers({
     hosted: true,
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+    seedFolders: true,
+    flags: { ...DEFAULT_RUNTIME_FLAGS },
   });
   server.use(
     ...overrides,

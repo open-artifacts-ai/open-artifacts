@@ -30,6 +30,8 @@ import {
   streamRequests,
 } from "./stream-key-approval.js";
 import {
+  askChangePayload,
+  attachmentPayload,
   busBinding,
   configChangePayload,
   heldBinding,
@@ -41,9 +43,11 @@ import {
   roleBinding,
   rolePayload,
   sameCard,
+  signaturePayload,
   streamBinding,
   streamPayload,
   systemId,
+  trashPayload,
   undoPayload,
 } from "./system-ask-bindings.js";
 
@@ -289,6 +293,10 @@ function privatePageEffect<
   P extends
     | z.infer<typeof restorePayload>
     | z.infer<typeof undoPayload>
+    | z.infer<typeof signaturePayload>
+    | z.infer<typeof trashPayload>
+    | z.infer<typeof attachmentPayload>
+    | z.infer<typeof askChangePayload>
     | z.infer<typeof recordPayload>,
 >(schema: z.ZodType<P>) {
   return systemEffect(
@@ -303,6 +311,26 @@ function privatePageEffect<
       const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
       if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
         conflict();
+      if (row.kind === "assistant_trash") {
+        const { executeApprovedTrash } = await import("../ai/trash.js");
+        return executeApprovedTrash(env, c.user, row);
+      }
+      if (row.kind === "assistant_signature") {
+        const { executeApprovedSignature } = await import("../ai/signature.js");
+        return executeApprovedSignature(env, c.user, row);
+      }
+      if (row.kind === "assistant_attachment") {
+        const { executeApprovedAttachment } = await import(
+          "../ai/attachment.js"
+        );
+        return executeApprovedAttachment(env, c.user, row);
+      }
+      if (row.kind === "assistant_ask_change") {
+        const { executeApprovedAskChange } = await import(
+          "../ai/ask-change.js"
+        );
+        return executeApprovedAskChange(env, c.user, row);
+      }
       if (row.kind === "assistant_record_delete") {
         const { executeApprovedRemoval } = await import(
           "../ai/record-delete.js"
@@ -394,6 +422,10 @@ export const systemEffects = {
   assistant_version_restore: privatePageEffect(restorePayload),
   assistant_design_undo: privatePageEffect(undoPayload),
   assistant_record_delete: privatePageEffect(recordPayload),
+  assistant_signature: privatePageEffect(signaturePayload),
+  assistant_trash: privatePageEffect(trashPayload),
+  assistant_attachment: privatePageEffect(attachmentPayload),
+  assistant_ask_change: privatePageEffect(askChangePayload),
   assistant_memory_forget: systemEffect(
     memoryForgetPayload,
     async (env, actor, p) => {

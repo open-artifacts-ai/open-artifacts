@@ -421,7 +421,6 @@ const QUALIFIER_ALIAS_MAP: Record<
 export function getAutocompleteContext(
   input: string,
   cursorPos: number,
-  foldersEnabled: boolean,
 ): AutocompleteContext {
   const pos = Math.max(0, Math.min(cursorPos, input.length));
 
@@ -466,7 +465,7 @@ export function getAutocompleteContext(
   if (colonIdx > 0) {
     const keyRaw = body.slice(0, colonIdx).toLowerCase();
     const mapped = QUALIFIER_ALIAS_MAP[keyRaw];
-    if (mapped && (mapped !== "folder" || foldersEnabled)) {
+    if (mapped) {
       let val = body.slice(colonIdx + 1);
       if (val.startsWith('"') || val.startsWith("'")) val = val.slice(1);
       if (val.endsWith('"') || val.endsWith("'")) val = val.slice(0, -1);
@@ -516,18 +515,13 @@ type StaticSpec = { value: string; description: string };
 const QUALIFIER_KEY_SPECS: readonly {
   key: string;
   description: string;
-  requiresFolders?: boolean;
 }[] = [
   { key: "is:", description: "State (open, unread, decided, approval…)" },
   { key: "type:", description: "Kind (ask, mention, reply, share…)" },
   { key: "from:", description: "Author or agent name" },
   { key: "agent:", description: "Agent live/away or harness" },
   { key: "page:", description: "Artifact title or ID" },
-  {
-    key: "folder:",
-    description: "Folder name or none",
-    requiresFolders: true,
-  },
+  { key: "folder:", description: "Folder name or none" },
   { key: "project:", description: "Project / namespace" },
   { key: "updated:", description: "Time window (24h, 7d, today…)" },
   { key: "-", description: "Exclude a qualifier or word" },
@@ -599,7 +593,6 @@ const STATIC_VALUES: Readonly<Record<string, readonly StaticSpec[]>> = {
 
 export function getStaticSuggestions(
   ctx: AutocompleteContext,
-  foldersEnabled: boolean,
 ): AutocompleteOption[] {
   if (ctx.mode === "root") {
     const prefix = ctx.prefix;
@@ -620,7 +613,6 @@ export function getStaticSuggestions(
     }
 
     for (const spec of QUALIFIER_KEY_SPECS) {
-      if (spec.requiresFolders && !foldersEnabled) continue;
       if (spec.key === "-" && ctx.negated) continue;
       if (prefix && !spec.key.startsWith(prefix)) continue;
       const code = spec.key === "-" ? "-" : `${negPrefix}${spec.key}`;

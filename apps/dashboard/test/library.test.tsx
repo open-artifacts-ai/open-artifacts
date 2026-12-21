@@ -126,7 +126,7 @@ describe("Library", () => {
     fireEvent.click(menu);
     await screen.findByRole("menuitem", { name: "Share…" });
     expect(screen.getByRole("menuitem", { name: "Archive" })).toBeVisible();
-    // folders.enabled is on by default (GA), so owned rows offer a move.
+    // Owned rows offer a move into folders.
     expect(
       screen.getByRole("menuitem", { name: "Move to folder…" }),
     ).toBeVisible();

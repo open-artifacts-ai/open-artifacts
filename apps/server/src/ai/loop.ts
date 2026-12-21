@@ -29,7 +29,9 @@ import {
 import { busOn } from "../services/bus.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
+import { proposeAskChange } from "./ask-change.js";
 import { assistant } from "./assistant-stub.js";
+import { proposeAttachment } from "./attachment.js";
 import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
 import { requestBusRole } from "./bus-role.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
@@ -66,6 +68,7 @@ import { isMove, previewMove } from "./move-preview.js";
 import { createRecord } from "./record-create.js";
 import { proposeRecordRemoval } from "./record-delete.js";
 import { proposeDesignUndo, proposeRestore } from "./restore.js";
+import { proposeSignature } from "./signature.js";
 import {
   localTools,
   routeTool,
@@ -927,6 +930,29 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          (action.name === "request_signatures" ||
+            action.name === "withdraw_signature_request")
+        ) {
+          content = serializeToolResult(
+            await proposeSignature(ctx, action.name, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          (action.name === "attach_artifact" ||
+            action.name === "detach_artifact")
+        ) {
+          content = serializeToolResult(
+            await proposeAttachment(ctx, action.name, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          (action.name === "withdraw_ask" || action.name === "remove_ask_slot")
+        ) {
+          content = serializeToolResult(
+            await proposeAskChange(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&

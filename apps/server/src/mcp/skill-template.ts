@@ -38,7 +38,6 @@ export const SKILL_TOKENS = [
   "formatHabits",
   "docFormat",
   "slidesFormat",
-  "foldersLine",
 ] as const;
 export type SkillToken = (typeof SKILL_TOKENS)[number];
 
@@ -118,25 +117,6 @@ const toolDefs = (spaces: boolean) =>
  */
 export const DOC_TOOL_OPEN = "<!--doc-tool-->\n";
 export const DOC_TOOL_CLOSE = "\n<!--/doc-tool-->";
-/**
- * Folder tools (#1499) remain registered in MCP `tools/list` when
- * `folders.enabled` is off (returning a clean disabled error on call), so
- * `/skill/tools.md` keeps every heading 1:1 with `tools/list` and appends a
- * disabled note while `folders.enabled` is off to prevent client refetch loops.
- */
-export const FOLDER_GATED_TOOLS: readonly string[] = [
-  "create_folder",
-  "get_folder",
-  "rename_folder",
-  "trash_folder",
-  "restore_folder",
-  "move_artifact_folder",
-  "move_artifacts_folder",
-  "move_folder",
-  "suggest_folder",
-];
-export const FOLDER_DISABLED_NOTE =
-  "Requires Folders enabled on this instance (currently disabled).";
 /** Bus tools (#1372) are only registered in MCP tools/list while busOn(env). */
 export const BUS_GATED_TOOLS: readonly string[] = ["bus_role_propose"];
 /** Instance config tools (#5431) are only registered while mcp.instance_config is on. */
@@ -165,7 +145,7 @@ const toolCount = (spaces: boolean) => {
 };
 export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/g;
 
-type ToolFlagName = "docs" | "docCreation" | "slides" | "folders";
+type ToolFlagName = "docs" | "docCreation" | "slides";
 
 /** Wraps an exact substring in build-time flag markers; throws if TOOL_DEFS drifts. */
 function gateText(
@@ -190,7 +170,7 @@ function gateText(
 /**
  * Applies install-capability and runtime-flag gating markers to a tool's
  * description and parameter line in /skill/tools.md so disabled features
- * (docs, slides, folders, doc suggesting) are never advertised when off.
+ * (docs, slides) are never advertised when off.
  */
 function gatedToolCopy(
   name: string,
@@ -216,50 +196,17 @@ function gatedToolCopy(
         ', `presenterNotes?` { "<key>": string }',
         "publish_artifact.params(presenterNotes)",
       );
-      p = gateText(
-        p,
-        "folders",
-        ", `folderId?` string, `folderPath?` string, `autoFile?` boolean",
-        "publish_artifact.params(folders)",
-      );
       break;
     case "list_artifacts":
-      d = gateText(
-        d,
-        "folders",
-        " Pass folderId to list one folder instead: its folders first, then its pages.",
-        "list_artifacts.description",
-      );
-      p = gateText(
-        p,
-        "folders",
-        ", `folderId?` string",
-        "list_artifacts.params(folderId)",
-      );
       p = gateText(p, "docs", '|"doc"', "list_artifacts.params(docs)");
       p = gateText(p, "slides", '|"slides"', "list_artifacts.params(slides)");
       break;
     case "search_artifacts":
-      d = gateText(
-        d,
-        "folders",
-        ", folderId (everything inside it)",
-        "search_artifacts.description",
-      );
-      p = gateText(
-        p,
-        "folders",
-        ", `folderId?` string",
-        "search_artifacts.params(folderId)",
-      );
       p = gateText(p, "slides", '|"slides"', "search_artifacts.params(slides)");
       break;
     case "suggest_folder":
       p = gateText(p, "slides", '|"slides"', "suggest_folder.params(slides)");
       break;
-  }
-  if (FOLDER_GATED_TOOLS.includes(name)) {
-    d = `${d}<!--if:!folders--> ${FOLDER_DISABLED_NOTE}<!--/if:!folders-->`;
   }
   return { desc: d, paramLine: p };
 }
@@ -470,7 +417,6 @@ export function renderSkillPartTemplate(
     quota: T("quota"),
     docFormat: T("docFormat"),
     slidesFormat: T("slidesFormat"),
-    foldersLine: T("foldersLine"),
   };
   const header = (title: string) =>
     `# Open Artifacts (${T("host")}): ${title}\n\nBack to core skill: ${T("origin")}/skill.md\n\n`;

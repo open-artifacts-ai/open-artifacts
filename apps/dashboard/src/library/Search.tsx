@@ -6,10 +6,9 @@ import {
 } from "@tanstack/react-router";
 import { Folder as FolderIcon } from "lucide-react";
 import { useFolder } from "../api/folders";
-import { useFlag, useFlagState } from "../api/useFlag";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
-import { NotFound } from "../pages/NotFound";
 import { ArtifactRow } from "./ArtifactRow";
 import { SearchIcon } from "./icons";
 import "./libraryHeaderV2.css";
@@ -21,22 +20,11 @@ import { usePinIndex } from "./useLibraryPins";
 import { type SearchAddress, useSearchQuery } from "./useSearchQuery";
 
 export function SearchPage() {
-  const foldersFlag = useFlagState("folders.enabled");
   const raw = useRouteSearch({ strict: false }) as SearchAddress;
-  if (raw.folderId) {
-    if (foldersFlag === null) return null;
-    if (!foldersFlag) return <NotFound />;
-  }
-  return <SearchPageBody raw={raw} foldersEnabled={foldersFlag === true} />;
+  return <SearchPageBody raw={raw} />;
 }
 
-function SearchPageBody({
-  raw: addressed,
-  foldersEnabled,
-}: {
-  raw: SearchAddress;
-  foldersEnabled: boolean;
-}) {
+function SearchPageBody({ raw: addressed }: { raw: SearchAddress }) {
   useDocumentTitle("Search");
   const me = useMe();
   const meId = me.status === "authed" ? me.me.user.id : undefined;
@@ -52,9 +40,9 @@ function SearchPageBody({
             .filter((f) => f !== "design")
             .join(",") || undefined,
       };
-  const folderId = foldersEnabled ? raw.folderId : undefined;
+  const folderId = raw.folderId;
   const folderQ = useFolder(folderId, {
-    enabled: foldersEnabled && Boolean(folderId),
+    enabled: Boolean(folderId),
   });
   const navigate = useNavigate();
   const set = (search: SearchAddress) =>
@@ -65,14 +53,14 @@ function SearchPageBody({
     q,
     spaceId: raw.space,
   });
-  const r = useSearchQuery(raw, { enabled: !raw.folderId || foldersEnabled });
+  const r = useSearchQuery(raw);
   const sentinel = useSentinel(r);
   const items = uniqueItems(r.data?.pages);
   const pins = usePinIndex(items.length ? meId : undefined);
   return (
     <section className={PAGE}>
       <h1 className={H1}>Search</h1>
-      {foldersEnabled && folderId && (
+      {folderId && (
         <div className="libv2-chip-strip">
           <span
             className="libv2-active-chip libv2-folder-scope-chip"

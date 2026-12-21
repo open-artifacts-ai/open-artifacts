@@ -36,7 +36,7 @@ import {
   replay,
 } from "./ask-effect-registry.js";
 import { executeFolderMove } from "./folder-move-confirm.js";
-import { isBulkMoveEnabled, isFoldersEnabled } from "./folders.js";
+import { isBulkMoveEnabled } from "./folders.js";
 import {
   executeMemoryDecision,
   readDiscardResult,
@@ -194,10 +194,6 @@ const pageEffects = {
   folder_move: register({
     schema: moveSchema,
     cardRef,
-    check: async (env, c) => {
-      if (!(await isFoldersEnabled(env, callerOf(c.user), c.ctx)))
-        throw new ApiError("not_found", "Not found");
-    },
     execute: move,
     cancel: move,
   }),
@@ -300,8 +296,6 @@ export async function prepareAskEffect(
         pick.startsWith(MOVE_CONFIRM) &&
         isId(pick.slice(MOVE_CONFIRM.length))
       ) {
-        if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-          throw new ApiError("not_found", "Not found");
         conflict();
       }
       if (pick.startsWith(SEND_PREFIX) && isId(pick.slice(SEND_PREFIX.length)))

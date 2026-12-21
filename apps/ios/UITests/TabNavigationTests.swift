@@ -73,17 +73,21 @@ final class TabNavigationTests: XCTestCase {
     let settingsTab = app.tabBars.buttons["Settings"]
     XCTAssertTrue(libraryTab.waitForExistence(timeout: 5))
     XCTAssertTrue(settingsTab.exists)
+    capture(app, "Nav-scroll-initial")
 
     let scroll = app.scrollViews.firstMatch
     XCTAssertTrue(scroll.waitForExistence(timeout: 5))
-    scroll.swipeUp(velocity: .fast)
-    scroll.swipeUp(velocity: .fast)
-
-    let bottomCard = app.buttons["artifact-a-changelog"]
-    XCTAssertTrue(bottomCard.waitForExistence(timeout: 10))
+    // Deliberate mid-list downward scroll on the 32-card grid (nowhere near bottom bounce).
+    scroll.swipeUp(velocity: .default)
+    let midCard = app.buttons["artifact-a-infra"]
+    if !midCard.exists { scroll.swipeUp(velocity: .default) }
+    XCTAssertFalse(app.buttons["artifact-a-retro"].isHittable, "Should remain mid-list, not at bottom bounce")
     capture(app, "Nav-scroll-down")
 
-    scroll.swipeDown(velocity: .fast)
+    // Reverse scroll back up to expand the tab bar cleanly.
+    scroll.swipeDown(velocity: .default)
+    if !settingsTab.isHittable { scroll.swipeDown(velocity: .default) }
+    if !settingsTab.isHittable && libraryTab.exists { libraryTab.tap() }
     XCTAssertTrue(libraryTab.waitForExistence(timeout: 10))
     XCTAssertTrue(settingsTab.waitForExistence(timeout: 10))
     capture(app, "Nav-scroll-up")

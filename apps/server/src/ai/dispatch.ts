@@ -39,7 +39,6 @@ import {
   type CommentWho,
   listThread,
 } from "../services/comments.js";
-import { isFoldersEnabled } from "../services/folders.js";
 import { isOutsideUser } from "../services/mention-guards.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type BusPeerMessage, busCaller } from "./bus.js";
@@ -373,8 +372,6 @@ export async function runHostedAiDraft(args: {
   // checks the live rights and destination at the actual write.
   let spaceId = input.spaceId;
   if (input.folderId) {
-    if (!(await isFoldersEnabled(env, callerOf(user), exec)))
-      throw new ApiError("not_found", "Not found");
     spaceId = (await folderTarget(env, user, input.folderId, spaceId)).spaceId;
   }
   if (spaceId && spaceId !== user.id) {

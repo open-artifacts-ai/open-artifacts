@@ -47,7 +47,7 @@ const denied: HostedAiToolOutcome = {
   output: { error: "unavailable" },
 };
 const changed = { state: "changed" } as const;
-const unsafe = (s: string) =>
+export const unsafeReviewText = (s: string) =>
   /[\p{Cc}\p{Cf}\p{Cs}]|https?:\/\/|bearer\s+|-----BEGIN |(?:password|token|key|secret|signature|credentials?)\s*[:=]|(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{10,}/iu.test(
     s,
   );
@@ -58,13 +58,13 @@ function snapshot(record: Proposal["record"], owner: string) {
   if (
     new TextEncoder().encode(JSON.stringify({ ...doc, collection })).length >
       4096 ||
-    [id, collection].some(unsafe) ||
+    [id, collection].some(unsafeReviewText) ||
     Object.entries(data).some(
       ([k, v]) =>
         /authorization|passw(or)?d|token|secret|cookie|credential|private_?key|api_?key|^key$|session|signature/i.test(
           k,
         ) ||
-        (typeof v === "string" && unsafe(v)),
+        (typeof v === "string" && unsafeReviewText(v)),
     )
   )
     throw unavailable();
@@ -149,7 +149,7 @@ export async function proposeRecordRemoval(
     const epoch = fresh.sessionEpoch;
     if (prior.epoch !== epoch) return denied;
     const { page, live } = await target(env, user.id, id, epoch, expected);
-    if (page.currentVersion !== expectedVersion || unsafe(page.title))
+    if (page.currentVersion !== expectedVersion || unsafeReviewText(page.title))
       return denied;
     const row = recordBinding(user.id, {
       pageId: id,

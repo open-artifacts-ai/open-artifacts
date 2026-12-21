@@ -15,8 +15,17 @@ export function registerAttachmentTools(server: McpServer, t: ToolEnv): void {
     toolConfig("attach_artifact"),
     ({ parentId, artifactId, label }) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted)
-          throw new ApiError("not_found", "Not found");
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantAttachment)
+            throw new ApiError("not_found", "Not found");
+          await t.assistantAttachment.apply(
+            "attach_artifact",
+            parentId,
+            artifactId,
+            label,
+          );
+          return ok("Applied the reviewed link change.", { applied: true });
+        }
         const r = await attach(t.env, t.caller, parentId, {
           artifactId,
           ...(label === undefined ? {} : { label }),
@@ -34,8 +43,16 @@ export function registerAttachmentTools(server: McpServer, t: ToolEnv): void {
     toolConfig("detach_artifact"),
     ({ parentId, artifactId }) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted)
-          throw new ApiError("not_found", "Not found");
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantAttachment)
+            throw new ApiError("not_found", "Not found");
+          await t.assistantAttachment.apply(
+            "detach_artifact",
+            parentId,
+            artifactId,
+          );
+          return ok("Applied the reviewed link change.", { applied: true });
+        }
         await detach(t.env, t.caller, parentId, artifactId);
         return ok(
           `Detached ${artifactId} from ${parentId}. The artifact itself is unchanged.`,

@@ -112,7 +112,7 @@ import {
   saveDocVersion,
 } from "../services/doc-edit.js";
 import { listFolderChildren } from "../services/folder-read.js";
-import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
+import { moveArtifactFolder } from "../services/folders.js";
 import { withImportKeys } from "../services/import-keys.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
 import { setMemoryAlwaysOn } from "../services/memory.js";
@@ -363,11 +363,8 @@ export function mountArtifacts(app: AppType): void {
       return page;
     };
     // #1499, #4198: a folder's direct children (without `q`), or subtree search
-    // (with non-empty `q`, matching GET /api/v1/search?folderId=...&q=...). Off
-    // (the runtime flag) it is the same 404 as a folder the caller cannot open.
+    // (with non-empty `q`, matching GET /api/v1/search?folderId=...&q=...).
     if (q.data.folderId !== undefined) {
-      if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-        throw notFound();
       const queryText = q.data.q?.trim() ?? "";
       if (queryText.length > 0) {
         return c.json(
@@ -492,8 +489,6 @@ export function mountArtifacts(app: AppType): void {
   // #1499: same-space page move into/out of a folder (no spaces/plan gate in My Artifacts).
   app.post(`${ARTIFACT}/folder`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw new ApiError("not_found", "Not found");
     const id = idParam(c);
     const body = await cappedJson(
       c,

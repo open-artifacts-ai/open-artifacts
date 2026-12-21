@@ -115,6 +115,41 @@ export type McpContext = {
   /** Bound only by the interactive one-use restore decision. */
   assistantRestoreId?: string;
   assistantUndoId?: string;
+  /** Callbacks exist only while dispatching a consumed owner decision. */
+  assistantTrash?: { apply(name: string, id: string): Promise<void> };
+  assistantSignature?: {
+    apply(
+      name: "request_signatures" | "withdraw_signature_request",
+      pageId: string,
+      requestId?: string,
+    ): Promise<void>;
+  };
+  assistantAttachment?: {
+    apply(
+      name: "attach_artifact" | "detach_artifact",
+      parentId: string,
+      artifactId: string,
+      label?: string,
+    ): Promise<void>;
+  };
+  assistantAskChange?: {
+    withdrawal(
+      id: string,
+      threadId: string,
+      commentId: string,
+    ): Promise<{
+      question: string;
+      proof: import("../page-reads/index.js").PageProof<"comments.write">;
+      createdAt: string;
+      reviewedAt: number;
+      expiresAt: number;
+    }>;
+    placement(
+      id: string,
+      key: string,
+    ): Promise<{ sql: string; params: unknown[] }>;
+    committed(): void;
+  };
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */

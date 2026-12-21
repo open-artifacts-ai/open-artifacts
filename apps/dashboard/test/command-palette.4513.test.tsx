@@ -498,7 +498,6 @@ describe("Quick actions run the + New menu's real flows, under its gates", () =>
       {
         "slides.enabled": false,
         "design.enabled": false,
-        "folders.enabled": false,
       },
       "needs_paid",
     );
@@ -506,13 +505,9 @@ describe("Quick actions run the + New menu's real flows, under its gates", () =>
     await openAtRest();
     await find("new");
     await wait(PALETTE_DEBOUNCE_MS);
-    for (const name of [
-      /^New Doc/,
-      /^New Slides/,
-      /^New Design/,
-      /^New Folder/,
-    ])
+    for (const name of [/^New Doc/, /^New Slides/, /^New Design/])
       expect(queryRow(name)).toBeNull();
+    expect(await quickRow(/^New Folder/)).toBeInTheDocument();
     expect(queryRow(/^Upload files/)).toBeNull();
     await find("upload");
     expect(await quickRow(/^Upload files/)).toBeInTheDocument();

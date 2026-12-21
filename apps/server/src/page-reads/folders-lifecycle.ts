@@ -725,10 +725,12 @@ export async function trashFolder(
     ),
   );
   if (!out[6]?.meta.changes) {
+    if (out[6]?.meta.changes === 0) decision?.onDispatch?.(false);
     const now2 = await readFolder(env, id);
     if (!now2 || now2.deletedAt !== null) throw notFound();
     throw conflict();
   }
+  decision?.onTrash?.(T);
   invalidateAskSlotsCacheAll(env);
   // The outbox captures exactly one row per live page. D1 counts trigger
   // writes too, so the page update also counts queued vector deletions.
@@ -943,7 +945,10 @@ export async function restoreFolder(
         ]),
     );
   } catch (e) {
-    if (isUnique(e)) throw nameTaken();
+    if (isUnique(e)) {
+      decision?.onDispatch?.(false);
+      throw nameTaken();
+    }
     throw e;
   }
   // Success is the root's own change, never any folder's.
@@ -951,6 +956,7 @@ export async function restoreFolder(
     (r) => r.id === id,
   );
   if (!rootBack) {
+    if (out[3]?.meta.changes === 0) decision?.onDispatch?.(false);
     const now2 = await readFolder(env, id);
     if (!decision && now2 && now2.deletedAt === null) return now2;
     if (now2?.parentId) {
