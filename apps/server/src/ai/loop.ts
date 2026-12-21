@@ -43,7 +43,11 @@ import {
   createHostedAiMeter as createD1CreditsMeter,
 } from "./credits.js";
 import { assistantGithubRevision } from "./github-grant.js";
-import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
+import {
+  hostedAiAgentAttr,
+  hostedAiAttributionLabel,
+  isEligibleForHostedAi,
+} from "./identity.js";
 import { TurnImages } from "./images.js";
 import {
   executeInstanceConfigTool,
@@ -363,6 +367,13 @@ export async function runHostedAiTurn(
           Math.floor(wallClockBudgetMs * 0.2),
         )
       : 0;
+
+  if (!isEligibleForHostedAi(env, user)) {
+    throw new ApiError(
+      "forbidden",
+      "Only team members can invoke @Assistant here.",
+    );
+  }
 
   if (!env.AI || typeof env.AI.run !== "function") {
     throw new ApiError(

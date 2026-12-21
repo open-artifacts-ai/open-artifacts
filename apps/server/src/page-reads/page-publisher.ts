@@ -6,12 +6,12 @@ import {
 } from "@oa/shared";
 import {
   hostedAiRosterEntry,
+  isEligibleForHostedAi,
   isHostedAiEnabled,
   isHostedAiIdentity,
 } from "../ai/identity.js";
 import { canConnect } from "../auth/agents.js";
 import { type ArtifactRow, accessLevel, callerOf } from "../auth/authz.js";
-import { isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { linkedFields } from "../services/agent-display.js";
@@ -28,7 +28,6 @@ import {
   roleKey,
 } from "../services/comment-agents.js";
 import type { CommentWho } from "../services/comments.js";
-import { isOutsideUser } from "../services/mention-guards.js";
 import { getUser } from "../services/users.js";
 import {
   type LinkedAgentOverrideRow,
@@ -49,9 +48,7 @@ async function hostedAiPageAgent(
   if (who.kind !== "user" || who.agent) return null;
   const viewer = await getUser(env, who.id);
   if (
-    !viewer ||
-    isGuestRole(viewer.role) ||
-    isOutsideUser(env, viewer) ||
+    !isEligibleForHostedAi(env, viewer) ||
     !(await isHostedAiEnabled(env, viewer))
   )
     return null;

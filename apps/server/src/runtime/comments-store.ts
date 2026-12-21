@@ -8,7 +8,12 @@ import {
   newId,
 } from "@oa/shared";
 import type { Approval } from "../ai/assistant-agent.js";
-import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
+import {
+  hostedAiParticipantKey,
+  isHostedAiAgentKey,
+  isHostedAiIdentity,
+  isHostedAiParticipantKey,
+} from "../ai/identity.js";
 import {
   COMMENTS_MAX_BYTES,
   COMMENTS_MAX_REPLIES,
@@ -1512,7 +1517,7 @@ export function refundEmail(
 }
 
 function isHostedAiRow(r: { key: string; identity: string | null }): boolean {
-  if (isHostedAiAgentKey(r.key)) return true;
+  if (isHostedAiParticipantKey(r.key)) return true;
   if (!r.identity) return false;
   try {
     return isHostedAiIdentity(JSON.parse(r.identity) as StoredIdentity);
@@ -1524,7 +1529,8 @@ function isHostedAiRow(r: { key: string; identity: string | null }): boolean {
 /**
  * Records the agents that joined a thread (#1900); one already there stays as
  * it was. #2035: one a person removed stays removed, unless this comment
- * @-mentions or asks it (`readd`).
+ * @-mentions or asks it (`readd`). #5586: hosted @Assistant participation is
+ * stored per `(thread_id, owner)` under `hosted:assistant:<userId>`.
  */
 export function addParticipants(
   sql: SqlStorage,
@@ -1532,21 +1538,27 @@ export function addParticipants(
   ps: StoredParticipant[],
 ): void {
   for (const p of ps) {
-    // Never resurrect a removed legacy-only @Assistant on a non-readd write (e.g. an in-flight error reply) (#5415).
+    const isHosted =
+      isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity);
+    const key = isHosted ? hostedAiParticipantKey(p.owner) : p.key;
+    // Never resurrect a removed @Assistant for this owner on a non-readd write
+    // (e.g. an in-flight error reply) (#5415, #5586).
     let initialRemoved = 0;
-    if (!p.readd && isHostedAiAgentKey(p.key)) {
+    if (!p.readd && isHosted) {
       const existingHosted = sql
         .exec<{ key: string; removed: number; identity: string | null }>(
-          "select key, removed, identity from comment_participants where thread_id = ?",
+          "select key, removed, identity from comment_participants where thread_id = ? and owner = ?",
           threadId,
+          p.owner,
         )
         .toArray()
         .filter((r) => isHostedAiRow(r));
-      const hasCanonical = existingHosted.some((r) =>
-        isHostedAiAgentKey(r.key),
-      );
-      if (
-        !hasCanonical &&
+      const authoritative =
+        existingHosted.find((r) => r.key === key) ??
+        existingHosted.find((r) => isHostedAiAgentKey(r.key));
+      if (authoritative) {
+        if (authoritative.removed === 1) initialRemoved = 1;
+      } else if (
         existingHosted.length > 0 &&
         existingHosted.every((r) => r.removed === 1)
       ) {
@@ -1558,7 +1570,7 @@ export function addParticipants(
        values (?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict (thread_id, key) do update set page = 0 where excluded.page = 0`,
       threadId,
-      p.key,
+      key,
       p.name,
       p.owner,
       p.namespace,
@@ -1573,14 +1585,27 @@ export function addParticipants(
         "update comment_participants set identity = ? where thread_id = ? and key = ? and identity is null",
         JSON.stringify(p.identity),
         threadId,
-        p.key,
+        key,
       );
-    if (p.readd)
-      sql.exec(
-        "update comment_participants set removed = 0 where thread_id = ? and key = ?",
-        threadId,
-        p.key,
-      );
+    if (p.readd) {
+      if (isHosted) {
+        const ownerHostedKeys = hostedAiKeysOf(sql, threadId, p.owner);
+        if (ownerHostedKeys.length > 0) {
+          sql.exec(
+            "update comment_participants set removed = 0 where thread_id = ? and owner = ? and key in (select value from json_each(?))",
+            threadId,
+            p.owner,
+            JSON.stringify(ownerHostedKeys),
+          );
+        }
+      } else {
+        sql.exec(
+          "update comment_participants set removed = 0 where thread_id = ? and key = ?",
+          threadId,
+          key,
+        );
+      }
+    }
   }
 }
 
@@ -1633,50 +1658,76 @@ export function participantsOf(
   return out;
 }
 
-function hostedAiKeysOf(sql: SqlStorage, threadId: string): string[] {
-  return sql
-    .exec<{ key: string; identity: string | null }>(
-      "select key, identity from comment_participants where thread_id = ?",
-      threadId,
-    )
-    .toArray()
-    .filter((r) => isHostedAiRow(r))
-    .map((r) => r.key);
+function hostedAiKeysOf(
+  sql: SqlStorage,
+  threadId: string,
+  owner?: string,
+): string[] {
+  const rows =
+    owner !== undefined
+      ? sql
+          .exec<{ key: string; identity: string | null }>(
+            "select key, identity from comment_participants where thread_id = ? and owner = ?",
+            threadId,
+            owner,
+          )
+          .toArray()
+      : sql
+          .exec<{ key: string; identity: string | null }>(
+            "select key, identity from comment_participants where thread_id = ?",
+            threadId,
+          )
+          .toArray();
+  return rows.filter((r) => isHostedAiRow(r)).map((r) => r.key);
 }
 
-/** Removes (or puts back) one participant (#2035). False when the thread has no such agent. */
+/** Removes (or puts back) one participant (#2035, #5586). False when the thread has no such agent. */
 export function setParticipantRemoved(
   sql: SqlStorage,
   threadId: string,
   key: string,
   removed: boolean,
+  owner?: string,
 ): boolean {
-  // Removing or restoring @Assistant updates every hosted-AI row in the thread atomically (#5415).
-  if (isHostedAiAgentKey(key)) {
-    const hostedKeys = hostedAiKeysOf(sql, threadId);
+  // Removing or restoring @Assistant updates every hosted-AI row for that owner atomically (#5415, #5586).
+  if (isHostedAiParticipantKey(key)) {
+    const hostedKeys = hostedAiKeysOf(sql, threadId, owner);
     if (hostedKeys.length === 0) return false;
-    sql.exec(
-      "update comment_participants set removed = ? where thread_id = ? and key in (select value from json_each(?))",
-      removed ? 1 : 0,
-      threadId,
-      JSON.stringify(hostedKeys),
-    );
+    if (owner !== undefined) {
+      sql.exec(
+        "update comment_participants set removed = ? where thread_id = ? and owner = ? and key in (select value from json_each(?))",
+        removed ? 1 : 0,
+        threadId,
+        owner,
+        JSON.stringify(hostedKeys),
+      );
+    } else {
+      sql.exec(
+        "update comment_participants set removed = ? where thread_id = ? and key in (select value from json_each(?))",
+        removed ? 1 : 0,
+        threadId,
+        JSON.stringify(hostedKeys),
+      );
+    }
     return true;
   }
   const row = sql
-    .exec<{ key: string; identity: string | null }>(
-      "select key, identity from comment_participants where thread_id = ? and key = ?",
+    .exec<{ key: string; owner: string; identity: string | null }>(
+      "select key, owner, identity from comment_participants where thread_id = ? and key = ?",
       threadId,
       key,
     )
     .toArray()[0];
   if (!row) return false;
   if (isHostedAiRow(row)) {
-    const hostedKeys = hostedAiKeysOf(sql, threadId);
+    if (owner !== undefined && row.owner !== owner) return false;
+    const targetOwner = owner ?? row.owner;
+    const hostedKeys = hostedAiKeysOf(sql, threadId, targetOwner);
     sql.exec(
-      "update comment_participants set removed = ? where thread_id = ? and key in (select value from json_each(?))",
+      "update comment_participants set removed = ? where thread_id = ? and owner = ? and key in (select value from json_each(?))",
       removed ? 1 : 0,
       threadId,
+      targetOwner,
       JSON.stringify(hostedKeys),
     );
     return true;
@@ -1760,7 +1811,8 @@ export function takeThreadReply(
       ? (JSON.parse(r.identity) as StoredIdentity)
       : undefined;
     // Assistant runs directly on the hosted runtime. Its replies spend no reply quota and need no hold.
-    if (isHostedAiAgentKey(r.key) || isHostedAiIdentity(identity)) continue;
+    if (isHostedAiParticipantKey(r.key) || isHostedAiIdentity(identity))
+      continue;
     sql.exec(
       `insert into comment_reply_notices (thread_id, key, last_at, prev_at, n) values (?, ?, ?, null, 1)
        on conflict (thread_id, key) do update set prev_at = last_at, last_at = excluded.last_at, n = n + 1`,

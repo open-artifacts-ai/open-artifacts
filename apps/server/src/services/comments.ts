@@ -47,10 +47,13 @@ import type { Approval } from "../ai/assistant-agent.js";
 import { assistant } from "../ai/assistant-stub.js";
 import {
   hostedAiAgentAttr,
+  hostedAiParticipantKey,
   hostedAiRosterEntry,
+  isEligibleForHostedAi,
   isHostedAiAgentKey,
   isHostedAiEnabled,
   isHostedAiIdentity,
+  isHostedAiParticipantKey,
 } from "../ai/identity.js";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -689,7 +692,7 @@ const currentName = (
 ): string => {
   if (
     isHostedAiIdentity(p.identity) ||
-    (p.key !== undefined && isHostedAiAgentKey(p.key))
+    (p.key !== undefined && isHostedAiParticipantKey(p.key))
   ) {
     return HOSTED_AI_AGENT_NAME;
   }
@@ -1003,38 +1006,48 @@ async function legacyRoleCtx(
 }
 
 /**
- * #5253: canonicalizes `@Assistant` participant rows to `HOSTED_AI_AGENT_KEY`
- * and deduplicates legacy hashed-key rows alongside `"hosted:assistant"`.
+ * #5253, #5586: scopes `@Assistant` thread participants strictly to `viewerId`,
+ * canonicalizes the viewer's own entry to `HOSTED_AI_AGENT_KEY`, and
+ * deduplicates legacy hashed/canonical rows without exposing another member's
+ * `@Assistant` participation.
  */
 function dedupeHostedAiParticipants<
   T extends StoredParticipant & { removed?: boolean },
->(ps: readonly T[]): T[] {
-  const canonical = ps.find((p) => isHostedAiAgentKey(p.key));
-  const anyHostedActive = canonical
-    ? !canonical.removed
-    : ps.some(
-        (p) =>
-          (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) &&
-          !p.removed,
-      );
+>(ps: readonly T[], viewerId: string | null): T[] {
+  const viewerHosted =
+    viewerId !== null
+      ? ps.filter(
+          (p) =>
+            p.owner === viewerId &&
+            (isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity)),
+        )
+      : [];
+  const scopedKey = viewerId !== null ? hostedAiParticipantKey(viewerId) : null;
+  const authoritative =
+    (scopedKey ? viewerHosted.find((p) => p.key === scopedKey) : undefined) ??
+    viewerHosted.find((p) => isHostedAiAgentKey(p.key));
+  const anyHostedActive = authoritative
+    ? !authoritative.removed
+    : viewerHosted.some((p) => !p.removed);
   let emittedHosted = false;
   const out: T[] = [];
   for (const p of ps) {
     const isHosted =
-      isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity);
+      isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity);
     if (!isHosted) {
       out.push(p);
       continue;
     }
-    if (canonical && p !== canonical) continue;
+    if (viewerId === null || p.owner !== viewerId) continue;
+    if (authoritative && p !== authoritative) continue;
     if (emittedHosted) continue;
     emittedHosted = true;
     const next = isHostedAiAgentKey(p.key)
       ? p
       : { ...p, key: HOSTED_AI_AGENT_KEY };
-    // Never resurrect a canonical removed row from a stale legacy duplicate (#5415).
+    // Never resurrect a removed authoritative row from a stale legacy duplicate (#5415).
     out.push(
-      !canonical && anyHostedActive && next.removed
+      !authoritative && anyHostedActive && next.removed
         ? { ...next, removed: false }
         : next,
     );
@@ -1042,15 +1055,9 @@ function dedupeHostedAiParticipants<
   return out;
 }
 
-// Assistant is shared, but each member's mute is private.
+// Each member may mute only their own participating agents (including their own @Assistant).
 function muteableBy(p: ParticipantRow, userId: string) {
-  return (
-    !!p.identity &&
-    !roleIdFromKey(p.key) &&
-    (p.owner === userId ||
-      isHostedAiAgentKey(p.key) ||
-      isHostedAiIdentity(p.identity))
-  );
+  return !!p.identity && !roleIdFromKey(p.key) && p.owner === userId;
 }
 
 /** #2035: an agent a thread's replies reach, as a member sees it. */
@@ -1212,8 +1219,16 @@ async function threadViews(
         ),
       )
     : new Map<string, ParticipantRow[]>();
-  // #2174: removed agents are listed too (marked), for members only.
-  const rows = (t: StoredThread) => roster.get(t.id) ?? [];
+  // #2174, #5586: removed agents are listed too (marked), for members only;
+  // hosted @Assistant rows are strictly scoped to the current viewer.
+  const visibleRoster = new Map<string, ParticipantRow[]>();
+  for (const t of threads) {
+    visibleRoster.set(
+      t.id,
+      dedupeHostedAiParticipants(roster.get(t.id) ?? [], viewer.userId),
+    );
+  }
+  const rows = (t: StoredThread) => visibleRoster.get(t.id) ?? [];
   for (const t of threads) for (const p of rows(t)) ids.add(p.owner);
   const users = await ctxFor(
     env,
@@ -1236,25 +1251,28 @@ async function threadViews(
     threads.some((t) => rows(t).some((p) => muteableBy(p, viewerId)))
       ? (await mutedSet(env, viewerId)).agents
       : new Set<string>();
-  const out: Thread[] = threads.map((t) => ({
-    id: t.id,
-    anchor: t.anchor,
-    version: t.version,
-    status: t.status,
-    resolvedBy: t.resolvedBy
-      ? authorView(t.resolvedBy, viewer, users, t.resolvedAt)
-      : null,
-    resolvedAt: t.resolvedAt,
-    createdAt: t.createdAt,
-    comments: t.comments.map((c) => commentOf(c, viewer, users)),
-    ...(rows(t).length
-      ? {
-          agents: dedupeHostedAiParticipants(rows(t))
-            .filter((p) => !shadowedByRole(p, rows(t), users))
-            .map((p) => threadAgentView(p, viewer, users, muted)),
-        }
-      : {}),
-  }));
+  const out: Thread[] = threads.map((t) => {
+    const visible = rows(t);
+    return {
+      id: t.id,
+      anchor: t.anchor,
+      version: t.version,
+      status: t.status,
+      resolvedBy: t.resolvedBy
+        ? authorView(t.resolvedBy, viewer, users, t.resolvedAt)
+        : null,
+      resolvedAt: t.resolvedAt,
+      createdAt: t.createdAt,
+      comments: t.comments.map((c) => commentOf(c, viewer, users)),
+      ...(visible.length
+        ? {
+            agents: visible
+              .filter((p) => !shadowedByRole(p, visible, users))
+              .map((p) => threadAgentView(p, viewer, users, muted)),
+          }
+        : {}),
+    };
+  });
   await withDecisionRouting(
     env,
     viewer,
@@ -1805,7 +1823,7 @@ const identityFace = (
       : p.identity;
   const isHosted =
     isHostedAiIdentity(id) ||
-    (p.key !== undefined && isHostedAiAgentKey(p.key));
+    (p.key !== undefined && isHostedAiParticipantKey(p.key));
   if (!id) return isHosted ? { hosted: true as const } : {};
   const f = partyIdentityFace(
     { name: p.name, owner: p.owner, identity: id },
@@ -2068,7 +2086,7 @@ const commentOfRaw = (
   const author = authorView(c.author, viewer, users, c.createdAt);
   // Older replies can carry a spurious offline notice for Assistant.
   const notified = c.notified?.filter(
-    (m) => !isHostedAiAgentKey(m.key) && !isHostedAiIdentity(m.identity),
+    (m) => !isHostedAiParticipantKey(m.key) && !isHostedAiIdentity(m.identity),
   );
   const shown = (c.mentions ?? []).map((m) =>
     agentName(
@@ -3373,12 +3391,7 @@ async function resolveExtras(
     if (a || !viewerId) return a;
     if (isHostedAiAgentKey(key)) {
       const u = await getUser(env, viewerId);
-      if (
-        !u ||
-        isGuestUser(u) ||
-        isOutsideUser(env, u) ||
-        !(await isHostedAiEnabled(env, u))
-      )
+      if (!isEligibleForHostedAi(env, u) || !(await isHostedAiEnabled(env, u)))
         return;
       return {
         ...hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"),
@@ -4323,7 +4336,8 @@ async function threadReply(
     let outside: boolean | undefined;
     for (const p of due) {
       // Older runtimes can still return Assistant. Release any hold below.
-      if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) continue;
+      if (isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity))
+        continue;
       if (shadowedByRole(p, roleScope, lctx)) continue;
       if (p.owner !== c.author.ref) {
         if (!typed) continue;
@@ -5374,22 +5388,28 @@ export async function ownThreadAgentIdentity(
   userId: string,
 ): Promise<{ identityId: string; name: string } | null> {
   if (roleIdFromKey(key)) return null;
+  if (isHostedAiParticipantKey(key) && !isHostedAiAgentKey(key)) return null;
   const rows = new Map(
     await call(() =>
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
     ),
   );
   const threadRows = rows.get(threadId) ?? [];
-  const p =
-    threadRows.find((x) => x.key === key) ??
-    (isHostedAiAgentKey(key)
-      ? threadRows.find((x) => isHostedAiIdentity(x.identity))
-      : undefined);
+  const isUserHosted = (x: ParticipantRow) =>
+    x.owner === userId &&
+    (isHostedAiParticipantKey(x.key) || isHostedAiIdentity(x.identity));
+  const p = isHostedAiAgentKey(key)
+    ? (threadRows.find(
+        (x) => isUserHosted(x) && x.key === hostedAiParticipantKey(userId),
+      ) ??
+      threadRows.find((x) => isUserHosted(x) && isHostedAiAgentKey(x.key)) ??
+      threadRows.find((x) => isUserHosted(x)))
+    : threadRows.find((x) => x.key === key);
   if (!p?.identity || !muteableBy(p, userId)) return null;
-  if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
+  if (isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity)) {
+    if (p.owner !== userId) return null;
     const member = await getUser(env, userId);
-    if (!member || isGuestUser(member) || isOutsideUser(env, member))
-      return null;
+    if (!isEligibleForHostedAi(env, member)) return null;
   }
   return { identityId: p.identity.identityId, name: p.name };
 }
@@ -5449,7 +5469,13 @@ export async function artifactAgents(
       ...(st ? { askState: st } : {}),
     });
   }
-  if (opts?.includeHostedAi && !masked && viewerId !== null && !outside) {
+  if (
+    opts?.includeHostedAi &&
+    !masked &&
+    viewerId !== null &&
+    !outside &&
+    isEligibleForHostedAi(env, await getUser(env, viewerId))
+  ) {
     out.push(hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"));
   }
   return out;
@@ -5856,42 +5882,49 @@ export async function setThreadAgent(
 ): Promise<void> {
   if (outsider(viewer) || viewer.userId === null)
     throw new ApiError("forbidden", "Only members can change who is notified");
+  // Never accept internal per-user hosted storage keys directly on the wire (#5586).
+  if (isHostedAiParticipantKey(key) && !isHostedAiAgentKey(key))
+    throw new ApiError("not_found", "Not found");
   const rows = new Map(
     await call(() =>
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
     ),
   );
   const threadRows = rows.get(threadId) ?? [];
-  const p =
-    threadRows.find((x) => x.key === key) ??
-    (isHostedAiAgentKey(key)
-      ? threadRows.find((x) => isHostedAiIdentity(x.identity))
-      : undefined);
+  const viewerId = viewer.userId;
+  const isViewerHosted = (x: ParticipantRow) =>
+    x.owner === viewerId &&
+    (isHostedAiParticipantKey(x.key) || isHostedAiIdentity(x.identity));
+  const p = isHostedAiAgentKey(key)
+    ? (threadRows.find(
+        (x) => isViewerHosted(x) && x.key === hostedAiParticipantKey(viewerId),
+      ) ??
+      threadRows.find((x) => isViewerHosted(x) && isHostedAiAgentKey(x.key)) ??
+      threadRows.find((x) => isViewerHosted(x)))
+    : threadRows.find((x) => x.key === key);
   if (!p) throw new ApiError("not_found", "Not found");
-  const isHosted = isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity);
-  const authRow = isHosted
-    ? (threadRows.find((x) => isHostedAiAgentKey(x.key)) ??
-      threadRows.find((x) => isHostedAiIdentity(x.identity)) ??
-      p)
-    : p;
-  if (!(viewer.owner === true || viewer.userId === authRow.owner))
+  const isHosted =
+    isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity);
+  if (isHosted) {
+    // Hosted @Assistant participation is strictly per-user (#5586):
+    // a member (even the artifact owner) may only mutate their own participation,
+    // never expose or mutate another teammate's.
+    if (p.owner !== viewerId) throw new ApiError("not_found", "Not found");
+  } else if (!(viewer.owner === true || viewerId === p.owner)) {
     throw new ApiError(
       "forbidden",
       "Only the person whose agent it is, or the artifact's owner, can change this",
     );
+  }
   const targets = [p];
-  if (removed && roleIdFromKey(p.key)) {
+  if (removed && !isHosted && roleIdFromKey(p.key)) {
     const lctx = await legacyRoleCtx(env, threadRows);
     for (const s of threadRows)
       if (s.key !== p.key && shadowedByRole(s, [p], lctx)) targets.push(s);
   }
   if (isHosted) {
-    // setParticipantRemoved updates all canonical and legacy hosted-AI rows atomically in one RPC (#5415).
     targets.length = 0;
-    targets.push({
-      ...p,
-      key: isHostedAiAgentKey(key) ? HOSTED_AI_AGENT_KEY : p.key,
-    });
+    targets.push({ ...p, key: HOSTED_AI_AGENT_KEY });
   }
   for (const t of targets)
     await call(() =>
@@ -5899,10 +5932,10 @@ export async function setThreadAgent(
         threadId,
         key: t.key,
         removed,
+        ...(isHosted ? { owner: viewerId } : {}),
       }),
     );
-  if (!removed || isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity))
-    return;
+  if (!removed || isHosted) return;
   const w = Promise.all(
     targets.map((t) => withdrawHeldFor(env, artifactId, threadId, t)),
   ).then(() => undefined);

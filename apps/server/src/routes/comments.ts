@@ -29,6 +29,7 @@ import { z } from "zod";
 import { scheduleHostedAiCommentReply } from "../ai/dispatch.js";
 import {
   bodyMentionsHostedAi,
+  isEligibleForHostedAi,
   isHostedAiAgentKey,
   isHostedAiEnabled,
 } from "../ai/identity.js";
@@ -867,9 +868,7 @@ export function mountComments(app: AppType): void {
         : who;
     const user = c.var.user;
     const eligibleForHostedAi =
-      Boolean(user) &&
-      !c.var.tokenId &&
-      Boolean(user && !isGuestUser(user) && !isOutsideUser(c.env, user));
+      !c.var.tokenId && isEligibleForHostedAi(c.env, user);
     const explicitHostedMention = (raw.data.mentions ?? []).some((m) =>
       isHostedAiAgentKey(m.key),
     );
@@ -984,10 +983,7 @@ export function mountComments(app: AppType): void {
       : raw.data.mentions?.filter((m) => !isHostedAiAgentKey(m.key));
     const user = c.var.user;
     const eligibleForHostedAi =
-      selected &&
-      Boolean(user) &&
-      !c.var.tokenId &&
-      Boolean(user && !isGuestUser(user) && !isOutsideUser(c.env, user));
+      selected && !c.var.tokenId && isEligibleForHostedAi(c.env, user);
     const explicitHostedMention = (rawMentions ?? []).some((m) =>
       isHostedAiAgentKey(m.key),
     );
@@ -1457,8 +1453,7 @@ export function mountComments(app: AppType): void {
     } = await open(c, "comments.read");
     const user = c.var.user;
     const includeHostedAi =
-      user !== null &&
-      !isGuestRole(user.role) &&
+      isEligibleForHostedAi(c.env, user) &&
       (await isHostedAiEnabled(c.env, user, execCtx(c)));
     if (modOf(cw, level, artifact)) {
       return c.json(

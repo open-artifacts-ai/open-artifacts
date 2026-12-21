@@ -17,7 +17,7 @@ import {
   planOfMember,
   publishTarget,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { can, capsReads } from "../auth/policy.js";
 import { requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -39,10 +39,13 @@ import {
   type CommentWho,
   listThread,
 } from "../services/comments.js";
-import { isOutsideUser } from "../services/mention-guards.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type BusPeerMessage, busCaller } from "./bus.js";
-import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
+import {
+  hostedAiAgentAttr,
+  isEligibleForHostedAi,
+  isHostedAiEnabled,
+} from "./identity.js";
 import {
   type HostedAiStatusUpdate,
   runHostedAiTurn,
@@ -196,7 +199,7 @@ export async function runHostedAiAsk(args: {
   now?: () => number;
 }): Promise<HostedAiAskResult> {
   const { env, user, caller, proof, input, exec, meter, now } = args;
-  if (isGuestRole(user.role) || isOutsideUser(env, user)) {
+  if (!isEligibleForHostedAi(env, user)) {
     throw new ApiError(
       "forbidden",
       "Only team members can invoke @Assistant here.",
@@ -362,7 +365,7 @@ export async function runHostedAiDraft(args: {
   now?: () => number;
 }): Promise<HostedAiDraftResult> {
   const { env, user, caller, input, exec, meter, now } = args;
-  if (isGuestRole(user.role) || isOutsideUser(env, user)) {
+  if (!isEligibleForHostedAi(env, user)) {
     throw new ApiError(
       "forbidden",
       "Only team members can draft with @Assistant.",

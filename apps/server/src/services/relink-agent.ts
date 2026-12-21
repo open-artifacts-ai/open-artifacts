@@ -7,14 +7,16 @@ import {
   isId,
   type RelinkAgentBody,
 } from "@oa/shared";
-import { isHostedAiAgentKey, isHostedAiEnabled } from "../ai/identity.js";
-import { isGuestRole } from "../auth/policy.js";
+import {
+  isEligibleForHostedAi,
+  isHostedAiAgentKey,
+  isHostedAiEnabled,
+} from "../ai/identity.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { writeLinkedAgentOverride } from "../page-reads/index.js";
 import { agentIdentityOf } from "./bus.js";
 import { agentRoster } from "./comment-agents.js";
-import { isOutsideUser } from "./mention-guards.js";
 
 export async function relinkAgent(
   env: Env,
@@ -42,8 +44,7 @@ export async function relinkAgent(
 
   if (isHostedAiAgentKey(body.agentKey)) {
     if (
-      isGuestRole(user.role) ||
-      isOutsideUser(env, user) ||
+      !isEligibleForHostedAi(env, user) ||
       !(await isHostedAiEnabled(env, user, ctx))
     ) {
       throw new ApiError(

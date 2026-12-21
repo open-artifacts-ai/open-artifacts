@@ -9,10 +9,13 @@ import {
   HOSTED_AI_IDENTITY_KIND,
   HOSTED_AI_IDENTITY_NAMESPACE,
   HOSTED_AI_SELF_HOSTED_ATTRIBUTION_PRODUCT,
+  type Member,
 } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import type { AgentAttr } from "../services/agent-usage.js";
+import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 
 /** Maps known Workers AI model IDs to their server-verified display attribution. */
 export function hostedAiAttributionLabel(
@@ -46,9 +49,47 @@ export function hostedAiAgentAttr(
   };
 }
 
+/** Prefix for per-user hosted @Assistant participant storage keys (#5586). */
+export const HOSTED_AI_PARTICIPANT_KEY_PREFIX =
+  `${HOSTED_AI_AGENT_KEY}:` as const;
+
+/** Per-user storage key for hosted @Assistant thread participation (#5586). */
+export function hostedAiParticipantKey(userId: string): string {
+  return `${HOSTED_AI_PARTICIPANT_KEY_PREFIX}${userId}`;
+}
+
 /** True when `key` identifies the canonical built-in hosted agent (`hosted:assistant`). */
 export function isHostedAiAgentKey(key: string): boolean {
   return key === HOSTED_AI_AGENT_KEY;
+}
+
+/**
+ * True when `key` identifies a hosted @Assistant participant storage row
+ * (either the legacy canonical `"hosted:assistant"` or per-user
+ * `"hosted:assistant:<userId>"`).
+ */
+export function isHostedAiParticipantKey(key: string): boolean {
+  return (
+    key === HOSTED_AI_AGENT_KEY ||
+    key.startsWith(HOSTED_AI_PARTICIPANT_KEY_PREFIX)
+  );
+}
+
+/**
+ * Whether `user` is an eligible billed/team member for built-in `@Assistant`:
+ * active team role, not a guest, not an outside member, and `canConnect(user)`
+ * (blocks restricted manual/synced members and suspended accounts) (#5586).
+ */
+export function isEligibleForHostedAi(
+  env: Env,
+  user: Member | null | undefined,
+): user is Member {
+  return (
+    !!user &&
+    !isGuestUser(user) &&
+    !isOutsideUser(env, user) &&
+    canConnect(user)
+  );
 }
 
 /** True when an agent identity record belongs to the server-verified hosted agent. */
