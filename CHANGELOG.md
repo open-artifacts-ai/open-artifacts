@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.581.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.580.0...v0.581.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind own-thread comment corrections to an observed revision ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5501](https://github.com/open-artifacts-ai/open-artifacts/issues/5501)) ([45c6d13](https://github.com/open-artifacts-ai/open-artifacts/commit/45c6d133d24c4f7a73fd560e1baaf724e259878f))
+
 ## [0.580.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.579.0...v0.580.0) (2026-12-21)
 
 
