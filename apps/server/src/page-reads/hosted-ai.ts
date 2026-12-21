@@ -77,7 +77,15 @@ export function assistantRestoreTarget(proof: PageProof<"restore">) {
   const a = proof.artifact;
   // A prior page could run code with the current page’s capabilities.
   // Never apply this plain version approval to a privileged page.
-  const caps = CapabilitiesSchema.strict().parse(JSON.parse(a.capabilities));
+  let caps;
+  try {
+    caps = CapabilitiesSchema.strict().safeParse(
+      JSON.parse(a.capabilities),
+    ).data;
+  } catch {
+    return false;
+  }
+  if (!caps || a.archived !== 0) return false;
   return (
     !caps.agent &&
     !caps.viewer &&
