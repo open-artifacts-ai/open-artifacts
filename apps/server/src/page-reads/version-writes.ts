@@ -1595,6 +1595,9 @@ export async function publishNative(
       .prepare("select 1 from artifacts where id = ? and deleted_at is null")
       .bind(id)
       .first();
+    // A non-version predicate (ownership, expiry, metadata) can also
+    // refuse this exact undo. No version was committed.
+    if (live && design?.assistantUndoId) throw notFound();
     if (live && assistantCaller) throw changed();
     if (live && sealedPage) throw memoryShapeRefusal();
     if (live)
