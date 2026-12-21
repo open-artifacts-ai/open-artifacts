@@ -6,12 +6,12 @@ import {
   type BillingUrl,
   type BillingUsage,
   isAiCreditPackUsd,
-  isId,
   R,
 } from "@oa/shared";
 import { z } from "zod";
 import {
   AssignCredits,
+  allocationAccess,
   allocationPage,
   assignCredits,
   assignmentStatus,
@@ -172,22 +172,21 @@ export function mountBilling(app: AppType): void {
       !orgCan(user, "billing.allocate", { cap: capOfCaller(caller(c)) })
     )
       throw new ApiError("not_found", "Not found");
+    c.header("cache-control", "private, no-store");
     return { user, epoch };
   }
   app.get(R.billingAiAllocations, async (c) => {
     const actor = allocationOwner(c);
     const { after, requestId } = c.req.query();
-    c.header("cache-control", "private, no-store");
     if (requestId !== undefined)
       return c.json({
         receipt: await assignmentStatus(c.env, actor, requestId),
       });
-    if (after !== undefined && !isId(after))
-      throw new ApiError("bad_request", "Invalid cursor.");
     return c.json(await allocationPage(c.env, actor, after));
   });
   app.post(R.billingAiAllocations, async (c) => {
     const actor = allocationOwner(c);
+    await allocationAccess(c.env, actor);
     const input = await jsonBody(c, AssignCredits);
     return c.json({ receipt: await assignCredits(c.env, actor, input) });
   });

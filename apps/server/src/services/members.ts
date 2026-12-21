@@ -689,6 +689,19 @@ const REVOKE_PATS = `update tokens set revoked_at = ?2
 const STATUS_OF = "select status from users where id = ?1";
 // Append to each membership batch after its guarded update and audit.
 // Recheck the resulting row, including when a protected owner stayed active.
+// #5579. Only release earmarks when the guarded membership change
+// actually leaves this member ineligible. Pending prepaid holds remain
+// backed until they settle, expire or are cancelled.
+export const RELEASE_CREDITS = `update ai_credit_allocations
+  set remaining_micro_usd=0, revision='released'
+  where user_id in (select value from json_each(?1)) and revision != 'released'
+    and exists (select 1 from users u where u.id=ai_credit_allocations.user_id
+      and (u.status != 'active' or u.role = 'guest' or u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
+export const RELEASE_RESTRICTED_CREDITS = `update ai_credit_allocations
+  set remaining_micro_usd=0, revision='released'
+  where revision != 'released' and exists (select 1 from users u where u.id=ai_credit_allocations.user_id
+    and (u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
+
 export const REVOKE_WATCHES = `update assistant_watches set state='access'
   where state='watching' and owner in (select value from json_each(?1))
     and exists (select 1 from users u where u.id = assistant_watches.owner
@@ -787,6 +800,7 @@ export async function setUserStatus(
     stmt(env.DB, STATUS_OF).bind(userId),
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
     stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([userId])),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([userId])),
     ...(recycled ? blockRecycledOwnerEmail(env, userId, recycled) : []),
   ]);
   const out = batch.slice(roleAudit.length);
@@ -922,6 +936,7 @@ export async function patchMember(
     // member no longer is (P3 T9).
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
     stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   const out = results[pin.length + 2]?.results[0] as
     | Parameters<typeof toMember>[0]
@@ -1126,6 +1141,7 @@ export async function restoreMember(
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
     stmt(env.DB, RESTORED).bind(id),
     stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   const r = out[3]?.results[0] as
     | (Parameters<typeof toMember>[0] & { status: string } & MemberExtrasRow)
@@ -1180,6 +1196,7 @@ export async function reviveFromSync(
     }),
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
     stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   if (!out[0]?.meta.changes) return false;
   // Belt and braces: nothing they held before survives the epoch bump.

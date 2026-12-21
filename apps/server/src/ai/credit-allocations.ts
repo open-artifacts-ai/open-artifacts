@@ -9,9 +9,9 @@ import {
 } from "@oa/shared";
 import { z } from "zod";
 import { callerOf, capOfCaller } from "../auth/authz.js";
+import { authConfig } from "../auth/config.js";
 import { isOwnerRole, orgCan } from "../auth/policy.js";
 import { billingOn, CHECK_KEY, PLAN_KEY, planOfRaw } from "../billing/plan.js";
-import { BILLED_MEMBER } from "../billing/seats.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
@@ -19,7 +19,7 @@ import { allocationAuditId, audit, userActor } from "../services/audit.js";
 import { getUserWithEpoch } from "../services/users.js";
 import { sha256Hex } from "../util/crypto.js";
 import { DEFAULT_CREDIT_SCOPE } from "./credits.js";
-import { memberCreditsEnabled } from "./member-credits.js";
+import { CREDIT_MEMBER, memberCreditsEnabled } from "./member-credits.js";
 
 const scope = DEFAULT_CREDIT_SCOPE;
 const hidden = () => new ApiError("not_found", "Not found");
@@ -41,7 +41,7 @@ type Actor = { user: Member; epoch: number };
 const PLAN = `(SELECT value FROM settings WHERE key='${PLAN_KEY}')`;
 const CHECK = `(SELECT value FROM settings WHERE key='${CHECK_KEY}')`;
 
-async function owner(env: Env, actor: Actor) {
+export async function allocationAccess(env: Env, actor: Actor) {
   if (
     !billingOn(env) ||
     !isOwnerRole(actor.user.role) ||
@@ -76,16 +76,24 @@ async function owner(env: Env, actor: Actor) {
 
 // Pre-rollout pooled requests can still settle against the account. Wait
 // until they drain before accepting an owner assignment.
+// Losing a seat returns its unspent share immediately. Only active holds
+// survive. Their unused portion becomes available on release or expiry.
+const HELD = `COALESCE((SELECT SUM(r.held_prepaid_micro_usd)
+  FROM ai_credit_reservations r WHERE r.scope_id=?1 AND r.user_id=a.user_id
+    AND r.state='active' AND r.expires_at>?2),0)`;
 const AVAILABLE = `CASE WHEN EXISTS(
   SELECT 1 FROM ai_credit_reservations
   WHERE scope_id=?1 AND state='active' AND expires_at>?2 AND member_limit_micro_usd IS NULL
 ) THEN 0 ELSE MAX(0,
   COALESCE((SELECT prepaid_balance_micro_usd FROM ai_credit_accounts WHERE scope_id=?1),0) -
-  COALESCE((SELECT SUM(remaining_micro_usd) FROM ai_credit_allocations WHERE scope_id=?1),0))
+  COALESCE((SELECT SUM(CASE WHEN a.revision='released' THEN ${HELD}
+      ELSE a.remaining_micro_usd END) FROM ai_credit_allocations a WHERE a.scope_id=?1),0))
 END`;
-const ELIGIBLE = `${BILLED_MEMBER} AND erased_at IS NULL AND erase_claimed_at IS NULL
-  AND NOT (EXISTS(SELECT 1 FROM directory_state WHERE key='sync.state' AND value='customer_mismatch')
-    AND EXISTS(SELECT 1 FROM identities WHERE user_id=users.id AND provider='google' AND directory_bound=1))`;
+// Match isOutsideUser for normalized user addresses. Owners and admins
+// can use Assistant even when the workspace restricts member domains.
+const eligible = (param: string) => `${CREDIT_MEMBER} AND
+  (role IN ('owner','admin') OR ${param}='[]' OR
+    substr(email,instr(email,'@')+1) IN (SELECT value FROM json_each(${param})))`;
 
 interface Recipient {
   id: string;
@@ -95,10 +103,12 @@ interface Recipient {
   remainingMicroUsd: number;
   revision: string | null;
 }
-const recipientSql = `SELECT users.id AS id, COALESCE(display_name,name) AS name, email,
+const recipientSql = (
+  param: string,
+) => `SELECT users.id AS id, COALESCE(display_name,name) AS name, email,
   session_epoch AS epoch, COALESCE(a.remaining_micro_usd,0) AS remainingMicroUsd, a.revision
   FROM users LEFT JOIN ai_credit_allocations a ON a.scope_id=?1 AND a.user_id=users.id
-  WHERE ${ELIGIBLE}`;
+  WHERE ${eligible(param)}`;
 
 function revision(row: Recipient, free: number) {
   return sha256Hex(
@@ -114,17 +124,22 @@ function revision(row: Recipient, free: number) {
   );
 }
 
-export async function allocationPage(env: Env, actor: Actor, after = "") {
-  await owner(env, actor);
+export async function allocationPage(env: Env, actor: Actor, after?: string) {
+  await allocationAccess(env, actor);
+  if (after !== undefined && !isId(after))
+    throw new ApiError("bad_request", "Invalid cursor.");
   const [funds, people] = await env.DB.batch([
-    env.DB.prepare(`SELECT ${AVAILABLE} AS free`).bind(scope, Date.now()),
     env.DB.prepare(
-      `${recipientSql} AND users.id>?2 ORDER BY users.id LIMIT 51`,
-    ).bind(scope, after),
+      `SELECT ${AVAILABLE} AS free, COALESCE((SELECT prepaid_balance_micro_usd FROM ai_credit_accounts WHERE scope_id=?1),0) AS total`,
+    ).bind(scope, Date.now()),
+    env.DB.prepare(
+      `${recipientSql("?3")} AND users.id>?2 ORDER BY users.id LIMIT 51`,
+    ).bind(scope, after ?? "", JSON.stringify(authConfig(env).domains)),
   ]);
-  const free = (funds.results[0] as { free: number }).free;
+  const { free, total } = funds.results[0] as { free: number; total: number };
   const rows = people.results as unknown as Recipient[];
   return {
+    prepaidBalanceMicroUsd: total,
     unassignedMicroUsd: free,
     next: rows.length > 50 ? rows[49]?.id : null,
     members: await Promise.all(
@@ -154,13 +169,13 @@ export async function assignmentStatus(
   actor: Actor,
   requestId: string,
 ) {
-  await owner(env, actor);
+  await allocationAccess(env, actor);
   if (!isId(requestId)) throw hidden();
   return receipt(env, actor, await allocationAuditId(actor.user.id, requestId));
 }
 
 export async function assignCredits(env: Env, actor: Actor, input: Assignment) {
-  const raw = await owner(env, actor);
+  const raw = await allocationAccess(env, actor);
   const parsed = AssignCredits.safeParse(input);
   if (!parsed.success)
     throw new ApiError("bad_request", "Invalid credit assignment.");
@@ -168,9 +183,9 @@ export async function assignCredits(env: Env, actor: Actor, input: Assignment) {
   const receiptId = await allocationAuditId(actor.user.id, requestId);
   const now = Date.now();
   const row = await env.DB.prepare(
-    `SELECT r.*, ${AVAILABLE} AS free FROM (${recipientSql} AND users.id=?3) r`,
+    `SELECT r.*, ${AVAILABLE} AS free FROM (${recipientSql("?4")} AND users.id=?3) r`,
   )
-    .bind(scope, now, memberId)
+    .bind(scope, now, memberId, JSON.stringify(authConfig(env).domains))
     .first<Recipient & { free: number }>();
   const amount = credits * MICRO_USD_PER_AI_CREDIT;
   if (
@@ -185,9 +200,11 @@ export async function assignCredits(env: Env, actor: Actor, input: Assignment) {
         SELECT ?1,?3,?4,?5,?2 WHERE ${AVAILABLE}=?6
           AND NOT EXISTS(SELECT 1 FROM audit_events WHERE id=?7)
           AND ${PLAN} IS ?8 AND ${CHECK} IS ?9
-          AND EXISTS(SELECT 1 FROM users WHERE id=?10 AND role='owner' AND session_epoch=?11 AND ${ELIGIBLE})
+          AND EXISTS(SELECT 1 FROM users WHERE id=?10 AND role='owner' AND session_epoch=?11 AND ${CREDIT_MEMBER})
           AND EXISTS(SELECT 1 FROM users WHERE id=?3 AND session_epoch=?12 AND email=?13
-            AND COALESCE(display_name,name)=?14 AND ${ELIGIBLE})
+            AND COALESCE(display_name,name)=?14 AND ${eligible("?16")})
+          AND NOT EXISTS(SELECT 1 FROM ai_credit_allocations a
+            WHERE a.scope_id=?1 AND a.user_id=?3 AND a.revision='released' AND ${HELD}>0)
           AND (SELECT revision FROM ai_credit_allocations WHERE scope_id=?1 AND user_id=?3) IS ?15
         ON CONFLICT(scope_id,user_id) DO UPDATE SET
           remaining_micro_usd=remaining_micro_usd+excluded.remaining_micro_usd,
@@ -207,6 +224,7 @@ export async function assignCredits(env: Env, actor: Actor, input: Assignment) {
         row.email,
         row.name,
         row.revision,
+        JSON.stringify(authConfig(env).domains),
       ),
       audit(
         env,

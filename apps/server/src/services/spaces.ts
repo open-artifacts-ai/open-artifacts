@@ -90,6 +90,8 @@ import {
 } from "./inbox-items.js";
 import {
   getSettings,
+  RELEASE_CREDITS,
+  RELEASE_RESTRICTED_CREDITS,
   REVOKE_RESTRICTED_WATCHES,
   REVOKE_WATCHES,
   statusOf,
@@ -1786,6 +1788,7 @@ export async function putRestrictedGroup(
     stmt(env.DB, RESTRICTABLE_MEMBERS).bind(groupId, revokeFanoutCap(env) + 1),
     stmt(env.DB, RESTRICTED_LIST).bind(groupId),
     stmt(env.DB, REVOKE_RESTRICTED_WATCHES),
+    stmt(env.DB, RELEASE_RESTRICTED_CREDITS),
   ]);
   await revokeUsersLive(env, idsOf(out[3]), "restricted", ctx);
   // Only a newly restricted group needs its members read now.
@@ -1870,6 +1873,7 @@ export async function setMemberRestricted(
     ),
     stmt(env.DB, MEMBER_WITH_RESTRICTION).bind(userId),
     stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([userId])),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([userId])),
   ]);
   if (on) await revokeUserLive(env, userId, "restricted", ctx);
   const row = out[2]?.results[0] as
