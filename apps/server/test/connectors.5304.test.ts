@@ -1823,13 +1823,17 @@ it("combines local and connected discovery with a stable prefix and enforces the
   } as unknown as Env;
   const user = await getUser(e, alice.userId);
   if (!user) throw new Error("Missing member");
-  const r = await request(R.artifacts, "POST", {
-    title: "Catalog page",
-    format: "markdown",
-    content: "# Read proof",
-    visibility: "private",
-  });
-  const { id } = await r.json<{ id: string }>();
+  async function privatePage(title: string) {
+    const r = await request(R.artifacts, "POST", {
+      title,
+      format: "markdown",
+      content: "# Read proof",
+      visibility: "private",
+    });
+    return (await r.json<{ id: string }>()).id;
+  }
+  const id = await privatePage("Catalog page");
+  const target = await privatePage("Other page");
   const call = (name: string, args: Record<string, unknown>) => ({
     name,
     id: newId(),
@@ -1859,10 +1863,10 @@ it("combines local and connected discovery with a stable prefix and enforces the
       invoke("move_artifacts_folder", "oa", { ids: [id], folderId: null }),
       invoke("move_folder", "oa", { id, parentId: null }),
       invoke("set_status", "oa", { state: "working", label: "External text" }),
+      invoke("delete_artifact", "oa", { id: target }),
       invoke("send", c.slug),
       call(CALL, { tool: "send", connector: c.slug, args: {} }),
       invoke("call_tool", "oa"),
-      invoke("delete_artifact", "oa"),
       call("list_versions", { id }),
     ],
   ];
@@ -1904,15 +1908,28 @@ it("combines local and connected discovery with a stable prefix and enforces the
   expect(messages[2]).toContain("untrusted_content");
   expect(
     messages
-      .slice(3, 14)
+      .slice(3, 15)
       .every((m) => m.includes("A new user request is required")),
   ).toBe(true);
-  expect(messages[14]).toContain("page thread");
-  expect(messages.slice(15)).toHaveLength(4);
-  expect(messages.slice(15).every((m) => m.includes("unavailable"))).toBe(true);
+  expect(messages[15]).toContain("page thread");
+  expect(messages.slice(16)).toHaveLength(3);
+  expect(messages.slice(16).every((m) => m.includes("unavailable"))).toBe(true);
   expect(result.connectorTrace?.[0].action).toBe("read");
   expect(calls).toEqual(["find"]);
   expect(result.effects.published).toEqual([]);
+  // Even an eligible target cannot get a pending Trash decision after a connector read.
+  expect(
+    await e.DB.prepare(
+      "SELECT id FROM ask_effects WHERE actor_id=? AND kind='assistant_trash'",
+    )
+      .bind(user.id)
+      .first(),
+  ).toBeNull();
+  expect(
+    await e.DB.prepare("SELECT deleted_at FROM artifacts WHERE id=?")
+      .bind(target)
+      .first(),
+  ).toEqual({ deleted_at: null });
 });
 
 it("rechecks the connection revision, identity, overrides and write policy before routing (#5429)", async () => {
