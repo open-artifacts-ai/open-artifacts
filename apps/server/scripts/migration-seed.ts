@@ -2229,6 +2229,21 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  ai_credit_allocations: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const member = c.users[i];
+      return member
+        ? {
+            scope_id: "workspace",
+            user_id: member.id,
+            remaining_micro_usd: Math.floor(5_000_000 / c.users.length),
+            revision: `assignment-${i}`,
+            updated_at: c.time(),
+          }
+        : null;
+    },
+  },
   ai_credit_allowances: {
     rows: (c) => c.count("ai_credit_allowances"),
     row(i, c) {
