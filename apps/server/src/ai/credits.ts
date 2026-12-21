@@ -55,6 +55,9 @@ import { memberCount } from "../billing/seats.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
+  CONTINUATION_LIMIT,
+  ContinuationLimit,
+  type LimitReason,
   MEMBER_DEBIT,
   MEMBER_RESERVATION,
   MEMBER_SETTLEMENT,
@@ -707,6 +710,8 @@ export async function getCreditBalanceSnapshot(
 }
 
 export interface ReserveTurnInput {
+  /** Fixed-budget background jobs cannot run on a partial reservation. */
+  continuation?: true;
   userId: string;
   model?: string;
   scopeId?: string;
@@ -1016,8 +1021,22 @@ export function createHostedAiMeter(
           windowStart,
           limits.maxTurnsPerUserPerWindow,
           limits.maxTurnsPerWorkspacePerWindow,
-          ...(memberLimit === null ? [] : [memberLimit]),
+          ...(memberLimit === null
+            ? []
+            : [memberLimit, input.continuation ? maxReserve : 1]),
         ),
+        ...(memberLimit !== null && input.continuation
+          ? [
+              env.DB.prepare(CONTINUATION_LIMIT).bind(
+                scopeId,
+                input.userId,
+                ensured.periodKey,
+                memberLimit,
+                now,
+                maxReserve,
+              ),
+            ]
+          : []),
       ]);
 
       const inserted = batch[1]?.results[0] as
@@ -1089,6 +1108,11 @@ export function createHostedAiMeter(
       }
 
       if (memberLimit !== null) {
+        const refusal = batch[2]?.results[0] as
+          | { reason: LimitReason }
+          | undefined;
+        if (input.continuation && refusal)
+          throw new ContinuationLimit(refusal.reason);
         // Never include workspace balances or a purchase action in a member refusal.
         throw new ApiError(
           "hosted_ai_credits_exhausted",

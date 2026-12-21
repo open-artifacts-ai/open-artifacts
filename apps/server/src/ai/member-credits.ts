@@ -72,8 +72,35 @@ budget AS (
   FROM balances
 )`;
 
-// Parameters 1..13 match the pooled form. The last parameter pins this
-// member's grant, including a zero grant when only prepaid is eligible.
+// A continuation needs its entire bound. Diagnose the failed admission
+// in the reservation transaction, before another turn can alter the reason.
+export type LimitReason =
+  | "workspace"
+  | "partial"
+  | "reserved"
+  | "empty"
+  | "prepaid";
+export class ContinuationLimit extends Error {
+  constructor(readonly reason: LimitReason) {
+    super("Continuation unavailable");
+  }
+}
+
+export const CONTINUATION_LIMIT = `
+  WITH req(scope, member, period, cap, now_ms, omit_id, projected) AS (VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0)),
+  ${MEMBER_BUDGET}
+  SELECT CASE
+    WHEN included + prepaid < MAX(0,monthlyLeft-mine) + MAX(0,assignedLeft-assigned) THEN 'workspace'
+    WHEN included + prepaid > 0 THEN 'partial'
+    WHEN mine + assigned > 0 THEN 'reserved'
+    WHEN ?4 = 0 THEN 'prepaid'
+    ELSE 'empty'
+  END AS reason FROM balances CROSS JOIN budget
+  WHERE included + prepaid < ?6
+    AND EXISTS (SELECT 1 FROM users WHERE id=?2 AND ${CREDIT_MEMBER})`;
+
+// Parameters 1..13 match the pooled form. The last two parameters pin
+// the member's grant and the minimum amount needed to start.
 export const MEMBER_RESERVATION = `
   WITH req(scope, member, period, cap, now_ms, omit_id, projected) AS (VALUES (?2, ?3, ?4, ?14, ?7, NULL, 0)),
   ${MEMBER_BUDGET}
@@ -84,7 +111,7 @@ export const MEMBER_RESERVATION = `
   SELECT ?1, ?2, ?3, ?4, ?5, MIN(?6, included + prepaid), 'active', ?7, ?8,
     ?14, MIN(prepaid, MAX(0, ?6 - included))
   FROM budget
-  WHERE included + prepaid > 0
+  WHERE included + prepaid >= ?15
     AND EXISTS (SELECT 1 FROM users WHERE id = ?3 AND ${CREDIT_MEMBER})`;
 
 // Settlement may exceed an estimate, or arrive after expiry. Recompute the

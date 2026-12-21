@@ -9,9 +9,11 @@ import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { authorizePage, mintHostedAiJobCaller } from "../page-reads/index.js";
 import { addReply } from "../services/comments.js";
+import { noteMissedTurn } from "./continuation-notice.js";
 import { calculateTurnCostMicroUsd, createHostedAiMeter } from "./credits.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { HOSTED_AI_TURNS_PER_MIN } from "./loop.js";
+import { ContinuationLimit } from "./member-credits.js";
 import { isQuietUpdate } from "./quiet-update.js";
 import { wrapUntrustedContent } from "./tools.js";
 import { watchContext, watchEnabled } from "./watch-access.js";
@@ -144,6 +146,7 @@ export async function runWatch(
       return;
     }
     const held = await meter.reserveTurn({
+      continuation: true,
       userId: row.owner,
       model,
       estimatedMicroUsd: bound,
@@ -253,6 +256,23 @@ export async function runWatch(
     );
     reason = null;
   } catch (e) {
+    if (!invoked && e instanceof ContinuationLimit) {
+      // Consume this event once. A later top-up must never replay it.
+      // Keep the watch eligible for the next distinct event.
+      reason = null;
+      if ((await active()) && (await liveTask(env, row)))
+        await noteMissedTurn(env, {
+          userId: row.owner,
+          artifactId: row.destination,
+          threadId: row.thread,
+          model,
+          source: row.event,
+          delivery: [row.id, delivery],
+          reason: e.reason,
+          now: Date.now(),
+        });
+      return;
+    }
     if (e instanceof WatchPaused) {
       defer = !invoked;
       reason = null;

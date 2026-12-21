@@ -2068,6 +2068,40 @@ describe("per-member Team and Business limits (#5579)", () => {
     },
   };
 
+  it.each(["reserved", "partial", "workspace", "empty"] as const)(
+    "identifies a %s continuation refusal without taking a partial hold",
+    async (reason) => {
+      const a = await hold(
+        member.userId,
+        reason === "partial" ? 1999999 : 2000000,
+      );
+      if (reason === "empty") await debit(a.reservationId);
+      if (reason === "workspace") {
+        await meter().releaseTurn(a.reservationId, DEC_2026);
+        await env.DB.prepare(
+          "UPDATE ai_credit_allowances SET used_micro_usd=granted_micro_usd",
+        ).run();
+      }
+      await expect(
+        meter().reserveTurn({
+          userId: member.userId,
+          estimatedMicroUsd: 200,
+          tierOverride: "team",
+          seatCountOverride: 2,
+          now: DEC_2026,
+          continuation: true,
+        }),
+      ).rejects.toMatchObject({ reason });
+      expect(
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM ai_credit_reservations",
+        ).first("n"),
+      ).toBe(1);
+      if (reason === "partial")
+        expect((await hold(member.userId, 200)).reservedMicroUsd).toBe(1);
+    },
+  );
+
   it("isolates seats and unassigned funds, even for an owner or a late replay after flag rollback", async () => {
     await fund(150000);
     const a = await hold(owner.userId);

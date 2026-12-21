@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { HOSTED_AI_AGENT_KEY, newId, R } from "@oa/shared";
 import { expect, it, vi } from "vitest";
+import { createHostedAiMeter } from "../src/ai/credits.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { collectWatchEvent } from "../src/ai/watch-events.js";
 import { drainWatches, runWatch } from "../src/ai/watch-run.js";
@@ -179,6 +180,65 @@ it("runs a typed comment once under concurrent drains, with no tool loop", async
     running: null,
   });
   expect((await f.read())?.used).toBeGreaterThan(0);
+});
+it("skips a member-limited event without ending the watch, charging or replaying it", async () => {
+  const f = await setup("comment");
+  const local = {
+    ...f.hosted,
+    FLAG_OVERRIDES: `${f.hosted.FLAG_OVERRIDES},ai.member_credits=true`,
+  };
+  const owner = f.watch.owner;
+  await env.DB.prepare("update users set last_seen_at=? where id=?")
+    .bind(Date.now(), owner)
+    .run();
+  const meter = createHostedAiMeter(local);
+  const held = await meter.reserveTurn({
+    userId: owner,
+    tierOverride: "team",
+    seatCountOverride: 2,
+    estimatedMicroUsd: 1999999,
+  });
+  expect(held.reservedMicroUsd).toBe(1999999);
+  const c = await f.comment();
+  await collectWatchEvent(
+    local,
+    {
+      source: f.id,
+      event: "comment",
+      occurred: Date.now(),
+      delivery: c.id + ":" + c.comments[0]?.id,
+    },
+    async () => true,
+  );
+  const before = await f.thread();
+  await drainWatches(local);
+  await meter.releaseTurn(held.reservationId);
+  await drainWatches(local);
+  expect(f.messages).toEqual([]);
+  expect((await f.thread()).comments).toEqual(before.comments);
+  expect(await f.read()).toMatchObject({
+    state: "watching",
+    reserved: 0,
+    running: null,
+    used: 0,
+  });
+  const notices = await env.DB.prepare(
+    "SELECT user_id,excerpt,key FROM inbox_items WHERE artifact_id=? AND key LIKE 'assistant-limit:%'",
+  )
+    .bind(f.id)
+    .all();
+  expect(notices.results).toEqual([
+    {
+      user_id: owner,
+      excerpt: "Assistant couldn’t complete this request.",
+      key: expect.stringMatching(/^assistant-limit:comment:partial:/),
+    },
+  ]);
+  expect(
+    await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM push_pending WHERE key LIKE 'assistant-limit:%'",
+    ).first("n"),
+  ).toBe(0);
 });
 it("checks stop after inference and settles the actual cost without posting", async () => {
   const f = await setup("comment");
