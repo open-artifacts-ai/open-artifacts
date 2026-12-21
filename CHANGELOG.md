@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.607.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.606.0...v0.607.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show only personal credit availability and keep shared errors private ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5590](https://github.com/open-artifacts-ai/open-artifacts/issues/5590)) ([7b61e66](https://github.com/open-artifacts-ai/open-artifacts/commit/7b61e66ae381e8d07d5d0bd99ddeeec4cebc5d3f))
+
 ## [0.606.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.605.1...v0.606.0) (2026-12-21)
 
 
