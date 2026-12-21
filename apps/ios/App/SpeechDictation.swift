@@ -115,10 +115,11 @@ final class SpeechDictation {
   /// (`-OADemoScreen voice|voice-review|voice-denied`).
   private func playDemo() {
     let screen = LaunchOptions.demoScreen
-    guard screen != "voice-denied" else { return state.permission(granted: false) }
+    guard screen != "voice-denied" else { return state.permission(granted: false, reason: .microphone) }
     state.permission(granted: true)
     if screen.hasPrefix("m1-") {
-      state.partial("Add the renewal chart and link the December cohort.")
+      if screen == "m1-voice" { return }
+      state.partial("Add the renewal chart @design")
       state.tick(6)
       if screen == "m1-review" { state.stop() }
       if screen == "m1-voicefail" { state.fail("Dictation stopped. Check microphone and speech access or finish typing.") }
