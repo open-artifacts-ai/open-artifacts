@@ -587,6 +587,9 @@ export function payloadOf(row: SystemRow): Payload {
   const p = parsed.data;
   const { kind, confirm, cancel } = options[p.source];
   if (
+    (p.source === "trash" &&
+      p.target.deletedAt !== null &&
+      row.expiresAt > purgeTime(p.target.deletedAt)) ||
     row.id !== systemId(p) ||
     row.askRef !== systemRef(row.id) ||
     row.askArtifactId !== null ||
@@ -613,6 +616,13 @@ export function payloadOf(row: SystemRow): Payload {
   return p;
 }
 
+function receiptResult(row: SystemRow) {
+  try {
+    return JSON.parse(row.resultJson ?? "null")?.result;
+  } catch {
+    return undefined;
+  }
+}
 function reviewState(
   row: SystemRow,
 ): NonNullable<SystemAsk["memoryReview"]>["state"] {
@@ -625,9 +635,7 @@ function reviewState(
   if (row.status === "pending") return "proposal";
   if (row.status !== "committed" || !row.resultJson || !row.decidedAt)
     return "unknown";
-  const parsed = MemoryReviewStateSchema.safeParse(
-    JSON.parse(row.resultJson)?.result?.state,
-  );
+  const parsed = MemoryReviewStateSchema.safeParse(receiptResult(row)?.state);
   if (!parsed.success) return "unknown";
   switch (parsed.data) {
     case "applying":
@@ -664,7 +672,7 @@ function restoreReview(
 function versionOutcome(row: SystemRow, currentVersion: number) {
   const state = reviewState(row);
   if (state !== "completed") return { state };
-  const resultVersion = JSON.parse(row.resultJson ?? "null")?.result?.version;
+  const resultVersion = receiptResult(row)?.version;
   return Number.isSafeInteger(resultVersion) &&
     resultVersion === currentVersion + 1
     ? { state, resultVersion }
@@ -695,9 +703,7 @@ function trashReview(
   const state = reviewState(row);
   const receipt =
     state === "completed"
-      ? z.iso
-          .datetime()
-          .safeParse(JSON.parse(row.resultJson ?? "null")?.result?.purgeAt)
+      ? z.iso.datetime().safeParse(receiptResult(row)?.purgeAt)
       : null;
   const purgeAt =
     t.deletedAt === null

@@ -2185,6 +2185,10 @@ export async function softDelete(
       ]),
   );
   if (!res[0]?.meta.changes) {
+    if (opts.decision) {
+      if (res[0]?.meta.changes === 0) opts.decision.onDispatch?.(false);
+      throw notFound();
+    }
     if (wg) {
       const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
         .bind(...wg.params)
@@ -2314,12 +2318,15 @@ export async function undelete(
         );
         break;
       } catch (e) {
+        if (isScopeCap(e) || isSlugUniqueConflict(e))
+          decision?.onDispatch?.(false);
         if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
         if (isSlugUniqueConflict(e) && attempt < maxAttempts - 1) continue;
         throw e;
       }
     }
     if (!r?.meta.changes) {
+      if (r?.meta.changes === 0) decision?.onDispatch?.(false);
       if (await inTrashedFolder(env, id)) throw parentInTrash();
       throw notFound();
     }
