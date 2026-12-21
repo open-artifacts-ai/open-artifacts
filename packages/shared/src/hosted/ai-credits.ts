@@ -314,3 +314,16 @@ export const HostedAiCreditsExhaustedDetailsSchema = z.object({
 export type HostedAiCreditsExhaustedDetails = z.infer<
   typeof HostedAiCreditsExhaustedDetailsSchema
 >;
+
+/** #5579 Personal view. All amounts are exact, including partial credits. */
+export const PersonalAiCreditsSchema = z.strictObject({
+  periodKey: z.string().regex(/^\d{4}-\d{2}$/),
+  resetsAt: z.int().nonnegative(),
+  monthlyAllowanceMicroUsd: z.int().nonnegative(),
+  includedRemainingMicroUsd: z.int().nonnegative(),
+  assignedMicroUsd: z.int().nonnegative(),
+  reservedMicroUsd: z.int().nonnegative(),
+  availableMicroUsd: z.int().nonnegative(),
+  workspaceLimited: z.boolean(),
+});
+export type PersonalAiCredits = z.infer<typeof PersonalAiCreditsSchema>;

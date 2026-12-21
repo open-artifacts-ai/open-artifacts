@@ -4399,6 +4399,13 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
     HOSTED_ONLY,
   ],
   [
+    "GET /api/v1/me/ai-credits",
+    org("mcp.connect"),
+    [200],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
     "GET /api/v1/billing/ai-credits/allocations",
     org("billing.allocate"),
     [200],

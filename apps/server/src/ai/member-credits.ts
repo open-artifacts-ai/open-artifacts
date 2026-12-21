@@ -18,7 +18,10 @@ export async function memberCreditsEnabled(env: Env): Promise<boolean> {
     undefined,
     { allowStale: false },
   );
-  if (resolved.snapshotUnavailable) {
+  if (
+    resolved.snapshotUnavailable &&
+    resolved.source[AI_MEMBER_CREDITS_FLAG] !== "operator"
+  ) {
     throw new ApiError(
       "ai_unavailable",
       "Could not check credit limits. Try again shortly.",
@@ -27,7 +30,7 @@ export async function memberCreditsEnabled(env: Env): Promise<boolean> {
   return resolved.flags[AI_MEMBER_CREDITS_FLAG];
 }
 
-// The caller supplies one req(scope, member, period, cap, now_ms, omit_id)
+// The caller supplies one req(scope, member, period, cap, now_ms, omit_id, projected)
 // row. Compute both ceilings within the actual INSERT, never from a previous
 // read. A pre-rollout hold has no split, so reserve it conservatively against
 // both sources until it settles. Only prepaid commitments survive month end.
@@ -44,33 +47,35 @@ holds AS (
   FROM req q JOIN ai_credit_reservations r ON r.scope_id = q.scope
   WHERE r.state = 'active' AND r.expires_at > q.now_ms AND r.id IS NOT q.omit_id
 ),
-budget AS (
+balances AS (
   SELECT
-    MAX(0, MIN(
-      COALESCE(al.granted_micro_usd - al.used_micro_usd, 0) - h.included,
-      q.cap - h.mine + COALESCE((
-        SELECT SUM(l.included_delta_micro_usd) FROM ai_credit_ledger l
-        WHERE l.scope_id = q.scope AND l.user_id = q.member
-          AND l.period_key = q.period AND l.kind = 'turn_usage'
-      ), 0)
-    )) AS included,
-    MAX(0, MIN(
-      COALESCE(ac.prepaid_balance_micro_usd, 0) - h.prepaid,
-      CASE WHEN a.revision='released' THEN
-        COALESCE((SELECT held_prepaid_micro_usd FROM ai_credit_reservations
-          WHERE id=q.omit_id AND state='active' AND expires_at>q.now_ms),0)
-      ELSE COALESCE(a.remaining_micro_usd, 0) - h.assigned END
-    )) AS prepaid
+    MAX(COALESCE(al.granted_micro_usd, 0), q.projected) - COALESCE(al.used_micro_usd, 0) - h.included AS workspaceIncluded,
+    COALESCE(ac.prepaid_balance_micro_usd, 0) - h.prepaid AS workspacePrepaid,
+    MAX(0,q.cap + COALESCE((
+      SELECT SUM(l.included_delta_micro_usd) FROM ai_credit_ledger l
+      WHERE l.scope_id = q.scope AND l.user_id = q.member
+        AND l.period_key = q.period AND l.kind = 'turn_usage'
+    ), 0)) AS monthlyLeft,
+    CASE WHEN a.revision='released' AND q.omit_id IS NOT NULL THEN
+      h.assigned + COALESCE((SELECT held_prepaid_micro_usd FROM ai_credit_reservations
+        WHERE id=q.omit_id AND state='active' AND expires_at>q.now_ms),0)
+    ELSE COALESCE(a.remaining_micro_usd, 0) END AS assignedLeft, h.mine, h.assigned
   FROM req q CROSS JOIN holds h
   LEFT JOIN ai_credit_allowances al ON al.scope_id = q.scope AND al.period_key = q.period
   LEFT JOIN ai_credit_accounts ac ON ac.scope_id = q.scope
   LEFT JOIN ai_credit_allocations a ON a.scope_id = q.scope AND a.user_id = q.member
+),
+budget AS (
+  SELECT
+    MAX(0, MIN(workspaceIncluded, monthlyLeft - mine)) AS included,
+    MAX(0, MIN(workspacePrepaid, assignedLeft - assigned)) AS prepaid
+  FROM balances
 )`;
 
 // Parameters 1..13 match the pooled form. The last parameter pins this
 // member's grant, including a zero grant when only prepaid is eligible.
 export const MEMBER_RESERVATION = `
-  WITH req(scope, member, period, cap, now_ms, omit_id) AS (VALUES (?2, ?3, ?4, ?14, ?7, NULL)),
+  WITH req(scope, member, period, cap, now_ms, omit_id, projected) AS (VALUES (?2, ?3, ?4, ?14, ?7, NULL, 0)),
   ${MEMBER_BUDGET}
   INSERT INTO ai_credit_reservations (
     id, scope_id, user_id, period_key, model, reserved_micro_usd, state, created_at, expires_at,
@@ -85,8 +90,8 @@ export const MEMBER_RESERVATION = `
 // Settlement may exceed an estimate, or arrive after expiry. Recompute the
 // remaining share excluding this hold, protecting all other live holds.
 export const MEMBER_SETTLEMENT = `
-  WITH req(scope, member, period, cap, now_ms, omit_id) AS (
-    SELECT scope_id, user_id, period_key, member_limit_micro_usd, ?10, id
+  WITH req(scope, member, period, cap, now_ms, omit_id, projected) AS (
+    SELECT scope_id, user_id, period_key, member_limit_micro_usd, ?10, id, 0
     FROM ai_credit_reservations WHERE id = ?11 AND member_limit_micro_usd IS NOT NULL
   ),
   ${MEMBER_BUDGET},
@@ -100,3 +105,18 @@ export const MEMBER_DEBIT = `
   ), updated_at = ?2, revision = ?1
   WHERE scope_id = ?3 AND user_id = ?4 AND revision!='released'
     AND EXISTS (SELECT 1 FROM ai_credit_ledger WHERE id = ?1 AND prepaid_delta_micro_usd < 0)`;
+
+// Projection for the signed-in member only. A workspace ceiling can limit
+// availability, but its exact size and other members' usage stay private.
+export const PERSONAL_BALANCE = `
+  WITH req(scope, member, period, cap, now_ms, omit_id, projected) AS (VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?7)),
+  ${MEMBER_BUDGET}
+  SELECT monthlyLeft AS includedRemainingMicroUsd, assignedLeft AS assignedMicroUsd,
+    included + prepaid AS availableMicroUsd,
+    COALESCE((SELECT SUM(CASE WHEN period_key=?3 THEN reserved_micro_usd
+      ELSE COALESCE(held_prepaid_micro_usd, reserved_micro_usd) END)
+      FROM ai_credit_reservations
+      WHERE scope_id=?1 AND user_id=?2 AND state='active' AND expires_at>?5),0) AS reservedMicroUsd,
+    (included + prepaid < MAX(0,monthlyLeft-mine) + MAX(0,assignedLeft-assigned)) AS limited
+  FROM balances CROSS JOIN budget
+  WHERE EXISTS (SELECT 1 FROM users WHERE id=?2 AND session_epoch=?6 AND ${CREDIT_MEMBER})`;

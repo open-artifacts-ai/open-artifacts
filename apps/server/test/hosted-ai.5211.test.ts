@@ -836,6 +836,20 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       });
 
       it("shows a safe failure on rate limits or unexpected errors without exposing raw errors", async () => {
+        // A separate author keeps these failure cases independent of the
+        // legacy thread suite's per-member burst limit.
+        const responder = await login(`failures-${tag}@x.com`, "member");
+        const page = await api(app as never, R.artifacts, responder.cookie, {
+          method: "POST",
+          body: {
+            title: "Failure reports",
+            format: "markdown",
+            content: "Test",
+            visibility: "private",
+          },
+        });
+        expect(page.status).toBe(201);
+        const failurePage = ((await page.json()) as { id: string }).id;
         for (const [failure, expected] of [
           [
             new ApiError("ai_unavailable", "internal details"),
@@ -844,6 +858,12 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           [
             new ApiError("insufficient_credits", "internal details"),
             "not enough AI credits",
+          ],
+          [
+            new ApiError("hosted_ai_credits_exhausted", "internal details", {
+              canTopUp: false,
+            }),
+            "Assistant couldn’t complete this request.",
           ],
           [new ApiError("rate_limited", "internal details"), "Wait a minute"],
           [new Error("internal details"), "Check for changes"],
@@ -855,8 +875,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           });
           const root = await api(
             app as never,
-            R.comments(alicePrivateId),
-            alice.cookie,
+            R.comments(failurePage),
+            responder.cookie,
             {
               method: "POST",
               body: { anchor: { kind: "note" }, body: "Try it" },
@@ -871,18 +891,18 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           };
           expect(
             await executeHostedAiCommentReplyJob({
-              env: envWith({ ...local, HOSTED: "1" }),
-              artifactId: alicePrivateId,
+              env: envWith({ ...local, HOSTED: "1", TIER: "team" }),
+              artifactId: failurePage,
               threadId: id,
-              userId: alice.userId,
+              userId: responder.userId,
               prompt: "Try it",
               meter,
             }),
           ).toBe(true);
           const response = await api(
             app as never,
-            R.comments(alicePrivateId),
-            alice.cookie,
+            R.comments(failurePage),
+            responder.cookie,
             {},
             local,
           );

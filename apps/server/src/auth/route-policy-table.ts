@@ -951,6 +951,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/billing/usage": { org: "billing.manage" },
   // #5212: Hosted AI credit ledger, balance, Stripe prepaid top-ups ($5/$20),
   // and auto-reload preferences (404 while agents.hosted_ai is off or off hosted).
+  "GET /api/v1/me/ai-credits": {
+    org: "mcp.connect",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_MEMBER_CREDITS_FLAG],
+  },
   "GET /api/v1/billing/ai-credits/allocations": {
     org: "billing.allocate",
     runtimeFlag: [HOSTED_AI_FLAG, AI_MEMBER_CREDITS_FLAG],
@@ -1298,6 +1302,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/billing/portal",
   "POST /api/v1/billing/usage",
   "GET /api/v1/billing/ai-credits",
+  "GET /api/v1/me/ai-credits",
   "GET /api/v1/billing/ai-credits/allocations",
   "POST /api/v1/billing/ai-credits/allocations",
   "POST /api/v1/billing/ai-credits/checkout",
