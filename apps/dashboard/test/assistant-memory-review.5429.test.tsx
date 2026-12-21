@@ -3,7 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
 import * as system from "../src/api/systemAsks";
-import { MemoryReview } from "../src/inbox/MemoryReview";
+import { inboxKey } from "../src/foryou/api";
+import { PrivateReview } from "../src/inbox/PrivateReview";
 import { installHarness, lastClient, wrapper } from "./harness";
 
 installHarness();
@@ -50,10 +51,11 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "ai.guarded_authoring": true,
       "asks.system": true,
       "memory.enabled": true,
+      "ai.workspace_reads": true,
       [off]: false,
     },
   });
-  return render(<MemoryReview systemAsk={card} />, { wrapper });
+  return render(<PrivateReview systemAsk={card} />, { wrapper });
 }
 function finish(card: SystemAsk, yes = true): SystemAsk {
   if (!card.memoryReview) throw new Error("Missing review");
@@ -271,4 +273,147 @@ it("closes expired proposals without a pick", () => {
   mount(card);
   expect(screen.getByText("Time expired")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
+});
+function restoreFixture(): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "restore_R4dm9K7wL2sF8xQt",
+    kind: "assistant_version_restore",
+    restoreReview: {
+      pageId: "U7jd4LzQ8fK5x3aB",
+      title: "A private <script> proposal",
+      workspace: "acme.open-artifacts.app:8443",
+      currentVersion: 12,
+      sourceVersion: 7,
+      sourceAt: "2026-12-16T14:32:00.000Z",
+      state: "proposal",
+    },
+    ask: {
+      ...base.ask,
+      question: "Restore version 7?",
+      options: [
+        { id: "approve_once", label: "Approve once", action: "command" },
+        { id: "cancel", label: "Cancel" },
+      ],
+    },
+  };
+}
+function restored(card: SystemAsk, version?: number): SystemAsk {
+  if (!card.restoreReview) throw Error("No restore proposal");
+  return {
+    ...card,
+    restoreReview: {
+      ...card.restoreReview,
+      state: "completed",
+      resultVersion: version,
+    },
+    ask: {
+      ...card.ask,
+      closed: true,
+      answer: {
+        by: owner,
+        typed: true,
+        at: new Date().toISOString(),
+        optionId: "approve_once",
+        yes: true,
+      },
+    },
+  };
+}
+it.each([
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.guarded_authoring",
+  "ai.workspace_reads",
+  "asks.system",
+  "other",
+])("omits a private restore with %s missing", (off) => {
+  expect(
+    mount(restoreFixture(), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe("");
+});
+it("binds the private review to a single page and both versions", async () => {
+  const card = restoreFixture();
+  const submit = vi
+    .spyOn(system, "submitSystemAskAnswer")
+    .mockResolvedValue({ systemAsk: restored(card, 13), result: {} });
+  const view = mount(card, "owner", "memory.enabled");
+  expect(view.container.querySelector("script")).toBeNull();
+  const text = view.container.textContent;
+  for (const field of [
+    "R4dm9K7wL2sF8xQt",
+    "A private <script> proposal",
+    "acme.open-artifacts.app:8443 · Owner only",
+    "ID · U7jd4LzQ8fK5x3aB",
+    "v12",
+    "v7 · 16 Dec, 14:32 UTC",
+    "Edits made after v7 will remain in history.",
+  ])
+    expect(text).toContain(field);
+  const approve = screen.getByText("Approve once");
+  fireEvent.click(approve);
+  fireEvent.click(approve);
+  expect(
+    await screen.findByText(
+      "Published v7 as v13. Version 12 remains in history.",
+    ),
+  ).toBeTruthy();
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+it("never guesses the published version or resubmits after a missing receipt", async () => {
+  const card = restoreFixture();
+  const submit = vi
+    .spyOn(system, "submitSystemAskAnswer")
+    .mockResolvedValue({ systemAsk: restored(card), result: {} });
+  const read = vi
+    .spyOn(system, "fetchSystemAsk")
+    .mockResolvedValue(restored(card, 13));
+  mount(card);
+  fireEvent.click(screen.getByText("Approve once"));
+  const check = await screen.findByText("Check status");
+  expect(screen.queryByText(/v13/)).toBeNull();
+  expect(screen.queryByText("Approve once")).toBeNull();
+  fireEvent.click(check);
+  expect(
+    await screen.findByText(
+      "Published v7 as v13. Version 12 remains in history.",
+    ),
+  ).toBeTruthy();
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith(card.id, expect.any(AbortSignal));
+});
+it("removes the private preview on a changed server binding", async () => {
+  const card = restoreFixture();
+  const next = restored(card, 13);
+  if (!next.restoreReview) throw Error();
+  next.restoreReview.sourceVersion = 9;
+  lastClient.setQueryData(inboxKey, {
+    pages: [
+      {
+        needsYou: [{ id: `system:${card.id}`, systemAsk: card }],
+        updates: [],
+        counts: { needsYou: 1, unreadUpdates: 0 },
+      },
+    ],
+    pageParams: [null],
+  });
+  vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+    systemAsk: next,
+    result: {},
+  });
+  const view = mount(card);
+  fireEvent.click(screen.getByText("Approve once"));
+  await waitFor(() => expect(view.container.textContent).toBe(""));
+  expect(lastClient.getQueryData(inboxKey)).toMatchObject({
+    pages: [{ needsYou: [] }],
+  });
+});
+it("never offers approval for a mismatched action or mixed private payload", () => {
+  const wrong = restoreFixture();
+  wrong.ask.options = fixture().ask.options;
+  expect(mount(wrong).container.textContent).toBe("");
+  const mixed = { ...restoreFixture(), memoryReview: fixture().memoryReview };
+  expect(mount(mixed).container.textContent).toBe("");
 });

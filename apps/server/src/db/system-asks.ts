@@ -12,6 +12,9 @@ export type SystemRow = EffectRow & {
   cancelOptionId: string;
 };
 
+// Limit the number of page access checks needed to open one Inbox.
+export const MAX_PENDING_RESTORES = 3;
+
 export function insertSystemAsks(
   env: Env,
   rows: SystemRow[],
@@ -30,13 +33,20 @@ export function insertSystemAsks(
     and prev.actor_id=json_extract(?1,'$[0].actorId') and prev.target_artifact_id=json_extract(?1,'$[0].targetArtifactId')
     and prev.status='pending' and prev.expires_at>cast(unixepoch('subsec')*1000 as integer))`
       : "";
+  const bound =
+    rows.length === 1 && rows[0]?.kind === "assistant_version_restore"
+      ? `and not exists (select 1 from ask_effects active where active.kind='assistant_version_restore'
+      and active.actor_id=json_extract(?1,'$[0].actorId') and active.status='pending'
+      and active.expires_at>cast(unixepoch('subsec')*1000 as integer)
+      limit 1 offset ${MAX_PENDING_RESTORES - 1})`
+      : "";
   return env.DB.prepare(`insert into ask_effects
     (id,ask_ref,kind,actor_id,target_artifact_id,confirm_option_id,cancel_option_id,
      payload_json,expires_at,created_at)
     select value->>'$.id',value->>'$.askRef',value->>'$.kind',value->>'$.actorId',
       value->>'$.targetArtifactId',value->>'$.confirmOptionId',value->>'$.cancelOptionId',
       value->>'$.payloadJson',value->>'$.expiresAt',value->>'$.createdAt'
-    from json_each(?1) where ${afterInsert ? "changes()>0" : "true"} ${dedupe} on conflict(ask_ref) do nothing`).bind(
+    from json_each(?1) where ${afterInsert ? "changes()>0" : "true"} ${dedupe} ${bound} on conflict(ask_ref) do nothing`).bind(
     JSON.stringify(rows),
   );
 }
