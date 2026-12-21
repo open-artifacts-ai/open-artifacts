@@ -185,6 +185,14 @@ export const UndoLabelSchema = z.strictObject({
   before: DesignLabelSchema,
   after: DesignLabelSchema,
 });
+const attachmentPage = z.strictObject({
+  id: IdSchema,
+  title: z.string(),
+  version: z.int().positive(),
+});
+const attachmentLink = z
+  .strictObject({ label: z.string().nullable() })
+  .nullable();
 export const SystemAskSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   artifactId: z.null(),
@@ -199,8 +207,19 @@ export const SystemAskSchema = z.object({
     "assistant_design_undo",
     "assistant_record_delete",
     "assistant_ask_change",
+    "assistant_attachment",
   ]),
   createdAt: Iso,
+  attachmentReview: z
+    .strictObject({
+      parent: attachmentPage,
+      child: attachmentPage,
+      before: attachmentLink,
+      after: attachmentLink,
+      workspace: z.string(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
   askReview: AskChangeSchema.extend({
     pageId: IdSchema,
     title: z.string(),
