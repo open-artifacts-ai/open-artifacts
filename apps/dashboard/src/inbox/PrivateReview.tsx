@@ -89,6 +89,120 @@ type Memory = NonNullable<SystemAsk["memoryReview"]>;
 type Restore = NonNullable<SystemAsk["restoreReview"]>;
 type Undo = NonNullable<SystemAsk["undoReview"]>;
 type Removal = NonNullable<SystemAsk["recordReview"]>;
+type Access = NonNullable<SystemAsk["accessReview"]>;
+const directRole = (role: "viewer" | "commenter" | "editor" | null) =>
+  role === "viewer"
+    ? "Viewer"
+    : role === "commenter"
+      ? "Commenter"
+      : role === "editor"
+        ? "Editor"
+        : "No direct access";
+const audiences = {
+  private: "Only people with access",
+  team: "Everyone in this workspace",
+  public: "Anyone with the link, without signing in",
+};
+function accessText(c: Access["change"]) {
+  if (c.kind === "member") {
+    const role = c.after;
+    const meaning =
+      role === "viewer"
+        ? "This member can read the page."
+        : role === "commenter"
+          ? "This member can read and comment on the page."
+          : "This member can read, comment and publish new versions.";
+    return {
+      title: !role
+        ? "Remove direct access?"
+        : !c.before
+          ? "Give this member access?"
+          : "Change this member’s role?",
+      detail: role
+        ? meaning + " Page visibility stays the same."
+        : "Remove this member’s direct role on this page. They may still have access through a folder, group or link.",
+      receipt: role
+        ? `Direct role set to ${directRole(role)}. Page visibility is unchanged.`
+        : "Direct access removed. Other access paths are unchanged.",
+      changed:
+        "The page or member access changed. The original request cannot run.",
+    };
+  }
+  return {
+    title:
+      c.after === "public"
+        ? "Make this page public?"
+        : c.after === "team"
+          ? "Set visibility to team?"
+          : "Restrict this page?",
+    detail:
+      c.after === "public"
+        ? "Anyone with the link can read this page without signing in. People can forward the link outside your workspace."
+        : c.before === "private"
+          ? "Everyone in this workspace can read this page, including members you have not added."
+          : c.after === "team"
+            ? "The public link will stop working for people without access. Workspace members keep access. Existing grants and saved copies remain."
+            : "Only people with existing access will be able to open the page. Existing grants and saved copies remain.",
+    receipt: `Visibility set to ${c.after}. ${audiences[c.after]} can read this page.`,
+    changed: "The page or audience changed. The original request cannot run.",
+  };
+}
+function AccessSummary({ review, open }: { review: Access; open: boolean }) {
+  const { page, change: c } = review;
+  const info = accessText(c);
+  return (
+    <>
+      <h2>
+        {open
+          ? info.title
+          : c.kind === "member"
+            ? "Member access"
+            : "Page visibility"}
+      </h2>
+      <p className="label">{review.workspace} · Owner only</p>
+      <div className="summary">
+        <div>
+          <span>Page · v{page.version}</span>
+          <b>{page.title}</b>
+          <br />
+          ID · {page.id}
+        </div>
+        {c.kind === "member" ? (
+          <>
+            <div className="record">
+              <span>Active member</span>
+              <code>{c.email}</code>
+            </div>
+            <div>
+              <span>Current direct role</span>
+              <b>{directRole(c.before)}</b>
+            </div>
+            <div>
+              <span>Proposed direct role</span>
+              <b>{directRole(c.after)}</b>
+            </div>
+          </>
+        ) : (
+          <>
+            <div>
+              <span>Current audience</span>
+              <b>{c.before}</b>
+              <br />
+              {audiences[c.before]}
+            </div>
+            <div>
+              <span>Proposed audience</span>
+              <b>{c.after}</b>
+              <br />
+              {audiences[c.after]}
+            </div>
+          </>
+        )}
+      </div>
+      {open && <p>{info.detail}</p>}
+    </>
+  );
+}
 type Trash = NonNullable<SystemAsk["trashReview"]>;
 const deadline = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
@@ -286,6 +400,7 @@ function LinkSummary({ review, open }: { review: Attachment; open: boolean }) {
   );
 }
 type Review =
+  | Access
   | Trash
   | Signature
   | Attachment
@@ -297,6 +412,7 @@ type Review =
 function matches(review: Review, next: SystemAsk) {
   if (
     [
+      next.accessReview,
       next.trashReview,
       next.signatureReview,
       next.attachmentReview,
@@ -308,6 +424,26 @@ function matches(review: Review, next: SystemAsk) {
     ].filter(Boolean).length !== 1
   )
     return;
+  if ("change" in review) {
+    const r = next.accessReview;
+    if (
+      !r ||
+      r.workspace !== review.workspace ||
+      r.page.id !== review.page.id ||
+      r.page.title !== review.page.title ||
+      r.page.version !== review.page.version ||
+      r.change.kind !== review.change.kind ||
+      r.change.before === r.change.after ||
+      r.change.before !== review.change.before ||
+      r.change.after !== review.change.after ||
+      (r.change.kind === "member" &&
+        (review.change.kind !== "member" ||
+          !r.change.email ||
+          r.change.email !== review.change.email))
+    )
+      return;
+    return r;
+  }
   if ("purgeAt" in review) {
     const r = next.trashReview;
     if (
@@ -469,23 +605,25 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const signing = useFlag("artifacts.esigning");
   const attachments = useFlag("artifacts.attachments");
   const review =
-    card.kind === "assistant_trash" && reads
-      ? card.trashReview
-      : card.kind === "assistant_signature" && reads && signing
-        ? card.signatureReview
-        : card.kind === "assistant_attachment" && reads && attachments
-          ? card.attachmentReview
-          : card.kind === "assistant_ask_change" && reads
-            ? card.askReview
-            : card.kind === "assistant_record_delete" && reads
-              ? card.recordReview
-              : card.kind === "assistant_design_undo" && reads && design
-                ? card.undoReview
-                : card.kind === "assistant_version_restore" && reads
-                  ? card.restoreReview
-                  : card.kind === "assistant_memory_forget" && memory
-                    ? card.memoryReview
-                    : undefined;
+    card.kind === "assistant_access" && reads
+      ? card.accessReview
+      : card.kind === "assistant_trash" && reads
+        ? card.trashReview
+        : card.kind === "assistant_signature" && reads && signing
+          ? card.signatureReview
+          : card.kind === "assistant_attachment" && reads && attachments
+            ? card.attachmentReview
+            : card.kind === "assistant_ask_change" && reads
+              ? card.askReview
+              : card.kind === "assistant_record_delete" && reads
+                ? card.recordReview
+                : card.kind === "assistant_design_undo" && reads && design
+                  ? card.undoReview
+                  : card.kind === "assistant_version_restore" && reads
+                    ? card.restoreReview
+                    : card.kind === "assistant_memory_forget" && memory
+                      ? card.memoryReview
+                      : undefined;
   if (
     !host ||
     !search ||
@@ -508,14 +646,16 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
       (o) =>
         o.id === "approve_once" &&
         o.action ===
-          (("purgeAt" in review && restoring(review)) ||
-          ("parties" in review && review.requestId === null) ||
-          ("parent" in review && review.after) ||
-          ("pageId" in review &&
-            !("docId" in review) &&
-            !("operation" in review))
-            ? "command"
-            : "delete"),
+          ("change" in review
+            ? "share"
+            : ("purgeAt" in review && restoring(review)) ||
+                ("parties" in review && review.requestId === null) ||
+                ("parent" in review && review.after) ||
+                ("pageId" in review &&
+                  !("docId" in review) &&
+                  !("operation" in review))
+              ? "command"
+              : "delete"),
     ) ||
     !ask.options.some((o) => o.id === "cancel" && !o.action)
   )
@@ -555,6 +695,7 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
             : phase;
   const signing = "parties" in review;
   const attachment = "parent" in review;
+  const access = "change" in review;
   const trash = "purgeAt" in review;
   const item = trash && review.operation.endsWith("folder") ? "folder" : "page";
   const restore = trash && restoring(review);
@@ -571,7 +712,7 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   // A positive pick alone only confirms authorization.
   const state =
     phaseState === "completed" &&
-    (attachment || revision || signing || trash) &&
+    (attachment || revision || signing || trash || access) &&
     ((trash && !confirmed.trashReview?.purgeAt) ||
       (revision &&
         !removal &&
@@ -617,89 +758,93 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   const message =
     state === "proposal"
       ? null
-      : trash && state === "completed"
-        ? [
-            "Completed",
-            "Action completed",
-            restore
-              ? `Restored to your Library. The ${item} is private.`
-              : `Moved to Trash. Only you can restore this ${item}.`,
-          ]
-        : trash && state === "changed"
-          ? [
-              "Changed",
-              "Review out of date",
-              restore
-                ? `The ${item} or its restore deadline changed. The original request cannot run.`
-                : `The ${item} changed. The original request cannot run.`,
-            ]
-          : closed && state === "expired"
+      : access && state === "completed"
+        ? ["Completed", "Action completed", accessText(review.change).receipt]
+        : access && state === "changed"
+          ? ["Changed", "Review out of date", accessText(review.change).changed]
+          : trash && state === "completed"
             ? [
-                "Expired",
-                "Restore window closed",
-                "This item can no longer be restored.",
+                "Completed",
+                "Action completed",
+                restore
+                  ? `Restored to your Library. The ${item} is private.`
+                  : `Moved to Trash. Only you can restore this ${item}.`,
               ]
-            : signing && state === "completed"
+            : trash && state === "changed"
               ? [
-                  "Completed",
-                  "Action completed",
-                  review.requestId
-                    ? "Request withdrawn. No further signatures can be added."
-                    : `Request created. Version ${review.page.version} is frozen. Signer emails are visible on the page. No invitations were sent.`,
+                  "Changed",
+                  "Review out of date",
+                  restore
+                    ? `The ${item} or its restore deadline changed. The original request cannot run.`
+                    : `The ${item} changed. The original request cannot run.`,
                 ]
-              : signing && state === "changed"
+              : closed && state === "expired"
                 ? [
-                    "Changed",
-                    "Review out of date",
-                    review.requestId
-                      ? "The page or signature request changed. The original request cannot run."
-                      : "The page or signer details changed. The original request cannot run.",
+                    "Expired",
+                    "Restore window closed",
+                    "This item can no longer be restored.",
                   ]
-                : attachment && state === "completed"
+                : signing && state === "completed"
                   ? [
                       "Completed",
                       "Action completed",
-                      !review.before
-                        ? "Link added. Both pages remain private."
-                        : review.after
-                          ? review.after.label === null
-                            ? "Label cleared. The link and both pages were kept."
-                            : "Label updated. Both pages and their permissions are unchanged."
-                          : "Link removed. Both pages were kept. Permissions are unchanged.",
+                      review.requestId
+                        ? "Request withdrawn. No further signatures can be added."
+                        : `Request created. Version ${review.page.version} is frozen. Signer emails are visible on the page. No invitations were sent.`,
                     ]
-                  : attachment && state === "changed"
+                  : signing && state === "changed"
                     ? [
                         "Changed",
                         "Review out of date",
-                        "A page or the link changed. The original request cannot run.",
+                        review.requestId
+                          ? "The page or signature request changed. The original request cannot run."
+                          : "The page or signer details changed. The original request cannot run.",
                       ]
-                    : revision && state === "completed"
+                    : attachment && state === "completed"
                       ? [
                           "Completed",
                           "Action completed",
-                          askChange
-                            ? slot
-                              ? "Placement removed. The original Ask, its answers and other placements are unchanged."
-                              : "Ask withdrawn. It remains in the thread and can no longer be answered."
-                            : removal
-                              ? "Deleted one record. Other records were unchanged."
-                              : undo
-                                ? `Reversed ${review.fields.length} label change${review.fields.length === 1 ? "" : "s"} from v${review.changeVersion} in v${resultVersion}. Other edits were preserved.`
-                                : `Published v${review.sourceVersion} as v${resultVersion}. Version ${review.currentVersion} remains in history.`,
+                          !review.before
+                            ? "Link added. Both pages remain private."
+                            : review.after
+                              ? review.after.label === null
+                                ? "Label cleared. The link and both pages were kept."
+                                : "Label updated. Both pages and their permissions are unchanged."
+                              : "Link removed. Both pages were kept. Permissions are unchanged.",
                         ]
-                      : revision && state === "changed"
+                      : attachment && state === "changed"
                         ? [
                             "Changed",
                             "Review out of date",
-                            askChange
-                              ? slot
-                                ? "The page, placement or Ask changed. The original request cannot run."
-                                : "The page or Ask changed. The original request cannot run."
-                              : removal
-                                ? "The page or record changed. The original request cannot run."
-                                : "The page changed. The original request cannot run.",
+                            "A page or the link changed. The original request cannot run.",
                           ]
-                        : results[state];
+                        : revision && state === "completed"
+                          ? [
+                              "Completed",
+                              "Action completed",
+                              askChange
+                                ? slot
+                                  ? "Placement removed. The original Ask, its answers and other placements are unchanged."
+                                  : "Ask withdrawn. It remains in the thread and can no longer be answered."
+                                : removal
+                                  ? "Deleted one record. Other records were unchanged."
+                                  : undo
+                                    ? `Reversed ${review.fields.length} label change${review.fields.length === 1 ? "" : "s"} from v${review.changeVersion} in v${resultVersion}. Other edits were preserved.`
+                                    : `Published v${review.sourceVersion} as v${resultVersion}. Version ${review.currentVersion} remains in history.`,
+                            ]
+                          : revision && state === "changed"
+                            ? [
+                                "Changed",
+                                "Review out of date",
+                                askChange
+                                  ? slot
+                                    ? "The page, placement or Ask changed. The original request cannot run."
+                                    : "The page or Ask changed. The original request cannot run."
+                                  : removal
+                                    ? "The page or record changed. The original request cannot run."
+                                    : "The page changed. The original request cannot run.",
+                              ]
+                            : results[state];
   const style =
     state === "completed"
       ? "success"
@@ -717,7 +862,7 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
       : state === "expired"
         ? `Expired ${stamp}`
         : timestamp.format(Date.parse(decided ?? card.createdAt)) +
-          (revision || attachment || signing || trash
+          (revision || attachment || signing || trash || access
             ? ""
             : ` · Request ${card.id.slice(-4)}`);
   const accept = (next: SystemAsk) => {
@@ -843,7 +988,9 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
         </span>
         <small>Assistant · {relativeTime(card.createdAt, now)}</small>
       </header>
-      {trash ? (
+      {access ? (
+        <AccessSummary review={review} open={open} />
+      ) : trash ? (
         <TrashSummary
           review={confirmed.trashReview ?? review}
           open={open}
@@ -1044,12 +1191,12 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
       )}
       <div className="expiry">
         {trace}
-        {(revision || attachment || signing || trash) && (
+        {(revision || attachment || signing || trash || access) && (
           <>
             <br />
             Request{" "}
             {card.id.replace(
-              /^(?:restore|undo|record|ask_change|attachment|signature|trash)_/,
+              /^(?:restore|undo|record|ask_change|attachment|signature|trash|access)_/,
               "",
             )}
           </>

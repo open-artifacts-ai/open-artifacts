@@ -5,7 +5,9 @@ import { proposeAccess } from "../src/ai/access.js";
 import type { AccessName } from "../src/ai/access-target.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
@@ -18,6 +20,11 @@ import {
 import { patch } from "../src/services/artifacts.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
+import {
+  standaloneSources,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
+import { getUser } from "../src/services/users.js";
 import { raced } from "./db-race.js";
 import { api, login } from "./helpers.js";
 
@@ -754,3 +761,130 @@ it("refuses expired access proposals without changing visibility", async () => {
   expect((await a.answer()).ok).toBe(false);
   expect((await f.read("set_visibility", f.visible))?.before).toBe("private");
 });
+for (const hosted of [false, true])
+  for (const name of [
+    "share_artifact",
+    "unshare_artifact",
+    "set_visibility",
+  ] as const) {
+    it(`stages ${name} through discovery only in the owner's private Inbox (hosted=${hosted})`, async () => {
+      const f = await task(hosted);
+      const id = f.pid;
+      if (name === "unshare_artifact") await f.seed();
+      const args =
+        name === "set_visibility"
+          ? f.visible
+          : name === "share_artifact"
+            ? f.share
+            : { id, email: f.email };
+      const catalog = turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []);
+      expect(catalog.allowed.has(name)).toBe(true);
+      expect(catalog.inline.has(name)).toBe(false);
+      const output: string[] = [];
+      const calls = [
+        { name: "search_tools", arguments: { query: name, source: "oa" } },
+        {
+          name: "call_tool",
+          arguments: {
+            name,
+            source: "oa",
+            args,
+          },
+        },
+      ];
+      const AI = {
+        async run(
+          _model: string,
+          input: { messages: Array<{ role: string; content: string }> },
+        ) {
+          const results = input.messages.filter((m) => m.role === "tool");
+          if (results.length)
+            output.push(results[results.length - 1]?.content ?? "");
+          const call = calls.shift();
+          if (!call)
+            return { response: "Review the request in your private Inbox." };
+          return {
+            choices: [
+              {
+                message: {
+                  tool_calls: [
+                    {
+                      id: newId(),
+                      type: "function",
+                      function: {
+                        name: call.name,
+                        arguments: JSON.stringify(call.arguments),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      } as unknown as Ai;
+      const turn = await runHostedAiTurn({
+        user: f.user,
+        caller: f.ctx.caller,
+        env: { ...f.e, AI, ASSISTANT_AGENT: undefined },
+        entryPoint: "doc_ask",
+        artifactId: f.pageId,
+        prompt: "Please request review of this change.",
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(output[0]).toContain(name);
+      if (name === "set_visibility") {
+        const results = JSON.parse(
+          (output[0] ?? "").replace(
+            /^<untrusted_content>|<\/untrusted_content>$/g,
+            "",
+          ),
+        ) as {
+          tools: Array<{
+            name: string;
+            inputSchema: { properties: Record<string, unknown> };
+          }>;
+        };
+        const tool = results.tools.find((t) => t.name === name);
+        expect(Object.keys(tool?.inputSchema.properties ?? {}).sort()).toEqual([
+          "id",
+          "visibility",
+        ]);
+      }
+      expect(output[1]).not.toContain(f.email);
+      expect(output[1]).toContain("confirmation_required");
+      expect(output[1]).not.toMatch(/Project|Ideas|approve_once/);
+      const inbox = (who = f.user) =>
+        systemInboxItems(f.e, who, [], [], Date.now(), "details");
+      const rows = await inbox();
+      expect(rows).toHaveLength(1);
+      const item = rows[0];
+
+      expect(item?.systemAsk?.accessReview).toMatchObject({
+        page: { id },
+        state: "proposal",
+      });
+      expect(item?.artifact).toBeNull();
+      expect(await f.read(name, args)).toBeDefined();
+      expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+      const other = await login(`other-${newId()}@x.com`, "member");
+      const stranger = await getUser(f.e, other.userId);
+      if (!stranger) throw new Error("Missing member");
+      expect(await inbox(stranger)).toEqual([]);
+      const flags = f.e.FLAG_OVERRIDES ?? "";
+      for (const key of flags.split(",")) {
+        f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
+        expect(
+          turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []).allowed.has(
+            name,
+          ),
+        ).toBe(false);
+        expect(await inbox()).toEqual([]);
+      }
+    });
+  }
