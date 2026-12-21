@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.612.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.611.0...v0.612.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** explain missed background work privately in Inbox and For You ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5608](https://github.com/open-artifacts-ai/open-artifacts/issues/5608)) ([e4f95f3](https://github.com/open-artifacts-ai/open-artifacts/commit/e4f95f306162576b67cd7b76baa8aaf8a1540edc))
+
 ## [0.611.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.610.0...v0.611.0) (2026-12-21)
 
 
