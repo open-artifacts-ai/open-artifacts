@@ -35,6 +35,15 @@ Choose **New → Slides** or ask an agent to [publish a deck](/docs/mcp-tools/#p
 
 Keep speaker notes in the notes field. Agents use `presenterNotes` for this. Anyone who can view the deck can download the slide files, including any notes written into the HTML.
 
+### Present live to an audience
+
+When live presentation is enabled on your workspace, editors can sync slide changes to everyone watching in real time:
+
+1. Open the presenter console and select **Go live**. The header shows a live viewer count.
+2. Select **Copy live link** to share the `?live=1` view directly. Readers who already have the deck open see a banner with **Join live**.
+3. As you advance slides or blank the screen, every viewer follows along automatically.
+4. To switch to another device, such as a phone remote, open the presenter console there and select **Take control here**.
+
 ## Review a file
 
 Choose **New → Upload files** in the Library, or ask your agent to publish a file.

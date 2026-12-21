@@ -90,6 +90,7 @@ import { captureDesignBoard } from "../../services/thumbs.js";
 import { appendUploadChunk } from "../../services/upload-chunks.js";
 import { createUpload } from "../../services/uploads.js";
 import { observeDesktopProof } from "../desktop-connection.js";
+import { assistantFolderInputs } from "../folder-input.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   clipJsonUtf8,
@@ -713,12 +714,18 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool(
     "create_folder",
-    toolConfig("create_folder", sp),
+    {
+      ...toolConfig("create_folder", sp),
+      inputSchema: t.agent?.hosted
+        ? assistantFolderInputs.create_folder
+        : toolConfig("create_folder", sp).inputSchema,
+    },
     (input) =>
       guard(async () => {
         if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
           return foldersOffResult();
         const f = toFolder(await makeFolder(env, user, input));
+        t.onFolderChange?.();
         return ok(`Made folder "${f.name}" ${f.id}`, f);
       }),
   );
@@ -757,12 +764,23 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool(
     "rename_folder",
-    toolConfig("rename_folder", sp),
+    {
+      ...toolConfig("rename_folder", sp),
+      inputSchema: t.agent?.hosted
+        ? assistantFolderInputs.rename_folder
+        : toolConfig("rename_folder", sp).inputSchema,
+    },
     (input) =>
       guard(async () => {
         if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
           return foldersOffResult();
-        const f = toFolder(await renameFolder(env, user, input.id, input.name));
+        const expected = t.agent?.hosted
+          ? assistantFolderInputs.rename_folder.parse(input).expectedName
+          : undefined;
+        const f = toFolder(
+          await renameFolder(env, user, input.id, input.name, expected),
+        );
+        if (expected !== f.name) t.onFolderChange?.();
         return ok(`Renamed folder ${f.id} to "${f.name}"`, f);
       }),
   );

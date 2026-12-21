@@ -34,6 +34,7 @@ const featurePaths = [
   "/docs/formats/",
   "/docs/memory/",
   "/docs/sharing/",
+  "/docs/assistant/",
   "/docs/mcp-tools/",
 ];
 

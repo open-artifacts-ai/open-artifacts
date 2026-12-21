@@ -112,6 +112,7 @@ export type McpContext = {
   onCollaborationChange?: () => void;
   /** Record the committed comment before tool result formatting or transport. */
   onAssistantPost?: (threadId: string, comment: Comment) => void;
+  onFolderChange?: () => void;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */

@@ -115,6 +115,14 @@ function localCatalog(
         { ...t, summary: handlers.get(t.name)?.description ?? t.summary },
       ];
     if (t.registry === "mcp" && commentToolAvailable(flags, t.name)) return [t];
+    if (t.name === "download_pdf" && localReadAvailable(env, flags, t))
+      return [
+        {
+          ...t,
+          summary:
+            "Prepare a PDF download for the signed-in requester only. Works for two hours while page access remains active.",
+        },
+      ];
     if (usesMcpRead(t.name))
       return localReadAvailable(env, flags, t, ctx.githubGrant) ? [t] : [];
     const fn = handlers.get(t.name);
