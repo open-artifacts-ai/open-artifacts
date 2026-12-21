@@ -268,14 +268,28 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await expect(bottomBar).toBeVisible();
 
-      // Verify 40px+ touch targets and zero clipping inside 390px viewport.
+      // Verify compact 28px faces with 44px transparent vertical touch targets and zero clipping inside 390px viewport.
       const askTrigger = bottomBar.locator("[data-ask-trigger]");
       const boldBtn = bottomBar.locator("[data-tool='bold']");
       const triggerBox = await askTrigger.boundingBox();
       const boldBox = await boldBtn.boundingBox();
-      expect(triggerBox?.height ?? 0).toBeGreaterThanOrEqual(40);
-      expect(boldBox?.height ?? 0).toBeGreaterThanOrEqual(40);
-      expect(boldBox?.width ?? 0).toBeGreaterThanOrEqual(40);
+      expect(triggerBox?.height ?? 0).toBe(28);
+      expect(boldBox?.height ?? 0).toBe(28);
+      expect(boldBox?.width ?? 0).toBe(28);
+      for (const control of [askTrigger, boldBtn]) {
+        expect(
+          await control.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [-7, 7].every((dy) => {
+              const hit = document.elementFromPoint(
+                r.x + r.width / 2,
+                dy < 0 ? r.top + dy : r.bottom + dy,
+              );
+              return hit === el || el.contains(hit);
+            });
+          }),
+        ).toBe(true);
+      }
       const pillBox = await bottomBar.boundingBox();
       expect(pillBox).not.toBeNull();
       if (pillBox) {
@@ -291,7 +305,19 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(composer).toBeVisible();
       const sendBtn = composer.locator("[data-ask-send]");
       const sendBox = await sendBtn.boundingBox();
-      expect(sendBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+      expect(sendBox?.height ?? 0).toBe(28);
+      expect(
+        await sendBtn.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return [-7, 7].every((dy) => {
+            const hit = document.elementFromPoint(
+              r.x + r.width / 2,
+              dy < 0 ? r.top + dy : r.bottom + dy,
+            );
+            return hit === el || el.contains(hit);
+          });
+        }),
+      ).toBe(true);
       await expectNoHorizontalOverflow(page);
       await snap(page, `s2-mobile-${scheme}-ask-open`);
 

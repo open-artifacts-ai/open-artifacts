@@ -5,6 +5,7 @@
   flex-wrap: wrap;
   gap: 7px;
   button {
+    position: relative;
     min-height: 26px;
     font-size: 13px;
     text-underline-offset: 2px;
@@ -16,7 +17,13 @@
   @media (max-width: 850px) {
     gap: 5px;
     button {
-      min-height: 40px;
+      height: 28px;
+      min-height: 28px;
+      &::after {
+        content: "";
+        position: absolute;
+        inset: var(--oa-touch-inset-28, -8px) 0;
+      }
     }
   }
 }
@@ -257,6 +264,11 @@
       left: 50%;
       width: 60px;
       transform: translateX(-50%);
+    }
+    @media (max-width: 850px) {
+      &::after {
+        inset-block: var(--oa-touch-inset-28, -8px);
+      }
     }
   }
   @container (max-width: 215px) {

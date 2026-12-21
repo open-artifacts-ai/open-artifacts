@@ -75,8 +75,23 @@ for (const width of [1280, 390]) {
         await expect(change).toBeVisible();
         const bounds = await change.boundingBox();
         if (!bounds) throw Error("Missing Change link");
-        const height = width === 390 ? 40 : 26;
+        const height = width === 390 ? 28 : 26;
         expect(bounds.height).toBeGreaterThanOrEqual(height);
+        expect(bounds.height).toBeLessThanOrEqual(30);
+        if (width === 390) {
+          expect(
+            await change.evaluate((el) => {
+              const r = el.getBoundingClientRect();
+              return [-7, 7].every(
+                (dy) =>
+                  document.elementFromPoint(
+                    r.x + r.width / 2,
+                    dy < 0 ? r.top + dy : r.bottom + dy,
+                  ) === el,
+              );
+            }),
+          ).toBe(true);
+        }
         await expect(receipt).toBeVisible();
         const status = await receipt.boundingBox();
         expect(bounds.y).toBeGreaterThanOrEqual(
