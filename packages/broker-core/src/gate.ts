@@ -30,7 +30,13 @@ export interface BrokerGateEnv {
 
 /** The server-side POST routes an install calls, per broker; nothing else passes. */
 export const GATE_ROUTES: Readonly<Record<BrokerKind, readonly string[]>> = {
-  auth: ["/google/redeem"],
+  auth: [
+    "/google/redeem",
+    "/connectors/github/redeem",
+    "/connectors/github/refresh",
+    "/connectors/slack/redeem",
+    "/connectors/slack/refresh",
+  ],
   directory: ["/google/directory/token", "/google/directory/revoke"],
 };
 

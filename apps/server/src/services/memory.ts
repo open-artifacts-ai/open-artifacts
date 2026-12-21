@@ -136,7 +136,10 @@ export async function forgetMemory(
   user: Member,
   rawInput: ForgetMemoryInput,
   ctx?: Ctx,
-  opts?: { writeGuard?: MemoryWriteGuard },
+  opts?: {
+    writeGuard?: MemoryWriteGuard;
+    review?: { title: string; folderId: string };
+  },
 ): Promise<ForgetMemoryOutput> {
   let batchAt: number | undefined;
   const out = await forgetMemoryCore(env, user, rawInput, ctx, {

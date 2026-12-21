@@ -81,7 +81,7 @@ On monthly Team, each renewal charges for the number of creators you had the mon
 
 ## Privacy
 
-Our [Privacy Policy](/privacy/) explains what data we collect and how we use it, including data from Google.
+Our [Privacy Policy](/privacy/) explains what data we collect and how we use it, including data from Google. For paid hosted plans (Solo, Team, and Business), our [Data Processing Addendum](/dpa/) forms part of these terms.
 
 ## Ending your use
 

@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import {
   AI_GUARDED_AUTHORING_FLAG,
+  FolderSchema,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_FLAG,
   type Member,
@@ -8,6 +9,7 @@ import {
   R,
 } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { currentAuthor } from "../src/ai/author-access.js";
 import { authoringTools } from "../src/ai/authoring.js";
 import { rememberRecord } from "../src/ai/data-authoring.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
@@ -17,7 +19,7 @@ import { executeCommentTool } from "../src/ai/mcp-comment-tools.js";
 import { executeDocEdit } from "../src/ai/mcp-doc.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { executePublish } from "../src/ai/mcp-publish.js";
-import { turnCatalog } from "../src/ai/tool-routing.js";
+import { routeTool, turnCatalog } from "../src/ai/tool-routing.js";
 import {
   executeHostedAiTool,
   type HostedAiToolContext,
@@ -410,12 +412,88 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     expect(tools[1]?.function.parameters.required).toContain("expectedName");
     expect((await make(ctx, { name: "Closed" })).ok).toBe(true);
   });
+  it("uses the registered folder inputs for search and rejects a missing name precondition inside MCP (#5429)", async () => {
+    const ctx = folderContext(
+      actor,
+      `${on},folders.enabled=true,ai.tool_search=true`,
+    );
+    const flags = await runtimeFlags(ctx.env, actor);
+    const catalog = turnCatalog(ctx, flags, []);
+    const found = await routeTool(ctx, catalog, null, {
+      id: newId(),
+      name: "search_tools",
+      arguments: { query: "rename_folder", source: "oa" },
+    });
+    expect(found.kind).toBe("reply");
+    if (found.kind !== "reply") throw new Error("Missing search result");
+    expect(found.content).toContain("expectedName");
+    for (const name of ["create_folder", "rename_folder"]) {
+      expect(catalog.allowed.has(name)).toBe(true);
+      expect(catalog.inline.has(name)).toBe(false);
+    }
+    const server = createServer({
+      sessionEpoch: (await currentAuthor(ctx)).fresh.sessionEpoch,
+      env: ctx.env,
+      user: actor,
+      agent: ctx.agent,
+      flags,
+    });
+    const data = await callRegisteredTool(server, "create_folder", {
+      name: newId(),
+    });
+    const { id, name: expectedName } = FolderSchema.parse(
+      data?.structuredContent,
+    );
+    expect(id).toBeTruthy();
+    const name = newId();
+    expect(
+      await callRegisteredTool(server, "rename_folder", { id, name }),
+    ).toBeNull();
+    expect(
+      await callRegisteredTool(server, "rename_folder", {
+        id,
+        name,
+        expectedName: newId(),
+      }),
+    ).toBeNull();
+    expect(
+      (
+        await callRegisteredTool(server, "rename_folder", {
+          id,
+          name,
+          expectedName,
+        })
+      )?.structuredContent,
+    ).toMatchObject({ id, name });
+    const off = folderContext(
+      actor,
+      `${on},folders.enabled=false,ai.tool_search=true`,
+    );
+    expect(
+      (
+        await routeTool(off, catalog, null, {
+          id: newId(),
+          name: "call_tool",
+          arguments: {
+            name: "rename_folder",
+            source: "oa",
+            args: { id, name: expectedName, expectedName: name },
+          },
+        })
+      ).kind,
+    ).toBe("reply");
+  });
+  // These are independent two-minute turns. Reusing the Unix epoch for
+  // every case makes the minute limit depend on how many tests ran first.
+  let nextStart = 0;
   async function timeoutAfter(
     ctx: HostedAiToolContext,
     call: { name: string; arguments: Record<string, unknown> },
     followUp?: (result: string) => Record<string, unknown>,
     lastTool = call.name,
   ) {
+    nextStart += 120_000;
+    const start = nextStart;
     let clock = 0;
     let lastToolRequested = false;
     const run = vi.fn(
@@ -442,7 +520,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       prompt: "Save this change",
       entryPoint: "comment_mention",
       wallClockBudgetMs: 120000,
-      now: () => clock,
+      now: () => start + clock,
       // Let the last tool start before exhausting the normal tool budget.
       onStatus: () => {
         if (lastToolRequested) clock = 108000;
@@ -497,6 +575,38 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     );
   }
   if (hosted) {
+    it("settles only committed folder mutations via call_tool (#5429)", async () => {
+      const ctx = folderContext(
+        actor,
+        `${on},folders.enabled=true,ai.tool_search=true,ai.connectors=false`,
+      );
+      const name = newId();
+      const call = (name: string, args: Record<string, unknown>) =>
+        timeoutAfter(ctx, {
+          name: "call_tool",
+          arguments: { name, source: "oa", args },
+        });
+      expect(
+        (await call("create_folder", { name })).settleTurn,
+      ).toHaveBeenCalledOnce();
+      const id = await env.DB.prepare("select id from folders where name=?")
+        .bind(name)
+        .first<string>("id");
+      expect(id).toBeTruthy();
+      for (const [expectedName, target, committed] of [
+        [name, name, false],
+        [name, newId(), true],
+        [name, newId(), false],
+      ] as const) {
+        const { settleTurn, releaseTurn } = await call("rename_folder", {
+          id,
+          expectedName,
+          name: target,
+        });
+        expect(settleTurn).toHaveBeenCalledTimes(committed ? 1 : 0);
+        expect(releaseTurn).toHaveBeenCalledTimes(committed ? 0 : 1);
+      }
+    });
     it.each(["create", "rename", "unchanged", "stale"])(
       "meters an empty timeout only after a committed folder write (%s)",
       async (kind) => {

@@ -2266,8 +2266,7 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
-        "asks.system",
-        "mcp.instance_config"
+        "asks.system"
       ]
     },
     "POST /api/v1/members": {

@@ -19,13 +19,21 @@ export function insertSystemAsks(
 ) {
   // One bounded statement, including when a member first opens their inbox
   // with pre-upgrade proposals. A losing writer never resets an answer.
+  // One open request per note. The insert and the duplicate check must be
+  // atomic when separate turns propose the same action concurrently.
+  const dedupe =
+    rows.length === 1 && rows[0]?.kind === "assistant_memory_forget"
+      ? `and not exists (select 1 from ask_effects prev where prev.kind='assistant_memory_forget'
+    and prev.actor_id=json_extract(?1,'$[0].actorId') and prev.target_artifact_id=json_extract(?1,'$[0].targetArtifactId')
+    and prev.status='pending' and prev.expires_at>cast(unixepoch('subsec')*1000 as integer))`
+      : "";
   return env.DB.prepare(`insert into ask_effects
     (id,ask_ref,kind,actor_id,target_artifact_id,confirm_option_id,cancel_option_id,
      payload_json,expires_at,created_at)
     select value->>'$.id',value->>'$.askRef',value->>'$.kind',value->>'$.actorId',
       value->>'$.targetArtifactId',value->>'$.confirmOptionId',value->>'$.cancelOptionId',
       value->>'$.payloadJson',value->>'$.expiresAt',value->>'$.createdAt'
-    from json_each(?1) where ${afterInsert ? "changes()>0" : "true"} on conflict(ask_ref) do nothing`).bind(
+    from json_each(?1) where ${afterInsert ? "changes()>0" : "true"} ${dedupe} on conflict(ask_ref) do nothing`).bind(
     JSON.stringify(rows),
   );
 }
@@ -148,6 +156,7 @@ export function sweepSystemAsks(env: Env, now: number) {
      and ask_ref='system:'||id and coalesce(claim_until,0)<=?5 and expires_at<=?1
      and expires_at<=case kind when 'stream_key_mint' then ?1
        when 'bus_reach_link' then ?2 when 'bus_role_handover' then ?3
+       when 'assistant_memory_forget' then ?2
        when 'instance_config_change' then ?3
        when 'held_agent_request' then ?4 end
      order by expires_at limit 1000)`)
@@ -159,4 +168,37 @@ export function sweepSystemAsks(env: Env, now: number) {
       now,
     )
     .run();
+}
+
+// Consume approval before invoking the handler. A lost response cannot
+// reopen the Ask. Only this invocation can replace its initial receipt.
+export async function beginPrivateEffect(
+  env: Env,
+  row: SystemRow,
+  token: string,
+  intent: string,
+) {
+  const receipt = {
+    optionId: row.confirmOptionId,
+    intent,
+    result: { state: "applying" },
+  };
+  const saved = await finishSystemAnswer(env, row, token, receipt);
+  if (!saved.meta.changes) return null;
+  return async (state: "completed" | "changed" | "unknown" | "failed") => {
+    const done = await env.DB.prepare(`update ask_effects set result_json=?1
+      where id=?2 and actor_id=?3 and ask_ref=?4 and kind=?5 and payload_json=?6
+      and status='committed' and result_json=?7`)
+      .bind(
+        JSON.stringify({ ...receipt, result: { state } }),
+        row.id,
+        row.actorId,
+        row.askRef,
+        row.kind,
+        row.payloadJson,
+        JSON.stringify(receipt),
+      )
+      .run();
+    return !!done.meta.changes;
+  };
 }

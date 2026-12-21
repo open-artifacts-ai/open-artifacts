@@ -13,6 +13,7 @@ import { freshReauth, requireFreshReauth } from "../auth/reauth.js";
 import { busConfigCap } from "../bus/cap.js";
 import { overLimit } from "../bus/rate-limit.js";
 import {
+  beginPrivateEffect,
   finishSystemAnswer,
   insertSystemAsks,
   reserveSystemAnswer,
@@ -86,6 +87,14 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "forget") {
+    const { forgetAvailable } = await import("../ai/memory-forget.js");
+    if (
+      !forgetAvailable(
+        await runtimeFlags(c.env, user, undefined, { allowStale: false }),
+      )
+    )
+      missing();
   } else if (p.source === "config") {
     const flags = await runtimeFlags(c.env, user, undefined, {
       allowStale: false,
@@ -114,6 +123,7 @@ export async function getSystemAsk(c: RequestContext, id: string) {
   const row = await current(c, user, id);
   await authorize(c, user, row, false);
   const card = systemCard(row, user);
+  if (card.memoryReview?.state === "expired") return card;
   if (row.status === "expired") missing();
   if (row.status === "pending") {
     if (row.expiresAt <= Date.now()) missing();
@@ -174,7 +184,7 @@ export async function answerSystemAsk(
   const p = legacy ? payloadOf(row) : await authorize(c, user, row, true);
   // Keep the original routes' own checks. An API answer must not give
   // the same person another key or bus write budget.
-  if (!legacy && p.source !== "held") {
+  if (!legacy && p.source !== "held" && p.source !== "forget") {
     const key =
       p.source === "stream"
         ? RATE_PREFIX.busStreamApprove
@@ -238,6 +248,25 @@ export async function answerSystemAsk(
     if (source?.decided && source.decided.optionId !== pick) conflict();
     if (!source?.decided && requiresPasskey) {
       await verifySystemAskPick(c.env, user.id, id, pick, assertion, now);
+    }
+    if (p.source === "forget" && !bound.cancelling) {
+      if (legacy || source?.decided) conflict();
+      const { needsVerification } = await import("../ai/memory-forget.js");
+      if (!p.passkey && (await needsVerification(c.env, user))) conflict();
+      await checkEffectExpiry(c.env, row, Date.now());
+      const finish = await beginPrivateEffect(c.env, row, token, intent);
+      if (!finish) conflict();
+      // The answer is final before dispatch. If execution loses its reply,
+      // return an uncertain receipt and never issue the operation again.
+      const result: Record<string, unknown> = await bound
+        .run(c.env, ctx)
+        .catch(() => ({ state: "unknown" }));
+      const state =
+        result.state === "completed" || result.state === "changed"
+          ? result.state
+          : "unknown";
+      await finish(state);
+      return cached(await current(c, user, id));
     }
     const result = source?.decided?.result ?? (await bound.run(c.env, ctx));
     if (ctx.deferred) {
