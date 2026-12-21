@@ -3,6 +3,8 @@ import { env } from "cloudflare:workers";
 import {
   AI_ASK_RESUME_FLAG,
   HOSTED_AI_FLAG,
+  InboxSchema,
+  InboxSearchResponseSchema,
   type Member,
   newId,
   R,
@@ -384,6 +386,103 @@ describe("Assistant Ask resumption", () => {
         key: expect.stringMatching(/^assistant-limit:answer:reserved:/),
       },
     ]);
+    const read = async (
+      path: string,
+      flags: Partial<Env> = {},
+      cookie = f.user.cookie,
+      headers?: Record<string, string>,
+    ) => {
+      const r = await api(
+        app as never,
+        path,
+        cookie,
+        { headers },
+        { ...local, ...flags },
+      );
+      expect(r.status, path).toBe(200);
+      const body = await r.json();
+      expect(JSON.stringify(body)).not.toContain("assistant-limit:");
+      return body;
+    };
+    const outcome = "Your answer was saved. Assistant couldn’t continue.";
+    const expected = {
+      assistantLimit: {
+        recipientId: f.user.userId,
+        source: "answer",
+        reason: "reserved",
+      },
+      excerpt: outcome,
+      text: outcome,
+    };
+    expect(InboxSchema.parse(await read(R.meInbox)).updates).toContainEqual(
+      expect.objectContaining(expected),
+    );
+    // The classification survives a release and change to a different plan.
+    const grouped = InboxSearchResponseSchema.parse(
+      await read(`${R.inboxSearch}?group=page`, { TIER: "solo" }),
+    );
+    expect(grouped.groups?.flatMap((g) => g.items)).toContainEqual(
+      expect.objectContaining(expected),
+    );
+    expect(
+      InboxSearchResponseSchema.parse(await read(R.inboxSearch)).items,
+    ).toContainEqual(expect.objectContaining(expected));
+    expect(
+      InboxSearchResponseSchema.parse(await read(`${R.inboxSearch}?q=reserved`))
+        .total,
+    ).toBe(0);
+    for (const flags of [
+      { HOSTED: undefined },
+      { FLAG_OVERRIDES: on },
+      { FLAG_OVERRIDES: "agents.hosted_ai=false,ai.member_credits=true" },
+    ]) {
+      expect(JSON.stringify(await read(R.meInbox, flags))).not.toContain(
+        "assistantLimit",
+      );
+      expect(JSON.stringify(await read(R.inboxSearch, flags))).not.toContain(
+        "assistantLimit",
+      );
+    }
+    const other = await login(
+      `reader-${newId().toLowerCase()}@x.com`,
+      "member",
+    );
+    expect(
+      JSON.stringify(await read(R.meInbox, {}, other.cookie)),
+    ).not.toContain("assistantLimit");
+    expect(
+      JSON.stringify(
+        await read(R.meInbox, {}, f.user.cookie, {
+          Authorization: "Basic ignored",
+        }),
+      ),
+    ).not.toContain("assistantLimit");
+    // Neither text nor a forged actor can turn a generic reply into a private reason.
+    await env.DB.prepare(
+      "UPDATE inbox_items SET key=replace(key,':reserved:',':unknown:') WHERE artifact_id=?",
+    )
+      .bind(f.id)
+      .run();
+    const unknown = InboxSchema.parse(await read(R.meInbox)).updates.find(
+      (i) => i.assistantLimit,
+    );
+    expect(unknown?.assistantLimit).toEqual({
+      recipientId: f.user.userId,
+      source: "answer",
+    });
+    expect(unknown?.text).toBe(outcome);
+    await env.DB.prepare(
+      "UPDATE inbox_items SET actor=json_set(actor,'$.ref',?) WHERE artifact_id=?",
+    )
+      .bind(other.userId, f.id)
+      .run();
+    expect(JSON.stringify(await read(R.meInbox))).not.toContain(
+      "assistantLimit",
+    );
+    await env.DB.prepare("UPDATE artifacts SET comments=0 WHERE id=?")
+      .bind(f.id)
+      .run();
+    expect(InboxSchema.parse(await read(R.meInbox)).updates).toEqual([]);
   });
   it("cannot spend on a hosted continuation with no remaining credit", async () => {
     const f = await fixture(on, true);

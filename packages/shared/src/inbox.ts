@@ -379,6 +379,16 @@ export const InboxItemSchema = z
     waitingSince: Iso.optional(),
     /** Optional on existing role and held-request rows during the transition. */
     systemAsk: SystemAskSchema.optional(),
+    /** Historical, recipient-only. Absent on previews and non-interactive reads. */
+    assistantLimit: z
+      .strictObject({
+        recipientId: IdSchema,
+        source: z.enum(["answer", "watch"]),
+        reason: z
+          .enum(["workspace", "reserved", "partial", "empty", "prepaid"])
+          .optional(),
+      })
+      .optional(),
     /** A standalone Ask, role, away summary or machine update has no page. */
     artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
     actor: CommentAuthorSchema.nullable(),

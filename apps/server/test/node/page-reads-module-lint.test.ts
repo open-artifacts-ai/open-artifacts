@@ -293,6 +293,7 @@ const API = [
   "readActorMovePreviews",
   "readAgentInboxItems",
   "readCommentThreads",
+  "readContinuationUpdates",
   "matchesLiveQuote",
   "readDocState",
   "readLiveDocText",

@@ -21,6 +21,7 @@ import {
 } from "../services/inbox-filters.js";
 import { inboxFacets, searchInbox } from "../services/inbox-search.js";
 import { systemInboxAccess } from "../services/system-asks.js";
+import { addContinuationDetails } from "./inbox-continuations.js";
 import type { AppType } from "./index.js";
 
 // Module-scope warm-up so Zod compiles parsers ahead of first request.
@@ -43,13 +44,16 @@ export function mountInboxSearch(app: AppType): void {
     if (!parsed.success) {
       throw new ApiError("bad_request", "Invalid query", parsed.error.issues);
     }
-    return c.json(
-      await searchInbox(c.env, who, parsed.data, {
-        systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
-        excludeMemory: !interactiveSession(c),
-        permalinks: flags["comments.permalinks"],
-      }),
-    );
+    const result = await searchInbox(c.env, who, parsed.data, {
+      systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
+      excludeMemory: !interactiveSession(c),
+      permalinks: flags["comments.permalinks"],
+    });
+    await addContinuationDetails(c, who, [
+      ...result.items,
+      ...(result.groups?.flatMap((group) => group.items) ?? []),
+    ]);
+    return c.json(result);
   });
 
   // #4145 Slice 1: ACL-scoped inbox facet autocomplete.
