@@ -1073,10 +1073,10 @@
   line-height: 1.45;
 }
 
-/* Below md the document scrolls beneath AppLayout's sticky h-12 header. */
+/* Below md the document scrolls beneath AppLayout's sticky safe-area-padded header. */
 @media (width < 48rem) {
   .oa-ib-bulk-banner[data-withdrawal] {
-    scroll-margin-top: calc(3rem + 8px);
+    scroll-margin-top: calc(3rem + env(safe-area-inset-top, 0px) + 8px);
   }
 }
 
