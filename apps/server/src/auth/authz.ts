@@ -3,6 +3,7 @@ import { normalizeEmail } from "@oa/auth-core";
 import {
   type AccessLevel,
   ARTIFACT_ATTACHMENTS_FLAG,
+  CapabilitiesSchema,
   type CapReason,
   DATA_EDITORS_ONLY_MESSAGE,
   type Member,
@@ -222,6 +223,44 @@ export async function accessLevel(
     return hit;
   }
   return loadAccess(env, c, artifactId, opts);
+}
+
+/** A page whose prior revision can be reviewed privately. Check grants
+ * separately with a live summary and repeat the predicate at mutation time. */
+export function privateRevisionTarget(
+  user: Member,
+  access: Access,
+  native: boolean,
+) {
+  const a = access.artifact;
+  if (
+    access.sealed ||
+    a.archived !== 0 ||
+    a.attachmentOnly !== 0 ||
+    a.ownerId !== user.id ||
+    a.spaceId !== user.id ||
+    a.visibility !== "private" ||
+    a.folderId !== null ||
+    a.doc !== 0 ||
+    a.nativeDesign !== (native ? 1 : 0) ||
+    a.slides !== 0
+  )
+    return false;
+  try {
+    const caps = CapabilitiesSchema.strict().safeParse(
+      JSON.parse(a.capabilities),
+    ).data;
+    return (
+      !!caps &&
+      !caps.agent &&
+      !caps.viewer &&
+      !caps.storage &&
+      !caps.db &&
+      !caps.streams?.length
+    );
+  } catch {
+    return false;
+  }
 }
 
 export type Access = {
