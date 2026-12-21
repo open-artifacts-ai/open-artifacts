@@ -27,7 +27,11 @@ import {
   BlankDocAssistantPrompt,
   HostedAiEmptyLibraryCard,
 } from "../src/ai/HostedAiOnboarding";
-import { type AiStatusFrame, isCreditsExhaustedMessage } from "../src/api/ai";
+import {
+  type AiStatusFrame,
+  aiQk,
+  isCreditsExhaustedMessage,
+} from "../src/api/ai";
 import { qk } from "../src/api/queries";
 import { MentionMenu } from "../src/viewer/comments/asks";
 import {
@@ -1107,6 +1111,88 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         expect(box).toBeEnabled();
       },
     );
+    it.each([
+      401,
+      403,
+      404,
+      "suspended",
+      "off",
+      "solo",
+      "free",
+      "trial",
+      "local",
+    ] as const)("keeps mention credit hints scoped after %s", async (mode) => {
+      const refused = typeof mode === "number";
+      const suppressed = refused || mode === "suspended";
+      const tier =
+        mode === "solo" || mode === "free" || mode === "trial" ? mode : "team";
+      const read = vi.fn(
+        () => new HttpResponse(null, { status: refused ? mode : 403 }),
+      );
+      const ledger = vi.fn(() => HttpResponse.error());
+      mountHosted(
+        "/",
+        { selfHosted: mode === "local", billing: { ...PAID_BILLING, tier } },
+        (m) => ({
+          ...m,
+          canConnect: mode !== "suspended",
+          user: { ...m.user, role: suppressed ? "owner" : "member" },
+          flags: {
+            ...m.flags,
+            [HOSTED_AI_FLAG]: true,
+            "ai.member_credits": mode !== "off",
+          },
+        }),
+        [
+          http.get("*/api/v1/billing/ai-credits", ledger),
+          http.get("*/api/v1/artifacts/art_1/agents", () =>
+            HttpResponse.json([HOSTED_AGENT]),
+          ),
+          http.post("*/api/v1/artifacts/art_1/mention-candidates", () =>
+            HttpResponse.json({ people: [] }),
+          ),
+          http.get("*/api/v1/me/ai-credits", read),
+        ],
+      );
+      await screen.findByRole("heading", { name: "Library" });
+      lastClient.setQueryData(aiQk.credits, makeAiCreditsView());
+      const thread = makeExhaustedThread();
+      const { container } = render(
+        <CommentsProvider
+          value={makeFakeCommentsApi([thread], { active: thread.id }) as never}
+        >
+          <CommentsBody />
+        </CommentsProvider>,
+        { wrapper },
+      );
+      expect(!!container.querySelector("[data-thread-ai-exhausted]")).toBe(
+        !suppressed,
+      );
+      const box = screen.getByRole("textbox", { name: "Reply" });
+      fireEvent.focus(box);
+      fireEvent.change(box, {
+        target: { value: "@Ass", selectionStart: 4, selectionEnd: 4 },
+      });
+      if (refused) await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      if (mode !== 401)
+        await screen.findByRole("link", { name: "Configure assistant →" });
+      await waitFor(() =>
+        expect(screen.queryByText("Checking your credits…")).toBeNull(),
+      );
+      const footer = document.querySelector("[data-hosted-ai-menu-footer]");
+      if (suppressed) {
+        if (mode !== 401)
+          expect(footer?.textContent).toBe("Configure assistant →");
+        expect(footer?.textContent ?? "").not.toMatch(
+          /credits|available|1,688/i,
+        );
+      } else
+        expect(footer?.textContent).toContain(
+          mode === "local" ? "Using your self-hosted AI" : "Shared AI credits",
+        );
+      expect(ledger).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(refused ? 1 : 0);
+    });
     it("renders built-in assistant at index 0 followed by people and connected local agents in exact array order", () => {
       const onConfigure = vi.fn();
       const ordered = [HOSTED_AGENT, PERSON_ENTRY, LOCAL_AGENT];

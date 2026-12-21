@@ -135,10 +135,11 @@ export function useTurnRefusal(
 // This is a label, never a gate on sending an ordinary comment.
 export function mentionCreditLabel({
   personal,
-}: TurnCredits): string | undefined {
+}: TurnCredits): string | null | undefined {
   if (!personal.scoped) return;
   const { enabled, balance } = personal;
-  if (!enabled || balance.isError) return "Credits unavailable";
+  if (!enabled) return null;
+  if (balance.isError) return "Credits unavailable";
   if (!balance.data) return "Checking your credits…";
   const { availableMicroUsd, reservedMicroUsd, workspaceLimited } =
     balance.data;

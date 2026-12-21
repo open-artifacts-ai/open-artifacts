@@ -3457,7 +3457,8 @@ export function MentionMenu({
   assistantHandle?: string;
   /** #5213: remaining integer AI credits for footer display. */
   assistantCreditsRemaining?: number | null;
-  personalCreditsLabel?: string;
+  /** Null hides all balance hints. Only undefined permits the legacy footer. */
+  personalCreditsLabel?: string | null;
   /** #5213: integer credit weight per response for the active model. */
   assistantCreditWeight?: number;
   /** #5213: active model id or family key for the badge. */
@@ -3897,7 +3898,7 @@ export function MentionMenu({
       {hostedAi && hasHostedInMatches && (
         <div className="oa-ai-mm-foot" data-hosted-ai-menu-footer="">
           {hosted ? (
-            personalCreditsLabel ? (
+            personalCreditsLabel === null ? null : personalCreditsLabel ? (
               <span
                 role="status"
                 style={{ minWidth: 0, overflowWrap: "anywhere" }}
@@ -3923,7 +3924,11 @@ export function MentionMenu({
           )}
           <a
             href="/settings/agents"
-            style={personalCreditsLabel ? { flex: "none" } : undefined}
+            style={
+              personalCreditsLabel !== undefined
+                ? { flex: "none", marginLeft: "auto" }
+                : undefined
+            }
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               if (!onConfigureAssistant) return;
