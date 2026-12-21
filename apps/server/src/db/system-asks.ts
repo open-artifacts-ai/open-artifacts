@@ -35,7 +35,10 @@ export function insertSystemAsks(
       rows[0]?.kind === "assistant_ask_change" ||
       rows[0]?.kind === "assistant_record_delete")
       ? `and not exists (select 1 from ask_effects prev where prev.kind=json_extract(?1,'$[0].kind')
-    and prev.actor_id=json_extract(?1,'$[0].actorId') and prev.target_artifact_id=json_extract(?1,'$[0].targetArtifactId')
+    and prev.actor_id=json_extract(?1,'$[0].actorId')
+    and (prev.target_artifact_id=json_extract(?1,'$[0].targetArtifactId')
+      or (prev.kind='assistant_trash' and json_extract(prev.payload_json,'$.target.id')=
+        json_extract(json_extract(?1,'$[0].payloadJson'),'$.target.id')))
     and prev.status='pending' and prev.expires_at>cast(unixepoch('subsec')*1000 as integer))`
       : "";
   const bound =

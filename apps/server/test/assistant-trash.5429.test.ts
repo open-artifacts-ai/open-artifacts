@@ -16,6 +16,7 @@ import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { proposeTrash } from "../src/ai/trash.js";
 import type { TrashOperation } from "../src/ai/trash-target.js";
 import { createApp } from "../src/app.js";
+import { MAX_PENDING_REVISIONS, systemRows } from "../src/db/system-asks.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
 import { createServer } from "../src/mcp/server.js";
@@ -28,6 +29,7 @@ import {
 } from "../src/page-reads/index.js";
 import { softDelete, undelete } from "../src/services/artifacts.js";
 import { createSealedFolder } from "../src/services/folders.js";
+import { payloadOf, systemCard } from "../src/services/system-ask-bindings.js";
 import {
   standaloneSources,
   systemInboxItems,
@@ -329,6 +331,18 @@ for (const hosted of [false, true]) {
     ).rejects.toBeDefined();
   });
 }
+it("refuses a confirmed restore with approval lasting beyond the restore deadline", async () => {
+  const f = await pair();
+  await softDelete(f.e, f.user, f.pid);
+  const a = await decision(f, "undelete_artifact");
+  await f.e.DB.prepare("update ask_effects set expires_at=? where id=?")
+    .bind(Date.now() + 31 * 86400000, a.id)
+    .run();
+  await expect(
+    undelete(f.e, f.user, f.pid, undefined, a),
+  ).rejects.toMatchObject({ code: "preview_stale" });
+  expect(await f.read("undelete_artifact", f.pid)).toBeDefined();
+});
 it("rejects a new child in the trash transaction without stamping the child or writing an audit event", async () => {
   const f = await pair();
   const { e, user, fid } = f;
@@ -713,3 +727,118 @@ for (const hosted of [false, true])
       }
     });
   }
+it("reports a confirmed zero-write refusal as changed and never retries", async () => {
+  const f = await task();
+  const a = await f.stage("delete_artifact");
+  let next = false,
+    dispatches = 0;
+  f.e.DB = new Proxy(f.e.DB, {
+    get(db, k) {
+      if (k === "prepare")
+        return (sql: string) => {
+          if (sql.includes("__trash_cas")) next = true;
+          return db.prepare(sql);
+        };
+      if (k === "batch")
+        return async (stmts: D1PreparedStatement[]) => {
+          if (!next) return db.batch(stmts);
+          next = false;
+          dispatches++;
+          return stmts.map(() => ({
+            success: true,
+            results: [],
+            meta: { changes: 0 },
+          }));
+        };
+      const value = Reflect.get(db, k, db);
+      return typeof value === "function" ? value.bind(db) : value;
+    },
+  });
+  await a.answer();
+  await a.answer();
+  expect(dispatches).toBe(1);
+  expect((await a.card()).trashReview).toMatchObject({
+    state: "changed",
+    purgeAt: null,
+  });
+  expect(await f.read("delete_artifact", f.pid)).toBeDefined();
+});
+
+it("deduplicates across task pages and enforces the shared pending limit", async () => {
+  const f = await task();
+  const propose = async (id: string) =>
+    proposeTrash(
+      { ...f.ctx, artifactId: await f.post("Task") },
+      "delete_artifact",
+      { id },
+    );
+  const results = await Promise.all([
+    f.propose("delete_artifact"),
+    propose(f.pid),
+  ]);
+  expect(results.filter((x) => x.ok)).toHaveLength(1);
+  for (let i = 1; i < MAX_PENDING_REVISIONS; i++)
+    expect((await propose(await f.post("Another page"))).ok).toBe(true);
+  expect((await propose(await f.post("Overflow"))).ok).toBe(false);
+  expect(f.ctx.effects.workspaceWrites).toBe(MAX_PENDING_REVISIONS);
+});
+
+it("never charges a non-hosted proposal or treats it as an approval", async () => {
+  const f = await task();
+  const result = await proposeTrash(
+    { ...f.ctx, agent: { ...f.ctx.agent, hosted: undefined } },
+    "delete_artifact",
+    { id: f.pid },
+  );
+  expect(result.ok).toBe(false);
+  expect(f.ctx.effects.workspaceWrites ?? 0).toBe(0);
+});
+
+it("refuses a new hosted plan lock both before proposal and before approval", async () => {
+  const f = await task(true);
+  const a = await f.stage("delete_artifact");
+  f.e.TIER = undefined;
+  expect((await f.propose("trash_folder")).ok).toBe(false);
+  expect((await a.answer()).ok).toBe(false);
+  f.e.TIER = "team";
+  expect(await f.read("delete_artifact", f.pid)).toBeDefined();
+});
+
+it("honors new passkey enrollment and never accepts a plain approval then", async () => {
+  const f = await task();
+  const prior = await f.stage("trash_folder");
+  await f.e.DB.prepare(
+    "insert into passkeys (id,user_id,credential_id,public_key,alg,label,created_at) values(?,?,?,'pk',-7,'key',?)",
+  )
+    .bind(newId(), f.user.id, newId(), Date.now() - 48 * 3600000)
+    .run();
+  expect((await prior.answer()).ok).toBe(false);
+  expect((await prior.answer("cancel")).ok).toBe(true);
+  const a = await f.stage("trash_folder");
+  expect((await a.card()).ask.confirm).toBe("passkey");
+  const refused = await a.answer();
+  expect(refused.status).toBe(403);
+  expect(await refused.text()).toContain("passkey_required");
+  expect(await f.read("trash_folder", f.fid)).toBeDefined();
+});
+
+it("bounds persisted expiry and rejects corrupt restore timestamps and receipts", async () => {
+  const f = await task();
+  await softDelete(f.e, f.user, f.pid);
+  const a = await f.stage("undelete_artifact");
+  const row = (await systemRows(f.e, f.user.id, [a.id])).get(a.id);
+  if (!row) throw Error();
+  expect(() =>
+    payloadOf({ ...row, expiresAt: Date.now() + windowMs + 1 }),
+  ).toThrow();
+  expect(
+    systemCard(
+      { ...row, status: "committed", decidedAt: Date.now(), resultJson: "{" },
+      f.user,
+    ).trashReview?.state,
+  ).toBe("unknown");
+  await f.e.DB.prepare("update artifacts set deleted_at=? where id=?")
+    .bind(8640000000000000, f.pid)
+    .run();
+  expect(await f.read("undelete_artifact", f.pid)).toBeUndefined();
+});

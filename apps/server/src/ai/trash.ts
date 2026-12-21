@@ -207,8 +207,8 @@ export async function executeApprovedTrash(
         const decision: TrashDecision = {
           id: row.id,
           payloadJson: row.payloadJson,
-          onDispatch() {
-            attempted = true;
+          onDispatch(uncertain) {
+            attempted = uncertain;
           },
           onTrash(at) {
             purgeAt = new Date(purgeTime(at)).toISOString();
@@ -232,9 +232,7 @@ export async function executeApprovedTrash(
       },
     },
   });
-  await callRegisteredTool(server, operation, { id }, (code) => {
-    if (code === "preview_stale") attempted = false;
-  });
+  await callRegisteredTool(server, operation, { id });
   return completed && purgeAt
     ? { state: "completed", purgeAt }
     : attempted
