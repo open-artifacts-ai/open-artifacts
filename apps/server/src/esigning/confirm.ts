@@ -1,10 +1,4 @@
-import {
-  COMMENT_BODY_MAX,
-  ESIGNING_FLAG,
-  isId,
-  type Member,
-  newId,
-} from "@oa/shared";
+import { ESIGNING_FLAG, isId, type Member, newId } from "@oa/shared";
 import { authorize, callerOf } from "../auth/authz.js";
 import { KEEP_UNSENT, SEND_PREFIX } from "../db/ask-effects.js";
 import type { Env } from "../env.js";
@@ -19,6 +13,7 @@ import {
   withdrawAsk,
 } from "../services/comments.js";
 import { checkInviteEligibility, dispatchInvites } from "./delivery.js";
+import { confirmationBody } from "./parties.js";
 import {
   type CreateSignatureRequestInput,
   createSignatureRequest,
@@ -42,14 +37,7 @@ export async function createAgentSignatureRequest(
       "comments_off",
       "Enable comments to create a signing confirmation card.",
     );
-  const body =
-    "Signing invitations will be emailed to:\n" +
-    input.parties.map((p) => p.email.trim().toLowerCase()).join("\n");
-  if (body.length > COMMENT_BODY_MAX)
-    throw new ApiError(
-      "bad_request",
-      "The recipient list exceeds the confirmation card limit. Split it into smaller requests.",
-    );
+  const body = confirmationBody(input.parties);
   const who: CommentWho = { kind: "user", id: user.id, agent };
   const viewer = { userId: user.id, short: null, agent, caller };
   let card: { threadId: string; commentId: string } | undefined;
