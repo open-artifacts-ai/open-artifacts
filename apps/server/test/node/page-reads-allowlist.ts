@@ -58,7 +58,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [3fa4836c2925] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [c468bec0adbe] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [b5f4e7f11bea] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
     },
@@ -331,8 +331,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [c229ffc2a6fe] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [ac4abb857887] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [5486c2f19901] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [727cd70b6059] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [3831e8c18db8] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [d2743563f296] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -404,7 +404,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "toolConfig [fc0fd911b148] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [0816b4fa99ce] return { title: d.annotations.title, description: des...": 4,
-      'TOOL_DEFS [9adb0b0782d1] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
+      'TOOL_DEFS [d2a00ede32c0] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [94bc7a9f5e2c] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 8,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,

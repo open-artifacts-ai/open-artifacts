@@ -732,3 +732,17 @@ export const EarlyAccessPatchSchema = z
   })
   .strict();
 export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
+
+/**
+ * Wire-only compatibility shim for recently removed GA flags (#5464), spread
+ * into `GET`/`PATCH /api/v1/me` responses. Pre-change browser/Electron tabs
+ * require `artifacts.pdf_export` as a boolean (no default in older
+ * `RuntimeFlagsSchema`), and shipped iOS builds read `flags["artifacts.pdf_export"]`.
+ * Strictly excluded from `RUNTIME_FLAGS`, `DEFAULT_RUNTIME_FLAGS`,
+ * `RuntimeFlagsSchema`, `RUNTIME_FLAG_CATALOG`, and Quonfig evaluation; remove
+ * once old clients have aged out.
+ */
+export const LEGACY_GA_WIRE_FLAGS = {
+  "artifacts.pdf_export": true,
+  "library.dnd_context_menu": true,
+} as const;
