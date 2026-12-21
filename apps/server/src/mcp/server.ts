@@ -7,6 +7,7 @@ import {
   type ArtifactDataUpdateInput,
   type DataDoc,
   type DataLimitEnv,
+  type DesignFieldApply,
   dataLimits,
   MCP_PATH,
   MEMORY_MCP_PATH,
@@ -107,6 +108,11 @@ export type McpContext = {
   linkKind?: string;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
+  /** Server-owned one-use Design preview. Never populated by MCP arguments. */
+  assistantDesign?: {
+    claim(id: string, command: DesignFieldApply): Promise<RequestCaller>;
+    committed(receipt: { id: string; version: number; url: string }): void;
+  };
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
   desktopProof?: DesktopProofKey;

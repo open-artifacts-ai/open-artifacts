@@ -1069,8 +1069,8 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
     );
   });
-  async function board(native = false, grouped = false) {
-    const ctx = context(actor, hosted, designFlags);
+  async function board(native = false, grouped = false, user = actor) {
+    const ctx = context(user, hosted, designFlags);
     const layer = crypto.randomUUID();
     const root = crypto.randomUUID();
     const { id } = await createDesign(
@@ -1141,6 +1141,84 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       prepare,
       call,
     };
+  }
+  it("binds registered Design writes to an Assistant preview without restricting ordinary MCP (#5429)", async () => {
+    const b = await board();
+    const flags = await runtimeFlags(b.ctx.env, actor);
+    const input = {
+      id: b.id,
+      baseVersion: 1,
+      requestId: crypto.randomUUID(),
+      changes: [b.change],
+    };
+    const run = (agent: HostedAiToolContext["agent"] | null) =>
+      callRegisteredTool(
+        createServer({
+          env: b.ctx.env,
+          user: actor,
+          agent,
+          flags,
+          sessionEpoch: 0,
+        }),
+        "design_apply",
+        input,
+      );
+    expect(await run(b.ctx.agent)).toBeNull();
+    expect((await b.read()).version).toBe(1);
+    expect((await run(null))?.structuredContent).toMatchObject({
+      id: b.id,
+      version: 2,
+    });
+    expect((await b.read()).fields["token.spacing"].value).toBe(31);
+  });
+  it("rejects a capped caller and consumes a Design preview across session revocation (#5429)", async () => {
+    const account = await login(
+      `preview-${newId().toLowerCase()}@x.com`,
+      "member",
+    );
+    const member = await getUser(env, account.userId);
+    if (!member) throw new Error("Missing member");
+    const b = await board(false, false, member);
+    const receipt = await b.prepare();
+    await env.DB.prepare(
+      "update users set session_epoch=session_epoch+1 where id=?",
+    )
+      .bind(member.id)
+      .run();
+    expect((await b.call(receipt)).ok).toBe(false);
+    expect((await b.call(receipt)).ok).toBe(false);
+    for (const cap of ["restricted", "plan"] as const) {
+      const ctx = context(withCap({ ...member }, cap), hosted, designFlags);
+      expect((await b.call(b.preview, ctx)).ok).toBe(false);
+    }
+    expect(b.ctx.effects.published).toHaveLength(0);
+    expect((await b.read()).version).toBe(1);
+  });
+  if (hosted) {
+    it("settles one exact Design preview via call_tool at timeout (#5429)", async () => {
+      const b = await board();
+      b.ctx.env.FLAG_OVERRIDES = `${designFlags},ai.tool_search=true,ai.connectors=false`;
+      const call = (args: Record<string, unknown>) => ({
+        name: "design_apply",
+        source: "oa",
+        args,
+      });
+      const { turn, settleTurn, releaseTurn } = await timeoutAfter(
+        b.ctx,
+        { name: "call_tool", arguments: call(b.preview) },
+        (result) => {
+          const plan = JSON.parse(
+            JSON.parse(result).output.content.split("\n")[1],
+          );
+          expect(plan.applied).toBe(false);
+          return call({ id: b.id, mode: "apply", previewId: plan.previewId });
+        },
+      );
+      expect((await b.read()).version).toBe(2);
+      expect(turn.effects.published).toMatchObject([{ id: b.id, version: 2 }]);
+      expect(settleTurn).toHaveBeenCalledOnce();
+      expect(releaseTurn).not.toHaveBeenCalled();
+    });
   }
   if (hosted) {
     it.each(["preview", "refused", "applied"])(
