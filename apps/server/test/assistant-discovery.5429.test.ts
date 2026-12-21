@@ -72,7 +72,6 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // them. Track unfinished #5429 adapters here, never in the disk exclusions.
 // Remove each entry when its guarded route lands. New gaps fail this test.
 const pending = new Set([
-  "design_undo",
   "attach_artifact",
   "detach_artifact",
   "request_signatures",

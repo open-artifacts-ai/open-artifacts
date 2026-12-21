@@ -845,7 +845,8 @@ function Row({
           </small>
         </div>
       ) : x.systemAsk?.kind === "assistant_memory_forget" ||
-        x.systemAsk?.kind === "assistant_version_restore" ? (
+        x.systemAsk?.kind === "assistant_version_restore" ||
+        x.systemAsk?.kind === "assistant_design_undo" ? (
         <div className="min-w-0">
           <PrivateReview systemAsk={x.systemAsk} />
         </div>

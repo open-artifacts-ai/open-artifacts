@@ -87,20 +87,49 @@ const timestamp = new Intl.DateTimeFormat("en-GB", {
 
 type Memory = NonNullable<SystemAsk["memoryReview"]>;
 type Restore = NonNullable<SystemAsk["restoreReview"]>;
-function matches(review: Memory | Restore, next: SystemAsk) {
+type Undo = NonNullable<SystemAsk["undoReview"]>;
+type Review = Memory | Restore | Undo;
+function matches(review: Review, next: SystemAsk) {
   if ("pageId" in review) {
-    const r = next.restoreReview;
-    return r &&
-      !next.memoryReview &&
-      r.pageId === review.pageId &&
-      r.currentVersion === review.currentVersion &&
+    if (next.memoryReview || (next.undoReview && next.restoreReview)) return;
+    const r = next.restoreReview ?? next.undoReview;
+    if (
+      !r ||
+      r.pageId !== review.pageId ||
+      r.currentVersion !== review.currentVersion ||
+      r.title !== review.title ||
+      r.workspace !== review.workspace
+    )
+      return;
+    if ("fields" in review) {
+      if (
+        !("fields" in r) ||
+        r.changeVersion !== review.changeVersion ||
+        r.fields.length !== review.fields.length
+      )
+        return;
+      return r.fields.every((label, i) => {
+        const expected = review.fields[i];
+        return (
+          expected &&
+          expected.boardId === label.boardId &&
+          expected.boardName === label.boardName &&
+          expected.layerId === label.layerId &&
+          expected.kind === label.kind &&
+          expected.before === label.before &&
+          expected.after === label.after
+        );
+      })
+        ? r
+        : undefined;
+    }
+    return "sourceVersion" in r &&
       r.sourceVersion === review.sourceVersion &&
-      r.sourceAt === review.sourceAt &&
-      r.title === review.title &&
-      r.workspace === review.workspace
+      r.sourceAt === review.sourceAt
       ? r
       : undefined;
   }
+  if (next.undoReview) return;
   const r = next.memoryReview;
   return r &&
     !next.restoreReview &&
@@ -120,19 +149,28 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const memory = useFlag("memory.enabled");
   const reads = useFlag("ai.workspace_reads");
   const { ask } = card;
-  const restore = card.kind === "assistant_version_restore";
+  const design = useFlag("design.enabled");
   const review =
-    restore && reads && !card.memoryReview
-      ? card.restoreReview
-      : card.kind === "assistant_memory_forget" && memory && !card.restoreReview
-        ? card.memoryReview
-        : undefined;
+    card.kind === "assistant_design_undo" && reads && design
+      ? card.undoReview
+      : card.kind === "assistant_version_restore" && reads
+        ? card.restoreReview
+        : card.kind === "assistant_memory_forget" && memory
+          ? card.memoryReview
+          : undefined;
   if (
     !host ||
     !search ||
     !author ||
     !system ||
     !review ||
+    !matches(review, card) ||
+    ("fields" in review &&
+      (review.fields.length < 1 ||
+        review.fields.length > 8 ||
+        review.changeVersion > review.currentVersion ||
+        new Set(review.fields.map((field) => field.layerId)).size !==
+          review.fields.length)) ||
     !user ||
     ask.decider.kind !== "user" ||
     ask.decider.id !== user ||
@@ -141,7 +179,7 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
     !ask.options.some(
       (o) =>
         o.id === "approve_once" &&
-        o.action === (restore ? "command" : "delete"),
+        o.action === ("pageId" in review ? "command" : "delete"),
     ) ||
     !ask.options.some((o) => o.id === "cancel" && !o.action)
   )
@@ -149,13 +187,7 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   return <Decision key={card.id} card={card} review={review} />;
 }
 
-function Decision({
-  card,
-  review,
-}: {
-  card: SystemAsk;
-  review: Memory | Restore;
-}) {
+function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   const qc = useQueryClient();
   const drop = useDropItem();
   const deny = () => {
@@ -185,14 +217,16 @@ function Decision({
               now >= expires
             ? "expired"
             : phase;
-  const restore = "pageId" in review;
+  const revision = "pageId" in review;
+  const undo = "fields" in review;
   const confirmed = receipt ?? card;
-  const resultVersion = confirmed.restoreReview?.resultVersion;
+  const resultVersion = (undo ? confirmed.undoReview : confirmed.restoreReview)
+    ?.resultVersion;
   // A positive pick alone only confirms authorization.
   const state =
     phaseState === "completed" &&
-    restore &&
-    (!resultVersion ||
+    revision &&
+    (resultVersion !== review.currentVersion + 1 ||
       confirmed.ask.answer?.optionId !== "approve_once" ||
       !confirmed.ask.answer.yes)
       ? "unknown"
@@ -233,13 +267,15 @@ function Decision({
   const message =
     state === "proposal"
       ? null
-      : restore && state === "completed"
+      : revision && state === "completed"
         ? [
             "Completed",
             "Action completed",
-            `Published v${review.sourceVersion} as v${resultVersion}. Version ${review.currentVersion} remains in history.`,
+            undo
+              ? `Reversed ${review.fields.length} label change${review.fields.length === 1 ? "" : "s"} from v${review.changeVersion} in v${resultVersion}. Other edits were preserved.`
+              : `Published v${review.sourceVersion} as v${resultVersion}. Version ${review.currentVersion} remains in history.`,
           ]
-        : restore && state === "changed"
+        : revision && state === "changed"
           ? [
               "Changed",
               "Review out of date",
@@ -260,7 +296,7 @@ function Decision({
       : state === "expired"
         ? `Expired ${stamp}`
         : timestamp.format(Date.parse(decided ?? card.createdAt)) +
-          (restore ? "" : ` · Request ${card.id.slice(-4)}`);
+          (revision ? "" : ` · Request ${card.id.slice(-4)}`);
   const accept = (next: SystemAsk) => {
     const r = matches(review, next);
     if (
@@ -384,12 +420,16 @@ function Decision({
         </span>
         <small>Assistant · {relativeTime(card.createdAt, now)}</small>
       </header>
-      {restore ? (
+      {revision ? (
         <>
           <h2>
-            {open
-              ? `Restore version ${review.sourceVersion}?`
-              : "Restore version"}
+            {undo
+              ? open
+                ? `Undo ${review.fields.length === 1 ? "the label change" : review.fields.length + " label changes"} from v${review.changeVersion}?`
+                : "Undo Design change"
+              : open
+                ? `Restore version ${review.sourceVersion}?`
+                : "Restore version"}
           </h2>
           <p className="label">{review.workspace} · Owner only</p>
           <div className="summary">
@@ -402,17 +442,51 @@ function Decision({
             <div>
               <span>Current at review</span>v{review.currentVersion}
             </div>
-            <div>
-              <span>Source version</span>v{review.sourceVersion} ·{" "}
-              {timestamp.format(Date.parse(review.sourceAt))}
-            </div>
+            {undo ? (
+              <>
+                <div>
+                  <span>Design change · v{review.changeVersion}</span>
+                  {review.fields.length}{" "}
+                  {review.fields.length === 1 ? "label" : "labels"}
+                </div>
+                {review.fields.map((field, i) => (
+                  <div className="change" key={field.layerId}>
+                    <span>
+                      Label {i + 1} of {review.fields.length}
+                    </span>
+                    <b>{field.boardName}</b>
+                    <small>Board ID</small>
+                    <code>{field.boardId}</code>
+                    <small>Element · {field.kind}</small>
+                    <code>{field.layerId}</code>
+                    <small>Now</small>
+                    <div className="word">{field.after}</div>
+                    <small>After undo</small>
+                    <b className="word">{field.before}</b>
+                  </div>
+                ))}
+              </>
+            ) : (
+              <div>
+                <span>Source version</span>v{review.sourceVersion} ·{" "}
+                {timestamp.format(Date.parse(review.sourceAt))}
+              </div>
+            )}
           </div>
-          {open && (
-            <p>
-              Publish a copy of v{review.sourceVersion} as the latest version.
-              Edits made after v{review.sourceVersion} will remain in history.
-            </p>
-          )}
+          {open &&
+            (undo ? (
+              <p>
+                {review.fields.length === 1
+                  ? "Restore this label."
+                  : `Restore all ${review.fields.length} labels together.`}{" "}
+                Other edits stay in place.
+              </p>
+            ) : (
+              <p>
+                Publish a copy of v{review.sourceVersion} as the latest version.
+                Edits made after v{review.sourceVersion} will remain in history.
+              </p>
+            ))}
         </>
       ) : (
         <>
@@ -441,10 +515,10 @@ function Decision({
       )}
       <div className="expiry">
         {trace}
-        {restore && (
+        {revision && (
           <>
             <br />
-            Request {card.id.replace(/^restore_/, "")}
+            Request {card.id.replace(/^(?:restore|undo)_/, "")}
           </>
         )}
       </div>
