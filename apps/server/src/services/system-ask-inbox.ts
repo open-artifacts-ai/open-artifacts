@@ -11,6 +11,7 @@ import { canReviewRecord } from "../ai/record-delete.js";
 import { canReviewRestore, restoreAvailable } from "../ai/restore.js";
 import { canReviewSignature } from "../ai/signature.js";
 import { signatureAvailable } from "../ai/signature-preview.js";
+import { canReviewTrash, trashAvailable } from "../ai/trash.js";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
 import {
@@ -111,6 +112,7 @@ export async function systemInboxItems(
               askChanges,
               attachments,
               signatures,
+              trash,
             ] = await Promise.all([
               forgetAvailable(flags)
                 ? pendingSystemRowsByKind(
@@ -174,6 +176,15 @@ export async function systemInboxItems(
                     MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
+              trashAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_trash",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
             ]);
             const visible = await Promise.all(
               [
@@ -183,11 +194,14 @@ export async function systemInboxItems(
                 ...askChanges,
                 ...attachments,
                 ...signatures,
+                ...trash,
               ]
                 .slice(0, MAX_PENDING_REVISIONS)
                 .map(async (row) => {
                   try {
                     const p = payloadOf(row);
+                    if (p.source === "trash")
+                      return (await canReviewTrash(env, user, p)) ? [row] : [];
                     if (p.source === "signature")
                       return (await canReviewSignature(env, user, p))
                         ? [row]

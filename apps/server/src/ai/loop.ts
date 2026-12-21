@@ -84,6 +84,8 @@ import {
   serializeToolResult,
   statusForTool,
 } from "./tools.js";
+import { proposeTrash } from "./trash.js";
+import { isTrashOperation } from "./trash-target.js";
 import {
   type AiMessage,
   type AiToolCall,
@@ -930,6 +932,10 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (route?.kind === "local" && isTrashOperation(action.name)) {
+          content = serializeToolResult(
+            await proposeTrash(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&

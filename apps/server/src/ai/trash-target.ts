@@ -8,6 +8,8 @@ export const trashOperation = z.enum([
   "restore_folder",
 ]);
 export type TrashOperation = z.infer<typeof trashOperation>;
+export const isTrashOperation = (name: string): name is TrashOperation =>
+  trashOperation.safeParse(name).success;
 const common = {
   id: IdSchema,
   title: z.string().min(1).max(500),

@@ -9,7 +9,9 @@ import {
 import { expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { proposeTrash } from "../src/ai/trash.js";
 import type { TrashOperation } from "../src/ai/trash-target.js";
@@ -28,7 +30,11 @@ import {
 import { softDelete, undelete } from "../src/services/artifacts.js";
 import { createSealedFolder } from "../src/services/folders.js";
 import { payloadOf, systemCard } from "../src/services/system-ask-bindings.js";
-import { standaloneSources } from "../src/services/system-ask-inbox.js";
+import {
+  standaloneSources,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
+import { getUser } from "../src/services/users.js";
 import { raced } from "./db-race.js";
 import { api, login } from "./helpers.js";
 
@@ -614,6 +620,112 @@ it("never exposes or dispatches the proposal with a revoked gate", async () => {
   expect(await f.read("trash_folder", f.fid)).toBeDefined();
 });
 
+for (const hosted of [false, true])
+  for (const name of [
+    "delete_artifact",
+    "undelete_artifact",
+    "trash_folder",
+    "restore_folder",
+  ] as const) {
+    it(`stages ${name} through discovery only in the owner's private Inbox (hosted=${hosted})`, async () => {
+      const f = await task(hosted);
+      const folder = name.endsWith("folder"),
+        id = folder ? f.fid : f.pid;
+      if (name === "undelete_artifact") await softDelete(f.e, f.user, id);
+      if (name === "restore_folder") await trashFolder(f.e, f.user, id);
+      const catalog = turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []);
+      expect(catalog.allowed.has(name)).toBe(true);
+      expect(catalog.inline.has(name)).toBe(false);
+      const output: string[] = [];
+      const calls = [
+        { name: "search_tools", arguments: { query: name, source: "oa" } },
+        {
+          name: "call_tool",
+          arguments: {
+            name,
+            source: "oa",
+            args: { id },
+          },
+        },
+      ];
+      const AI = {
+        async run(
+          _model: string,
+          input: { messages: Array<{ role: string; content: string }> },
+        ) {
+          const results = input.messages.filter((m) => m.role === "tool");
+          if (results.length)
+            output.push(results[results.length - 1]?.content ?? "");
+          const call = calls.shift();
+          if (!call)
+            return { response: "Review the request in your private Inbox." };
+          return {
+            choices: [
+              {
+                message: {
+                  tool_calls: [
+                    {
+                      id: newId(),
+                      type: "function",
+                      function: {
+                        name: call.name,
+                        arguments: JSON.stringify(call.arguments),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      } as unknown as Ai;
+      const turn = await runHostedAiTurn({
+        user: f.user,
+        caller: f.ctx.caller,
+        env: { ...f.e, AI, ASSISTANT_AGENT: undefined },
+        entryPoint: "doc_ask",
+        artifactId: f.pageId,
+        prompt: "Please request review of this change.",
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(output[0]).toContain(name);
+      expect(output[1]).toContain("confirmation_required");
+      expect(output[1]).not.toMatch(/Project|Ideas|approve_once/);
+      const inbox = (who = f.user) =>
+        systemInboxItems(f.e, who, [], [], Date.now(), "details");
+      const rows = await inbox();
+      expect(rows).toHaveLength(1);
+      const item = rows[0];
+
+      expect(item?.systemAsk?.trashReview).toMatchObject({
+        operation: name,
+        id,
+        state: "proposal",
+      });
+      expect(item?.artifact).toBeNull();
+      expect(await f.read(name, id)).toBeDefined();
+      expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+      const other = await login(`other-${newId()}@x.com`, "member");
+      const stranger = await getUser(f.e, other.userId);
+      if (!stranger) throw new Error("Missing member");
+      expect(await inbox(stranger)).toEqual([]);
+      const flags = f.e.FLAG_OVERRIDES ?? "";
+      for (const key of flags.split(",")) {
+        f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
+        expect(
+          turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []).allowed.has(
+            name,
+          ),
+        ).toBe(false);
+        expect(await inbox()).toEqual([]);
+      }
+    });
+  }
 it("reports a confirmed zero-write refusal as changed and never retries", async () => {
   const f = await task();
   const a = await f.stage("delete_artifact");

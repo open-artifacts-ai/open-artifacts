@@ -1024,3 +1024,114 @@ it.each([
       .textContent,
   ).toBe(""),
 );
+function trashFixture(folder = false, restore = false): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "trash_Tm3pK8v7S6xQ2eNr",
+    kind: "assistant_trash",
+    ask: {
+      ...base.ask,
+      options: [
+        {
+          id: "approve_once",
+          label: "Approve once",
+          action: restore ? "command" : "delete",
+        },
+        { id: "cancel", label: "Cancel" },
+      ],
+    },
+    trashReview: {
+      state: "proposal",
+      workspace: "acme.open-artifacts.app",
+      operation: folder
+        ? restore
+          ? "restore_folder"
+          : "trash_folder"
+        : restore
+          ? "undelete_artifact"
+          : "delete_artifact",
+      version: folder ? null : 12,
+      id: "L4qZ7eN8uS6jH3cP",
+      title: "Launch checklist",
+      retentionDays: 30,
+      purgeAt: restore ? new Date(Date.now() + 86400000).toISOString() : null,
+    },
+  };
+}
+for (const folder of [false, true])
+  for (const restore of [false, true]) {
+    it(`displays only confirmed deadlines in Trash receipts (folder=${folder}, restore=${restore})`, async () => {
+      const card = trashFixture(folder, restore);
+      const r = card.trashReview;
+      if (!r) throw Error();
+      const receipt: SystemAsk = {
+        ...card,
+        ask: {
+          ...card.ask,
+          closed: true,
+          answer: {
+            by: owner,
+            typed: true,
+            at: new Date().toISOString(),
+            optionId: "approve_once",
+            yes: true,
+          },
+        },
+        trashReview: {
+          ...r,
+          state: "completed",
+          purgeAt: r.purgeAt ?? "2030-01-19T21:08:00.000Z",
+        },
+      };
+      const submit = vi
+        .spyOn(system, "submitSystemAskAnswer")
+        .mockRejectedValue(new Error("lost"));
+      vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(receipt);
+      const view = mount(card);
+      for (const text of [
+        r.id,
+        folder ? "Empty folder" : "Page · v12",
+        restore ? "Restore deadline" : "30 days after the move.",
+        "Request Tm3pK8v7S6xQ2eNr",
+      ])
+        expect(view.container.textContent).toContain(text);
+      expect(view.container.textContent).not.toContain("19 Jan 2030");
+      if (folder) expect(view.container.textContent).not.toContain("· v");
+      fireEvent.click(screen.getByText("Approve once"));
+      fireEvent.click(await screen.findByText("Check status"));
+      await screen.findByText("Action completed");
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain(
+        restore ? "Original restore deadline" : "19 Jan 2030, 21:08 UTC",
+      );
+    });
+  }
+it.each([
+  "agents.hosted_ai",
+  "asks.system",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+])("hides folder approval without %s", (flag) =>
+  expect(mount(trashFixture(true), "owner", flag).container.textContent).toBe(
+    "",
+  ),
+);
+it("hides invalid restore proposals without a deadline", () => {
+  const card = trashFixture(false, true);
+  if (!card.trashReview) throw Error();
+  card.trashReview.purgeAt = null;
+  expect(mount(card).container.textContent).toBe("");
+});
+it("distinguishes the closed restore window from an expired decision", () => {
+  const card = trashFixture(false, true);
+  if (!card.trashReview) throw Error();
+  card.trashReview.purgeAt = card.ask.expiresAt = new Date(
+    Date.now() - 120000,
+  ).toISOString();
+  card.trashReview.state = "expired";
+  mount(card);
+  expect(screen.getByText("Restore window closed")).toBeTruthy();
+  expect(screen.queryByText("Approve once")).toBeNull();
+});
