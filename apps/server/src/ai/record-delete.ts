@@ -109,7 +109,7 @@ export async function canReviewRecord(env: Env, user: Member, p: Proposal) {
   }
 }
 
-// No routing until the owner can inspect the complete proposal.
+// Return only the destination to the model. The exact data stays in the owner review.
 export async function proposeRecordRemoval(
   ctx: HostedAiToolContext,
   raw: Record<string, unknown>,

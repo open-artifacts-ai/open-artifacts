@@ -3,13 +3,21 @@ import { HOSTED_AI_DEFAULT_MODEL, newId, R, SystemAskSchema } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import { executeMcpRead } from "../src/ai/mcp-reads.js";
 import { proposeRecordRemoval } from "../src/ai/record-delete.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
+import { runtimeFlags } from "../src/flags/index.js";
 import { mintHostedAiJobCaller } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
+import {
+  standaloneSources,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
+import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
 const flags =
@@ -114,6 +122,113 @@ async function fixture(hosted = false) {
   };
 }
 describe("private record removal (#5429)", () => {
+  it.each([false, true])(
+    "stages through search and shows the review only in the owner's interactive Inbox (hosted=%s)",
+    async (hosted) => {
+      const f = await fixture(hosted);
+      const catalog = turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []);
+      expect(catalog.allowed.has("artifact_data_delete")).toBe(true);
+      expect(catalog.inline.has("artifact_data_delete")).toBe(false);
+      const output: string[] = [];
+      const calls = [
+        {
+          name: "call_tool",
+          arguments: {
+            name: "artifact_data_get",
+            source: "oa",
+            args: f.target,
+          },
+        },
+        {
+          name: "search_tools",
+          arguments: { query: "artifact_data_delete", source: "oa" },
+        },
+        {
+          name: "call_tool",
+          arguments: {
+            name: "artifact_data_delete",
+            source: "oa",
+            args: {
+              ...f.target,
+              expectedVersion: 1,
+              expectedUpdatedAt: (await f.current())?.updatedAt,
+            },
+          },
+        },
+      ];
+      const AI = {
+        async run(
+          _model: string,
+          input: { messages: Array<{ role: string; content: string }> },
+        ) {
+          const results = input.messages.filter((m) => m.role === "tool");
+          if (results.length)
+            output.push(results[results.length - 1]?.content ?? "");
+          const call = calls.shift();
+          if (!call)
+            return { response: "Review the request in your private Inbox." };
+          return {
+            choices: [
+              {
+                message: {
+                  tool_calls: [
+                    {
+                      id: newId(),
+                      type: "function",
+                      function: {
+                        name: call.name,
+                        arguments: JSON.stringify(call.arguments),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      } as unknown as Ai;
+      const turn = await runHostedAiTurn({
+        user: f.user,
+        caller: f.ctx.caller,
+        env: { ...f.e, AI, ASSISTANT_AGENT: undefined },
+        entryPoint: "doc_ask",
+        artifactId: f.id,
+        prompt: "Please delete the first task.",
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(output[1]).toContain("artifact_data_delete");
+      expect(output[2]).toContain("confirmation_required");
+      expect(output[2]).not.toMatch(/Check mobile|priority|Launch/);
+      const inbox = (who = f.user) =>
+        systemInboxItems(f.e, who, [], [], Date.now(), "details");
+      const rows = await inbox();
+      expect(rows).toHaveLength(1);
+      const item = rows[0];
+      expect(item?.systemAsk?.recordReview?.pageId).toBe(f.id);
+      expect(item?.artifact).toBeNull();
+      expect(item?.systemAsk?.recordReview?.data).toEqual(sample);
+      expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+      const other = await login(`other-${newId()}@x.com`, "member");
+      const stranger = await getUser(f.e, other.userId);
+      if (!stranger) throw new Error("Missing member");
+      expect(await inbox(stranger)).toEqual([]);
+      expect((await f.current())?.data).toEqual(sample);
+      for (const key of flags.split(",")) {
+        f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
+        expect(
+          turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []).allowed.has(
+            "artifact_data_delete",
+          ),
+        ).toBe(false);
+        expect(await inbox()).toEqual([]);
+      }
+    },
+  );
   it.each([false, true])(
     "removes one exact record after an owner decision (hosted=%s)",
     async (hosted) => {

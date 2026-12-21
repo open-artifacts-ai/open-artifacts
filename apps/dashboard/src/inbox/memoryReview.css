@@ -46,3 +46,17 @@
   border-inline-start: 2px solid var(--oa-text-muted);
   padding-inline-start: 8px;
 }
+.oa-memory-review .summary .record code {
+  display: block;
+  font:
+    12px / 1.48 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  unicode-bidi: isolate;
+}
+.oa-memory-review .summary .record pre {
+  overflow: visible;
+  max-height: none;
+}

@@ -62,6 +62,7 @@ import {
 } from "./meter-types.js";
 import { isModel } from "./models.js";
 import { createRecord } from "./record-create.js";
+import { proposeRecordRemoval } from "./record-delete.js";
 import { proposeDesignUndo, proposeRestore } from "./restore.js";
 import {
   localTools,
@@ -924,6 +925,13 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          action.name === "artifact_data_delete"
+        ) {
+          content = serializeToolResult(
+            await proposeRecordRemoval(ctx, action.arguments),
           );
         } else if (
           route?.kind === "local" &&
