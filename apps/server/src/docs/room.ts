@@ -44,7 +44,6 @@ import {
   ANCHOR_LIMITS,
   accessChangedCloseReason,
   DOCS_IMAGES_FLAG,
-  DOCS_SUGGESTING_FLAG,
   type DocFrameActor,
   type DocRoomTextFrame,
   LIMITS,
@@ -1154,9 +1153,9 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   /**
-   * Serialized async gate for Free and suggestion writes: re-checks the live
-   * `docs.suggesting_and_ask_bar` Quonfig flag before validating and accepting
-   * the update so flipping the flag off immediately blocks existing sockets.
+   * Serialized async gate for Free and suggestion writes: re-checks live
+   * `docs.enabled` on Free plans and `docs.images` for suggested image uploads
+   * before validating and accepting the update.
    */
   private handleFlaggedUpdate(
     ws: WebSocket,
@@ -1172,20 +1171,19 @@ export class DocRoom extends DurableObject<Env> {
         role: "member",
         email: "",
       };
-      const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
-        allowStale: false,
-      });
-      if (
-        (suggesting && !flags[DOCS_SUGGESTING_FLAG]) ||
-        (this.isFreePlan() && !flags["docs.enabled"])
-      ) {
-        try {
-          ws.send(FORBIDDEN_EDIT_FRAME);
-          ws.close(4403, "flag_disabled");
-        } catch {
-          // closing
+      if (this.isFreePlan()) {
+        const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
+          allowStale: false,
+        });
+        if (!flags["docs.enabled"]) {
+          try {
+            ws.send(FORBIDDEN_EDIT_FRAME);
+            ws.close(4403, "flag_disabled");
+          } catch {
+            // closing
+          }
+          return;
         }
-        return;
       }
       if (ws.readyState !== WebSocket.OPEN) return;
       if (suggesting && !(await this.suggestImagesOk(update, flagUser))) {
@@ -3153,7 +3151,7 @@ export class DocRoom extends DurableObject<Env> {
   /**
    * edit_doc: applies agent operations to the live doc (#1100), or writes
    * tracked `suggestionInsert` / `suggestionDelete` marks when `suggest: true`
-   * (#4142, gated behind `docs.suggesting_and_ask_bar`). People's unsaved
+   * (#4142). People's unsaved
    * edits get a version first on direct edits, so history holds their text
    * before the agent changes it. The operations run on a copy in one Yjs
    * transaction (doc-ops), so an invalid anchor or an over-cap result applies
@@ -3192,15 +3190,12 @@ export class DocRoom extends DurableObject<Env> {
     const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
       allowStale: false,
     });
-    if (
-      (suggestMode && !flags[DOCS_SUGGESTING_FLAG]) ||
-      (this.isFreePlan() && !flags["docs.enabled"])
-    ) {
+    if (this.isFreePlan() && !flags["docs.enabled"]) {
       return {
         ok: false as const,
         error: {
           code: "feature_disabled" as const,
-          message: "Suggesting mode is disabled on this instance.",
+          message: "Docs editing is disabled on this instance.",
         },
       };
     }

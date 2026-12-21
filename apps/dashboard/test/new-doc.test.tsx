@@ -1,5 +1,5 @@
 import { createHandlers, fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { isFresh } from "../src/viewer/doc/fresh";
@@ -7,17 +7,27 @@ import { calls, events, installHarness, mount, server } from "./harness";
 
 installHarness();
 
-// The legacy header's New doc button (kill-switch: library.header_v2 off);
-// v2's New menu is in create-artifact-menu.test.tsx.
 const useDocs = (docs?: "on" | "needs_paid") =>
   server.use(
     ...createHandlers({
       events,
       docs,
-      flags: { "library.header_v2": false, "docs.enabled": docs === "on" },
+      flags: { "docs.enabled": docs === "on" },
     }),
     ...events.handlers,
   );
+
+async function openNewMenu() {
+  const trigger = await waitFor(() => {
+    const el = document.querySelector(
+      '[data-create-artifact-trigger="header"]',
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  fireEvent.click(trigger);
+  return screen.findByRole("menu", { name: "Create artifact" });
+}
 
 describe("New doc (#1100)", () => {
   it("rollout off hides creation without suggesting an instance update", async () => {
@@ -31,7 +41,8 @@ describe("New doc (#1100)", () => {
     );
     mount("/");
     await screen.findByRole("link", { name: "Landing page" });
-    expect(screen.queryByRole("button", { name: "New doc" })).toBeNull();
+    const menu = await openNewMenu();
+    expect(within(menu).queryByRole("menuitem", { name: /^Doc\b/ })).toBeNull();
     expect(
       screen.queryByText("Update this instance to enable Docs"),
     ).toBeNull();
@@ -40,7 +51,8 @@ describe("New doc (#1100)", () => {
   it("is absent while docs are off", async () => {
     mount("/");
     await screen.findByRole("link", { name: "Landing page" });
-    expect(screen.queryByRole("button", { name: "New doc" })).toBeNull();
+    const menu = await openNewMenu();
+    expect(within(menu).queryByRole("menuitem", { name: /^Doc\b/ })).toBeNull();
   });
 
   it("is not offered to a guest", async () => {
@@ -56,17 +68,20 @@ describe("New doc (#1100)", () => {
     );
     mount("/shared");
     await screen.findByRole("link", { name: "Shared draft" });
-    expect(screen.queryByRole("button", { name: "New doc" })).toBeNull();
+    expect(
+      document.querySelector('[data-create-artifact-trigger="header"]'),
+    ).toBeNull();
   });
 
   it("creates a blank doc and opens it", async () => {
     useDocs("on");
     const router = mount("/");
     const posts = calls("POST");
-    const button = await screen.findByRole("button", { name: "New doc" });
-    expect(button).not.toHaveAttribute("aria-disabled");
+    const menu = await openNewMenu();
+    const item = within(menu).getByRole("menuitem", { name: /^Doc\b/ });
+    expect(item).not.toHaveAttribute("aria-disabled");
     expect(screen.queryByText(/Your agents can make docs too/)).toBeNull();
-    fireEvent.click(button);
+    fireEvent.click(item);
     await waitFor(() =>
       expect(router.state.location.pathname).toMatch(/^\/a\/.+/),
     );
@@ -101,7 +116,6 @@ describe("New doc (#1100)", () => {
             ...fixtures.me,
             flags: {
               ...fixtures.me.flags,
-              "library.header_v2": false,
               "docs.enabled": creation,
             },
             instance: {
@@ -115,11 +129,12 @@ describe("New doc (#1100)", () => {
       );
       mount("/");
       await screen.findByRole("link", { name: "Landing page" });
-      const button = screen.queryByRole("button", { name: "New doc" });
+      const menu = await openNewMenu();
+      const item = within(menu).queryByRole("menuitem", { name: /^Doc\b/ });
       if (docs) {
-        expect(button).toBeVisible();
-        expect(button).not.toHaveAttribute("aria-disabled");
-      } else expect(button).toBeNull();
+        expect(item).toBeVisible();
+        expect(item).not.toHaveAttribute("aria-disabled");
+      } else expect(item).toBeNull();
       expect(screen.queryByText(/Workers Paid/)).toBeNull();
       expect(
         screen.queryByRole("link", { name: "See hosted plans" }),
@@ -134,7 +149,6 @@ describe("New doc (#1100)", () => {
           ...fixtures.me,
           flags: {
             ...fixtures.me.flags,
-            "library.header_v2": false,
             "docs.enabled": false,
           },
           instance: {
@@ -148,9 +162,10 @@ describe("New doc (#1100)", () => {
     );
     mount("/");
     await screen.findByRole("link", { name: "Landing page" });
-    const button = screen.getByRole("button", { name: "New doc" });
-    expect(button).toBeVisible();
-    expect(button).not.toHaveAttribute("aria-disabled");
+    const menu = await openNewMenu();
+    const item = within(menu).getByRole("menuitem", { name: /^Doc\b/ });
+    expect(item).toBeVisible();
+    expect(item).not.toHaveAttribute("aria-disabled");
   });
 
   it("an older server capability shows the update note and the button points to it", async () => {
@@ -166,12 +181,11 @@ describe("New doc (#1100)", () => {
       screen.getByRole("link", { name: "See hosted plans" }),
     ).toHaveAttribute("href", "https://open-artifacts.com");
     const posts = calls("POST");
-    const button = screen.getByRole("button", { name: "New doc" });
+    const menu = await openNewMenu();
+    const item = within(menu).getByRole("menuitem", { name: /^Doc\b/ });
     // Off, but still pressable: aria-disabled with the disabled look, not disabled.
-    expect(button).toHaveAttribute("aria-disabled", "true");
-    expect(button).toBeEnabled();
-    expect(button.className).toContain("aria-disabled:opacity-50");
-    fireEvent.click(button);
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(item);
     await waitFor(() => expect(note).toHaveFocus());
     expect(
       await screen.findByText(

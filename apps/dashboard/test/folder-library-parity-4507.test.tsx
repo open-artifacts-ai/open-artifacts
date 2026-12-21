@@ -14,7 +14,6 @@ const enable = () =>
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
         "folders.enabled": true,
-        "library.header_v2": true,
       },
     }),
   );

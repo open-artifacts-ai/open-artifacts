@@ -871,7 +871,7 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
-  // #4142: edit_doc({ suggest: true }) over REST (behind docs.suggesting_and_ask_bar).
+  // #4142: edit_doc({ suggest: true }) over REST.
   // No matrix caller holds an explicit Commenter share (viewers with inherited
   // comment access on team/public/space artifacts are refused with 403 forbidden),
   // so allowed callers match "publish" and reach 400 not_a_doc (nothing written).
@@ -1966,7 +1966,7 @@ export const SURFACES: readonly Surface[] = [
     undefined,
     "edit_doc",
   ),
-  // #4142: MCP edit_doc({ suggest: true }) (behind docs.suggesting_and_ask_bar).
+  // #4142: MCP edit_doc({ suggest: true }).
   // Viewers (including inherited comment access on team/public/space artifacts)
   // receive forbidden; allowed publish-level callers reach bad_request not_a_doc.
   {

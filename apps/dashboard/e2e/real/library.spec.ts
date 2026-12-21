@@ -28,7 +28,7 @@ test("published artifacts appear; format filter and search narrow them", {
   await page.goto("/");
   for (const t of [notes, script, site]) await expect(link(t)).toBeVisible();
 
-  // library.header_v2 is GA: Format lives in the header's Filter popover.
+  // Format lives in the header's Filter popover.
   await page.locator("[data-library-filter-trigger]").click();
   const pop = page.locator("[data-library-filter-popover]");
   await pop.locator("[data-filter-format='markdown']").click();

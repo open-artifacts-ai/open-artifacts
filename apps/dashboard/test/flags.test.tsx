@@ -65,7 +65,6 @@ describe("useFlag (#3947)", () => {
       ...fixtures.me,
       flags: {
         "folders.enabled": true,
-        "library.header_v2": false,
         // agents.consolidated_view intentionally absent
       } as Me["flags"],
     });

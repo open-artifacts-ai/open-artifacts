@@ -99,7 +99,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
   const rename = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
     executeHostedAiTool(ctx, "rename_folder", data);
   const docFlags =
-    "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=false,docs.enabled=true,docs.suggesting_and_ask_bar=true";
+    "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=false,docs.enabled=true";
   async function makeDoc(ctx: HostedAiToolContext) {
     const response = await api(
       app as never,
@@ -616,6 +616,26 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       expect(outcome.output.content).not.toContain("reactions");
     }
     expect(ctx.effects.workspaceWrites).toBe(3);
+    const unbound = createServer({
+      env: ctx.env,
+      user: actor,
+      agent: ctx.agent,
+      flags: await runtimeFlags(ctx.env, actor),
+      sessionEpoch: (await currentAuthor(ctx)).fresh.sessionEpoch,
+    });
+    expect(
+      await callRegisteredTool(unbound, "withdraw_ask", {
+        id,
+        threadId,
+        commentId,
+      }),
+    ).toBeNull();
+    expect(
+      await callRegisteredTool(unbound, "remove_ask_slot", {
+        id,
+        key: placement.key,
+      }),
+    ).toBeNull();
     const repeated = await executeCommentTool(ctx, "resolve_comment", {
       id,
       threadId,
@@ -633,6 +653,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         await api(app as never, R.comments(id), cookie, {}, ctx.env)
       ).text();
     const before = await comments();
+    expect(before).not.toContain('"withdrawn"');
     expect(before).toContain("👀");
     expect(before).toContain('"status":"resolved"');
     expect(

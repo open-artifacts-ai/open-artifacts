@@ -303,6 +303,7 @@ export async function recordFolderMoveConfirm(
     previewQuestion: string;
     createdAt: number;
     expiresAt: number;
+    assistantEpoch?: number;
   } & MoveCardAction,
 ): Promise<void> {
   const { id, actorId, createdAt, expiresAt, ...payload } = row;

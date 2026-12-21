@@ -36,13 +36,10 @@ import { z } from "zod";
  * later title changes keep it. Only PATCH `{ slug }` moves it, and the old
  * slug 308s. A changed `@handle` 308s too (`user_handle_redirects`).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
- * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
- * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).
  * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
  * `inbox.search_v2`: GitHub-style inbox query parser and ACL-scoped inbox search/facets API (#4145).
  * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
  * artifacts with session-coalesced versioning (#4143).
- * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
@@ -98,8 +95,6 @@ import { z } from "zod";
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
 export const ESIGNING_FLAG = "artifacts.esigning" as const;
-/** Runtime flag key for Docs Suggesting mode & Ask Bar upgrades (#4142). */
-export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
 /** Runtime flag key for Inbox search & facets v2 (#4145). */
 export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
 /** Standalone confirmations in Needs you and the interactive system Ask API. */
@@ -111,8 +106,6 @@ export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
 export const AGENT_ACTIONS_FLAG = "artifacts.agent_actions" as const;
 /** Viewer rosters on the artifact events socket and agent presence. */
 export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
-/** Runtime flag key for Library header & filters simplification v2 (#4163). */
-export const LIBRARY_HEADER_V2_FLAG = "library.header_v2" as const;
 /** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
 export const MEMORY_FLAG = "memory.enabled" as const;
 /** Internal install rollout, independent of the Memory connection. */
@@ -205,14 +198,12 @@ export const RUNTIME_FLAGS = [
   "artifacts.streams",
   FLAG_SLUG_URLS,
   ESIGNING_FLAG,
-  DOCS_SUGGESTING_FLAG,
   INBOX_SEARCH_V2_FLAG,
   SYSTEM_ASKS_FLAG,
   INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
   AGENT_ACTIONS_FLAG,
   VIEWER_PRESENCE_FLAG,
-  LIBRARY_HEADER_V2_FLAG,
   MEMORY_FLAG,
   SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
@@ -260,9 +251,7 @@ export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
  */
 export const GA_RUNTIME_FLAGS = [
   "folders.enabled",
-  LIBRARY_HEADER_V2_FLAG,
   INBOX_SEARCH_V2_FLAG,
-  DOCS_SUGGESTING_FLAG,
 ] as const satisfies readonly RuntimeFlagKey[];
 
 /** Live telemetry streams runtime flag key (#3998). */
@@ -291,14 +280,12 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "artifacts.streams": false,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
-  [DOCS_SUGGESTING_FLAG]: true,
   [INBOX_SEARCH_V2_FLAG]: true,
   [SYSTEM_ASKS_FLAG]: false,
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
   [AGENT_ACTIONS_FLAG]: false,
   [VIEWER_PRESENCE_FLAG]: false,
-  [LIBRARY_HEADER_V2_FLAG]: true,
   [MEMORY_FLAG]: false,
   [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
@@ -360,14 +347,12 @@ export const RuntimeFlagsSchema = z.object({
   "artifacts.streams": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
   [ESIGNING_FLAG]: z.boolean(),
-  [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
   [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
   [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
   [AGENT_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
-  [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
   [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
@@ -535,13 +520,6 @@ export const RUNTIME_FLAG_CATALOG: {
     description: "Request and collect legally binding signatures on artifacts.",
     stage: "preview",
   },
-  [DOCS_SUGGESTING_FLAG]: {
-    tier: "beta",
-    title: "Suggesting mode and Ask bar",
-    description:
-      "Propose edits in Docs as suggestions, mention people inline, and ask an agent from a bar at the bottom.",
-    stage: "beta",
-  },
   [SYSTEM_ASKS_FLAG]: { tier: "internal" },
   [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
   [INBOX_SEARCH_V2_FLAG]: {
@@ -560,7 +538,6 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   [AGENT_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
-  [LIBRARY_HEADER_V2_FLAG]: { tier: "internal" },
   [MEMORY_FLAG]: {
     tier: "beta",
     title: "Shared Memory",
@@ -735,4 +712,6 @@ export const LEGACY_GA_WIRE_FLAGS = {
   "library.dnd_context_menu": true,
   "comments.ask_cards_v2": true,
   "asks.phase2": true,
+  "docs.suggesting_and_ask_bar": true,
+  "library.header_v2": true,
 } as const;
