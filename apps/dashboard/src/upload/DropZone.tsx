@@ -80,7 +80,7 @@ export function DropZone({
   /** Whether this user may publish here (signed in, not a guest, not capped). */
   allowed: boolean;
   button?: boolean;
-  /** #4163: single `↑` icon button opening a dropzone popover (gated by `library.header_v2`). */
+  /** #4163: single `↑` icon button opening a dropzone popover. */
   compact?: boolean;
   /** Hosted: the space the upload dialog starts on. */
   spaceId?: string;

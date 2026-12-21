@@ -31,9 +31,9 @@ function setViewport(width: number, height: number) {
 function enableFlags() {
   const handlers = createHandlers({
     fileDemoPages: false,
+    seedFolders: true,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
-      "folders.enabled": true,
     },
   });
   server.use(...handlers);

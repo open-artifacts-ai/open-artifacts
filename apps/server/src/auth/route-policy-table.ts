@@ -228,36 +228,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
-  // #4145: ACL-scoped GitHub-style inbox search & facets (gated behind inbox.search_v2).
-  "GET /api/v1/inbox/search": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "GET /api/v1/inbox/facets": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  // #4145 Slice 2: per-user saved inbox filters and bulk triage (gated behind inbox.search_v2; mutations require browser session).
-  "GET /api/v1/me/inbox/filters": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "POST /api/v1/me/inbox/filters": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "PATCH /api/v1/me/inbox/filters/:id": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "DELETE /api/v1/me/inbox/filters/:id": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "POST /api/v1/me/inbox/bulk": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
+  // #4145: ACL-scoped GitHub-style inbox search & facets.
+  "GET /api/v1/inbox/search": { user: "the caller" },
+  "GET /api/v1/inbox/facets": { user: "the caller" },
+  // #4145 Slice 2: per-user saved inbox filters and bulk triage (mutations require browser session).
+  "GET /api/v1/me/inbox/filters": { user: "the caller" },
+  "POST /api/v1/me/inbox/filters": { user: "the caller" },
+  "PATCH /api/v1/me/inbox/filters/:id": { user: "the caller" },
+  "DELETE /api/v1/me/inbox/filters/:id": { user: "the caller" },
+  "POST /api/v1/me/inbox/bulk": { user: "the caller" },
   // #2456 Phase 2: the caller's own decisions and open asks across pages.
   "GET /api/v1/me/decisions": { user: "the caller" },
   // #4270: the desktop app's feed: the caller's own open asks and unread agent replies and mentions (desktop.app gated).
@@ -803,7 +782,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     runtimeFlag: DESKTOP_LOCAL_SYNC_FLAG,
   }),
   // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
-  // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
+  // Commenters can reach suggest: true.
   // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing
   // publish for direct edits and publish or explicit Commenter for suggest.
   [`POST ${ARTS}/doc/ops`]: art("view", signedIn),
@@ -1502,7 +1481,7 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   list_versions: art("versions"),
   restore_version: art("restore"),
   // #1100, #4142: offered only while docs are available; floor is view so
-  // Commenters can submit suggest: true (behind docs.suggesting_and_ask_bar),
+  // Commenters can submit suggest: true,
   // while editDoc enforces publish for direct edits.
   edit_doc: art("view"),
   share_artifact: art("share"),

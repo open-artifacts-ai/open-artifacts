@@ -74,9 +74,9 @@ function enableFlags(
   const handlers = createHandlers({
     hosted: Boolean(opts.hosted),
     fileDemoPages: !opts.rootPages,
+    seedFolders: opts.folders ?? true,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
-      "folders.enabled": opts.folders ?? true,
       ...(opts.memory !== undefined ? { "memory.enabled": opts.memory } : {}),
     },
   });
@@ -1437,7 +1437,6 @@ describe("Library DnD & Context Menu (#4194)", () => {
         ...me,
         flags: {
           ...me.flags,
-          "folders.enabled": true,
         },
         auth: {
           method: "google",
@@ -2055,7 +2054,6 @@ describe("Library DnD & Context Menu (#4194)", () => {
             user: { ...fixtures.me.user, role: "guest" },
             flags: {
               ...DEFAULT_RUNTIME_FLAGS,
-              "folders.enabled": true,
             },
           }),
         ),

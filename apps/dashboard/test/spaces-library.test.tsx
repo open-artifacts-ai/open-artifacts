@@ -168,7 +168,7 @@ it("without a space name the notice says this shared folder", async () => {
 
 it("other errors keep Couldn't load Library", async () => {
   mountHosted(`/?space=${ENG}`, true, undefined, [serverError]);
-  // library.header_v2 is GA: its error state (LibraryErrorV2).
+  // Error state (LibraryErrorV2).
   expect(await screen.findByText("Couldn't load Library")).toBeVisible();
   expect(screen.queryByText(/You no longer have access/)).toBeNull();
 });

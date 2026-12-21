@@ -8,12 +8,13 @@ import {
   type VersionInfo,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
+import { Tabs } from "@oa/ui/shadcn";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
-import { Filters } from "../src/library/Filters";
+import { LibraryToolbarV2 } from "../src/library/LibraryHeaderV2";
 import { ArtboardContent } from "../src/viewer/ArtboardContent";
 import { DesignLayers } from "../src/viewer/DesignLayers";
 import { Diff } from "../src/viewer/Diff";
@@ -23,29 +24,42 @@ installHarness();
 
 it.each([false, true])(
   "shows the Design filter only with the runtime flag enabled: %s",
-  (enabled) => {
+  async (enabled) => {
     lastClient.setQueryData<Me>(qk.me, {
       ...fixtures.me,
       flags: { ...DEFAULT_RUNTIME_FLAGS, "design.enabled": enabled },
     });
     render(
-      <Filters
-        format={undefined}
-        agent={undefined}
-        agents={[]}
-        onWaiting={vi.fn()}
-        view="grid"
-        onFormat={vi.fn()}
-        onAgent={vi.fn()}
-        onClear={vi.fn()}
-        onView={vi.fn()}
-      />,
+      <Tabs value="all">
+        <LibraryToolbarV2
+          pendingShares={0}
+          authedMember
+          inSpace={false}
+          multiMember={false}
+          format={undefined}
+          audience={undefined}
+          agent={undefined}
+          via={undefined}
+          asks={undefined}
+          sort="updated"
+          view="grid"
+          agentCatalog={[]}
+          onFormat={vi.fn()}
+          onAudience={vi.fn()}
+          onAgent={vi.fn()}
+          onAsks={vi.fn()}
+          onClearAll={vi.fn()}
+          onSort={vi.fn()}
+          onView={vi.fn()}
+        />
+      </Tabs>,
       { wrapper },
     );
-    expect(screen.queryByRole("radio", { name: "Design" }) !== null).toBe(
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
+    expect(await screen.findByRole("button", { name: "HTML" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Design" }) !== null).toBe(
       enabled,
     );
-    expect(screen.getByRole("radio", { name: "HTML" })).toBeInTheDocument();
   },
 );
 

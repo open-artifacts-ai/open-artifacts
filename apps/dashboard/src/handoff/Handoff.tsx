@@ -49,7 +49,6 @@ function subscribe(cb: () => void) {
 export function Handoff({ children }: { children: ReactNode }) {
   const me = useMe();
   const enabled = useFlag("desktop.app");
-  const folders = useFlag("folders.enabled");
   const native = useSyncExternalStore(
     subscribe,
     () => Boolean(window.oaDesktop),
@@ -62,11 +61,7 @@ export function Handoff({ children }: { children: ReactNode }) {
       : null;
   const kind = platform && destination(loc.pathname);
   const target =
-    kind &&
-    (kind !== "folder" || folders) &&
-    appLink(new URL(location.href), import.meta.env.DEV)
-      ? kind
-      : null;
+    kind && appLink(new URL(location.href), import.meta.env.DEV) ? kind : null;
   const key =
     target &&
     platform === "desktop" &&

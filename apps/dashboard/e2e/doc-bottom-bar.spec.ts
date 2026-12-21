@@ -1,5 +1,4 @@
-// #4142 Slice 2: Docs Floating Bottom Bar & Comment-Backed Ask Agent behind
-// Quonfig `docs.suggesting_and_ask_bar`. Zero sleeps. Supports
+// #4142 Slice 2: Docs Floating Bottom Bar & Comment-Backed Ask Agent. Zero sleeps. Supports
 // OA_4142_S2_SHOTS_DIR for reviewer visual capture across desktop 1280x800 and
 // mobile 390x844 in light and dark modes.
 
@@ -10,7 +9,6 @@ import { expect, type Page, test } from "@playwright/test";
 import { startRoom, stopRoom } from "./room";
 
 const LANDING = "Cd5fGhJkLm6nPqRs";
-const FLAG = "flags=docs.suggesting_and_ask_bar";
 const SHOTS_DIR = process.env.OA_4142_S2_SHOTS_DIR;
 
 async function snap(page: Page, name: string) {
@@ -55,32 +53,6 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(overflow).toBeLessThanOrEqual(0);
 }
 
-test.describe("flag OFF parity (fail closed)", () => {
-  let room: ChildProcess | undefined;
-  test.beforeEach(async ({ page }, info) => {
-    room = await startRoom(info, page, []);
-  });
-  test.afterEach(async () => {
-    await stopRoom(room);
-  });
-
-  test("keeps top Formatting toolbar and hides floating bottom bar & Ask Agent", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(
-      `/a/${LANDING}?mock=doc&flags=docs.suggesting_and_ask_bar=false`,
-    );
-    await expect(page.locator(".ProseMirror")).toBeVisible();
-    await expect(
-      page.getByRole("toolbar", { name: "Formatting" }),
-    ).toBeVisible();
-    await expect(page.locator("[data-doc-bottom-dock]")).toHaveCount(0);
-    await expect(page.locator("[data-ask-trigger]")).toHaveCount(0);
-    await snap(page, "s2-desktop-light-flag-off");
-  });
-});
-
 for (const scheme of ["light", "dark"] as const) {
   test.describe(`Desktop 1280x800 (${scheme})`, () => {
     test.use({
@@ -97,7 +69,7 @@ for (const scheme of ["light", "dark"] as const) {
       page,
     }, info) => {
       room = await startRoom(info, page, []);
-      await page.goto(`/a/${LANDING}?mock=doc&${FLAG}`);
+      await page.goto(`/a/${LANDING}?mock=doc`);
       const editor = page.locator(".ProseMirror");
       await expect(editor).toBeVisible();
       await expect(editor).toContainText("Thursday");
@@ -184,7 +156,7 @@ for (const scheme of ["light", "dark"] as const) {
       page,
     }, info) => {
       room = await startRoom(info, page, ["--blank"]);
-      await page.goto(`/a/${LANDING}?mock=doc&${FLAG}`);
+      await page.goto(`/a/${LANDING}?mock=doc`);
       await expect(page.locator(".ProseMirror")).toBeVisible();
 
       await page.locator("[data-ask-trigger]").click();
@@ -214,7 +186,7 @@ for (const scheme of ["light", "dark"] as const) {
       page,
     }, info) => {
       room = await startRoom(info, page, []);
-      await page.goto(`/a/${LANDING}?mock=doc&${FLAG}&agents=none`);
+      await page.goto(`/a/${LANDING}?mock=doc&agents=none`);
       await expect(page.locator(".ProseMirror")).toBeVisible();
 
       await page.locator("[data-ask-trigger]").click();
@@ -246,7 +218,7 @@ test.describe("Read-only viewer and Commenter guardrails", () => {
   }, info) => {
     room = await startRoom(info, page, ["--hello", "read:access"]);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/a/${LANDING}?mock=doc-viewer&${FLAG}`);
+    await page.goto(`/a/${LANDING}?mock=doc-viewer`);
     await expect(page.locator(".ProseMirror")).toBeVisible();
     await expect(page.locator("[data-doc-bottom-dock]")).toHaveCount(0);
     await expect(page.locator("[data-ask-trigger]")).toHaveCount(0);
@@ -258,7 +230,7 @@ test.describe("Read-only viewer and Commenter guardrails", () => {
   }, info) => {
     room = await startRoom(info, page, ["--hello", "suggest"]);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/a/${LANDING}?mock=doc-commenter&${FLAG}`);
+    await page.goto(`/a/${LANDING}?mock=doc-commenter`);
     await expect(page.locator(".ProseMirror")).toBeVisible();
     const bottomBar = page.getByRole("toolbar", {
       name: "Floating bottom bar",
@@ -288,7 +260,7 @@ for (const scheme of ["light", "dark"] as const) {
     test("40px+ touch targets, Ask Agent open, zero horizontal overflow", async ({
       page,
     }) => {
-      await page.goto(`/a/${LANDING}?mock=doc&${FLAG}`);
+      await page.goto(`/a/${LANDING}?mock=doc`);
       await expect(page.locator(".ProseMirror")).toBeVisible();
 
       const bottomBar = page.getByRole("toolbar", {

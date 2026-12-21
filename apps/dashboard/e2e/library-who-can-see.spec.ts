@@ -1,6 +1,5 @@
-// #3292 S4: ONE short happy-path E2E for Library "Who can see" filter chips and
-// column labels at desktop (1280x900) and phone (375x812), light & dark, with axe.
-// The legacy Library header: library.header_v2 is GA, so the spec pins it off.
+// #3292 S4: ONE short happy-path E2E for Library "Who can see" visibility
+// filters and column labels at desktop (1280x900) and phone (375x812), light & dark, with axe.
 import { createRequire } from "node:module";
 import { expect, type Page, test } from "@playwright/test";
 
@@ -49,17 +48,8 @@ test.describe("Library Who can see (#3292 S4)", () => {
     }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 1280, height: 900 });
-      await page.goto("/?hosted=1&view=list&flags=library.header_v2=false");
+      await page.goto("/?hosted=1&view=list");
       await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
-
-      const chips = page.getByRole("radiogroup", { name: "Who can see" });
-      await expect(chips.getByRole("radio")).toHaveText([
-        "All",
-        "Only me",
-        "Shared with people",
-        "Anyone in Acme Artifacts",
-        "Public",
-      ]);
 
       const header = page.locator("[data-library-list-header]");
       await expect(header).toBeVisible();
@@ -88,8 +78,17 @@ test.describe("Library Who can see (#3292 S4)", () => {
       const violations = await axeRun(page);
       expect(violations, violations.join("\n")).toEqual([]);
 
-      // Interactive filter flow
-      await chips.getByRole("radio", { name: "Only me" }).click();
+      // Interactive visibility filter flow via the Filter popover
+      await page.locator("[data-library-filter-trigger]").click();
+      const pop = page.locator("[data-library-filter-popover]");
+      const vis = pop.getByRole("group", { name: "Visibility" });
+      await expect(vis.getByRole("button")).toHaveText([
+        "Only me",
+        "Shared",
+        "Public",
+      ]);
+
+      await vis.getByRole("button", { name: "Only me" }).click();
       await expect(page).toHaveURL(/audience=only_me/);
       await expect(
         page.getByRole("link", { name: "Parser script" }),
@@ -98,7 +97,7 @@ test.describe("Library Who can see (#3292 S4)", () => {
         page.getByRole("link", { name: "Landing page" }),
       ).toHaveCount(0);
 
-      await chips.getByRole("radio", { name: "Shared with people" }).click();
+      await vis.getByRole("button", { name: "Shared" }).click();
       await expect(page).toHaveURL(/audience=shared/);
       await expect(
         page.getByRole("link", { name: "Landing page" }),
@@ -107,7 +106,7 @@ test.describe("Library Who can see (#3292 S4)", () => {
         page.getByRole("link", { name: "Shared draft" }),
       ).toBeVisible();
 
-      await chips.getByRole("radio", { name: "All" }).click();
+      await pop.getByRole("button", { name: "Clear all" }).click();
       await expect(page).not.toHaveURL(/audience=/);
     });
 
@@ -116,13 +115,11 @@ test.describe("Library Who can see (#3292 S4)", () => {
     }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 375, height: 812 });
-      await page.goto("/?hosted=1&view=list&flags=library.header_v2=false");
+      await page.goto("/?hosted=1&view=list");
       await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
 
       await expect(page.locator("[data-library-list-header]")).toBeHidden();
-      await expect(
-        page.getByRole("radiogroup", { name: "Who can see" }),
-      ).toBeVisible();
+      await expect(page.locator("[data-library-filter-trigger]")).toBeVisible();
 
       const firstRow = page.locator(".lib-row").first();
       const titleBox = await firstRow.locator("a").first().boundingBox();

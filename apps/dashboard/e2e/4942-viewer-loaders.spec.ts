@@ -4,7 +4,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 const id = "Cd5fGhJkLm6nPqRs";
 const hosted = process.env.HOSTED === "1" ? "&hosted=1" : "";
-const flags = "flags=viewer.top_nav_v2,inbox.search_v2,inbox.slide_over_tray";
+const flags = "flags=viewer.top_nav_v2,inbox.slide_over_tray";
 const shots = process.env.OA_4942_SHOTS;
 const fixture = process.env.OA_4942_PAGE;
 
