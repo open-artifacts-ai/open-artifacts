@@ -440,7 +440,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("row-only Editor on another person's My Artifacts folder sees NO Rename/Move/Share/Trash/New/Move-to-folder controls", async () => {
-      enableFolders({ flags: { "library.dnd_context_menu": false } });
+      enableFolders();
       const sharedFolderId = "FldSharedRowOnly1";
       server.use(
         http.get(`*${R.folder(sharedFolderId)}`, () =>
@@ -521,12 +521,29 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(
         screen.queryByRole("button", { name: /^New$/i }),
       ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "Actions for Nested Notes" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "Actions for Shared Doc" }),
-      ).not.toBeInTheDocument();
+      // FolderChip and LibraryItems always mount the GA Actions trigger (Open / Copy link),
+      // so verify that no privileged management items are offered.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Actions for Nested Notes" }),
+      );
+      await screen.findByRole("menu");
+      for (const name of [
+        /New subfolder/i,
+        /Rename/i,
+        /Move/i,
+        /Merge/i,
+        /Share/i,
+        /Move to trash/i,
+      ]) {
+        expect(screen.queryByRole("menuitem", { name })).toBeNull();
+      }
+      fireEvent.click(
+        screen.getByRole("button", { name: "Actions for Shared Doc" }),
+      );
+      await screen.findByRole("menu");
+      for (const name of [/Move to folder/i, /Share/i, /Archive/i, /Delete/i]) {
+        expect(screen.queryByRole("menuitem", { name })).toBeNull();
+      }
     });
 
     it("immediately unmounts open FolderNameDialog and hides Share inherited rows on live folders.enabled true -> false transition", async () => {
@@ -816,10 +833,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("shows Move to folder and New folder for plan-capped personal owner, hides Move to folder on sealed pages", async () => {
-      enableFolders({
-        hosted: true,
-        flags: { "library.dnd_context_menu": false },
-      });
+      enableFolders({ hosted: true });
       const sealedArt = {
         ...arts[0],
         id: "ArtSealed0000001",
@@ -871,7 +885,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         ),
       );
       mount("/");
-      openDropdown(
+      fireEvent.click(
         await screen.findByRole("button", { name: "Actions for Memory Note" }),
       );
       await screen.findByRole("menuitem", { name: "Delete" });
@@ -880,6 +894,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       ).not.toBeInTheDocument();
 
       // Case 2: plan-capped personal owner -> New folder at personal root AND Move to folder are shown.
+      cleanup();
       const planMe = (
         m: Parameters<NonNullable<Parameters<typeof mountHosted>[2]>>[0],
       ) => ({
@@ -890,7 +905,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         flags: {
           ...m.flags,
           "folders.enabled": true,
-          "library.dnd_context_menu": false,
         },
       });
       const cappedPersonalForMe = (userId: string) => ({
@@ -925,11 +939,12 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         name: "Actions for Plan Capped Personal Page",
       });
       await screen.findByRole("button", { name: /New folder/i });
-      openDropdown(cappedActions);
+      fireEvent.click(cappedActions);
       await screen.findByRole("menuitem", { name: "Move to folder…" });
 
       // Plan-capped manager in a shared space -> New folder is hidden.
       expect(sharedSpaceId).toBeTruthy();
+      cleanup();
       mountHosted(`/?space=${sharedSpaceId}`, true, planMe, [
         http.get(`*${R.artifacts}`, () =>
           HttpResponse.json({ items: [], nextCursor: null }),
@@ -1708,7 +1723,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("#4193: renders compact 38px subfolder chips with size-6 overflow menu and long-name truncation matching Library", async () => {
-      enableFolders({ flags: { "library.dnd_context_menu": false } });
+      enableFolders();
       server.use(
         http.get(`*${R.folderChildren("FldQ4Launch00001")}`, () =>
           HttpResponse.json({
@@ -1776,19 +1791,16 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       });
       expect(longLink.querySelector("span")?.className).toContain("truncate");
 
-      // Editable subfolder chip keeps compact size-6 ghost overflow menu; sealed omits it.
+      // Editable subfolder chip keeps compact size-6 ghost overflow menu; sealed offers no management actions.
       const menuBtn = within(chip).getByRole("button", {
         name: "Actions for M3 Specs",
       });
       expect(menuBtn.className).toContain("size-6");
-      expect(
-        within(list).queryByRole("button", { name: "Actions for Memory" }),
-      ).not.toBeInTheDocument();
 
       // Clicking overflow menu opens Rename/Move/Merge/Share/Trash actions.
-      openDropdown(menuBtn);
+      fireEvent.click(menuBtn);
       expect(
-        await screen.findByRole("menuitem", { name: "Rename" }),
+        await screen.findByRole("menuitem", { name: "Rename…" }),
       ).toBeInTheDocument();
       expect(
         screen.getByRole("menuitem", { name: "Move…" }),
@@ -1802,6 +1814,11 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(
         screen.getByRole("menuitem", { name: "Move to trash" }),
       ).toBeInTheDocument();
+
+      // Sealed subfolder omits overflow button.
+      expect(
+        within(list).queryByRole("button", { name: "Actions for Memory" }),
+      ).not.toBeInTheDocument();
     });
 
     it("#4193: folds Select inline into FolderView header with zero extra row at rest and toggles Done + Selection actions bar", async () => {

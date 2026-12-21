@@ -1,7 +1,7 @@
 /* #4194: Library & Folders Drag-and-Drop Move + Custom Right-Click Context Menu
    (Design of Record: Z4Z5MDxWdZvv5kLc v1).
    All rules are scoped to `.oa-dnd-*`, `.oa-ctx-*`, and `.oa-sheet*` classes so
-   behavior and visuals stay 100% untouched when `library.dnd_context_menu` is off. */
+   Styles for Library drag-and-drop and right-click context menu. */
 
 /* Draggable artifact cards & rows */
 .oa-dnd-draggable {

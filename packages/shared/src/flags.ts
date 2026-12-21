@@ -28,7 +28,6 @@ import { z } from "zod";
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `bus.send_only`: single-recipient CI alert credentials (#3808).
- * `artifacts.pdf_export`: server-side PDF export (`download_pdf` MCP tool + Viewer menu, #3996).
  * `artifacts.streams`: live telemetry streams (M4, #3998).
  * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
  * cards and the dedicated Decisions sidebar view (#2456).
@@ -47,7 +46,6 @@ import { z } from "zod";
  * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
  * artifacts with session-coalesced versioning (#4143).
  * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
- * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
@@ -103,8 +101,6 @@ import { z } from "zod";
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
 export const ESIGNING_FLAG = "artifacts.esigning" as const;
-/** Runtime flag key for server-side PDF export (#3996). */
-export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
 /** Runtime flag key for Docs Suggesting mode & Ask Bar upgrades (#4142). */
 export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
 /** Runtime flag key for Inbox search & facets v2 (#4145). */
@@ -120,9 +116,6 @@ export const AGENT_ACTIONS_FLAG = "artifacts.agent_actions" as const;
 export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
 /** Runtime flag key for Library header & filters simplification v2 (#4163). */
 export const LIBRARY_HEADER_V2_FLAG = "library.header_v2" as const;
-/** Runtime flag key for Library drag-and-drop and right-click context menu (#4194). */
-export const LIBRARY_DND_CONTEXT_MENU_FLAG =
-  "library.dnd_context_menu" as const;
 /** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
 export const MEMORY_FLAG = "memory.enabled" as const;
 /** Internal install rollout, independent of the Memory connection. */
@@ -213,7 +206,6 @@ export const RUNTIME_FLAGS = [
   "agents.consolidated_view",
   "auth.readonly_tokens",
   "bus.send_only",
-  PDF_EXPORT_FLAG,
   "artifacts.streams",
   "asks.phase2",
   FLAG_SLUG_URLS,
@@ -226,7 +218,6 @@ export const RUNTIME_FLAGS = [
   AGENT_ACTIONS_FLAG,
   VIEWER_PRESENCE_FLAG,
   LIBRARY_HEADER_V2_FLAG,
-  LIBRARY_DND_CONTEXT_MENU_FLAG,
   MEMORY_FLAG,
   SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
@@ -279,8 +270,6 @@ export const GA_RUNTIME_FLAGS = [
   LIBRARY_HEADER_V2_FLAG,
   INBOX_SEARCH_V2_FLAG,
   DOCS_SUGGESTING_FLAG,
-  PDF_EXPORT_FLAG,
-  LIBRARY_DND_CONTEXT_MENU_FLAG,
 ] as const satisfies readonly RuntimeFlagKey[];
 
 /** Live telemetry streams runtime flag key (#3998). */
@@ -307,7 +296,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   "bus.send_only": false,
-  "artifacts.pdf_export": true,
   "artifacts.streams": false,
   "asks.phase2": true,
   "artifacts.slug_urls": false,
@@ -320,7 +308,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AGENT_ACTIONS_FLAG]: false,
   [VIEWER_PRESENCE_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
   [MEMORY_FLAG]: false,
   [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
@@ -380,7 +367,6 @@ export const RuntimeFlagsSchema = z.object({
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   "bus.send_only": z.boolean().default(false),
-  "artifacts.pdf_export": z.boolean(),
   "artifacts.streams": z.boolean(),
   "asks.phase2": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
@@ -393,7 +379,6 @@ export const RuntimeFlagsSchema = z.object({
   [AGENT_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
   [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
@@ -542,13 +527,6 @@ export const RUNTIME_FLAG_CATALOG: {
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
   "bus.send_only": { tier: "internal" },
-  [PDF_EXPORT_FLAG]: {
-    tier: "beta",
-    title: "PDF export",
-    description:
-      "Download any artifact as a PDF from the viewer menu or through your agent.",
-    stage: "beta",
-  },
   "artifacts.streams": {
     tier: "beta",
     title: "Live streams",
@@ -596,7 +574,6 @@ export const RUNTIME_FLAG_CATALOG: {
   [AGENT_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
   [LIBRARY_HEADER_V2_FLAG]: { tier: "internal" },
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: { tier: "internal" },
   [MEMORY_FLAG]: {
     tier: "beta",
     title: "Shared Memory",
@@ -755,3 +732,17 @@ export const EarlyAccessPatchSchema = z
   })
   .strict();
 export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
+
+/**
+ * Wire-only compatibility shim for recently removed GA flags (#5464), spread
+ * into `GET`/`PATCH /api/v1/me` responses. Pre-change browser/Electron tabs
+ * require `artifacts.pdf_export` as a boolean (no default in older
+ * `RuntimeFlagsSchema`), and shipped iOS builds read `flags["artifacts.pdf_export"]`.
+ * Strictly excluded from `RUNTIME_FLAGS`, `DEFAULT_RUNTIME_FLAGS`,
+ * `RuntimeFlagsSchema`, `RUNTIME_FLAG_CATALOG`, and Quonfig evaluation; remove
+ * once old clients have aged out.
+ */
+export const LEGACY_GA_WIRE_FLAGS = {
+  "artifacts.pdf_export": true,
+  "library.dnd_context_menu": true,
+} as const;

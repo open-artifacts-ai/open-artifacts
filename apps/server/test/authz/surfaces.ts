@@ -1720,7 +1720,7 @@ export const SURFACES: readonly Surface[] = [
     ),
     mutates: "data",
   },
-  // #3996: server-side PDF export mint (read-shaped POST; gated by artifacts.pdf_export).
+  // #3996: server-side PDF export mint (read-shaped POST).
   rest(
     "pdf export mint",
     "view",

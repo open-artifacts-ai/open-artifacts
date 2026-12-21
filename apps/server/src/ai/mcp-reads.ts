@@ -6,7 +6,6 @@ import {
   ESIGNING_FLAG,
   GetArtifactResultSchema,
   HOSTED_AI_FLAG,
-  PDF_EXPORT_FLAG,
   PdfExportResultSchema,
   parseGithubRepoFullName,
   R,
@@ -116,7 +115,7 @@ function available(
     case "design_inspect":
       return flags["design.enabled"];
     case "download_pdf":
-      return !!env.ASSISTANT_AGENT && flags[PDF_EXPORT_FLAG];
+      return !!env.ASSISTANT_AGENT;
     case "signing_status":
       return flags[ESIGNING_FLAG];
     default:

@@ -4,6 +4,7 @@ import {
   InboxMuteBodySchema,
   InboxMuteKindSchema,
   InboxReadBodySchema,
+  LEGACY_GA_WIRE_FLAGS,
   LIMITS,
   MCP_PATH,
   type Me,
@@ -304,6 +305,8 @@ async function toMe(
   me.canConnect = who ? canConnect(who) : false;
   // #1293: the dashboard's bus pages show only while the bus answers.
   me.busOn = busOn(c.env);
+  // Keep removed GA flags pinned true on the /me wire payload for older clients.
+  me.flags = { ...(me.flags ?? flags), ...LEGACY_GA_WIRE_FLAGS } as Me["flags"];
   return me;
 }
 

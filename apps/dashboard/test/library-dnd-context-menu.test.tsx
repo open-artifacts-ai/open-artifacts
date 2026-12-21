@@ -77,7 +77,6 @@ function enableFlags(
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
       "folders.enabled": opts.folders ?? true,
-      "library.dnd_context_menu": opts.dnd ?? true,
       ...(opts.memory !== undefined ? { "memory.enabled": opts.memory } : {}),
     },
   });
@@ -90,36 +89,7 @@ afterEach(() => {
 });
 
 describe("Library DnD & Context Menu (#4194)", () => {
-  describe("Flag OFF (library.dnd_context_menu: false)", () => {
-    it("preserves native right-click and renders zero draggable attributes when flag is off", async () => {
-      setViewport(1280, 900);
-      enableFlags({ rootPages: true, dnd: false, folders: true });
-      mount("/");
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-
-      const titleLink = await screen.findByRole("link", {
-        name: arts[0]?.title,
-      });
-      const card = titleLink.closest("article");
-      expect(card).not.toBeNull();
-      expect(card?.getAttribute("draggable")).toBeNull();
-
-      // Right-click must NOT be hijacked (defaultPrevented stays false).
-      const evt = new MouseEvent("contextmenu", {
-        bubbles: true,
-        cancelable: true,
-        clientX: 200,
-        clientY: 200,
-      });
-      act(() => {
-        card?.dispatchEvent(evt);
-      });
-      expect(evt.defaultPrevented).toBe(false);
-      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    });
-  });
-
-  describe("Flag ON: Drag-and-Drop Artifacts onto Folders", () => {
+  describe("Drag-and-Drop Artifacts onto Folders", () => {
     it("drags an artifact onto a private folder chip, moves optimistically, and Undo restores it", async () => {
       setViewport(1280, 900);
       enableFlags({ rootPages: true, dnd: true, folders: true });
@@ -1468,7 +1438,6 @@ describe("Library DnD & Context Menu (#4194)", () => {
         flags: {
           ...me.flags,
           "folders.enabled": true,
-          "library.dnd_context_menu": true,
         },
         auth: {
           method: "google",
@@ -2087,7 +2056,6 @@ describe("Library DnD & Context Menu (#4194)", () => {
             flags: {
               ...DEFAULT_RUNTIME_FLAGS,
               "folders.enabled": true,
-              "library.dnd_context_menu": true,
             },
           }),
         ),

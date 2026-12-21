@@ -313,7 +313,7 @@ export const TOOL_DEFS = [
       openWorldHint: false,
     },
     description:
-      'Open Artifacts: Export an artifact (default current version) to PDF. Returns a short-lived (2-hour) capability-scoped download URL bound to the artifact, version, paper format ("Letter" or "A4") and orientation (landscape). Works for private and team artifacts without making them public. Gated behind the artifacts.pdf_export feature flag.',
+      'Open Artifacts: Export an artifact (default current version) to PDF. Returns a short-lived (2-hour) capability-scoped download URL bound to the artifact, version, paper format ("Letter" or "A4") and orientation (landscape). Works for private and team artifacts without making them public.',
   },
   {
     name: "list_artifacts",

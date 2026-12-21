@@ -72,7 +72,6 @@ describe("evaluateSnapshot (#3947)", () => {
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
-      "artifacts.pdf_export": true,
       "artifacts.streams": false,
       "asks.phase2": true,
       "asks.system": false,
@@ -84,7 +83,6 @@ describe("evaluateSnapshot (#3947)", () => {
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
       "library.header_v2": true,
-      "library.dnd_context_menu": true,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
@@ -310,7 +308,6 @@ describe("GA flags keep their Quonfig kill-switch", () => {
     "library.header_v2",
     "inbox.search_v2",
     "docs.suggesting_and_ask_bar",
-    "artifacts.pdf_export",
   ] as const;
 
   it("an explicit false rule turns each GA flag off; absent keys stay on", () => {

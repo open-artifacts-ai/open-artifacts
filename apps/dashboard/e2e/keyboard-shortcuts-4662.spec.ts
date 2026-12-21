@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
-const flags =
-  "?mock=bus&flags=app.command_palette,library.dnd_context_menu,folders.enabled";
+const flags = "?mock=bus&flags=app.command_palette,folders.enabled";
 const toggle = (page: Page) =>
   page.getByRole("switch", { name: "Keyboard shortcuts" });
 const palette = (page: Page) =>

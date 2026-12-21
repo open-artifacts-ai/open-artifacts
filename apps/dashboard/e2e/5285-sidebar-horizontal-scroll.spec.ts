@@ -328,9 +328,7 @@ for (const width of [1280, 390] as const) {
       };
     });
 
-    await page.goto(
-      "/?hosted=1&flags=folders.enabled=true,library.dnd_context_menu=true",
-    );
+    await page.goto("/?hosted=1&flags=folders.enabled=true");
     await expect(
       page.getByRole("heading", { level: 1, name: "Library" }),
     ).toBeVisible();

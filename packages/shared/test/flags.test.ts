@@ -31,7 +31,6 @@ describe("runtime flag registry (#3947)", () => {
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "bus.send_only",
-      "artifacts.pdf_export",
       "artifacts.streams",
       "asks.phase2",
       "artifacts.slug_urls",
@@ -44,7 +43,6 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
       "library.header_v2",
-      "library.dnd_context_menu",
       "memory.enabled",
       "memory.semantic_recall",
       "analytics.mcp_tracking",
@@ -88,13 +86,11 @@ describe("runtime flag registry (#3947)", () => {
     );
     expect([...GA_RUNTIME_FLAGS].sort()).toEqual(
       [
-        "artifacts.pdf_export",
         "asks.phase2",
         "comments.ask_cards_v2",
         "docs.suggesting_and_ask_bar",
         "folders.enabled",
         "inbox.search_v2",
-        "library.dnd_context_menu",
         "library.header_v2",
       ].sort(),
     );
@@ -220,14 +216,6 @@ describe("runtime flag registry (#3947)", () => {
       "library.header_v2": false,
     });
   });
-  it("RuntimeFlagsSchema defaults library.dnd_context_menu to false when omitted (deploy skew)", () => {
-    const { "library.dnd_context_menu": _omitted, ...olderServerFlags } =
-      DEFAULT_RUNTIME_FLAGS;
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
-      ...DEFAULT_RUNTIME_FLAGS,
-      "library.dnd_context_menu": false,
-    });
-  });
   it("RuntimeFlagsSchema defaults memory.enabled to false when omitted (deploy skew)", () => {
     const { "memory.enabled": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
@@ -349,7 +337,6 @@ describe("Early Access catalog (#4308)", () => {
       "artifacts.viewer_presence",
       "asks.phase2",
       "library.header_v2",
-      "library.dnd_context_menu",
     ] as const)
       expect(RUNTIME_FLAG_CATALOG[key].tier, key).toBe("internal");
   });
@@ -370,7 +357,6 @@ describe("Early Access catalog (#4308)", () => {
   it("graduates the GA beta flags out of Early Access", () => {
     for (const key of [
       "folders.enabled",
-      "artifacts.pdf_export",
       "docs.suggesting_and_ask_bar",
       "inbox.search_v2",
     ] as const) {

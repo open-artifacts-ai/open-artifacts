@@ -35,7 +35,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { ArtifactCan } from "../api/contract";
-import { useFlag } from "../api/useFlag";
 import type { Hosted } from "../auth/permissions";
 import { useShortcutsEnabled } from "../layout/shortcuts";
 import { toast } from "../layout/toast";
@@ -77,7 +76,7 @@ export type ContextMenuSpec = {
 };
 
 type ContextMenuController = {
-  /** True when `library.dnd_context_menu` flag is ON. */
+  /** True when the Library context menu controller is mounted. */
   enabled: boolean;
   shortcutsEnabled: boolean;
   /** Target id whose menu is currently open (for keeping the active accent ring). */
@@ -1118,7 +1117,7 @@ export function LibraryContextMenuProvider({
 }: {
   children: ReactNode;
 }) {
-  const enabled = useFlag("library.dnd_context_menu");
+  const enabled = true;
   const shortcutsEnabled = useShortcutsEnabled();
   const [menu, setMenu] = useState<ContextMenuSpec | null>(null);
   const menuRef = useRef<ContextMenuSpec | null>(null);
@@ -1133,25 +1132,13 @@ export function LibraryContextMenuProvider({
     }
   }, []);
 
-  const openMenu = useCallback(
-    (spec: ContextMenuSpec) => {
-      if (!enabled) return;
-      const normalized = normalizeMenuGroups(spec.groups);
-      if (normalized.length === 0) return;
-      const next: ContextMenuSpec = { ...spec, groups: normalized };
-      setMenu(next);
-      menuRef.current = next;
-    },
-    [enabled],
-  );
-
-  // Close automatically when the flag flips off.
-  useEffect(() => {
-    if (!enabled && menu) {
-      setMenu(null);
-      menuRef.current = null;
-    }
-  }, [enabled, menu]);
+  const openMenu = useCallback((spec: ContextMenuSpec) => {
+    const normalized = normalizeMenuGroups(spec.groups);
+    if (normalized.length === 0) return;
+    const next: ContextMenuSpec = { ...spec, groups: normalized };
+    setMenu(next);
+    menuRef.current = next;
+  }, []);
 
   // Global dismissal on outside click, Escape, scroll, or resize.
   useEffect(() => {
@@ -1208,7 +1195,7 @@ export function LibraryContextMenuProvider({
       openMenu,
       closeMenu,
     }),
-    [enabled, shortcutsEnabled, menu?.targetId, openMenu, closeMenu],
+    [shortcutsEnabled, menu?.targetId, openMenu, closeMenu],
   );
 
   const renderAsSheet =
@@ -1218,7 +1205,7 @@ export function LibraryContextMenuProvider({
   return (
     <LibraryContextMenuCtx.Provider value={value}>
       {children}
-      {enabled && menu && typeof document !== "undefined" ? (
+      {menu && typeof document !== "undefined" ? (
         renderAsSheet ? (
           <BottomActionSheet spec={menu} onClose={closeMenu} />
         ) : (

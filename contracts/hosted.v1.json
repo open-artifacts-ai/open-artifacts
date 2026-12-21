@@ -972,8 +972,7 @@
       "runtimeFlags": [
         "agents.hosted_ai",
         "ai.tool_search",
-        "ai.workspace_reads",
-        "artifacts.pdf_export"
+        "ai.workspace_reads"
       ]
     },
     "GET /api/v1/ai/watches": {
@@ -2728,10 +2727,6 @@
       "defaultEnabled": false,
       "tier": "beta"
     },
-    "artifacts.pdf_export": {
-      "defaultEnabled": true,
-      "tier": "ga"
-    },
     "artifacts.react_runtime": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2842,10 +2837,6 @@
     },
     "labs.early_access": {
       "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "library.dnd_context_menu": {
-      "defaultEnabled": true,
       "tier": "internal"
     },
     "library.header_v2": {

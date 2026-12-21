@@ -518,7 +518,7 @@ type CommitMoveEntry = {
 };
 
 type FolderDndContextValue = {
-  /** True only when BOTH `library.dnd_context_menu` and `folders.enabled` are ON. */
+  /** True when `folders.enabled` is ON. */
   enabled: boolean;
   /** Currently active drag payload, if any. */
   dragging: DragPayload | null;
@@ -588,9 +588,8 @@ export function getTransparentDragImage(): HTMLImageElement | null {
 }
 
 export function FolderDndProvider({ children }: { children: ReactNode }) {
-  const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const foldersEnabled = useFlag("folders.enabled");
-  const enabled = dndMenuEnabled && foldersEnabled;
+  const enabled = foldersEnabled;
 
   const qc = useQueryClient();
   const navigate = useNavigate();

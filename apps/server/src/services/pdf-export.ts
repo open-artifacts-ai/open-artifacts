@@ -1,9 +1,4 @@
-import {
-  PDF_EXPORT_FLAG,
-  type PdfExportResult,
-  type PdfPageFormat,
-  R,
-} from "@oa/shared";
+import { type PdfExportResult, type PdfPageFormat, R } from "@oa/shared";
 import { authorize, type Caller, callerOf } from "../auth/authz.js";
 import { contentKey } from "../auth/keys.js";
 import { isPubliclyServable } from "../auth/policy.js";
@@ -14,7 +9,6 @@ import {
   signContent,
 } from "../content/signing.js";
 import type { Env } from "../env.js";
-import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import {
@@ -107,15 +101,6 @@ const SETTLE = `new Promise((r) => { const end = Date.now() + 2000; let n = -1, 
     if (c !== n) { n = c; at = Date.now(); }
     if (Date.now() - at >= 500 || Date.now() >= end) return r(true); setTimeout(f, 100);
   })(); })`;
-
-/** Whether the `artifacts.pdf_export` Quonfig flag is enabled for `caller`. */
-export async function isPdfExportEnabled(
-  env: Env,
-  caller: Caller,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<boolean> {
-  return (await runtimeFlags(env, flagUserOf(caller), ctx))[PDF_EXPORT_FLAG];
-}
 
 const pdfSigningKey = (env: Env) => contentKey(env, "oa:pdf-export");
 
@@ -317,7 +302,7 @@ export async function renderPdfExport(
     landscape: boolean;
     token: string;
   },
-  ctx?: Pick<ExecutionContext, "waitUntil">,
+  _ctx?: Pick<ExecutionContext, "waitUntil">,
   o: {
     now?: number;
     totalMs?: number;
@@ -360,14 +345,11 @@ export async function renderPdfExport(
     throw notFound();
   }
 
-  const flags = await runtimeFlags(env, flagUserOf(viewerCaller), ctx);
-  if (!flags[PDF_EXPORT_FLAG]) throw notFound();
-
   return await renderVersionPdf(env, viewerCaller, row, params, now, o);
 }
 
 /** Internal renderer for a completed signing request. The public download capability
- * and its separate pdf_export rollout remain enforced by renderPdfExport. */
+ * remains enforced by renderPdfExport. */
 export async function renderSigningVersionPdf(
   env: Env,
   caller: Caller,

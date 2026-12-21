@@ -36,7 +36,7 @@ export type FolderChipActions = {
 /**
  * Compact 38px folder chip with Drag-and-Drop drop target, right-click context menu,
  * 1:1 `•••` trigger, keyboard shortcuts, and 500ms touch long-press (Design of Record v1).
- * Rendered only when `library.dnd_context_menu` is ON.
+ * Folder chip in the Library and Folder views.
  */
 export function FolderChip({
   folder,

@@ -22,7 +22,6 @@ import {
   MemoryAlwaysOnToggleInputSchema,
   MoveArtifactFolderInputSchema,
   MoveArtifactInputSchema,
-  PDF_EXPORT_FLAG,
   PdfExportInputSchema,
   PdfPageFormatSchema,
   PinnedListQuerySchema,
@@ -117,11 +116,7 @@ import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
 import { withImportKeys } from "../services/import-keys.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
 import { setMemoryAlwaysOn } from "../services/memory.js";
-import {
-  isPdfExportEnabled,
-  mintPdfExport,
-  renderPdfExport,
-} from "../services/pdf-export.js";
+import { mintPdfExport, renderPdfExport } from "../services/pdf-export.js";
 import { isPinsEnabled, listPinned, withPins } from "../services/pins.js";
 import { relinkAgent } from "../services/relink-agent.js";
 import { putExtractedText, search } from "../services/search.js";
@@ -651,10 +646,8 @@ export function mountArtifacts(app: AppType): void {
   });
 
   // #3996: mint a short-lived (2h) capability-scoped PDF download URL.
-  // Gated behind Quonfig flag `artifacts.pdf_export` (404 when off).
   app.post(`${ARTIFACT}/pdf`, async (c) => {
     const who = caller(c);
-    if (!(await isPdfExportEnabled(c.env, who, execCtx(c)))) throw notFound();
     const id = idParam(c);
     const buf = await readCapped(c, MAX_PATCH);
     let raw: unknown = {};
@@ -734,8 +727,7 @@ export function mountArtifacts(app: AppType): void {
       if (
         !flags[HOSTED_AI_FLAG] ||
         !flags[AI_TOOL_SEARCH_FLAG] ||
-        !flags[AI_WORKSPACE_READS_FLAG] ||
-        !flags[PDF_EXPORT_FLAG]
+        !flags[AI_WORKSPACE_READS_FLAG]
       )
         throw missingPdf();
       const page = await authorizePage(c.env, current.caller, id, "view");

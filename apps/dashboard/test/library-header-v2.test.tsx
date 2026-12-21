@@ -1083,7 +1083,7 @@ describe("Library header v2 flag ON (#4163)", () => {
     let live: ArtifactSummary[] = [first, second];
     const archivedIds: string[] = [];
 
-    withHeaderV2({ "library.dnd_context_menu": true }, {}, [
+    withHeaderV2({}, {}, [
       http.get(`*${R.artifacts}`, () => page(live, null)),
       http.patch("*/api/v1/artifacts/:id", async ({ params, request }) => {
         const body = (await request.json()) as { archived?: boolean };

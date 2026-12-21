@@ -199,7 +199,6 @@ export function FolderView({ folderId }: { folderId: string }) {
   const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useFlag("design.enabled");
-  const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as FolderSearch;
   const view: LibraryView = resolveLibraryView(s.view);
@@ -1012,121 +1011,31 @@ export function FolderView({ folderId }: { folderId: string }) {
             aria-label="Subfolders"
             className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)] p-0 max-[860px]:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]"
           >
-            {subfolders.map((sub) =>
-              dndMenuEnabled ? (
-                <FolderChip
-                  key={sub.id}
-                  folder={sub}
-                  spaceId={sub.spaceId ?? folder.spaceId ?? null}
-                  can={{
-                    rename: canRename && sub.kind === "normal",
-                    move: canMove && sub.kind === "normal",
-                    share: canShare && sub.kind === "normal",
-                    trash: canTrash && sub.kind === "normal",
-                    createFolder: canCreateFolder && sub.kind === "normal",
-                    createPage: canCreatePage && sub.kind === "normal",
-                  }}
-                  readOnlyDrop={isDirectShare || !canMove}
-                  actions={{
-                    onNewSubfolder: () =>
-                      setDialog({ kind: "new", parentId: sub.id }),
-                    onRename: () => setDialog({ kind: "rename", folder: sub }),
-                    onMove: () => setDialog({ kind: "move", folder: sub }),
-                    onMerge: () => setDialog({ kind: "merge", folder: sub }),
-                    onShare: () => setDialog({ kind: "share", folder: sub }),
-                    onTrash: () => setDialog({ kind: "trash", folder: sub }),
-                  }}
-                />
-              ) : (
-                <li
-                  key={sub.id}
-                  data-folder-row={sub.id}
-                  data-folder-chip={sub.id}
-                  className="group flex h-[38px] min-w-0 items-center gap-[var(--oa-space-2)] rounded-md border border-border bg-card pr-[10px] pl-[var(--oa-space-3)] text-card-foreground shadow-[var(--oa-shadow-1)] hover:bg-[var(--oa-surface-2)] has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-2 has-[a:focus-visible]:outline-[var(--oa-focus)] has-[a:focus-visible]:outline-solid"
-                >
-                  <AppLink
-                    href={`/f/${encodeURIComponent(sub.id)}`}
-                    className="flex h-full min-w-0 flex-1 items-center gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-foreground no-underline focus-visible:outline-none"
-                  >
-                    <FolderIcon
-                      className="size-4 flex-none text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{sub.name}</span>
-                  </AppLink>
-                  {sub.kind === "normal" && hasFolderMenu && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="-mr-1 size-6 flex-none opacity-75 group-focus-within:opacity-100 group-hover:opacity-100"
-                          aria-label={`Actions for ${sub.name}`}
-                        >
-                          <MoreHorizontal
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        {canRename && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setDialog({ kind: "rename", folder: sub })
-                            }
-                          >
-                            Rename
-                          </DropdownMenuItem>
-                        )}
-                        {canMove && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setDialog({ kind: "move", folder: sub })
-                            }
-                          >
-                            Move…
-                          </DropdownMenuItem>
-                        )}
-                        {canMove && canTrash && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setDialog({ kind: "merge", folder: sub })
-                            }
-                          >
-                            Merge into…
-                          </DropdownMenuItem>
-                        )}
-                        {canShare && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setDialog({ kind: "share", folder: sub })
-                            }
-                          >
-                            Share…
-                          </DropdownMenuItem>
-                        )}
-                        {canTrash && (
-                          <>
-                            {(canRename || canMove || canShare) && (
-                              <DropdownMenuSeparator />
-                            )}
-                            <DropdownMenuItem
-                              onSelect={() =>
-                                setDialog({ kind: "trash", folder: sub })
-                              }
-                            >
-                              Move to trash
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
-                </li>
-              ),
-            )}
+            {subfolders.map((sub) => (
+              <FolderChip
+                key={sub.id}
+                folder={sub}
+                spaceId={sub.spaceId ?? folder.spaceId ?? null}
+                can={{
+                  rename: canRename && sub.kind === "normal",
+                  move: canMove && sub.kind === "normal",
+                  share: canShare && sub.kind === "normal",
+                  trash: canTrash && sub.kind === "normal",
+                  createFolder: canCreateFolder && sub.kind === "normal",
+                  createPage: canCreatePage && sub.kind === "normal",
+                }}
+                readOnlyDrop={isDirectShare || !canMove}
+                actions={{
+                  onNewSubfolder: () =>
+                    setDialog({ kind: "new", parentId: sub.id }),
+                  onRename: () => setDialog({ kind: "rename", folder: sub }),
+                  onMove: () => setDialog({ kind: "move", folder: sub }),
+                  onMerge: () => setDialog({ kind: "merge", folder: sub }),
+                  onShare: () => setDialog({ kind: "share", folder: sub }),
+                  onTrash: () => setDialog({ kind: "trash", folder: sub }),
+                }}
+              />
+            ))}
           </ul>
         </div>
       )}

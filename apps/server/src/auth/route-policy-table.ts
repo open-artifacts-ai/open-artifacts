@@ -16,7 +16,6 @@ import {
   LIBRARY_PINS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   MOBILE_APNS_PUSH_FLAG,
-  PDF_EXPORT_FLAG,
   REACT_RUNTIME_FLAG,
   REFERRAL_INVITES_FLAG,
   RELINK_AGENT_FLAG,
@@ -542,12 +541,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "GET /api/v1/ai/pdf/:id": {
     org: "mcp.connect",
-    runtimeFlag: [
-      HOSTED_AI_FLAG,
-      AI_TOOL_SEARCH_FLAG,
-      AI_WORKSPACE_READS_FLAG,
-      PDF_EXPORT_FLAG,
-    ],
+    runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
   },
   "GET /api/v1/ai/watches": {
     org: "mcp.connect",
@@ -704,7 +698,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
   [`POST ${ARTS}/copy`]: art("copy", signedIn),
   [`GET ${ARTS}/content-url`]: art("content.mint"),
-  // #3996: server-side PDF export (gated by `artifacts.pdf_export` runtime flag).
+  // #3996: server-side PDF export.
   [`POST ${ARTS}/pdf`]: art("view"),
   [`GET ${ARTS}/pdf/download`]: { signed: "PDF export capability token" },
   [`GET ${ARTS}/versions`]: art("versions"),

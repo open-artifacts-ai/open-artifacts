@@ -124,7 +124,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
-      "artifacts.pdf_export": true,
       "artifacts.streams": false,
       "asks.phase2": true,
       "asks.system": false,
@@ -136,7 +135,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
       "library.header_v2": true,
-      "library.dnd_context_menu": true,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
@@ -694,11 +692,16 @@ describe("GET /api/v1/me flags payload", () => {
       }),
       E({
         ENVIRONMENT: "dev",
-        FLAG_OVERRIDES: "agents.consolidated_view, comments.ask_cards_v2=false",
+        FLAG_OVERRIDES:
+          "agents.consolidated_view, comments.ask_cards_v2=false, artifacts.pdf_export=false, library.dnd_context_menu=false",
       }),
     );
     expect(r.status).toBe(200);
-    const raw = (await r.json()) as unknown;
+    const raw = (await r.json()) as { flags: Record<string, unknown> };
+    // Wire-compat shim (#5464): removed GA flags stay pinned true on /me for
+    // older browser/Electron tabs and shipped iOS builds, even if overridden.
+    expect(raw.flags["artifacts.pdf_export"]).toBe(true);
+    expect(raw.flags["library.dnd_context_menu"]).toBe(true);
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "docs.enabled": false,
@@ -714,7 +717,6 @@ describe("GET /api/v1/me flags payload", () => {
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
-      "artifacts.pdf_export": true,
       "artifacts.streams": false,
       "asks.phase2": true,
       "asks.system": false,
@@ -726,7 +728,6 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
       "library.header_v2": true,
-      "library.dnd_context_menu": true,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
