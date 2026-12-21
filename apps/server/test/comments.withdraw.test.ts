@@ -11,6 +11,7 @@ import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
+import { acquireAnswerLock } from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import {
@@ -172,6 +173,8 @@ describe("Assistant withdrawal precondition (#5429)", () => {
     const expected = {
       createdAt: original.createdAt,
       question: original.ask.question,
+      reviewedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
     };
     const withdraw = async (input: typeof a, review: typeof expected) =>
       await rpc.commentsWithdrawAssistant(input, review);
@@ -196,6 +199,61 @@ describe("Assistant withdrawal precondition (#5429)", () => {
     expect(out.comment.ask?.withdrawn?.at).toBeTruthy();
     expect(out.comment.ask?.answer).toBeUndefined();
     await expect(withdraw(a, expected)).rejects.toThrow("The Ask changed");
+  });
+  it("checks the live review window and answer lock without spending quota on refusal", async () => {
+    const { rpc, a, expected, withdraw } = await fixture();
+    const clock = expected.reviewedAt + 100;
+    const inspect = (start = false) =>
+      runInDurableObject(
+        rpc as unknown as DurableObjectStub<ArtifactRuntime>,
+        (instance, state) => {
+          const self = instance as unknown as {
+            now: () => number;
+            commentRate: Map<string, number>;
+          };
+          if (start) self.now = () => clock;
+          return {
+            rate: [...self.commentRate],
+            retry: state.storage.kv.get("wordsRetry"),
+          };
+        },
+      );
+    const before = await inspect(true);
+    for (const invalid of [
+      { reviewedAt: Date.parse(expected.createdAt) },
+      { reviewedAt: clock + 1 },
+      { reviewedAt: clock - 0.5 },
+      { expiresAt: clock },
+      { expiresAt: Infinity },
+    ]) {
+      await expect(withdraw(a, { ...expected, ...invalid })).rejects.toThrow(
+        "The Ask changed",
+      );
+    }
+    await expect(
+      withdraw({ ...a, by: { ...a.by, origin: "copy" } }, expected),
+    ).rejects.toThrow("Invalid withdrawal");
+    await runInDurableObject(
+      rpc as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_, state) => {
+        expect(
+          acquireAnswerLock(
+            state.storage.sql,
+            a.threadId,
+            a.commentId,
+            "a",
+            clock,
+          ),
+        ).toBeTruthy();
+      },
+    );
+    await expect(withdraw(a, expected)).rejects.toThrow(
+      "currently being confirmed",
+    );
+    expect(await inspect()).toEqual(before);
+    expect(
+      (await rpc.commentsGet(a.threadId)).comments[0]?.ask?.withdrawn,
+    ).toBeUndefined();
   });
   it("keeps a pick made after review and refuses asks addressed to others", async () => {
     const otherAsk = await fixture(false);

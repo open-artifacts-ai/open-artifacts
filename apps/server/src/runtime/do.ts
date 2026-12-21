@@ -615,6 +615,12 @@ export const EVENTS_NAMED_HEADER = "X-OA-Named";
 export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
 export const EVENTS_AGENT_HEADER = "X-OA-Agent-Runs";
 const agentTag = (actor: string) => `~ev:agent:${actor}`;
+type WithdrawalReview = {
+  question: string;
+  createdAt: string;
+  reviewedAt: number;
+  expiresAt: number;
+};
 type CommentWithdrawal = {
   threadId: string;
   commentId: string;
@@ -4645,42 +4651,57 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   // Older runtimes must reject the new RPC instead of ignoring its precondition.
-  async commentsWithdrawAssistant(
+  commentsWithdrawAssistant(
     a: Pick<CommentWithdrawal, "threadId" | "commentId" | "by" | "rate">,
-    expected: { question: string; createdAt: string },
+    expected: WithdrawalReview,
   ) {
+    if (
+      !expected ||
+      a?.by?.kind !== "user" ||
+      a.by.origin === "copy" ||
+      !a.by.agent?.hosted ||
+      a.by.agent.identity?.identityId !== HOSTED_AI_IDENTITY_ID
+    )
+      fail("forbidden", "Invalid withdrawal.");
     const { threadId, commentId, by, rate } = a;
-    return this.withdrawCommentAsk(
-      { threadId, commentId, by, rate },
-      { expected },
-    );
+    const input = { threadId, commentId, by, rate };
+    // Reject stale reviews before arming word-index recovery. Preparing a
+    // write yields, so check the same snapshot again inside the transaction.
+    this.ensureSchema();
+    this.checkWithdrawal(input, expected);
+    return this.withdrawCommentAsk(input, expected);
+  }
+
+  private checkWithdrawal(a: CommentWithdrawal, expected?: WithdrawalReview) {
+    const now = this.now();
+    if (isAnswerLocked(this.sql, a.commentId, now))
+      fail("conflict", "This card is currently being confirmed.");
+    if (!expected) return;
+    const { reviewedAt, expiresAt } = expected;
+    const c = getComment(this.sql, a.threadId, a.commentId);
+    if (
+      !Number.isSafeInteger(reviewedAt) ||
+      !Number.isSafeInteger(expiresAt) ||
+      !c ||
+      !(
+        Date.parse(c.createdAt) < reviewedAt &&
+        reviewedAt <= now &&
+        now < expiresAt
+      ) ||
+      !withdrawableAssistantAsk(c, a.by.ref) ||
+      c.createdAt !== expected.createdAt ||
+      c.ask?.question !== expected.question
+    )
+      fail("conflict", "The Ask changed.");
   }
 
   private async withdrawCommentAsk(
     a: CommentWithdrawal,
-    review?: { expected: { question: string; createdAt: string } },
+    expected?: WithdrawalReview,
   ): Promise<{ comment: StoredComment; changed: boolean }> {
     const out = await this.wordMutation(() => {
+      this.checkWithdrawal(a, expected);
       this.countComment(a.rate, false);
-      if (isAnswerLocked(this.sql, a.commentId, this.now()))
-        fail("conflict", "This card is currently being confirmed.");
-      if (review) {
-        const { expected } = review;
-        if (
-          !expected ||
-          a.by.kind !== "user" ||
-          !a.by.agent?.hosted ||
-          a.by.agent.identity?.identityId !== HOSTED_AI_IDENTITY_ID
-        )
-          fail("forbidden", "Invalid withdrawal.");
-        const c = getComment(this.sql, a.threadId, a.commentId);
-        if (
-          !withdrawableAssistantAsk(c, a.by.ref) ||
-          c?.createdAt !== expected.createdAt ||
-          c?.ask?.question !== expected.question
-        )
-          fail("conflict", "The Ask changed.");
-      }
       let changed: boolean;
       try {
         changed = withdrawAsk(
