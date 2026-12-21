@@ -134,6 +134,7 @@ const API = [
   "attachmentOnlyOf",
   "attachmentsOf",
   "applyReviewedAttachment",
+  "reviewedAccess",
   "reviewedAttachment",
   "reviewedTrashTarget",
   "trashBatch",
