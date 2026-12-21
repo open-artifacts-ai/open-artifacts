@@ -2006,3 +2006,254 @@ describe("feature flag fail-closed, authz, and BillingGate prepaid top-ups & aut
     });
   });
 });
+
+describe("per-member Team and Business limits (#5579)", () => {
+  beforeEach(async () => {
+    // Test login creates the row but does not mark its first real sign-in.
+    await env.DB.prepare("UPDATE users SET last_seen_at=? WHERE id IN (?, ?)")
+      .bind(DEC_2026, owner.userId, member.userId)
+      .run();
+  });
+  const enabled = () =>
+    hostedEnv({
+      TIER: "team",
+      FLAG_OVERRIDES: "agents.hosted_ai=true,ai.member_credits=true",
+    });
+  const meter = () => createHostedAiMeter(enabled());
+  const hold = (
+    userId: string,
+    estimatedMicroUsd = 9_000_000,
+    now = DEC_2026,
+  ) =>
+    meter().reserveTurn({
+      userId,
+      estimatedMicroUsd,
+      now,
+      tierOverride: "team",
+      seatCountOverride: 2,
+    });
+  const debit = (
+    reservationId: string | null,
+    inputTokens = 20_000_000,
+    now = DEC_2026,
+    E = enabled(),
+  ) =>
+    createHostedAiMeter(E).settleTurn({
+      reservationId,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      usage: { inputTokens, cachedInputTokens: 0, outputTokens: 0 },
+      now,
+    });
+  const fund = async (assigned: number) => {
+    await creditPrepaidTopUp(enabled(), {
+      packUsd: 10,
+      userId: owner.userId,
+      idempotencyKey: "billing:session:member",
+      now: DEC_2026,
+    });
+    await env.DB.prepare(
+      "INSERT INTO ai_credit_allocations(scope_id,user_id,remaining_micro_usd,revision,updated_at) VALUES ('workspace',?,?,?,?)",
+    )
+      .bind(member.userId, assigned, newId(), DEC_2026)
+      .run();
+  };
+  const denial = {
+    code: "hosted_ai_credits_exhausted",
+    details: {
+      canTopUp: false,
+      prepaidBalanceMicroUsd: 0,
+      remainingMicroUsd: 0,
+    },
+  };
+
+  it("isolates seats and unassigned funds, even for an owner or a late replay after flag rollback", async () => {
+    await fund(150000);
+    const a = await hold(owner.userId);
+    expect(a.reservedMicroUsd).toBe(2000000);
+    await expect(hold(owner.userId)).rejects.toMatchObject(denial);
+    const b = await hold(member.userId);
+    expect(b.reservedMicroUsd).toBe(2150000);
+    expect(
+      await debit(a.reservationId, 20000000, DEC_2026, hostedEnv()),
+    ).toMatchObject({
+      includedDeductedMicroUsd: 2000000,
+      prepaidDeductedMicroUsd: 0,
+      shortfallMicroUsd: 4000000,
+    });
+    expect(await debit(b.reservationId)).toMatchObject({
+      includedDeductedMicroUsd: 2000000,
+      prepaidDeductedMicroUsd: 150000,
+    });
+    expect((await debit(b.reservationId)).duplicate).toBe(true);
+    await expect(hold(member.userId)).rejects.toMatchObject(denial);
+    expect(
+      await env.DB.prepare(
+        "SELECT remaining_micro_usd FROM ai_credit_allocations",
+      ).first("remaining_micro_usd"),
+    ).toBe(0);
+    expect(
+      await env.DB.prepare(
+        "SELECT prepaid_balance_micro_usd FROM ai_credit_accounts",
+      ).first("prepaid_balance_micro_usd"),
+    ).toBe(7350000);
+  });
+
+  it("protects concurrent holds against overrun, expiry, cancellation and repeated settlement", async () => {
+    const [a, b] = await Promise.all([
+      hold(member.userId, 1500000),
+      hold(member.userId, 1500000),
+    ]);
+    expect(a.reservedMicroUsd + b.reservedMicroUsd).toBe(2000000);
+    const used = await debit(a.reservationId);
+    expect(used.chargedMicroUsd).toBe(a.reservedMicroUsd);
+    await meter().releaseTurn(b.reservationId, DEC_2026);
+    await expect(debit(b.reservationId)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    const late = await hold(member.userId);
+    expect(late.reservedMicroUsd).toBe(b.reservedMicroUsd);
+    const later = (late.expiresAt as number) + 1;
+    const fresh = await hold(member.userId, 9000000, later);
+    expect(
+      (await debit(late.reservationId, 20000000, later)).chargedMicroUsd,
+    ).toBe(0);
+    expect(
+      (await debit(fresh.reservationId, 20000000, later)).chargedMicroUsd,
+    ).toBe(b.reservedMicroUsd);
+  });
+
+  it("retains pooled spend across activation, plan changes and departure, then renews in UTC", async () => {
+    const pooled = await createHostedAiMeter(hostedEnv()).reserveTurn({
+      userId: member.userId,
+      estimatedMicroUsd: 6000000,
+      tierOverride: "team",
+      seatCountOverride: 2,
+    });
+    expect(pooled.reservedMicroUsd).toBe(4000000);
+    await debit(pooled.reservationId, 5000000);
+    const team = await hold(member.userId);
+    expect(team.reservedMicroUsd).toBe(500000);
+    await meter().releaseTurn(team.reservationId);
+    const business = await meter().reserveTurn({
+      userId: member.userId,
+      estimatedMicroUsd: 6000000,
+      tierOverride: "business",
+      seatCountOverride: 2,
+    });
+    expect(business.reservedMicroUsd).toBe(3500000);
+    await meter().releaseTurn(business.reservationId);
+    const restrict = (value: number) =>
+      env.DB.prepare("UPDATE users SET restricted_manual=? WHERE id=?")
+        .bind(value, member.userId)
+        .run();
+    await restrict(1);
+    try {
+      await expect(hold(member.userId)).rejects.toMatchObject(denial);
+    } finally {
+      await restrict(0);
+    }
+    expect((await hold(member.userId)).reservedMicroUsd).toBe(500000);
+    expect(
+      (await hold(member.userId, 9000000, JAN_2027)).reservedMicroUsd,
+    ).toBe(2000000);
+  });
+
+  it("uses the live paid seat count and refuses never signed-in users", async () => {
+    await expect(
+      meter().reserveTurn({ userId: admin.userId }),
+    ).rejects.toMatchObject(denial);
+    expect(
+      (
+        await meter().reserveTurn({
+          userId: member.userId,
+          estimatedMicroUsd: 5000000,
+        })
+      ).reservedMicroUsd,
+    ).toBe(2000000);
+    expect(
+      (
+        await meter().reserveTurn({
+          userId: owner.userId,
+          estimatedMicroUsd: 5000000,
+        })
+      ).reservedMicroUsd,
+    ).toBe(2000000);
+  });
+
+  it("keeps background spends bounded and does not restore an assignment on top-up", async () => {
+    await fund(100000);
+    const a = await hold(member.userId, 3000);
+    expect(
+      await meter().settleTurn({
+        reservationId: a.reservationId,
+        model: HOSTED_AI_DEFAULT_MODEL,
+        usage: { inputTokens: 100000, cachedInputTokens: 0, outputTokens: 0 },
+        limitToReservation: true,
+      }),
+    ).toMatchObject({ chargedMicroUsd: 3000, shortfallMicroUsd: 27000 });
+    const b = await hold(member.userId);
+    expect(b.reservedMicroUsd).toBe(2097000);
+    expect((await debit(b.reservationId)).chargedMicroUsd).toBe(2097000);
+    await creditPrepaidTopUp(enabled(), {
+      packUsd: 10,
+      userId: member.userId,
+      idempotencyKey: "billing:session:member2",
+    });
+    await expect(hold(member.userId)).rejects.toMatchObject(denial);
+  });
+
+  it("honors the live prepaid ceiling if funds fall before settlement", async () => {
+    await fund(100000);
+    const a = await hold(member.userId);
+    await env.DB.prepare(
+      "UPDATE ai_credit_accounts SET prepaid_balance_micro_usd = 50000",
+    ).run();
+    const result = await debit(a.reservationId);
+    expect(result.prepaidDeductedMicroUsd).toBe(50000);
+    expect(
+      await env.DB.prepare(
+        "SELECT remaining_micro_usd FROM ai_credit_allocations",
+      ).first("remaining_micro_usd"),
+    ).toBe(50000);
+    await expect(hold(member.userId)).rejects.toMatchObject(denial);
+  });
+
+  it("fails closed during a flag outage instead of granting workspace spend", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 503 }));
+    const unavailable = hostedEnv({
+      TIER: "business",
+      QUONFIG_SDK_KEY: "test-member-flag-outage",
+      FLAG_OVERRIDES: undefined,
+    });
+    await expect(
+      createHostedAiMeter(unavailable).reserveTurn({ userId: owner.userId }),
+    ).rejects.toMatchObject({ code: "ai_unavailable" });
+    expect(fetch).toHaveBeenCalled();
+    expect(
+      await env.DB.prepare("SELECT count(*) FROM ai_credit_reservations").first(
+        "count(*)",
+      ),
+    ).toBe(0);
+  });
+
+  it.each(["solo", "free", "trial"] as const)(
+    "preserves the shared %s path and skips metering off hosted",
+    async (tier) => {
+      const a = await meter().reserveTurn({
+        userId: admin.userId,
+        estimatedMicroUsd: 9000000,
+        tierOverride: tier,
+      });
+      expect(a.reservedMicroUsd).toBe(monthlyAllowanceForPlan(tier));
+      const local = await createHostedAiMeter(
+        selfHostedEnv({
+          TIER: "team",
+          FLAG_OVERRIDES: "ai.member_credits=true",
+        }),
+      ).reserveTurn({ userId: admin.userId });
+      expect(local.unmetered).toBe(true);
+    },
+  );
+});

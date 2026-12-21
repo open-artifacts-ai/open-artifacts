@@ -168,6 +168,8 @@ export type FlagSource =
   | "off"; // nothing turned it on
 
 export type ResolvedFlags = {
+  /** A disabled flag may be more permissive for billing. Distinguish an outage from an explicit off. */
+  snapshotUnavailable?: true;
   flags: RuntimeFlags;
   source: Record<RuntimeFlagKey, FlagSource>;
 };
@@ -554,7 +556,11 @@ export async function runtimeFlagsDetailed(
   const quonfig = await quonfigFor(env, user, ctx, opts);
   // Unreachable or malformed: fail closed to compiled defaults. No kill
   // switch is known, so no workspace opt-in applies either.
-  if (quonfig === null) return resolveFlagsDetailed(env, undefined, null);
+  if (quonfig === null)
+    return {
+      ...resolveFlagsDetailed(env, undefined, null),
+      snapshotUnavailable: true,
+    };
   return withWorkspace(env, quonfig, opts.now);
 }
 
