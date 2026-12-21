@@ -6,6 +6,8 @@ import {
   type PinnedScope,
   runListBatches,
   slidesFilterConditions,
+  type TrashDecision,
+  trashBatch,
 } from "../page-reads/index.js";
 
 export { allocateVersion } from "../page-reads/index.js";
@@ -2057,6 +2059,7 @@ export async function softDelete(
     expectedTitle?: string;
     expectedDescription?: string | null;
     reason?: string;
+    decision?: TrashDecision;
     /** #3895: atomic SQL predicate (+ optional pre-commit KV check) embedded into the delete UPDATE. */
     writeGuard?: {
       sql: string;
@@ -2131,47 +2134,56 @@ export async function softDelete(
   const mine = `id = ? and deleted_at = ? and ${held}`;
   const mineArgs = [id, now, ...heldArgs];
   if (wg?.beforeCommit) await wg.beforeCommit();
-  const res = await env.DB.batch([
-    env.DB.prepare(
-      `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
-        cas ? " and current_version = ?" : ""
-      }${hasExpectedTitle ? " and title = ?" : ""}${
-        hasExpectedDescription ? " and description is ?" : ""
-      }${extraWhere ? ` and (${extraWhere.sql})` : ""}`,
-    ).bind(
-      now,
-      id,
-      ...heldArgs,
-      ...canArgs,
-      ...(cas ? [ev] : []),
-      ...(hasExpectedTitle ? [expectedTitle] : []),
-      ...(hasExpectedDescription ? [expectedDescription] : []),
-      ...(extraWhere ? extraWhere.params : []),
-    ),
-    // Only when this call moved it to the trash (#824). Right after the
-    // UPDATE: it reads changes().
-    audit(
-      env,
-      "artifact.delete",
-      { type: "artifact", id },
-      userActor(user.id),
-      {
-        spaceId: a.spaceId,
-        ...(reason !== undefined && { detail: { note: reason } }),
-        when: { sql: "changes() > 0", args: [] },
-      },
-    ),
-    env.DB.prepare(
-      `delete from artifact_search where rowid = (select rowid from artifacts where ${mine})`,
-    ).bind(...mineArgs),
-    // #1292: deleting an artifact deletes its follows; an undelete doesn't
-    // bring them back.
-    env.DB.prepare(
-      `delete from follows where artifact_id = ? and exists (select 1 from artifacts where ${mine})`,
-    ).bind(id, ...mineArgs),
-    trashDecisionFollows(env, a, now),
-    ...(opts.extraStatements?.(now) ?? []),
-  ]);
+  const res = await trashBatch(
+    env,
+    user.id,
+    id,
+    "delete_artifact",
+    opts.decision,
+    (guard) =>
+      env.DB.batch([
+        ...guard,
+        env.DB.prepare(
+          `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
+            cas ? " and current_version = ?" : ""
+          }${hasExpectedTitle ? " and title = ?" : ""}${
+            hasExpectedDescription ? " and description is ?" : ""
+          }${extraWhere ? ` and (${extraWhere.sql})` : ""}`,
+        ).bind(
+          now,
+          id,
+          ...heldArgs,
+          ...canArgs,
+          ...(cas ? [ev] : []),
+          ...(hasExpectedTitle ? [expectedTitle] : []),
+          ...(hasExpectedDescription ? [expectedDescription] : []),
+          ...(extraWhere ? extraWhere.params : []),
+        ),
+        // Only when this call moved it to the trash (#824). Right after the
+        // UPDATE: it reads changes().
+        audit(
+          env,
+          "artifact.delete",
+          { type: "artifact", id },
+          userActor(user.id),
+          {
+            spaceId: a.spaceId,
+            ...(reason !== undefined && { detail: { note: reason } }),
+            when: { sql: "changes() > 0", args: [] },
+          },
+        ),
+        env.DB.prepare(
+          `delete from artifact_search where rowid = (select rowid from artifacts where ${mine})`,
+        ).bind(...mineArgs),
+        // #1292: deleting an artifact deletes its follows; an undelete doesn't
+        // bring them back.
+        env.DB.prepare(
+          `delete from follows where artifact_id = ? and exists (select 1 from artifacts where ${mine})`,
+        ).bind(id, ...mineArgs),
+        trashDecisionFollows(env, a, now),
+        ...(opts.extraStatements?.(now) ?? []),
+      ]),
+  );
   if (!res[0]?.meta.changes) {
     if (wg) {
       const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
@@ -2222,10 +2234,12 @@ export async function undelete(
   user: Member,
   id: string,
   ctx?: Ctx,
+  decision?: TrashDecision,
 ): Promise<ArtifactSummary> {
   const { artifact: a } = await authorize(env, asUser(user), id, "undelete", {
     allowDeleted: true,
   });
+  if (decision && a.deletedAt === null) throw notFound();
   if (a.deletedAt != null) {
     // A shared space's trash restores only into a live space, with spaces
     // on (#792 D); 404 otherwise, as for no access. Personal trash always.
@@ -2260,31 +2274,43 @@ export async function undelete(
         : null;
       try {
         // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
-        [r] = await env.DB.batch([
-          env.DB.prepare(
-            `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?, slug = ?
+        [r] = await trashBatch(
+          env,
+          user.id,
+          id,
+          "undelete_artifact",
+          decision,
+          (guard) =>
+            env.DB.batch([
+              ...guard,
+              env.DB.prepare(
+                `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?, slug = ?
             where id = ? and deleted_at >= ?
               and (folder_id is null or exists (select 1 from folders f
                 where f.id = artifacts.folder_id and f.deleted_at is null))`,
-          ).bind(Date.now(), candidate, id, cutoff),
-          // Only when this call restored it (#824).
-          audit(
-            env,
-            "artifact.undelete",
-            { type: "artifact", id },
-            userActor(user.id),
-            { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
-          ),
-          env.DB.prepare(
-            `update versions set text_indexed = 0, index_failed = 0
+              ).bind(Date.now(), candidate, id, cutoff),
+              // Only when this call restored it (#824).
+              audit(
+                env,
+                "artifact.undelete",
+                { type: "artifact", id },
+                userActor(user.id),
+                {
+                  spaceId: a.spaceId,
+                  when: { sql: "changes() > 0", args: [] },
+                },
+              ),
+              env.DB.prepare(
+                `update versions set text_indexed = 0, index_failed = 0
            where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
-          ).bind(id),
-          seedSearchStmt(env.DB, id),
-          ...(candidate
-            ? [clearSlugRedirectIfLiveStmt(env, a.ownerId, candidate, id)]
-            : []),
-          ...scopeCapStatements(env.DB, id),
-        ]);
+              ).bind(id),
+              seedSearchStmt(env.DB, id),
+              ...(candidate
+                ? [clearSlugRedirectIfLiveStmt(env, a.ownerId, candidate, id)]
+                : []),
+              ...scopeCapStatements(env.DB, id),
+            ]),
+        );
         break;
       } catch (e) {
         if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
