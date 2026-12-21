@@ -10,6 +10,7 @@ import {
   type ConnectorWriteApprovalMeta,
   HOSTED_AI_AGENT_KEY,
   newId,
+  type PdfExportResult,
 } from "@oa/shared";
 import { Agent } from "agents";
 import { type Env, objectName } from "../env.js";
@@ -224,6 +225,8 @@ function slugOf(name: string) {
 
 export { assistant } from "./assistant-stub.js";
 
+type PdfSelection = Omit<PdfExportResult, "url"> & { epoch: number };
+
 /** The hosted namespace prefixes the logical name with the verified installation ID. */
 export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -290,6 +293,40 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       objectName(this.ctx, this.env) === `assistant:${userId}` &&
       !this.#kv.get("connectors:erased")
     );
+  }
+
+  // Only selection metadata. Never store an export token, signed URL or file.
+  #pdfSelections() {
+    const active = new Map<string, PdfSelection>();
+    for (const [k, v] of this.#kv.list<PdfSelection>({ prefix: "pdf:" })) {
+      if (Date.parse(v.expiresAt) > Date.now()) active.set(k, v);
+      else this.#kv.delete(k);
+    }
+    return active;
+  }
+
+  async rememberPdf(userId: string, selection: PdfSelection) {
+    if (!this.#isMember(userId)) return null;
+    const { epoch, expiresAt, artifactId, version, format, landscape } =
+      selection;
+    if (!(Date.parse(expiresAt) > Date.now())) return null;
+    const active = this.#pdfSelections();
+    if (active.size >= 32) return null;
+    const receipt = newId();
+    this.#kv.put(`pdf:${receipt}`, {
+      epoch,
+      expiresAt,
+      artifactId,
+      version,
+      format,
+      landscape,
+    });
+    return receipt;
+  }
+
+  async lookupPdf(userId: string, receipt: string) {
+    if (!this.#isMember(userId)) return null;
+    return this.#pdfSelections().get(`pdf:${receipt}`) ?? null;
   }
 
   #memberBus(userId: string) {
@@ -494,6 +531,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         "connector:",
         "pending:",
         "bus:",
+        "pdf:",
         "/Open Artifacts/",
       ]) {
         for (const [k] of this.#kv.list({ prefix })) this.#kv.delete(k);

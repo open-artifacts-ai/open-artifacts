@@ -2,12 +2,18 @@ import { env } from "cloudflare:workers";
 import {
   DESIGN_CREATE_PATH,
   DesignCommitSchema,
+  HOSTED_AI_DEFAULT_MODEL,
   type Member,
   newId,
   R,
 } from "@oa/shared";
 import { PDFDocument } from "pdf-lib";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { assistant } from "../src/ai/assistant-stub.js";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
+import { executeMcpRead } from "../src/ai/mcp-reads.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { contentApp } from "../src/content/app.js";
@@ -33,7 +39,9 @@ import {
   getSignatureCertificate,
   signSignatureRequest,
 } from "../src/esigning/service.js";
+import { runtimeFlags } from "../src/flags/index.js";
 import { createServer } from "../src/mcp/server.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { patch, publish, softDelete } from "../src/services/artifacts.js";
 import {
   recordBrowserLimit,
@@ -85,6 +93,7 @@ type FakeBrowserOpts = {
   offOriginRedirect?: string;
   /** Fail launch with status. */
   launchStatus?: number;
+  onLaunch?: () => Promise<void>;
   /** Extra paused requests to emit on the main session S1 during Page.navigate. */
   subresources?: Array<{
     requestId: string;
@@ -115,6 +124,7 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
     async fetch(input: RequestInfo | URL, init?: RequestInit) {
       const url = typeof input === "string" ? input : input.toString();
       if (url.endsWith("/v1/devtools/browser") && init?.method === "POST") {
+        await opts.onLaunch?.();
         if (opts.launchStatus) {
           return new Response("busy", { status: opts.launchStatus });
         }
@@ -1538,4 +1548,162 @@ it("keeps certificate cooldown independent of export stops", async () => {
     ),
   ).rejects.toThrow("rate limited");
   expect(fetch).not.toHaveBeenCalled();
+});
+
+describe("Assistant private PDF delivery (#5429)", () => {
+  const flags =
+    "artifacts.pdf_export=true,agents.hosted_ai=true,ai.tool_search=true,ai.workspace_reads=true";
+  it("isolates PDF selections, limits outstanding links and removes them on erasure", async () => {
+    const actor = await login(
+      `pdf-receipts-${newId().toLowerCase()}@example.com`,
+    );
+    const service = assistant(env, actor.userId);
+    const selection = {
+      artifactId: newId(),
+      version: 1,
+      epoch: 0,
+      format: "A4" as const,
+      landscape: false,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    expect(await service.rememberPdf(other.id, selection)).toBeNull();
+    expect(
+      await service.rememberPdf(actor.userId, {
+        ...selection,
+        expiresAt: new Date(0).toISOString(),
+      }),
+    ).toBeNull();
+    const id = await service.rememberPdf(actor.userId, selection);
+    if (!id) throw new Error("Missing PDF receipt");
+    expect(await service.lookupPdf(actor.userId, id)).toEqual(selection);
+    expect(await service.lookupPdf(owner.id, id)).toBeNull();
+    for (let i = 1; i < 32; i++)
+      expect(await service.rememberPdf(actor.userId, selection)).toBeTruthy();
+    expect(await service.rememberPdf(actor.userId, selection)).toBeNull();
+    expect(await service.lookupPdf(actor.userId, id)).toEqual(selection);
+    await service.eraseConnectors();
+    expect(await service.lookupPdf(actor.userId, id)).toBeNull();
+    expect(await service.rememberPdf(actor.userId, selection)).toBeNull();
+  });
+  it.each([false, true])(
+    "delivers a session-only attachment without returning a capability (hosted=%s)",
+    async (hosted) => {
+      const pub = await publish(
+        env as Env,
+        owner,
+        {
+          title: "Member export",
+          format: "html",
+          content: "<p>Ready</p>",
+          visibility: "private",
+        },
+        null,
+      );
+      await putShare(env as Env, owner, pub.id, {
+        email: other.email,
+        role: "viewer",
+      });
+      const fake = makeFakeBrowser();
+      const local = envFlagOn({
+        FLAG_OVERRIDES: flags,
+        HOSTED: hosted ? "1" : undefined,
+        PLAN: "paid",
+        BROWSER: fake.binding,
+      });
+      const ctx = {
+        env: local,
+        user: other,
+        caller: mintRequestCaller(callerOf(other)),
+        agent: hostedAiAgentAttr(),
+        images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+        effects: {
+          postedComments: [],
+          published: [],
+          editedDocs: [],
+          savedMemories: 0,
+        },
+      };
+      const args = { id: pub.id, format: "A4", landscape: true };
+      const catalog = async (e: Env) =>
+        turnCatalog({ ...ctx, env: e }, await runtimeFlags(e, other), []);
+      expect((await catalog(local)).allowed.has("download_pdf")).toBe(true);
+      expect((await catalog(local)).inline.has("download_pdf")).toBe(false);
+      const result = await executeMcpRead(ctx, "download_pdf", args);
+      expect(result.ok).toBe(true);
+      const raw = String(result.output.content);
+      expect(raw).not.toMatch(/token=|pdf\\?\/download/);
+      const data = JSON.parse(raw.split("\n")[1] ?? "{}");
+      expect(data).toMatchObject({
+        artifactId: pub.id,
+        format: "A4",
+        landscape: true,
+        version: 1,
+      });
+      const url = new URL(data.url);
+      expect(url.search).toBe("");
+      expect(url.pathname).toMatch(/^\/api\/v1\/ai\/pdf\/[a-zA-Z0-9]{16}$/);
+      const read = (cookie: string | null, e = local) =>
+        api(app, url.pathname, cookie, {}, e);
+      const service = assistant(local, other.id);
+      const stored = await service.lookupPdf(
+        other.id,
+        url.pathname.split("/").at(-1) ?? "",
+      );
+      expect(stored).not.toHaveProperty("url");
+      if (!stored) throw new Error("Missing PDF selection");
+      const stale = await service.rememberPdf(other.id, {
+        ...stored,
+        epoch: stored.epoch + 1,
+      });
+      if (!stale) throw new Error("Missing stale selection");
+      expect(
+        (await api(app, R.aiPdf(stale), otherCookie, {}, local)).status,
+      ).toBe(404);
+      expect((await read(null)).status).toBe(401);
+      expect((await read(ownerCookie)).status).toBe(404);
+      for (const key of [
+        "ai.workspace_reads",
+        "agents.hosted_ai",
+        "ai.tool_search",
+        "artifacts.pdf_export",
+      ]) {
+        const disabled = {
+          ...local,
+          FLAG_OVERRIDES: flags.replace(`${key}=true`, `${key}=false`),
+        };
+        expect((await catalog(disabled)).allowed.has("download_pdf"), key).toBe(
+          false,
+        );
+        expect((await read(otherCookie, disabled)).status, key).toBe(404);
+        expect(
+          (
+            await executeMcpRead(
+              { ...ctx, env: disabled },
+              "download_pdf",
+              args,
+            )
+          ).ok,
+          key,
+        ).toBe(false);
+      }
+      const ok = await read(otherCookie);
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("cache-control")).toBe("private, no-store");
+      expect(ok.headers.get("content-disposition")).toContain("attachment");
+      expect(new Uint8Array(await ok.arrayBuffer())).toEqual(FAKE_PDF);
+      const revokedDuringRender = makeFakeBrowser({
+        async onLaunch() {
+          await deleteShare(env as Env, owner, pub.id, other.email);
+        },
+      });
+      const revoked = await read(otherCookie, {
+        ...local,
+        BROWSER: revokedDuringRender.binding,
+      });
+      expect(revoked.status).toBe(404);
+      expect(revoked.headers.has("content-disposition")).toBe(false);
+      expect((await read(otherCookie)).status).toBe(404);
+      expect((await executeMcpRead(ctx, "download_pdf", args)).ok).toBe(false);
+    },
+  );
 });

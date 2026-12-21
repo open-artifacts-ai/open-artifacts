@@ -956,6 +956,17 @@
         "ai.workspace_reads"
       ]
     },
+    "GET /api/v1/ai/pdf/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.tool_search",
+        "ai.workspace_reads",
+        "artifacts.pdf_export"
+      ]
+    },
     "GET /api/v1/ai/watches": {
       "action": "mcp.connect",
       "auth": "org",
