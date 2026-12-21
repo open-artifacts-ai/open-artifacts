@@ -5,6 +5,7 @@ import {
   modelWeightOf,
   useAiCredits,
 } from "../api/ai";
+import { usePersonalCredits } from "../api/personalCredits";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { AssistantConnectors } from "../connectors/AssistantConnectors";
@@ -13,6 +14,7 @@ import { SettingsCard } from "../settings/ui";
 import { AssistantGithubReads } from "./AssistantGithubReads";
 import { AssistantWatches } from "./AssistantWatches";
 import { HostedAiMark } from "./HostedAiBits";
+import { PersonalCredits } from "./PersonalCredits";
 import "./hostedAi.css";
 
 /**
@@ -38,7 +40,8 @@ export function HostedAssistantSettingsCard() {
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
 
-  const creditsQ = useAiCredits(canManageBilling);
+  const personal = usePersonalCredits(me);
+  const creditsQ = useAiCredits(canManageBilling && !personal.scoped);
 
   // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
   if (meState.status === "loading" || (meState.status === "authed" && !me)) {
@@ -50,7 +53,8 @@ export function HostedAssistantSettingsCard() {
   }
   if (!me) return null;
 
-  const creditsLeft = creditsQ.data?.totalRemainingCredits;
+  const workspace = personal.scoped ? undefined : creditsQ.data;
+  const creditsLeft = workspace?.totalRemainingCredits;
   const exhausted = typeof creditsLeft === "number" && creditsLeft <= 0;
 
   return (
@@ -87,27 +91,32 @@ export function HostedAssistantSettingsCard() {
           </div>
         </div>
 
+        {personal.enabled && <PersonalCredits balance={personal.balance} />}
         {hosted ? (
           <div>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
                 Model{" "}
-                <span className="font-normal text-[var(--oa-text-muted)]">
-                  · All models draw from one shared credit pool
-                  {typeof creditsLeft === "number" && (
-                    <>
-                      {" ("}
-                      <span
-                        style={
-                          exhausted ? { color: "var(--oa-warning)" } : undefined
-                        }
-                      >
-                        {creditsLeft.toLocaleString("en-US")} left
-                      </span>
-                      {")"}
-                    </>
-                  )}
-                </span>
+                {!personal.scoped && (
+                  <span className="font-normal text-[var(--oa-text-muted)]">
+                    · All models draw from one shared credit pool
+                    {typeof creditsLeft === "number" && (
+                      <>
+                        {" ("}
+                        <span
+                          style={
+                            exhausted
+                              ? { color: "var(--oa-warning)" }
+                              : undefined
+                          }
+                        >
+                          {creditsLeft.toLocaleString("en-US")} left
+                        </span>
+                        {")"}
+                      </>
+                    )}
+                  </span>
+                )}
               </span>
               {!isPaidPlan && canManageBilling && (
                 <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
@@ -132,7 +141,7 @@ export function HostedAssistantSettingsCard() {
                 const checked = opt.key === "deepseek";
                 const weight = modelWeightOf(
                   opt.key,
-                  creditsQ.data?.modelCreditWeights,
+                  workspace?.modelCreditWeights,
                 );
                 return (
                   <label

@@ -2182,3 +2182,221 @@ describe("Owner assignments (#5579)", () => {
     expect(sessionStorage.getItem(storage)).toBeTruthy();
   });
 });
+
+describe("Personal allowance in Assistant settings (#5579)", () => {
+  const summary = {
+    periodKey: "2026-12",
+    resetsAt: Date.UTC(2027, 0, 1),
+    monthlyAllowanceMicroUsd: 2000000,
+    includedRemainingMicroUsd: 625000,
+    assignedMicroUsd: 250000,
+    reservedMicroUsd: 0,
+    availableMicroUsd: 875000,
+    workspaceLimited: false,
+  };
+  const path = "*/api/v1/me/ai-credits";
+  function setup(
+    handler: ReturnType<typeof http.get>,
+    {
+      role = "member",
+      flag = true,
+      canConnect = true,
+      readOnly = false,
+      reason,
+      tier = "team",
+    }: {
+      role?: "member" | "owner" | "admin";
+      flag?: boolean;
+      canConnect?: boolean;
+      readOnly?: boolean;
+      reason?: "suspended" | "payment_failed" | "lapsed";
+      tier?: "team" | "business" | "solo";
+    } = {},
+  ) {
+    const ledger = vi.fn(() =>
+      HttpResponse.json(makeAiCreditsView({ planTier: tier })),
+    );
+    mountHosted(
+      "/settings/agents",
+      { billing: { ...PAID_BILLING, tier, readOnly, reason } },
+      (m) => ({
+        ...m,
+        user: { ...m.user, role },
+        canConnect,
+        flags: {
+          ...m.flags,
+          [HOSTED_AI_FLAG]: true,
+          "ai.member_credits": flag,
+          "agents.consolidated_view": true,
+        },
+      }),
+      [handler, http.get("*/api/v1/billing/ai-credits", ledger)],
+    );
+    return ledger;
+  }
+  it.each([401, 403, 404])(
+    "suppresses the private panel and cached balance on %i",
+    async (status) => {
+      let denied = false;
+      const ledger = setup(
+        http.get(path, () =>
+          denied
+            ? new HttpResponse(null, { status })
+            : HttpResponse.json(summary),
+        ),
+        { role: "owner" },
+      );
+      await screen.findByText("175 available");
+      denied = true;
+      await lastClient.invalidateQueries({
+        queryKey: ["ai", "personal-credits"],
+      });
+      await waitFor(() =>
+        expect(screen.queryByText("175 available")).toBeNull(),
+      );
+      expect(screen.queryByText("Couldn’t load credits")).toBeNull();
+      expect(screen.queryByText(/shared credit pool/)).toBeNull();
+      expect(ledger).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["payment_failed", "lapsed"] as const)(
+    "shows prepaid without a monthly reset promise on %s",
+    async (reason) => {
+      const funds = reason === "lapsed" ? 1875 : 0;
+      const ledger = setup(
+        http.get(path, () =>
+          HttpResponse.json({
+            ...summary,
+            monthlyAllowanceMicroUsd: 0,
+            includedRemainingMicroUsd: 0,
+            assignedMicroUsd: funds,
+            availableMicroUsd: funds,
+          }),
+        ),
+        { role: "owner", readOnly: true, reason },
+      );
+      await screen.findByText("No monthly credits included right now.");
+      expect(
+        screen.getByText(
+          funds ? "0.375 available" : "No prepaid credits available",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Jan 1, 2027|monthly reset|0 \/ 0/)).toBeNull();
+      expect(ledger).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["member", "admin", "owner"] as const)(
+    "reads only the %s's allowance without fetching the billing ledger",
+    async (role) => {
+      const ledger = setup(
+        http.get(path, () => HttpResponse.json(summary)),
+        { role },
+      );
+      await screen.findByText("175 available");
+      expect(screen.getByText("125 / 400 credits")).toBeTruthy();
+      expect(screen.getByText("Resets Jan 1, 2027 UTC")).toBeTruthy();
+      expect(screen.getAllByText("@Assistant")).toHaveLength(1);
+      expect(screen.queryByText(/shared credit pool/)).toBeNull();
+      expect(ledger).not.toHaveBeenCalled();
+    },
+  );
+  it("distinguishes a partial workspace limit from exhaustion", async () => {
+    setup(
+      http.get(path, () =>
+        HttpResponse.json({
+          ...summary,
+          availableMicroUsd: 6250,
+          workspaceLimited: true,
+        }),
+      ),
+    );
+    await screen.findByText("1.25 available");
+    expect(
+      screen.getByText(
+        "The workspace spending limit reduces what you can use right now.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("The workspace has reached its spending limit"),
+    ).toBeNull();
+  });
+  it("separates a fully reserved fraction from an exhausted allowance", async () => {
+    setup(
+      http.get(path, () =>
+        HttpResponse.json({
+          ...summary,
+          includedRemainingMicroUsd: 0,
+          assignedMicroUsd: 1875,
+          reservedMicroUsd: 1875,
+          availableMicroUsd: 0,
+        }),
+      ),
+    );
+    await screen.findByText("0.375 credit reserved for work in progress.");
+    expect(
+      screen.getByText("Check again when the work finishes."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/used all your Assistant credits/)).toBeNull();
+  });
+  it("shows a private workspace limit and no purchase action", async () => {
+    setup(
+      http.get(path, () =>
+        HttpResponse.json({
+          ...summary,
+          availableMicroUsd: 0,
+          workspaceLimited: true,
+        }),
+      ),
+    );
+    await screen.findByText("The workspace has reached its spending limit");
+    expect(screen.getByText("Only you can see this notice.")).toBeTruthy();
+    expect(screen.queryByText(/Buy .*credits/)).toBeNull();
+  });
+  it("distinguishes reservations from exhaustion", async () => {
+    setup(
+      http.get(path, () =>
+        HttpResponse.json({
+          ...summary,
+          availableMicroUsd: 0,
+          reservedMicroUsd: 875000,
+        }),
+      ),
+    );
+    await screen.findByText("175 credits reserved for work in progress.");
+    expect(
+      screen.queryByText("You’ve used all your Assistant credits"),
+    ).toBeNull();
+  });
+  it("preserves fractional values and recovers from a read failure without fetching owner totals", async () => {
+    let calls = 0;
+    const ledger = setup(
+      http.get(path, () =>
+        ++calls === 1
+          ? HttpResponse.error()
+          : HttpResponse.json({
+              ...summary,
+              includedRemainingMicroUsd: 1,
+              assignedMicroUsd: 61875,
+              availableMicroUsd: 61876,
+            }),
+      ),
+      { role: "owner", tier: "business" },
+    );
+    await screen.findByText("Couldn’t load credits");
+    fireEvent.click(screen.getByText("Retry"));
+    await screen.findByText("12.3752 available");
+    expect(screen.getByText("0.0002 / 400 credits")).toBeTruthy();
+    expect(ledger).not.toHaveBeenCalled();
+  });
+  it.each([
+    { flag: false },
+    { tier: "solo" as const },
+    { canConnect: false },
+    { readOnly: true, reason: "suspended" as const },
+  ])("skips the member endpoint when unavailable %o", async (opts) => {
+    const read = vi.fn(() => HttpResponse.json(summary));
+    setup(http.get(path, read), opts);
+    await screen.findByText("Your built-in assistant");
+    expect(read).not.toHaveBeenCalled();
+  });
+});

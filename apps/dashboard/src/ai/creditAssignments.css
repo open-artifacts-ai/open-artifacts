@@ -230,3 +230,20 @@
     }
   }
 }
+
+.oa-assign.personal {
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--oa-divider);
+  .box {
+    background: var(--paper);
+  }
+  .big {
+    font-size: 26px;
+  }
+}
+@container assignments (max-width: 540px) {
+  .oa-assign.personal .big {
+    font-size: 23px;
+  }
+}
