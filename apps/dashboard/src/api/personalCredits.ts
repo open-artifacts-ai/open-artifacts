@@ -105,7 +105,7 @@ export function useTurnCredits(
   const blocked =
     signedOut ||
     (personal.enabled && (!balance || balance.availableMicroUsd === 0));
-  return { data, personal, blocked };
+  return { data, personal, blocked, active };
 }
 export type TurnCredits = ReturnType<typeof useTurnCredits>;
 
@@ -122,9 +122,17 @@ export function useTurnRefusal(
   prompt: string,
 ) {
   const refused = isCreditsExhaustedError(error);
-  const current =
+  // An in-flight refresh can temporarily leave no data after a 403/404.
+  // Only a confirmed limit replaces the failed submission's error.
+  const balance = credits.personal.balance;
+  const limitShown =
     credits.personal.enabled &&
-    !credits.blocked &&
+    balance.isSuccess &&
+    balance.data.availableMicroUsd === 0;
+  const current =
+    credits.active &&
+    credits.personal.scoped &&
+    !limitShown &&
     variables?.prompt === prompt.trim();
   useEffect(() => {
     if (refused && !current) reset();

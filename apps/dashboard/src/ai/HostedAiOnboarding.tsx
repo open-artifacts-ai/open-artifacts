@@ -212,7 +212,7 @@ export function HostedAiEmptyLibraryCard({
           <span>{atHandle}</span>
           <span aria-hidden="true">·</span>
           <HostedAiModelBadge hosted={hosted} model={modelKey} />
-          {hosted && (
+          {hosted && !turnRefused && (
             <>
               <span aria-hidden="true">·</span>
               <span>
