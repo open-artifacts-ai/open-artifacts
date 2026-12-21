@@ -30,6 +30,8 @@ describe("ratelimit bindings", () => {
       expect(by.RL_ANON_WRITES?.simple).toEqual({ limit: 120, period: 60 });
       expect(by.RL_AUTH?.simple).toEqual({ limit: 20, period: 60 });
       expect(by.RL_HOOKS?.simple).toEqual({ limit: 600, period: 60 });
+      expect(by.RL_GITHUB_WEBHOOK?.simple).toEqual({ limit: 120, period: 60 });
+      expect(by.RL_GITHUB_READ?.simple).toEqual({ limit: 60, period: 60 });
       // Hosted provisioning assigns namespaces by position: keep the order.
       expect(rl.map((r) => r.name)).toEqual([
         "RL_ANON",
@@ -37,6 +39,8 @@ describe("ratelimit bindings", () => {
         "RL_DIRECTORY",
         "RL_ANON_WRITES",
         "RL_HOOKS",
+        "RL_GITHUB_WEBHOOK",
+        "RL_GITHUB_READ",
       ]);
       const ids = rl.map((r) => r.namespace_id);
       expect(new Set(ids).size).toBe(ids.length);

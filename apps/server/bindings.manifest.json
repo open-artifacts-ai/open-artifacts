@@ -16,6 +16,11 @@
       "section": "ai",
       "reason": "Workers AI binding for semantic recall embeddings; recall degrades to keyword search when omitted."
     },
+    "AI_GATEWAY_ID": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional Cloudflare AI Gateway ID for Workers AI routing; required for multi-provider Unified Billing and ZDR policies."
+    },
     "APP_HOST": {
       "category": "required",
       "section": "vars",
@@ -170,6 +175,16 @@
       "category": "optional_zero_cost",
       "section": "ratelimits",
       "reason": "Optional per-caller directory groups rate limiter; unlimited when unbound."
+    },
+    "RL_GITHUB_READ": {
+      "category": "optional_zero_cost",
+      "section": "ratelimits",
+      "reason": "Optional per-user edge rate limiter for shared GitHub reads; DB hourly budgets still apply when unbound."
+    },
+    "RL_GITHUB_WEBHOOK": {
+      "category": "optional_zero_cost",
+      "section": "ratelimits",
+      "reason": "Optional per-installation rate limiter for GitHub webhooks; falls back to RL_ANON_WRITES when unbound."
     },
     "RL_HOOKS": {
       "category": "test_only",

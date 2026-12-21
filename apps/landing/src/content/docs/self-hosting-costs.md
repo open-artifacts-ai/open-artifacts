@@ -42,6 +42,12 @@ Setup turns it on by default, on a new install and on `--upgrade`. It creates on
 - **Check it:** `/healthz` reports `recall` as `hybrid` (by meaning and keywords) or `keyword`, and `oa-bus doctor` shows the same as "Recall".
 - **Opt out:** pass `--no-recall` to setup. Nothing is created, and `--upgrade` keeps the choice.
 
+## Built-in AI and AI Gateway
+
+Built-in `@Assistant` uses the same `AI` binding (Workers AI) as recall by meaning. The default model (`@cf/deepseek-ai/deepseek-v4.1-flash-1214`) runs directly inside your Cloudflare account with no `AI_GATEWAY_ID` required, and self-hosted usage is never metered by Open Artifacts.
+
+To route requests through Cloudflare AI Gateway (for logging, rate limits, Zero Data Retention policies, or multi-provider Unified Billing models), set the optional `AI_GATEWAY_ID` Worker var in `apps/server/wrangler.jsonc`. See `docs/self-hosting/ai-gateway-and-bindings.md` in the repository for gateway setup, optional bindings (`IMAGES`, `RL_GITHUB_WEBHOOK`, `RL_GITHUB_READ`), and optional secrets (`SIGNING_KEYS_JSON`, `APNS_*`, `IOS_APP_ID`).
+
 ## Staying within the free plan
 
 The free plan allows 100,000 Worker requests a day and 10 ms of CPU time per request. Open Artifacts is built to those limits:
