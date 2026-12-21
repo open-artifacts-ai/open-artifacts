@@ -501,3 +501,4 @@ export {
   trashBatch,
   type TrashDecision,
 } from "./trash-review.js";
+export { signatureCommitGuard } from "./signature-review.js";

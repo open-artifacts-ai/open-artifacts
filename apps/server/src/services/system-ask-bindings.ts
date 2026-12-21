@@ -19,6 +19,7 @@ import {
 } from "@oa/shared";
 import { z } from "zod";
 import { attachmentTarget } from "../ai/attachment-target.js";
+import { signatureTarget } from "../ai/signature-target.js";
 import type { LinkProposalView } from "../bus/link-proposals.js";
 import type { ReachProposalView } from "../bus/reach-proposals.js";
 import {
@@ -111,6 +112,23 @@ export const restorePayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
+export const signaturePayload = base
+  .extend({
+    source: z.literal("signature"),
+    pageId: IdSchema,
+    workspace: z.string().min(1).max(512),
+    epoch: z.int().nonnegative(),
+    passkey: z.boolean(),
+    target: signatureTarget,
+    requestId: IdSchema,
+  })
+  .refine(
+    (p) =>
+      p.pageId === p.target.page.id &&
+      p.id !== p.requestId &&
+      (p.target.operation.name === "request_signatures" ||
+        p.requestId === p.target.operation.requestId),
+  );
 export const attachmentPayload = base
   .extend({
     source: z.literal("attachment"),
@@ -163,6 +181,7 @@ const payloadSchema = z.discriminatedUnion("source", [
   restorePayload,
   undoPayload,
   recordPayload,
+  signaturePayload,
   attachmentPayload,
   askChangePayload,
   configChangePayload,
@@ -197,6 +216,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  signature: {
+    kind: "assistant_signature",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
   },
   attachment: {
     kind: "assistant_attachment",
@@ -271,6 +297,7 @@ function binding(
       payload.source === "restore" ||
       payload.source === "undo" ||
       payload.source === "record" ||
+      payload.source === "signature" ||
       payload.source === "attachment" ||
       payload.source === "ask_change"
         ? payload.pageId
@@ -414,6 +441,28 @@ export function memoryForgetBinding(
   });
 }
 
+export function signatureBinding(
+  actorId: string,
+  input: Omit<
+    z.infer<typeof signaturePayload>,
+    "id" | "source" | "question" | "requestId"
+  >,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "signature",
+    id: newId(),
+    requestId:
+      input.target.operation.name === "request_signatures"
+        ? newId()
+        : input.target.operation.requestId,
+    question:
+      input.target.operation.name === "request_signatures"
+        ? "Create this signature request?"
+        : "Withdraw this pending request?",
+  });
+}
 export function attachmentBinding(
   actorId: string,
   input: Omit<z.infer<typeof attachmentPayload>, "id" | "source" | "question">,
@@ -499,6 +548,7 @@ export function payloadOf(row: SystemRow): Payload {
       (p.source === "restore" ||
       p.source === "undo" ||
       p.source === "record" ||
+      p.source === "signature" ||
       p.source === "attachment" ||
       p.source === "ask_change"
         ? p.pageId
@@ -601,19 +651,25 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     me: true,
   };
   const action: AskAction =
-    p.source === "attachment"
-      ? p.target.after
+    p.source === "signature"
+      ? p.target.operation.name === "request_signatures"
         ? "command"
         : "delete"
-      : p.source === "forget" ||
-          p.source === "record" ||
-          p.source === "ask_change"
-        ? "delete"
-        : p.source === "config" || p.source === "restore" || p.source === "undo"
+      : p.source === "attachment"
+        ? p.target.after
           ? "command"
-          : "action" in p && (p.action === "clear" || p.action === "unlink")
-            ? "delete"
-            : "share";
+          : "delete"
+        : p.source === "forget" ||
+            p.source === "record" ||
+            p.source === "ask_change"
+          ? "delete"
+          : p.source === "config" ||
+              p.source === "restore" ||
+              p.source === "undo"
+            ? "command"
+            : "action" in p && (p.action === "clear" || p.action === "unlink")
+              ? "delete"
+              : "share";
   const answered = row.status === "committed" || row.status === "cancelled";
   const pick =
     answered && row.decidedAt !== null
@@ -631,6 +687,26 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
     ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
+    ...(p.source === "signature"
+      ? {
+          signatureReview: {
+            page: {
+              id: p.pageId,
+              title: p.target.page.title,
+              version: p.target.page.version,
+            },
+            requestId:
+              p.target.operation.name === "withdraw_signature_request"
+                ? p.target.operation.requestId
+                : null,
+            title: p.target.title,
+            message: p.target.message,
+            parties: p.target.parties,
+            workspace: p.workspace,
+            state: reviewState(row),
+          },
+        }
+      : {}),
     ...(p.source === "attachment"
       ? {
           attachmentReview: {
@@ -691,6 +767,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
         p.source === "restore" ||
         p.source === "undo" ||
         p.source === "record" ||
+        p.source === "signature" ||
         p.source === "attachment" ||
         p.source === "ask_change") &&
         p.passkey)
@@ -706,6 +783,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
           p.source === "restore" ||
           p.source === "undo" ||
           p.source === "record" ||
+          p.source === "signature" ||
           p.source === "attachment" ||
           p.source === "ask_change") &&
           row.expiresAt <= Date.now()),

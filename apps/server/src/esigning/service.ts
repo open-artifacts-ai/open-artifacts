@@ -27,6 +27,7 @@ import {
   buildSignatureRequestCreateStmts,
   readVersionSnapshotForSigning,
 } from "../page-reads/index.js";
+import { sha256Hex as hashText } from "../util/crypto.js";
 import { dispatchCompletion } from "./delivery.js";
 import {
   canonicalJson,
@@ -284,6 +285,12 @@ async function loadRequestWithParties(
   return { request: req, parties };
 }
 
+export type SigningReview = {
+  onDispatch: (uncertain: boolean) => void;
+  guard: { sql: string; params: unknown[] };
+  contentHash: string;
+  requestId: string;
+};
 export async function createSignatureRequest(
   env: Env,
   user: Member,
@@ -294,6 +301,7 @@ export async function createSignatureRequest(
     version: number;
     contentHash: string;
   }) => Promise<{ threadId: string; commentId: string }>,
+  review?: SigningReview,
 ): Promise<SignatureRequestDto> {
   const who = callerOf(user);
   const { artifact } = await authorize(env, who, artifactId, "publish");
@@ -321,8 +329,31 @@ export async function createSignatureRequest(
     };
   });
 
+  // A single batch timestamps all parties alike. The read path orders
+  // ties by id, so allocate the same random IDs in the reviewed order.
+  if (review) {
+    const ids = normalizedParties.map((p) => p.id).sort();
+    for (const [i, id] of ids.entries()) {
+      const party = normalizedParties[i];
+      if (party) party.id = id;
+    }
+  }
   const { version, manifestJson, contentHash, files } =
-    await computeVersionContentHash(env, who, artifactId, input.version);
+    await computeVersionContentHash(
+      env,
+      who,
+      artifactId,
+      input.version,
+      review ? { files: 64, bytes: 8 * 1024 * 1024 } : undefined,
+    );
+  if (
+    review &&
+    (!confirmation ||
+      input.supersedesRequestId ||
+      review.contentHash !== contentHash ||
+      version !== artifact.currentVersion)
+  )
+    throw new ApiError("conflict", "Signing revision changed.");
 
   const db = getDb(env);
   const now = Date.now();
@@ -363,7 +394,7 @@ export async function createSignatureRequest(
     supersedesId = prior.id;
   }
 
-  const requestId = newId();
+  const requestId = review?.requestId ?? newId();
   const title = input.title ?? artifact.title;
   const message = input.message ?? null;
   const consentTextVersion =
@@ -385,6 +416,7 @@ export async function createSignatureRequest(
     message,
     consentTextVersion,
     now,
+    review: review?.guard,
   });
   const stmts: D1PreparedStatement[] = [...createStmts];
 
@@ -459,6 +491,7 @@ export async function createSignatureRequest(
 
   let batchResults: D1Result[];
   try {
+    review?.onDispatch(true);
     batchResults = await env.DB.batch(stmts);
   } catch (err) {
     if (
@@ -484,6 +517,7 @@ export async function createSignatureRequest(
       );
     }
   } else if (!insertRes?.meta.changes) {
+    if (insertRes?.meta.changes === 0) review?.onDispatch(false);
     throw new ApiError(
       "conflict",
       "Artifact version content changed while creating the signature request. Retry.",
@@ -1015,6 +1049,7 @@ export async function withdrawSignatureRequest(
   user: Member,
   artifactId: string,
   requestId: string,
+  review?: SigningReview & { snapshot: string },
 ): Promise<{ request: SignatureRequestDto }> {
   const who = callerOf(user);
   await authorize(env, who, artifactId, "publish");
@@ -1024,6 +1059,14 @@ export async function withdrawSignatureRequest(
     artifactId,
     requestId,
   );
+  if (
+    review &&
+    (request.id !== review.requestId ||
+      request.contentHash !== review.contentHash ||
+      (await hashText(JSON.stringify(toRequestDto(request, parties)))) !==
+        review.snapshot)
+  )
+    throw new ApiError("conflict", "Signature request changed.");
   if (request.status === "withdrawn")
     return { request: toRequestDto(request, parties) };
   if (request.status !== "pending") {
@@ -1034,12 +1077,48 @@ export async function withdrawSignatureRequest(
   }
 
   const now = Date.now();
-  await env.DB.batch([
+  // A party can sign while the browser is confirming. Bind each signer's
+  // identity and status as well as the request's pending state at commit.
+  review?.onDispatch(true);
+  const [updated] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE signature_requests
        SET status = 'withdrawn', updated_at = ?1
-       WHERE id = ?2 AND status = 'pending'`,
-    ).bind(now, requestId),
+       WHERE id = ?2 AND status = 'pending'
+       ${
+         review
+           ? `and artifact_id=? and owner_id=? and version=? and content_hash=? and title=? and message is ? and updated_at=?
+          and (select json_group_array(json_array(id,name,email,role,org,status) order by created_at,id)
+             from signature_parties where request_id=?2)=json(?)
+          and (${review.guard.sql})`
+           : ""
+       }`,
+    ).bind(
+      now,
+      requestId,
+      ...(review
+        ? [
+            artifactId,
+            user.id,
+            request.version,
+            request.contentHash,
+            request.title,
+            request.message,
+            request.updatedAt,
+            JSON.stringify(
+              parties.map((p) => [
+                p.id,
+                p.name,
+                p.email,
+                p.role,
+                p.org,
+                p.status,
+              ]),
+            ),
+            ...review.guard.params,
+          ]
+        : []),
+    ),
     env.DB.prepare(
       `INSERT INTO signature_events (
         id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
@@ -1056,8 +1135,15 @@ export async function withdrawSignatureRequest(
     ).bind(newId(), requestId, user.id, now),
   ]);
 
+  if (review && updated?.meta.changes === 0) {
+    review.onDispatch(false);
+    throw new ApiError("conflict", "Signature request is no longer pending");
+  }
   const final = await loadRequestWithParties(env, artifactId, requestId);
-  if (final.request.status !== "withdrawn") {
+  if (
+    (review && !updated?.meta.changes) ||
+    final.request.status !== "withdrawn"
+  ) {
     throw new ApiError("conflict", "Signature request is no longer pending");
   }
 
