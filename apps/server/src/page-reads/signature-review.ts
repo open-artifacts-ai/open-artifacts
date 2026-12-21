@@ -1,5 +1,9 @@
+import { z } from "zod";
+import { signatureTarget } from "../ai/signature-target.js";
+import { capOfCaller } from "../auth/authz.js";
 import { billingCreateEntitlementSql } from "../billing/memory.js";
 import type { Env } from "../env.js";
+import { isOutsideUser } from "../services/mention-guards.js";
 import { liveMemoryMemberGuard } from "./memory.js";
 import { type PageProof, pageOf } from "./proof.js";
 
@@ -14,9 +18,36 @@ export function signatureCommitGuard(
   create: boolean,
 ) {
   const id = pageOf(proof, "publish");
-  if (proof.sealed || proof.caller.kind !== "user")
+  if (
+    proof.sealed ||
+    proof.caller.kind !== "user" ||
+    capOfCaller(proof.caller) !== null ||
+    isOutsideUser(env, proof.caller.user)
+  )
     throw new Error("Missing signing owner");
   const owner = proof.caller.user.id;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(payloadJson);
+  } catch {
+    throw new Error("Missing signature decision");
+  }
+  const parsed = z
+    .object({
+      source: z.literal("signature"),
+      pageId: z.literal(id),
+      epoch: z.literal(epoch),
+      target: signatureTarget,
+    })
+    .safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.target.page.id !== id ||
+    parsed.data.target.page.version !== proof.artifact.currentVersion ||
+    parsed.data.target.page.title !== proof.artifact.title ||
+    (parsed.data.target.operation.name === "request_signatures") !== create
+  )
+    throw new Error("Missing signature decision");
   const plan = billingCreateEntitlementSql(env, true);
   const member = liveMemoryMemberGuard(env, owner, {
     sql: `exists(select 1 from users mu where mu.id=? and mu.session_epoch=?${plan.sql})`,

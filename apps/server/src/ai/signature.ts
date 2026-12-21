@@ -9,7 +9,7 @@ import {
 import type { Env } from "../env.js";
 import { createAgentSignatureRequest } from "../esigning/confirm.js";
 import { withdrawSignatureRequest } from "../esigning/service.js";
-import { runtimeFlags } from "../flags/index.js";
+
 import { appOrigin } from "../http/errors.js";
 import { signatureCommitGuard } from "../page-reads/index.js";
 import {
@@ -155,7 +155,7 @@ export async function executeApprovedSignature(
     sessionEpoch: epoch,
     agent: hostedAiAgentAttr(),
     flags: {
-      ...(await runtimeFlags(env, live.user, undefined, { allowStale: false })),
+      ...live.flags,
       [ANALYTICS_MCP_TRACKING_FLAG]: false,
     },
     assistantSignature: {
@@ -176,7 +176,11 @@ export async function executeApprovedSignature(
           operation.name === "request_signatures",
         );
         const contentHash = page.contentHash;
-        attempted = true;
+        // Before dispatch and after a confirmed zero-write refusal, the
+        // proposal is stale. A lost response after dispatch remains unknown.
+        const onDispatch = (uncertain: boolean) => {
+          attempted = uncertain;
+        };
         if (operation.name === "request_signatures") {
           await createAgentSignatureRequest(
             env,
@@ -192,6 +196,7 @@ export async function executeApprovedSignature(
             actor.caller,
             {
               guard,
+              onDispatch,
               contentHash,
               requestId: p.requestId,
               async beforePost() {
@@ -207,6 +212,7 @@ export async function executeApprovedSignature(
             operation.requestId,
             {
               guard,
+              onDispatch,
               contentHash,
               requestId: operation.requestId,
               snapshot: operation.snapshot,
