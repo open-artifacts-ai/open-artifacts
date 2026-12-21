@@ -22,7 +22,12 @@ async function callOptions(t: ToolEnv, name: string) {
   if (!t.assistantConfig)
     throw new ApiError("not_found", "Configuration unavailable.");
   const { afterRead } = await t.assistantConfig.claim(name);
-  return { exec: t.exec, isBuiltinAssistant: true, afterRead };
+  return {
+    exec: t.exec,
+    isBuiltinAssistant: true,
+    afterRead,
+    onStaged: t.assistantConfig.committed,
+  };
 }
 
 /**
@@ -65,7 +70,8 @@ export function registerInstanceConfigTools(
           input,
           await callOptions(t, "manage_connectors"),
         );
-        if (input.action !== "list") t.assistantConfig?.committed();
+        if (input.action !== "list" && res.status !== "confirmation_required")
+          t.assistantConfig?.committed();
         const status =
           typeof res.status === "string" ? res.status : input.action;
         return ok(`Connector action ${input.action}: ${status}.`, res);
@@ -84,7 +90,8 @@ export function registerInstanceConfigTools(
           input,
           await callOptions(t, "propose_instance_change"),
         );
-        t.assistantConfig?.committed();
+        if (res.status !== "confirmation_required")
+          t.assistantConfig?.committed();
         const status = typeof res.status === "string" ? res.status : "done";
         return ok(`Configuration change ${input.operation}: ${status}.`, res);
       }),

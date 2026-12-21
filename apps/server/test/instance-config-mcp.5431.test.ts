@@ -421,7 +421,7 @@ describe("OA Instance Config MCP (#5431)", () => {
         reason: "assistant inherits ceiling",
         requestId: `req_ai_${newId()}`,
       },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(assistantStage.ok).toBe(true);
     expect(assistantStage.output.status).toBe("confirmation_required");
@@ -838,7 +838,7 @@ describe("OA Instance Config MCP (#5431)", () => {
       } as unknown as Parameters<typeof executeInstanceConfigTool>[0],
       "manage_connectors",
       { action: "stage_custom", bearerToken: "sk-leak-probe" },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(offRes.ok).toBe(false);
     expect(offRes.output.error).toBe("not_found");
@@ -865,7 +865,7 @@ describe("OA Instance Config MCP (#5431)", () => {
       toolCtx,
       "inspect_instance_config",
       { section: "profile" },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(readRes.ok).toBe(true);
     expect(onEffects.workspaceWrites).toBe(0);
@@ -874,7 +874,7 @@ describe("OA Instance Config MCP (#5431)", () => {
       toolCtx,
       "manage_connectors",
       { action: "list" },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(listRes.ok).toBe(true);
     expect(onEffects.workspaceWrites).toBe(0);
@@ -889,7 +889,7 @@ describe("OA Instance Config MCP (#5431)", () => {
         reason: "should fail",
         requestId: `req_fail_${newId()}`,
       },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(failRes.ok).toBe(false);
     expect(onEffects.workspaceWrites).toBe(0);
@@ -904,7 +904,7 @@ describe("OA Instance Config MCP (#5431)", () => {
         reason: "should count write",
         requestId: `req_wr_${newId()}`,
       },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(stageRes.ok).toBe(true);
     expect(onEffects.workspaceWrites).toBe(1);

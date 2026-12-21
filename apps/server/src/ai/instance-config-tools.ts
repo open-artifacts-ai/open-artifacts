@@ -15,9 +15,9 @@ import { currentAuthor, unavailable } from "./author-access.js";
 import { callRegisteredTool } from "./mcp-handler.js";
 import { inlineParameters } from "./tool-catalog.js";
 import {
+  framedToolResult,
   type HostedAiToolContext,
   type HostedAiToolOutcome,
-  wrapUntrustedContent,
 } from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
@@ -70,7 +70,7 @@ export async function executeInstanceConfigTool(
   ctx: HostedAiToolContext,
   toolName: string,
   rawArgs: Record<string, unknown>,
-  opts: { afterRead: boolean },
+  opts: { afterRead: boolean; search: boolean },
 ): Promise<HostedAiToolOutcome> {
   const denied: HostedAiToolOutcome = {
     ok: false,
@@ -99,6 +99,7 @@ export async function executeInstanceConfigTool(
     if (
       !flags[HOSTED_AI_FLAG] ||
       !flags[MCP_INSTANCE_CONFIG_FLAG] ||
+      flags[AI_TOOL_SEARCH_FLAG] !== opts.search ||
       !sameConfigActor(ctx.caller, fresh.user)
     )
       return denied;
@@ -148,14 +149,13 @@ export async function executeInstanceConfigTool(
     await verify();
     const data = { ...result.structuredContent } as Record<string, unknown>;
     delete data.notices;
-    const output: Record<string, unknown> = {
-      content: wrapUntrustedContent(toolName, JSON.stringify(data)),
-    };
-    if (data.status === "confirmation_required" && data.confirm === "passkey") {
-      output.status = data.status;
-      output.confirm = data.confirm;
-    }
-    return { ok: true, output };
+    return framedToolResult(
+      toolName,
+      data,
+      data.status === "confirmation_required" && data.confirm === "passkey"
+        ? { status: data.status, confirm: data.confirm }
+        : {},
+    );
   } catch {
     return withheld();
   }

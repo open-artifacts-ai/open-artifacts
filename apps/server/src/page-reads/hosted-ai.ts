@@ -37,6 +37,7 @@ export function sameConfigActor(original: RequestCaller, current: Member) {
   return (
     start.kind === "user" &&
     !capOfCaller(start) &&
+    !capOfCaller(callerOf(current)) &&
     start.user.id === current.id &&
     start.user.role === current.role
   );

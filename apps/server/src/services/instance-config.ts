@@ -42,6 +42,8 @@ import { configChangeBinding } from "./system-ask-bindings.js";
 import { getProfile } from "./users.js";
 
 export type InstanceConfigCallOpts = {
+  /** Only a newly persisted approval counts as an effect for the turn. */
+  onStaged?: () => void;
   exec?: Pick<ExecutionContext, "waitUntil">;
   /** True when untrusted external/remote content has been read in this turn. */
   afterRead?: boolean;
@@ -412,6 +414,7 @@ export async function inspectInstanceConfig(
 async function stageConfigAsk(
   env: Env,
   user: Member,
+  { onStaged }: InstanceConfigCallOpts,
   args: {
     requestId: string;
     question: string;
@@ -445,6 +448,7 @@ async function stageConfigAsk(
     args.now,
   );
   const inserted = await insertSystemAsks(env, [row]).run();
+  if (inserted.meta.changes) onStaged?.();
   const stored = (await systemRows(env, user.id, [row.id])).get(row.id);
   if (!inserted.meta.changes) {
     if (
@@ -527,7 +531,7 @@ export async function manageConnectors(
         );
       }
       if (opts.afterRead) {
-        return stageConfigAsk(env, user, {
+        return stageConfigAsk(env, user, opts, {
           requestId: newId(),
           question: `Start OAuth connection for ${input.name ?? input.presetId ?? input.connectorId ?? "connector"}?`,
           section: "connectors",
@@ -657,7 +661,7 @@ export async function manageConnectors(
         );
       }
       if (opts.afterRead) {
-        return stageConfigAsk(env, user, {
+        return stageConfigAsk(env, user, opts, {
           requestId: newId(),
           question: `Update connector ${input.connectorId}?`,
           section: "connectors",
@@ -725,7 +729,7 @@ export async function manageConnectors(
         throw new ApiError("bad_request", "Provide connectorId to disconnect.");
       }
       if (opts.afterRead) {
-        return stageConfigAsk(env, user, {
+        return stageConfigAsk(env, user, opts, {
           requestId: newId(),
           question: `Disconnect connector ${input.connectorId}?`,
           section: "connectors",
@@ -815,7 +819,7 @@ export async function proposeInstanceChange(
   // Tier 2 ALWAYS requires SystemAsk + confirm: "passkey".
   // Tier 1 requires SystemAsk when tainted by untrusted content reads.
   if (tier === 2 || opts.afterRead === true) {
-    return stageConfigAsk(env, user, {
+    return stageConfigAsk(env, user, opts, {
       requestId: input.requestId,
       question: `Approve ${input.operation}? ${input.reason}`.slice(0, 280),
       section: input.section,
