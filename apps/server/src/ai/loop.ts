@@ -872,6 +872,7 @@ export async function runHostedAiTurn(
               action.arguments,
               {
                 afterRead,
+                search: !!catalog,
               },
             ),
           );

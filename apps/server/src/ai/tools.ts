@@ -222,6 +222,31 @@ export function wrapUntrustedContent(source: string, text: string): string {
   return `<untrusted_content source="${safeSource}">\n${clipped}\n</untrusted_content>`;
 }
 
+/** Bound the final encoding, keeping pagination and approval metadata intact. */
+export function framedToolResult(
+  toolName: string,
+  data: unknown,
+  metadata: {
+    nextCursor?: string;
+    status?: "confirmation_required";
+    confirm?: "passkey";
+  } = {},
+): HostedAiToolOutcome {
+  const source = JSON.stringify(data);
+  let end = Math.min(source.length, MAX_TOOL_CONTENT_CHARS);
+  for (;;) {
+    const body =
+      end === source.length ? source : truncatedToolText(source, end);
+    const outcome = {
+      ok: true,
+      output: { content: wrapUntrustedContent(toolName, body), ...metadata },
+    };
+    if (JSON.stringify(outcome).length <= MAX_TOOL_RESULT_CHARS) return outcome;
+    if (!end) throw new ApiError("bad_request", "Result too large.");
+    end = Math.floor(end * 0.75);
+  }
+}
+
 /** OpenAI-compatible JSON schemas for the allowlisted internal OA tools. */
 const { $schema: _docSchema, ...docParameters } = z.toJSONSchema(docToolInput, {
   target: "draft-7",
@@ -763,22 +788,7 @@ export async function executeHostedAiTool(
         typeof result.nextCursor === "string"
           ? result.nextCursor
           : undefined;
-      // Keep pagination usable even if a large record expands during JSON
-      // escaping. Size the final encoding, never cut through the trust frame.
-      const source = JSON.stringify(result);
-      let end = Math.min(source.length, MAX_TOOL_CONTENT_CHARS);
-      for (;;) {
-        const body =
-          end === source.length ? source : truncatedToolText(source, end);
-        const outcome = {
-          ok: true,
-          output: { content: wrapUntrustedContent(toolName, body), nextCursor },
-        };
-        if (JSON.stringify(outcome).length <= MAX_TOOL_RESULT_CHARS)
-          return outcome;
-        if (!end) throw new ApiError("bad_request", "Result too large.");
-        end = Math.floor(end * 0.75);
-      }
+      return framedToolResult(toolName, result, { nextCursor });
     } catch (error) {
       return formatError(error);
     }

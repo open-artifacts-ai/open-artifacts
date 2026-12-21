@@ -24,8 +24,24 @@ import { docsAvailable } from "../services/docs-available.js";
 import { mutedSet } from "../services/inbox-mutes.js";
 import { isOutsideUser } from "../services/mention-guards.js";
 import { getUserWithEpoch } from "../services/users.js";
-import { mintRequestCaller, type RequestCaller } from "./caller.js";
+import {
+  mintRequestCaller,
+  type RequestCaller,
+  requestCallerOf,
+} from "./caller.js";
 import { type PageProof, pageOf } from "./proof.js";
+
+/** A config turn started under another role must restart, including on promotion. */
+export function sameConfigActor(original: RequestCaller, current: Member) {
+  const start = requestCallerOf(original);
+  return (
+    start.kind === "user" &&
+    !capOfCaller(start) &&
+    !capOfCaller(callerOf(current)) &&
+    start.user.id === current.id &&
+    start.user.role === current.role
+  );
+}
 
 export type HostedAiStatusFrame = {
   agentKey: string;
