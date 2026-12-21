@@ -8,7 +8,7 @@ import { z } from "zod";
 import { capOfCaller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
-import { appOrigin } from "../http/errors.js";
+import { ApiError, appOrigin } from "../http/errors.js";
 import {
   assistantPrivateRecordPage,
   authorizePage,
@@ -27,7 +27,11 @@ export const watchSourceInput = z
 export function watchSource(env: Env, raw: unknown) {
   const input = watchSourceInput.safeParse(raw).data;
   const value = input?.target ?? input?.artifact;
-  if (!value || /[?#\\\p{Cc}]/u.test(value) || /(?:^|\/)\.{1,2}\//.test(value))
+  if (
+    !value ||
+    /[?#\\\s\p{Cc}]/u.test(value) ||
+    /(?:^|\/)\.{1,2}\//.test(value)
+  )
     return;
   const prefix = appOrigin(env) + "/a/";
   const page = value.startsWith(prefix)
@@ -89,8 +93,16 @@ export async function watchReview(
     actor.caller,
     dest.destination,
     "view",
-  );
+  ).catch((e: unknown) => {
+    if (
+      e instanceof ApiError &&
+      ["not_found", "forbidden", "sealed_folder"].includes(e.code)
+    )
+      return;
+    throw e;
+  });
   if (
+    !proof ||
     proof.artifact.folderId !== null ||
     proof.artifact.archived !== 0 ||
     !(await assistantPrivateRecordPage(env, proof))
@@ -122,24 +134,36 @@ export async function watchReview(
       source,
       title: context.title,
       task: dest,
-      watch: { id, event, expires, cap, used, reserved, request },
+      watch: {
+        id,
+        event,
+        expires,
+        capMicroUsd: cap,
+        usedMicroUsd: used,
+        reservedMicroUsd: reserved,
+        request,
+      },
     } as const;
   }
-  const current = await watchContext(env, actor.caller, {
-    ...dest,
-    source,
-    event: events[0],
-  });
-  if (!current?.task.personal) return;
-  let choices: Event[] = events;
-  if (kind === "page") {
-    const comments = await watchContext(env, actor.caller, {
+  // Comment access implies page access. If that first check fails,
+  // re-authorize both the task and source for versions before offering them.
+  const comments =
+    kind === "page"
+      ? await watchContext(env, actor.caller, {
+          ...dest,
+          source,
+          event: "comment",
+        })
+      : null;
+  const current =
+    comments ??
+    (await watchContext(env, actor.caller, {
       ...dest,
       source,
-      event: "comment",
-    });
-    if (!comments?.task.personal) choices = [events[0]];
-  }
+      event: events[0],
+    }));
+  if (!current?.task.personal) return;
+  const choices: Event[] = kind === "page" && !comments ? [events[0]] : events;
   return {
     name,
     kind,

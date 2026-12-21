@@ -6,6 +6,7 @@ import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { appOrigin } from "../src/http/errors.js";
 import { mintHostedAiJobCaller, watchTasks } from "../src/page-reads/index.js";
+import { createSealedFolder, makeFolder } from "../src/services/folders.js";
 import { putGithubRepo, setGithubRepoAccess } from "../src/services/github.js";
 import { api, login } from "./helpers.js";
 
@@ -83,6 +84,9 @@ it("only accepts one exact page or repository root and no spending instructions"
     });
   for (const target of [
     "https://github.com/org/demo/pull/42",
+    "org/demo#",
+    "org/repo /",
+    "https://github.com/  org/repo",
     "org/demo#42",
     "https://github.com/org/demo/releases",
     "https://github.com:9090/org/demo",
@@ -203,7 +207,7 @@ it("offers only versions on a separate page with comments off and drops the sour
   expect(await rows()).toEqual([]);
 });
 it("never guesses among two active watches or mutates a watch while preparing Stop", async () => {
-  const { read, post, task, rows } = await fixture();
+  const { read, post, task, rows, e } = await fixture();
   const save = (event: string) =>
     post(R.aiWatches, {
       ...task,
@@ -214,10 +218,21 @@ it("never guesses among two active watches or mutates a watch while preparing St
       credits: 7,
     });
   const first = await (await save("version")).json<{ id: string }>();
+  await e.DB.prepare(
+    "update assistant_watches set used=5000,reserved=10000,started=?,running='active' where id=?",
+  )
+    .bind(Date.now(), first.id)
+    .run();
   const before = await rows();
   expect(await read("unfollow")).toMatchObject({
     name: "unfollow",
-    watch: { event: "version", id: first.id, used: 0, reserved: 0 },
+    watch: {
+      event: "version",
+      id: first.id,
+      capMicroUsd: 35000,
+      usedMicroUsd: 5000,
+      reservedMicroUsd: 10000,
+    },
   });
   expect(await rows()).toEqual(before);
   await save("comment");
@@ -226,6 +241,93 @@ it("never guesses among two active watches or mutates a watch while preparing St
   expect(await rows()).toEqual(both);
   await post(R.aiWatchStop(first.id), {});
   expect(await read("unfollow")).toMatchObject({ watch: { event: "comment" } });
+});
+it.each(["filed", "sealed", "archived", "attachment", "trashed"])(
+  "denies a %s task without a watch lookup error",
+  async (kind) => {
+    const { task, actor, e, read } = await fixture();
+    const id = task.destination;
+    if (kind === "filed" || kind === "sealed") {
+      const folder =
+        kind === "sealed"
+          ? await createSealedFolder(e, actor.user.id, null, "Private")
+          : await makeFolder(e, actor.user, { name: "Ideas" });
+      await e.DB.prepare("update artifacts set folder_id=? where id=?")
+        .bind(folder.id, id)
+        .run();
+    } else if (kind === "archived")
+      await e.DB.prepare("update artifacts set archived=1 where id=?")
+        .bind(id)
+        .run();
+    else if (kind === "attachment")
+      await e.DB.prepare("update artifacts set attachment_only=1 where id=?")
+        .bind(id)
+        .run();
+    else
+      await e.DB.prepare("update artifacts set deleted_at=? where id=?")
+        .bind(Date.now(), id)
+        .run();
+    expect(await read("follow")).toBeUndefined();
+    expect(await read("unfollow")).toBeUndefined();
+  },
+);
+it("denies missing and foreign destinations before sharing", async () => {
+  const { task, id, epoch, e } = await fixture();
+  const other = await login(newId() + "@x.com", "member");
+  const bob = await mintHostedAiJobCaller(e, other.userId);
+  if (!bob) throw Error();
+  const input = { target: task.destination };
+  expect(
+    await watchReview(
+      e,
+      id,
+      epoch,
+      { ...task, destination: newId() },
+      "follow",
+      input,
+    ),
+  ).toBeUndefined();
+  expect(
+    await watchReview(e, bob.user.id, bob.sessionEpoch, task, "follow", input),
+  ).toBeUndefined();
+});
+it("keeps the original request distinct from a later stop request and excludes expired or stopped rows", async () => {
+  const { task, post, read, e, actor, id, epoch } = await fixture();
+  const save = () =>
+    post(R.aiWatches, {
+      ...task,
+      source: task.destination,
+      event: "version",
+      operation: newId(),
+      hours: 1,
+      credits: 4,
+    });
+  const first = await (await save()).json<{ id: string }>();
+  await post(R.artifactAiAsk(task.destination), {
+    threadId: task.thread,
+    prompt: "Stop this watch.",
+  });
+  const [next] = await watchTasks(e, actor.caller);
+  if (!next) throw Error();
+  expect(next.request).not.toBe(task.request);
+  const current = { ...task, request: next.request };
+  expect(
+    await watchReview(e, id, epoch, current, "unfollow", {
+      target: task.destination,
+    }),
+  ).toMatchObject({
+    task: current,
+    watch: { id: first.id, request: task.request },
+  });
+  await post(R.aiWatchStop(first.id), {});
+  expect(await read("unfollow")).toBeUndefined();
+  const second = await (await save()).json<{ id: string }>();
+  await e.DB.prepare(
+    "update assistant_watches set created=1,expires=2 where id=?",
+  )
+    .bind(second.id)
+    .run();
+  expect(await read("unfollow")).toBeUndefined();
 });
 it("reads repository eligibility live without accepting a narrower PR subscription", async () => {
   const { actor, id, read, e, rows } = await fixture();
