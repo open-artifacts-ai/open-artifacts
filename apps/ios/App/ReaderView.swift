@@ -45,6 +45,7 @@ struct ReaderView: View {
       nativeComments = workspace.me.flags?["mobile.native_comments"] == true
     }
     .id(model.actions != nil)
+    .toolbar(.hidden, for: .tabBar)
     .task {
       guard nativeComments == nil else { return }
       if let workspace = env.workspace, workspace.features.readerActions {

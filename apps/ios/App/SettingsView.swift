@@ -120,11 +120,6 @@ struct SettingsView: View {
         ToolbarItem(placement: .topBarLeading) {
           WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
         }
-        if let pill = model.headerPill {
-          ToolbarItem(placement: .topBarTrailing) {
-            OAPill(text: pill.text, tone: pill.tone)
-          }
-        }
       }
       .navigationDestination(for: StudioRoute.self) { route in
         route.destination(env: env)
@@ -135,7 +130,13 @@ struct SettingsView: View {
 
   private var notificationsCard: some View {
     OACard {
-      SectionLabel(text: "Notifications")
+      HStack(spacing: 8) {
+        SectionLabel(text: "Notifications")
+        Spacer(minLength: 8)
+        if let pill = model.headerPill {
+          OAPill(text: pill.text, tone: pill.tone)
+        }
+      }
       HStack(spacing: 8) {
         VStack(alignment: .leading, spacing: 2) {
           Text("iPhone Push Alerts").font(.oa(14, .semibold)).foregroundStyle(OA.text)
@@ -144,7 +145,7 @@ struct SettingsView: View {
         Spacer(minLength: 8)
         pushControl
       }
-      Divider().overlay(OA.sep)
+      OAHairline()
       if let prefs = model.prefs {
         Text("Notify me about").font(.oa(13, .semibold)).foregroundStyle(OA.text)
         Text(NotifyLevel.summary)
@@ -180,7 +181,7 @@ struct SettingsView: View {
             .accessibilityAddTraits(on ? .isSelected : [])
           }
         }
-        Divider().overlay(OA.sep)
+        OAHairline()
         HStack {
           Text("Quiet Hours").font(.oa(13)).foregroundStyle(OA.text)
           Spacer()

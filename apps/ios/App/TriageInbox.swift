@@ -15,6 +15,10 @@ struct TriageInbox: View {
   @State private var sheet: Sheet?
   @State private var checking: InboxItem?
 
+  private var searchActive: Bool {
+    searchPresented || editing || !model.filters.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
   var body: some View {
     NavigationStack(path: $path) {
       VStack(spacing: 0) {
@@ -39,10 +43,7 @@ struct TriageInbox: View {
           }
       }
       .background {
-        SearchStateBridge { active in
-          editing = active
-          env.isSearching = active
-        }
+        SearchStateBridge { editing = $0 }
       }
       .background(OA.bg.ignoresSafeArea())
       .navigationTitle("Inbox")
@@ -57,7 +58,6 @@ struct TriageInbox: View {
       .textInputAutocapitalization(.never)
       .onChange(of: searchPresented) { _, active in
         editing = active
-        env.isSearching = active
       }
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
@@ -75,10 +75,11 @@ struct TriageInbox: View {
           .accessibilityLabel("Filters")
         }
       }
-      .onDisappear {
-        editing = false
-        env.isSearching = false
+      .onChange(of: searchActive, initial: true) { _, active in
+        env.setSearching(active, for: .inbox)
       }
+      .onAppear { env.setSearching(searchActive, for: .inbox) }
+      .onDisappear { editing = false }
       .announceChanges(model.error ?? model.state.triageFailure)
       .announceChanges(model.notice)
       .announceChanges(checking == nil ? nil : "Checking the current ask")

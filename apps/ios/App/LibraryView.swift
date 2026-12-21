@@ -10,6 +10,11 @@ struct LibraryView: View {
   @Environment(StudioEnvironment.self) private var env
   @State private var path: [StudioRoute]
   @State private var searchPresented = false
+  @State private var searchFocused = false
+
+  private var searchActive: Bool {
+    searchPresented || searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 
   init(model: LibraryModel, initialPath: [StudioRoute] = []) {
     self.model = model
@@ -34,7 +39,7 @@ struct LibraryView: View {
   private var legacyLibrary: some View {
     content
       .background {
-        SearchStateBridge { env.isSearching = $0 }
+        SearchStateBridge { searchFocused = $0 }
       }
       .background(OA.bg.ignoresSafeArea())
       .navigationTitle("Library")
@@ -48,7 +53,6 @@ struct LibraryView: View {
       .autocorrectionDisabled()
       .textInputAutocapitalization(.never)
       .onSubmit(of: .search) { Task { await model.search() } }
-      .onChange(of: searchPresented) { _, active in env.isSearching = active }
       .onChange(of: model.query) { old, next in
         if !old.isEmpty && next.isEmpty { Task { await model.search() } }
       }
@@ -60,7 +64,11 @@ struct LibraryView: View {
           FilterMenu(format: $model.format) { Task { await model.search() } }
         }
       }
-      .onDisappear { env.isSearching = false }
+      .onChange(of: searchActive, initial: true) { _, active in
+        env.setSearching(active, for: .library)
+      }
+      .onAppear { env.setSearching(searchActive, for: .library) }
+      .onDisappear { searchFocused = false }
       .task { if model.state == .idle { await model.load() } }
   }
 
@@ -111,6 +119,11 @@ struct FolderView: View {
   let backTitle: String
   @Environment(StudioEnvironment.self) private var env
   @State private var searchPresented = false
+  @State private var searchFocused = false
+
+  private var searchActive: Bool {
+    searchPresented || searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 
   var body: some View {
     ScrollView {
@@ -138,7 +151,7 @@ struct FolderView: View {
     }
     .refreshable { await model.load() }
     .background {
-      SearchStateBridge { env.isSearching = $0 }
+      SearchStateBridge { searchFocused = $0 }
     }
     .background(OA.bg.ignoresSafeArea())
     .navigationTitle(model.folder.name)
@@ -151,14 +164,17 @@ struct FolderView: View {
     )
     .autocorrectionDisabled()
     .textInputAutocapitalization(.never)
-    .onChange(of: searchPresented) { _, active in env.isSearching = active }
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         FilterMenu(format: $model.format, inFolder: true)
           .disabled(model.state != .loaded)
       }
     }
-    .onDisappear { env.isSearching = false }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: env.tab)
+    }
+    .onAppear { env.setSearching(searchActive, for: env.tab) }
+    .onDisappear { searchFocused = false }
     .task {
       guard model.state == .idle else { return }
       if LaunchOptions.demoMode && model.folder.id == "f-oa" && !model.isFiltering {

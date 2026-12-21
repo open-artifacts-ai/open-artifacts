@@ -5,10 +5,15 @@ struct AgentsView: View {
   @Environment(StudioEnvironment.self) private var env
   @Environment(\.scenePhase) private var scenePhase
   @State private var searchPresented = false
+  @State private var searchFocused = false
   @State private var opening: FolderRef?
   @State private var error: String?
 
   private var visible: Bool { scenePhase == .active && env.tab == .agents && env.agentsPath.isEmpty }
+  private var searchActive: Bool {
+    let query = env.triage?.agents.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return searchPresented || searchFocused || !query.isEmpty
+  }
 
   var body: some View {
     @Bindable var env = env
@@ -17,7 +22,7 @@ struct AgentsView: View {
         if let studio = env.triage {
           list(studio.agents)
             .background {
-              SearchStateBridge { env.isSearching = $0 }
+              SearchStateBridge { searchFocused = $0 }
             }
             .searchable(
               text: Binding(get: { studio.agents.query }, set: { studio.agents.query = $0 }),
@@ -27,7 +32,6 @@ struct AgentsView: View {
             )
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
-            .onChange(of: searchPresented) { _, active in env.isSearching = active }
             .task(id: visible) {
               guard visible else { return }
               // Match desktop presence polling. Refresh the more expensive
@@ -67,7 +71,11 @@ struct AgentsView: View {
           WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
         }
       }
-      .onDisappear { env.isSearching = false }
+      .onChange(of: searchActive, initial: true) { _, active in
+        env.setSearching(active, for: .agents)
+      }
+      .onAppear { env.setSearching(searchActive, for: .agents) }
+      .onDisappear { searchFocused = false }
       .navigationDestination(for: StudioRoute.self) { $0.destination(env: env) }
     }
   }

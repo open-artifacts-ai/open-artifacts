@@ -22,8 +22,12 @@ struct LibraryBrowser: View {
   @State private var hiddenUpload: ArtifactSummary?
   @State private var displayed: Selection?
   @State private var requested: Selection?
+  @State private var searchFocused = false
 
   private var title: String { model.folder?.name ?? "Library" }
+  private var searchActive: Bool {
+    searchPresented || searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
   private var actions: Bool { env.workspace?.features.libraryActions == true }
   private var selection: Selection {
     Selection(query: model.query, filters: model.filters,
@@ -130,7 +134,7 @@ struct LibraryBrowser: View {
     .scrollPosition(id: $model.row)
     .refreshable { await retry() }
     .background {
-      SearchStateBridge { env.isSearching = $0 }
+      SearchStateBridge { searchFocused = $0 }
     }
     .background(OA.bg.ignoresSafeArea())
     .navigationTitle(title)
@@ -143,7 +147,6 @@ struct LibraryBrowser: View {
     )
     .autocorrectionDisabled()
     .textInputAutocapitalization(.never)
-    .onChange(of: searchPresented) { _, active in env.isSearching = active }
     .toolbar {
       if model.folder == nil {
         ToolbarItem(placement: .topBarLeading) {
@@ -200,8 +203,12 @@ struct LibraryBrowser: View {
     .onChange(of: env.workspace?.saved.map(\.id)) { _, _ in
       if model.offline { model.useSavedPages(env.workspace?.recent ?? []) }
     }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: env.tab)
+    }
+    .onAppear { env.setSearching(searchActive, for: env.tab) }
     .onDisappear {
-      env.isSearching = false
+      searchFocused = false
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }
     }
     .oaSheet(isPresented: $showingFilters, triage: true) {
