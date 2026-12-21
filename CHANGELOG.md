@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.604.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.603.1...v0.604.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind watch limits and single-watch stops to private owner decisions ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5561](https://github.com/open-artifacts-ai/open-artifacts/issues/5561)) ([9e2a198](https://github.com/open-artifacts-ai/open-artifacts/commit/9e2a19887c0d5bfd6eb4a9f8725e6d7044b1d909))
+* **ai:** isolate per-member monthly and assigned prepaid credits ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5583](https://github.com/open-artifacts-ai/open-artifacts/issues/5583)) ([7976216](https://github.com/open-artifacts-ai/open-artifacts/commit/79762160886907cf06df796836cdf2b062a4c8e3))
+
+
+### Bug Fixes
+
+* **inbox:** compact mobile bulk bar to one row with 28px faces ([#5581](https://github.com/open-artifacts-ai/open-artifacts/issues/5581)) ([#5591](https://github.com/open-artifacts-ai/open-artifacts/issues/5591)) ([1f449bf](https://github.com/open-artifacts-ai/open-artifacts/commit/1f449bf5a06d0647942b0e6bb5a85977302ddf54))
+
 ## [0.603.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.603.0...v0.603.1) (2026-12-21)
 
 
