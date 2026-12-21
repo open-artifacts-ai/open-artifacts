@@ -42,6 +42,31 @@ export function ordinaryAssistantAsk(c: StoredComment, owner: string) {
   );
 }
 
+// A withdrawal only applies to the original, untouched owner-only question.
+// This predicate is also checked inside the synchronous write transaction.
+export function withdrawableAssistantAsk(
+  c: StoredComment | null,
+  owner: string,
+) {
+  const ask = c?.ask;
+  return !!(
+    c &&
+    ask &&
+    ordinaryAssistantAsk(c, owner) &&
+    c.author.origin !== "copy" &&
+    !c.held?.length &&
+    !c.people?.length &&
+    !c.mentions?.length &&
+    !ask.notify?.length &&
+    !ask.answer &&
+    !ask.history?.length &&
+    !ask.replaces &&
+    ask.to.length === 1 &&
+    ask.to[0]?.kind === "user" &&
+    ask.to[0].key === owner
+  );
+}
+
 export function answerContext(sql: SqlStorage, task: AnswerTask) {
   const t = getThread(sql, task.threadId);
   if (t?.status !== "open") return null;
